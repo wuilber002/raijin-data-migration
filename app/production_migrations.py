@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 7
+PRODUCTION_SCHEMA_VERSION = 8
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -18,6 +18,7 @@ MIGRATION_DESCRIPTIONS = {
     5: "Store encrypted OCI diagnostic bundle PAR",
     6: "Store OCI diagnostic bundle PAR prefix",
     7: "Store S3 Intelligent-Tiering archive access status",
+    8: "Store latest sanitized AWS permission report per migration project",
 }
 
 
@@ -182,6 +183,24 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 "checksum": migration_checksum(7, MIGRATION_DESCRIPTIONS[7]),
             })
             revision = 7
+        if revision < 8:
+            connection.execute(text(
+                "CREATE TABLE IF NOT EXISTS project_aws_permission_reports ("
+                "project_id BIGINT PRIMARY KEY, report_json TEXT NOT NULL, "
+                "generated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+                "FOREIGN KEY(project_id) REFERENCES migration_projects(id))"
+            ))
+            connection.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_project_aws_permission_reports_project_id "
+                "ON project_aws_permission_reports (project_id)"
+            ))
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (8, :description, :checksum)"
+            ), {
+                "description": MIGRATION_DESCRIPTIONS[8],
+                "checksum": migration_checksum(8, MIGRATION_DESCRIPTIONS[8]),
+            })
+            revision = 8
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

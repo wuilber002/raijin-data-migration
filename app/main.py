@@ -444,6 +444,15 @@ class ProjectClosureReport(Base):
     generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class ProjectAwsPermissionReport(Base):
+    """Latest durable, sanitized AWS permission evidence for one project."""
+    __tablename__ = "project_aws_permission_reports"
+
+    project_id: Mapped[int] = mapped_column(ForeignKey("migration_projects.id"), primary_key=True)
+    report_json: Mapped[str] = mapped_column(Text)
+    generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
 class ProjectSchedulerState(Base):
     """Durable, small fairness memory for the shared physical lane.
 
@@ -2060,6 +2069,12 @@ class RestorePermissionTestRequest(BaseModel):
     confirmed: bool = False
     restore_days: int = Field(ge=1, le=30)
     restore_tier: str = Field(pattern="^(BULK|STANDARD)$")
+
+
+class AwsPermissionReportRetryRequest(BaseModel):
+    """Retry the connection or source group owning an unsuccessful check."""
+    scope: str = Field(pattern="^(CONNECTION|SOURCE)$")
+    scope_id: int = Field(ge=1)
 
 
 class AutomaticWaveCreate(BaseModel):
@@ -9953,16 +9968,8 @@ def migration_project_report(project_id: int, include_costs: bool = False,
                                      include_costs=include_costs)
 
 
-@app.post("/api/migration-projects/{project_id}/aws-permissions-report")
-def validate_migration_project_aws_permissions(project_id: int,
-                                               session: Session = Depends(get_session)) -> dict:
-    """Run a safe AWS access preflight, consolidating connection-wide checks.
-
-    This endpoint intentionally never creates a restore, Batch Operations job,
-    manifest or report object.  Actions without an AWS dry-run are evaluated
-    with IAM simulation and labelled as such in the returned evidence.
-    """
-    project = migration_project_or_404(session, project_id)
+def build_project_aws_permission_report(session: Session, project: MigrationProject) -> dict:
+    """Run the non-writing AWS probes and return their sanitized evidence."""
     sources = list(session.scalars(select(Source).where(
         Source.migration_project_id == project.id, Source.archived_at.is_(None)
     ).order_by(Source.name, Source.id)))
@@ -9983,22 +9990,42 @@ def validate_migration_project_aws_permissions(project_id: int,
             s3 = iam = payload = None
         else:
             connection_report, s3, iam, payload = project_connection_aws_permission_report(connection, grouped_sources)
+        for check in connection_report["checks"]:
+            check["scope"], check["scope_id"] = "CONNECTION", connection_id
+            capability = str(check.get("capability") or "")
+            check["role"] = "BATCH_OPERATION" if capability in {
+                "Ler manifesto pelo S3 Batch Operations", "Gravar relatório pelo S3 Batch Operations",
+            } else "MIGRATION"
+        existing_restore_test = session.scalar(select(Wave).join(Source).where(
+            Source.aws_connection_id == connection_id,
+            Source.migration_project_id == project.id,
+            Wave.planner_mode == "PERMISSION_PREFLIGHT",
+            Wave.status != "FAILED",
+        ).order_by(Wave.id.desc()).limit(1)) if connection_id is not None else None
+        candidates = [(permission_restore_candidate(session, source), source) for source in grouped_sources]
+        candidates = [(candidate, source) for candidate, source in candidates if candidate]
+        selected_candidate = min(candidates, key=lambda item: (item[0].size_bytes, item[0].object_key)) if candidates else None
+        connection_report["restore_test"] = (
+            {"existing_wave_id": existing_restore_test.id, "status": existing_restore_test.status}
+            if existing_restore_test else (
+                {**permission_restore_candidate_summary(session, selected_candidate[1]), "source_id": selected_candidate[1].id}
+                if selected_candidate else None
+            )
+        )
         connection_reports.append(connection_report)
-        reports.extend(project_source_aws_permission_report(
+        source_reports = [project_source_aws_permission_report(
             session, source, s3=s3, iam=iam, payload=payload,
             connection_preflight_failed=connection is not None and payload is None,
-        )
-                       for source in grouped_sources)
+        ) for source in grouped_sources]
+        for source_report in source_reports:
+            for check in source_report["checks"]:
+                check["scope"], check["scope_id"], check["role"] = "SOURCE", source_report["source_id"], "MIGRATION"
+                if check.get("permission") == "s3:RestoreObject":
+                    check["role"] = "BATCH_OPERATION"
+        reports.extend(source_reports)
     checks = [check for report in connection_reports + reports for check in report["checks"]]
     counts = {status: sum(check["status"] == status for check in checks)
               for status in ("PASSED", "FAILED", "UNVERIFIABLE", "NOT_APPLICABLE")}
-    record_event(
-        session, "PROJECT_AWS_PERMISSION_PREFLIGHT",
-        (f"AWS permission preflight completed for project '{project.name}': {len(sources)} source(s), "
-         f"{counts['PASSED']} passed, {counts['FAILED']} failed, {counts['UNVERIFIABLE']} unverifiable."),
-        migration_project_id=project.id,
-    )
-    session.commit()
     return {
         "project_id": project.id, "project_name": project.name, "generated_at": utcnow(),
         "safe_no_write": True, "ready": bool(sources) and counts["FAILED"] == 0 and counts["UNVERIFIABLE"] == 0,
@@ -10009,6 +10036,81 @@ def validate_migration_project_aws_permissions(project_id: int,
                  "não seja permitido, o relatório preserva o erro AWS e marca UNVERIFIABLE. Um restore real opcional "
                  "pode confirmar toda a cadeia, mediante autorização explícita do operador."),
     }
+
+
+def persist_project_aws_permission_report(session: Session, report: dict) -> None:
+    stored = session.get(ProjectAwsPermissionReport, report["project_id"])
+    if stored is None:
+        stored = ProjectAwsPermissionReport(project_id=report["project_id"], report_json="{}")
+        session.add(stored)
+    stored.report_json = json.dumps(jsonable_encoder(report), sort_keys=True, separators=(",", ":"))
+    stored.generated_at = utcnow()
+
+
+@app.get("/api/migration-projects/{project_id}/aws-permissions-report")
+def get_migration_project_aws_permissions_report(project_id: int,
+                                                 session: Session = Depends(get_session)) -> dict:
+    migration_project_or_404(session, project_id)
+    stored = session.get(ProjectAwsPermissionReport, project_id)
+    if stored is None:
+        raise HTTPException(status_code=404, detail="No AWS permission report has been generated for this project")
+    try:
+        return json.loads(stored.report_json)
+    except (TypeError, ValueError) as error:
+        raise HTTPException(status_code=500, detail="Stored AWS permission report is unreadable") from error
+
+
+@app.post("/api/migration-projects/{project_id}/aws-permissions-report")
+def validate_migration_project_aws_permissions(project_id: int,
+                                               session: Session = Depends(get_session)) -> dict:
+    """Run and persist a safe AWS access preflight for a project."""
+    project = migration_project_or_404(session, project_id)
+    report = build_project_aws_permission_report(session, project)
+    counts = report["counts"]
+    sources = report["sources"]
+    persist_project_aws_permission_report(session, report)
+    record_event(
+        session, "PROJECT_AWS_PERMISSION_PREFLIGHT",
+        (f"AWS permission preflight completed for project '{project.name}': {len(sources)} source(s), "
+         f"{counts['PASSED']} passed, {counts['FAILED']} failed, {counts['UNVERIFIABLE']} unverifiable."),
+        migration_project_id=project.id,
+    )
+    session.commit()
+    return report
+
+
+@app.post("/api/migration-projects/{project_id}/aws-permissions-report/retry")
+def retry_migration_project_aws_permission_scope(project_id: int, payload: AwsPermissionReportRetryRequest,
+                                                 session: Session = Depends(get_session)) -> dict:
+    """Refresh the scope owning a failed check and retain the new full snapshot.
+
+    AWS role sessions and IAM simulation produce coherent connection evidence
+    only when their sibling checks use the same short-lived session. Retrying a
+    failed row therefore refreshes its owning connection or source scope; the
+    modal highlights the requested scope after replacing the durable report.
+    """
+    project = migration_project_or_404(session, project_id)
+    if payload.scope == "CONNECTION":
+        exists = session.scalar(select(AwsConnection.id).join(Source).where(
+            AwsConnection.id == payload.scope_id,
+            Source.migration_project_id == project.id,
+            Source.archived_at.is_(None),
+        ).limit(1))
+    else:
+        exists = session.scalar(select(Source.id).where(
+            Source.id == payload.scope_id, Source.migration_project_id == project.id,
+            Source.archived_at.is_(None),
+        ).limit(1))
+    if exists is None:
+        raise HTTPException(status_code=404, detail="Permission-report scope is not active in this project")
+    report = build_project_aws_permission_report(session, project)
+    report["retried_scope"] = {"scope": payload.scope, "scope_id": payload.scope_id}
+    persist_project_aws_permission_report(session, report)
+    record_event(session, "PROJECT_AWS_PERMISSION_SCOPE_RETRIED",
+                 f"AWS permission report scope retried: {payload.scope} {payload.scope_id}",
+                 migration_project_id=project.id)
+    session.commit()
+    return report
 
 
 def permission_preflight_wave_name(session: Session, source: Source) -> str:
@@ -10036,6 +10138,18 @@ def start_restore_permission_test(project_id: int, source_id: int, payload: Rest
     source = session.get(Source, source_id)
     if not source or source.migration_project_id != project.id or source.archived_at is not None:
         raise HTTPException(status_code=404, detail="Active source not found in this project")
+    if source.aws_connection_id is not None:
+        existing = session.scalar(select(Wave.id).join(Source).where(
+            Source.migration_project_id == project.id,
+            Source.aws_connection_id == source.aws_connection_id,
+            Wave.planner_mode == "PERMISSION_PREFLIGHT",
+            Wave.status != "FAILED",
+        ).limit(1))
+        if existing is not None:
+            raise HTTPException(status_code=409, detail=(
+                "A real restore permission test already exists for this AWS connection; "
+                "review its wave report before creating another request"
+            ))
     candidate = permission_restore_candidate(session, source)
     if not candidate:
         raise HTTPException(status_code=409, detail="No unassigned discovered object requiring restore is available for this source")
