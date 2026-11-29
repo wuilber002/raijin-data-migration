@@ -10007,7 +10007,7 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
         existing_restore_test = session.scalar(select(Wave).join(Source).where(
             Source.aws_connection_id == connection_id,
             Source.migration_project_id == project.id,
-            Wave.planner_mode == "PERMISSION_PREFLIGHT",
+            Wave.planner_mode.in_(("PERMISSION_PREFLIGHT", "PERMISSION_OPERATIONAL")),
             Wave.status != "FAILED",
         ).order_by(Wave.id.desc()).limit(1)) if connection_id is not None else None
         candidates = [(permission_restore_candidate(session, source), source) for source in grouped_sources]
@@ -10353,12 +10353,14 @@ def permission_preflight_wave_name(session: Session, source: Source) -> str:
 @app.post("/api/migration-projects/{project_id}/sources/{source_id}/restore-permission-test", status_code=201)
 def start_restore_permission_test(project_id: int, source_id: int, payload: RestorePermissionTestRequest,
                                   session: Session = Depends(get_session)) -> dict:
-    """Queue one explicitly approved real restore as end-to-end AWS evidence.
+    """Queue one explicitly approved, useful restore as operational evidence.
 
     The selected object is the smallest currently unassigned discovered object
-    known to require restore. It becomes a normal one-object wave, so the
-    subsequent Batch report, polling and eventual transfer are durable
-    evidence rather than an untracked probe.
+    known to require restore.  This is a production one-object wave: the
+    manifest, Batch job, restore, availability polling and transfer are the
+    same operations used by a normal migration.  The object remains part of
+    the migration after certification, so a successful certification never
+    causes a duplicate restore request.
     """
     if not payload.confirmed:
         raise HTTPException(status_code=422, detail="Explicit operator approval is required before requesting a real AWS restore")
@@ -10370,7 +10372,7 @@ def start_restore_permission_test(project_id: int, source_id: int, payload: Rest
         existing = session.scalar(select(Wave.id).join(Source).where(
             Source.migration_project_id == project.id,
             Source.aws_connection_id == source.aws_connection_id,
-            Wave.planner_mode == "PERMISSION_PREFLIGHT",
+            Wave.planner_mode.in_(("PERMISSION_PREFLIGHT", "PERMISSION_OPERATIONAL")),
             Wave.status != "FAILED",
         ).limit(1))
         if existing is not None:
@@ -10384,13 +10386,13 @@ def start_restore_permission_test(project_id: int, source_id: int, payload: Rest
     wave = assign_wave(
         session, source.id, permission_preflight_wave_name(session, source), max(1, int(candidate.size_bytes or 0)),
         payload.restore_days, payload.restore_tier, [candidate], oversized=False,
-        planner_mode="PERMISSION_PREFLIGHT", transfer_release_policy="AS_OBJECTS_AVAILABLE",
+        planner_mode="PERMISSION_OPERATIONAL", transfer_release_policy="AS_OBJECTS_AVAILABLE",
     )
     wave.status = "READY_FOR_RESTORE"
     session.add(Task(wave_id=wave.id, kind="SUBMIT_BATCH_RESTORE"))
     record_event(
         session, "PERMISSION_PREFLIGHT_RESTORE_QUEUED",
-        (f"Operator approved a real permission-preflight restore for one object ({candidate.object_key}, "
+        (f"Operator approved an operational permission certification restore for one object ({candidate.object_key}, "
          f"{candidate.size_bytes} bytes, {candidate.storage_class or 'UNKNOWN'}), tier {payload.restore_tier}, "
          f"retention {payload.restore_days} day(s)."),
         source_id=source.id, wave_id=wave.id, migration_project_id=project.id,
@@ -10403,7 +10405,7 @@ def start_restore_permission_test(project_id: int, source_id: int, payload: Rest
         "restore_days": payload.restore_days,
         "retention_applies": str(candidate.storage_class or "").upper() != "INTELLIGENT_TIERING",
         "status": wave.status,
-        "message": "Real restore permission preflight queued; the wave report will contain the AWS Batch and restore evidence.",
+        "message": "Operational certification wave queued. Its Batch evidence, restore and later transfer will be reused by the normal migration.",
     }
 
 
