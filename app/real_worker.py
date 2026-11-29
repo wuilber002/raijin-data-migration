@@ -2051,6 +2051,19 @@ def poll_restore(session, task: Task, settings) -> None:
         return
     if attempts:
         wave.status = "RESTORE_REQUEST_ACCEPTED"
+        if wave.planner_mode == "PERMISSION_OPERATIONAL" and not session.scalar(select(Event.id).where(
+            Event.wave_id == wave.id,
+            Event.kind == "BATCH_OPERATION_PERMISSION_CERTIFIED",
+        ).limit(1)):
+            event(
+                session,
+                "BATCH_OPERATION_PERMISSION_CERTIFIED",
+                (f"Batch Operations permission certified by the per-object completion report for "
+                 f"{sum(attempt.expected_objects for attempt in attempts)} object(s). The productive wave "
+                 "will continue through restore availability and OCI transfer."),
+                source_id=source.id,
+                wave_id=wave.id,
+            )
         session.commit()
     # A permission preflight intentionally ends at the durable per-object
     # Batch completion report.  AWS accepting CreateJob alone does not prove

@@ -10020,6 +10020,29 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
                 if selected_candidate else None
             )
         )
+        certified = session.scalar(select(Event).where(
+            Event.wave_id == existing_restore_test.id,
+            Event.kind == "BATCH_OPERATION_PERMISSION_CERTIFIED",
+        ).order_by(Event.id.desc()).limit(1)) if existing_restore_test else None
+        if certified:
+            connection_report["checks"].extend([
+                {
+                    "capability": "Submeter job Batch e delegar role (certificação operacional)",
+                    "permission": "iam:PassRole · s3control:CreateJob · s3:PutObject",
+                    "resource": f"wave #{existing_restore_test.id}",
+                    "method": "BATCH_COMPLETION_REPORT", "status": "PASSED",
+                    "evidence": {"message": "Job Batch executado e aceito; o manifesto produtivo foi usado pela AWS."},
+                    "scope": "CONNECTION", "scope_id": connection_id, "role": "MIGRATION",
+                },
+                {
+                    "capability": "Executar restore Batch e processar manifesto/relatório",
+                    "permission": "s3:GetObject · s3:PutObject · s3:RestoreObject",
+                    "resource": f"wave #{existing_restore_test.id}",
+                    "method": "BATCH_COMPLETION_REPORT", "status": "PASSED",
+                    "evidence": {"message": "O relatório Batch confirmou o restore aceito por objeto; a wave produtiva continua para disponibilidade e cópia OCI."},
+                    "scope": "CONNECTION", "scope_id": connection_id, "role": "BATCH_OPERATION",
+                },
+            ])
         connection_reports.append(connection_report)
         source_reports = [project_source_aws_permission_report(
             session, source, s3=s3, iam=iam, payload=payload,
@@ -10038,11 +10061,11 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
         "project_id": project.id, "project_name": project.name, "generated_at": utcnow(),
         "safe_no_write": True, "ready": bool(sources) and counts["FAILED"] == 0 and counts["UNVERIFIABLE"] == 0,
         "counts": counts, "connections": connection_reports, "sources": reports,
-        "note": ("A role, o bucket de controle, PassRole, CreateJob e as permissões compartilhadas são testados "
-                 "uma vez por conexão AWS. Cada source testa somente seu bucket, prefixos e uma leitura de até 1 byte. "
-                 "CreateJob, PassRole e permissões da role Batch usam IAM simulation; caso SimulatePrincipalPolicy "
-                 "não seja permitido, o relatório preserva o erro AWS e marca UNVERIFIABLE. Um restore real opcional "
-                 "pode confirmar toda a cadeia, mediante autorização explícita do operador."),
+        "note": ("A role, o bucket de controle, PassRole, CreateJob e as permissões compartilhadas são avaliados "
+                 "uma vez por conexão AWS. Cada source testa seu bucket, prefixos e uma leitura real de até 1 byte. "
+                 "A simulação IAM é evidência preliminar para ações sem dry-run. A certificação operacional cria uma "
+                 "wave produtiva aprovada pelo operador; quando o relatório Batch aceita o restore por objeto, a role "
+                 "Batch é certificada e a wave continua até a cópia OCI."),
     }
 
 
