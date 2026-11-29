@@ -3861,35 +3861,6 @@ def aws_permission_check(permission: str, resource: str, capability: str, probe)
                 "evidence": aws_permission_error_evidence(error)}
 
 
-def aws_simulated_permission_check(iam, principal_arn: str, permission: str,
-                                   resource: str, capability: str) -> dict:
-    """Check a non-mutating IAM decision for actions with no AWS dry-run.
-
-    S3 Batch Operations has no dry-run.  Calling CreateJob only to test IAM
-    can create work and costs; IAM simulation is therefore the strongest safe
-    evidence.  If the caller cannot simulate policy, the report says so
-    rather than falsely declaring the target permission missing.
-    """
-    try:
-        response = iam.simulate_principal_policy(
-            PolicySourceArn=principal_arn, ActionNames=[permission], ResourceArns=[resource],
-        )
-        result = (response.get("EvaluationResults") or [{}])[0]
-        decision = str(result.get("EvalDecision") or "unknown")
-        status = "PASSED" if decision.lower() == "allowed" else "FAILED"
-        return {
-            "capability": capability, "permission": permission, "resource": resource,
-            "method": "IAM_POLICY_SIMULATION", "status": status,
-            "evidence": {"decision": decision, "missing_context": result.get("MissingContextValues") or []},
-        }
-    except Exception as error:
-        return {
-            "capability": capability, "permission": permission, "resource": resource,
-            "method": "IAM_POLICY_SIMULATION", "status": "UNVERIFIABLE",
-            "evidence": aws_permission_error_evidence(error),
-        }
-
-
 def permission_restore_candidate(session: Session, source: Source) -> ObjectRecord | None:
     """Return the smallest unassigned discovered object known to need restore."""
     return session.scalar(select(ObjectRecord).where(
@@ -3917,7 +3888,7 @@ def permission_restore_candidate_summary(session: Session, source: Source) -> di
     }
 
 
-def project_source_aws_permission_report(session: Session, source: Source, *, s3=None, iam=None,
+def project_source_aws_permission_report(session: Session, source: Source, *, s3=None,
                                          payload: dict | None = None,
                                          connection_preflight_failed: bool = False) -> dict:
     """Produce the checks that actually depend on one source bucket/prefix.
@@ -3943,7 +3914,7 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
                                  "status": "UNVERIFIABLE",
                                  "evidence": {"message": "A sessão compartilhada da conexão AWS não pôde ser criada; consulte a seção da conexão."}})
         return report
-    if s3 is None or iam is None or payload is None:
+    if s3 is None or payload is None:
         try:
             payload = aws_secret_payload(connection.secret_ocid)
             import boto3
@@ -3965,7 +3936,6 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
             )
             endpoints = source_endpoint_configuration(source)
             s3 = role_session.client("s3", **aws_client_options_from_endpoint_configuration(endpoints, "s3", config))
-            iam = role_session.client("iam", config=config)
         except Exception as error:
             report["checks"].append({"capability": "Sessão da conexão AWS", "permission": "sts:AssumeRole",
                                      "resource": "—", "method": "DIRECT_SAFE_PROBE", "status": "FAILED",
@@ -4009,10 +3979,6 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
     if versioned:
         report["checks"].append(aws_permission_check("s3:GetObjectVersion", f"{bucket_arn}/{versioned.object_key}",
             "Leitura de objetos versionados", lambda: get_one(versioned, versioned_read=True)))
-    for prefix in prefixes:
-        report["checks"].append(aws_simulated_permission_check(
-            iam, payload["batch_operations_role_arn"], "s3:RestoreObject", f"{bucket_arn}/{prefix}*",
-            f"Executar restore pelo S3 Batch Operations (prefixo {prefix or '/'})"))
     return report
 
 
@@ -4045,7 +4011,6 @@ def project_connection_aws_permission_report(connection: AwsConnection, sources:
         endpoints = source_endpoint_configuration(reference_source)
         s3 = role_session.client("s3", **aws_client_options_from_endpoint_configuration(endpoints, "s3", config))
         sts = role_session.client("sts", **aws_client_options(connection, "sts", config))
-        iam = role_session.client("iam", config=config)
         identity = sts.get_caller_identity()
         report["assumed_role_arn"] = identity.get("Arn")
         report["checks"].append({"capability": "Assumir role de migração", "permission": "sts:AssumeRole",
@@ -4061,17 +4026,7 @@ def project_connection_aws_permission_report(connection: AwsConnection, sources:
     control_arn = f"arn:aws:s3:::{control_bucket}"
     report["checks"].append(aws_permission_check("s3:ListBucket", control_arn,
         "Listar manifestos e relatórios do Batch", lambda: s3.list_objects_v2(Bucket=control_bucket, Prefix="raijin/", MaxKeys=1)))
-    simulated = [
-        (payload["migration_role_arn"], "iam:PassRole", payload["batch_operations_role_arn"], "Delegar role para S3 Batch Operations"),
-        (payload["migration_role_arn"], "s3control:CreateJob", "*", "Criar job de restore S3 Batch Operations"),
-        (payload["migration_role_arn"], "s3:PutObject", f"{control_arn}/raijin/*", "Gravar manifesto de restore"),
-        (payload["migration_role_arn"], "s3:GetObject", f"{control_arn}/raijin/*", "Ler relatórios do Batch"),
-        (payload["batch_operations_role_arn"], "s3:GetObject", f"{control_arn}/raijin/*", "Ler manifesto pelo S3 Batch Operations"),
-        (payload["batch_operations_role_arn"], "s3:PutObject", f"{control_arn}/raijin/*", "Gravar relatório pelo S3 Batch Operations"),
-    ]
-    report["checks"].extend(aws_simulated_permission_check(iam, principal, permission, resource, capability)
-                            for principal, permission, resource, capability in simulated)
-    return report, s3, iam, payload
+    return report, s3, None, payload
 
 
 def safe_oci_error_summary(error: Exception) -> str:
@@ -10043,9 +9998,28 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
                     "scope": "CONNECTION", "scope_id": connection_id, "role": "BATCH_OPERATION",
                 },
             ])
+        else:
+            connection_report["checks"].extend([
+                {
+                    "capability": "Submeter job Batch e delegar role (certificação operacional)",
+                    "permission": "iam:PassRole · s3control:CreateJob · s3:PutObject",
+                    "resource": "wave de certificação ainda não criada ou não aceita pela AWS",
+                    "method": "OPERATIONAL_CERTIFICATION", "status": "PENDING",
+                    "evidence": {"message": "Aguardando a certificação produtiva aprovada pelo operador."},
+                    "scope": "CONNECTION", "scope_id": connection_id, "role": "MIGRATION",
+                },
+                {
+                    "capability": "Executar restore Batch e processar manifesto/relatório",
+                    "permission": "s3:GetObject · s3:PutObject · s3:RestoreObject",
+                    "resource": "wave de certificação ainda não criada ou não aceita pela AWS",
+                    "method": "OPERATIONAL_CERTIFICATION", "status": "PENDING",
+                    "evidence": {"message": "Aguardando o job Batch ser aceito pela AWS."},
+                    "scope": "CONNECTION", "scope_id": connection_id, "role": "BATCH_OPERATION",
+                },
+            ])
         connection_reports.append(connection_report)
         source_reports = [project_source_aws_permission_report(
-            session, source, s3=s3, iam=iam, payload=payload,
+            session, source, s3=s3, payload=payload,
             connection_preflight_failed=connection is not None and payload is None,
         ) for source in grouped_sources]
         for source_report in source_reports:
@@ -10056,14 +10030,13 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
         reports.extend(source_reports)
     checks = [check for report in connection_reports + reports for check in report["checks"]]
     counts = {status: sum(check["status"] == status for check in checks)
-              for status in ("PASSED", "FAILED", "UNVERIFIABLE", "NOT_APPLICABLE")}
+              for status in ("PASSED", "FAILED", "UNVERIFIABLE", "PENDING", "NOT_APPLICABLE")}
     return {
         "project_id": project.id, "project_name": project.name, "generated_at": utcnow(),
-        "safe_no_write": True, "ready": bool(sources) and counts["FAILED"] == 0 and counts["UNVERIFIABLE"] == 0,
+        "safe_no_write": True, "ready": bool(sources) and counts["FAILED"] == 0 and counts["UNVERIFIABLE"] == 0 and counts["PENDING"] == 0,
         "counts": counts, "connections": connection_reports, "sources": reports,
-        "note": ("A role, o bucket de controle, PassRole, CreateJob e as permissões compartilhadas são avaliados "
-                 "uma vez por conexão AWS. Cada source testa seu bucket, prefixos e uma leitura real de até 1 byte. "
-                 "A simulação IAM é evidência preliminar para ações sem dry-run. A certificação operacional cria uma "
+        "note": ("A role e o bucket de controle são avaliados uma vez por conexão AWS. Cada source testa seu bucket, "
+                 "prefixos e uma leitura real de até 1 byte. A certificação operacional cria uma "
                  "wave produtiva aprovada pelo operador; quando o relatório Batch aceita o restore por objeto, a role "
                  "Batch é certificada e a wave continua até a cópia OCI."),
     }
