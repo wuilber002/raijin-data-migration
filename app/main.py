@@ -9968,7 +9968,8 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
         candidates = [(candidate, source) for candidate, source in candidates if candidate]
         selected_candidate = min(candidates, key=lambda item: (item[0].size_bytes, item[0].object_key)) if candidates else None
         connection_report["restore_test"] = (
-            {"existing_wave_id": existing_restore_test.id, "status": existing_restore_test.status}
+            {"existing_wave_id": existing_restore_test.id, "source_id": existing_restore_test.source_id,
+             "status": existing_restore_test.status}
             if existing_restore_test else (
                 {**permission_restore_candidate_summary(session, selected_candidate[1]), "source_id": selected_candidate[1].id}
                 if selected_candidate else None
@@ -10267,6 +10268,23 @@ def get_migration_project_aws_permissions_report(project_id: int,
               for check in section.get("checks") or []]
     if any(check.get("status") not in {"PASSED", "FAILED"} or not check.get("validated_at") for check in checks):
         raise HTTPException(status_code=404, detail="The previous AWS permission report must be revalidated")
+    # The direct probes are a durable snapshot, but a real Batch certification
+    # keeps progressing after that snapshot was stored.  Refresh only this
+    # lightweight operational reference so reopening the report always points
+    # at the actual certification wave and never misleadingly says "not started".
+    for connection_report in report.get("connections") or []:
+        connection_id = connection_report.get("connection_id")
+        if connection_id is None:
+            continue
+        wave = session.scalar(select(Wave).join(Source).where(
+            Source.migration_project_id == project_id,
+            Source.aws_connection_id == connection_id,
+            Wave.planner_mode.in_(("PERMISSION_PREFLIGHT", "PERMISSION_OPERATIONAL")),
+        ).order_by(Wave.id.desc()).limit(1))
+        if wave is not None:
+            connection_report["restore_test"] = {
+                "existing_wave_id": wave.id, "source_id": wave.source_id, "status": wave.status,
+            }
     return report
 
 
