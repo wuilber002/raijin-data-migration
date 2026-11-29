@@ -3851,14 +3851,16 @@ def aws_permission_error_evidence(error: Exception) -> dict:
 
 def aws_permission_check(permission: str, resource: str, capability: str, probe) -> dict:
     """Execute one read-only AWS permission probe and preserve its evidence."""
+    validated_at = utcnow()
     try:
         probe()
         return {"capability": capability, "permission": permission, "resource": resource,
-                "method": "DIRECT_SAFE_PROBE", "status": "PASSED", "evidence": None}
+                "method": "DIRECT_SAFE_PROBE", "status": "PASSED", "evidence": None,
+                "validated_at": validated_at}
     except Exception as error:
         return {"capability": capability, "permission": permission, "resource": resource,
                 "method": "DIRECT_SAFE_PROBE", "status": "FAILED",
-                "evidence": aws_permission_error_evidence(error)}
+                "evidence": aws_permission_error_evidence(error), "validated_at": validated_at}
 
 
 def permission_restore_candidate(session: Session, source: Source) -> ObjectRecord | None:
@@ -3911,7 +3913,7 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
     if connection_preflight_failed:
         report["checks"].append({"capability": "Testes do bucket da source", "permission": "—",
                                  "resource": f"arn:aws:s3:::{source.s3_bucket}", "method": "DEPENDENCY",
-                                 "status": "UNVERIFIABLE",
+                                 "status": "FAILED",
                                  "evidence": {"message": "A sessão compartilhada da conexão AWS não pôde ser criada; consulte a seção da conexão."}})
         return report
     if s3 is None or payload is None:
@@ -3972,10 +3974,6 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
         if sample:
             report["checks"].append(aws_permission_check("s3:GetObject", f"{bucket_arn}/{sample.object_key}",
                 f"Leitura para transferência (prefixo {prefix or '/'})", lambda sample=sample: get_one(sample)))
-        else:
-            report["checks"].append({"capability": f"Leitura para transferência (prefixo {prefix or '/'})", "permission": "s3:GetObject",
-                "resource": f"{bucket_arn}/{prefix}*", "method": "DIRECT_SAFE_PROBE", "status": "NOT_APPLICABLE",
-                "evidence": {"message": "Não há objeto descoberto neste prefixo para uma leitura de 1 byte."}})
     if versioned:
         report["checks"].append(aws_permission_check("s3:GetObjectVersion", f"{bucket_arn}/{versioned.object_key}",
             "Leitura de objetos versionados", lambda: get_one(versioned, versioned_read=True)))
@@ -9963,7 +9961,6 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
             Source.aws_connection_id == connection_id,
             Source.migration_project_id == project.id,
             Wave.planner_mode.in_(("PERMISSION_PREFLIGHT", "PERMISSION_OPERATIONAL")),
-            Wave.status != "FAILED",
         ).order_by(Wave.id.desc()).limit(1)) if connection_id is not None else None
         candidates = [(permission_restore_candidate(session, source), source) for source in grouped_sources]
         candidates = [(candidate, source) for candidate, source in candidates if candidate]
@@ -9987,6 +9984,7 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
                     "resource": f"wave #{existing_restore_test.id}",
                     "method": "BATCH_COMPLETION_REPORT", "status": "PASSED",
                     "evidence": {"message": "Job Batch executado e aceito; o manifesto produtivo foi usado pela AWS."},
+                    "validated_at": certified.created_at,
                     "scope": "CONNECTION", "scope_id": connection_id, "role": "MIGRATION",
                 },
                 {
@@ -9995,25 +9993,7 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
                     "resource": f"wave #{existing_restore_test.id}",
                     "method": "BATCH_COMPLETION_REPORT", "status": "PASSED",
                     "evidence": {"message": "O relatório Batch confirmou o restore aceito por objeto; a wave produtiva continua para disponibilidade e cópia OCI."},
-                    "scope": "CONNECTION", "scope_id": connection_id, "role": "BATCH_OPERATION",
-                },
-            ])
-        else:
-            connection_report["checks"].extend([
-                {
-                    "capability": "Submeter job Batch e delegar role (certificação operacional)",
-                    "permission": "iam:PassRole · s3control:CreateJob · s3:PutObject",
-                    "resource": "wave de certificação ainda não criada ou não aceita pela AWS",
-                    "method": "OPERATIONAL_CERTIFICATION", "status": "PENDING",
-                    "evidence": {"message": "Aguardando a certificação produtiva aprovada pelo operador."},
-                    "scope": "CONNECTION", "scope_id": connection_id, "role": "MIGRATION",
-                },
-                {
-                    "capability": "Executar restore Batch e processar manifesto/relatório",
-                    "permission": "s3:GetObject · s3:PutObject · s3:RestoreObject",
-                    "resource": "wave de certificação ainda não criada ou não aceita pela AWS",
-                    "method": "OPERATIONAL_CERTIFICATION", "status": "PENDING",
-                    "evidence": {"message": "Aguardando o job Batch ser aceito pela AWS."},
+                    "validated_at": certified.created_at,
                     "scope": "CONNECTION", "scope_id": connection_id, "role": "BATCH_OPERATION",
                 },
             ])
@@ -10029,11 +10009,20 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
                     check["role"] = "BATCH_OPERATION"
         reports.extend(source_reports)
     checks = [check for report in connection_reports + reports for check in report["checks"]]
+    report_generated_at = utcnow()
+    for check in checks:
+        check.setdefault("validated_at", report_generated_at)
     counts = {status: sum(check["status"] == status for check in checks)
-              for status in ("PASSED", "FAILED", "UNVERIFIABLE", "PENDING", "NOT_APPLICABLE")}
+              for status in ("PASSED", "FAILED")}
+    operational_certification_complete = bool(connection_reports) and all(any(
+        check.get("method") == "BATCH_COMPLETION_REPORT" and check.get("role") == "BATCH_OPERATION"
+        for check in connection_report["checks"]
+    ) for connection_report in connection_reports)
     return {
-        "project_id": project.id, "project_name": project.name, "generated_at": utcnow(),
-        "safe_no_write": True, "ready": bool(sources) and counts["FAILED"] == 0 and counts["UNVERIFIABLE"] == 0 and counts["PENDING"] == 0,
+        "project_id": project.id, "project_name": project.name, "generated_at": report_generated_at,
+        "safe_no_write": True,
+        "ready": bool(sources) and counts["FAILED"] == 0 and operational_certification_complete,
+        "operational_certification_complete": operational_certification_complete,
         "counts": counts, "connections": connection_reports, "sources": reports,
         "note": ("A role e o bucket de controle são avaliados uma vez por conexão AWS. Cada source testa seu bucket, "
                  "prefixos e uma leitura real de até 1 byte. A certificação operacional cria uma "
@@ -10269,9 +10258,14 @@ def get_migration_project_aws_permissions_report(project_id: int,
     if stored is None:
         raise HTTPException(status_code=404, detail="No AWS permission report has been generated for this project")
     try:
-        return json.loads(stored.report_json)
+        report = json.loads(stored.report_json)
     except (TypeError, ValueError) as error:
         raise HTTPException(status_code=500, detail="Stored AWS permission report is unreadable") from error
+    checks = [check for section in (report.get("connections") or []) + (report.get("sources") or [])
+              for check in section.get("checks") or []]
+    if any(check.get("status") not in {"PASSED", "FAILED"} or not check.get("validated_at") for check in checks):
+        raise HTTPException(status_code=404, detail="The previous AWS permission report must be revalidated")
+    return report
 
 
 @app.post("/api/migration-projects/{project_id}/aws-permissions-report")
@@ -10286,7 +10280,7 @@ def validate_migration_project_aws_permissions(project_id: int,
     record_event(
         session, "PROJECT_AWS_PERMISSION_PREFLIGHT",
         (f"AWS permission preflight completed for project '{project.name}': {len(sources)} source(s), "
-         f"{counts['PASSED']} passed, {counts['FAILED']} failed, {counts['UNVERIFIABLE']} unverifiable."),
+         f"{counts['PASSED']} passed, {counts['FAILED']} failed."),
         migration_project_id=project.id,
     )
     session.commit()
