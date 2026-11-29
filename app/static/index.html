@@ -2241,6 +2241,11 @@ refreshAll();
      and column-aligned with the installed revision. */
   #console-update-status .console-update-revision{display:inline-flex;align-self:baseline;justify-self:start;align-items:baseline;justify-content:flex-start;margin:0!important;min-height:0!important;height:auto!important;padding:0!important;border:0!important;background:transparent!important;font:inherit!important;line-height:1.35!important;cursor:pointer}
   #console-update-status .console-update-revision>code{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace!important;font-size:inherit!important;font-weight:inherit!important;font-variant-ligatures:none;line-height:1.35!important}
+  /* Persistent notices participate in document flow. They never cover menus,
+     dialogs or the controls an operator is currently using. */
+  .console-update-failure-banner,.console-admin-mfa-alert{position:relative!important;z-index:1!important;width:100vw!important;margin:0 calc(50% - 50vw)!important;padding:.8rem max(1.4rem,calc((100vw - 1440px)/2 + 2rem))!important;border:0!important;border-bottom:1px solid #f87171!important;border-radius:0!important;background:#991b1b!important;color:#fff!important;box-shadow:none!important}
+  .console-update-failure-banner{text-align:center;font-weight:700}.console-admin-mfa-alert{display:flex;align-items:center;justify-content:space-between;gap:.75rem;font-weight:800}
+  body.modal-open #alerts,body.modal-open #notification-stack,body.modal-open .console-update-failure-banner,body.modal-open .console-admin-mfa-alert{visibility:hidden;pointer-events:none}
 </style>
 <script>
   // This navigation entry is deliberately independent from console-auth-ui:
