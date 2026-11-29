@@ -10126,9 +10126,10 @@ def project_aws_permission_templates(session: Session, project: MigrationProject
                                      for arn in _policy_object_arns(f"arn:aws:s3:::{bucket}", prefixes)})
         control_bucket = secret["control_bucket"]
         control_arn = f"arn:aws:s3:::{control_bucket}"
-        control_prefixes = sorted({f"raijin/connections/{connection.id}/sources/{source.id}/"
-                                   for source in connection_sources})
-        control_object_arns = _policy_object_arns(control_arn, control_prefixes)
+        # Control buckets are dedicated to Raijin. Keep the operational keys
+        # segregated by connection/source, but do not require IAM edits whenever
+        # a source is added, archived, or receives a new internal identifier.
+        control_object_arns = [f"{control_arn}/*"]
 
         statements: list[dict] = []
         if role == "MIGRATION":
@@ -10150,9 +10151,8 @@ def project_aws_permission_templates(session: Session, project: MigrationProject
                  "Action": ["s3:GetObject", "s3:GetObjectVersion"], "Resource": source_object_arns},
                 {"Sid": "RaijinMigrationControlBucketLocation", "Effect": "Allow",
                  "Action": "s3:GetBucketLocation", "Resource": control_arn},
-                {"Sid": "RaijinMigrationListControlPrefix", "Effect": "Allow",
-                 "Action": "s3:ListBucket", "Resource": control_arn,
-                 "Condition": {"StringLike": {"s3:prefix": sorted({value for prefix in control_prefixes for value in (prefix, f"{prefix}*")})}}},
+                {"Sid": "RaijinMigrationListControlBucket", "Effect": "Allow",
+                 "Action": "s3:ListBucket", "Resource": control_arn},
                 {"Sid": "RaijinMigrationControlObjects", "Effect": "Allow",
                  "Action": ["s3:GetObject", "s3:PutObject"], "Resource": control_object_arns},
                 {"Sid": "RaijinMigrationCreateBatchRestore", "Effect": "Allow",
@@ -10207,7 +10207,6 @@ def aws_connection_permission_template(session: Session, connection: AwsConnecti
             "DUMMY-REPLACE-WITH-SOURCE-BUCKET-02": ["DUMMY-REPLACE-WITH-PREFIX-02/"],
             "DUMMY-REPLACE-WITH-SOURCE-BUCKET-03": [""],
         }
-        control_prefixes = ["raijin/connections/CONNECTION_ID/sources/SOURCE_ID/"]
     else:
         source_scopes: dict[str, list[str]] = {}
         for source in sources:
@@ -10216,7 +10215,6 @@ def aws_connection_permission_template(session: Session, connection: AwsConnecti
             bucket: sorted({str(prefix or "").strip().lstrip("/") for prefix in prefixes}) or [""]
             for bucket, prefixes in source_scopes.items()
         }
-        control_prefixes = sorted({f"raijin/connections/{connection.id}/sources/{source.id}/" for source in sources})
     try:
         secret = aws_secret_payload(connection.secret_ocid)
     except Exception as error:
@@ -10230,7 +10228,9 @@ def aws_connection_permission_template(session: Session, connection: AwsConnecti
                                  for arn in _policy_object_arns(f"arn:aws:s3:::{bucket}", prefixes)})
     control_bucket = secret["control_bucket"]
     control_arn = f"arn:aws:s3:::{control_bucket}"
-    control_object_arns = _policy_object_arns(control_arn, control_prefixes)
+    # The control bucket is exclusive to Raijin. Paths remain segregated in
+    # storage, while this role policy deliberately covers the whole bucket.
+    control_object_arns = [f"{control_arn}/*"]
     statements: list[dict] = []
     if role == "MIGRATION":
         statements.append({"Sid": "RaijinMigrationSourceBucketLocation", "Effect": "Allow",
@@ -10247,9 +10247,8 @@ def aws_connection_permission_template(session: Session, connection: AwsConnecti
              "Action": ["s3:GetObject", "s3:GetObjectVersion"], "Resource": source_object_arns},
             {"Sid": "RaijinMigrationControlBucketLocation", "Effect": "Allow",
              "Action": "s3:GetBucketLocation", "Resource": control_arn},
-            {"Sid": "RaijinMigrationListControlPrefix", "Effect": "Allow", "Action": "s3:ListBucket",
-             "Resource": control_arn,
-             "Condition": {"StringLike": {"s3:prefix": sorted({value for prefix in control_prefixes for value in (prefix, f"{prefix}*")})}}},
+            {"Sid": "RaijinMigrationListControlBucket", "Effect": "Allow", "Action": "s3:ListBucket",
+             "Resource": control_arn},
             {"Sid": "RaijinMigrationControlObjects", "Effect": "Allow",
              "Action": ["s3:GetObject", "s3:PutObject"], "Resource": control_object_arns},
             {"Sid": "RaijinMigrationCreateBatchRestore", "Effect": "Allow",
