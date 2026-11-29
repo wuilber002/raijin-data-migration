@@ -4022,6 +4022,8 @@ def project_connection_aws_permission_report(connection: AwsConnection, sources:
         return report, None, None, None
     control_bucket = payload["control_bucket"]
     control_arn = f"arn:aws:s3:::{control_bucket}"
+    report["checks"].append(aws_permission_check("s3:GetBucketLocation", control_arn,
+        "Região do bucket de controle", lambda: s3.get_bucket_location(Bucket=control_bucket)))
     report["checks"].append(aws_permission_check("s3:ListBucket", control_arn,
         "Listar manifestos e relatórios do Batch", lambda: s3.list_objects_v2(Bucket=control_bucket, Prefix="raijin/", MaxKeys=1)))
     return report, s3, None, payload
