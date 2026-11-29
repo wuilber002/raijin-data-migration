@@ -1898,9 +1898,10 @@ def test_aws_connection_actions_are_compact_and_region_never_wraps():
     assert "action('💰','Tarifas'" in page
     assert "action('🔄','Sincronizar Secret'" in page
     assert "action('📋','Pré-check'" in page
+    assert "action('📄','Templates de permissões das roles'" in page
     assert "c.sources?'🗄️':'🗑️'" in page
     assert "limits.textContent='🎚️'" in page
-    assert ".aws-connection-actions{display:flex;align-items:center;gap:.42rem" in page
+    assert ".aws-connection-actions{display:flex;align-items:center;gap:.28rem" in page
     assert ".aws-connection-action{display:inline-flex!important" in page
     assert '#aws-connections th:nth-child(3),#aws-connections td:nth-child(3){min-width:92px;white-space:nowrap}' in page
 
