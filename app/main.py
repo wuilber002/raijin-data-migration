@@ -3974,6 +3974,18 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
         if sample:
             report["checks"].append(aws_permission_check("s3:GetObject", f"{bucket_arn}/{sample.object_key}",
                 f"Leitura para transferência (prefixo {prefix or '/'})", lambda sample=sample: get_one(sample)))
+        else:
+            object_scope = f"{bucket_arn}/{prefix}*" if prefix else f"{bucket_arn}/*"
+            report["checks"].append({
+                "capability": f"Leitura para transferência (prefixo {prefix or '/'})",
+                "permission": "s3:GetObject", "resource": object_scope,
+                "method": "NO_SAFE_OBJECT_SAMPLE", "status": "UNKNOWN", "validated_at": None,
+                "evidence": {"message": (
+                    "Nenhum objeto foi encontrado no discovery deste escopo. A permissão é necessária para "
+                    "a source, mas o Raijin não inventa uma chave para testar GetObject; execute novo discovery "
+                    "quando houver um objeto para obter uma evidência real."
+                )},
+            })
     if versioned:
         report["checks"].append(aws_permission_check("s3:GetObjectVersion", f"{bucket_arn}/{versioned.object_key}",
             "Leitura de objetos versionados", lambda: get_one(versioned, versioned_read=True)))
@@ -10016,7 +10028,7 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
     for check in checks:
         check.setdefault("validated_at", report_generated_at)
     counts = {status: sum(check["status"] == status for check in checks)
-              for status in ("PASSED", "FAILED")}
+              for status in ("PASSED", "FAILED", "UNKNOWN")}
     operational_certification_complete = bool(connection_reports) and all(any(
         check.get("method") == "BATCH_COMPLETION_REPORT" and check.get("role") == "BATCH_OPERATION"
         for check in connection_report["checks"]
@@ -10024,7 +10036,7 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
     return {
         "project_id": project.id, "project_name": project.name, "generated_at": report_generated_at,
         "safe_no_write": True,
-        "ready": bool(sources) and counts["FAILED"] == 0 and operational_certification_complete,
+        "ready": bool(sources) and counts["FAILED"] == 0 and counts["UNKNOWN"] == 0 and operational_certification_complete,
         "operational_certification_complete": operational_certification_complete,
         "counts": counts, "connections": connection_reports, "sources": reports,
         "note": ("A role e o bucket de controle são avaliados uma vez por conexão AWS. Cada source testa seu bucket, "
@@ -10266,7 +10278,8 @@ def get_migration_project_aws_permissions_report(project_id: int,
         raise HTTPException(status_code=500, detail="Stored AWS permission report is unreadable") from error
     checks = [check for section in (report.get("connections") or []) + (report.get("sources") or [])
               for check in section.get("checks") or []]
-    if any(check.get("status") not in {"PASSED", "FAILED"} or not check.get("validated_at") for check in checks):
+    if any(check.get("status") not in {"PASSED", "FAILED", "UNKNOWN"} or
+           (check.get("status") != "UNKNOWN" and not check.get("validated_at")) for check in checks):
         raise HTTPException(status_code=404, detail="The previous AWS permission report must be revalidated")
     # The direct probes are a durable snapshot, but a real Batch certification
     # keeps progressing after that snapshot was stored.  Refresh only this
