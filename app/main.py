@@ -9968,8 +9968,8 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
         candidates = [(candidate, source) for candidate, source in candidates if candidate]
         selected_candidate = min(candidates, key=lambda item: (item[0].size_bytes, item[0].object_key)) if candidates else None
         connection_report["restore_test"] = (
-            {"existing_wave_id": existing_restore_test.id, "source_id": existing_restore_test.source_id,
-             "status": existing_restore_test.status}
+            {"existing_wave_id": existing_restore_test.id, "wave_name": existing_restore_test.name,
+             "source_id": existing_restore_test.source_id, "status": existing_restore_test.status}
             if existing_restore_test else (
                 {**permission_restore_candidate_summary(session, selected_candidate[1]), "source_id": selected_candidate[1].id}
                 if selected_candidate else None
@@ -10283,7 +10283,8 @@ def get_migration_project_aws_permissions_report(project_id: int,
         ).order_by(Wave.id.desc()).limit(1))
         if wave is not None:
             connection_report["restore_test"] = {
-                "existing_wave_id": wave.id, "source_id": wave.source_id, "status": wave.status,
+                "existing_wave_id": wave.id, "wave_name": wave.name,
+                "source_id": wave.source_id, "status": wave.status,
             }
     return report
 
