@@ -10038,6 +10038,126 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
     }
 
 
+def _policy_object_arns(bucket_arn: str, prefixes: list[str]) -> list[str]:
+    """Return the least-broad object ARNs that cover the configured source prefixes."""
+    return sorted({f"{bucket_arn}/{prefix}*" if prefix else f"{bucket_arn}/*" for prefix in prefixes})
+
+
+def _policy_list_prefixes(prefixes: list[str]) -> list[str] | None:
+    """Build an S3 ListBucket prefix condition, unless the source covers the whole bucket."""
+    if any(not prefix for prefix in prefixes):
+        return None
+    return sorted({value for prefix in prefixes for value in (prefix, f"{prefix}*")})
+
+
+def project_aws_permission_templates(session: Session, project: MigrationProject, role: str) -> dict:
+    """Generate reviewable least-privilege IAM policies from the project's active sources.
+
+    The result deliberately contains one policy per AWS connection: IAM roles,
+    account IDs and control buckets are connection-scoped, even when a project
+    happens to use several AWS accounts.
+    """
+    sources = list(session.scalars(select(Source).where(
+        Source.migration_project_id == project.id, Source.archived_at.is_(None)
+    ).order_by(Source.name, Source.id)))
+    grouped: dict[int, list[Source]] = {}
+    for source in sources:
+        if source.aws_connection_id is not None:
+            grouped.setdefault(source.aws_connection_id, []).append(source)
+    if not grouped:
+        raise HTTPException(status_code=422, detail="The project has no active source with an AWS connection")
+
+    templates: list[dict] = []
+    for connection_id, connection_sources in grouped.items():
+        connection = connection_sources[0].aws_connection
+        if connection is None:
+            continue
+        try:
+            secret = aws_secret_payload(connection.secret_ocid)
+        except Exception as error:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Unable to generate the {role} template for AWS connection '{connection.label}': "
+                       f"{safe_aws_secret_validation_summary(error)}",
+            ) from error
+
+        source_scopes: dict[str, list[str]] = {}
+        for source in connection_sources:
+            source_scopes.setdefault(source.s3_bucket, []).extend(source_prefix_values(source))
+        # Sources in one project can intentionally overlap.  A policy template
+        # must represent their union, not reject that valid project topology.
+        source_scopes = {
+            bucket: sorted({str(prefix or "").strip().lstrip("/") for prefix in prefixes}) or [""]
+            for bucket, prefixes in source_scopes.items()
+        }
+        source_bucket_arns = [f"arn:aws:s3:::{bucket}" for bucket in sorted(source_scopes)]
+        source_object_arns = sorted({arn for bucket, prefixes in source_scopes.items()
+                                     for arn in _policy_object_arns(f"arn:aws:s3:::{bucket}", prefixes)})
+        control_bucket = secret["control_bucket"]
+        control_arn = f"arn:aws:s3:::{control_bucket}"
+        control_prefixes = sorted({f"raijin/connections/{connection.id}/sources/{source.id}/"
+                                   for source in connection_sources})
+        control_object_arns = _policy_object_arns(control_arn, control_prefixes)
+
+        statements: list[dict] = []
+        if role == "MIGRATION":
+            statements.append({
+                "Sid": "RaijinMigrationSourceBucketLocation",
+                "Effect": "Allow", "Action": "s3:GetBucketLocation", "Resource": source_bucket_arns,
+            })
+            for bucket, prefixes in sorted(source_scopes.items()):
+                statement = {
+                    "Sid": f"RaijinMigrationList{len(statements) + 1}",
+                    "Effect": "Allow", "Action": "s3:ListBucket", "Resource": f"arn:aws:s3:::{bucket}",
+                }
+                allowed_prefixes = _policy_list_prefixes(prefixes)
+                if allowed_prefixes:
+                    statement["Condition"] = {"StringLike": {"s3:prefix": allowed_prefixes}}
+                statements.append(statement)
+            statements.extend([
+                {"Sid": "RaijinMigrationReadSourceObjects", "Effect": "Allow",
+                 "Action": ["s3:GetObject", "s3:GetObjectVersion"], "Resource": source_object_arns},
+                {"Sid": "RaijinMigrationControlBucketLocation", "Effect": "Allow",
+                 "Action": "s3:GetBucketLocation", "Resource": control_arn},
+                {"Sid": "RaijinMigrationListControlPrefix", "Effect": "Allow",
+                 "Action": "s3:ListBucket", "Resource": control_arn,
+                 "Condition": {"StringLike": {"s3:prefix": sorted({value for prefix in control_prefixes for value in (prefix, f"{prefix}*")})}}},
+                {"Sid": "RaijinMigrationControlObjects", "Effect": "Allow",
+                 "Action": ["s3:GetObject", "s3:PutObject"], "Resource": control_object_arns},
+                {"Sid": "RaijinMigrationCreateBatchRestore", "Effect": "Allow",
+                 "Action": "s3control:CreateJob", "Resource": "*"},
+                {"Sid": "RaijinMigrationPassBatchRole", "Effect": "Allow", "Action": "iam:PassRole",
+                 "Resource": secret["batch_operations_role_arn"],
+                 "Condition": {"StringEquals": {"iam:PassedToService": "s3.amazonaws.com"}}},
+            ])
+            target_role_arn = secret["migration_role_arn"]
+        else:
+            statements.extend([
+                {"Sid": "RaijinBatchRestoreSourceObjects", "Effect": "Allow",
+                 "Action": "s3:RestoreObject", "Resource": source_object_arns},
+                {"Sid": "RaijinBatchReadManifestsAndWriteReports", "Effect": "Allow",
+                 "Action": ["s3:GetObject", "s3:PutObject"], "Resource": control_object_arns},
+            ])
+            target_role_arn = secret["batch_operations_role_arn"]
+        templates.append({
+            "connection_id": connection.id,
+            "connection_label": connection.label,
+            "aws_account_id": connection.aws_account_id,
+            "target_role_arn": target_role_arn,
+            "control_bucket": control_bucket,
+            "source_buckets": sorted(source_scopes),
+            "policy": {"Version": "2012-10-17", "Statement": statements},
+        })
+    return {
+        "format": "raijin-aws-permission-policy-templates-v1",
+        "generated_at": utcnow(), "project_id": project.id, "project_name": project.name,
+        "role": role, "templates": templates,
+        "note": ("Apply each policy only to its listed target role. The policies are generated from the active "
+                 "buckets and prefixes registered in this project; review organization SCPs, bucket policies and "
+                 "KMS permissions separately when applicable."),
+    }
+
+
 def persist_project_aws_permission_report(session: Session, report: dict) -> None:
     stored = session.get(ProjectAwsPermissionReport, report["project_id"])
     if stored is None:
@@ -10077,6 +10197,15 @@ def validate_migration_project_aws_permissions(project_id: int,
     )
     session.commit()
     return report
+
+
+@app.get("/api/migration-projects/{project_id}/aws-permissions-template")
+def get_migration_project_aws_permission_template(project_id: int,
+                                                   role: str = Query(pattern="^(MIGRATION|BATCH_OPERATION)$"),
+                                                   session: Session = Depends(get_session)) -> dict:
+    """Download-ready IAM policy templates for the roles used by this project."""
+    project = migration_project_or_404(session, project_id)
+    return project_aws_permission_templates(session, project, role)
 
 
 @app.post("/api/migration-projects/{project_id}/aws-permissions-report/retry")
