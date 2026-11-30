@@ -41,6 +41,40 @@ def test_release_manifest_declares_current_production_schema_revision():
     }
 
 
+def test_v15_backfills_latest_permission_report_once_and_keeps_old_snapshot():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    with engine.begin() as connection:
+        connection.execute(text(
+            "CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY, "
+            "applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, description TEXT NOT NULL, checksum VARCHAR(64))"
+        ))
+        connection.execute(text(
+            "CREATE TABLE project_aws_permission_reports (project_id INTEGER PRIMARY KEY, "
+            "report_json TEXT NOT NULL, generated_at TIMESTAMP NOT NULL)"
+        ))
+        connection.execute(text(
+            "INSERT INTO project_aws_permission_reports (project_id, report_json, generated_at) "
+            "VALUES (:project_id, :report_json, :generated_at)"
+        ), {"project_id": 7, "report_json": json.dumps({"project_id": 7, "counts": {"PASSED": 1}}),
+            "generated_at": "2026-11-29 12:00:00"})
+        for version in range(1, 15):
+            connection.execute(text(
+                "INSERT INTO raijin_schema_revisions (version, description, checksum) "
+                "VALUES (:version, :description, :checksum)"
+            ), {"version": version, "description": MIGRATION_DESCRIPTIONS[version],
+                "checksum": migration_checksum(version, MIGRATION_DESCRIPTIONS[version])})
+    assert migrate(engine, Base.metadata) == 15
+    assert migrate(engine, Base.metadata) == 15
+    with engine.connect() as connection:
+        rows = connection.execute(text(
+            "SELECT project_id, report_json, generated_at FROM project_aws_permission_report_runs"
+        )).all()
+        assert len(rows) == 1
+        assert rows[0][0] == 7
+        assert json.loads(rows[0][1])["counts"]["PASSED"] == 1
+        assert str(rows[0][2]).startswith("2026-11-29 12:00:00")
+
+
 def test_production_schema_checksum_detects_history_tampering():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     migrate(engine, MetaData())

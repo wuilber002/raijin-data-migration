@@ -2444,6 +2444,42 @@ const loadAwsConnectionsWithProfiles=loadAwsConnections;loadAwsConnections=async
     document.addEventListener('click',async event=>{const link=event.target.closest?.('[data-discovery-queue-link]');if(!link)return;event.preventDefault();const jobId=Number(link.dataset.discoveryJobId);if(!jobId)return;focusedDiscoveryJobId=jobId;closeModal('#project-aws-permissions-modal');showView('queue');await loadDiscoveryQueue(jobId)});
     document.addEventListener('click',async event=>{const button=event.target.closest?.('[data-permission-certification-wave]');if(!button)return;event.preventDefault();const sourceId=button.dataset.sourceId;if(!sourceId)return say('A source da wave de certificação não está disponível.',true);const sourceSelect=$('#source-select');selectedSource=String(sourceId);sourceSelect.value=selectedSource;closeModal('#project-aws-permissions-modal');await selectSource();say(`Acompanhando a wave de certificação #${button.dataset.waveId} na source selecionada.`,false)});
     awsPermissionReportCsv=report=>{const quote=value=>`"${String(value??'').replace(/"/g,'""')}"`,rows=[['Escopo','Origem','Role','Capacidade','Permissão','Recurso','Método','Resultado','Última validação','Código AWS','HTTP','Evidência AWS']],evidenceText=evidence=>[evidence?.aws_code&&`AWS: ${evidence.aws_code}`,evidence?.http_status&&`HTTP ${evidence.http_status}`,evidence?.message].filter(Boolean).join(' · '),append=(scope,origin,checks)=>(checks||[]).forEach(check=>{const evidence=check.evidence||{};rows.push([scope,origin,check.role||'',check.capability||'',check.permission||'',check.resource||'',check.method||'',check.status||'',check.validated_at?new Date(check.validated_at).toLocaleString(raijinLocale()):'',evidence.aws_code||'',evidence.http_status||'',evidenceText(evidence)])});(report.connections||[]).forEach(connection=>append('CONEXÃO AWS',connection.connection_label||'',connection.checks));(report.sources||[]).forEach(source=>append('SOURCE',`${source.source_name||''} · ${source.region||''}`,source.checks));return '\ufeff'+rows.map(row=>row.map(quote).join(';')).join('\r\n')};
+    let permissionReportHistoryRender=0;
+    const openAwsPermissionReportWithHistory=openAwsPermissionReport;
+    openAwsPermissionReport=report=>{
+      openAwsPermissionReportWithHistory(report);
+      const projectId=String(report.project_id||selected()),render=++permissionReportHistoryRender;
+      const content=$('#project-aws-permissions-content'),bar=document.createElement('div');
+      bar.className='modal-header-actions';bar.style.cssText='margin:.55rem 0;flex-wrap:wrap';
+      bar.innerHTML='<label for="permission-report-history">Execução</label><select id="permission-report-history" aria-label="Histórico de validações AWS"><option value="">Relatório atual</option></select><button type="button" class="secondary" id="permission-report-history-more" hidden>Carregar anteriores</button><button type="button" class="secondary" id="permission-report-download-json">Baixar JSON</button>';
+      content.prepend(bar);
+      if(report.historical){
+        content.insertAdjacentHTML('afterbegin','<p class="hint">Execução histórica: evidência preservada no momento da validação. Para testar novamente, abra o relatório atual.</p>');
+        content.querySelectorAll('[data-permission-run],[data-permission-retry],[data-connection-restore-test],.permission-tiering-probe button').forEach(button=>{button.disabled=true;button.title='Execução histórica: abra o relatório atual para executar testes'});
+      }
+      $('#permission-report-download-json').onclick=()=>{const blob=new Blob([JSON.stringify(report,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`raijin-${String(report.project_name||'project').replace(/[^A-Za-z0-9_-]+/g,'-')}-aws-permissions-${report.report_run_id||'atual'}.json`;link.click();URL.revokeObjectURL(url)};
+      const choice=$('#permission-report-history'),more=$('#permission-report-history-more');
+      if(report.historical&&report.report_run_id){const option=document.createElement('option');option.value=String(report.report_run_id);option.textContent=`#${report.report_run_id} · ${new Date(report.generated_at).toLocaleString(raijinLocale())}`;choice.append(option);choice.value=option.value}
+      const loadRuns=async beforeId=>{
+        try{
+          const query=beforeId?`?limit=100&before_id=${beforeId}`:'?limit=100';
+          const data=await api(`/api/migration-projects/${projectId}/aws-permissions-report/runs${query}`);
+          if(render!==permissionReportHistoryRender||projectId!==String(selected()))return;
+          for(const item of data.items||[]){if([...choice.options].some(option=>option.value===String(item.id)))continue;const option=document.createElement('option');option.value=String(item.id);option.textContent=`#${item.id} · ${new Date(item.generated_at).toLocaleString(raijinLocale())}`;choice.append(option)}
+          choice.value=report.historical?String(report.report_run_id):'';
+          more.hidden=!data.next_before_id;more.onclick=()=>loadRuns(data.next_before_id);
+        }catch(error){if(render===permissionReportHistoryRender)say(`Histórico de permissões AWS: ${error.message}`,true)}
+      };
+      choice.onchange=async()=>{
+        choice.disabled=true;
+        try{
+          const endpoint=choice.value?`/runs/${choice.value}`:'';
+          const snapshot=await api(`/api/migration-projects/${projectId}/aws-permissions-report${endpoint}`);
+          if(render===permissionReportHistoryRender&&projectId===String(selected()))openAwsPermissionReport(snapshot);
+        }catch(error){say(`Abrir execução de permissões AWS: ${error.message}`,true);choice.disabled=false}
+      };
+      loadRuns();
+    };
     new MutationObserver(()=>{awsPermissionsButton.disabled=!selected()}).observe(summary,{childList:true,subtree:true});
     async function load(){projectListReadController?.abort();const controller=new AbortController();projectListReadController=controller;let projects;try{projects=await api('/api/migration-projects',{signal:controller.signal})}catch(error){if(controller.signal.aborted||error.name==='AbortError')return;throw error}if(controller.signal.aborted)return;const available=projects.filter(p=>p.status!=='ARCHIVED');if(projectId&&!available.some(p=>String(p.id)===projectId)){projectId='';window.raijinSelectedProjectId='';persistProjectSelection('')}select.innerHTML='<option value="">Selecione um projeto</option>'+available.map(p=>`<option value="${p.id}">${escape(p.name)} — ${escape(p.status)}</option>`).join('');select.value=projectId;const currentProjectId=selected();await show();if(controller.signal.aborted||currentProjectId!==selected())return;ensureProjectStateHelp(summary);enhanceProjectDelivery()}
     select.addEventListener('change',async()=>{projectId=select.value;window.raijinSelectedProjectId=projectId;window.raijinSelectedProjectName=select.selectedOptions[0]?.textContent?.split(' — ')[0]||'';document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId}}));await show()});

@@ -475,6 +475,17 @@ class ProjectAwsPermissionReport(Base):
     generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+class ProjectAwsPermissionReportRun(Base):
+    """Immutable snapshot of one explicit permission validation execution."""
+    __tablename__ = "project_aws_permission_report_runs"
+    __table_args__ = (Index("ix_permission_report_runs_project_created", "project_id", "generated_at", "id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("migration_projects.id", ondelete="CASCADE"))
+    report_json: Mapped[str] = mapped_column(Text)
+    generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class ProjectSchedulerState(Base):
     """Durable, small fairness memory for the shared physical lane.
 
@@ -11079,19 +11090,21 @@ def persist_project_aws_permission_report(session: Session, report: dict) -> Non
     if stored is None:
         stored = ProjectAwsPermissionReport(project_id=report["project_id"], report_json="{}")
         session.add(stored)
-    stored.report_json = json.dumps(jsonable_encoder(report), sort_keys=True, separators=(",", ":"))
-    stored.generated_at = utcnow()
+    generated_at = utcnow()
+    run = ProjectAwsPermissionReportRun(project_id=report["project_id"], report_json="{}",
+                                        generated_at=generated_at)
+    session.add(run)
+    session.flush()
+    report["report_run_id"] = run.id
+    snapshot = json.dumps(jsonable_encoder(report), sort_keys=True, separators=(",", ":"))
+    stored.report_json = snapshot
+    stored.generated_at = generated_at
+    run.report_json = snapshot
 
 
-@app.get("/api/migration-projects/{project_id}/aws-permissions-report")
-def get_migration_project_aws_permissions_report(project_id: int,
-                                                 session: Session = Depends(get_session)) -> dict:
-    project = migration_project_or_404(session, project_id)
-    stored = session.get(ProjectAwsPermissionReport, project_id)
-    if stored is None:
-        raise HTTPException(status_code=404, detail="No AWS permission report has been generated for this project")
+def read_project_aws_permission_snapshot(raw: str) -> dict:
     try:
-        report = json.loads(stored.report_json)
+        report = json.loads(raw)
     except (TypeError, ValueError) as error:
         raise HTTPException(status_code=500, detail="Stored AWS permission report is unreadable") from error
     checks = [check for section in (report.get("connections") or []) + (report.get("sources") or [])
@@ -11099,9 +11112,6 @@ def get_migration_project_aws_permissions_report(project_id: int,
     for check in checks:
         evidence = check.get("evidence")
         if isinstance(evidence, dict) and "message" in evidence and "exception" in evidence:
-            # Old snapshots predate bounded AWS evidence. Sanitize on every
-            # read, including the JSON used by the browser's CSV export,
-            # without rewriting historical rows during this GET.
             check["evidence"] = bounded_aws_permission_evidence(
                 exception=evidence.get("exception"), status=evidence.get("http_status"),
                 raw_code=evidence.get("aws_code"), raw_message=evidence.get("message"),
@@ -11111,6 +11121,17 @@ def get_migration_project_aws_permissions_report(project_id: int,
     if any(check.get("status") not in {"PASSED", "FAILED", "UNKNOWN"} or
            (check.get("status") != "UNKNOWN" and not check.get("validated_at")) for check in checks):
         raise HTTPException(status_code=404, detail="The previous AWS permission report must be revalidated")
+    return report
+
+
+@app.get("/api/migration-projects/{project_id}/aws-permissions-report")
+def get_migration_project_aws_permissions_report(project_id: int,
+                                                 session: Session = Depends(get_session)) -> dict:
+    project = migration_project_or_404(session, project_id)
+    stored = session.get(ProjectAwsPermissionReport, project_id)
+    if stored is None:
+        raise HTTPException(status_code=404, detail="No AWS permission report has been generated for this project")
+    report = read_project_aws_permission_snapshot(stored.report_json)
     # The direct probes are a durable snapshot, but a real Batch certification
     # keeps progressing after that snapshot was stored.  Refresh only this
     # lightweight operational reference so reopening the report always points
@@ -11133,6 +11154,40 @@ def get_migration_project_aws_permissions_report(project_id: int,
         connection_report["intelligent_tiering_archive_probe"] = intelligent_tiering_archive_probe_summary(
             session, project, connection_id
         )
+    return report
+
+
+@app.get("/api/migration-projects/{project_id}/aws-permissions-report/runs")
+def list_migration_project_aws_permission_report_runs(
+    project_id: int, limit: int = Query(default=20, ge=1, le=100),
+    before_id: int | None = Query(default=None, ge=1), session: Session = Depends(get_session),
+) -> dict:
+    migration_project_or_404(session, project_id)
+    query = select(ProjectAwsPermissionReportRun.id, ProjectAwsPermissionReportRun.generated_at).where(
+        ProjectAwsPermissionReportRun.project_id == project_id)
+    if before_id is not None:
+        query = query.where(ProjectAwsPermissionReportRun.id < before_id)
+    rows = session.execute(query.order_by(ProjectAwsPermissionReportRun.id.desc()).limit(limit + 1)).all()
+    return {
+        "items": [{"id": run_id, "generated_at": generated_at} for run_id, generated_at in rows[:limit]],
+        "next_before_id": rows[limit - 1][0] if len(rows) > limit else None,
+    }
+
+
+@app.get("/api/migration-projects/{project_id}/aws-permissions-report/runs/{run_id}")
+def get_migration_project_aws_permission_report_run(
+    project_id: int, run_id: int, session: Session = Depends(get_session),
+) -> dict:
+    migration_project_or_404(session, project_id)
+    run = session.scalar(select(ProjectAwsPermissionReportRun).where(
+        ProjectAwsPermissionReportRun.id == run_id,
+        ProjectAwsPermissionReportRun.project_id == project_id,
+    ))
+    if run is None:
+        raise HTTPException(status_code=404, detail="AWS permission report execution not found")
+    report = read_project_aws_permission_snapshot(run.report_json)
+    report["report_run_id"] = run.id
+    report["historical"] = True
     return report
 
 

@@ -3599,6 +3599,41 @@ def test_historical_permission_report_redacts_provider_text_on_read():
         assert "private-value" in session.get(main.ProjectAwsPermissionReport, project.id).report_json
 
 
+def test_permission_report_runs_keep_prior_snapshot_and_scope_history_to_project():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        first_project = MigrationProject(name="permission-history-one")
+        other_project = MigrationProject(name="permission-history-two")
+        session.add_all([first_project, other_project])
+        session.flush()
+        first = {"project_id": first_project.id, "connections": [], "sources": [],
+                 "counts": {"PASSED": 1, "FAILED": 0}}
+        main.persist_project_aws_permission_report(session, first)
+        first_run_id = first["report_run_id"]
+        second = {"project_id": first_project.id, "connections": [], "sources": [],
+                  "counts": {"PASSED": 2, "FAILED": 0}}
+        main.persist_project_aws_permission_report(session, second)
+        main.persist_project_aws_permission_report(session, {
+            "project_id": other_project.id, "connections": [], "sources": [], "counts": {"PASSED": 0},
+        })
+        session.commit()
+
+        listed = main.list_migration_project_aws_permission_report_runs(first_project.id, 20, None, session)
+        assert [item["id"] for item in listed["items"]] == [second["report_run_id"], first_run_id]
+        assert main.get_migration_project_aws_permission_report_run(
+            first_project.id, first_run_id, session)["counts"]["PASSED"] == 1
+        assert main.get_migration_project_aws_permission_report_run(
+            first_project.id, first_run_id, session)["historical"] is True
+        assert main.get_migration_project_aws_permissions_report(
+            first_project.id, session)["counts"]["PASSED"] == 2
+        with pytest.raises(HTTPException) as denied:
+            main.get_migration_project_aws_permission_report_run(other_project.id, first_run_id, session)
+        assert denied.value.status_code == 404
+
+
 def test_destination_validation_adopts_matching_external_copy_without_raijin_metadata(monkeypatch):
     """A rclone copy can be controlled without being mislabeled as Raijin work."""
     engine = create_engine("sqlite+pysqlite:///:memory:")
