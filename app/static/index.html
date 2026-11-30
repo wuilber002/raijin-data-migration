@@ -1459,20 +1459,21 @@ const loadAwsConnectionsWithProfiles=loadAwsConnections;loadAwsConnections=async
     syncIndicator.className='console-sync-indicator';
     syncIndicator.setAttribute('role','status');
     document.querySelector('.banner-clocks')?.append(syncIndicator);
-    let lastSyncedAt=0,syncState='connecting';
+    let lastSyncedAt=0,syncState='connecting',disconnectedAt=Date.now(),fallbackTicks=0;
     const renderSyncIndicator=()=>{
       const elapsed=lastSyncedAt?Math.max(0,Math.floor((Date.now()-lastSyncedAt)/1000)):null;
       const age=elapsed===null?'ainda não sincronizado':elapsed<60?`atualizado há ${elapsed}s`:elapsed<3600?`atualizado há ${Math.floor(elapsed/60)}min`:`atualizado há ${Math.floor(elapsed/3600)}h`;
       const stateLabel={connecting:'Conectando',connected:'Ao vivo',reconnecting:'Reconectando',paused:'Pausado',unsupported:'Sem atualização ao vivo'}[syncState];
       syncIndicator.dataset.state=syncState;
       syncIndicator.textContent=`${stateLabel} · ${age}`;
-      syncIndicator.title=syncState==='connected'?'Eventos em tempo real conectados; dados confirmados pela API.':'A conexão em tempo real não está ativa; os dados podem estar desatualizados.';
+      syncIndicator.title=syncState==='connected'?'Eventos em tempo real conectados; dados confirmados pela API.':'SSE indisponível; o Raijin consulta periodicamente a API enquanto tenta reconectar.';
     };
-    const setSyncState=state=>{syncState=state;window.raijinOperationalStream=state;renderSyncIndicator()};
+    const setSyncState=state=>{if(state==='connected'){disconnectedAt=0;fallbackTicks=0}else if(syncState==='connected'||!disconnectedAt){disconnectedAt=Date.now();fallbackTicks=0}syncState=state;window.raijinOperationalStream=state;renderSyncIndicator()};
     const markSynced=()=>{lastSyncedAt=Date.now();renderSyncIndicator()};
     renderSyncIndicator();
     setInterval(renderSyncIndicator,1000);
-    if(!window.EventSource){setSyncState('unsupported');return}
+    const sseSupported=Boolean(window.EventSource);
+    if(!sseSupported)setSyncState('unsupported');
     let refreshTimer=null,stream=null;
     const pending={topics:new Set(),sourceIds:new Set(),projectIds:new Set(),fullRefresh:false,deferred:false};
     const activeView=()=>document.querySelector('.view.active')?.id?.replace('view-','')||'dashboard';
@@ -1518,8 +1519,17 @@ const loadAwsConnectionsWithProfiles=loadAwsConnections;loadAwsConnections=async
       if(change.migration_project_id!=null)pending.projectIds.add(String(change.migration_project_id));
       clearTimeout(refreshTimer);refreshTimer=setTimeout(flush,350);
     };
+    // One refresh path serves both SSE and the fallback. During a short
+    // outage poll every 15 s; after one minute reduce to every 45 s. Hidden
+    // tabs do not poll and perform one full resync when they become visible.
+    setInterval(()=>{
+      if(document.hidden||syncState==='connected'||syncState==='paused')return;
+      fallbackTicks+=1;
+      if(Date.now()-disconnectedAt>=60000&&fallbackTicks%3!==0)return;
+      schedule({kind:'RESYNC',topics:['operations','sources','waves','queue','tasks','events','discovery']});
+    },15000);
     const connect=()=>{
-      if(document.hidden||stream)return;
+      if(!sseSupported||document.hidden||stream)return;
       setSyncState('connecting');
       stream=new EventSource('/api/stream/operations');
       stream.addEventListener('change',event=>{try{schedule(JSON.parse(event.data))}catch(_){apiReadCache.clear()}});

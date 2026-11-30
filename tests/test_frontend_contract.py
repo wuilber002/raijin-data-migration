@@ -1547,6 +1547,10 @@ def test_console_uses_sse_invalidation_with_targeted_refresh_and_polling_fallbac
     # SSE supplements rather than replaces the resilient polling path.
     assert "function pollOperationalMessages()" in page
     assert "setInterval(pollOperationalMessages,30000)" in page
+    assert "const sseSupported=Boolean(window.EventSource)" in page
+    assert "if(!sseSupported||document.hidden||stream)return" in page
+    assert "if(Date.now()-disconnectedAt>=60000&&fallbackTicks%3!==0)return" in page
+    assert "schedule({kind:'RESYNC',topics:['operations','sources','waves','queue','tasks','events','discovery']})" in page
 
 
 def test_restore_queue_shows_batch_progress_before_and_after_submission():
