@@ -1206,6 +1206,15 @@ def test_wave_status_help_uses_the_rich_aligned_tooltip_variant():
     assert "scope===item?item:`${scope}: ${item}`" in page
 
 
+def test_superseded_wave_has_distinct_tag_and_is_explained_in_status_help():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "SUPERSEDED:['SUPERSEDED','superseded']" in page
+    assert ".wave-status.status-superseded,.status-tooltip-tag.status-superseded" in page
+    assert "['superseded','SUPERSEDED','Historical wave replaced" in page
+    assert "['superseded','SUPERSEDED','Wave histórica substituída" in page
+    assert "['waiting','RESTORE AGENDADO'" in page
+
+
 def test_restore_queue_state_help_lists_all_operational_states_with_colored_tags():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "const restoreStateTooltip=()" in page
