@@ -10760,7 +10760,7 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
             connection_report["checks"].extend([
                 {
                     "capability": "Submeter job Batch e delegar role (certificação operacional)",
-                    "permission": "iam:PassRole · s3control:CreateJob · s3:PutObject",
+                    "permission": "iam:PassRole · s3:CreateJob · s3:PutObject",
                     "resource": f"wave #{existing_restore_test.id}",
                     "method": "BATCH_COMPLETION_REPORT", "status": "PASSED",
                     "evidence": {"message": "Job Batch executado e aceito; o manifesto produtivo foi usado pela AWS."},
@@ -10965,7 +10965,7 @@ def project_aws_permission_templates(session: Session, project: MigrationProject
                 {"Sid": "RaijinMigrationControlObjects", "Effect": "Allow",
                  "Action": ["s3:GetObject", "s3:PutObject"], "Resource": control_object_arns},
                 {"Sid": "RaijinMigrationCreateBatchRestore", "Effect": "Allow",
-                 "Action": "s3control:CreateJob", "Resource": "*"},
+                 "Action": "s3:CreateJob", "Resource": "*"},
                 {"Sid": "RaijinMigrationPassBatchRole", "Effect": "Allow", "Action": "iam:PassRole",
                  "Resource": connection_role_arn(connection, secret, "BATCH_OPERATION"),
                  "Condition": {"StringEquals": {"iam:PassedToService": "s3.amazonaws.com"}}},
@@ -11062,7 +11062,7 @@ def aws_connection_permission_template(session: Session, connection: AwsConnecti
             {"Sid": "RaijinMigrationControlObjects", "Effect": "Allow",
              "Action": ["s3:GetObject", "s3:PutObject"], "Resource": control_object_arns},
             {"Sid": "RaijinMigrationCreateBatchRestore", "Effect": "Allow",
-             "Action": "s3control:CreateJob", "Resource": "*"},
+             "Action": "s3:CreateJob", "Resource": "*"},
             {"Sid": "RaijinMigrationPassBatchRole", "Effect": "Allow", "Action": "iam:PassRole",
              "Resource": connection_role_arn(connection, secret, "BATCH_OPERATION"),
              "Condition": {"StringEquals": {"iam:PassedToService": "s3.amazonaws.com"}}},

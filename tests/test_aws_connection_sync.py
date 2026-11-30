@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -14,8 +15,37 @@ os.environ.setdefault("OCI_RUNTIME_CONFIG_FILE", "/tmp/raijin-test-oci-runtime.j
 
 from app.main import (
     AwsConnection, AwsConnectionRegion, AwsConnectionRolesUpdate, Base, Source,
-    get_aws_connection_roles, sync_aws_connection, update_aws_connection_roles,
+    aws_connection_permission_template, get_aws_connection_roles,
+    project_aws_permission_templates, sync_aws_connection, update_aws_connection_roles,
 )
+
+
+def test_generated_migration_policies_use_s3_create_job_action(monkeypatch):
+    import app.main as module
+
+    connection = SimpleNamespace(
+        id=1, label="Example", secret_ocid="ocid1.vaultsecret.oc1..test",
+        aws_account_id="123456789012", control_bucket="example-control-bucket",
+        migration_role_arn="arn:aws:iam::123456789012:role/migration",
+        batch_operations_role_arn="arn:aws:iam::123456789012:role/batch",
+    )
+    source = SimpleNamespace(
+        aws_connection_id=1, aws_connection=connection, aws_connection_region=None,
+        s3_bucket="example-source-bucket", s3_prefix="", prefixes=[],
+    )
+    session = SimpleNamespace(scalars=lambda _query: [source])
+    monkeypatch.setattr(module, "aws_secret_payload", lambda _ocid: {})
+    monkeypatch.setattr(module, "project_aws_permission_scope_fingerprint", lambda *_args: "test")
+
+    connection_policy = aws_connection_permission_template(session, connection, "MIGRATION")["policy"]
+    project = SimpleNamespace(id=1, name="Example")
+    project_policy = project_aws_permission_templates(session, project, "MIGRATION")["templates"][0]["policy"]
+    for policy in (connection_policy, project_policy):
+        actions = {action for statement in policy["Statement"]
+                   for action in ([statement["Action"]] if isinstance(statement["Action"], str)
+                                  else statement["Action"])}
+        assert "s3:CreateJob" in actions
+        assert "s3control:CreateJob" not in actions
 
 
 def test_roles_modal_reads_current_saved_arns(tmp_path, monkeypatch):

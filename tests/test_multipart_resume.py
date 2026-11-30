@@ -283,6 +283,24 @@ def test_restore_submission_preserves_safe_stage_and_region_mismatch():
     assert safe_worker_error_summary(hostile) == "Restore submission failed at preflight: RuntimeError"
 
 
+def test_restore_submission_preserves_redacted_aws_create_job_denial():
+    denied = ClientError(
+        {"Error": {"Code": "AccessDenied", "Message": (
+            "User: arn:aws:sts::123456789012:assumed-role/migration/worker is not authorized "
+            "to perform: s3:CreateJob on resource: '*' because no identity-based policy allows it. "
+            "secret_access_key=private-value token=other-private-value "
+            "https://example.com/?X-Amz-Credential=private-value"
+        )}, "ResponseMetadata": {"HTTPStatusCode": 403}}, "CreateJob"
+    )
+    summary = safe_worker_error_summary(restore_submission_error("S3 Batch job creation", denied))
+    assert "s3:CreateJob" in summary
+    assert "no identity-based policy allows it" in summary
+    assert "HTTP 403 AccessDenied CreateJob" in summary
+    assert "private-value" not in summary
+    assert "other-private-value" not in summary
+    assert "[REDACTED_URL]" in summary
+
+
 def test_only_expired_archived_object_errors_require_restore_reapproval():
     unavailable = ClientError(
         {"Error": {"Code": "InvalidObjectState"}, "ResponseMetadata": {"HTTPStatusCode": 403}},

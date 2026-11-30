@@ -746,7 +746,7 @@ def actionable_aws_error_summary(error: Exception) -> str:
     detail = response.get("Error", {}) if isinstance(response, dict) else {}
     status, code = metadata.get("HTTPStatusCode"), detail.get("Code")
     operation = str(getattr(error, "operation_name", "") or "").strip()
-    context = " ".join(str(value) for value in (status, code, operation) if value)
+    context = " ".join(str(value) for value in (f"HTTP {status}" if status else "", code, operation) if value)
     summary = f"{type(error).__name__}{f' ({context})' if context else ''}"
     if isinstance(error, RuntimeError) and re.fullmatch(
         r"AWS connection .+ has no configured MIGRATION role", str(error)
@@ -763,7 +763,13 @@ def actionable_aws_error_summary(error: Exception) -> str:
     message = str(detail.get("Message") or "").strip()
     if not message:
         return summary
-    message = re.sub(r"(?i)(x-amz-security-token|x-amz-signature|authorization|credential|signature|token)=([^\s&]+)", r"\1=[REDACTED]", message)
+    message = re.sub(r"(?i)https?://[^\s]+", "[REDACTED_URL]", message)
+    message = re.sub(
+        r"(?i)(x-amz-security-token|x-amz-signature|authorization|credential|signature|token|"
+        r"secret_access_key|aws_secret_access_key|access_key_id|password|session_token)\s*[:=]\s*[^\s&;,]+",
+        r"\1=[REDACTED]", message,
+    )
+    message = re.sub(r"(?i)\bBearer\s+[^\s]+", "Bearer [REDACTED]", message)
     message = re.sub(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b", "[REDACTED_ACCESS_KEY]", message)
     message = " ".join(message.split())[:1200]
     return f"{summary}: {message}"
@@ -801,7 +807,7 @@ class RestoreSubmissionError(RuntimeError):
 
 
 def restore_submission_error(phase: str, error: Exception) -> RestoreSubmissionError:
-    """Preserve actionable topology failures without persisting SDK messages or secrets."""
+    """Preserve safe AWS authorization evidence for a failed restore submission."""
     detail = str(error) if isinstance(error, RuntimeError) else ""
     region = r"[a-z]{2}(?:-[a-z]+)+-\d"
     mismatch = re.fullmatch(rf"Control bucket region mismatch: ({region}); restore source bucket is ({region})", detail)
@@ -810,7 +816,7 @@ def restore_submission_error(phase: str, error: Exception) -> RestoreSubmissionE
     else:
         mismatch = re.fullmatch(rf"Source AWS region mismatch: configured ({region}), bucket is ({region})", detail)
         reason = (f"configured source region {mismatch.group(1)} differs from bucket region {mismatch.group(2)}"
-                  if mismatch else safe_worker_error_summary(error))
+                  if mismatch else actionable_aws_error_summary(error))
     return RestoreSubmissionError(phase, reason)
 
 
