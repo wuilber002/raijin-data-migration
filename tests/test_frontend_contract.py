@@ -1142,16 +1142,20 @@ def test_wave_actions_use_a_fixed_order_and_manifest_is_a_button():
     handler = page[start:page.index("const loadWavesWithNormalizedActions", start)]
     assert "manifest.replaceWith(button)" in handler
     assert "button.onclick=()=>window.location.assign(href)" in handler
-    assert "const actionItems=[cost,report,pause,resume,remove,manifest,queue,audit,reprocess]" in handler
+    assert "const actionItems=[cost,report,pause,resume,reprocess,remove,manifest,queue,audit]" in handler
     assert "setIcon(report,'wave-report-action','report')" in handler
     assert "setIcon(pause,'wave-pause-action','pause')" in handler
     assert "setIcon(resume,'wave-resume-action','resume')" in handler
+    assert "setIcon(reprocess,'wave-reprocess-action','reprocess')" in handler
     assert "setIcon(remove,'wave-remove-action','remove')" in handler
     assert "item.setAttribute('aria-label',name)" in handler
     assert 'item.title=item.disabled?' in handler
-    assert "setText(reprocess,'Reprocess')" in handler
+    assert "[reprocess,'Reprocessar']" in handler
+    assert "[audit,'Auditoria profunda']" in handler
+    assert "element.classList.contains('wave-reprocess-action')" in handler
     assert "setText(manifest,'Manifest')" in handler
     assert "#waves .wave-actions .wave-action" in page
+    assert "button.firstChild.textContent='Auditoria profunda '" in page
 
 
 def test_wave_table_prioritizes_compact_operational_columns_without_copy_duration():
