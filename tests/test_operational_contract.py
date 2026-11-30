@@ -1558,9 +1558,11 @@ def test_console_sse_change_hints_are_compact_and_fan_out_without_event_evidence
 
     broadcaster = main.ConsoleChangeBroadcaster()
     token, subscriber = broadcaster.subscribe()
+    assert broadcaster.snapshot() == {"subscribers": 1, "overflow_resyncs": 0}
     broadcaster.publish(payload)
     assert subscriber.get_nowait() == payload
     broadcaster.unsubscribe(token)
+    assert broadcaster.snapshot()["subscribers"] == 0
 
     token, subscriber = broadcaster.subscribe()
     for source_id in range(64):
@@ -1572,6 +1574,7 @@ def test_console_sse_change_hints_are_compact_and_fan_out_without_event_evidence
         "migration_project_id": None, "topics": main.CONSOLE_FULL_REFRESH_TOPICS,
     }
     assert subscriber.empty()
+    assert broadcaster.snapshot() == {"subscribers": 1, "overflow_resyncs": 1}
     broadcaster.unsubscribe(token)
 
     async def first_stream_frame():
@@ -3475,6 +3478,9 @@ def test_prometheus_contract_contains_safe_operational_metrics(monkeypatch):
     assert "raijin_api_recent_requests " in body
     assert "raijin_api_recent_server_errors " in body
     assert "raijin_api_recent_p95_seconds " in body
+    assert "raijin_sse_subscribers " in body
+    assert "raijin_sse_listener_connected " in body
+    assert "raijin_sse_overflow_resyncs_total " in body
     assert "raijin_active_multipart_checkpoints 5" in body
     assert "raijin_stale_task_leases 4" in body
     assert "raijin_stalled_transfers 6" in body

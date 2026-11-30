@@ -271,6 +271,11 @@ class ConsoleChangeBroadcaster:
     def __init__(self) -> None:
         self._subscribers: dict[str, Queue] = {}
         self._lock = Lock()
+        self._overflow_resyncs = 0
+
+    def snapshot(self) -> dict[str, int]:
+        with self._lock:
+            return {"subscribers": len(self._subscribers), "overflow_resyncs": self._overflow_resyncs}
 
     def subscribe(self) -> tuple[str, Queue]:
         token, subscriber = str(uuid.uuid4()), Queue(maxsize=64)
@@ -288,6 +293,7 @@ class ConsoleChangeBroadcaster:
                 try:
                     subscriber.put_nowait(change)
                 except Full:
+                    self._overflow_resyncs += 1
                     # Individual hints may name different sources/topics. If
                     # any are dropped, one broad invalidation is required to
                     # recover a correct snapshot for the active view.
@@ -7151,6 +7157,7 @@ def prometheus_metrics(session: Session = Depends(get_session)) -> Response:
     """Prometheus text exposition, loopback-only with the rest of the API."""
     data = observability(session)
     api_timing = api_latency_overview()
+    stream_stats = console_change_broadcaster.snapshot()
     now = utcnow()
     if hasattr(session, "scalar"):
         active_console_sessions = session.scalar(select(func.count(ConsoleSession.id)).where(
@@ -7186,6 +7193,15 @@ def prometheus_metrics(session: Session = Depends(get_session)) -> Response:
         "# HELP raijin_api_recent_p95_seconds P95 response-header latency among recent bounded API samples.",
         "# TYPE raijin_api_recent_p95_seconds gauge",
         f"raijin_api_recent_p95_seconds {api_timing['p95_seconds']}",
+        "# HELP raijin_sse_subscribers Active browser subscribers in this application process.",
+        "# TYPE raijin_sse_subscribers gauge",
+        f"raijin_sse_subscribers {stream_stats['subscribers']}",
+        "# HELP raijin_sse_listener_connected Whether this application process has an active PostgreSQL LISTEN connection.",
+        "# TYPE raijin_sse_listener_connected gauge",
+        f"raijin_sse_listener_connected {int(_console_change_listener_connection is not None)}",
+        "# HELP raijin_sse_overflow_resyncs_total Subscriber queue overflows that triggered a full resync in this process.",
+        "# TYPE raijin_sse_overflow_resyncs_total counter",
+        f"raijin_sse_overflow_resyncs_total {stream_stats['overflow_resyncs']}",
         "# HELP raijin_stale_task_leases Number of running tasks whose lease expired.",
         "# TYPE raijin_stale_task_leases gauge",
         f"raijin_stale_task_leases {data['tasks']['stale_leases']}",
