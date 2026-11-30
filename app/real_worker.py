@@ -2107,6 +2107,16 @@ def fail_restore_attempt(session, task: Task, wave: Wave, attempt: RestoreAttemp
 
 def submit_restore(session, task: Task, settings) -> None:
     wave = session.get(Wave, task.wave_id)
+    run = session.get(DynamicPipelineRun, wave.pipeline_run_id) if wave.pipeline_run_id else None
+    if run and run.restore_validation_wave_id is not None and wave.id != run.restore_validation_wave_id:
+        # Defense in depth: a task queued by an older API or recovered lease
+        # must not bypass the durable one-wave operator gate.
+        task.state, task.worker_id, task.lease_expires_at = TaskState.CANCELLED, None, None
+        task.error = "Cancelled: isolated pipeline restore validation is holding later waves"
+        event(session, "PIPELINE_RESTORE_VALIDATION_TASK_HELD", task.error,
+              source_id=wave.source_id, wave_id=wave.id)
+        session.commit()
+        return
     source = wave.source
     capture_source_completion_estimate(session, source, settings)
     assigned = list(session.scalars(select(ObjectRecord).where(

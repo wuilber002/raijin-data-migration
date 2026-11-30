@@ -273,6 +273,106 @@ def test_import_recovery_refuses_accepted_batch_job():
         assert conflict.value.status_code == 409
 
 
+def test_failed_import_wave_validates_alone_until_explicit_pipeline_release():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    now = datetime(2026, 11, 30, 15, 0, tzinfo=timezone.utc)
+    with sessionmaker(bind=engine)() as session:
+        source = Source(name="isolated-import", s3_bucket="source", aws_region="us-east-1",
+                        destination_bucket="destination")
+        settings = RuntimeSettings(id=1, dynamic_restore_max_slots=2)
+        session.add_all([source, settings]); session.flush()
+        run = DynamicPipelineRun(source_id=source.id, planner_version=IMPORT_PIPELINE_PLANNER_VERSION,
+                                 status="NEEDS_ATTENTION", scheduled_restores=True,
+                                 restore_horizon_waves=2, restore_days=4, restore_tier="BULK")
+        session.add(run); session.flush()
+        failed = Wave(source_id=source.id, pipeline_run_id=run.id, name="failed-first",
+                      max_bytes=10, restore_days=4, restore_tier="BULK", status="FAILED",
+                      planner_mode="IMPORT_PIPELINE", planned_restore_at=now,
+                      planned_transfer_start_at=now + timedelta(hours=48),
+                      predicted_restore_first_seconds=48 * 3600,
+                      predicted_transfer_seconds=3600)
+        waiting = Wave(source_id=source.id, pipeline_run_id=run.id, name="waiting-second",
+                       max_bytes=10, restore_days=4, restore_tier="BULK", status="RESTORE_SCHEDULED",
+                       planner_mode="IMPORT_PIPELINE", planned_restore_at=now,
+                       planned_transfer_start_at=now + timedelta(hours=48),
+                       predicted_restore_first_seconds=48 * 3600,
+                       predicted_transfer_seconds=3600)
+        session.add_all([failed, waiting]); session.flush()
+        session.add_all([
+            ObjectRecord(source_id=source.id, wave_id=wave.id, object_key=f"archive-{index}",
+                         size_bytes=10, state=ObjectState.WAVE_ASSIGNED)
+            for index, wave in enumerate([failed, waiting])
+        ])
+        session.add(Task(wave_id=failed.id, kind="SUBMIT_BATCH_RESTORE", state=TaskState.FAILED,
+                         attempts=1, error="Restore preflight failed"))
+        session.commit()
+
+        failed.batch_job_id = "ambiguous-prior-job"
+        assert reprocess_preview(failed.id, session)["single_wave_validation_available"] is False
+        failed.batch_job_id = None
+        session.commit()
+        preview = reprocess_preview(failed.id, session)
+        assert preview["single_wave_validation_required"] is True
+        assert preview["single_wave_validation_available"] is True
+        assert preview["affected_objects"] == 1
+        with pytest.raises(HTTPException) as unguarded:
+            reprocess_wave(failed.id, WaveReprocessRequest(), session)
+        assert unguarded.value.status_code == 409
+        result = reprocess_wave(failed.id, WaveReprocessRequest(validate_single_wave=True), session)
+        assert result["validation_wave_id"] == failed.id
+        assert run.restore_validation_wave_id == failed.id
+        assert failed.status == "RESTORE_SCHEDULED"
+
+        stale_sibling_task = Task(wave_id=waiting.id, kind="SUBMIT_BATCH_RESTORE",
+                                  state=TaskState.READY)
+        session.add(stale_sibling_task); session.commit()
+        real_worker.submit_restore(session, stale_sibling_task, settings)
+        assert stale_sibling_task.state == TaskState.CANCELLED
+        assert waiting.status == "RESTORE_SCHEDULED"
+
+        assert release_dynamic_restore_horizon(session, settings, now=now.replace(tzinfo=None)) == 1
+        first_task = session.scalar(select(Task).where(
+            Task.wave_id == failed.id, Task.kind == "SUBMIT_BATCH_RESTORE",
+            Task.state == TaskState.READY,
+        ))
+        assert first_task is not None
+        with pytest.raises(HTTPException) as premature:
+            main.release_pipeline_restore_validation(
+                run.id, main.PipelineRestoreValidationReleaseRequest(confirmed=True), session)
+        assert premature.value.status_code == 409
+
+        first_task.state = TaskState.SUCCEEDED
+        failed.batch_job_id = "accepted-job"
+        failed.status = "RESTORE_REQUESTED"
+        session.commit()
+        assert release_dynamic_restore_horizon(session, settings, now=now.replace(tzinfo=None)) == 0
+        assert session.scalar(select(Task.id).where(
+            Task.wave_id == waiting.id, Task.kind == "SUBMIT_BATCH_RESTORE",
+            Task.state == TaskState.READY,
+        )) is None
+        with pytest.raises(HTTPException) as job_id_not_enough:
+            main.release_pipeline_restore_validation(
+                run.id, main.PipelineRestoreValidationReleaseRequest(confirmed=True), session)
+        assert job_id_not_enough.value.status_code == 409
+        failed.status = "RESTORE_REQUEST_ACCEPTED"
+        session.commit()
+        with pytest.raises(HTTPException) as unconfirmed:
+            main.release_pipeline_restore_validation(
+                run.id, main.PipelineRestoreValidationReleaseRequest(), session)
+        assert unconfirmed.value.status_code == 422
+        main.release_pipeline_restore_validation(
+            run.id, main.PipelineRestoreValidationReleaseRequest(confirmed=True), session)
+        assert run.restore_validation_wave_id is None
+        assert release_dynamic_restore_horizon(session, settings, now=now.replace(tzinfo=None)) == 1
+        assert session.scalar(select(Task.id).where(
+            Task.wave_id == waiting.id, Task.kind == "SUBMIT_BATCH_RESTORE",
+            Task.state == TaskState.READY,
+        )) is not None
+
+
 def test_paused_import_pipeline_never_materializes_extra_waves_or_bypasses_scheduler():
     import app.main as main
 
@@ -5778,6 +5878,12 @@ def test_reprocess_preview_returns_only_the_paid_restore_scope():
             "wave_id": wave.id, "status": "RESTORE_REAPPROVAL_REQUIRED",
             "requires_approval": True, "affected_objects": 1,
             "affected_bytes": 200, "reason": None,
+            "single_wave_validation_available": False,
+            "single_wave_validation_blockers": [
+                "Only import-driven continuous pipelines support isolated validation",
+                "Only a failed restore submission can start isolated validation",
+            ],
+            "single_wave_validation_required": False,
         }
 
 

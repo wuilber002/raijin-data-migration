@@ -1743,6 +1743,17 @@ def test_reprocess_uses_compact_preview_instead_of_loading_the_wave_report():
     assert "closeWaveReportModal()" in handler
 
 
+def test_import_restore_validation_requires_operator_release_after_per_object_evidence():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "preview.single_wave_validation_required" in page
+    assert "payload.validate_single_wave=true" in page
+    assert "Validar apenas esta wave" in page
+    assert "run.restore_validation_wave_id" in page
+    assert "run.restore_validation_can_release" in page
+    assert "Liberar próximas waves" in page
+    assert "/restore-validation/release" in page
+
+
 def test_queue_restore_panel_hides_completed_waves_but_migrations_keeps_history():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "w.status!=='COMPLETED'&&(restoreStates.has(w.status)||w.restore?.requested_at||w.status==='READY_FOR_RESTORE')" in page
@@ -2251,7 +2262,7 @@ def test_reprocess_requires_a_second_explicit_confirmation_when_restore_cost_may
     assert "Aprovar restore seletivo" in page
     assert "Somente esse subconjunto" in page
     assert "checkpoints multipart serão preservados" in page
-    assert "approve_new_restore:true" in page
+    assert "payload.approve_new_restore=true" in page
     assert "pode gerar cobrança AWS" in page
 
 

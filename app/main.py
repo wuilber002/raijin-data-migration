@@ -960,6 +960,9 @@ class DynamicPipelineRun(Base):
     discovery_generation: Mapped[int] = mapped_column(Integer, default=0)
     next_sequence: Mapped[int] = mapped_column(Integer, default=1)
     historical_samples: Mapped[int] = mapped_column(Integer, default=0)
+    # A one-wave validation keeps every sibling restore out of AWS until the
+    # operator explicitly releases the run after inspecting the first result.
+    restore_validation_wave_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     source: Mapped[Source] = relationship()
@@ -2199,6 +2202,11 @@ class WaveCreate(BaseModel):
 class WaveReprocessRequest(BaseModel):
     """Explicit approval is mandatory only when another paid restore is needed."""
     approve_new_restore: bool = False
+    validate_single_wave: bool = False
+
+
+class PipelineRestoreValidationReleaseRequest(BaseModel):
+    confirmed: bool = False
 
 
 class PipelineRecoveryRequest(BaseModel):
@@ -3051,6 +3059,7 @@ def create_schema() -> None:
             "selection_storage_class": "VARCHAR(64) NOT NULL DEFAULT ''",
             "discovery_generation": "INTEGER NOT NULL DEFAULT 0",
             "next_sequence": "INTEGER NOT NULL DEFAULT 1",
+            "restore_validation_wave_id": "BIGINT",
         }.items():
             if column not in existing_run_columns:
                 connection.execute(text(f"ALTER TABLE dynamic_pipeline_runs ADD COLUMN {column} {sql_type}"))
@@ -3215,6 +3224,12 @@ CONTINUOUS_PIPELINE_WAVE_HORIZON = 2
 
 def import_pipeline_run(run: DynamicPipelineRun) -> bool:
     return run.planner_version == IMPORT_PIPELINE_PLANNER_VERSION
+
+
+RESTORE_VALIDATION_ACCEPTED_STATUSES = frozenset({
+    "RESTORE_REQUEST_ACCEPTED", "RESTORED", "RESTORE_DRAINING",
+    "TRANSFERRING", "TRANSFER_DRAINING", "TRANSFERRED", "COMPLETED", "VERIFIED",
+})
 
 
 def pipeline_remaining_object_count(session: Session, run: DynamicPipelineRun) -> int:
@@ -9566,6 +9581,14 @@ def source_pipeline_history(source_id: int, session: Session = Depends(get_sessi
         refresh_dynamic_pipeline_run(session, run)
     session.commit()
     return [{"id": run.id, "status": run.status, "planner_version": run.planner_version,
+             "restore_validation_wave_id": run.restore_validation_wave_id,
+             "restore_validation_can_release": bool(
+                 run.restore_validation_wave_id and
+                 (validation_wave := session.get(Wave, run.restore_validation_wave_id)) and
+                 validation_wave.batch_job_id and
+                 validation_wave.status in RESTORE_VALIDATION_ACCEPTED_STATUSES and
+                 run.status != "NEEDS_ATTENTION"
+             ),
              "recovered_from_run_id": original_by_successor.get(run.id),
              "successor_run_id": successor_by_original.get(run.id),
              "created_at": run.created_at, "completed_at": run.completed_at,
@@ -15208,6 +15231,32 @@ def import_pipeline_recovery_preview(run_id: int, session: Session = Depends(get
     return import_pipeline_recovery_assessment(session, run)
 
 
+@app.post("/api/pipeline-runs/{run_id}/restore-validation/release")
+def release_pipeline_restore_validation(
+    run_id: int, payload: PipelineRestoreValidationReleaseRequest,
+    session: Session = Depends(get_session),
+) -> dict:
+    """Release later Batch restores only after the first job is evidenced."""
+    if not payload.confirmed:
+        raise HTTPException(status_code=422, detail="Explicit confirmation is required")
+    run = session.scalar(select(DynamicPipelineRun).where(
+        DynamicPipelineRun.id == run_id,
+    ).with_for_update())
+    if not run or not run.restore_validation_wave_id:
+        raise HTTPException(status_code=409, detail="No isolated restore validation is active")
+    wave = session.get(Wave, run.restore_validation_wave_id)
+    if not wave or wave.pipeline_run_id != run.id or not wave.batch_job_id or wave.status not in RESTORE_VALIDATION_ACCEPTED_STATUSES:
+        raise HTTPException(status_code=409, detail="Wait for per-object AWS Batch acceptance evidence for the validation wave")
+    if run.status == "NEEDS_ATTENTION":
+        raise HTTPException(status_code=409, detail="Resolve pipeline failures before releasing later restores")
+    run.restore_validation_wave_id = None
+    record_event(session, "PIPELINE_RESTORE_VALIDATION_RELEASED",
+                 f"Operator released later restores in pipeline #{run.id} after per-object AWS Batch acceptance for wave #{wave.id}",
+                 source_id=run.source_id, wave_id=wave.id)
+    session.commit()
+    return {"run_id": run.id, "released_after_wave_id": wave.id, "status": run.status}
+
+
 @app.post("/api/pipeline-runs/{run_id}/recover")
 def recover_import_pipeline(run_id: int, payload: PipelineRecoveryRequest,
                             session: Session = Depends(get_session)) -> dict:
@@ -15863,6 +15912,10 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
             )
 
         for wave in waves:
+            if run.restore_validation_wave_id is not None and wave.id != run.restore_validation_wave_id:
+                # This durable operator gate is stronger than the adaptive
+                # horizon and remains effective after the first AWS Job ID.
+                continue
             if occupied >= release_capacity:
                 if wave.status == "RESTORE_SCHEDULED":
                     deadline = wave.restore_submission_deadline_at or restore_submission_deadline(
@@ -16083,6 +16136,8 @@ def repackage_unsubmitted_dynamic_waves(session: Session, settings: RuntimeSetti
     ``DISCOVERED`` and packing them again is safe, deterministic and fully
     auditable.  Anything submitted to AWS is deliberately excluded.
     """
+    if run.restore_validation_wave_id is not None:
+        return 0  # preserve the withheld wave identities until operator release
     source = session.get(Source, run.source_id)
     if source is None or source.archived_at:
         return 0
@@ -17532,6 +17587,9 @@ def queue_planned_wave(wave_id: int, session: Session = Depends(get_session)) ->
     wave = wave_or_404(session, wave_id)
     if wave.status != "PLANNED":
         raise HTTPException(status_code=409, detail="Only a planned wave can be added to the queue")
+    run = session.get(DynamicPipelineRun, wave.pipeline_run_id) if wave.pipeline_run_id else None
+    if run and run.restore_validation_wave_id is not None:
+        raise HTTPException(status_code=409, detail="This pipeline is validating one wave; release later restores from the board")
     wave.status = "READY_FOR_RESTORE"
     session.add(Task(wave_id=wave.id, kind="SUBMIT_BATCH_RESTORE"))
     record_event(session, "WAVE_QUEUED", f"Wave '{wave.name}' added to the restore queue by operator", source_id=wave.source_id, wave_id=wave.id)
@@ -17543,6 +17601,9 @@ def queue_planned_wave(wave_id: int, session: Session = Depends(get_session)) ->
 def queue_all_planned_waves(source_id: int, session: Session = Depends(get_session)) -> dict:
     source = active_source_or_409(session, source_id)
     waves = list(session.scalars(select(Wave).where(Wave.source_id == source.id, Wave.status == "PLANNED").order_by(Wave.id)))
+    if any((run := session.get(DynamicPipelineRun, wave.pipeline_run_id)) and
+           run.restore_validation_wave_id is not None for wave in waves if wave.pipeline_run_id):
+        raise HTTPException(status_code=409, detail="A pipeline is validating one wave; release later restores from the board")
     for wave in waves:
         wave.status = "READY_FOR_RESTORE"
         session.add(Task(wave_id=wave.id, kind="SUBMIT_BATCH_RESTORE"))
@@ -17577,6 +17638,8 @@ def reprocess_preview(wave_id: int, session: Session = Depends(get_session)) -> 
         ObjectState.RESTORING, ObjectState.RESTORED, ObjectState.TRANSFERRING,
         ObjectState.FAILED,
     )
+    if wave.status in {"FAILED", "RESTORE_REQUEST_FAILED"}:
+        reset_states += (ObjectState.WAVE_ASSIGNED,)
     affected_query = select(
         func.count(ObjectRecord.id),
         func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
@@ -17587,6 +17650,8 @@ def reprocess_preview(wave_id: int, session: Session = Depends(get_session)) -> 
     if requires_approval:
         affected_query = affected_query.where(ObjectRecord.id.in_(reapproval_object_ids))
     affected_objects, affected_bytes = session.execute(affected_query).one()
+    validation_blockers = single_wave_validation_blockers(session, wave)
+    run = session.get(DynamicPipelineRun, wave.pipeline_run_id) if wave.pipeline_run_id else None
     return {
         "wave_id": wave.id,
         "status": wave.status,
@@ -17594,13 +17659,59 @@ def reprocess_preview(wave_id: int, session: Session = Depends(get_session)) -> 
         "affected_objects": int(affected_objects or 0),
         "affected_bytes": int(affected_bytes or 0),
         "reason": wave.restore_reapproval_reason if requires_approval else None,
+        "single_wave_validation_available": not validation_blockers,
+        "single_wave_validation_blockers": validation_blockers,
+        "single_wave_validation_required": bool(run and import_pipeline_run(run) and
+                                                wave.status in {"FAILED", "RESTORE_REQUEST_FAILED"}),
     }
+
+
+def single_wave_validation_blockers(session: Session, wave: Wave) -> list[str]:
+    """Ensure no sibling can already be submitting or restoring in AWS."""
+    run = session.get(DynamicPipelineRun, wave.pipeline_run_id) if wave.pipeline_run_id else None
+    blockers = []
+    if not run or not import_pipeline_run(run):
+        blockers.append("Only import-driven continuous pipelines support isolated validation")
+    if wave.status not in {"FAILED", "RESTORE_REQUEST_FAILED"}:
+        blockers.append("Only a failed restore submission can start isolated validation")
+    if wave.batch_job_id or session.scalar(select(RestoreAttempt.id).where(
+        RestoreAttempt.wave_id == wave.id, RestoreAttempt.job_id.is_not(None),
+    ).limit(1)):
+        blockers.append("Validation wave already has AWS Batch acceptance evidence; retrying may duplicate a paid restore")
+    if run and run.restore_validation_wave_id not in {None, wave.id}:
+        blockers.append(f"Pipeline is already validating wave #{run.restore_validation_wave_id}")
+    if run:
+        siblings = list(session.scalars(select(Wave).where(
+            Wave.pipeline_run_id == run.id, Wave.id != wave.id,
+        )))
+        for sibling in siblings:
+            terminal_sibling = sibling.status in {"COMPLETED", "VERIFIED", "SUPERSEDED"}
+            if sibling.status not in {"RESTORE_SCHEDULED", "PLANNED", "COMPLETED", "VERIFIED", "SUPERSEDED"}:
+                blockers.append(f"Wave #{sibling.id} is already {sibling.status}")
+            if not terminal_sibling and (sibling.batch_job_id or session.scalar(select(RestoreAttempt.id).where(
+                RestoreAttempt.wave_id == sibling.id, RestoreAttempt.job_id.is_not(None),
+            ).limit(1))):
+                blockers.append(f"Wave #{sibling.id} already has AWS Batch acceptance evidence")
+            if session.scalar(select(Task.id).where(
+                Task.wave_id == sibling.id, Task.kind == "SUBMIT_BATCH_RESTORE",
+                Task.state.in_([TaskState.READY, TaskState.RUNNING]),
+            ).limit(1)):
+                blockers.append(f"Wave #{sibling.id} already has a pending AWS submission")
+    return blockers
 
 
 @app.post("/api/waves/{wave_id}/reprocess")
 def reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None = None, session: Session = Depends(get_session)) -> dict:
     """Queue a new controlled restore submission; no external call is made here."""
     wave = wave_or_404(session, wave_id)
+    run = session.get(DynamicPipelineRun, wave.pipeline_run_id) if wave.pipeline_run_id else None
+    if run and import_pipeline_run(run) and wave.status in {"FAILED", "RESTORE_REQUEST_FAILED"}:
+        if not (payload and payload.validate_single_wave):
+            raise HTTPException(status_code=409, detail="Use isolated one-wave validation before resuming this import pipeline")
+    if payload and payload.validate_single_wave:
+        blockers = single_wave_validation_blockers(session, wave)
+        if blockers:
+            raise HTTPException(status_code=409, detail={"blockers": blockers})
     reapproval_items = list(session.scalars(select(TransferQueueItem).where(
         TransferQueueItem.wave_id == wave.id,
         TransferQueueItem.state == TransferQueueState.REAPPROVAL_REQUIRED,
@@ -17632,6 +17743,11 @@ def reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None = None, se
     ))
     if queued:
         raise HTTPException(status_code=409, detail="This wave already has a queued or running task")
+    if payload and payload.validate_single_wave and run:
+        run.restore_validation_wave_id = wave.id
+        record_event(session, "PIPELINE_RESTORE_VALIDATION_STARTED",
+                     f"Pipeline #{run.id} limited to wave #{wave.id}; later AWS restores require explicit release",
+                     source_id=wave.source_id, wave_id=wave.id)
     if wave.batch_job_id and not session.scalar(select(RestoreAttempt.id).where(RestoreAttempt.job_id == wave.batch_job_id)):
         session.add(RestoreAttempt(wave_id=wave.id, aws_region=wave.source.aws_region, job_id=wave.batch_job_id,
                                    job_status=wave.batch_job_status, manifest_key=wave.manifest_key,
@@ -17647,6 +17763,8 @@ def reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None = None, se
         ObjectState.RESTORING, ObjectState.RESTORED, ObjectState.TRANSFERRING,
         ObjectState.FAILED,
     }
+    if wave.status in {"FAILED", "RESTORE_REQUEST_FAILED"}:
+        reset_states.add(ObjectState.WAVE_ASSIGNED)
     reset_object_ids = []
     object_query = select(ObjectRecord).where(
         ObjectRecord.wave_id == wave.id,
@@ -17754,6 +17872,7 @@ def reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None = None, se
         "status": wave.status,
         "affected_objects": len(reset_object_ids),
         "affected_bytes": int(affected_bytes),
+        "validation_wave_id": run.restore_validation_wave_id if run else None,
         "message": (
             "Selective restore approved; waiting for Raikō::Sei restore-slot admission"
             if wave.pipeline_run_id is not None else "Selective restore task queued"
