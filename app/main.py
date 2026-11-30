@@ -2247,6 +2247,7 @@ class DynamicWaveCreate(BaseModel):
     """Start an adaptive dynamic pipeline; restore scheduling is mandatory."""
     restore_days: int = Field(ge=1, le=30)
     restore_tier: str = Field(pattern="^(BULK|STANDARD)$")
+    max_bytes: int = Field(default=DYNAMIC_PLATFORM_MAX_BYTES, ge=1, le=DYNAMIC_PLATFORM_MAX_BYTES)
     prefix: str = Field(default="", max_length=1024)
     storage_class: str = Field(default="", max_length=64)
 
@@ -16667,12 +16668,13 @@ def replan_dynamic_pipeline(session: Session, settings: RuntimeSettings, now: da
 def preview_dynamic_waves(source_id: int, prefix: str = Query(default="", max_length=1024),
                           restore_days: int = Query(ge=1, le=30),
                           restore_tier: str = Query(default="BULK", pattern="^(BULK|STANDARD)$"),
+                          max_bytes: int = Query(default=DYNAMIC_PLATFORM_MAX_BYTES, ge=1, le=DYNAMIC_PLATFORM_MAX_BYTES),
                           storage_class: str = Query(default="", max_length=64),
                           session: Session = Depends(get_session)) -> dict:
     source = active_source_or_409(session, source_id)
     selected_class = require_discovered_storage_class(session, source_id, storage_class)
     target_transfer_seconds, reserve_seconds = automatic_dynamic_duration_limit(restore_days)
-    result = dynamic_wave_plan(session, source_id, DYNAMIC_PLATFORM_MAX_BYTES, target_transfer_seconds,
+    result = dynamic_wave_plan(session, source_id, max_bytes, target_transfer_seconds,
                                DYNAMIC_PLATFORM_MAX_OBJECTS, prefix, selected_class)
     plans = result["waves"]
     for plan in plans:
@@ -16690,6 +16692,7 @@ def preview_dynamic_waves(source_id: int, prefix: str = Query(default="", max_le
         "automatic_duration_reserve_seconds": reserve_seconds,
         "restore_retention_seconds": restore_days * 24 * 3600,
         "platform_max_bytes": DYNAMIC_PLATFORM_MAX_BYTES,
+        "wave_max_bytes": max_bytes,
         "platform_max_objects": DYNAMIC_PLATFORM_MAX_OBJECTS, "profiles": result["profiles"],
         "historical_samples": sum(value["samples"] for value in result["profiles"].values()),
         "forecast": {"pipeline_completion_at": (times[-1][1] + timedelta(seconds=plans[-1]["predicted_transfer_seconds"])) if times else scheduler_now,
@@ -16721,7 +16724,7 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
     run = DynamicPipelineRun(
         source_id=source.id, planner_version="v4-adaptive-horizon",
         status="SCHEDULED",
-        target_max_bytes=DYNAMIC_PLATFORM_MAX_BYTES, target_transfer_seconds=target_transfer_seconds,
+        target_max_bytes=payload.max_bytes, target_transfer_seconds=target_transfer_seconds,
         max_objects=DYNAMIC_PLATFORM_MAX_OBJECTS, restore_safety_seconds=settings.dynamic_restore_safety_seconds,
         restore_days=payload.restore_days, restore_tier=payload.restore_tier,
         transfer_strategy="AS_OBJECTS_AVAILABLE", scheduled_restores=True,

@@ -1929,17 +1929,20 @@ def test_global_operational_ticker_uses_lightweight_alert_endpoint():
     assert "api('/api/observability')" not in handler
 
 
-def test_dynamic_wave_creation_gives_immediate_busy_feedback():
+def test_dynamic_wave_creation_acknowledges_request_without_blocking_wave_list():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "function setDynamicWaveCreationBusy(busy,message=" in page
     assert "Criando waves…" in page
-    assert "Criando waves dinâmicas e preparando o pipeline" in page
-    handler = page[page.rindex("async function submitDynamicWaves"):page.index("saveSettings=", page.rindex("async function submitDynamicWaves"))]
+    assert "if(!action.classList.contains('wave-create-busy'))action.dataset.idleText=action.textContent" in page
+    start = page.rindex("async function submitDynamicWaves")
+    handler = page[start:page.index("const submitAutomaticWaveFormWithoutStorageClass=", start)]
     assert "setDynamicWaveCreationBusy(true)" in handler
-    assert "waitForInitialDynamicPipelineWave" in handler
-    assert "Materializando a primeira wave pelo controlador" in page
+    assert "setDynamicWaveCreationBusy(false);submitting=false" in handler
+    assert "void watchInitialDynamicPipelineWave" in handler
+    assert "renderPendingDynamicPipeline" not in page
+    assert "dynamic-wave-size" in page
+    assert "max_bytes:maxBytes" in handler
     assert "/pipeline-history" in page
-    assert "setDynamicWaveCreationBusy(false)" in handler
     assert ".wave-create-busy::before" in page
 
 

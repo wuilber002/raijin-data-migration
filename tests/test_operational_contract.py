@@ -4135,6 +4135,38 @@ def test_dynamic_wave_contract_keeps_prediction_and_scheduling_durable():
     assert automatic_dynamic_duration_limit(2) == (36 * 3600, 12 * 3600)
 
 
+def test_dynamic_pipeline_wave_size_limit_is_previewed_and_persisted():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        source = Source(name="size-capped", s3_bucket="size-capped", aws_region="us-east-1",
+                        destination_bucket="destination")
+        session.add_all([source, RuntimeSettings(id=1)])
+        session.flush()
+        session.add_all(ObjectRecord(source_id=source.id, object_key=f"key-{index}",
+                                     size_bytes=6, state=ObjectState.DISCOVERED)
+                        for index in range(3))
+        session.commit()
+
+        preview = main.preview_dynamic_waves(source.id, prefix="", restore_days=7,
+                                             restore_tier="BULK", max_bytes=10,
+                                             storage_class="", session=session)
+        assert preview["wave_max_bytes"] == 10
+        assert preview["estimated_waves"] == 3
+        response = create_dynamic_waves(source.id, DynamicWaveCreate(
+            restore_days=7, restore_tier="BULK", max_bytes=10), session)
+        run = session.get(DynamicPipelineRun, response["pipeline_run_id"])
+        assert run.target_max_bytes == 10
+        assert len(materialize_dynamic_pipeline_horizon(session, session.get(RuntimeSettings, 1), run)) == 2
+        assert session.scalar(select(func.count(ObjectRecord.id)).where(
+            ObjectRecord.source_id == source.id,
+            ObjectRecord.state == ObjectState.DISCOVERED)) == 1
+    with pytest.raises(ValidationError):
+        DynamicWaveCreate(restore_days=7, restore_tier="BULK", max_bytes=10 * 1024**4 + 1)
+
+
 def test_continuous_lane_history_is_aggregate_and_never_exceeds_link_cap():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
