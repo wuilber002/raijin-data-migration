@@ -30,6 +30,7 @@ from app.real_worker import (
     expected_part_size,
     multipart_audit_matches,
     reconcile_multipart_checkpoint,
+    restore_submission_error,
     multipart_upload_is_definitively_missing,
     multipart_parts_on_oci,
     reusable_multipart_part,
@@ -261,6 +262,25 @@ def test_worker_error_summary_never_persists_untrusted_exception_text():
     assert safe_worker_error_summary(hostile_code) == "ServiceError"
     throttled_oci = type("ServiceError", (Exception,), {"status": 429, "code": "TooManyRequests"})()
     assert classify_task_error(throttled_oci) == ("retry", "ServiceError (HTTP 429 TooManyRequests)")
+
+
+def test_restore_submission_preserves_safe_stage_and_region_mismatch():
+    mismatch = restore_submission_error(
+        "preflight", RuntimeError("Control bucket region mismatch: sa-east-1; restore source bucket is us-east-1")
+    )
+    assert classify_task_error(mismatch) == (
+        "failed", "Restore submission failed at preflight: control bucket region sa-east-1 differs from source region us-east-1"
+    )
+    denied = ClientError(
+        {"Error": {"Code": "AccessDenied", "Message": "token=secret-value"},
+         "ResponseMetadata": {"HTTPStatusCode": 403}}, "CreateJob"
+    )
+    summary = safe_worker_error_summary(restore_submission_error("S3 Batch job creation", denied))
+    assert "S3 Batch job creation" in summary
+    assert "HTTP 403 AccessDenied CreateJob" in summary
+    assert "secret-value" not in summary
+    hostile = restore_submission_error("preflight", RuntimeError("secret_access_key=very-sensitive-value"))
+    assert safe_worker_error_summary(hostile) == "Restore submission failed at preflight: RuntimeError"
 
 
 def test_only_expired_archived_object_errors_require_restore_reapproval():

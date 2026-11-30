@@ -39,6 +39,7 @@ from sqlalchemy import and_, case, delete, func, or_, select, update
 
 from app.duration_format import format_duration
 from app.oci_runtime import resolve_object_storage_namespace
+from app.main import WaveRecoverySnapshot
 from app.main import (
     AwsConnection, DiscoveryJob, Event, MigrationProject, MultipartCheckpointPart, ObjectRecord, ObjectState, RestoreAttempt, RestoreObjectResult, SessionLocal, Source, Task, TaskState, TransferAutoscaleState, TransferDispatchBatch, TransferLaneMeasurement, TransferLaneSegment, RuntimeLaneControlState, RuntimeLaneMeasurement, TransferQueueItem, TransferQueueState, merge_discovery_rows, refresh_source_inventory_size_cache, source_key_in_scope, source_prefix_values,
     DynamicPipelineRun, RAIJU_MIN_WORKERS, TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE, Wave, capture_source_completion_estimate, cloud_backend, complete_project_transfer_drain_if_idle, connection_role_arn, continuous_transfer_drain_requested, enqueue_available_transfer_objects, mark_restore_reapproval_required, materialize_dynamic_pipeline_horizon, normalized_archive_status, object_destination_key, object_requires_restore, parse_aws_connection_payload, publish_console_change_hint, read_oci_runtime_config, reconcile_archived_source_work, refresh_dynamic_pipeline_run, refresh_due_global_aws_pricing, refresh_transfer_queue_priorities, release_dynamic_restore_horizon, replan_dynamic_pipeline, resolve_destination_object_key, restore_availability_poll_delay_seconds, restore_result_diagnostics, runtime_context, runtime_settings, select_global_transfer_lane_candidate, source_endpoint_configuration, transfer_priority, utcnow,
@@ -770,6 +771,8 @@ def actionable_aws_error_summary(error: Exception) -> str:
 
 def safe_worker_error_summary(error: Exception) -> str:
     """Bound persisted worker diagnostics to trusted identifiers, not exception text."""
+    if isinstance(error, RestoreSubmissionError):
+        return f"Restore submission failed at {error.phase}: {error.reason}"
     if isinstance(error, ParamValidationError):
         return actionable_aws_error_summary(error)
     response = getattr(error, "response", None) or {}
@@ -786,6 +789,29 @@ def safe_worker_error_summary(error: Exception) -> str:
             parts.append(value)
     suffix = " (" + " ".join(parts) + ")" if parts else ""
     return f"{type(error).__name__}{suffix}"
+
+
+class RestoreSubmissionError(RuntimeError):
+    """Persist only a controlled restore phase and sanitized failure reason."""
+
+    def __init__(self, phase: str, reason: str):
+        self.phase = phase
+        self.reason = reason
+        super().__init__(f"Restore submission failed at {phase}: {reason}")
+
+
+def restore_submission_error(phase: str, error: Exception) -> RestoreSubmissionError:
+    """Preserve actionable topology failures without persisting SDK messages or secrets."""
+    detail = str(error) if isinstance(error, RuntimeError) else ""
+    region = r"[a-z]{2}(?:-[a-z]+)+-\d"
+    mismatch = re.fullmatch(rf"Control bucket region mismatch: ({region}); restore source bucket is ({region})", detail)
+    if mismatch:
+        reason = f"control bucket region {mismatch.group(1)} differs from source region {mismatch.group(2)}"
+    else:
+        mismatch = re.fullmatch(rf"Source AWS region mismatch: configured ({region}), bucket is ({region})", detail)
+        reason = (f"configured source region {mismatch.group(1)} differs from bucket region {mismatch.group(2)}"
+                  if mismatch else safe_worker_error_summary(error))
+    return RestoreSubmissionError(phase, reason)
 
 
 def classify_task_error(error: Exception) -> tuple[str, str]:
@@ -2094,8 +2120,7 @@ def submit_restore(session, task: Task, settings) -> None:
             clients = aws_clients(settings, source.aws_region, source)
             observed, metrics = classify_intelligent_tiering_access(clients[0], source, intelligent_tiering)
         except Exception as error:
-            summary = actionable_aws_error_summary(error)
-            raise RuntimeError(f"Intelligent-Tiering access-tier classification failed: {summary}") from error
+            raise restore_submission_error("Intelligent-Tiering classification", error) from error
         for obj in intelligent_tiering:
             obj.archive_status = observed.get(obj.id)
         event(
@@ -2119,13 +2144,12 @@ def submit_restore(session, task: Task, settings) -> None:
         return
     operation = aws_operation_config(source, settings)
     if not operation["control_bucket"] or not operation["batch_role_arn"]:
-        raise RuntimeError("AWS control bucket and Batch Operations role ARN must be configured")
+        raise RestoreSubmissionError("configuration", "control bucket or Batch Operations role ARN is missing")
     try:
         s3, s3control, account_id = clients or aws_clients(settings, source.aws_region, source)
         validate_restore_preflight(session, source, s3, operation)
     except Exception as error:
-        summary = actionable_aws_error_summary(error)
-        raise RuntimeError(f"Restore preflight failed: {summary}") from error
+        raise restore_submission_error("preflight", error) from error
     # AWS does not permit one Batch restore job to mix Glacier storage classes
     # with Intelligent-Tiering archive tiers, and IT jobs must omit Days.
     groups = [
@@ -2151,8 +2175,7 @@ def submit_restore(session, task: Task, settings) -> None:
         try:
             response = s3.put_object(Bucket=operation["control_bucket"], Key=manifest_key, Body=output.getvalue().encode("utf-8"), ContentType="text/csv")
         except Exception as error:
-            summary = actionable_aws_error_summary(error)
-            raise RuntimeError(f"Control-bucket manifest upload failed: {summary}") from error
+            raise restore_submission_error("manifest upload", error) from error
         restore_operation = {"GlacierJobTier": wave.restore_tier}
         if family == "GLACIER":
             restore_operation["ExpirationInDays"] = wave.restore_days
@@ -2167,8 +2190,7 @@ def submit_restore(session, task: Task, settings) -> None:
                 ClientRequestToken=f"odmt-wave-{wave.id}-task-{task.id}-{family.lower()}",
             )
         except Exception as error:
-            summary = actionable_aws_error_summary(error)
-            raise RuntimeError(f"S3 Batch Operations job creation failed: {family} restore: {summary}") from error
+            raise restore_submission_error("S3 Batch job creation", error) from error
         attempt.job_id, attempt.job_status = job["JobId"], "Preparing"
         attempt.manifest_key, attempt.manifest_etag = manifest_key, response["ETag"].strip('"')
         for obj in objects:
@@ -3782,7 +3804,15 @@ def reconcile_completed_continuous_task_anchors(session, source: Source) -> int:
 
 def reconcile_continuous_source_waves(session, source: Source) -> None:
     """Derive wave status from object truth and durable lane entries."""
+    superseded_wave_ids = set(session.scalars(
+        select(WaveRecoverySnapshot.wave_id).join(Wave).where(Wave.source_id == source.id)
+    ))
     for wave in session.scalars(select(Wave).where(Wave.source_id == source.id)):
+        # Recovery detaches every object from historical waves. An empty wave
+        # is not a completed transfer: its immutable snapshot proves supersession.
+        if wave.id in superseded_wave_ids:
+            wave.status = "SUPERSEDED"
+            continue
         if wave.status == "PAUSED":
             continue
         reapproval = session.scalar(select(func.count(TransferQueueItem.id)).where(

@@ -16836,6 +16836,8 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
         # Partial release is deliberately dual-state: RESTORING remains the
         # primary lifecycle state while ``is_transferring`` renders the live
         # Raiju lane as a secondary tag in the interface.
+        if wave.id in snapshots:
+            return "SUPERSEDED"
         if wave.id in verification_wave_ids:
             return "VERIFICATION_QUEUED"
         if wave.id in transferring_wave_ids and wave.status != "RESTORING":

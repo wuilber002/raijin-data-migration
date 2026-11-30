@@ -224,6 +224,16 @@ def test_failed_import_pipeline_recovery_preserves_history_and_replans_on_demand
         assert main.wave_report(waves[0].id, session)["objects"] == 1
         assert main.wave_report(waves[0].id, session)["status"] == "SUPERSEDED"
         assert main.wave_objects(waves[0].id, session=session)["total"] == 1
+        # Historical waves have no attached objects after reassimilation. They
+        # must never be mistaken for completed and audited transfers.
+        for wave in waves:
+            wave.status = "VERIFIED"  # simulate an older controller's repair
+        session.flush()
+        listed = {row["id"]: row for row in main.list_waves(source.id, session=session)}
+        assert all(listed[wave.id]["status"] == "SUPERSEDED" for wave in waves)
+        real_worker.reconcile_continuous_source_waves(session, source)
+        assert all(wave.status == "SUPERSEDED" for wave in waves)
+        assert session.scalar(select(Event.id).where(Event.kind == "TASK_FAILURE_RECOVERED")) is None
         assert session.scalar(select(func.count(Task.id)).where(Task.state == TaskState.READY)) == 0
         assert main.recover_import_pipeline(run.id, main.PipelineRecoveryRequest(confirmed=True), session)["successor_run_id"] == successor_id
         successor = session.get(DynamicPipelineRun, successor_id)
@@ -3580,9 +3590,9 @@ def test_dashboard_keeps_superseded_region_tasks_in_audit_but_not_as_active_aler
 
 def test_restore_submission_reports_the_failed_aws_stage_without_exposing_details():
     worker = Path("app/real_worker.py").read_text(encoding="utf-8")
-    assert "Restore preflight failed:" in worker
-    assert "Control-bucket manifest upload failed:" in worker
-    assert "S3 Batch Operations job creation failed:" in worker
+    assert 'restore_submission_error("preflight", error)' in worker
+    assert 'restore_submission_error("manifest upload", error)' in worker
+    assert 'restore_submission_error("S3 Batch job creation", error)' in worker
 
 
 def test_real_worker_imports_the_runtime_namespace_reader_used_by_transfer_and_audit():
