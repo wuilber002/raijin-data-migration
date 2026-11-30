@@ -767,6 +767,11 @@ def test_console_application_logs_support_periods_and_download():
     assert 'if (pendingDiagnosticInterval) await uploadDiagnosticBundle(pendingDiagnosticInterval)' in script
     assert 'else await requestDiagnosticBundle()' in script
     assert '#console-diagnostic-par-modal #console-diagnostic-par-form{display:grid' in page
+    assert 'id="console-diagnostic-par-replace"' in script
+    assert 'replaceParModal.id = "console-diagnostic-par-replace-modal"' in script
+    assert 'data-confirm-par-replace' in script
+    assert 'apiCall("/api/admin/diagnostic-bundle/par?confirm=true", {method:"DELETE"})' in script
+    assert 'else if (forcedParReplacement) diagnosticStatus.textContent' in script
 
 
 def test_console_disables_dynamic_migration_mutations_for_viewers():

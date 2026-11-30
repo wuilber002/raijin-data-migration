@@ -1685,6 +1685,31 @@ def test_diagnostic_par_is_encrypted_prefix_scoped_and_preflighted_without_leaki
     assert all("token" in url for _, url, _ in calls)  # sent only to OCI, never returned by helpers
 
 
+def test_diagnostic_par_force_replacement_requires_confirmation_and_clears_active_par(monkeypatch):
+    from fastapi import HTTPException
+    from app import main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    audits = []
+    monkeypatch.setattr(main, "console_principal", lambda _request: {"id": 7})
+    monkeypatch.setattr(main, "auth_audit", lambda _session, kind, **_kwargs: audits.append(kind))
+    with sessionmaker(bind=engine)() as session:
+        settings = main.runtime_settings(session)
+        settings.diagnostic_par_encrypted = main.diagnostic_par_encrypt("https://example.invalid/p/token/n/ns/b/bucket/o/")
+        settings.diagnostic_par_prefix = "diagnostics/"
+        session.commit()
+        with pytest.raises(HTTPException) as error:
+            main.discard_diagnostic_bundle_par(object(), confirm=False, session=session)
+        assert error.value.status_code == 409
+        assert main.diagnostic_bundle_status(session)["configured"] is True
+        assert main.discard_diagnostic_bundle_par(object(), confirm=True, session=session) == {"configured": False}
+        session.expire_all()
+        assert main.runtime_settings(session).diagnostic_par_encrypted is None
+        assert main.runtime_settings(session).diagnostic_par_prefix is None
+        assert audits == ["DIAGNOSTIC_PAR_DISCARDED"]
+
+
 def test_diagnostic_queue_export_uses_current_queue_evidence_fields_and_tolerates_retired_fields():
     from app import main
 

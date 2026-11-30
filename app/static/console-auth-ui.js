@@ -469,7 +469,7 @@
         <div id="console-update-impact-slot"></div>
       </div>
       </section>
-      <section class="card" id="console-application-logs-section"><h2 data-console-i18n="Logs da aplicação"></h2><p class="hint" data-console-i18n="Coleta logs da aplicação e dos workers no host para visualização ou download. O conteúdo é limitado a 4 MiB por solicitação."></p><div class="row"><label class="field"><span data-console-i18n="Container"></span><select id="console-log-component"><option value="all" data-console-i18n="Todos os containers"></option><option value="app" data-console-i18n="Aplicação/API"></option><option value="controller" data-console-i18n="Controller"></option><option value="restore" data-console-i18n="Worker de restore"></option><option value="discovery" data-console-i18n="Worker de discovery"></option><option value="audit" data-console-i18n="Worker de auditoria"></option><option value="transfer" data-console-i18n="Worker de transferência"></option><option value="runtime" data-console-i18n="Runtime da VM"></option></select></label><label class="field"><span data-console-i18n="Período"></span><select id="console-log-period"><option value="1" data-console-i18n="1 hora"></option><option value="6" data-console-i18n="6 horas"></option><option value="12" data-console-i18n="12 horas"></option><option value="24" data-console-i18n="1 dia"></option><option value="custom" data-console-i18n="Customizado"></option></select></label><label class="field console-log-custom hidden"><span data-console-i18n="Início"></span><input id="console-log-start" type="datetime-local"></label><label class="field console-log-custom hidden"><span data-console-i18n="Fim"></span><input id="console-log-end" type="datetime-local"></label><button type="button" id="console-log-collect" data-console-i18n="Visualizar logs"></button><button type="button" class="secondary" id="console-log-download" disabled data-console-i18n="Download"></button></div><p id="console-log-status" class="hint"></p><pre id="console-log-content" class="console-log-content" data-console-i18n="Selecione um período e visualize os logs."></pre><hr><h3>Bundle de diagnóstico</h3><p class="hint">Coleta todos os logs ainda disponíveis do período escolhido, de todos os componentes, sem limite de tamanho imposto pelo Raijin. O ZIP é enviado ao prefixo OCI configurado; os arquivos temporários são removidos e o log coletado é apagado após confirmação do upload. É necessário espaço livre temporário na VM.</p><div class="row"><label class="field"><span>Período dos logs do bundle</span><select id="console-diagnostic-period"><option value="1">1 hora</option><option value="6">6 horas</option><option value="12">12 horas</option><option value="24">24 horas</option><option value="168">7 dias</option></select></label><button type="button" id="console-diagnostic-bundle">Gerar e enviar bundle de diagnóstico</button></div><form id="console-diagnostic-par-form" class="row hidden"><label class="field"><span>PAR OCI para pasta (leitura e escrita)</span><input id="console-diagnostic-par" type="url" required autocomplete="off" placeholder="https://objectstorage.../p/.../o/"></label><label class="field"><span>Prefixo da PAR</span><input id="console-diagnostic-par-prefix" required autocomplete="off" placeholder="HIAE/raijin-diagnostics/"></label><button type="submit">Salvar PAR e enviar</button></form><p id="console-diagnostic-bundle-status" class="hint"></p></section>
+      <section class="card" id="console-application-logs-section"><h2 data-console-i18n="Logs da aplicação"></h2><p class="hint" data-console-i18n="Coleta logs da aplicação e dos workers no host para visualização ou download. O conteúdo é limitado a 4 MiB por solicitação."></p><div class="row"><label class="field"><span data-console-i18n="Container"></span><select id="console-log-component"><option value="all" data-console-i18n="Todos os containers"></option><option value="app" data-console-i18n="Aplicação/API"></option><option value="controller" data-console-i18n="Controller"></option><option value="restore" data-console-i18n="Worker de restore"></option><option value="discovery" data-console-i18n="Worker de discovery"></option><option value="audit" data-console-i18n="Worker de auditoria"></option><option value="transfer" data-console-i18n="Worker de transferência"></option><option value="runtime" data-console-i18n="Runtime da VM"></option></select></label><label class="field"><span data-console-i18n="Período"></span><select id="console-log-period"><option value="1" data-console-i18n="1 hora"></option><option value="6" data-console-i18n="6 horas"></option><option value="12" data-console-i18n="12 horas"></option><option value="24" data-console-i18n="1 dia"></option><option value="custom" data-console-i18n="Customizado"></option></select></label><label class="field console-log-custom hidden"><span data-console-i18n="Início"></span><input id="console-log-start" type="datetime-local"></label><label class="field console-log-custom hidden"><span data-console-i18n="Fim"></span><input id="console-log-end" type="datetime-local"></label><button type="button" id="console-log-collect" data-console-i18n="Visualizar logs"></button><button type="button" class="secondary" id="console-log-download" disabled data-console-i18n="Download"></button></div><p id="console-log-status" class="hint"></p><pre id="console-log-content" class="console-log-content" data-console-i18n="Selecione um período e visualize os logs."></pre><hr><h3>Bundle de diagnóstico</h3><p class="hint">Coleta todos os logs ainda disponíveis do período escolhido, de todos os componentes, sem limite de tamanho imposto pelo Raijin. O ZIP é enviado ao prefixo OCI configurado; os arquivos temporários são removidos e o log coletado é apagado após confirmação do upload. É necessário espaço livre temporário na VM.</p><div class="row"><label class="field"><span>Período dos logs do bundle</span><select id="console-diagnostic-period"><option value="1">1 hora</option><option value="6">6 horas</option><option value="12">12 horas</option><option value="24">24 horas</option><option value="168">7 dias</option></select></label><button type="button" id="console-diagnostic-bundle">Gerar e enviar bundle de diagnóstico</button><button type="button" id="console-diagnostic-par-replace">Recriar PAR</button></div><form id="console-diagnostic-par-form" class="row hidden"><label class="field"><span>PAR OCI para pasta (leitura e escrita)</span><input id="console-diagnostic-par" type="url" required autocomplete="off" placeholder="https://objectstorage.../p/.../o/"></label><label class="field"><span>Prefixo da PAR</span><input id="console-diagnostic-par-prefix" required autocomplete="off" placeholder="HIAE/raijin-diagnostics/"></label><button type="submit">Salvar PAR e enviar</button></form><p id="console-diagnostic-bundle-status" class="hint"></p></section>
       <section class="card" id="console-users-section"><h2 data-console-i18n="Gerenciamento de usuários"></h2>
       <p><button type="button" id="console-open-create-user" data-console-i18n="Adicionar usuário"></button></p>
       <div id="console-users" class="report-content" data-console-i18n="Carregando usuários…"></div>
@@ -1136,18 +1136,56 @@
     diagnosticParForm.classList.remove("hidden");
     diagnosticParModal.querySelector(".modal-panel").append(diagnosticParForm);
     document.body.append(diagnosticParModal);
+    const replaceParButton = query("#console-diagnostic-par-replace");
+    const replaceParModal = document.createElement("section");
+    replaceParModal.id = "console-diagnostic-par-replace-modal";
+    replaceParModal.className = "modal hidden";
+    replaceParModal.setAttribute("role", "dialog");
+    replaceParModal.setAttribute("aria-modal", "true");
+    replaceParModal.setAttribute("aria-labelledby", "console-diagnostic-par-replace-title");
+    replaceParModal.innerHTML = `<div class="modal-panel console-profile-panel console-diagnostic-par-panel"><div class="modal-header"><h2 id="console-diagnostic-par-replace-title">Recriar PAR de diagnóstico?</h2></div><p>A PAR ativa será descartada imediatamente. Até que uma nova PAR seja salva, não será possível enviar bundles de diagnóstico. Bundles já enviados ao OCI não serão alterados.</p><p id="console-diagnostic-par-replace-error" class="error" role="alert"></p><div class="row console-diagnostic-par-replace-actions"><button type="button" class="secondary" data-cancel-par-replace>Cancelar</button><button type="button" data-confirm-par-replace>Descartar PAR e informar nova</button></div></div>`;
+    document.body.append(replaceParModal);
     let pendingDiagnosticInterval = null;
+    let forcedParReplacement = false;
+    const closeReplaceParModal = () => {
+      if (window.closeModal) window.closeModal("#console-diagnostic-par-replace-modal");
+      else replaceParModal.classList.add("hidden");
+    };
+    replaceParModal.querySelector("[data-cancel-par-replace]").addEventListener("click", closeReplaceParModal);
     const closeDiagnosticParModal = () => {
       if (window.closeModal) window.closeModal("#console-diagnostic-par-modal");
       else diagnosticParModal.classList.add("hidden");
     };
-    diagnosticParModal.querySelector("[data-close-diagnostic-par]").addEventListener("click", closeDiagnosticParModal);
+    diagnosticParModal.querySelector("[data-close-diagnostic-par]").addEventListener("click", () => {
+      forcedParReplacement = false;
+      closeDiagnosticParModal();
+    });
     const openDiagnosticParModal = reason => {
       diagnosticParModal.querySelector("#console-diagnostic-par-reason").textContent = reason;
       if (window.openModal) window.openModal("#console-diagnostic-par-modal");
       else diagnosticParModal.classList.remove("hidden");
       diagnosticParInput.focus();
     };
+    replaceParButton.addEventListener("click", () => {
+      replaceParModal.querySelector("#console-diagnostic-par-replace-error").textContent = "";
+      if (window.openModal) window.openModal("#console-diagnostic-par-replace-modal");
+      else replaceParModal.classList.remove("hidden");
+    });
+    replaceParModal.querySelector("[data-confirm-par-replace]").addEventListener("click", async event => {
+      const confirmButton = event.currentTarget;
+      confirmButton.disabled = true;
+      try {
+        await apiCall("/api/admin/diagnostic-bundle/par?confirm=true", {method:"DELETE"});
+        forcedParReplacement = true;
+        closeReplaceParModal();
+        diagnosticParInput.value = "";
+        diagnosticParPrefixInput.value = "";
+        diagnosticStatus.textContent = "PAR anterior descartada. Informe e salve uma nova PAR para voltar a enviar bundles.";
+        openDiagnosticParModal("Informe a nova PAR OCI de leitura e escrita e o prefixo de diagnósticos.");
+      } catch (error) {
+        replaceParModal.querySelector("#console-diagnostic-par-replace-error").textContent = error.message;
+      } finally { confirmButton.disabled = false; }
+    });
     const parMustBeRenewed = error => error.status === 428 ||
       ((error.status === 422 || error.status === 502) && /\bPAR\b/i.test(error.message));
     const uploadDiagnosticBundle = async interval => {
@@ -1202,7 +1240,9 @@
         diagnosticParPrefixInput.value = "";
         closeDiagnosticParModal();
         if (pendingDiagnosticInterval) await uploadDiagnosticBundle(pendingDiagnosticInterval);
+        else if (forcedParReplacement) diagnosticStatus.textContent = "Nova PAR salva. Você já pode gerar e enviar um bundle de diagnóstico.";
         else await requestDiagnosticBundle();
+        forcedParReplacement = false;
       } catch (error) {
         diagnosticStatus.textContent = error.message;
         if (!diagnosticParModal.classList.contains("hidden")) diagnosticParModal.querySelector("#console-diagnostic-par-reason").textContent = error.message;

@@ -6340,6 +6340,21 @@ def diagnostic_bundle_status(session: Session = Depends(get_session)) -> dict:
     return {"configured": bool(settings.diagnostic_par_encrypted and settings.diagnostic_par_prefix)}
 
 
+@app.delete("/api/admin/diagnostic-bundle/par")
+def discard_diagnostic_bundle_par(request: FastAPIRequest, confirm: bool = Query(default=False),
+                                  session: Session = Depends(get_session)) -> dict:
+    """Forget the active diagnostic PAR without touching bundles already uploaded."""
+    if not confirm:
+        raise HTTPException(status_code=409, detail="Confirme a substituição da PAR ativa")
+    settings = runtime_settings(session)
+    settings.diagnostic_par_encrypted = None
+    settings.diagnostic_par_prefix = None
+    auth_audit(session, "DIAGNOSTIC_PAR_DISCARDED", actor_user_id=console_principal(request)["id"],
+               target="discarded", request=request)
+    session.commit()
+    return {"configured": False}
+
+
 @app.put("/api/admin/diagnostic-bundle/par")
 def configure_diagnostic_bundle_par(payload: DiagnosticParUpdate, request: FastAPIRequest,
                                     session: Session = Depends(get_session)) -> dict:
