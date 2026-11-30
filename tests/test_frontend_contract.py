@@ -282,6 +282,7 @@ def test_worker_components_have_isolated_entrypoint_and_heartbeats():
     runtime = (ROOT / "scripts/start-runtime.sh").read_text(encoding="utf-8")
     assert 'SUPPORTED_ROLES = frozenset({"raikou-sei", "raikou-ko", "raikou-kai", "raiju"})' in worker
     assert "write_heartbeat(state=\"READY\")" in worker
+    assert '"capabilities": (["INTELLIGENT_TIERING_ARCHIVE_PROBE"] if ROLE == "raikou-ko" else [])' in worker
     assert "app.component_worker" in runtime
     assert 'RAIJIN_COMPONENT_HEARTBEAT_FILE=/run/platform-status/${worker_role}.json' in runtime
     for module in ("restore_worker", "discovery_worker", "audit_worker", "transfer_worker"):
@@ -611,6 +612,11 @@ def test_console_application_logs_support_periods_and_download():
     assert '"$application_log_control_root"' in bootstrap
     assert 'install -d -m 0750 "$application_log_control_root"' in runtime
     assert "console-diagnostic-bundle" in script
+    assert 'id="console-diagnostic-period"' in script
+    for period in ('value="1">1 hora', 'value="6">6 horas', 'value="12">12 horas', 'value="24">24 horas', 'value="168">7 dias'):
+        assert period in script
+    assert 'component:"all", level:"all"' in script
+    assert "/api/admin/application-logs?include_content=false" in script
     assert "/api/admin/diagnostic-bundle" in script
     assert "PAR OCI para pasta (leitura e escrita)" in script
     assert "Prefixo da PAR" in script
@@ -2058,12 +2064,14 @@ def test_source_inventory_actions_match_the_compact_operational_layout():
     assert "action.classList.remove('rediscovery');action.classList.add('secondary')" in page
 
 
-def test_discovery_message_history_opens_as_an_overlay_without_resizing_queue_rows():
+def test_discovery_message_history_opens_outside_the_scrollable_table():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
 
-    assert ".discovery-messages{display:block;position:relative" in page
-    assert ".discovery-messages ol{display:none;position:absolute" in page
-    assert ".discovery-messages[open] ol{display:grid}" in page
+    assert 'id="discovery-history-modal"' in page
+    assert 'class="discovery-queue-table-wrap"' in page
+    assert 'data-discovery-history-job="${j.id}"' in page
+    assert "openModal('#discovery-history-modal')" in page
+    assert ".discovery-queue-table-wrap{max-width:100%;overflow-x:auto}" in page
 
 
 def test_project_executive_summary_has_project_button_modal_and_compact_delivery_status_table():

@@ -31,6 +31,7 @@ def write_heartbeat(*, state: str) -> None:
             "component": ROLE,
             "state": state,
             "revision": os.getenv("RAIJIN_BUILD_REVISION", "unknown"),
+            "capabilities": (["INTELLIGENT_TIERING_ARCHIVE_PROBE"] if ROLE == "raikou-ko" else []),
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }, separators=(",", ":")), encoding="utf-8")
         temporary.replace(HEARTBEAT_FILE)

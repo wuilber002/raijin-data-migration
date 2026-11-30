@@ -1574,6 +1574,37 @@ def test_diagnostic_bundle_captures_sanitized_postgres_and_host_pressure_evidenc
     assert "history[-120:]" in status_collector
 
 
+def test_diagnostic_bundle_rejects_stale_or_partial_log_collection(monkeypatch):
+    from app import main
+
+    end = datetime.now(timezone.utc).replace(microsecond=0)
+    payload = main.DiagnosticBundleRequest(start_at=end - timedelta(hours=1), end_at=end)
+    complete = {
+        "pending": False, "status": "SUCCEEDED", "available": True,
+        "content": "collected evidence", "component": "all", "level": "all",
+        "from": payload.start_at.isoformat(), "until": end.isoformat(),
+        "collected_at": (end + timedelta(seconds=1)).isoformat(),
+    }
+    for changes in ({"component": "discovery"}, {"status": "FAILED"},
+                    {"pending": True}, {"from": (end - timedelta(hours=6)).isoformat()},
+                    {"collected_at": None}, {"available": False}):
+        monkeypatch.setattr(main, "console_application_log_state", lambda **_kwargs: {**complete, **changes})
+        with pytest.raises(HTTPException) as failure:
+            main.upload_diagnostic_bundle(payload, None, None)
+        assert failure.value.status_code == 409
+
+    monkeypatch.setattr(main, "console_application_log_state", lambda **_kwargs: complete)
+    monkeypatch.setattr(main, "runtime_settings", lambda _session: (_ for _ in ()).throw(RuntimeError("log validation passed")))
+    with pytest.raises(RuntimeError, match="log validation passed"):
+        main.upload_diagnostic_bundle(payload, None, None)
+
+    assert "io.BytesIO()" in Path("app/main.py").read_text(encoding="utf-8")
+    collector = Path("scripts/process-application-log-request.sh").read_text(encoding="utf-8")
+    assert "tail -c 4194305" in collector
+    assert "truncated=true" in collector
+    assert '"collected_at"' in collector
+
+
 def test_global_actionable_failure_banner_ignores_archived_sources():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
@@ -2611,9 +2642,9 @@ def test_discovery_queue_renders_execution_checkpoint_and_expandable_errors():
     assert 'class="discovery-checkpoint-pages"' in page
     assert 'class="discovery-checkpoint-objects"' in page
     assert "Esta execução histórica não possui checkpoint individual persistido." in page
-    assert "function discoveryMessages(j,expanded)" in page
+    assert "function discoveryMessages(j)" in page
     assert 'class="discovery-messages"' in page
-    assert "Clique para acompanhar o histórico das execuções" in page
+    assert "Abrir histórico completo desta source" in page
     assert "Estado atual" in page
     assert "Mensagens" in page
 

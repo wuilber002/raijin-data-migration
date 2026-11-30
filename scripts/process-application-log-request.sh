@@ -6,6 +6,7 @@ control_root=/var/lib/raijin-data-migration/application-log-control
 request="$control_root/request.json"
 result="$control_root/result.json"
 output="$control_root/application.log"
+truncated=false
 mkdir -p "$control_root"
 chmod 0750 "$control_root"
 [[ -s "$request" ]] || exit 0
@@ -13,9 +14,9 @@ mv "$request" "$request.processing"
 
 finish() {
   local status="$1" message="$2" from="${3:-}" until="${4:-}" component="${5:-all}" level="${6:-all}"
-  python3 - "$status" "$message" "$from" "$until" "$component" "$level" >"$result.tmp" <<'PY'
-import json, sys
-print(json.dumps({"status":sys.argv[1],"message":sys.argv[2],"from":sys.argv[3],"until":sys.argv[4],"component":sys.argv[5],"level":sys.argv[6]}))
+  python3 - "$status" "$message" "$from" "$until" "$component" "$level" "$truncated" >"$result.tmp" <<'PY'
+import datetime as dt, json, sys
+print(json.dumps({"status":sys.argv[1],"message":sys.argv[2],"from":sys.argv[3],"until":sys.argv[4],"component":sys.argv[5],"level":sys.argv[6],"truncated":sys.argv[7] == "true","collected_at":dt.datetime.now(dt.timezone.utc).isoformat()}))
 PY
   chmod 0640 "$result.tmp"; mv "$result.tmp" "$result"; rm -f "$request.processing"
 }
@@ -67,10 +68,12 @@ filter_by_level() {
     printf '\n===== raijin-data-migration.service =====\n'
     journalctl --no-pager --output=short-iso --since "$from" --until "$until" -u raijin-data-migration.service 2>&1 || true
   fi
-# ``head`` intentionally closes the pipe at the export limit; do not treat
-# that expected SIGPIPE from the redactor as a failed host collection.
-set +o pipefail
-} | sed -E 's/((password|secret|token|authorization)[=:][[:space:]]*)[^[:space:],}]+/\1[REDACTED]/Ig' | filter_by_level | head -c 4194304 >"$temporary"
-set -o pipefail
+# Retain the newest evidence when the selected period exceeds the export cap.
+} | sed -E 's/((password|secret|token|authorization)[=:][[:space:]]*)[^[:space:],}]+/\1[REDACTED]/Ig' | filter_by_level | tail -c 4194305 >"$temporary"
+if [[ $(wc -c < "$temporary") -gt 4194304 ]]; then
+  tail -c 4194304 "$temporary" >"$temporary.trimmed"
+  mv "$temporary.trimmed" "$temporary"
+  truncated=true
+fi
 chmod 0640 "$temporary"; mv "$temporary" "$output"
 finish SUCCEEDED "Application logs collected." "$from" "$until" "$component" "$level"

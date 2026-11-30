@@ -1,6 +1,9 @@
 import os
+import json
+from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
@@ -12,6 +15,33 @@ os.environ.setdefault("POSTGRES_PASSWORD_FILE", str(_password))
 os.environ.setdefault("OCI_RUNTIME_CONFIG_FILE", "/tmp/raijin-test-oci-runtime.json")
 
 import app.main as main
+
+
+def test_archive_probe_rejects_worker_without_capability(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "RAIJIN_BUILD_REVISION", "a" * 40)
+    monkeypatch.setattr(main, "platform_status_file", str(tmp_path / "status.json"))
+    heartbeat = tmp_path / "raikou-ko.json"
+    heartbeat.write_text(json.dumps({
+        "component": "raikou-ko", "state": "READY",
+        "revision": "b" * 40, "updated_at": datetime.now(timezone.utc).isoformat(),
+    }), encoding="utf-8")
+    with pytest.raises(main.HTTPException, match="versão anterior") as error:
+        main.require_intelligent_tiering_probe_worker()
+    assert error.value.status_code == 409
+    heartbeat.write_text(json.dumps({
+        "component": "raikou-ko", "state": "READY",
+        "revision": "a" * 40, "updated_at": datetime.now(timezone.utc).isoformat(),
+        "capabilities": ["INTELLIGENT_TIERING_ARCHIVE_PROBE"],
+    }), encoding="utf-8")
+    main.require_intelligent_tiering_probe_worker()
+
+
+def test_archive_probe_rejects_missing_worker_heartbeat(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "RAIJIN_BUILD_REVISION", "a" * 40)
+    monkeypatch.setattr(main, "platform_status_file", str(tmp_path / "status.json"))
+    with pytest.raises(main.HTTPException, match="Não foi possível confirmar") as error:
+        main.require_intelligent_tiering_probe_worker()
+    assert error.value.status_code == 503
 
 
 def test_archive_probe_is_durable_visible_and_reused(tmp_path, monkeypatch):

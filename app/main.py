@@ -2296,6 +2296,11 @@ class DiagnosticParUpdate(BaseModel):
     prefix: str = Field(min_length=1, max_length=1024)
 
 
+class DiagnosticBundleRequest(BaseModel):
+    start_at: datetime
+    end_at: datetime
+
+
 class ConsoleAuthSettingsUpdate(BaseModel):
     password_history_count: int = Field(ge=0, le=12)
 
@@ -5847,6 +5852,7 @@ def console_application_log_state(*, include_content: bool = False) -> dict:
              "message": str(result.get("message") or "No log collection has been requested."),
              "from": result.get("from"), "until": result.get("until"), "component": str(result.get("component") or "all"),
              "level": str(result.get("level") or "all"),
+             "truncated": bool(result.get("truncated")),
              "available": log_file.is_file()}
     if include_content and log_file.is_file():
         try: state["content"] = log_file.read_text(encoding="utf-8", errors="replace")[:4 * 1024 * 1024]
@@ -5855,8 +5861,8 @@ def console_application_log_state(*, include_content: bool = False) -> dict:
 
 
 @app.get("/api/admin/application-logs")
-def console_get_application_logs() -> dict:
-    return console_application_log_state(include_content=True)
+def console_get_application_logs(include_content: bool = Query(default=True)) -> dict:
+    return console_application_log_state(include_content=include_content)
 
 
 @app.post("/api/admin/application-logs", status_code=202)
@@ -6117,10 +6123,10 @@ def platform_status_history(limit: int = 120) -> dict:
         return {"available": False, "samples": []}
 
 
-def build_diagnostic_bundle(session: Session) -> tuple[bytes, str, dict]:
+def build_diagnostic_bundle(session: Session, *, app_logs: dict | None = None) -> tuple[bytes, str, dict]:
     """Create a bounded, credential-free operational evidence archive."""
     generated_at = utcnow()
-    app_logs = console_application_log_state(include_content=True)
+    app_logs = app_logs if app_logs is not None else console_application_log_state(include_content=True)
     settings = runtime_settings(session)
     entries = {
         "runtime.json": {
@@ -6151,6 +6157,7 @@ def build_diagnostic_bundle(session: Session) -> tuple[bytes, str, dict]:
         "events.json": diagnostic_rows(session, Event,
             ("id", "source_id", "wave_id", "migration_project_id", "kind", "message", "created_at")),
         "application-log.txt": redact_diagnostic_text(str(app_logs.get("content") or "No application log collection is available.")),
+        "application-log-collection.json": {key: app_logs.get(key) for key in ("status", "from", "until", "component", "level", "collected_at", "truncated")},
     }
     manifest = {
         "format": "raijin-diagnostic-bundle/v1",
@@ -6197,7 +6204,28 @@ def configure_diagnostic_bundle_par(payload: DiagnosticParUpdate, request: FastA
 
 
 @app.post("/api/admin/diagnostic-bundle")
-def upload_diagnostic_bundle(request: FastAPIRequest, session: Session = Depends(get_session)) -> dict:
+def upload_diagnostic_bundle(payload: DiagnosticBundleRequest, request: FastAPIRequest,
+                             session: Session = Depends(get_session)) -> dict:
+    start_at, end_at = payload.start_at, payload.end_at
+    now = utcnow()
+    if (start_at.tzinfo is None or end_at.tzinfo is None or
+            end_at <= start_at or end_at - start_at < timedelta(minutes=59) or
+            end_at - start_at > timedelta(days=7) or
+            end_at > now + timedelta(minutes=1) or now - end_at > timedelta(minutes=15)):
+        raise HTTPException(status_code=422, detail="Selecione uma coleta recente de logs entre 1 hora e 7 dias")
+    app_logs = console_application_log_state(include_content=True)
+    try:
+        collected_from = datetime.fromisoformat(str(app_logs.get("from")).replace("Z", "+00:00"))
+        collected_until = datetime.fromisoformat(str(app_logs.get("until")).replace("Z", "+00:00"))
+        collected_at = datetime.fromisoformat(str(app_logs.get("collected_at")).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=409, detail="Colete novamente os logs antes de enviar o bundle") from None
+    if (app_logs.get("pending") or app_logs.get("status") != "SUCCEEDED" or
+            app_logs.get("component") != "all" or app_logs.get("level") != "all" or
+            not app_logs.get("available") or not app_logs.get("content") or
+            collected_from != start_at or collected_until != end_at or
+            collected_at < end_at or collected_at > now + timedelta(minutes=1)):
+        raise HTTPException(status_code=409, detail="A coleta completa de logs não terminou ou não corresponde ao período solicitado")
     settings = runtime_settings(session)
     if not settings.diagnostic_par_encrypted:
         raise HTTPException(status_code=428, detail="Configure uma PAR OCI com leitura e escrita antes de gerar o bundle")
@@ -6210,7 +6238,7 @@ def upload_diagnostic_bundle(request: FastAPIRequest, session: Session = Depends
                    target="validation_failed", result="FAILED", request=request)
         session.commit()
         raise HTTPException(status_code=422, detail=str(error)) from error
-    content, filename, metadata = build_diagnostic_bundle(session)
+    content, filename, metadata = build_diagnostic_bundle(session, app_logs=app_logs)
     try:
         target = diagnostic_par_object_url(par_url, prefix, filename)
         upload = Request(target, data=content, method="PUT", headers={
@@ -10829,6 +10857,41 @@ def start_restore_permission_test(project_id: int, source_id: int, payload: Rest
     }
 
 
+def require_intelligent_tiering_probe_worker() -> None:
+    """Do not enqueue a probe for a discovery worker that cannot execute it.
+
+    The web/API container and Raikou::Ko can run different release images
+    during a rolling update. Older workers misclassify an enrichment job as a
+    normal rediscovery and reject an already DISCOVERED source before HeadObject.
+    """
+    if RAIJIN_BUILD_REVISION == "development":
+        return
+    heartbeat_file = Path(platform_status_file).with_name("raikou-ko.json")
+    try:
+        heartbeat = json.loads(heartbeat_file.read_text(encoding="utf-8"))
+        if not isinstance(heartbeat, dict):
+            raise ValueError("Invalid discovery worker heartbeat")
+        updated_at = utc_timestamp(datetime.fromisoformat(
+            str(heartbeat["updated_at"]).replace("Z", "+00:00")))
+    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+        raise HTTPException(status_code=503, detail=(
+            "Não foi possível confirmar a versão do worker de discovery (Raikō::Kō). "
+            "Verifique se ele está ativo e atualizado antes de iniciar a pesquisa."
+        )) from None
+    if (heartbeat.get("component") != "raikou-ko" or heartbeat.get("state") != "READY"
+            or (utcnow() - updated_at).total_seconds() > PLATFORM_STATUS_MAX_AGE_SECONDS):
+        raise HTTPException(status_code=503, detail=(
+            "O worker de discovery (Raikō::Kō) não está pronto ou seu heartbeat está desatualizado. "
+            "Aguarde a atualização do worker antes de tentar novamente."
+        ))
+    if "INTELLIGENT_TIERING_ARCHIVE_PROBE" not in (heartbeat.get("capabilities") or []):
+        raise HTTPException(status_code=409, detail=(
+            "O worker de discovery (Raikō::Kō) está em uma versão anterior e não suporta "
+            "a pesquisa de subtier Intelligent-Tiering. Atualize a plataforma, incluindo o worker, "
+            "antes de criar outro job."
+        ))
+
+
 @app.post("/api/migration-projects/{project_id}/aws-connections/{connection_id}/intelligent-tiering-archive-probe", status_code=202)
 def start_intelligent_tiering_archive_probe(project_id: int, connection_id: int,
                                             payload: IntelligentTieringArchiveProbeRequest,
@@ -10860,6 +10923,7 @@ def start_intelligent_tiering_archive_probe(project_id: int, connection_id: int,
             "state": existing.state, "reused": True,
             "message": "A pesquisa de subtier Intelligent-Tiering já está em execução para esta conexão.",
         }
+    require_intelligent_tiering_probe_worker()
     summary = intelligent_tiering_archive_probe_summary(session, project, connection_id)
     if not summary.get("available"):
         raise HTTPException(status_code=409, detail=str(summary.get("reason") or "Não há objeto Intelligent-Tiering disponível para pesquisa"))
