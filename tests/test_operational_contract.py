@@ -604,7 +604,9 @@ def test_observability_excludes_recovered_failures_and_restore_poll_cycles():
                        restore_days=1, restore_tier="BULK", status="RESTORING")
         retrying = Wave(id=904, source_id=source.id, name="retrying", max_bytes=1,
                         restore_days=1, restore_tier="BULK", status="RESTORED")
-        session.add_all([source, recovered, polling, retrying]); session.flush()
+        lease_recovered = Wave(id=909, source_id=source.id, name="lease-recovered", max_bytes=1,
+                               restore_days=1, restore_tier="BULK", status="RESTORED")
+        session.add_all([source, recovered, polling, retrying, lease_recovered]); session.flush()
         session.add_all([
             Task(id=905, wave_id=recovered.id, kind="SUBMIT_BATCH_RESTORE", state=TaskState.FAILED,
                  attempts=1, error="historic TLS failure", available_at=now),
@@ -613,7 +615,9 @@ def test_observability_excludes_recovered_failures_and_restore_poll_cycles():
             Task(id=907, wave_id=polling.id, kind="POLL_RESTORE", state=TaskState.READY,
                  attempts=25, error="objects still unavailable", available_at=now),
             Task(id=908, wave_id=retrying.id, kind="TRANSFER_CONTINUOUS", state=TaskState.READY,
-                 attempts=2, error="temporary provider failure", available_at=now),
+                 attempts=2, failure_count=1, error="temporary provider failure", available_at=now),
+            Task(id=910, wave_id=lease_recovered.id, kind="TRANSFER_CONTINUOUS", state=TaskState.READY,
+                 attempts=4, failure_count=0, error="Lease expired", available_at=now),
         ])
         session.commit()
 

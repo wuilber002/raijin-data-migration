@@ -6909,7 +6909,7 @@ def observability(session: Session = Depends(get_session)) -> dict:
     # by failure, and must not raise a transient-failure indicator.
     retrying_tasks = session.scalar(active_task.where(
         Task.state == TaskState.READY,
-        Task.attempts > 1,
+        Task.failure_count > 0,
         Task.kind != "POLL_RESTORE",
         Task.error.is_not(None),
         Task.error != "",
@@ -7050,7 +7050,7 @@ def observability_details(indicator: str, limit: int = 100,
             statement = statement.where(Task.state == TaskState.FAILED, Wave.status != "COMPLETED")
         elif indicator == "retrying_tasks":
             statement = statement.where(
-                Task.state == TaskState.READY, Task.attempts > 1,
+                Task.state == TaskState.READY, Task.failure_count > 0,
                 Task.kind != "POLL_RESTORE", Task.error.is_not(None), Task.error != "",
             )
         else:
