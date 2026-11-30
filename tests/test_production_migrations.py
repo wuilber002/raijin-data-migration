@@ -41,6 +41,14 @@ def test_release_manifest_declares_current_production_schema_revision():
     }
 
 
+def test_recovery_tables_are_present_after_upgrade():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    with engine.connect() as connection:
+        assert connection.dialect.has_table(connection, "pipeline_recoveries")
+        assert connection.dialect.has_table(connection, "wave_recovery_snapshots")
+
+
 def test_v15_backfills_latest_permission_report_once_and_keeps_old_snapshot():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     with engine.begin() as connection:
@@ -63,8 +71,8 @@ def test_v15_backfills_latest_permission_report_once_and_keeps_old_snapshot():
                 "VALUES (:version, :description, :checksum)"
             ), {"version": version, "description": MIGRATION_DESCRIPTIONS[version],
                 "checksum": migration_checksum(version, MIGRATION_DESCRIPTIONS[version])})
-    assert migrate(engine, Base.metadata) == 15
-    assert migrate(engine, Base.metadata) == 15
+    assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
     with engine.connect() as connection:
         rows = connection.execute(text(
             "SELECT project_id, report_json, generated_at FROM project_aws_permission_report_runs"

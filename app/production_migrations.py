@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 15
+PRODUCTION_SCHEMA_VERSION = 16
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -26,6 +26,7 @@ MIGRATION_DESCRIPTIONS = {
     13: "Count durable task failures separately from task claims",
     14: "Store object-level OCI reconciliation exceptions for current inventories",
     15: "Preserve immutable AWS permission report snapshots per validation execution",
+    16: "Preserve failed import wave evidence and idempotent successor pipeline recovery",
 }
 
 
@@ -337,6 +338,18 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 "checksum": migration_checksum(15, MIGRATION_DESCRIPTIONS[15]),
             })
             revision = 15
+        if revision < 16:
+            for table_name in ("pipeline_recoveries", "wave_recovery_snapshots"):
+                table = metadata.tables.get(table_name)
+                if table is not None:
+                    table.create(connection, checkfirst=True)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (16, :description, :checksum)"
+            ), {
+                "description": MIGRATION_DESCRIPTIONS[16],
+                "checksum": migration_checksum(16, MIGRATION_DESCRIPTIONS[16]),
+            })
+            revision = 16
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

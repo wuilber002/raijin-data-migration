@@ -1102,6 +1102,38 @@ function flightBoardAxis(start,end){const marks=[0,.25,.5,.75,1],format=new Intl
 async function showFlightBoard(){try{if(!flightBoardSourceId)return say('Não há source dinâmica na fila para exibir.',true);const d=await api(`/api/flight-board?source_id=${flightBoardSourceId}`),waves=d.waves||[];if(!waves.length){say('Não há waves dinâmicas para exibir nesta source.',true);return}const start=new Date(d.timeline_start_at).getTime(),end=Math.max(start+1,new Date(d.timeline_end_at).getTime());const chart=waves.map(w=>`<div class="flight-board-row"><div class="flight-board-label" title="${escape(w.wave_name)}">${escape(w.wave_name)} <small>#${w.wave_id}</small></div><div class="flight-board-track">${flightBoardBars(w.phases||[],start,end)}</div></div>`).join('');const rows=waves.map(w=>`<tr><td>${escape(w.wave_name)} <small>#${w.wave_id}</small></td><td><span class="queue-state">${escape(w.status)}</span></td><td>${flightBoardDate(w.started_at)}</td><td>${flightBoardDate(w.completed_at)}</td><td>${flightBoardDate(w.expected_restore_available_at)} → ${flightBoardDate(w.planned_transfer_start_at)}</td></tr>`).join('');$('#flight-board-title').textContent=`Inventário de bordo — ${d.source_name||waves[0].source_name}`;$('#flight-board-content').innerHTML=`<p class="hint">Linha do tempo prevista e observada das waves dinâmicas desta source. Barras listradas são previsões; barras sólidas representam trabalho iniciado/observado.</p><div class="flight-board-legend"><span><i style="background:#64748b"></i>Na fila</span><span><i style="background:#d97706"></i>Restore</span><span><i style="background:#0f766e"></i>Aguardando transferência</span><span><i style="background:#2563eb"></i>Transferência</span><span><i style="background:repeating-linear-gradient(135deg,#ffffff99 0 3px,#64748b 3px 6px)"></i>Previsto</span></div><div class="flight-board-chart">${flightBoardAxis(start,end)}${chart}</div><table class="flight-board-table"><thead><tr><th>Wave</th><th>Status</th><th>Início real</th><th>Conclusão real</th><th>Restore esperado / transferência</th></tr></thead><tbody>${rows}</tbody></table>${d.truncated?'<p class="warning">Exibindo as primeiras 500 waves dinâmicas desta source.</p>':''}`;openModal('#flight-board-modal')}catch(e){say(`Inventário de bordo: ${e.message}`,true)}}
 function pipelineHistoryStatus(status){return `<span class="queue-state">${escape(status||'—')}</span>`}
 async function loadPipelineHistory(){const card=$('#pipeline-history-card'),target=$('#pipeline-history');if(!selectedSource){card.classList.add('hidden');return}try{const runs=await api(`/api/sources/${selectedSource}/pipeline-history`);if(!runs.length){card.classList.add('hidden');return}card.classList.remove('hidden');target.innerHTML=`<p class="hint">Registro persistente da criação e administração do pipeline dinâmico desta origem. Cada execução preserva suas waves, parâmetros e linha do tempo mesmo após a migração ser concluída.</p><table><thead><tr><th>Execução</th><th>Status</th><th>Waves</th><th>Planejamento</th><th>Restore</th><th>Estratégia</th><th>Criada</th><th>Concluída</th><th></th></tr></thead><tbody>${runs.map(run=>`<tr><td>#${run.id} <small>${escape(run.planner_version)}</small></td><td>${pipelineHistoryStatus(run.status)}</td><td>${fmt(run.completed_waves)} / ${fmt(run.waves)}</td><td>${bytes(run.target_max_bytes)} · limite automático ${duration(run.target_transfer_seconds)}${run.max_objects?` · máx. ${fmt(run.max_objects)} objetos`:''}</td><td>${escape(run.restore_tier)} / ${duration(Number(run.restore_days||0)*86400)}${run.scheduled_restores?' · antecipado':''}</td><td>${run.transfer_strategy==='AS_OBJECTS_AVAILABLE'?'Assim que disponível':'Após todos restaurados'}</td><td>${flightBoardDate(run.created_at)}</td><td>${flightBoardDate(run.completed_at)}</td><td><button class="secondary" type="button" onclick="showPipelineHistoryFlightBoard(${run.id})">Ver bordo</button></td></tr>`).join('')}</tbody></table>`}catch(e){card.classList.add('hidden');say(`Histórico de bordo: ${e.message}`,true)}}
+const loadPipelineHistoryWithoutRecovery=loadPipelineHistory;
+loadPipelineHistory=async function(){
+  await loadPipelineHistoryWithoutRecovery();
+  if(!selectedSource)return;
+  try{
+    const runs=await api(`/api/sources/${selectedSource}/pipeline-history`);
+    const rows=[...($('#pipeline-history tbody')?.querySelectorAll('tr')||[])];
+    runs.forEach((run,index)=>{
+      const identity=rows[index]?.firstElementChild;
+      if(identity&&run.recovered_from_run_id)identity.insertAdjacentHTML('beforeend',`<br><small>Recuperação da execução #${run.recovered_from_run_id}</small>`);
+      if(identity&&run.successor_run_id)identity.insertAdjacentHTML('beforeend',`<br><small>Reassimilada na execução #${run.successor_run_id}</small>`);
+      if(run.planner_version!=='v5-import-list'||['COMPLETED','HISTORICAL'].includes(run.status))return;
+      const cell=rows[index]?.lastElementChild;
+      if(!cell)return;
+      const button=document.createElement('button');
+      button.type='button';button.className='secondary';button.textContent='Reassimilar pipeline';
+      button.dataset.requiredRole='OPERATOR';button.onclick=()=>recoverImportPipeline(run.id);
+      cell.prepend(button);
+    });
+  }catch(error){say(`Recuperação do pipeline: ${error.message}`,true)}
+};
+async function recoverImportPipeline(runId){
+  try{
+    const preview=await api(`/api/pipeline-runs/${runId}/recovery-preview`);
+    if(preview.already_recovered)return say(`Pipeline já reassimilado na execução #${preview.successor_run_id}.`);
+    if(!preview.recoverable)return say(`Recuperação indisponível: ${(preview.blockers||[]).join(' · ')}`,true);
+    if(!await ask(`Reassimilar ${fmt(preview.objects)} objeto(s) de ${fmt(preview.waves)} wave(s) em uma nova execução do pipeline? As waves e relatórios antigos serão preservados. Esta ação não submete restore; o planejador criará waves sob demanda e poderá solicitar o primeiro restore após a recuperação.`,{confirmLabel:'Reassimilar pipeline'}))return;
+    const result=await api(`/api/pipeline-runs/${runId}/recover`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed:true})});
+    say(`Objetos reassimilados na execução #${result.successor_run_id}. O planejador controlará os próximos restores.`);
+    await Promise.all([loadWaves(),loadTasks(),loadHealth(),loadEvents()]);
+  }catch(error){say(`Recuperação do pipeline: ${error.message}`,true)}
+}
 async function showPipelineHistoryFlightBoard(runId){try{const d=await api(`/api/flight-board?run_id=${runId}`),waves=d.waves||[];if(!waves.length){say('Não há waves registradas nesta execução.',true);return}const start=new Date(d.timeline_start_at).getTime(),end=Math.max(start+1,new Date(d.timeline_end_at).getTime());const chart=waves.map(w=>`<div class="flight-board-row"><div class="flight-board-label" title="${escape(w.wave_name)}">${escape(w.wave_name)} <small>#${w.wave_id}</small></div><div class="flight-board-track">${flightBoardBars(w.phases||[],start,end)}</div></div>`).join('');const rows=waves.map(w=>`<tr><td>${escape(w.wave_name)} <small>#${w.wave_id}</small></td><td>${pipelineHistoryStatus(w.status)}</td><td>${flightBoardDate(w.started_at)}</td><td>${flightBoardDate(w.completed_at)}</td><td>${flightBoardDate(w.expected_restore_available_at)} → ${flightBoardDate(w.planned_transfer_start_at)}</td></tr>`).join('');$('#flight-board-title').textContent=`Histórico de bordo — execução #${runId}`;$('#flight-board-content').innerHTML=`<p class="hint">Linha do tempo persistida desta execução do pipeline dinâmico. Barras listradas representam o plano; barras sólidas, as fases observadas.</p><div class="flight-board-legend"><span><i style="background:#64748b"></i>Na fila</span><span><i style="background:#d97706"></i>Restore</span><span><i style="background:#0f766e"></i>Aguardando transferência</span><span><i style="background:#2563eb"></i>Transferência</span><span><i style="background:repeating-linear-gradient(135deg,#ffffff99 0 3px,#64748b 3px 6px)"></i>Previsto</span></div><div class="flight-board-chart">${flightBoardAxis(start,end)}${chart}</div><table class="flight-board-table"><thead><tr><th>Wave</th><th>Status</th><th>Início real</th><th>Conclusão real</th><th>Restore esperado / transferência</th></tr></thead><tbody>${rows}</tbody></table>`;openModal('#flight-board-modal')}catch(e){say(`Histórico de bordo: ${e.message}`,true)}}
 const loadWavesWithPipelineHistory=loadWaves;loadWaves=async function(){const changed=await loadWavesWithPipelineHistory();if(selectedSource)await loadPipelineHistory();return changed};
 function enrichFlightBoardTooltips(data){const waves=data?.waves||[],transfer=data?.transfer_lane?.phases||waves.flatMap(w=>(w.phases||[]).filter(phase=>phase.kind==='TRANSFER')),restores=waves.flatMap(w=>(w.phases||[]).filter(phase=>phase.kind!=='TRANSFER')),phases=[...transfer,...restores],nodes=[...$('#flight-board-content').querySelectorAll('.flight-board-phase')];nodes.forEach((node,index)=>{if(phases[index])node.title=flightBoardPhaseTooltip(phases[index])});const legend=$('#flight-board-content .flight-board-legend');if(legend&&legend.children[2])legend.children[2].lastChild.textContent='Margem operacional'}
@@ -2163,6 +2195,12 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
       setText(resume,'Resume');
       setText(reprocess,'Reprocess');
       setText(remove,'Delete');
+      if(actions.closest('tr')?.children[1]?.textContent.includes('SUPERSEDED')){
+        for(const control of [queue,audit,pause,resume,reprocess,remove].filter(Boolean)){
+          control.disabled=true;
+          control.title='Wave histórica reassimilada; use a nova execução do pipeline.';
+        }
+      }
       const current=children().filter(item=>actionItems.includes(item));
       if(current.length!==actionItems.length||current.some((item,index)=>item!==actionItems[index])){
         for(const item of actionItems)actions.append(item);

@@ -981,6 +981,27 @@ class ImportPipelineItem(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class PipelineRecovery(Base):
+    """One idempotent, operator-approved successor for a failed import run."""
+    __tablename__ = "pipeline_recoveries"
+
+    original_run_id: Mapped[int] = mapped_column(ForeignKey("dynamic_pipeline_runs.id"), primary_key=True)
+    successor_run_id: Mapped[int] = mapped_column(ForeignKey("dynamic_pipeline_runs.id"), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class WaveRecoverySnapshot(Base):
+    """Immutable operator evidence before an unsubmitted wave is reassimilated."""
+    __tablename__ = "wave_recovery_snapshots"
+
+    wave_id: Mapped[int] = mapped_column(ForeignKey("waves.id"), primary_key=True)
+    successor_run_id: Mapped[int] = mapped_column(ForeignKey("dynamic_pipeline_runs.id"), index=True)
+    report_json: Mapped[str] = mapped_column(Text)
+    objects_json: Mapped[str] = mapped_column(Text)
+    manifest_csv: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class RestoreAttempt(Base):
     """Immutable evidence for one S3 Batch Operations restore submission."""
     __tablename__ = "restore_attempts"
@@ -2180,6 +2201,10 @@ class WaveReprocessRequest(BaseModel):
     approve_new_restore: bool = False
 
 
+class PipelineRecoveryRequest(BaseModel):
+    confirmed: bool = False
+
+
 class RestorePermissionTestRequest(BaseModel):
     """Explicit authorization for the one-object, billable restore preflight."""
     confirmed: bool = False
@@ -3203,7 +3228,15 @@ def pipeline_remaining_object_count(session: Session, run: DynamicPipelineRun) -
 
 def refresh_dynamic_pipeline_run(session: Session, run: DynamicPipelineRun) -> str:
     """Derive and persist the durable lifecycle of one dynamic pipeline run."""
+    if run.status == "HISTORICAL":
+        return run.status
     statuses = list(session.scalars(select(Wave.status).where(Wave.pipeline_run_id == run.id)))
+    # An import operator pause is a hard admission boundary. The previous
+    # implementation hid a failed submission behind PAUSED and resumed the
+    # horizon, materializing more waves while the first ones were stopped.
+    if import_pipeline_run(run) and "PAUSED" in statuses:
+        run.status = "NEEDS_ATTENTION"
+        return run.status
     succeeded = {"COMPLETED", "VERIFIED", "TRANSFERRED"}
     if statuses and all(status in succeeded for status in statuses):
         remaining = pipeline_remaining_object_count(session, run)
@@ -6955,7 +6988,7 @@ def observability(session: Session = Depends(get_session)) -> dict:
     failed_tasks = session.scalar(active_task.where(
         Task.state == TaskState.FAILED,
         Task.id == latest_task_id,
-        Wave.status != "COMPLETED",
+        Wave.status.not_in(["COMPLETED", "SUPERSEDED"]),
     )) or 0
     # POLL_RESTORE deliberately reuses one durable task for every availability
     # check. Its attempt counter is a polling-cycle counter, not a retry caused
@@ -6973,7 +7006,7 @@ def observability(session: Session = Depends(get_session)) -> dict:
         Task.failure_count >= 3,
         Task.kind != "POLL_RESTORE",
         Task.error.is_not(None), Task.error != "",
-        Wave.status != "COMPLETED",
+        Wave.status.not_in(["COMPLETED", "SUPERSEDED"]),
     )) or 0
     stale_leases = session.scalar(active_task.where(Task.state == TaskState.RUNNING, Task.lease_expires_at < now)) or 0
     recent_failure_events = list(session.scalars(select(Event).where(
@@ -7100,7 +7133,7 @@ def observability_details(indicator: str, limit: int = 100,
             Source.archived_at.is_(None), Task.id == latest_task_id,
         )
         if indicator == "failed_tasks":
-            statement = statement.where(Task.state == TaskState.FAILED, Wave.status != "COMPLETED")
+            statement = statement.where(Task.state == TaskState.FAILED, Wave.status.not_in(["COMPLETED", "SUPERSEDED"]))
         elif indicator == "retrying_tasks":
             statement = statement.where(
                 Task.state == TaskState.READY, Task.failure_count > 0,
@@ -7110,7 +7143,7 @@ def observability_details(indicator: str, limit: int = 100,
             statement = statement.where(
                 Task.state.in_([TaskState.READY, TaskState.FAILED]),
                 Task.failure_count >= 3, Task.kind != "POLL_RESTORE",
-                Task.error.is_not(None), Task.error != "", Wave.status != "COMPLETED",
+                Task.error.is_not(None), Task.error != "", Wave.status.not_in(["COMPLETED", "SUPERSEDED"]),
             )
         for task, wave_name, source_name in session.execute(
             statement.order_by(Task.created_at.desc()).limit(limit)
@@ -7506,7 +7539,7 @@ def operations_overview(session: Session = Depends(get_session),
             Task.state == TaskState.FAILED,
             Task.id == latest_task_id,
             Source.archived_at.is_(None),
-            Wave.status != "COMPLETED",
+            Wave.status.not_in(["COMPLETED", "SUPERSEDED"]),
             source_scope,
         )
     ) or 0
@@ -7788,7 +7821,7 @@ def operational_alerts(session: Session = Depends(get_session)) -> dict:
             Task.state == TaskState.FAILED,
             Task.id == latest_task_id,
             Source.archived_at.is_(None),
-            Wave.status != "COMPLETED",
+            Wave.status.not_in(["COMPLETED", "SUPERSEDED"]),
         )
     ) or 0)
     stale_leases = int(session.scalar(
@@ -9511,6 +9544,12 @@ def source_pipeline_history(source_id: int, session: Session = Depends(get_sessi
     if not runs:
         return []
     run_ids = [run.id for run in runs]
+    recoveries = list(session.scalars(select(PipelineRecovery).where(
+        or_(PipelineRecovery.original_run_id.in_(run_ids),
+            PipelineRecovery.successor_run_id.in_(run_ids))
+    )))
+    successor_by_original = {item.original_run_id: item.successor_run_id for item in recoveries}
+    original_by_successor = {item.successor_run_id: item.original_run_id for item in recoveries}
     counts = {
         run_id: (int(total), int(completed), started_at, completed_at)
         for run_id, total, completed, started_at, completed_at in session.execute(
@@ -9525,6 +9564,8 @@ def source_pipeline_history(source_id: int, session: Session = Depends(get_sessi
         refresh_dynamic_pipeline_run(session, run)
     session.commit()
     return [{"id": run.id, "status": run.status, "planner_version": run.planner_version,
+             "recovered_from_run_id": original_by_successor.get(run.id),
+             "successor_run_id": successor_by_original.get(run.id),
              "created_at": run.created_at, "completed_at": run.completed_at,
              "target_max_bytes": run.target_max_bytes, "target_transfer_seconds": run.target_transfer_seconds,
              "max_objects": run.max_objects, "restore_safety_seconds": run.restore_safety_seconds,
@@ -11470,7 +11511,7 @@ def export_migration_project_executive_summary(project_id: int,
                              "Cache-Control": "private, no-store"})
 
 
-PROJECT_CLOSURE_TERMINAL_WAVE_STATUSES = {"COMPLETED"}
+PROJECT_CLOSURE_TERMINAL_WAVE_STATUSES = {"COMPLETED", "SUPERSEDED"}
 def _closure_iso(value: datetime | None) -> str | None:
     if value is None:
         return None
@@ -12009,7 +12050,7 @@ def project_active_waves(session: Session, project_id: int) -> list[Wave]:
     """Waves affected by a project lifecycle action, excluding history."""
     return list(session.scalars(select(Wave).join(Source).where(
         Source.migration_project_id == project_id,
-        Wave.status.not_in(["COMPLETED", "VERIFIED", "TRANSFERRED_WITH_ERRORS", "FAILED", "VERIFICATION_FAILED"]),
+        Wave.status.not_in(["COMPLETED", "VERIFIED", "TRANSFERRED_WITH_ERRORS", "FAILED", "VERIFICATION_FAILED", "SUPERSEDED"]),
     ).order_by(Wave.id)))
 
 
@@ -12730,7 +12771,7 @@ def cancel_active_wave_tasks(session: Session, wave: Wave, reason: str) -> int:
 def deactivate_source_work(session: Session, source: Source, reason: str) -> int:
     """Stop all executable control-plane work owned by a deactivated source."""
     cancelled = 0
-    terminal = {"COMPLETED", "VERIFIED", "TRANSFERRED", "TRANSFERRED_WITH_ERRORS", "VERIFICATION_FAILED"}
+    terminal = {"COMPLETED", "VERIFIED", "TRANSFERRED", "TRANSFERRED_WITH_ERRORS", "VERIFICATION_FAILED", "SUPERSEDED"}
     for wave in session.scalars(select(Wave).where(Wave.source_id == source.id)):
         cancelled += cancel_active_wave_tasks(session, wave, reason)
         if wave.status not in terminal:
@@ -15079,6 +15120,168 @@ def create_import_continuous_pipeline(source_id: int, payload: PrioritizedWaveIm
             "names": [wave.name for wave in created]}
 
 
+def import_pipeline_recovery_assessment(session: Session, run: DynamicPipelineRun) -> dict:
+    """Reject ambiguous AWS outcomes before returning objects to a new plan."""
+    blockers: list[str] = []
+    recovery = session.get(PipelineRecovery, run.id)
+    if recovery:
+        return {"original_run_id": run.id, "successor_run_id": recovery.successor_run_id,
+                "recoverable": False, "already_recovered": True, "blockers": [], "waves": 0, "objects": 0}
+    if not import_pipeline_run(run):
+        blockers.append("Only import-driven continuous pipelines can be reassimilated")
+    if run.status in {"COMPLETED", "HISTORICAL"}:
+        blockers.append("The pipeline is already terminal")
+    if run.source.archived_at is not None:
+        blockers.append("The source is deactivated")
+    if run.source.continuous_transfer_drain_requested:
+        blockers.append("The source transfer lane is drained")
+    if run.source.migration_project and run.source.migration_project.continuous_transfer_drain_requested:
+        blockers.append("The project transfer lane is drained")
+    if session.scalar(select(RuntimeSettings.continuous_transfer_drain_requested).limit(1)):
+        blockers.append("The global transfer lane is drained")
+    other_run = session.scalar(select(DynamicPipelineRun.id).where(
+        DynamicPipelineRun.source_id == run.source_id,
+        DynamicPipelineRun.id != run.id,
+        DynamicPipelineRun.status.not_in(["COMPLETED", "HISTORICAL"]),
+    ).limit(1))
+    if other_run is not None:
+        blockers.append(f"Another active pipeline already owns this source (run #{other_run})")
+    waves = list(session.scalars(select(Wave).where(Wave.pipeline_run_id == run.id).order_by(Wave.id)))
+    items = list(session.scalars(select(ImportPipelineItem).where(
+        ImportPipelineItem.pipeline_run_id == run.id).order_by(ImportPipelineItem.sequence)))
+    if not waves or not items:
+        blockers.append("The pipeline has no persisted waves or imported object list")
+    wave_ids = {wave.id for wave in waves}
+    for wave in waves:
+        if wave.status not in {"PAUSED", "FAILED", "RESTORE_REQUEST_FAILED"}:
+            blockers.append(f"Wave #{wave.id} is {wave.status}, not an unsubmitted failed/paused wave")
+        if wave.batch_job_id or session.scalar(select(RestoreAttempt.id).where(
+            RestoreAttempt.wave_id == wave.id,
+            or_(RestoreAttempt.job_id.is_not(None), RestoreAttempt.succeeded_objects > 0),
+        ).limit(1)):
+            blockers.append(f"Wave #{wave.id} has AWS Batch acceptance evidence")
+        if session.scalar(select(TransferQueueItem.id).where(
+            TransferQueueItem.wave_id == wave.id,
+        ).limit(1)):
+            blockers.append(f"Wave #{wave.id} has transfer-queue history")
+        tasks = list(session.scalars(select(Task).where(Task.wave_id == wave.id)))
+        for task in tasks:
+            if task.state in {TaskState.READY, TaskState.RUNNING, TaskState.PAUSED}:
+                blockers.append(f"Wave #{wave.id} still has active task #{task.id}")
+            if task.attempts and not (
+                task.kind == "SUBMIT_BATCH_RESTORE" and task.state == TaskState.FAILED
+                and ("Restore preflight failed" in (task.error or "")
+                     or "ClientError (403 AccessDenied" in (task.error or ""))
+            ):
+                blockers.append(f"Wave #{wave.id} task #{task.id} has an ambiguous execution outcome")
+        objects = list(session.scalars(select(ObjectRecord).where(ObjectRecord.wave_id == wave.id)))
+        if not objects:
+            blockers.append(f"Wave #{wave.id} has no assigned objects")
+        if any(obj.state != ObjectState.WAVE_ASSIGNED or obj.restore_requested_at
+               or obj.restored_at or obj.transfer_started_at or obj.transferred_at for obj in objects):
+            blockers.append(f"Wave #{wave.id} has objects past the unsubmitted state")
+    if any(item.wave_id is not None and item.wave_id not in wave_ids for item in items):
+        blockers.append("The imported list references a wave outside this pipeline")
+    if len({item.object_id for item in items}) != len(items):
+        blockers.append("The imported list contains duplicate object identities")
+    assigned_ids = set(session.scalars(select(ObjectRecord.id).where(ObjectRecord.wave_id.in_(wave_ids)))) if wave_ids else set()
+    imported_assigned_ids = {item.object_id for item in items if item.wave_id is not None}
+    if assigned_ids != imported_assigned_ids:
+        blockers.append("Wave membership differs from the persisted import list")
+    unassigned = [item for item in items if item.wave_id is None]
+    available_unassigned = set(session.scalars(select(ObjectRecord.id).where(
+        ObjectRecord.id.in_([item.object_id for item in unassigned]),
+        ObjectRecord.state == ObjectState.DISCOVERED,
+        ObjectRecord.wave_id.is_(None),
+    ))) if unassigned else set()
+    for item in unassigned:
+        if item.object_id not in available_unassigned:
+            blockers.append(f"Unassigned import item #{item.id} is no longer available")
+    return {"original_run_id": run.id, "successor_run_id": None,
+            "recoverable": not blockers, "already_recovered": False,
+            "blockers": blockers, "waves": len(waves), "objects": len(items),
+            "bytes": int(session.scalar(select(func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(
+                ObjectRecord.id.in_([item.object_id for item in items]))) or 0) if items else 0}
+
+
+@app.get("/api/pipeline-runs/{run_id}/recovery-preview")
+def import_pipeline_recovery_preview(run_id: int, session: Session = Depends(get_session)) -> dict:
+    run = session.get(DynamicPipelineRun, run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Pipeline run not found")
+    return import_pipeline_recovery_assessment(session, run)
+
+
+@app.post("/api/pipeline-runs/{run_id}/recover")
+def recover_import_pipeline(run_id: int, payload: PipelineRecoveryRequest,
+                            session: Session = Depends(get_session)) -> dict:
+    if not payload.confirmed:
+        raise HTTPException(status_code=422, detail="Explicit recovery confirmation is required")
+    run = session.scalar(select(DynamicPipelineRun).where(
+        DynamicPipelineRun.id == run_id).with_for_update())
+    if not run:
+        raise HTTPException(status_code=404, detail="Pipeline run not found")
+    assessment = import_pipeline_recovery_assessment(session, run)
+    if assessment["already_recovered"]:
+        return assessment
+    if not assessment["recoverable"]:
+        raise HTTPException(status_code=409, detail={"blockers": assessment["blockers"]})
+    waves = list(session.scalars(select(Wave).where(
+        Wave.pipeline_run_id == run.id).order_by(Wave.id).with_for_update()))
+    items = list(session.scalars(select(ImportPipelineItem).where(
+        ImportPipelineItem.pipeline_run_id == run.id).order_by(ImportPipelineItem.sequence).with_for_update()))
+    successor = DynamicPipelineRun(
+        source_id=run.source_id, planner_version=IMPORT_PIPELINE_PLANNER_VERSION,
+        status="SCHEDULED", target_max_bytes=run.target_max_bytes,
+        target_transfer_seconds=run.target_transfer_seconds, max_objects=run.max_objects,
+        restore_safety_seconds=run.restore_safety_seconds,
+        restore_horizon_waves=run.restore_horizon_waves,
+        restore_days=run.restore_days, restore_tier=run.restore_tier,
+        transfer_strategy=run.transfer_strategy, scheduled_restores=True,
+        discovery_generation=run.discovery_generation,
+        next_sequence=max(1, int(run.next_sequence or 1)),
+        historical_samples=run.historical_samples,
+    )
+    session.add(successor)
+    session.flush()
+    for wave in waves:
+        objects = list(session.scalars(select(ObjectRecord).where(
+            ObjectRecord.wave_id == wave.id).order_by(ObjectRecord.object_key).with_for_update()))
+        report = jsonable_encoder(wave_report(wave.id, session))
+        rows = [{"id": obj.id, "key": obj.object_key, "size_bytes": obj.size_bytes,
+                 "state": obj.state, "etag": obj.etag, "storage_class": obj.storage_class} for obj in objects]
+        content = io.StringIO()
+        writer = csv.writer(content, lineterminator="\n")
+        for obj in objects:
+            row = [run.source.s3_bucket, quote(obj.object_key, safe="/")]
+            if obj.version_id:
+                row.append(obj.version_id)
+            writer.writerow(row)
+        session.add(WaveRecoverySnapshot(
+            wave_id=wave.id, successor_run_id=successor.id,
+            report_json=json.dumps(report, ensure_ascii=False),
+            objects_json=json.dumps(rows, ensure_ascii=False), manifest_csv=content.getvalue(),
+        ))
+        for obj in objects:
+            obj.wave_id, obj.state, obj.planned_transfer_seconds = None, ObjectState.DISCOVERED, 0
+        wave.status = "SUPERSEDED"
+        record_event(session, "IMPORT_PIPELINE_WAVE_REASSIMILATED",
+                     f"Wave '{wave.name}' preserved as failed history; its unsubmitted objects returned to successor pipeline #{successor.id}",
+                     source_id=run.source_id, wave_id=wave.id)
+    session.add_all(ImportPipelineItem(
+        pipeline_run_id=successor.id, object_id=item.object_id, sequence=item.sequence,
+    ) for item in items)
+    run.status, run.scheduled_restores, run.completed_at = "HISTORICAL", False, utcnow()
+    session.add(PipelineRecovery(original_run_id=run.id, successor_run_id=successor.id))
+    record_event(session, "IMPORT_PIPELINE_RECOVERED",
+                 f"Import pipeline #{run.id} reassimilated {len(items)} objects into successor #{successor.id}; no AWS restore submitted by recovery",
+                 source_id=run.source_id)
+    session.commit()
+    return {"original_run_id": run.id, "successor_run_id": successor.id,
+            "recoverable": False, "already_recovered": False, "waves": len(waves),
+            "objects": len(items), "materialization": "SCHEDULED"}
+
+
 def dynamic_schedule_times(now: datetime, plans: list[dict], safety_seconds: int,
                            settings: RuntimeSettings | None = None) -> list[tuple[datetime, datetime]]:
     """Forecast a single transfer lane with restore requests issued in advance."""
@@ -16645,10 +16848,16 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
             return "RESTORED"
         return wave.status
 
+    snapshots = {snapshot.wave_id: json.loads(snapshot.report_json) for snapshot in session.scalars(
+        select(WaveRecoverySnapshot).where(WaveRecoverySnapshot.wave_id.in_(wave_ids))
+    )} if wave_ids else {}
     payload = [{"id": wave.id, "name": wave.name,
              "status": displayed_status(wave),
              "restore_tier": wave.restore_tier,
-             "restore_days": wave.restore_days, "objects": count, "bytes": size, "batch_job_id": wave.batch_job_id,
+             "restore_days": wave.restore_days,
+             "objects": snapshots[wave.id]["objects"] if wave.id in snapshots else count,
+             "bytes": snapshots[wave.id]["bytes"] if wave.id in snapshots else size,
+             "batch_job_id": wave.batch_job_id,
              "planner_mode": wave.planner_mode, "predicted_transfer_seconds": wave.predicted_transfer_seconds,
              "predicted_transfer_service_seconds": wave.predicted_transfer_seconds,
              "transfer_forecast_basis": "EXCLUSIVE_LANE_SERVICE",
@@ -16663,7 +16872,7 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
              "transfer_duration_seconds": int((finished - started).total_seconds()) if started and finished and displayed_status(wave) in {"COMPLETED", "TRANSFERRED", "VERIFIED"} else None,
              "transfer_calendar_elapsed_seconds": int((finished - started).total_seconds()) if started and finished else None,
              "last_poll_at": wave.last_poll_at,
-             "can_delete": wave.id not in executed_wave_ids and wave.id not in progressed_wave_ids,
+             "can_delete": wave.id not in snapshots and wave.id not in executed_wave_ids and wave.id not in progressed_wave_ids,
              "is_transferring": wave.id in transferring_wave_ids}
             for wave, count, size, started, finished in rows]
     return conditional_json_payload(payload, request, response)
@@ -16710,6 +16919,8 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
 @app.delete("/api/waves/{wave_id}")
 def delete_wave(wave_id: int, session: Session = Depends(get_session)) -> dict:
     wave = wave_or_404(session, wave_id)
+    if session.get(WaveRecoverySnapshot, wave_id):
+        raise HTTPException(status_code=409, detail="Reassimilated wave history cannot be deleted")
     executed = session.scalar(select(Task.id).where(Task.wave_id == wave.id, Task.attempts > 0))
     progressed = session.scalar(select(ObjectRecord.id).where(
         ObjectRecord.wave_id == wave.id, ObjectRecord.state != ObjectState.WAVE_ASSIGNED
@@ -16734,6 +16945,10 @@ def delete_wave(wave_id: int, session: Session = Depends(get_session)) -> dict:
 def wave_objects(wave_id: int, limit: int = 100, offset: int = 0, session: Session = Depends(get_session)) -> dict:
     wave_or_404(session, wave_id)
     limit = min(max(limit, 1), 1000)
+    snapshot = session.get(WaveRecoverySnapshot, wave_id)
+    if snapshot:
+        rows = json.loads(snapshot.objects_json)
+        return {"items": rows[offset:offset + limit], "total": len(rows), "limit": limit, "offset": offset}
     total = session.scalar(select(func.count(ObjectRecord.id)).where(ObjectRecord.wave_id == wave_id)) or 0
     rows = session.scalars(
         select(ObjectRecord).where(ObjectRecord.wave_id == wave_id).order_by(ObjectRecord.object_key).offset(offset).limit(limit)
@@ -16748,6 +16963,10 @@ def wave_manifest(wave_id: int, session: Session = Depends(get_session)) -> Stre
     wave = session.get(Wave, wave_id)
     if not wave:
         raise HTTPException(status_code=404, detail="Wave not found")
+    snapshot = session.get(WaveRecoverySnapshot, wave_id)
+    if snapshot:
+        return StreamingResponse(iter([snapshot.manifest_csv]), media_type="text/csv",
+                                 headers={"Content-Disposition": f'attachment; filename="wave-{wave_id}-manifest.csv"'})
     source = wave.source
     content = io.StringIO()
     writer = csv.writer(content, lineterminator="\n")
@@ -16863,6 +17082,13 @@ def wave_operational_timeline(session: Session, wave: Wave, *, requires_restore:
 @app.get("/api/waves/{wave_id}/report")
 def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
     wave = wave_or_404(session, wave_id)
+    snapshot = session.get(WaveRecoverySnapshot, wave_id)
+    if snapshot:
+        report = json.loads(snapshot.report_json)
+        report["status"] = "SUPERSEDED"
+        report["recovery"] = {"successor_run_id": snapshot.successor_run_id,
+                              "reassimilated_at": snapshot.created_at.isoformat()}
+        return report
     by_state = dict(session.execute(
         select(ObjectRecord.state, func.count(ObjectRecord.id))
         .where(ObjectRecord.wave_id == wave_id)
@@ -17236,6 +17462,8 @@ def verify_wave(wave_id: int, payload: DeepAuditStart, session: Session = Depend
 @app.post("/api/waves/{wave_id}/pause")
 def pause_wave(wave_id: int, session: Session = Depends(get_session)) -> dict:
     wave = wave_or_404(session, wave_id)
+    if wave.status == "SUPERSEDED":
+        raise HTTPException(status_code=409, detail="Reassimilated wave history cannot be paused")
     if wave.status == "PAUSED":
         return {"wave_id": wave.id, "status": wave.status}
     cancelled = cancel_active_wave_tasks(session, wave, "wave paused by operator")
@@ -17250,6 +17478,12 @@ def resume_wave(wave_id: int, session: Session = Depends(get_session)) -> dict:
     wave = wave_or_404(session, wave_id)
     if wave.status != "PAUSED":
         raise HTTPException(status_code=409, detail="Only a paused wave can be resumed")
+    if wave.pipeline_run_id is not None:
+        run = session.get(DynamicPipelineRun, wave.pipeline_run_id)
+        if run and import_pipeline_run(run):
+            raise HTTPException(status_code=409, detail=(
+                "Use the import-pipeline recovery action. Direct resume bypasses the bounded restore scheduler."
+            ))
     active_task = session.scalar(
         select(Task)
         .where(Task.wave_id == wave.id, Task.state.in_([TaskState.READY, TaskState.RUNNING]))

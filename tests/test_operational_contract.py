@@ -175,6 +175,123 @@ def test_import_pipeline_materializes_only_validated_list_items_and_leaves_other
         assert remaining.state == ObjectState.DISCOVERED
 
 
+def test_failed_import_pipeline_recovery_preserves_history_and_replans_on_demand():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        source = Source(name="recover-import", s3_bucket="archive-bucket", aws_region="us-east-1",
+                        destination_bucket="destination")
+        settings = RuntimeSettings(id=1, dynamic_restore_horizon_waves=1)
+        session.add_all([source, settings]); session.flush()
+        run = DynamicPipelineRun(source_id=source.id, planner_version=IMPORT_PIPELINE_PLANNER_VERSION,
+                                 status="NEEDS_ATTENTION", scheduled_restores=True,
+                                 target_max_bytes=10, target_transfer_seconds=3600, max_objects=100,
+                                 restore_horizon_waves=1, restore_days=4, restore_tier="BULK",
+                                 next_sequence=3)
+        session.add(run); session.flush()
+        waves = [Wave(source_id=source.id, pipeline_run_id=run.id, name=f"import-{i}",
+                      max_bytes=10, restore_days=4, restore_tier="BULK", status="PAUSED",
+                      planner_mode="IMPORT_PIPELINE") for i in range(2)]
+        session.add_all(waves); session.flush()
+        objects = [ObjectRecord(source_id=source.id, wave_id=waves[i].id,
+                                object_key=f"key-{i}", size_bytes=6,
+                                storage_class="DEEP_ARCHIVE", state=ObjectState.WAVE_ASSIGNED)
+                   for i in range(2)]
+        session.add_all(objects); session.flush()
+        session.add_all(ImportPipelineItem(pipeline_run_id=run.id, object_id=obj.id,
+                                           sequence=i + 1, wave_id=waves[i].id)
+                        for i, obj in enumerate(objects))
+        session.add(Task(wave_id=waves[0].id, kind="SUBMIT_BATCH_RESTORE",
+                         state=TaskState.FAILED, attempts=1,
+                         error="RuntimeError: S3 Batch Operations job creation failed: ClientError (403 AccessDenied CreateJob)"))
+        session.commit()
+
+        preview = main.import_pipeline_recovery_preview(run.id, session)
+        assert preview["recoverable"] is True
+        assert preview["objects"] == 2
+        with pytest.raises(HTTPException) as confirmation:
+            main.recover_import_pipeline(run.id, main.PipelineRecoveryRequest(confirmed=False), session)
+        assert confirmation.value.status_code == 422
+        result = main.recover_import_pipeline(run.id, main.PipelineRecoveryRequest(confirmed=True), session)
+        successor_id = result["successor_run_id"]
+        assert session.get(DynamicPipelineRun, run.id).status == "HISTORICAL"
+        assert all(session.get(Wave, wave.id).status == "SUPERSEDED" for wave in waves)
+        assert all(session.get(ObjectRecord, obj.id).state == ObjectState.DISCOVERED for obj in objects)
+        assert all(session.get(ObjectRecord, obj.id).wave_id is None for obj in objects)
+        assert main.wave_report(waves[0].id, session)["objects"] == 1
+        assert main.wave_report(waves[0].id, session)["status"] == "SUPERSEDED"
+        assert main.wave_objects(waves[0].id, session=session)["total"] == 1
+        assert session.scalar(select(func.count(Task.id)).where(Task.state == TaskState.READY)) == 0
+        assert main.recover_import_pipeline(run.id, main.PipelineRecoveryRequest(confirmed=True), session)["successor_run_id"] == successor_id
+        successor = session.get(DynamicPipelineRun, successor_id)
+        assert successor.next_sequence == 3
+        assert len(materialize_dynamic_pipeline_horizon(session, settings, successor)) == 1
+        new_wave = session.scalar(select(Wave).where(Wave.pipeline_run_id == successor_id))
+        assert new_wave is not None
+        assert new_wave.name.endswith("wave-003")
+
+
+def test_import_recovery_refuses_accepted_batch_job():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        source = Source(name="accepted-import", s3_bucket="archive-bucket", aws_region="us-east-1",
+                        destination_bucket="destination")
+        session.add(source); session.flush()
+        run = DynamicPipelineRun(source_id=source.id, planner_version=IMPORT_PIPELINE_PLANNER_VERSION,
+                                 status="NEEDS_ATTENTION", scheduled_restores=True)
+        session.add(run); session.flush()
+        wave = Wave(source_id=source.id, pipeline_run_id=run.id, name="accepted", max_bytes=10,
+                    restore_days=4, restore_tier="BULK", status="PAUSED", batch_job_id="job-accepted")
+        session.add(wave); session.flush()
+        obj = ObjectRecord(source_id=source.id, wave_id=wave.id, object_key="key", size_bytes=6,
+                           state=ObjectState.WAVE_ASSIGNED)
+        session.add(obj); session.flush()
+        session.add(ImportPipelineItem(pipeline_run_id=run.id, object_id=obj.id,
+                                       sequence=1, wave_id=wave.id))
+        session.commit()
+        preview = main.import_pipeline_recovery_preview(run.id, session)
+        assert preview["recoverable"] is False
+        assert any("AWS Batch acceptance" in blocker for blocker in preview["blockers"])
+        with pytest.raises(HTTPException) as conflict:
+            main.recover_import_pipeline(run.id, main.PipelineRecoveryRequest(confirmed=True), session)
+        assert conflict.value.status_code == 409
+
+
+def test_paused_import_pipeline_never_materializes_extra_waves_or_bypasses_scheduler():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        source = Source(name="paused-import", s3_bucket="archive-bucket", aws_region="us-east-1",
+                        destination_bucket="destination")
+        settings = RuntimeSettings(id=1, dynamic_restore_horizon_waves=2)
+        session.add_all([source, settings]); session.flush()
+        run = DynamicPipelineRun(source_id=source.id, planner_version=IMPORT_PIPELINE_PLANNER_VERSION,
+                                 status="SCHEDULED", scheduled_restores=True,
+                                 target_max_bytes=10, target_transfer_seconds=3600, max_objects=100,
+                                 restore_horizon_waves=2, restore_days=4, restore_tier="BULK")
+        session.add(run); session.flush()
+        wave = Wave(source_id=source.id, pipeline_run_id=run.id, name="paused", max_bytes=10,
+                    restore_days=4, restore_tier="BULK", status="PAUSED")
+        session.add(wave); session.flush()
+        obj = ObjectRecord(source_id=source.id, object_key="unassigned", size_bytes=6,
+                           state=ObjectState.DISCOVERED)
+        session.add(obj); session.flush()
+        session.add(ImportPipelineItem(pipeline_run_id=run.id, object_id=obj.id, sequence=1))
+        assert materialize_dynamic_pipeline_horizon(session, settings, run) == []
+        assert run.status == "NEEDS_ATTENTION"
+        with pytest.raises(HTTPException) as conflict:
+            main.resume_wave(wave.id, session)
+        assert conflict.value.status_code == 409
+        assert obj.wave_id is None
+
+
 def test_import_pipeline_rejects_the_entire_file_when_any_uri_is_absent():
     import app.main as main
 
