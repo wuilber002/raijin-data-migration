@@ -1321,6 +1321,10 @@ class DiscoveryJob(Base):
     checkpoint_pages_completed: Mapped[int] = mapped_column(Integer, default=0)
     checkpoint_objects_observed: Mapped[int] = mapped_column(BigInteger, default=0)
     checkpoint_bytes_observed: Mapped[int] = mapped_column(BigInteger, default=0)
+    # Snapshot of known candidates when the targeted HeadObject probe starts.
+    # NULL means no defensible total is available (for example remote listing).
+    checkpoint_target_objects: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    processing_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     checkpoint_prefix: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     checkpoint_recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_rediscovery: Mapped[bool] = mapped_column(default=False)
@@ -2991,6 +2995,8 @@ def create_schema() -> None:
             "checkpoint_pages_completed": "INTEGER NOT NULL DEFAULT 0",
             "checkpoint_objects_observed": "BIGINT NOT NULL DEFAULT 0",
             "checkpoint_bytes_observed": "BIGINT NOT NULL DEFAULT 0",
+            "checkpoint_target_objects": "BIGINT",
+            "processing_started_at": "TIMESTAMP WITH TIME ZONE",
             "checkpoint_prefix": "VARCHAR(1024)",
             "checkpoint_recorded_at": "TIMESTAMP WITH TIME ZONE",
             "is_rediscovery": "BOOLEAN NOT NULL DEFAULT FALSE",
@@ -11037,6 +11043,7 @@ def start_intelligent_tiering_archive_probe(project_id: int, connection_id: int,
     job = DiscoveryJob(
         source_id=source.id,
         mode="INTELLIGENT_TIERING_ARCHIVE_PROBE",
+        checkpoint_target_objects=summary["objects_remaining"],
         justification="Operator approved targeted Intelligent-Tiering archive-tier HeadObject discovery enrichment",
     )
     session.add(job)
@@ -13161,15 +13168,29 @@ def discovery_queue(limit: int = 5, project_id: int | None = None,
             if len(entries) < 20:
                 entries.append(historical)
 
-    def elapsed(job: DiscoveryJob) -> int:
-        end = now if job.state == TaskState.RUNNING else (job.completed_at or job.created_at)
-        if job.created_at and job.created_at.tzinfo is None:
-            started = job.created_at.replace(tzinfo=timezone.utc)
+    def elapsed(job: DiscoveryJob, start: datetime | None = None) -> int:
+        end = (now if job.state == TaskState.RUNNING or
+               (start is not None and job.state == TaskState.READY)
+               else (job.completed_at or job.created_at))
+        start = start or job.created_at
+        if start and start.tzinfo is None:
+            started = start.replace(tzinfo=timezone.utc)
         else:
-            started = job.created_at
+            started = start
         if end and end.tzinfo is None:
             end = end.replace(tzinfo=timezone.utc)
         return max(0, int((end - started).total_seconds())) if started and end else 0
+
+    def probe_eta(job: DiscoveryJob) -> int | None:
+        target = int(job.checkpoint_target_objects or 0)
+        observed = int(job.checkpoint_objects_observed or 0)
+        processing_seconds = elapsed(job, job.processing_started_at)
+        if (job.mode != "INTELLIGENT_TIERING_ARCHIVE_PROBE"
+                or job.state not in (TaskState.READY, TaskState.RUNNING)
+                or not job.checkpoint_recorded_at or target <= 0 or observed <= 0
+                or processing_seconds < 5):
+            return None
+        return math.ceil(max(0, target - observed) * processing_seconds / observed)
 
     def summary(job: DiscoveryJob) -> dict:
         return {
@@ -13182,15 +13203,19 @@ def discovery_queue(limit: int = 5, project_id: int | None = None,
         "id": job.id, "source_id": source.id, "source_name": source.name, "mode": job.mode,
         "state": job.state, "attempts": job.attempts, "available_at": job.available_at,
         "lease_expires_at": job.lease_expires_at, "worker_id": job.worker_id,
-        "error": job.error, "created_at": job.created_at, "completed_at": job.completed_at,
+        "error": job.error, "created_at": job.created_at,
+        "processing_started_at": job.processing_started_at,
+        "completed_at": job.completed_at,
         # These are execution-scoped checkpoints.  Source counters describe
         # the currently materialized inventory and are intentionally not used
         # here: on a rediscovery they can legitimately stay at zero.
         "pages_completed": job.checkpoint_pages_completed,
         "objects_observed": job.checkpoint_objects_observed,
         "bytes_observed": job.checkpoint_bytes_observed,
+        "target_objects": job.checkpoint_target_objects,
+        "estimated_seconds_remaining": probe_eta(job),
         "current_prefix": job.checkpoint_prefix,
-        "objects_per_second": round(int(job.checkpoint_objects_observed or 0) / max(1, elapsed(job)), 2) if job.checkpoint_recorded_at else None,
+        "objects_per_second": round(int(job.checkpoint_objects_observed or 0) / max(1, elapsed(job, job.processing_started_at)), 2) if job.checkpoint_recorded_at else None,
         "checkpoint_recorded_at": job.checkpoint_recorded_at,
         "elapsed_seconds": elapsed(job),
         "history": [summary(entry) for entry in reversed(history_by_source.get(source.id, []))],

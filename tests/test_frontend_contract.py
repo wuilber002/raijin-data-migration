@@ -26,6 +26,14 @@ def test_wave_list_discards_responses_from_an_obsolete_source_or_view():
     assert "!$('#view-migrations').classList.contains('active')" in page
 
 
+def test_archive_probe_shows_candidate_total_and_bounded_eta_only_when_available():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "0 de ${fmt(j.target_objects)} candidato(s) iniciais" in page
+    assert "j.estimated_seconds_remaining!=null" in page
+    assert "Até ~${duration(Number(j.estimated_seconds_remaining))} para varredura completa" in page
+    assert "a pesquisa pode terminar antes ao encontrar um objeto arquivado" in page
+
+
 def test_raijin_uses_the_shared_operational_card_contract():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     shell = (ROOT / "app/static/operational-shell.js").read_text(encoding="utf-8")

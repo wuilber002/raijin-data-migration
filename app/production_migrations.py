@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 11
+PRODUCTION_SCHEMA_VERSION = 12
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -22,6 +22,7 @@ MIGRATION_DESCRIPTIONS = {
     9: "Add AWS connection regional profiles and persisted role configuration",
     10: "Allow discovery job modes longer than 32 characters",
     11: "Persist discovery checkpoint bytes and current prefix",
+    12: "Persist targeted discovery candidate total and processing start for bounded ETA",
 }
 
 
@@ -270,6 +271,22 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 "checksum": migration_checksum(11, MIGRATION_DESCRIPTIONS[11]),
             })
             revision = 11
+        if revision < 12:
+            columns = ({column["name"] for column in inspect(connection).get_columns("discovery_jobs")}
+                       if connection.dialect.has_table(connection, "discovery_jobs") else set())
+            for column, sql_type in {
+                "checkpoint_target_objects": "BIGINT",
+                "processing_started_at": "TIMESTAMP WITH TIME ZONE",
+            }.items():
+                if columns and column not in columns:
+                    connection.execute(text(f"ALTER TABLE discovery_jobs ADD COLUMN {column} {sql_type}"))
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (12, :description, :checksum)"
+            ), {
+                "description": MIGRATION_DESCRIPTIONS[12],
+                "checksum": migration_checksum(12, MIGRATION_DESCRIPTIONS[12]),
+            })
+            revision = 12
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

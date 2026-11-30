@@ -989,6 +989,8 @@ def claim_discovery_job(session, lease_seconds: int) -> DiscoveryJob | None:
     if not job:
         return None
     job.state, job.worker_id = TaskState.RUNNING, WORKER_ID
+    if job.processing_started_at is None:
+        job.processing_started_at = now
     job.attempts += 1
     job.lease_expires_at = now + timedelta(seconds=max(lease_seconds, 300))
     event(session, "DISCOVERY_JOB_CLAIMED", f"Discovery job {job.id} claimed by real worker", source_id=job.source_id)

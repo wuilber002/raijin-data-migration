@@ -1,6 +1,6 @@
 import os
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -243,6 +243,7 @@ def test_archive_probe_is_durable_visible_and_reused(tmp_path, monkeypatch):
         created = main.start_intelligent_tiering_archive_probe(1, 1, request, session)
         assert created["job_id"] == 101
         assert created["reused"] is False
+        assert session.get(main.DiscoveryJob, 101).checkpoint_target_objects == 1
         assert main.intelligent_tiering_archive_probe_summary(session, project, 1)["job_id"] == 101
         assert main.start_intelligent_tiering_archive_probe(1, 1, request, session)["reused"] is True
         assert main.discovery_queue(focus_job_id=101, session=session)[0]["id"] == 101
@@ -252,6 +253,17 @@ def test_archive_probe_is_durable_visible_and_reused(tmp_path, monkeypatch):
         assert main.discovery_queue(focus_job_id=101, session=session)[0]["id"] == 101
 
         job = session.get(main.DiscoveryJob, 101)
+        now = datetime.now(timezone.utc)
+        job.state = main.TaskState.READY
+        job.checkpoint_target_objects = 3
+        job.checkpoint_objects_observed = 1
+        job.checkpoint_recorded_at = now
+        job.processing_started_at = now - timedelta(seconds=20)
+        session.commit()
+        progress = main.discovery_queue(focus_job_id=101, session=session)[0]
+        assert progress["target_objects"] == 3
+        assert 30 <= progress["estimated_seconds_remaining"] <= 50
+        assert progress["objects_per_second"] > 0
         job.state = main.TaskState.FAILED
         job.error = "Source is no longer eligible for remote discovery"
         session.commit()
@@ -259,3 +271,25 @@ def test_archive_probe_is_durable_visible_and_reused(tmp_path, monkeypatch):
         assert summary["available"] is True
         assert summary["job_id"] == 101
         assert summary["error"] == job.error
+
+
+def test_discovery_claim_preserves_first_processing_start_across_retries(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'claim.db'}")
+    main.Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    monkeypatch.setattr(real_worker, "event", lambda *_args, **_kwargs: None)
+    with Session() as session:
+        session.add(main.Source(id=1, name="Claim source", s3_bucket="claim-bucket",
+                                aws_region="us-east-1", destination_bucket="destination-bucket"))
+        session.add(main.DiscoveryJob(id=1, source_id=1, mode="INTELLIGENT_TIERING_ARCHIVE_PROBE"))
+        session.commit()
+        first = real_worker.claim_discovery_job(session, 120)
+        assert first is not None
+        started_at = first.processing_started_at
+        assert started_at is not None
+        first.state = main.TaskState.READY
+        first.lease_expires_at = None
+        session.commit()
+        retried = real_worker.claim_discovery_job(session, 120)
+        assert retried.id == first.id
+        assert retried.processing_started_at == started_at
