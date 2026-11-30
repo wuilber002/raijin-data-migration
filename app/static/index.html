@@ -2453,6 +2453,15 @@ const loadAwsConnectionsWithProfiles=loadAwsConnections;loadAwsConnections=async
       bar.className='modal-header-actions';bar.style.cssText='margin:.55rem 0;flex-wrap:wrap';
       bar.innerHTML='<label for="permission-report-history">Execução</label><select id="permission-report-history" aria-label="Histórico de validações AWS"><option value="">Relatório atual</option></select><button type="button" class="secondary" id="permission-report-history-more" hidden>Carregar anteriores</button><button type="button" class="secondary" id="permission-report-download-json">Baixar JSON</button>';
       content.prepend(bar);
+      if(report.scope_changed_since_validation){
+        const warning=document.createElement('p');warning.className='warning';
+        warning.textContent='A configuração local de sources, prefixos, regiões ou roles mudou após esta validação. Esta evidência não confirma o acesso atual; refaça os testes e regenere qualquer template IAM baixado antes da alteração.';
+        bar.after(warning);
+      }else if(report.scope_changed_since_validation===null){
+        const warning=document.createElement('p');warning.className='warning';
+        warning.textContent='Este relatório foi criado antes do controle de alterações de escopo. Não é possível confirmar se suas sources e roles continuam iguais; refaça os testes antes de considerar a evidência atual.';
+        bar.after(warning);
+      }
       if(report.historical){
         content.insertAdjacentHTML('afterbegin','<p class="hint">Execução histórica: evidência preservada no momento da validação. Para testar novamente, abra o relatório atual.</p>');
         content.querySelectorAll('[data-permission-run],[data-permission-retry],[data-connection-restore-test],.permission-tiering-probe button').forEach(button=>{button.disabled=true;button.title='Execução histórica: abra o relatório atual para executar testes'});

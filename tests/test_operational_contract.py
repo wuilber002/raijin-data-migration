@@ -3634,6 +3634,39 @@ def test_permission_report_runs_keep_prior_snapshot_and_scope_history_to_project
         assert denied.value.status_code == 404
 
 
+def test_permission_report_warns_when_local_source_scope_changes_after_validation():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        project = MigrationProject(name="scope-freshness")
+        session.add(project)
+        session.flush()
+        source = Source(name="scope-freshness-source", s3_bucket="initial-bucket",
+                        aws_region="us-east-1", destination_bucket="oci-bucket",
+                        migration_project_id=project.id)
+        session.add(source)
+        session.flush()
+        fingerprint = main.project_aws_permission_scope_fingerprint(session, project)
+        report = {"project_id": project.id, "connections": [], "sources": [],
+                  "scope_fingerprint": fingerprint, "counts": {"PASSED": 1}}
+        main.persist_project_aws_permission_report(session, report)
+        session.commit()
+
+        current = main.get_migration_project_aws_permissions_report(project.id, session)
+        assert current["scope_changed_since_validation"] is False
+        source.s3_bucket = "changed-bucket"
+        session.commit()
+        changed = main.get_migration_project_aws_permissions_report(project.id, session)
+        assert changed["scope_changed_since_validation"] is True
+        assert changed["counts"]["PASSED"] == 1  # historical evidence stays intact
+        historic = main.get_migration_project_aws_permission_report_run(
+            project.id, report["report_run_id"], session)
+        assert historic["scope_fingerprint"] == fingerprint
+        assert "scope_changed_since_validation" not in historic
+
+
 def test_destination_validation_adopts_matching_external_copy_without_raijin_metadata(monkeypatch):
     """A rclone copy can be controlled without being mislabeled as Raijin work."""
     engine = create_engine("sqlite+pysqlite:///:memory:")

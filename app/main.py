@@ -53,7 +53,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint, and_, case, create_engine, delete, false, func, insert, inspect, or_, select, text, update
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, mapped_column, relationship, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, mapped_column, relationship, selectinload, sessionmaker
 
 from app.cloud_backends import backend_for
 from app.closure_report import build_artifacts, canonical_json, safe_filename, sha256
@@ -10763,6 +10763,7 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
     sources = list(session.scalars(select(Source).where(
         Source.migration_project_id == project.id, Source.archived_at.is_(None)
     ).order_by(Source.name, Source.id)))
+    scope_fingerprint = project_aws_permission_scope_fingerprint(session, project)
     grouped: dict[int | None, list[Source]] = {}
     for source in sources:
         grouped.setdefault(source.aws_connection_id, []).append(source)
@@ -10864,6 +10865,7 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
     ) for connection_report in connection_reports)
     return {
         "project_id": project.id, "project_name": project.name, "generated_at": report_generated_at,
+        "scope_fingerprint": scope_fingerprint,
         "safe_no_write": True,
         "ready": bool(sources) and counts["FAILED"] == 0 and counts["UNKNOWN"] == 0 and operational_certification_complete,
         "operational_certification_complete": operational_certification_complete,
@@ -10878,6 +10880,48 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
 def _policy_object_arns(bucket_arn: str, prefixes: list[str]) -> list[str]:
     """Return the least-broad object ARNs that cover the configured source prefixes."""
     return sorted({f"{bucket_arn}/{prefix}*" if prefix else f"{bucket_arn}/*" for prefix in prefixes})
+
+
+def project_aws_permission_scope_fingerprint(session: Session, project: MigrationProject) -> str:
+    """Fingerprint local IAM inputs, without credentials or provider calls.
+
+    It detects changed source scopes and connection routing/roles. It cannot
+    detect a policy changed directly in AWS or a Secret rotated in place.
+    """
+    sources = list(session.scalars(select(Source).where(
+        Source.migration_project_id == project.id, Source.archived_at.is_(None)
+    ).options(
+        selectinload(Source.prefixes),
+        selectinload(Source.aws_connection).selectinload(AwsConnection.regions),
+    ).order_by(Source.id)))
+    connections = {source.aws_connection_id: source.aws_connection for source in sources
+                   if source.aws_connection_id is not None and source.aws_connection is not None}
+    payload = {
+        "sources": [{
+            "id": source.id, "bucket": source.s3_bucket,
+            "prefixes": sorted(source_prefix_values(source)),
+            "region": source.aws_region, "bucket_region": source.aws_bucket_region,
+            "connection_id": source.aws_connection_id,
+            "connection_region_id": source.aws_connection_region_id,
+            "endpoint_snapshot": source.aws_endpoint_snapshot_json,
+        } for source in sources],
+        "connections": [{
+            "id": connection.id, "account_id": connection.aws_account_id,
+            "secret_ocid": connection.secret_ocid,
+            "migration_role_arn": connection.migration_role_arn,
+            "batch_operations_role_arn": connection.batch_operations_role_arn,
+            "control_bucket": connection.control_bucket,
+            "regions": [{
+                "region": region.aws_region, "control_bucket": region.control_bucket,
+                "active": region.active, "sts_endpoint_url": region.sts_endpoint_url,
+                "s3_endpoint_url": region.s3_endpoint_url,
+                "s3control_endpoint_url": region.s3control_endpoint_url,
+                "s3_addressing_style": region.s3_addressing_style,
+                "tls_ca_bundle_path": region.tls_ca_bundle_path,
+            } for region in sorted(connection.regions, key=lambda item: item.aws_region)],
+        } for connection in sorted(connections.values(), key=lambda item: item.id)],
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def _policy_list_prefixes(prefixes: list[str]) -> list[str] | None:
@@ -10988,6 +11032,7 @@ def project_aws_permission_templates(session: Session, project: MigrationProject
     return {
         "format": "raijin-aws-permission-policy-templates-v1",
         "generated_at": utcnow(), "project_id": project.id, "project_name": project.name,
+        "scope_fingerprint": project_aws_permission_scope_fingerprint(session, project),
         "role": role, "templates": templates,
         "note": ("Apply each policy only to its listed target role. The policies are generated from the active "
                  "buckets and prefixes registered in this project; review organization SCPs, bucket policies and "
@@ -11132,6 +11177,11 @@ def get_migration_project_aws_permissions_report(project_id: int,
     if stored is None:
         raise HTTPException(status_code=404, detail="No AWS permission report has been generated for this project")
     report = read_project_aws_permission_snapshot(stored.report_json)
+    current_fingerprint = project_aws_permission_scope_fingerprint(session, project)
+    report["scope_changed_since_validation"] = (
+        report.get("scope_fingerprint") != current_fingerprint
+        if report.get("scope_fingerprint") else None
+    )
     # The direct probes are a durable snapshot, but a real Batch certification
     # keeps progressing after that snapshot was stored.  Refresh only this
     # lightweight operational reference so reopening the report always points
