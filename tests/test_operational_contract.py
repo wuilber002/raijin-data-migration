@@ -1543,6 +1543,34 @@ def test_console_sse_change_hints_are_compact_and_fan_out_without_event_evidence
     assert 'event: ready' in frame and '"protocol":1' in frame
 
 
+def test_direct_worker_sse_hints_infer_project_scope_without_exposing_progress():
+    import app.main as main
+
+    class Session:
+        def __init__(self):
+            self.sent = []
+
+        def get_bind(self):
+            return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+        def scalar(self, _query):
+            return 42
+
+        def execute(self, _query, parameters):
+            self.sent.append(json.loads(parameters["payload"]))
+
+    session = Session()
+    main.publish_console_change_hint(session, kind="TRANSFER_PROGRESS", source_id=7, wave_id=19)
+    assert session.sent == [{
+        "kind": "TRANSFER_PROGRESS", "source_id": 7, "wave_id": 19,
+        "migration_project_id": 42,
+        "topics": ["operations", "queue", "sources", "waves"],
+    }]
+    project_hint = main.console_change_payload(kind="TRANSFER_PROGRESS", migration_project_id=42)
+    assert project_hint["topics"] == ["operations", "queue"]
+    assert project_hint["source_id"] is None and project_hint["wave_id"] is None
+
+
 def test_diagnostic_par_is_encrypted_prefix_scoped_and_preflighted_without_leaking_url(monkeypatch):
     from app import main
 

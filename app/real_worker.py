@@ -150,6 +150,52 @@ LANE_EFFECTIVE_CEILING_MIN_CONFIGURED_RATIO = .85
 # from every Raiju every two seconds. The autoscaler uses 20-second aggregate
 # windows, so a five-second checkpoint cadence preserves control fidelity.
 TRANSFER_PROGRESS_PERSIST_INTERVAL_SECONDS = 5
+TRANSFER_PROGRESS_HINT_INTERVAL_SECONDS = 5.0
+_transfer_progress_hint_lock = threading.Lock()
+_transfer_progress_hint_at: dict[tuple[str, int], float] = {}
+_transfer_progress_project_cache: dict[int, tuple[int | None, float]] = {}
+
+
+def transfer_progress_hint(session, source_id: int, wave_id: int) -> bool:
+    """Coalesce durable Raiju checkpoints into bounded project-scoped SSE hints.
+
+    The hint carries IDs only. The browser rereads committed progress from its
+    existing API; no object key, byte count or credential enters the stream.
+    """
+    now = time.monotonic()
+    with _transfer_progress_hint_lock:
+        cached = _transfer_progress_project_cache.get(source_id)
+    if cached is None or now - cached[1] >= 60:
+        project_id = session.scalar(select(Source.migration_project_id).where(Source.id == source_id))
+        with _transfer_progress_hint_lock:
+            _transfer_progress_project_cache[source_id] = (project_id, now)
+            if len(_transfer_progress_project_cache) > 1024:
+                for stale_id, (_, observed_at) in list(_transfer_progress_project_cache.items()):
+                    if observed_at < now - 60:
+                        _transfer_progress_project_cache.pop(stale_id, None)
+    else:
+        project_id = cached[0]
+    key = ("project", int(project_id)) if project_id is not None else ("source", source_id)
+    with _transfer_progress_hint_lock:
+        last = _transfer_progress_hint_at.get(key)
+        if last is not None and now - last < TRANSFER_PROGRESS_HINT_INTERVAL_SECONDS:
+            return False
+        _transfer_progress_hint_at[key] = now
+        if len(_transfer_progress_hint_at) > 1024:
+            cutoff = now - 60
+            for stale_id, sent_at in list(_transfer_progress_hint_at.items()):
+                if sent_at < cutoff:
+                    _transfer_progress_hint_at.pop(stale_id, None)
+    # One project-level hint must refresh the currently selected source even
+    # when a different source won this project's coalescing window. Retaining
+    # that one source ID would incorrectly suppress updates in other tabs.
+    publish_console_change_hint(
+        session, kind="TRANSFER_PROGRESS",
+        source_id=source_id if project_id is None else None,
+        wave_id=wave_id if project_id is None else None,
+        migration_project_id=project_id,
+    )
+    return True
 
 
 # SIGTERM is a normal operational event (release rollout, host maintenance),
@@ -2475,6 +2521,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                 obj.transfer_rate_mbps = round(((progress_bytes - progress_baseline) * 8) / elapsed / 1_000_000, 2)
             else:
                 obj.transfer_rate_mbps = 0
+            transfer_progress_hint(worker_session, obj.source_id, obj.wave_id)
             worker_session.commit()
             progress_baseline, progress_baseline_at, last_persist, persisted_once = progress_bytes, now, now, True
 

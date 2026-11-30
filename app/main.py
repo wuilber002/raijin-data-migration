@@ -3211,7 +3211,9 @@ def console_change_topics(kind: str, source_id: int | None = None,
                           wave_id: int | None = None) -> list[str]:
     """Classify a durable event without exposing its evidence text to SSE."""
     normalized = str(kind or "").upper()
-    topics = {"events", "operations"}
+    # Sampled checkpoint hints have no Event row. Refreshing the event log for
+    # every progress sample would add reads without any visible change.
+    topics = {"operations"} if normalized.endswith("_PROGRESS") else {"events", "operations"}
     if source_id is not None:
         topics.add("sources")
     if wave_id is not None:
@@ -3250,6 +3252,20 @@ def publish_console_change_hint(session: Session, *, kind: str, source_id: int |
     bind = session.get_bind()
     if bind.dialect.name != "postgresql":
         return
+    # Worker checkpoints call this helper directly, without going through
+    # record_event(). Preserve their project boundary so another project's
+    # console does not redraw on every transfer or discovery heartbeat.
+    if migration_project_id is None:
+        if source_id is not None:
+            migration_project_id = session.scalar(select(Source.migration_project_id).where(
+                Source.id == source_id
+            ))
+        elif wave_id is not None:
+            migration_project_id = session.scalar(
+                select(Source.migration_project_id)
+                .join(Wave, Wave.source_id == Source.id)
+                .where(Wave.id == wave_id)
+            )
     payload = json.dumps(console_change_payload(
         kind=kind, source_id=source_id, wave_id=wave_id,
         migration_project_id=migration_project_id,
