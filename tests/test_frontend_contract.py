@@ -1418,12 +1418,22 @@ def test_console_uses_sse_invalidation_with_targeted_refresh_and_polling_fallbac
     assert "setInterval(pollOperationalMessages,30000)" in page
 
 
+def test_console_shows_realtime_state_and_filters_project_scoped_changes():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "syncIndicator.id='console-sync-indicator'" in page
+    assert "setSyncState('connected')" in page
+    assert "setSyncState('reconnecting')" in page
+    assert "Promise.all(work).then(markSynced)" in page
+    assert "pending.projectIds.has(String(window.raijinSelectedProjectId||''))" in page
+    assert "sourcesChanged&&projectRelevant?loadSources()" in page
+
+
 def test_console_phase_two_releases_hidden_realtime_work_and_bounds_api_reads():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "const API_READ_CACHE_MS=5_000,API_READ_TIMEOUT_MS=30_000" in page
     assert "timeoutError.code='API_READ_TIMEOUT'" in page
     assert "if(apiReadCache.get(requestPath)===cacheEntry)apiReadCache.delete(requestPath)" in page
-    assert "const disconnect=()=>{if(!stream)return;stream.close();stream=null;window.raijinOperationalStream='paused'}" in page
+    assert "const disconnect=()=>{if(!stream)return;stream.close();stream=null;setSyncState('paused')}" in page
     assert "schedule({kind:'READY_SYNC',topics:['operations','sources','waves','queue','tasks','events','discovery']})" in page
     assert "stream.addEventListener('ready',()=>{" in page
     assert "pending.fullRefresh||!pending.sourceIds.size" in page

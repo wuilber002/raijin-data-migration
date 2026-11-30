@@ -31,6 +31,11 @@ HTTP existentes.
   ocorridas enquanto o navegador ou o PostgreSQL estavam desconectados.
 - A interface limpa apenas seu cache curto de GET e recarrega somente o painel
   ativo afetado: dashboard, queue ou source selecionada em Migrações.
+- Na tela de Migrações, dicas com `migration_project_id` de outro projeto não
+  recarregam a lista de sources nem os painéis da source selecionada.
+- O cabeçalho mostra o estado da conexão SSE e há quanto tempo uma releitura
+  HTTP do painel ativo terminou com sucesso. O indicador não toma a chegada de
+  uma dica SSE como confirmação de que os dados já foram atualizados.
 - Um modal de edição de source aberto não é redesenhado pelo stream; avisos
   recebidos nesse período ficam pendentes e o painel é sincronizado ao fechá-lo.
 - A atualização periódica de alertas e o refresh configurável da fila continuam
@@ -49,6 +54,9 @@ HTTP existentes.
    painel ativo sem aguardar o próximo evento.
 4. Nunca use o conteúdo do stream para investigação. A evidência durável está
    nos relatórios, eventos e no bundle de diagnóstico.
+
+O pipeline executa `scripts/check_javascript_syntax.py` com Node.js para
+validar todos os scripts inline da console e os arquivos JavaScript próprios.
 
 WebSocket não faz parte desta fase. Ele só será avaliado se, após a medição
 operacional, houver necessidade real de comunicação bidirecional de baixa
