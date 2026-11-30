@@ -17207,6 +17207,28 @@ def list_tasks(limit: int = 100, state: TaskState | None = None,
     return result
 
 
+@app.get("/api/task-details/{task_id}")
+def task_details(task_id: int, session: Session = Depends(get_session)) -> dict:
+    """Resolve a stable task link even when it is outside the recent queue."""
+    row = session.execute(
+        select(Task, Wave, Source)
+        .join(Wave, Wave.id == Task.wave_id)
+        .join(Source, Source.id == Wave.source_id)
+        .where(Task.id == task_id)
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    task, wave, source = row
+    return {
+        "id": task.id, "kind": task.kind, "state": task.state,
+        "source_id": source.id, "source_name": source.name,
+        "wave_id": wave.id, "wave_name": wave.name,
+        "attempts": task.attempts, "worker_id": task.worker_id,
+        "available_at": task.available_at, "lease_expires_at": task.lease_expires_at,
+        "created_at": task.created_at, "error": task.error,
+    }
+
+
 @app.get("/api/tasks.csv")
 def export_tasks(session: Session = Depends(get_session)) -> StreamingResponse:
     content = io.StringIO()

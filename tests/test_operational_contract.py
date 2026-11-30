@@ -1897,6 +1897,10 @@ def test_active_operations_shows_durable_work_and_respects_project_scope():
         assert restore["owner"] == "Raikō::Sei"
         assert restore["wave_id"] == wave.id
         assert restore["last_event_kind"] == "RESTORE_POLL"
+        detail = main.task_details(task_id=restore["id"], session=session)
+        assert detail["wave_id"] == wave.id
+        assert detail["source_id"] == first.id
+        assert detail["state"] == TaskState.RUNNING
         assert main.active_operations(session=session, project_id=second_project.id)["shown"] == 1
 
 

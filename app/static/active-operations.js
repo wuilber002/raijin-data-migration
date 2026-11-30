@@ -21,7 +21,7 @@
     const lastSignal = item => item.last_event_at
       ? `${escape(item.last_event_kind)}<br><small>${new Date(item.last_event_at).toLocaleString(raijinLocale())}</small>`
       : item.checkpoint_at ? `Checkpoint<br><small>${new Date(item.checkpoint_at).toLocaleString(raijinLocale())}</small>` : '—';
-    target.innerHTML = `<div class="active-operations-wrap"><table><thead><tr><th>Etapa / responsável</th><th>Source / wave</th><th>Progresso</th><th>Tempo</th><th>Último evento</th><th>Próxima ação</th><th>Detalhes</th></tr></thead><tbody>${items.map(item => `<tr><td><b>${escape(item.stage)}</b><br><small>${escape(item.owner)}</small></td><td>${escape(item.source_name)}${item.wave_name ? `<br><b>${escape(item.wave_name)}</b> <small>#${Number(item.wave_id)}</small>` : ''}</td><td>${progress(item)}</td><td>${duration(item.elapsed_seconds)}</td><td>${lastSignal(item)}</td><td>${escape(item.next_action)}</td><td>${link(item)}</td></tr>`).join('')}</tbody></table></div><p class="hint">${items.length} operação(ões) exibida(s), até ${Number(data.limit_per_kind || 20)} por tipo.</p>`;
+    target.innerHTML = `<div class="active-operations-wrap"><table><thead><tr><th>Etapa / responsável</th><th>Source / wave</th><th>Progresso</th><th>Tempo</th><th>Último evento</th><th>Próxima ação</th><th>Detalhes</th></tr></thead><tbody>${items.map(item => `<tr><td><b>${escape(item.stage)}</b><br><small>${escape(item.owner)}</small></td><td>${escape(item.source_name)}${item.wave_name ? `<br><b>${escape(item.wave_name)}</b> <small>#${Number(item.wave_id)}</small>` : ''}</td><td>${progress(item)}</td><td>${duration(item.elapsed_seconds)}</td><td>${lastSignal(item)}</td><td>${escape(item.next_action)}</td><td>${link(item)}</td></tr>`).join('')}</tbody></table></div><div id="active-operation-detail" class="hint" aria-live="polite"></div><p class="hint">${items.length} operação(ões) exibida(s), até ${Number(data.limit_per_kind || 20)} por tipo.</p>`;
   };
   let refreshId = 0;
   async function refreshActiveOperations() {
@@ -34,7 +34,7 @@
       if (id === refreshId) target.textContent = `Não foi possível carregar as operações em andamento: ${error.message}`;
     }
   }
-  target.addEventListener('click', event => {
+  target.addEventListener('click', async event => {
     const discovery = event.target.closest('[data-active-discovery]');
     if (discovery) {
       const id = Number(discovery.dataset.activeDiscovery);
@@ -42,8 +42,22 @@
       document.getElementById('discovery-queue')?.scrollIntoView({behavior: 'smooth', block: 'start'});
       return;
     }
-    if (event.target.closest('[data-active-task]')) {
-      document.getElementById('daily-queue')?.scrollIntoView({behavior: 'smooth', block: 'start'});
+    const taskButton = event.target.closest('[data-active-task]');
+    if (taskButton) {
+      const detail = document.getElementById('active-operation-detail');
+      if (!detail) return;
+      const id = Number(taskButton.dataset.activeTask);
+      detail.textContent = `Carregando tarefa #${id}…`;
+      try {
+        const task = await api(`/api/task-details/${id}`);
+        if (document.getElementById('active-operation-detail') !== detail) return;
+        const when = value => value ? new Date(value).toLocaleString(raijinLocale()) : '—';
+        detail.innerHTML = `<h3>Tarefa #${Number(task.id)} · ${escape(task.state)}</h3><p><b>Etapa:</b> ${escape(task.kind)} · <b>Source:</b> ${escape(task.source_name)} · <b>Wave:</b> ${escape(task.wave_name)} (#${Number(task.wave_id)})</p><p><b>Tentativas:</b> ${Number(task.attempts)} · <b>Worker:</b> ${escape(task.worker_id || '—')} · <b>Próxima tentativa:</b> ${when(task.available_at)} · <b>Lease até:</b> ${when(task.lease_expires_at)}</p>${task.error ? `<p class="warning"><b>Último erro:</b> ${escape(task.error)}</p>` : ''}`;
+        detail.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+      } catch (error) {
+        if (document.getElementById('active-operation-detail') === detail)
+          detail.textContent = `Não foi possível abrir a tarefa #${id}: ${error.message}`;
+      }
     }
   });
   const previousLoadHealth = loadHealth;
