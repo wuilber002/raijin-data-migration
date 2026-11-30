@@ -1569,6 +1569,8 @@ def test_direct_worker_sse_hints_infer_project_scope_without_exposing_progress()
     project_hint = main.console_change_payload(kind="TRANSFER_PROGRESS", migration_project_id=42)
     assert project_hint["topics"] == ["operations", "queue"]
     assert project_hint["source_id"] is None and project_hint["wave_id"] is None
+    restore_hint = main.console_change_payload(kind="RESTORE_PROGRESS", migration_project_id=42)
+    assert restore_hint["topics"] == ["operations", "queue"]
 
 
 def test_diagnostic_par_is_encrypted_prefix_scoped_and_preflighted_without_leaking_url(monkeypatch):

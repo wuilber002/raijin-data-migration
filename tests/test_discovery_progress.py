@@ -99,6 +99,29 @@ def test_transfer_progress_hints_are_sampled_per_project_without_payload(monkeyp
     ]
 
 
+def test_restore_progress_hints_are_sampled_per_project_without_object_data(monkeypatch):
+    hints = []
+    ticks = iter([10.0, 12.0, 15.0, 15.1, 15.2])
+    worker._restore_progress_hint_at.clear()
+    monkeypatch.setattr(worker.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(worker, "publish_console_change_hint", lambda _session, **kwargs: hints.append(kwargs))
+    first = SimpleNamespace(id=7, migration_project_id=42)
+    same_project = SimpleNamespace(id=8, migration_project_id=42)
+    other_project = SimpleNamespace(id=9, migration_project_id=43)
+    wave = SimpleNamespace(id=91)
+
+    assert worker.restore_progress_hint(object(), first, wave) is True
+    assert worker.restore_progress_hint(object(), first, wave) is False
+    assert worker.restore_progress_hint(object(), first, wave) is True
+    assert worker.restore_progress_hint(object(), same_project, wave) is False
+    assert worker.restore_progress_hint(object(), other_project, wave) is True
+    assert hints == [
+        {"kind": "RESTORE_PROGRESS", "source_id": None, "wave_id": None, "migration_project_id": 42},
+        {"kind": "RESTORE_PROGRESS", "source_id": None, "wave_id": None, "migration_project_id": 42},
+        {"kind": "RESTORE_PROGRESS", "source_id": None, "wave_id": None, "migration_project_id": 43},
+    ]
+
+
 def test_inventory_manifest_checkpoints_signal_progress_without_per_row_notifications(monkeypatch):
     rows, hints = [], []
 

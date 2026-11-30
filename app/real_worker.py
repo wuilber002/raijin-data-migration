@@ -151,9 +151,11 @@ LANE_EFFECTIVE_CEILING_MIN_CONFIGURED_RATIO = .85
 # windows, so a five-second checkpoint cadence preserves control fidelity.
 TRANSFER_PROGRESS_PERSIST_INTERVAL_SECONDS = 5
 TRANSFER_PROGRESS_HINT_INTERVAL_SECONDS = 5.0
+RESTORE_PROGRESS_HINT_INTERVAL_SECONDS = 5.0
 _transfer_progress_hint_lock = threading.Lock()
 _transfer_progress_hint_at: dict[tuple[str, int], float] = {}
 _transfer_progress_project_cache: dict[int, tuple[int | None, float]] = {}
+_restore_progress_hint_at: dict[tuple[str, int], float] = {}
 
 
 def transfer_progress_hint(session, source_id: int, wave_id: int) -> bool:
@@ -193,6 +195,29 @@ def transfer_progress_hint(session, source_id: int, wave_id: int) -> bool:
         session, kind="TRANSFER_PROGRESS",
         source_id=source_id if project_id is None else None,
         wave_id=wave_id if project_id is None else None,
+        migration_project_id=project_id,
+    )
+    return True
+
+
+def restore_progress_hint(session, source: Source, wave: Wave) -> bool:
+    """Signal committed Batch/availability checkpoints without flooding SSE."""
+    now = time.monotonic()
+    project_id = source.migration_project_id
+    key = ("project", int(project_id)) if project_id is not None else ("source", source.id)
+    with _transfer_progress_hint_lock:
+        last = _restore_progress_hint_at.get(key)
+        if last is not None and now - last < RESTORE_PROGRESS_HINT_INTERVAL_SECONDS:
+            return False
+        _restore_progress_hint_at[key] = now
+        if len(_restore_progress_hint_at) > 1024:
+            for stale_key, sent_at in list(_restore_progress_hint_at.items()):
+                if sent_at < now - 60:
+                    _restore_progress_hint_at.pop(stale_key, None)
+    publish_console_change_hint(
+        session, kind="RESTORE_PROGRESS",
+        source_id=source.id if project_id is None else None,
+        wave_id=wave.id if project_id is None else None,
         migration_project_id=project_id,
     )
     return True
@@ -2282,6 +2307,8 @@ def poll_restore(session, task: Task, settings) -> None:
                     restored_object.restored_at = restored_object.restored_at or observed_at
                     restored_object.restore_expires_at = ready.get(restored_object.id)
         checkpointed.update(metrics)
+        if any(value > 0 for value in delta.values()) or ready:
+            restore_progress_hint(session, source, wave)
         session.commit()
 
     try:
