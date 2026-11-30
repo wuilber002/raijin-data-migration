@@ -3667,6 +3667,82 @@ def test_permission_report_warns_when_local_source_scope_changes_after_validatio
         assert "scope_changed_since_validation" not in historic
 
 
+def test_batch_certification_summary_exposes_selected_object_and_latest_attempt():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        source = Source(name="batch-summary-source", s3_bucket="archive-bucket",
+                        aws_region="us-east-1", destination_bucket="oci-bucket")
+        session.add(source)
+        session.flush()
+        wave = Wave(source_id=source.id, name="batch-certification", max_bytes=25,
+                    restore_days=3, restore_tier="BULK", status="RESTORE_REQUESTED",
+                    planner_mode="PERMISSION_OPERATIONAL")
+        session.add(wave)
+        session.flush()
+        obj = ObjectRecord(source_id=source.id, wave_id=wave.id,
+                           object_key="archive/sample.dat", size_bytes=25,
+                           storage_class="INTELLIGENT_TIERING", archive_status="ARCHIVE_ACCESS")
+        session.add(obj)
+        session.add(RestoreAttempt(wave_id=wave.id, aws_region="us-east-1", job_id="batch-job-123",
+                                   job_status="Complete", manifest_key="manifest.csv",
+                                   report_manifest_key="report.csv"))
+        session.flush()
+
+        summary = main.permission_certification_wave_summary(session, wave)
+        assert summary["object_id"] == obj.id
+        assert summary["object_key"] == "archive/sample.dat"
+        assert summary["storage_class"] == "INTELLIGENT_TIERING"
+        assert summary["retention_applies"] is False
+        assert summary["restore_tier"] == "BULK"
+        assert summary["restore_days"] == 3
+        assert summary["batch_job_id"] == "batch-job-123"
+        assert summary["batch_job_status"] == "Complete"
+        assert summary["batch_report_key"] == "report.csv"
+
+
+def test_permission_report_refreshes_live_batch_wave_details_on_read():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        project = MigrationProject(name="live-certification")
+        connection = AwsConnection(label="live-certification-connection", secret_ocid="ocid1.vaultsecret.fake",
+                                   aws_account_id="123456789012", default_region="us-east-1",
+                                   control_bucket="raijin-control")
+        session.add_all([project, connection])
+        session.flush()
+        source = Source(name="live-certification-source", s3_bucket="archive-bucket",
+                        aws_region="us-east-1", destination_bucket="oci-bucket",
+                        migration_project_id=project.id, aws_connection_id=connection.id)
+        session.add(source)
+        session.flush()
+        wave = Wave(source_id=source.id, name="aws-connection-1-batch-permission-certification",
+                    max_bytes=32, restore_days=3, restore_tier="BULK",
+                    status="BATCH_IN_PROGRESS", planner_mode="PERMISSION_OPERATIONAL")
+        session.add(wave)
+        session.flush()
+        session.add(ObjectRecord(source_id=source.id, wave_id=wave.id, object_key="archive/data.dat",
+                                 size_bytes=32, storage_class="GLACIER"))
+        main.persist_project_aws_permission_report(session, {
+            "project_id": project.id, "connections": [{"connection_id": connection.id,
+                                                         "connection_label": connection.label, "checks": []}],
+            "sources": [], "counts": {"PASSED": 0, "FAILED": 0},
+        })
+        session.commit()
+
+        opened = main.get_migration_project_aws_permissions_report(project.id, session)
+        certification = opened["connections"][0]["restore_test"]
+        assert certification["existing_wave_id"] == wave.id
+        assert certification["object_key"] == "archive/data.dat"
+        assert certification["storage_class"] == "GLACIER"
+        assert certification["restore_days"] == 3
+        assert certification["status"] == "BATCH_IN_PROGRESS"
+
+
 def test_destination_validation_adopts_matching_external_copy_without_raijin_metadata(monkeypatch):
     """A rclone copy can be controlled without being mislabeled as Raijin work."""
     engine = create_engine("sqlite+pysqlite:///:memory:")

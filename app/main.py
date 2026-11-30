@@ -10800,7 +10800,8 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
              "source_id": existing_restore_test.source_id,
              "source_name": existing_restore_test.source.name,
              "eligible": True,
-             "status": existing_restore_test.status}
+             "status": existing_restore_test.status,
+             **permission_certification_wave_summary(session, existing_restore_test)}
             if existing_restore_test else (
                 {**permission_restore_candidate_summary(session, selected_candidate[1]),
                  "source_id": selected_candidate[1].id, "source_name": selected_candidate[1].name,
@@ -10874,6 +10875,30 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
                  "prefixos e uma leitura real de até 1 byte. A certificação operacional cria uma "
                  "wave produtiva aprovada pelo operador; quando o relatório Batch aceita o restore por objeto, a role "
                  "Batch é certificada e a wave continua até a cópia OCI."),
+    }
+
+
+def permission_certification_wave_summary(session: Session, wave: Wave) -> dict:
+    """Expose durable one-object Batch evidence without a provider call."""
+    selected_object = session.scalar(select(ObjectRecord).where(
+        ObjectRecord.wave_id == wave.id
+    ).order_by(ObjectRecord.id).limit(1))
+    attempt = session.scalar(select(RestoreAttempt).where(
+        RestoreAttempt.wave_id == wave.id
+    ).order_by(RestoreAttempt.id.desc()).limit(1))
+    return {
+        "object_id": selected_object.id if selected_object else None,
+        "object_key": selected_object.object_key if selected_object else None,
+        "size_bytes": int(selected_object.size_bytes or 0) if selected_object else None,
+        "storage_class": selected_object.storage_class if selected_object else None,
+        "archive_status": selected_object.archive_status if selected_object else None,
+        "restore_tier": wave.restore_tier,
+        "restore_days": wave.restore_days,
+        "retention_applies": bool(selected_object and str(selected_object.storage_class or "").upper() != "INTELLIGENT_TIERING"),
+        "batch_job_id": attempt.job_id if attempt and attempt.job_id else wave.batch_job_id,
+        "batch_job_status": attempt.job_status if attempt and attempt.job_status else wave.batch_job_status,
+        "batch_manifest_key": attempt.manifest_key if attempt and attempt.manifest_key else wave.manifest_key,
+        "batch_report_key": attempt.report_manifest_key if attempt else None,
     }
 
 
@@ -11200,6 +11225,7 @@ def get_migration_project_aws_permissions_report(project_id: int,
                 "existing_wave_id": wave.id, "wave_name": wave.name,
                 "source_id": wave.source_id, "source_name": wave.source.name,
                 "eligible": True, "status": wave.status,
+                **permission_certification_wave_summary(session, wave),
             }
         connection_report["intelligent_tiering_archive_probe"] = intelligent_tiering_archive_probe_summary(
             session, project, connection_id
