@@ -2169,6 +2169,12 @@ class DeepAuditStart(BaseModel):
     confirmed: bool = False
 
 
+class IntelligentTieringArchiveProbeRequest(BaseModel):
+    """Explicit approval for a targeted HeadObject enrichment pass."""
+
+    confirmed: bool = False
+
+
 class ConsoleLoginRequest(BaseModel):
     username: str = Field(min_length=3, max_length=320)
     password: str = Field(min_length=1, max_length=1024)
@@ -3887,6 +3893,61 @@ def permission_restore_candidate_summary(session: Session, source: Source) -> di
         "retention_applies": not intelligent,
         "message": ("Intelligent-Tiering Archive Access does not use a temporary-copy retention period."
                     if intelligent else "AWS will create a temporary restored copy for the selected retention period."),
+    }
+
+
+def intelligent_tiering_archive_probe_summary(session: Session, project: MigrationProject,
+                                              connection_id: int | None) -> dict:
+    """Describe the targeted HeadObject discovery enrichment for one connection.
+
+    ``ListObjectsV2`` intentionally omits the current Intelligent-Tiering
+    access tier. A NULL archive status is not yet observed; ``DIRECT_ACCESS``
+    is a persisted negative observation, so an operator-initiated search can
+    resume without repeatedly probing the same readable object.
+    """
+    if connection_id is None:
+        return {"available": False, "reason": "A conexão AWS não está configurada para esta source."}
+    scope = [
+        Source.migration_project_id == project.id,
+        Source.aws_connection_id == connection_id,
+        Source.archived_at.is_(None),
+        ObjectRecord.is_current_revision.is_(True),
+        ObjectRecord.state == ObjectState.DISCOVERED,
+        ObjectRecord.storage_class == "INTELLIGENT_TIERING",
+        ObjectRecord.archive_status.is_(None),
+    ]
+    count = int(session.scalar(select(func.count(ObjectRecord.id)).join(Source).where(*scope)) or 0)
+    candidate = session.execute(
+        select(ObjectRecord, Source).join(Source).where(*scope).order_by(
+            ObjectRecord.size_bytes, ObjectRecord.object_key, ObjectRecord.id
+        ).limit(1)
+    ).first()
+    latest = session.scalar(
+        select(DiscoveryJob).join(Source).where(
+            Source.migration_project_id == project.id,
+            Source.aws_connection_id == connection_id,
+            DiscoveryJob.mode == "INTELLIGENT_TIERING_ARCHIVE_PROBE",
+        ).order_by(DiscoveryJob.id.desc()).limit(1)
+    )
+    active = bool(latest and latest.state in (TaskState.READY, TaskState.RUNNING))
+    if candidate:
+        obj, source = candidate
+        return {
+            "available": True, "active": active, "job_id": latest.id if latest else None,
+            "state": latest.state if latest else None, "objects_remaining": count,
+            "objects_examined": int(latest.checkpoint_objects_observed or 0) if latest else 0,
+            "source_id": source.id, "source_name": source.name,
+            "object_key": obj.object_key, "size_bytes": int(obj.size_bytes or 0),
+            "reason": ("Pesquisa HeadObject em execução." if active else
+                       "Há objetos Intelligent-Tiering ainda sem subtier observado."),
+        }
+    return {
+        "available": False, "active": active, "job_id": latest.id if latest else None,
+        "state": latest.state if latest else None, "objects_remaining": 0,
+        "objects_examined": int(latest.checkpoint_objects_observed or 0) if latest else 0,
+        "reason": ("A pesquisa HeadObject está sendo finalizada." if active else
+                   "Não há objeto Intelligent-Tiering pendente de observação nesta conexão."),
+        "error": latest.error if latest and latest.state == TaskState.FAILED else None,
     }
 
 
@@ -9998,6 +10059,9 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
                 }
             )
         )
+        connection_report["intelligent_tiering_archive_probe"] = intelligent_tiering_archive_probe_summary(
+            session, project, connection_id
+        )
         certified = session.scalar(select(Event).where(
             Event.wave_id == existing_restore_test.id,
             Event.kind == "BATCH_OPERATION_PERMISSION_CERTIFIED",
@@ -10279,7 +10343,7 @@ def persist_project_aws_permission_report(session: Session, report: dict) -> Non
 @app.get("/api/migration-projects/{project_id}/aws-permissions-report")
 def get_migration_project_aws_permissions_report(project_id: int,
                                                  session: Session = Depends(get_session)) -> dict:
-    migration_project_or_404(session, project_id)
+    project = migration_project_or_404(session, project_id)
     stored = session.get(ProjectAwsPermissionReport, project_id)
     if stored is None:
         raise HTTPException(status_code=404, detail="No AWS permission report has been generated for this project")
@@ -10311,6 +10375,9 @@ def get_migration_project_aws_permissions_report(project_id: int,
                 "source_id": wave.source_id, "source_name": wave.source.name,
                 "eligible": True, "status": wave.status,
             }
+        connection_report["intelligent_tiering_archive_probe"] = intelligent_tiering_archive_probe_summary(
+            session, project, connection_id
+        )
     return report
 
 
@@ -10424,7 +10491,7 @@ def start_restore_permission_test(project_id: int, source_id: int, payload: Rest
             status_code=409,
             detail=(f"A source '{source.name}' não possui objeto descoberto, desatribuído e comprovadamente "
                     "arquivado para criar a certificação real de restore. Execute novo discovery e, para "
-                    "Intelligent-Tiering, uma observação Deep Audit antes de tentar novamente."),
+                    "Intelligent-Tiering, use a pesquisa HeadObject de subtier antes de tentar novamente."),
         )
     wave = assign_wave(
         session, source.id, permission_preflight_wave_name(source), max(1, int(candidate.size_bytes or 0)),
@@ -10450,6 +10517,64 @@ def start_restore_permission_test(project_id: int, source_id: int, payload: Rest
         "retention_applies": str(candidate.storage_class or "").upper() != "INTELLIGENT_TIERING",
         "status": wave.status, "reused": False,
         "message": "Operational certification wave queued. Its Batch evidence, restore and later transfer will be reused by the normal migration.",
+    }
+
+
+@app.post("/api/migration-projects/{project_id}/aws-connections/{connection_id}/intelligent-tiering-archive-probe", status_code=202)
+def start_intelligent_tiering_archive_probe(project_id: int, connection_id: int,
+                                            payload: IntelligentTieringArchiveProbeRequest,
+                                            session: Session = Depends(get_session)) -> dict:
+    """Queue a durable, non-restoring HeadObject enrichment for one connection.
+
+    The search deliberately changes only discovery metadata. It never assigns
+    an object, creates a wave, requests a restore, or reads object content.
+    """
+    if not payload.confirmed:
+        raise HTTPException(status_code=422, detail="Confirmação explícita é necessária para iniciar a pesquisa HeadObject")
+    project = migration_project_or_404(session, project_id)
+    sources = list(session.scalars(select(Source).where(
+        Source.migration_project_id == project.id,
+        Source.aws_connection_id == connection_id,
+        Source.archived_at.is_(None),
+    ).order_by(Source.id).with_for_update()))
+    if not sources:
+        raise HTTPException(status_code=404, detail="Nenhuma source ativa desta conexão AWS pertence ao projeto")
+    existing = session.scalar(select(DiscoveryJob).join(Source).where(
+        Source.migration_project_id == project.id,
+        Source.aws_connection_id == connection_id,
+        DiscoveryJob.mode == "INTELLIGENT_TIERING_ARCHIVE_PROBE",
+        DiscoveryJob.state.in_([TaskState.READY, TaskState.RUNNING]),
+    ).order_by(DiscoveryJob.id.desc()).limit(1))
+    if existing:
+        return {
+            "project_id": project.id, "connection_id": connection_id, "job_id": existing.id,
+            "state": existing.state, "reused": True,
+            "message": "A pesquisa de subtier Intelligent-Tiering já está em execução para esta conexão.",
+        }
+    summary = intelligent_tiering_archive_probe_summary(session, project, connection_id)
+    if not summary.get("available"):
+        raise HTTPException(status_code=409, detail=str(summary.get("reason") or "Não há objeto Intelligent-Tiering disponível para pesquisa"))
+    source = session.get(Source, summary["source_id"])
+    job = DiscoveryJob(
+        source_id=source.id,
+        mode="INTELLIGENT_TIERING_ARCHIVE_PROBE",
+        justification="Operator approved targeted Intelligent-Tiering archive-tier HeadObject discovery enrichment",
+    )
+    session.add(job)
+    session.flush()
+    record_event(
+        session, "INTELLIGENT_TIERING_ARCHIVE_PROBE_QUEUED",
+        (f"Targeted HeadObject discovery enrichment queued for AWS connection {connection_id}; "
+         f"starts with the smallest pending Intelligent-Tiering object in source '{source.name}'. "
+         "No restore or wave is created by this operation."),
+        source_id=source.id, migration_project_id=project.id,
+    )
+    session.commit()
+    return {
+        "project_id": project.id, "connection_id": connection_id, "job_id": job.id,
+        "state": job.state, "source_id": source.id, "source_name": source.name,
+        "objects_remaining": summary["objects_remaining"], "reused": False,
+        "message": "Pesquisa HeadObject enfileirada; o discovery será enriquecido sem solicitar restore.",
     }
 
 

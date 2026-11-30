@@ -1309,6 +1309,80 @@ def discover(session, source: Source, settings, job: DiscoveryJob | None = None)
     remote_discover(session, source, settings, job)
 
 
+INTELLIGENT_TIERING_PROBE_BATCH_SIZE = max(1, int(os.getenv(
+    "RAIJIN_INTELLIGENT_TIERING_PROBE_BATCH_SIZE", "25"
+)))
+
+
+def enrich_intelligent_tiering_archive_status(session, source: Source, settings, job: DiscoveryJob) -> None:
+    """Persist per-object HeadObject access tiers without creating a wave.
+
+    A discovery job owns this optional enrichment so it is durable and visible
+    in the normal discovery queue.  It always chooses the smallest remaining
+    object across the project/connection and records ``DIRECT_ACCESS`` when
+    ArchiveStatus is absent.  Therefore each observed object disappears from
+    the candidate set and a restarted worker continues safely from the next
+    unobserved item.
+    """
+    if source.migration_project_id is None or source.aws_connection_id is None:
+        raise RuntimeError("Intelligent-Tiering enrichment requires a project-owned AWS source")
+    targets = list(session.scalars(select(ObjectRecord).join(Source).where(
+        Source.migration_project_id == source.migration_project_id,
+        Source.aws_connection_id == source.aws_connection_id,
+        Source.archived_at.is_(None),
+        ObjectRecord.is_current_revision.is_(True),
+        ObjectRecord.state == ObjectState.DISCOVERED,
+        ObjectRecord.storage_class == "INTELLIGENT_TIERING",
+        ObjectRecord.archive_status.is_(None),
+    ).order_by(ObjectRecord.size_bytes, ObjectRecord.object_key, ObjectRecord.id).limit(
+        INTELLIGENT_TIERING_PROBE_BATCH_SIZE
+    )))
+    if not targets:
+        job.state, job.lease_expires_at, job.completed_at = TaskState.SUCCEEDED, None, utcnow()
+        event(
+            session, "INTELLIGENT_TIERING_ARCHIVE_PROBE_COMPLETED",
+            (f"HeadObject discovery enrichment completed after {job.checkpoint_objects_observed} object(s); "
+             "no additional Intelligent-Tiering object requires observation."),
+            source_id=source.id,
+        )
+        session.commit()
+        return
+    clients: dict[int, object] = {}
+    for target in targets:
+        target_source = target.source
+        s3 = clients.get(target_source.id)
+        if s3 is None:
+            s3, _, _ = aws_clients(settings, target_source.aws_region, target_source)
+            clients[target_source.id] = s3
+        arguments = {"Bucket": target_source.s3_bucket, "Key": target.object_key}
+        if target.version_id:
+            arguments["VersionId"] = target.version_id
+        response = s3.head_object(**arguments)
+        status = normalized_archive_status(response.get("ArchiveStatus"))
+        target.archive_status = status or "DIRECT_ACCESS"
+        job.checkpoint_objects_observed = int(job.checkpoint_objects_observed or 0) + 1
+        job.checkpoint_recorded_at = utcnow()
+        if status in {"ARCHIVE_ACCESS", "DEEP_ARCHIVE_ACCESS"}:
+            job.state, job.lease_expires_at, job.completed_at = TaskState.SUCCEEDED, None, utcnow()
+            event(
+                session, "INTELLIGENT_TIERING_ARCHIVE_CANDIDATE_FOUND",
+                (f"HeadObject classified '{target.object_key}' as {status}. It is now eligible for the "
+                 "operational Batch certification restore; no restore was requested by the enrichment."),
+                source_id=target_source.id,
+            )
+            session.commit()
+            return
+    job.state, job.lease_expires_at = TaskState.READY, None
+    job.available_at = utcnow()
+    event(
+        session, "INTELLIGENT_TIERING_ARCHIVE_PROBE_PROGRESS",
+        (f"HeadObject enriched {len(targets)} Intelligent-Tiering object(s), all DIRECT_ACCESS; "
+         f"{job.checkpoint_objects_observed} object(s) observed in this search."),
+        source_id=source.id,
+    )
+    session.commit()
+
+
 def restore_reapproval_is_required(wave: Wave) -> bool:
     """Return whether a wave has reached the terminal restore approval gate.
 
@@ -1745,7 +1819,10 @@ def classify_intelligent_tiering_access(s3, source: Source, objects: list[Object
         if version_id:
             arguments["VersionId"] = version_id
         response = s3.head_object(**arguments)
-        return object_id, normalized_archive_status(response.get("ArchiveStatus"))
+        # Persist an explicit negative observation.  NULL means no HeadObject
+        # classification has happened yet and is therefore eligible for the
+        # targeted discovery enrichment used by permission certification.
+        return object_id, normalized_archive_status(response.get("ArchiveStatus")) or "DIRECT_ACCESS"
 
     for offset in range(0, len(targets), per_second):
         batch = targets[offset:offset + per_second]
@@ -4507,7 +4584,8 @@ def run_once(role: str = WORKER_ROLE) -> None:
         discovery_job = claim_discovery_job(session, settings.task_lease_seconds) if role in RAIKOU_DISCOVERY_ROLES else None
         if discovery_job:
             source = session.get(Source, discovery_job.source_id)
-            if not source or source.status != "DISCOVERY_QUEUED":
+            is_tiering_enrichment = discovery_job.mode == "INTELLIGENT_TIERING_ARCHIVE_PROBE"
+            if not source or (not is_tiering_enrichment and source.status != "DISCOVERY_QUEUED"):
                 discovery_job.state, discovery_job.error, discovery_job.lease_expires_at, discovery_job.completed_at = TaskState.FAILED, "Source is no longer eligible for remote discovery", None, utcnow()
                 session.commit()
                 return
@@ -4516,9 +4594,21 @@ def run_once(role: str = WORKER_ROLE) -> None:
                     discover(session, source, settings, discovery_job)
                 elif discovery_job.mode == "S3_INVENTORY_MANIFEST":
                     import_s3_inventory_manifest(session, source, settings, discovery_job)
+                elif discovery_job.mode == "INTELLIGENT_TIERING_ARCHIVE_PROBE":
+                    enrich_intelligent_tiering_archive_status(session, source, settings, discovery_job)
                 else:
                     raise RuntimeError(f"Unsupported discovery job mode {discovery_job.mode}")
             except Exception as error:
+                if is_tiering_enrichment:
+                    discovery_job.state, discovery_job.error = TaskState.FAILED, actionable_aws_error_summary(error)
+                    discovery_job.lease_expires_at, discovery_job.completed_at = None, utcnow()
+                    event(
+                        session, "INTELLIGENT_TIERING_ARCHIVE_PROBE_FAILED",
+                        discovery_job.error,
+                        source_id=source.id,
+                    )
+                    session.commit()
+                    return
                 finished_at = utcnow()
                 if source.discovery_started_at:
                     source.discovery_elapsed_seconds = float(source.discovery_elapsed_seconds or 0) + max(0, (finished_at - source.discovery_started_at).total_seconds())
