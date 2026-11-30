@@ -1946,6 +1946,14 @@ def test_dynamic_wave_creation_acknowledges_request_without_blocking_wave_list()
     assert ".wave-create-busy::before" in page
 
 
+def test_import_pipeline_recovery_action_is_visible_in_history():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "run.planner_version!=='v5-import-list'" in page
+    assert "button.textContent='Reassimilar pipeline'" in page
+    assert "#pipeline-history th:last-child,#pipeline-history td:last-child{display:none}" not in page
+    assert "#pipeline-history{overflow-x:auto}" in page
+
+
 def test_buttons_use_content_width_and_standard_horizontal_spacing():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "width:max-content!important" in page

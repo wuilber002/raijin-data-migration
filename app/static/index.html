@@ -1452,7 +1452,7 @@ function renderAwsConnectionRegionForm(region=null){
 async function editAwsConnectionRegion(regionId){try{const regions=await api(`/api/aws-connections/${awsConnectionProfileId}/regions`);const region=regions.find(item=>item.id===regionId);if(!region)throw new Error('Perfil regional não encontrado.');renderAwsConnectionRegionForm(region)}catch(error){say(`Perfil regional: ${error.message}`,true)}}
 async function saveAwsConnectionRegion(event){event.preventDefault();const form=event.currentTarget,regionId=form.dataset.regionId,payload={aws_region:$('#aws-profile-region').value.trim(),control_bucket:$('#aws-profile-control-bucket').value.trim(),s3_endpoint_url:$('#aws-profile-s3').value.trim()||null,sts_endpoint_url:$('#aws-profile-sts').value.trim()||null,s3control_endpoint_url:$('#aws-profile-s3control').value.trim()||null,s3_addressing_style:$('#aws-profile-addressing').value,tls_ca_bundle_path:null,active:$('#aws-profile-active').checked};try{await api(`/api/aws-connections/${awsConnectionProfileId}/regions${regionId?`/${regionId}`:''}`,{method:regionId?'PUT':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});say(regionId?'Perfil regional atualizado.':'Perfil regional adicionado.');await Promise.all([renderAwsConnectionRegions(),loadAwsConnections()])}catch(error){say(`Perfil regional: ${error.message}`,true)}}
 </script>
-<style>#pipeline-history th:last-child,#pipeline-history td:last-child{display:none}</style>
+<style>#pipeline-history{overflow-x:auto}#pipeline-history table{min-width:1100px}#pipeline-history td:last-child{white-space:nowrap}</style>
 <style>
   .compact-inputs{display:grid;grid-template-columns:1fr 1fr;gap:.35rem;min-width:0}
   .compact-inputs input{min-width:0}
