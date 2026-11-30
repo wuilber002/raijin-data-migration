@@ -42,6 +42,43 @@ def test_object_model_contains_durable_multipart_checkpoint_fields():
     assert {"multipart_upload_id", "multipart_part_size", "multipart_parts_json", "multipart_updated_at"} <= set(columns.keys())
 
 
+def test_task_queue_explains_wait_and_only_offers_expired_running_leases_for_recovery():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        source = Source(name="queue-source", s3_bucket="queue-bucket", aws_region="us-east-1",
+                        destination_bucket="queue-destination")
+        session.add(source)
+        session.flush()
+        wave = Wave(source_id=source.id, name="queue-wave", max_bytes=1,
+                    restore_days=7, restore_tier="BULK")
+        session.add(wave)
+        session.flush()
+        now = datetime.now(timezone.utc)
+        session.add_all([
+            Task(wave_id=wave.id, kind="RESTORE", state=TaskState.RUNNING, attempts=1,
+                 lease_expires_at=now - timedelta(minutes=2)),
+            Task(wave_id=wave.id, kind="VERIFY", state=TaskState.RUNNING, attempts=1,
+                 lease_expires_at=now + timedelta(minutes=2)),
+            Task(wave_id=wave.id, kind="POLL", state=TaskState.READY, attempts=2,
+                 available_at=now + timedelta(minutes=2)),
+            Task(wave_id=wave.id, kind="DONE", state=TaskState.SUCCEEDED),
+        ])
+        session.commit()
+
+        tasks = {row["kind"]: row for row in main.list_tasks(session=session)}
+        assert tasks["RESTORE"]["recoverable"] is True
+        assert "Lease expirado" in tasks["RESTORE"]["wait_reason"]
+        assert tasks["VERIFY"]["recoverable"] is False
+        assert "Em execução" in tasks["VERIFY"]["wait_reason"]
+        assert "nova tentativa" in tasks["POLL"]["wait_reason"]
+        assert tasks["DONE"]["recoverable"] is False
+        assert tasks["RESTORE"]["source_name"] == source.name
+        assert tasks["RESTORE"]["wave_name"] == wave.name
+
+
 def test_prioritized_wave_import_preserves_file_order_and_only_packs_discovered_objects():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)

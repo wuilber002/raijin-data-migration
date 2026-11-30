@@ -17008,19 +17008,50 @@ def list_tasks(limit: int = 100, state: TaskState | None = None,
                wave_id: int | None = None, project_id: int | None = None,
                session: Session = Depends(get_session)) -> list[dict]:
     limit = min(max(limit, 1), 500)
-    query = select(Task)
+    query = (select(Task, Wave.name, Source.id, Source.name)
+             .join(Wave, Task.wave_id == Wave.id)
+             .join(Source, Wave.source_id == Source.id))
     if project_id is not None:
         project = migration_project_or_404(session, project_id)
-        query = query.join(Wave).join(Source).where(Source.migration_project_id == project.id)
+        query = query.where(Source.migration_project_id == project.id)
     if state is not None:
         query = query.where(Task.state == state)
     if wave_id is not None:
         query = query.where(Task.wave_id == wave_id)
-    tasks = session.scalars(query.order_by(Task.available_at, Task.id).limit(limit))
-    return [{"id": task.id, "wave_id": task.wave_id, "kind": task.kind, "state": task.state,
-             "attempts": task.attempts, "available_at": task.available_at,
-             "lease_expires_at": task.lease_expires_at, "worker_id": task.worker_id, "error": task.error}
-            for task in tasks]
+    now = utcnow()
+    rows = session.execute(query.order_by(Task.available_at, Task.id).limit(limit))
+    result = []
+    for task, wave_name, source_id, source_name in rows:
+        available_at = task.available_at
+        lease_expires_at = task.lease_expires_at
+        if available_at and available_at.tzinfo is None:
+            available_at = available_at.replace(tzinfo=timezone.utc)
+        if lease_expires_at and lease_expires_at.tzinfo is None:
+            lease_expires_at = lease_expires_at.replace(tzinfo=timezone.utc)
+        recoverable = bool(task.state == TaskState.RUNNING and lease_expires_at and lease_expires_at < now)
+        if recoverable:
+            wait_reason = "Lease expirado; recuperação disponível"
+        elif task.state == TaskState.RUNNING:
+            wait_reason = "Em execução pelo worker" if lease_expires_at else "Em execução; lease não informado"
+        elif task.state == TaskState.READY and available_at and available_at > now:
+            wait_reason = "Aguardando prazo de nova tentativa" if task.attempts else "Aguardando horário de execução"
+        elif task.state == TaskState.READY:
+            wait_reason = "Pronta; aguardando worker"
+        elif task.state == TaskState.FAILED:
+            wait_reason = "Falhou; investigar erro e ação da wave"
+        elif task.state == TaskState.PAUSED:
+            wait_reason = "Pausada; verificar estado da wave"
+        elif task.state == TaskState.CANCELLED:
+            wait_reason = "Cancelada"
+        else:
+            wait_reason = "Concluída"
+        result.append({"id": task.id, "wave_id": task.wave_id, "wave_name": wave_name,
+                       "source_id": source_id, "source_name": source_name,
+                       "kind": task.kind, "state": task.state, "attempts": task.attempts,
+                       "available_at": task.available_at, "lease_expires_at": task.lease_expires_at,
+                       "worker_id": task.worker_id, "error": task.error,
+                       "wait_reason": wait_reason, "recoverable": recoverable})
+    return result
 
 
 @app.get("/api/tasks.csv")
