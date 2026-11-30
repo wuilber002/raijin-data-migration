@@ -756,12 +756,20 @@ def aws_operation_config(source: Source, settings) -> dict[str, str]:
     if not source.aws_connection:
         raise RuntimeError("Source has no AWS connection; migrate or archive it before worker execution")
     values = connection_values(source.aws_connection)
+    connection = source.aws_connection
+    # Schema v2 places credentials in Vault only. Roles live on the connection
+    # and the control bucket on the immutable regional profile selected by the
+    # source. Legacy payloads remain supported during the one-time rollout.
+    region = source.aws_connection_region
+    migration_role = connection.migration_role_arn or values.get("migration_role_arn", "")
+    batch_role = connection.batch_operations_role_arn or values.get("batch_operations_role_arn", "")
+    control_bucket = (region.control_bucket if region else connection.control_bucket) or values.get("control_bucket", "")
     return {
         "access_key_id": values["bootstrap_access_key_id"],
         "secret_access_key": values["bootstrap_secret_access_key"],
-        "migration_role_arn": values["migration_role_arn"],
-        "batch_role_arn": values["batch_operations_role_arn"],
-        "control_bucket": values["control_bucket"],
+        "migration_role_arn": migration_role,
+        "batch_role_arn": batch_role,
+        "control_bucket": control_bucket,
         # Generated IDs, never a human label, isolate manifests/reports.
         "control_prefix": f"raijin/connections/{source.aws_connection.id}/sources/{source.id}",
         "expected_account_id": values["aws_account_id"],

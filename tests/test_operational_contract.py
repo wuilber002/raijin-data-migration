@@ -2857,7 +2857,8 @@ def test_restore_polling_uses_the_same_control_prefix_as_submission_and_labels_r
 def test_source_creation_and_update_require_the_connection_region():
     source = Path("app/main.py").read_text(encoding="utf-8")
     assert source.count("Source AWS region is defined by the selected AWS connection") == 2
-    assert source.count("payload.aws_region != connection.default_region") == 2
+    assert source.count("payload.aws_region != region.aws_region") == 2
+    assert source.count("aws_connection_region_id") >= 3
 
 
 def test_prometheus_contract_contains_safe_operational_metrics(monkeypatch):

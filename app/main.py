@@ -1966,6 +1966,7 @@ class SourceCreate(BaseModel):
     s3_prefixes: list[str] = Field(default_factory=list, max_length=1000)
     aws_region: str
     aws_connection_id: int | None = None
+    aws_connection_region_id: int | None = Field(default=None, gt=0)
     destination_bucket: str
     # Project adoption is explicit.  A source outside a project keeps the
     # legacy identity route and cannot accidentally acquire a destination
@@ -4465,9 +4466,18 @@ def secret_endpoint_configuration(secret: dict) -> dict:
     }
 
 
+def regional_endpoint_configuration(region: AwsConnectionRegion) -> dict:
+    return {field: getattr(region, field) for field in (
+        "sts_endpoint_url", "s3_endpoint_url", "s3control_endpoint_url",
+        "s3_addressing_style", "tls_ca_bundle_path",
+    )}
+
+
 def freeze_source_endpoint_configuration(source: Source, connection: AwsConnection) -> None:
     """Persist the non-secret SDK endpoint profile selected for a source."""
-    source.aws_endpoint_snapshot_json = json.dumps(connection_endpoint_configuration(connection), sort_keys=True)
+    profile = (regional_endpoint_configuration(source.aws_connection_region)
+               if source.aws_connection_region else connection_endpoint_configuration(connection))
+    source.aws_endpoint_snapshot_json = json.dumps(profile, sort_keys=True)
 
 
 AWS_S3_ENDPOINT_REGION = re.compile(
@@ -11777,6 +11787,7 @@ def list_sources(session: Session = Depends(get_session),
              "destination_route_locked": source_route_is_locked(session, s.id),
              "aws_bucket_region": s.aws_bucket_region,
              "aws_connection_id": s.aws_connection_id,
+             "aws_connection_region_id": s.aws_connection_region_id,
              "s3_transfer_endpoint_mode": source_s3_transfer_endpoint_mode(s),
              "business_priority": int(s.business_priority or 999),
              "aws_connection_label": (s.aws_connection.label if s.aws_connection else
@@ -11844,8 +11855,15 @@ def create_source(payload: SourceCreate, session: Session = Depends(get_session)
         connection = connection_or_404(session, payload.aws_connection_id)
         if connection.archived_at:
             raise HTTPException(status_code=409, detail="Archived AWS connections cannot be used by new sources")
-        if payload.aws_region != connection.default_region:
-            raise HTTPException(status_code=422, detail="Source AWS region is defined by the selected AWS connection; create another connection for a different region")
+        region = (session.get(AwsConnectionRegion, payload.aws_connection_region_id)
+                  if payload.aws_connection_region_id else session.scalar(select(AwsConnectionRegion).where(
+                      AwsConnectionRegion.aws_connection_id == connection.id,
+                      AwsConnectionRegion.aws_region == payload.aws_region,
+                  )))
+        if not region or region.aws_connection_id != connection.id or not region.active:
+            raise HTTPException(status_code=422, detail="Source AWS region is defined by the selected AWS connection; select an active regional profile")
+        if payload.aws_region != region.aws_region:
+            raise HTTPException(status_code=422, detail="Source AWS region must match the selected regional profile")
     prefixes = normalize_source_prefixes(payload.s3_prefixes, payload.s3_prefix)
     conflicts = active_source_scope_conflicts(session, payload.s3_bucket, prefixes)
     if conflicts:
@@ -11862,6 +11880,7 @@ def create_source(payload: SourceCreate, session: Session = Depends(get_session)
     source_data["destination_prefix"] = destination_prefix
     source_data["s3_prefix"] = prefixes[0]
     source = Source(**source_data)
+    source.aws_connection_region = region
     freeze_source_endpoint_configuration(source, connection)
     session.add(source)
     session.flush()
@@ -11900,8 +11919,15 @@ def update_source(source_id: int, payload: SourceUpdate, session: Session = Depe
         connection = connection_or_404(session, payload.aws_connection_id)
         if connection.archived_at:
             raise HTTPException(status_code=409, detail="Archived AWS connections cannot be used by sources")
-        if payload.aws_region != connection.default_region:
-            raise HTTPException(status_code=422, detail="Source AWS region is defined by the selected AWS connection; create another connection for a different region")
+        region = (session.get(AwsConnectionRegion, payload.aws_connection_region_id)
+                  if payload.aws_connection_region_id else session.scalar(select(AwsConnectionRegion).where(
+                      AwsConnectionRegion.aws_connection_id == connection.id,
+                      AwsConnectionRegion.aws_region == payload.aws_region,
+                  )))
+        if not region or region.aws_connection_id != connection.id or not region.active:
+            raise HTTPException(status_code=422, detail="Source AWS region is defined by the selected AWS connection; select an active regional profile")
+        if payload.aws_region != region.aws_region:
+            raise HTTPException(status_code=422, detail="Source AWS region must match the selected regional profile")
     prefixes = normalize_source_prefixes(payload.s3_prefixes, payload.s3_prefix)
     conflicts = active_source_scope_conflicts(session, payload.s3_bucket, prefixes, source_id)
     if conflicts:
@@ -11941,6 +11967,7 @@ def update_source(source_id: int, payload: SourceUpdate, session: Session = Depe
     for field, value in source_data.items():
         setattr(source, field, value)
     if payload.aws_connection_id is not None:
+        source.aws_connection_region = region
         freeze_source_endpoint_configuration(source, connection)
     source.s3_prefix = prefixes[0]
     session.query(SourcePrefix).filter(SourcePrefix.source_id == source.id).delete(synchronize_session=False)
