@@ -768,6 +768,26 @@ def actionable_aws_error_summary(error: Exception) -> str:
     return f"{summary}: {message}"
 
 
+def safe_worker_error_summary(error: Exception) -> str:
+    """Bound persisted worker diagnostics to trusted identifiers, not exception text."""
+    if isinstance(error, ParamValidationError):
+        return actionable_aws_error_summary(error)
+    response = getattr(error, "response", None) or {}
+    metadata = response.get("ResponseMetadata", {}) if isinstance(response, dict) else {}
+    details = response.get("Error", {}) if isinstance(response, dict) else {}
+    status = metadata.get("HTTPStatusCode") or getattr(error, "status", None)
+    code = details.get("Code") or getattr(error, "code", None)
+    operation = getattr(error, "operation_name", None)
+    parts = []
+    if isinstance(status, int) and 100 <= status <= 599:
+        parts.append(f"HTTP {status}")
+    for value in (code, operation):
+        if isinstance(value, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,79}", value):
+            parts.append(value)
+    suffix = " (" + " ".join(parts) + ")" if parts else ""
+    return f"{type(error).__name__}{suffix}"
+
+
 def classify_task_error(error: Exception) -> tuple[str, str]:
     """Classify an external worker failure without exposing AWS response text.
 
@@ -775,10 +795,13 @@ def classify_task_error(error: Exception) -> tuple[str, str]:
     request attempts; this decision controls only the durable queue retry.
     """
     response = getattr(error, "response", None) or {}
+    if not isinstance(response, dict):
+        response = {}
     metadata, details = response.get("ResponseMetadata", {}), response.get("Error", {})
-    status, code = metadata.get("HTTPStatusCode"), details.get("Code")
+    status = metadata.get("HTTPStatusCode") or getattr(error, "status", None)
+    code = details.get("Code") or getattr(error, "code", None)
     name = type(error).__name__
-    summary = f"{name} ({status} {code})" if status or code else f"{name}: {str(error)[:500]}"
+    summary = safe_worker_error_summary(error)
     if code in TRANSIENT_AWS_CODES or status in {429, 500, 502, 503, 504}:
         return "retry", summary
     if code in PERMANENT_AWS_CODES or (isinstance(status, int) and 400 <= status < 500):
@@ -4148,7 +4171,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 segment.exit_reason = "OCI delivery accepted with cryptographic evidence"
         elif error and restored_object_is_unavailable(error):
             wave = session.get(Wave, item.wave_id)
-            reason = f"restored copy unavailable: {type(error).__name__}: {error}"[:8000]
+            reason = f"restored copy unavailable: {safe_worker_error_summary(error)}"
             mark_restore_reapproval_required(session, item, reason)
             _remember_transfer_error(item, item.decision_reason)
             if segment:
@@ -4573,7 +4596,7 @@ def verify_wave(session, task: Task) -> None:
             session.commit()
             raise
         except Exception as error:
-            obj.integrity_error, obj.state = f"Unable to read OCI destination: {type(error).__name__}: {error}", ObjectState.FAILED
+            obj.integrity_error, obj.state = f"Unable to read OCI destination: {safe_worker_error_summary(error)}", ObjectState.FAILED
             obj.audit_progress_at, obj.audit_rate_mbps = utcnow(), 0
             session.commit()
             failed += 1
@@ -4744,7 +4767,7 @@ def run_once(role: str = WORKER_ROLE) -> None:
                 if source.discovery_started_at:
                     source.discovery_elapsed_seconds = float(source.discovery_elapsed_seconds or 0) + max(0, (finished_at - source.discovery_started_at).total_seconds())
                 source.discovery_started_at = None
-                source.status, source.discovery_error = "DISCOVERY_FAILED", str(error)[:8000]
+                source.status, source.discovery_error = "DISCOVERY_FAILED", safe_worker_error_summary(error)
                 discovery_job.state, discovery_job.error, discovery_job.lease_expires_at, discovery_job.completed_at = TaskState.FAILED, source.discovery_error, None, finished_at
                 event(session, "DISCOVERY_FAILED", source.discovery_error, source_id=source.id); session.commit()
             return
@@ -4789,7 +4812,7 @@ if __name__ == "__main__":
             # A transient database/network failure must not kill the durable
             # service. Task-level errors are persisted by run_once; this is a
             # last-resort guard for failures before a task can be claimed.
-            print(f"real worker loop error: {type(error).__name__}: {error}", flush=True)
+            print(f"real worker loop error: {safe_worker_error_summary(error)}", flush=True)
             _worker_shutdown_requested.wait(failure_delay)
             failure_delay = min(60, failure_delay * 2)
             continue

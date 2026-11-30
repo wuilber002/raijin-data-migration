@@ -22,6 +22,7 @@ from app.real_worker import (
     aws_transfer_error_evidence,
     batch_manifest_fields,
     classify_task_error,
+    safe_worker_error_summary,
     permanent_transfer_error_message,
     restored_object_is_unavailable,
     WORKER_ID,
@@ -246,6 +247,20 @@ def test_unknown_worker_errors_fail_instead_of_looping_indefinitely():
     disposition, summary = classify_task_error(ValueError("bad local configuration"))
     assert disposition == "failed"
     assert "ValueError" in summary
+
+
+def test_worker_error_summary_never_persists_untrusted_exception_text():
+    error = RuntimeError("secret_access_key=very-sensitive-value object=patient-123")
+    assert safe_worker_error_summary(error) == "RuntimeError"
+    assert classify_task_error(error) == ("failed", "RuntimeError")
+    service_error = type("ServiceError", (Exception,), {
+        "status": 403, "code": "AccessDenied", "operation_name": "HeadObject",
+    })("bearer=secret-value")
+    assert safe_worker_error_summary(service_error) == "ServiceError (HTTP 403 AccessDenied HeadObject)"
+    hostile_code = type("ServiceError", (Exception,), {"code": "token=secret-value"})()
+    assert safe_worker_error_summary(hostile_code) == "ServiceError"
+    throttled_oci = type("ServiceError", (Exception,), {"status": 429, "code": "TooManyRequests"})()
+    assert classify_task_error(throttled_oci) == ("retry", "ServiceError (HTTP 429 TooManyRequests)")
 
 
 def test_only_expired_archived_object_errors_require_restore_reapproval():
