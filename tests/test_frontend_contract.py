@@ -724,6 +724,14 @@ def test_aws_connection_template_is_formatted_and_copyable():
     assert "Nenhuma conexão AWS cadastrada" in page
 
 
+def test_aws_connection_profiles_are_editable_from_settings():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert 'id="aws-connection-profile-modal"' in page
+    assert "openAwsConnectionProfiles" in page
+    assert "/roles" in page and "/regions" in page
+    assert "Roles e perfis regionais" in page
+
+
 def test_only_active_connection_secrets_are_disabled_and_archived_ones_can_be_reused():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "activeBySecret" in page
