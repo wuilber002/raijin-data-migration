@@ -895,7 +895,7 @@ def test_intelligent_tiering_probe_shows_job_or_error_inside_permissions_modal()
     assert 'Job #${result.job_id} criado na fila de discovery.' in page
     assert 'id="discovery-queue-lookup"' in page
     assert 'focusedDiscoveryJobId=jobId;closeModal' in page
-    assert 'if(requestedFocus!==focusedDiscoveryJobId)return' in page
+    assert "if(controller.signal.aborted||requestedFocus!==focusedDiscoveryJobId||projectId!==String(window.raijinSelectedProjectId||''))return" in page
     assert 'O job #${requestedFocus} não foi encontrado' in page
     assert "Pesquisa #${escape(probe.job_id||'—')} falhou:" in page
     assert 'Tentar pesquisa novamente' in page
@@ -2032,7 +2032,7 @@ def test_final_report_correlates_link_occupancy_with_active_raijus():
 def test_discovery_queue_renders_at_most_five_items():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
 
-    assert "(await api(`/api/discovery-queue${query}`)).slice(0,5)" in page
+    assert "(await api(`/api/discovery-queue${query}`,{signal:controller.signal})).slice(0,5)" in page
     assert "data-discovery-queue-link" in page
     assert "Pesquisa Intelligent-Tiering (HeadObject)" in page
 
@@ -2305,3 +2305,13 @@ def test_project_panels_discard_obsolete_reads_after_project_or_filter_change():
     assert "if(controller.signal.aborted||projectId!==selected())return;const drain=" in page
     assert "if(controller.signal.aborted||projectId!==selected())return;window.raijinSelectedProjectName=" in page
     assert "if(projectId!==selected())return;try{const result=await api(" in page
+
+
+def test_operational_lists_discard_obsolete_project_source_and_filter_reads():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "taskReadController?.abort()" in page
+    assert "discoveryQueueReadController?.abort()" in page
+    assert "eventReadController?.abort()" in page
+    assert "state!==$('#task-state').value||projectId!==String(window.raijinSelectedProjectId||'')" in page
+    assert "requestedFocus!==focusedDiscoveryJobId||projectId!==String(window.raijinSelectedProjectId||'')" in page
+    assert "sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||'')" in page
