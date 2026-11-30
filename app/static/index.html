@@ -2273,11 +2273,17 @@ const loadAwsConnectionsWithProfiles=loadAwsConnections;loadAwsConnections=async
         if(!status||!probe)return;
         const active=Boolean(probe.active),enabled=Boolean(probe.available&&!active);
         const label=active?'Pesquisa HeadObject em execução…':probe.error&&enabled?'Tentar pesquisa novamente':'Pesquisar Intelligent-Tiering arquivado';
+        const requestCost=probe.request_cost||{},estimatedCost=requestCost.full_scan_estimate_usd;
+        const rateSources=new Set((requestCost.regions||[]).map(item=>item.rate_source));
+        const priceBasis=rateSources.has('connection')&&rateSources.has('aws_public')?'tarifas contratuais e públicas em cache':rateSources.has('connection')?'tarifa contratual':'tarifa pública em cache';
+        const costText=Number(requestCost.requests_remaining||0)>0?(estimatedCost==null?
+          'Custo não estimado: tarifa S3 GET/HEAD ausente para uma ou mais regiões.':
+          `Uma passagem pelos ${fmt(requestCost.requests_remaining)} candidato(s) restantes: ~US$ ${Number(estimatedCost).toLocaleString(raijinLocale(),{minimumFractionDigits:6,maximumFractionDigits:9})} (${priceBasis}), sem retries; pode terminar antes.`):'';
         const detail=active?`${fmt(probe.objects_examined||0)} objeto(s) já observados.`:
           probe.error?`Pesquisa #${escape(probe.job_id||'—')} falhou: ${escape(probe.error)} ${fmt(probe.objects_remaining||0)} objeto(s) ainda pendente(s).`:
           probe.available?`${fmt(probe.objects_remaining||0)} objeto(s) ainda podem estar em Archive Access.`:
           escape(probe.reason||'Nenhum objeto Intelligent-Tiering pendente.');
-        status.insertAdjacentHTML('beforeend',`<br><span class="permission-tiering-probe"><button type="button" class="secondary" data-intelligent-tiering-archive-probe data-connection-id="${escape(connection.connection_id||'')}" ${enabled?'':`disabled title="${escape(probe.reason||'Não há pesquisa disponível agora.')}"`}>${label}</button> <small class="hint">${detail}</small></span>`);
+        status.insertAdjacentHTML('beforeend',`<br><span class="permission-tiering-probe"><button type="button" class="secondary" data-intelligent-tiering-archive-probe data-connection-id="${escape(connection.connection_id||'')}" data-probe-cost-text="${escape(costText)}" ${enabled?'':`disabled title="${escape(probe.reason||'Não há pesquisa disponível agora.')}"`}>${label}</button> <small class="hint">${detail}${costText?`<br>${escape(costText)}`:''}</small></span>`);
       });
     };
     document.addEventListener('click',async event=>{
@@ -2285,7 +2291,7 @@ const loadAwsConnectionsWithProfiles=loadAwsConnections;loadAwsConnections=async
       if(!button)return;
       const connectionId=Number(button.dataset.connectionId),projectId=selected(),area=button.closest('.permission-tiering-probe'),detail=area?.querySelector('small');
       if(!connectionId||!projectId)return;
-      const confirmed=await ask('Pesquisar subtiers arquivados de Intelligent-Tiering?\n\nO Raijin enriquecerá o discovery existente com chamadas HeadObject, objeto por objeto, começando pelo menor objeto ainda não observado e seguindo até encontrar o primeiro em Archive Access ou Deep Archive Access.\n\nEsta pesquisa não lê conteúdo, não solicita restore e não cria wave. Ela exige s3:GetObject/HeadObject e pode gerar cobranças de requisições S3.',{confirmLabel:'Iniciar pesquisa HeadObject'});
+      const confirmed=await ask(`Pesquisar subtiers arquivados de Intelligent-Tiering?\n\nO Raijin enriquecerá o discovery existente com chamadas HeadObject, objeto por objeto, começando pelo menor objeto ainda não observado e seguindo até encontrar o primeiro em Archive Access ou Deep Archive Access.\n\nEsta pesquisa não lê conteúdo, não solicita restore e não cria wave. Ela exige s3:GetObject/HeadObject e pode gerar cobranças de requisições S3.\n\n${button.dataset.probeCostText||'Custo não estimado: confirme a tarifa S3 GET/HEAD da conexão antes de iniciar.'}`,{confirmLabel:'Iniciar pesquisa HeadObject'});
       if(!confirmed)return;
       button.disabled=true;button.textContent='Pesquisando…';
       if(detail)detail.textContent='Enfileirando pesquisa na fila de discovery…';

@@ -239,6 +239,15 @@ def test_archive_probe_is_durable_visible_and_reused(tmp_path, monkeypatch):
         session.add_all([connection, project, source, candidate])
         session.commit()
 
+        no_rate = main.intelligent_tiering_archive_probe_summary(session, project, 1)["request_cost"]
+        assert no_rate["requests_remaining"] == 1
+        assert no_rate["full_scan_estimate_usd"] is None
+        session.add(main.CostPricing(aws_connection_id=1, aws_s3_get_usd_per_1000=0.0004))
+        session.commit()
+        priced = main.intelligent_tiering_archive_probe_summary(session, project, 1)["request_cost"]
+        assert priced["full_scan_estimate_usd"] == pytest.approx(0.0000004)
+        assert priced["regions"][0]["rate_source"] == "connection"
+
         request = main.IntelligentTieringArchiveProbeRequest(confirmed=True)
         created = main.start_intelligent_tiering_archive_probe(1, 1, request, session)
         assert created["job_id"] == 101
@@ -271,6 +280,43 @@ def test_archive_probe_is_durable_visible_and_reused(tmp_path, monkeypatch):
         assert summary["available"] is True
         assert summary["job_id"] == 101
         assert summary["error"] == job.error
+
+
+def test_archive_probe_cost_requires_rates_for_every_candidate_region(tmp_path):
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'probe-cost.db'}")
+    main.Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        connection = main.AwsConnection(
+            id=1, label="Cost", secret_ocid="ocid1.vaultsecret.oc1..cost",
+            aws_account_id="123456789012", default_region="us-east-1", control_bucket="control-bucket",
+        )
+        project = main.MigrationProject(id=1, name="Probe cost")
+        sources = [
+            main.Source(id=1, name="East", s3_bucket="east-bucket", aws_region="us-east-1",
+                        destination_bucket="east-destination", aws_connection=connection,
+                        migration_project=project),
+            main.Source(id=2, name="West", s3_bucket="west-bucket", aws_region="us-west-2",
+                        destination_bucket="west-destination", aws_connection=connection,
+                        migration_project=project),
+        ]
+        session.add_all([*sources,
+            main.ObjectRecord(id=1, source_id=1, object_key="east", size_bytes=1,
+                              storage_class="INTELLIGENT_TIERING", state=main.ObjectState.DISCOVERED),
+            main.ObjectRecord(id=2, source_id=2, object_key="west", size_bytes=1,
+                              storage_class="INTELLIGENT_TIERING", state=main.ObjectState.DISCOVERED),
+            main.GlobalAwsPricing(aws_region="us-east-1",
+                                  rates_json=json.dumps({"aws_s3_get_usd_per_1000": 0.0004})),
+        ])
+        session.commit()
+        missing = main.intelligent_tiering_archive_probe_summary(session, project, 1)["request_cost"]
+        assert missing["requests_remaining"] == 2
+        assert missing["full_scan_estimate_usd"] is None
+        assert {row["rate_source"] for row in missing["regions"]} == {"aws_public", "missing"}
+        session.add(main.GlobalAwsPricing(aws_region="us-west-2",
+                                          rates_json=json.dumps({"aws_s3_get_usd_per_1000": 0.001})))
+        session.commit()
+        complete = main.intelligent_tiering_archive_probe_summary(session, project, 1)["request_cost"]
+        assert complete["full_scan_estimate_usd"] == pytest.approx(0.0000014)
 
 
 def test_discovery_claim_preserves_first_processing_start_across_retries(tmp_path, monkeypatch):

@@ -34,6 +34,15 @@ def test_archive_probe_shows_candidate_total_and_bounded_eta_only_when_available
     assert "a pesquisa pode terminar antes ao encontrar um objeto arquivado" in page
 
 
+def test_archive_probe_displays_price_only_when_regional_rate_is_available():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "requestCost.full_scan_estimate_usd" in page
+    assert "tarifa S3 GET/HEAD ausente" in page
+    assert "sem retries; pode terminar antes" in page
+    assert "data-probe-cost-text" in page
+    assert "button.dataset.probeCostText" in page
+
+
 def test_raijin_uses_the_shared_operational_card_contract():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     shell = (ROOT / "app/static/operational-shell.js").read_text(encoding="utf-8")

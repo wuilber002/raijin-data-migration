@@ -4015,6 +4015,34 @@ def permission_restore_candidate_summary(session: Session, source: Source) -> di
     }
 
 
+def intelligent_tiering_probe_request_cost(session: Session, scope: list, connection_id: int) -> dict:
+    """Estimate one HeadObject pass over remaining candidates, never an invoice."""
+    region_rows = session.execute(
+        select(Source.aws_region, func.count(ObjectRecord.id))
+        .join(Source).where(*scope).group_by(Source.aws_region)
+    )
+    pricing = session.scalar(select(CostPricing).where(CostPricing.aws_connection_id == connection_id))
+    custom_rate = pricing.aws_s3_get_usd_per_1000 if pricing else None
+    regions = []
+    for region, count in region_rows:
+        public_rate = global_pricing_summary(session, region)["rates"].get("aws_s3_get_usd_per_1000")
+        rate = custom_rate if custom_rate is not None else public_rate
+        regions.append({
+            "aws_region": region, "requests": int(count),
+            "rate_usd_per_1000": rate,
+            "rate_source": "connection" if custom_rate is not None else
+                           ("aws_public" if rate is not None else "missing"),
+            "estimated_usd": round(int(count) * float(rate) / 1000, 9) if rate is not None else None,
+        })
+    complete = all(item["estimated_usd"] is not None for item in regions)
+    return {
+        "requests_remaining": sum(item["requests"] for item in regions),
+        "full_scan_estimate_usd": round(sum(item["estimated_usd"] or 0 for item in regions), 9) if complete else None,
+        "regions": regions,
+        "assumption": "One HeadObject per remaining candidate, without retries; the search may stop earlier.",
+    }
+
+
 def intelligent_tiering_archive_probe_summary(session: Session, project: MigrationProject,
                                               connection_id: int | None) -> dict:
     """Describe the targeted HeadObject discovery enrichment for one connection.
@@ -4035,7 +4063,8 @@ def intelligent_tiering_archive_probe_summary(session: Session, project: Migrati
         ObjectRecord.storage_class == "INTELLIGENT_TIERING",
         ObjectRecord.archive_status.is_(None),
     ]
-    count = int(session.scalar(select(func.count(ObjectRecord.id)).join(Source).where(*scope)) or 0)
+    request_cost = intelligent_tiering_probe_request_cost(session, scope, connection_id)
+    count = request_cost["requests_remaining"]
     candidate = session.execute(
         select(ObjectRecord, Source).join(Source).where(*scope).order_by(
             ObjectRecord.size_bytes, ObjectRecord.object_key, ObjectRecord.id
@@ -4055,6 +4084,7 @@ def intelligent_tiering_archive_probe_summary(session: Session, project: Migrati
             "available": True, "active": active, "job_id": latest.id if latest else None,
             "state": latest.state if latest else None, "objects_remaining": count,
             "objects_examined": int(latest.checkpoint_objects_observed or 0) if latest else 0,
+            "request_cost": request_cost,
             "error": latest.error if latest and latest.state == TaskState.FAILED else None,
             "source_id": source.id, "source_name": source.name,
             "object_key": obj.object_key, "size_bytes": int(obj.size_bytes or 0),
@@ -4065,6 +4095,7 @@ def intelligent_tiering_archive_probe_summary(session: Session, project: Migrati
         "available": False, "active": active, "job_id": latest.id if latest else None,
         "state": latest.state if latest else None, "objects_remaining": 0,
         "objects_examined": int(latest.checkpoint_objects_observed or 0) if latest else 0,
+        "request_cost": request_cost,
         "reason": ("A pesquisa HeadObject está sendo finalizada." if active else
                    "Não há objeto Intelligent-Tiering pendente de observação nesta conexão."),
         "error": latest.error if latest and latest.state == TaskState.FAILED else None,
