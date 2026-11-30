@@ -12617,8 +12617,14 @@ def source_report_csv(source_id: int, session: Session = Depends(get_session)) -
 
 @app.get("/api/discovery-queue")
 def discovery_queue(limit: int = 5, project_id: int | None = None,
+                    focus_job_id: int | None = None,
                     session: Session = Depends(get_session)) -> list[dict]:
-    """Show one current discovery execution per source, with bounded history."""
+    """Show one current discovery execution per source, with bounded history.
+
+    ``focus_job_id`` keeps a durable link from an operational report useful:
+    the selected job is returned even when it would otherwise fall outside the
+    compact queue window.
+    """
     limit = min(max(limit, 1), 5)
     project = migration_project_or_404(session, project_id) if project_id is not None else None
     source_scope = Source.migration_project_id == project.id if project else True
@@ -12638,6 +12644,16 @@ def discovery_queue(limit: int = 5, project_id: int | None = None,
             DiscoveryJob.available_at, DiscoveryJob.id,
         ).limit(limit)
     ))
+    if focus_job_id is not None and not any(job.id == focus_job_id for job, _ in rows):
+        focused = session.execute(
+            select(DiscoveryJob, Source)
+            .join(Source, DiscoveryJob.source_id == Source.id)
+            .where(DiscoveryJob.id == focus_job_id, source_scope)
+        ).first()
+        if focused:
+            # Preserve the compact queue while guaranteeing that a link from
+            # the permission report always lands on its own durable job.
+            rows = [focused, *rows[:max(0, limit - 1)]]
     now = utcnow()
     source_ids = [source.id for _, source in rows]
     history_by_source: dict[int, list[DiscoveryJob]] = {}

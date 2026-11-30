@@ -2451,6 +2451,8 @@ def test_remote_discovery_has_a_durable_observable_queue_and_adaptive_throttle()
     app_source = Path("app/main.py").read_text(encoding="utf-8")
     assert '@app.get("/api/discovery-queue")' in app_source
     assert "def discovery_queue(limit: int = 5" in app_source
+    assert "focus_job_id: int | None = None" in app_source
+    assert "DiscoveryJob.id == focus_job_id" in app_source
     assert "limit = min(max(limit, 1), 5)" in app_source
     assert "Remote discovery cannot replace or merge an existing inventory" in app_source
     assert '"objects_observed": job.checkpoint_objects_observed' in app_source

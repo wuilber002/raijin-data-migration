@@ -1819,7 +1819,9 @@ def test_final_report_correlates_link_occupancy_with_active_raijus():
 def test_discovery_queue_renders_at_most_five_items():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
 
-    assert "(await api('/api/discovery-queue')).slice(0,5)" in page
+    assert "(await api(`/api/discovery-queue${query}`)).slice(0,5)" in page
+    assert "data-discovery-queue-link" in page
+    assert "Pesquisa Intelligent-Tiering (HeadObject)" in page
 
 
 def test_discovery_queue_uses_a_compact_checkpoint_placeholder_for_historic_jobs():
