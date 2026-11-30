@@ -4450,6 +4450,25 @@ def connection_endpoint_configuration(connection: AwsConnection) -> dict:
     }
 
 
+def connection_role_arn(connection: AwsConnection, secret: dict, role: str) -> str:
+    """Resolve a role during the v1→v2 Secret transition."""
+    field = "migration_role_arn" if role == "MIGRATION" else "batch_operations_role_arn"
+    value = getattr(connection, field) or secret.get(field, "")
+    if not value:
+        raise RuntimeError(f"AWS connection {connection.label!r} has no configured {role} role")
+    return value
+
+
+def source_control_bucket(source: Source, secret: dict | None = None) -> str:
+    """Return the regional control bucket, with legacy fallback only."""
+    value = ((source.aws_connection_region.control_bucket if source.aws_connection_region else "") or
+             (source.aws_connection.control_bucket if source.aws_connection else "") or
+             ((secret or {}).get("control_bucket", "")))
+    if not value:
+        raise RuntimeError("AWS source has no configured regional control bucket")
+    return value
+
+
 def secret_endpoint_configuration(secret: dict) -> dict:
     """Build the safe endpoint profile represented by a validated AWS Secret."""
     private_endpoint = secret.get("private_endpoint") or {}
@@ -4587,7 +4606,7 @@ def precheck_source_aws_topology(source: Source) -> dict:
         assumed = bootstrap.client(
             "sts", **aws_client_options_from_endpoint_configuration(endpoints, "sts", config)
         ).assume_role(
-            RoleArn=payload["migration_role_arn"], RoleSessionName="raijin-source-precheck", DurationSeconds=900,
+            RoleArn=connection_role_arn(connection, payload, "MIGRATION"), RoleSessionName="raijin-source-precheck", DurationSeconds=900,
         )["Credentials"]
         role = boto3.Session(
             aws_access_key_id=assumed["AccessKeyId"], aws_secret_access_key=assumed["SecretAccessKey"],
@@ -10428,7 +10447,7 @@ def project_aws_permission_templates(session: Session, project: MigrationProject
         source_bucket_arns = [f"arn:aws:s3:::{bucket}" for bucket in sorted(source_scopes)]
         source_object_arns = sorted({arn for bucket, prefixes in source_scopes.items()
                                      for arn in _policy_object_arns(f"arn:aws:s3:::{bucket}", prefixes)})
-        control_bucket = secret["control_bucket"]
+        control_bucket = source_control_bucket(connection_sources[0], secret)
         control_arn = f"arn:aws:s3:::{control_bucket}"
         # Control buckets are dedicated to Raijin. Keep the operational keys
         # segregated by connection/source, but do not require IAM edits whenever
@@ -10462,10 +10481,10 @@ def project_aws_permission_templates(session: Session, project: MigrationProject
                 {"Sid": "RaijinMigrationCreateBatchRestore", "Effect": "Allow",
                  "Action": "s3control:CreateJob", "Resource": "*"},
                 {"Sid": "RaijinMigrationPassBatchRole", "Effect": "Allow", "Action": "iam:PassRole",
-                 "Resource": secret["batch_operations_role_arn"],
+                 "Resource": connection_role_arn(connection, secret, "BATCH_OPERATION"),
                  "Condition": {"StringEquals": {"iam:PassedToService": "s3.amazonaws.com"}}},
             ])
-            target_role_arn = secret["migration_role_arn"]
+            target_role_arn = connection_role_arn(connection, secret, "MIGRATION")
         else:
             statements.extend([
                 {"Sid": "RaijinBatchRestoreSourceObjects", "Effect": "Allow",
@@ -10473,7 +10492,7 @@ def project_aws_permission_templates(session: Session, project: MigrationProject
                 {"Sid": "RaijinBatchReadManifestsAndWriteReports", "Effect": "Allow",
                  "Action": ["s3:GetObject", "s3:PutObject"], "Resource": control_object_arns},
             ])
-            target_role_arn = secret["batch_operations_role_arn"]
+            target_role_arn = connection_role_arn(connection, secret, "BATCH_OPERATION")
         templates.append({
             "connection_id": connection.id,
             "connection_label": connection.label,
@@ -10530,7 +10549,7 @@ def aws_connection_permission_template(session: Session, connection: AwsConnecti
     source_bucket_arns = [f"arn:aws:s3:::{bucket}" for bucket in sorted(source_scopes)]
     source_object_arns = sorted({arn for bucket, prefixes in source_scopes.items()
                                  for arn in _policy_object_arns(f"arn:aws:s3:::{bucket}", prefixes)})
-    control_bucket = secret["control_bucket"]
+    control_bucket = source_control_bucket(sources[0], secret) if sources else connection.control_bucket
     control_arn = f"arn:aws:s3:::{control_bucket}"
     # The control bucket is exclusive to Raijin. Paths remain segregated in
     # storage, while this role policy deliberately covers the whole bucket.
@@ -10558,10 +10577,10 @@ def aws_connection_permission_template(session: Session, connection: AwsConnecti
             {"Sid": "RaijinMigrationCreateBatchRestore", "Effect": "Allow",
              "Action": "s3control:CreateJob", "Resource": "*"},
             {"Sid": "RaijinMigrationPassBatchRole", "Effect": "Allow", "Action": "iam:PassRole",
-             "Resource": secret["batch_operations_role_arn"],
+             "Resource": connection_role_arn(connection, secret, "BATCH_OPERATION"),
              "Condition": {"StringEquals": {"iam:PassedToService": "s3.amazonaws.com"}}},
         ])
-        target_role_arn = secret["migration_role_arn"]
+        target_role_arn = connection_role_arn(connection, secret, "MIGRATION")
     else:
         statements.extend([
             {"Sid": "RaijinBatchRestoreSourceObjects", "Effect": "Allow",
@@ -10569,7 +10588,7 @@ def aws_connection_permission_template(session: Session, connection: AwsConnecti
             {"Sid": "RaijinBatchReadManifestsAndWriteReports", "Effect": "Allow",
              "Action": ["s3:GetObject", "s3:PutObject"], "Resource": control_object_arns},
         ])
-        target_role_arn = secret["batch_operations_role_arn"]
+        target_role_arn = connection_role_arn(connection, secret, "BATCH_OPERATION")
     return {
         "format": "raijin-aws-permission-policy-template-v1", "generated_at": utcnow(),
         "connection_id": connection.id, "connection_label": connection.label,
