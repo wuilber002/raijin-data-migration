@@ -2287,3 +2287,11 @@ def test_project_executive_summary_has_project_button_modal_and_compact_delivery
     assert "thead tr:nth-child(2) th:first-child{left:auto" in page
     assert 'executive-summary-metric"><span class="with-help">Projeto' in page
     assert ".executive-summary-metric>b{position:absolute;inset:0;display:flex;align-items:center;justify-content:center" in page
+
+
+def test_inventory_oci_filter_identifies_snapshot_evidence_not_live_presence():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert 'id="inventory-oci-status"' in page
+    assert "oci_status:$('#inventory-oci-status').value" in page
+    assert "OCI representa a última validação completa do inventário" in page
+    assert "Não validado" in page

@@ -50,7 +50,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint, and_, case, create_engine, delete, func, inspect, or_, select, text, update
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint, and_, case, create_engine, delete, false, func, insert, inspect, or_, select, text, update
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, mapped_column, relationship, sessionmaker
@@ -571,6 +571,9 @@ class Source(Base):
     # from every scheduler/worker query.
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     destination_validation_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Only validations produced with object-level findings can justify a
+    # MATCHED result for an object without its own exception row.
+    destination_observation_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     destination_validation_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
     destination_missing_count: Mapped[int] = mapped_column(Integer, default=0)
     destination_size_mismatch_count: Mapped[int] = mapped_column(Integer, default=0)
@@ -796,6 +799,21 @@ class ObjectRecord(Base):
     wave_id: Mapped[int | None] = mapped_column(ForeignKey("waves.id"), nullable=True, index=True)
     source: Mapped[Source] = relationship(back_populates="objects")
     wave: Mapped[Wave | None] = relationship(back_populates="objects")
+
+
+class DestinationValidationFinding(Base):
+    """Exceptions from the latest complete OCI listing for one source.
+
+    A missing row means MATCHED only when Source.destination_observation_at
+    identifies a successful validation of the current inventory.
+    """
+    __tablename__ = "destination_validation_findings"
+    __table_args__ = (Index("ix_destination_findings_source_status", "source_id", "status", "object_id"),)
+
+    object_id: Mapped[int] = mapped_column(ForeignKey("objects.id", ondelete="CASCADE"), primary_key=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(String(32))
+    observed_size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class OciBucketCache(Base):
@@ -12598,6 +12616,9 @@ def delete_unexecuted_source_data(session: Session, source_id: int) -> dict[str,
     # Changes may point at a successor object revision, so they must be
     # removed before the inventory objects themselves.
     deleted["discovery_changes"] = session.query(DiscoveryChange).filter(DiscoveryChange.source_id == source_id).delete(synchronize_session=False)
+    deleted["destination_validation_findings"] = session.query(DestinationValidationFinding).filter(
+        DestinationValidationFinding.source_id == source_id
+    ).delete(synchronize_session=False)
     deleted["objects"] = session.query(ObjectRecord).filter(ObjectRecord.source_id == source_id).delete(synchronize_session=False)
     deleted["waves"] = session.query(Wave).filter(Wave.source_id == source_id).delete(synchronize_session=False)
     deleted["pipeline_runs"] = session.query(DynamicPipelineRun).filter(DynamicPipelineRun.source_id == source_id).delete(synchronize_session=False)
@@ -13586,6 +13607,23 @@ def validate_destination(source_id: int, session: Session = Depends(get_session)
         wave.availability_throttle_retries = 0
         wave.last_availability_poll_objects, wave.last_availability_poll_seconds = 0, 0
         record_event(session, "DESTINATION_DIVERGENCE_REOPENED_WAVE", f"Wave reopened after OCI destination validation; {affected_objects} object(s) require reprocessing", source_id=source.id, wave_id=wave.id)
+    # Store only exceptions. Writing MATCHED onto every object would rewrite
+    # millions of rows and generate avoidable PostgreSQL WAL on each check.
+    # The source marker makes an absent finding meaningful only for this
+    # successful, current-inventory validation.
+    findings = ([{"object_id": expected[key].id, "source_id": source.id,
+                  "status": "MISSING", "observed_size_bytes": None} for key in missing]
+                + [{"object_id": expected[key].id, "source_id": source.id,
+                    "status": "SIZE_MISMATCH", "observed_size_bytes": found[key]} for key in mismatched]
+                + [{"object_id": expected[key].id, "source_id": source.id,
+                    "status": "PROVENANCE_MISMATCH", "observed_size_bytes": found[key]}
+                   for key in metadata_mismatched])
+    session.execute(delete(DestinationValidationFinding).where(
+        DestinationValidationFinding.source_id == source.id
+    ))
+    for offset in range(0, len(findings), 1000):
+        session.execute(insert(DestinationValidationFinding), findings[offset:offset + 1000])
+    source.destination_observation_at = source.destination_validation_at
     record_event(session, "DESTINATION_VALIDATED", f"OCI destination reconciliation: {len(adopted_keys)} pre-existing object(s) adopted by key and size, {len(missing)} missing, {len(mismatched)} size mismatch(es), {len(metadata_mismatched)} Raijin provenance mismatch(es), {len(extras)} extra object(s)", source_id=source.id)
     session.commit()
     return {"source_id": source.id, "status": source.destination_validation_status, "expected": len(expected), "found": len(found), "found_bytes": source.destination_found_bytes, "missing_bytes": missing_bytes, "size_mismatch_bytes": size_mismatch_bytes, "adopted": len(adopted_keys), "missing": len(missing), "size_mismatches": len(mismatched), "metadata_mismatches": len(metadata_mismatched), "extras": len(extras), "missing_examples": missing[:50], "size_mismatch_examples": mismatched[:50], "metadata_mismatch_examples": metadata_mismatched[:50], "extra_examples": extras[:50], "validated_at": source.destination_validation_at}
@@ -13613,7 +13651,7 @@ def list_inventory(source_id: int, request: FastAPIRequest, response: Response,
                    after_id: int = Query(default=0, ge=0),
                    search: str = Query(default="", max_length=512),
                    prefix: str = "", storage_class: str = "", state: str = "",
-                   archive_status: str = "", min_size_bytes: int = 0,
+                   archive_status: str = "", oci_status: str = "", min_size_bytes: int = 0,
                    max_size_bytes: int = 0,
                    session: Session = Depends(get_session)) -> dict | None:
     """Read inventory with keyset pagination when a cursor is supplied.
@@ -13622,17 +13660,30 @@ def list_inventory(source_id: int, request: FastAPIRequest, response: Response,
     cursor, so opening page 50,000 does not force PostgreSQL to walk through
     the preceding 499,990 rows.
     """
-    source_or_404(session, source_id)
+    source = source_or_404(session, source_id)
     limit = min(max(limit, 1), 1000)
     filters = [ObjectRecord.source_id == source_id, ObjectRecord.is_current_revision.is_(True)]
     prefix = prefix.strip()
     storage_class = storage_class.strip().upper()
     state = state.strip().upper()
     archive_status = archive_status.strip().upper()
+    oci_status = oci_status.strip().upper()
     if len(prefix) > 1024 or len(storage_class) > 64 or state not in {"", *(item.value for item in ObjectState)}:
         raise HTTPException(status_code=422, detail="Invalid inventory filter")
     if archive_status not in {"", "UNOBSERVED", *INTELLIGENT_TIERING_ARCHIVE_STATUSES}:
         raise HTTPException(status_code=422, detail="Invalid archive status filter")
+    if oci_status not in {"", "MATCHED", "MISSING", "SIZE_MISMATCH", "PROVENANCE_MISMATCH", "UNKNOWN"}:
+        raise HTTPException(status_code=422, detail="Invalid OCI observation filter")
+    observed_at = source.destination_observation_at
+    observation_current = bool(
+        observed_at and source.destination_validation_at
+        and source.destination_validation_status in {"VALID", "DIFFERENT"}
+        and utc_timestamp(observed_at) == utc_timestamp(source.destination_validation_at)
+        and (not source.discovery_completed_at or
+             utc_timestamp(observed_at) >= utc_timestamp(source.discovery_completed_at))
+        and (not source.discovery_requested_at or
+             utc_timestamp(observed_at) >= utc_timestamp(source.discovery_requested_at))
+    )
     if (min_size_bytes < 0 or max_size_bytes < 0 or min_size_bytes > 2**63 - 1
             or max_size_bytes > 2**63 - 1 or (max_size_bytes and min_size_bytes > max_size_bytes)):
         raise HTTPException(status_code=422, detail="Invalid inventory size range")
@@ -13648,6 +13699,21 @@ def list_inventory(source_id: int, request: FastAPIRequest, response: Response,
                         ObjectRecord.archive_status.is_(None)))
     elif archive_status:
         filters.append(ObjectRecord.archive_status == archive_status)
+    if oci_status:
+        if not observation_current:
+            if oci_status != "UNKNOWN":
+                filters.append(false())
+        elif oci_status == "UNKNOWN":
+            filters.append(false())
+        elif oci_status == "MATCHED":
+            filters.append(~select(DestinationValidationFinding.object_id).where(
+                DestinationValidationFinding.object_id == ObjectRecord.id
+            ).correlate(ObjectRecord).exists())
+        else:
+            filters.append(ObjectRecord.id.in_(select(DestinationValidationFinding.object_id).where(
+                DestinationValidationFinding.source_id == source_id,
+                DestinationValidationFinding.status == oci_status,
+            )))
     if min_size_bytes:
         filters.append(ObjectRecord.size_bytes >= min_size_bytes)
     if max_size_bytes:
@@ -13660,13 +13726,17 @@ def list_inventory(source_id: int, request: FastAPIRequest, response: Response,
             ObjectRecord.object_key > after_key,
             and_(ObjectRecord.object_key == after_key, ObjectRecord.id > after_id),
         ))
-    query = select(ObjectRecord).where(*filters).order_by(ObjectRecord.object_key, ObjectRecord.id)
+    query = (select(ObjectRecord, DestinationValidationFinding.status,
+                    DestinationValidationFinding.observed_size_bytes)
+             .outerjoin(DestinationValidationFinding,
+                        DestinationValidationFinding.object_id == ObjectRecord.id)
+             .where(*filters).order_by(ObjectRecord.object_key, ObjectRecord.id))
     if not use_cursor:
         query = query.offset(max(offset, 0))
-    rows = list(session.scalars(query.limit(limit + 1)))
+    rows = list(session.execute(query.limit(limit + 1)))
     has_more = len(rows) > limit
     rows = rows[:limit]
-    next_cursor = {"object_key": rows[-1].object_key, "id": rows[-1].id} if rows and has_more else None
+    next_cursor = {"object_key": rows[-1][0].object_key, "id": rows[-1][0].id} if rows and has_more else None
     # Counting every row on each navigation becomes an avoidable expensive
     # aggregate for a 100-million-object source. Total is intentionally
     # omitted for cursor calls; source summary already exposes its durable
@@ -13676,10 +13746,14 @@ def list_inventory(source_id: int, request: FastAPIRequest, response: Response,
                        "destination_key": object_destination_key(obj), "version_id": obj.version_id,
                        "size_bytes": obj.size_bytes, "storage_class": obj.storage_class,
                        "archive_status": obj.archive_status, "state": obj.state,
-                       "last_modified": obj.last_modified, "etag": obj.etag, "wave_id": obj.wave_id} for obj in rows],
+                       "oci_status": (finding_status or "MATCHED") if observation_current else "UNKNOWN",
+                       "oci_size_bytes": (found_size if finding_status else obj.size_bytes) if observation_current else None,
+                       "oci_validated_at": observed_at if observation_current else None,
+                       "last_modified": obj.last_modified, "etag": obj.etag, "wave_id": obj.wave_id}
+                      for obj, finding_status, found_size in rows],
             "limit": limit, "offset": offset, "total": total, "next_cursor": next_cursor,
             "search": search.strip(), "prefix": prefix, "storage_class": storage_class,
-            "state": state, "archive_status": archive_status,
+            "state": state, "archive_status": archive_status, "oci_status": oci_status,
             "min_size_bytes": min_size_bytes, "max_size_bytes": max_size_bytes}
     # The ETag reflects the exact visible page, including object state. It is
     # computed after the bounded keyset read, so a changed transfer/restore

@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 13
+PRODUCTION_SCHEMA_VERSION = 14
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -24,6 +24,7 @@ MIGRATION_DESCRIPTIONS = {
     11: "Persist discovery checkpoint bytes and current prefix",
     12: "Persist targeted discovery candidate total and processing start for bounded ETA",
     13: "Count durable task failures separately from task claims",
+    14: "Store object-level OCI reconciliation exceptions for current inventories",
 }
 
 
@@ -302,6 +303,23 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 "checksum": migration_checksum(13, MIGRATION_DESCRIPTIONS[13]),
             })
             revision = 13
+        if revision < 14:
+            if connection.dialect.has_table(connection, "sources"):
+                columns = {column["name"] for column in inspect(connection).get_columns("sources")}
+                if "destination_observation_at" not in columns:
+                    connection.execute(text(
+                        "ALTER TABLE sources ADD COLUMN destination_observation_at TIMESTAMP WITH TIME ZONE"
+                    ))
+            findings = metadata.tables.get("destination_validation_findings")
+            if findings is not None:
+                findings.create(connection, checkfirst=True)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (14, :description, :checksum)"
+            ), {
+                "description": MIGRATION_DESCRIPTIONS[14],
+                "checksum": migration_checksum(14, MIGRATION_DESCRIPTIONS[14]),
+            })
+            revision = 14
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

@@ -185,6 +185,31 @@ def test_v13_counts_task_failures_without_inventing_historical_failures():
         )).one() == (8, 0)
 
 
+def test_v14_adds_sparse_oci_findings_without_inventing_historical_matches():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    with engine.begin() as connection:
+        connection.execute(text(
+            "CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY, "
+            "applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, description TEXT NOT NULL, checksum VARCHAR(64))"
+        ))
+        connection.execute(text("CREATE TABLE sources (id INTEGER PRIMARY KEY, destination_validation_status VARCHAR(16))"))
+        connection.execute(text("CREATE TABLE objects (id INTEGER PRIMARY KEY)"))
+        connection.execute(text("INSERT INTO sources (id, destination_validation_status) VALUES (5, 'VALID')"))
+        for version in range(1, 14):
+            connection.execute(text(
+                "INSERT INTO raijin_schema_revisions (version, description, checksum) "
+                "VALUES (:version, :description, :checksum)"
+            ), {"version": version, "description": MIGRATION_DESCRIPTIONS[version],
+                "checksum": migration_checksum(version, MIGRATION_DESCRIPTIONS[version])})
+    assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    with engine.connect() as connection:
+        assert connection.execute(text(
+            "SELECT destination_validation_status, destination_observation_at FROM sources WHERE id = 5"
+        )).one() == ("VALID", None)
+        assert connection.dialect.has_table(connection, "destination_validation_findings")
+
+
 def test_newer_production_schema_is_rejected():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     metadata = MetaData()

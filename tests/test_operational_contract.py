@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from fastapi.responses import Response
 from pydantic import ValidationError
 from sqlalchemy import BigInteger, create_engine, func, select
 from sqlalchemy.ext.compiler import compiles
@@ -3570,6 +3571,22 @@ def test_destination_validation_adopts_matching_external_copy_without_raijin_met
     assert summary["object_states"][ObjectState.PRESENT_IN_DESTINATION] == 1
     assert summary["destination_validation"]["found_objects"] == 1
     assert summary["destination_validation"]["found_bytes"] == 42
+    import app.main as main
+    def read_inventory(**filters):
+        return main.list_inventory(source.id, request=SimpleNamespace(headers={}), response=Response(),
+                                   after_key="", after_id=0, search="", session=session, **filters)
+
+    inventory = read_inventory()
+    assert inventory["items"][0]["oci_status"] == "MATCHED"
+    assert inventory["items"][0]["oci_size_bytes"] == 42
+    assert inventory["items"][0]["oci_validated_at"] is not None
+    assert read_inventory(oci_status="MATCHED")["total"] == 1
+    assert read_inventory(oci_status="UNKNOWN")["total"] == 0
+    source.discovery_requested_at = datetime.now(timezone.utc) + timedelta(seconds=1)
+    session.commit()
+    stale = read_inventory()
+    assert stale["items"][0]["oci_status"] == "UNKNOWN"
+    assert read_inventory(oci_status="MATCHED")["total"] == 0
     session.close()
 
 
@@ -3618,6 +3635,21 @@ def test_destination_validation_persists_aws_oci_volume_comparison(monkeypatch):
     assert result["size_mismatches"] == 1 and result["size_mismatch_bytes"] == 30
     assert summary["destination_validation"]["found_objects"] == 1
     assert summary["destination_validation"]["missing_bytes"] == 100
+    import app.main as main
+    def read_inventory(**filters):
+        return main.list_inventory(source.id, request=SimpleNamespace(headers={}), response=Response(),
+                                   after_key="", after_id=0, search="", session=session, **filters)
+
+    inventory = read_inventory()
+    by_key = {item["key"]: item for item in inventory["items"]}
+    assert by_key["missing"]["oci_status"] == "MISSING"
+    assert by_key["missing"]["oci_size_bytes"] is None
+    assert by_key["different"]["oci_status"] == "SIZE_MISMATCH"
+    assert by_key["different"]["oci_size_bytes"] == 170
+    for status, key in (("MISSING", "missing"), ("SIZE_MISMATCH", "different")):
+        filtered = read_inventory(oci_status=status)
+        assert [item["key"] for item in filtered["items"]] == [key]
+    assert read_inventory(oci_status="MATCHED")["total"] == 0
 
 
 def test_multipart_size_runtime_setting_has_safe_bounds():
