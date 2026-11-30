@@ -1585,9 +1585,14 @@ def test_console_sse_change_hints_are_compact_and_fan_out_without_event_evidence
 
     broadcaster = main.ConsoleChangeBroadcaster()
     token, subscriber = broadcaster.subscribe()
-    assert broadcaster.snapshot() == {"subscribers": 1, "overflow_resyncs": 0}
+    assert broadcaster.snapshot() == {"subscribers": 1, "overflow_resyncs": 0,
+                                      "recent_deliveries": 0, "delivery_p95_seconds": 0.0}
     broadcaster.publish(payload)
-    assert subscriber.get_nowait() == payload
+    delivered, queued_at = subscriber.get_nowait()
+    assert delivered == payload and queued_at <= main.time.monotonic()
+    broadcaster.record_delivery(queued_at)
+    assert broadcaster.snapshot()["recent_deliveries"] == 1
+    assert broadcaster.snapshot()["delivery_p95_seconds"] >= 0
     broadcaster.unsubscribe(token)
     assert broadcaster.snapshot()["subscribers"] == 0
 
@@ -1595,13 +1600,14 @@ def test_console_sse_change_hints_are_compact_and_fan_out_without_event_evidence
     for source_id in range(64):
         broadcaster.publish(main.console_change_payload(kind="TASK_UPDATED", source_id=source_id))
     broadcaster.publish(main.console_change_payload(kind="DISCOVERY_COMPLETED", source_id=999))
-    overflow = subscriber.get_nowait()
+    overflow, _queued_at = subscriber.get_nowait()
     assert overflow == {
         "kind": "RESYNC", "source_id": None, "wave_id": None,
         "migration_project_id": None, "topics": main.CONSOLE_FULL_REFRESH_TOPICS,
     }
     assert subscriber.empty()
-    assert broadcaster.snapshot() == {"subscribers": 1, "overflow_resyncs": 1}
+    assert broadcaster.snapshot()["subscribers"] == 1
+    assert broadcaster.snapshot()["overflow_resyncs"] == 1
     broadcaster.unsubscribe(token)
 
     async def first_stream_frame():
@@ -3512,6 +3518,8 @@ def test_prometheus_contract_contains_safe_operational_metrics(monkeypatch):
     assert "raijin_sse_subscribers " in body
     assert "raijin_sse_listener_connected " in body
     assert "raijin_sse_overflow_resyncs_total " in body
+    assert "raijin_sse_recent_deliveries " in body
+    assert "raijin_sse_local_delivery_p95_seconds " in body
     assert "raijin_active_multipart_checkpoints 5" in body
     assert "raijin_stale_task_leases 4" in body
     assert "raijin_stalled_transfers 6" in body

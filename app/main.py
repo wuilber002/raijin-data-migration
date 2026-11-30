@@ -272,10 +272,18 @@ class ConsoleChangeBroadcaster:
         self._subscribers: dict[str, Queue] = {}
         self._lock = Lock()
         self._overflow_resyncs = 0
+        self._recent_delivery_seconds: deque[float] = deque(maxlen=512)
 
-    def snapshot(self) -> dict[str, int]:
+    def snapshot(self) -> dict[str, int | float]:
         with self._lock:
-            return {"subscribers": len(self._subscribers), "overflow_resyncs": self._overflow_resyncs}
+            samples = sorted(self._recent_delivery_seconds)
+            p95 = samples[max(0, math.ceil(len(samples) * .95) - 1)] if samples else 0.0
+            return {"subscribers": len(self._subscribers), "overflow_resyncs": self._overflow_resyncs,
+                    "recent_deliveries": len(samples), "delivery_p95_seconds": round(p95, 6)}
+
+    def record_delivery(self, queued_at: float) -> None:
+        with self._lock:
+            self._recent_delivery_seconds.append(max(0.0, time.monotonic() - queued_at))
 
     def subscribe(self) -> tuple[str, Queue]:
         token, subscriber = str(uuid.uuid4()), Queue(maxsize=64)
@@ -289,9 +297,10 @@ class ConsoleChangeBroadcaster:
 
     def publish(self, change: dict) -> None:
         with self._lock:
+            queued = (change, time.monotonic())
             for subscriber in self._subscribers.values():
                 try:
-                    subscriber.put_nowait(change)
+                    subscriber.put_nowait(queued)
                 except Full:
                     self._overflow_resyncs += 1
                     # Individual hints may name different sources/topics. If
@@ -302,11 +311,11 @@ class ConsoleChangeBroadcaster:
                             subscriber.get_nowait()
                         except Empty:
                             break
-                    subscriber.put_nowait({
+                    subscriber.put_nowait(({
                         "kind": "RESYNC", "source_id": None, "wave_id": None,
                         "migration_project_id": None,
                         "topics": CONSOLE_FULL_REFRESH_TOPICS,
-                    })
+                    }, time.monotonic()))
 
 
 console_change_broadcaster = ConsoleChangeBroadcaster()
@@ -5227,9 +5236,10 @@ async def stream_operational_changes(request: FastAPIRequest) -> StreamingRespon
                 if await request.is_disconnected():
                     break
                 try:
-                    change = await asyncio.to_thread(
+                    change, queued_at = await asyncio.to_thread(
                         subscriber.get, True, CONSOLE_SSE_HEARTBEAT_SECONDS,
                     )
+                    console_change_broadcaster.record_delivery(queued_at)
                     yield sse_frame("change", change)
                 except Empty:
                     # Comment frames keep proxies/NATs from silently closing
@@ -7217,6 +7227,12 @@ def prometheus_metrics(session: Session = Depends(get_session)) -> Response:
         "# HELP raijin_sse_overflow_resyncs_total Subscriber queue overflows that triggered a full resync in this process.",
         "# TYPE raijin_sse_overflow_resyncs_total counter",
         f"raijin_sse_overflow_resyncs_total {stream_stats['overflow_resyncs']}",
+        "# HELP raijin_sse_recent_deliveries Number of recent local SSE delivery-delay samples in this process.",
+        "# TYPE raijin_sse_recent_deliveries gauge",
+        f"raijin_sse_recent_deliveries {stream_stats['recent_deliveries']}",
+        "# HELP raijin_sse_local_delivery_p95_seconds P95 from in-process hint enqueue to SSE frame creation; excludes PostgreSQL and browser/network delay.",
+        "# TYPE raijin_sse_local_delivery_p95_seconds gauge",
+        f"raijin_sse_local_delivery_p95_seconds {stream_stats['delivery_p95_seconds']}",
         "# HELP raijin_stale_task_leases Number of running tasks whose lease expired.",
         "# TYPE raijin_stale_task_leases gauge",
         f"raijin_stale_task_leases {data['tasks']['stale_leases']}",
