@@ -4030,6 +4030,7 @@ def intelligent_tiering_archive_probe_summary(session: Session, project: Migrati
             "available": True, "active": active, "job_id": latest.id if latest else None,
             "state": latest.state if latest else None, "objects_remaining": count,
             "objects_examined": int(latest.checkpoint_objects_observed or 0) if latest else 0,
+            "error": latest.error if latest and latest.state == TaskState.FAILED else None,
             "source_id": source.id, "source_name": source.name,
             "object_key": obj.object_key, "size_bytes": int(obj.size_bytes or 0),
             "reason": ("Pesquisa HeadObject em execução." if active else

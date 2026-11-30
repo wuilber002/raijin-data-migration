@@ -743,6 +743,8 @@ def test_intelligent_tiering_probe_shows_job_or_error_inside_permissions_modal()
     assert 'focusedDiscoveryJobId=jobId;closeModal' in page
     assert 'if(requestedFocus!==focusedDiscoveryJobId)return' in page
     assert 'O job #${requestedFocus} não foi encontrado' in page
+    assert "Pesquisa #${escape(probe.job_id||'—')} falhou:" in page
+    assert 'Tentar pesquisa novamente' in page
 
 
 def test_only_active_connection_secrets_are_disabled_and_archived_ones_can_be_reused():

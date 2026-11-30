@@ -57,3 +57,12 @@ def test_archive_probe_is_durable_visible_and_reused(tmp_path, monkeypatch):
         session.commit()
         assert main.discovery_queue(session=session)[0]["id"] == 102
         assert main.discovery_queue(focus_job_id=101, session=session)[0]["id"] == 101
+
+        job = session.get(main.DiscoveryJob, 101)
+        job.state = main.TaskState.FAILED
+        job.error = "Source is no longer eligible for remote discovery"
+        session.commit()
+        summary = main.intelligent_tiering_archive_probe_summary(session, project, 1)
+        assert summary["available"] is True
+        assert summary["job_id"] == 101
+        assert summary["error"] == job.error
