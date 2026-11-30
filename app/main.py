@@ -13500,6 +13500,21 @@ def validate_destination(source_id: int, session: Session = Depends(get_session)
     return {"source_id": source.id, "status": source.destination_validation_status, "expected": len(expected), "found": len(found), "found_bytes": source.destination_found_bytes, "missing_bytes": missing_bytes, "size_mismatch_bytes": size_mismatch_bytes, "adopted": len(adopted_keys), "missing": len(missing), "size_mismatches": len(mismatched), "metadata_mismatches": len(metadata_mismatched), "extras": len(extras), "missing_examples": missing[:50], "size_mismatch_examples": mismatched[:50], "metadata_mismatch_examples": metadata_mismatched[:50], "extra_examples": extras[:50], "validated_at": source.destination_validation_at}
 
 
+def conditional_json_payload(payload: dict | list, request: FastAPIRequest | None,
+                             response: Response | None) -> dict | list | None:
+    """Return 304 only when the exact visible read model is unchanged."""
+    if request is None or response is None:
+        return payload
+    encoded = json.dumps(jsonable_encoder(payload), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    etag = '"' + hashlib.sha256(encoded.encode("utf-8")).hexdigest() + '"'
+    response.headers["ETag"] = etag
+    response.headers["Cache-Control"] = "private, no-cache"
+    if request.headers.get("if-none-match") == etag:
+        response.status_code = 304
+        return None
+    return payload
+
+
 @app.get("/api/sources/{source_id}/inventory")
 def list_inventory(source_id: int, request: FastAPIRequest, response: Response,
                    limit: int = 10, offset: int = 0,
@@ -13545,14 +13560,7 @@ def list_inventory(source_id: int, request: FastAPIRequest, response: Response,
     # The ETag reflects the exact visible page, including object state. It is
     # computed after the bounded keyset read, so a changed transfer/restore
     # row cannot be hidden by a coarse source-level timestamp.
-    encoded = json.dumps(jsonable_encoder(payload), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    etag = '"' + hashlib.sha256(encoded.encode("utf-8")).hexdigest() + '"'
-    response.headers["ETag"] = etag
-    response.headers["Cache-Control"] = "private, no-cache"
-    if request.headers.get("if-none-match") == etag:
-        response.status_code = 304
-        return None
-    return payload
+    return conditional_json_payload(payload, request, response)
 
 
 @app.get("/api/objects/{object_id}")
@@ -16277,7 +16285,8 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
 
 
 @app.get("/api/sources/{source_id}/waves")
-def list_waves(source_id: int, session: Session = Depends(get_session)) -> list[dict]:
+def list_waves(source_id: int, session: Session = Depends(get_session),
+               request: FastAPIRequest = None, response: Response = None) -> list[dict] | None:
     source_or_404(session, source_id)
     executed_wave_ids = set(session.scalars(
         select(Task.wave_id).join(Wave).where(Wave.source_id == source_id, Task.attempts > 0)
@@ -16367,7 +16376,7 @@ def list_waves(source_id: int, session: Session = Depends(get_session)) -> list[
             return "RESTORED"
         return wave.status
 
-    return [{"id": wave.id, "name": wave.name,
+    payload = [{"id": wave.id, "name": wave.name,
              "status": displayed_status(wave),
              "restore_tier": wave.restore_tier,
              "restore_days": wave.restore_days, "objects": count, "bytes": size, "batch_job_id": wave.batch_job_id,
@@ -16388,6 +16397,7 @@ def list_waves(source_id: int, session: Session = Depends(get_session)) -> list[
              "can_delete": wave.id not in executed_wave_ids and wave.id not in progressed_wave_ids,
              "is_transferring": wave.id in transferring_wave_ids}
             for wave, count, size, started, finished in rows]
+    return conditional_json_payload(payload, request, response)
 
 
 @app.get("/api/migration-projects/{project_id}/waves")

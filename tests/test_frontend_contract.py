@@ -36,6 +36,15 @@ def test_wave_list_discards_responses_from_an_obsolete_source_or_view():
     assert "!$('#view-migrations').classList.contains('active')" in page
 
 
+def test_wave_list_reuses_etag_and_skips_duplicate_decoration():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert r"\/api\/sources\/\d+\/(?:inventory\?|waves(?:\?|$))" in page
+    assert "if(rows===waveRenderedRows&&renderKey===waveRenderedKey)return false" in page
+    assert "waveRenderedRows=rows;waveRenderedKey=renderKey" in page
+    assert "if(!changed||!selectedSource)return changed" in page
+    assert page.count("if(!changed)return changed") >= 2
+
+
 def test_archive_probe_shows_candidate_total_and_bounded_eta_only_when_available():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "0 de ${fmt(j.target_objects)} candidato(s) iniciais" in page

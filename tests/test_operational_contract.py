@@ -2920,6 +2920,41 @@ def test_inventory_etag_returns_not_modified_and_changes_with_object_state():
         assert current["items"][0]["state"] == ObjectState.RESTORED
 
 
+def test_wave_list_etag_tracks_operational_status_and_preserves_internal_call():
+    import app.main as main
+    from fastapi.responses import Response
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        source = Source(name="etag-wave", s3_bucket="etag-bucket", aws_region="us-east-1",
+                        destination_bucket="destination")
+        session.add(source)
+        session.flush()
+        wave = Wave(source_id=source.id, name="etag-wave-001", max_bytes=1,
+                    restore_days=1, restore_tier="BULK", status="READY_FOR_RESTORE")
+        session.add(wave)
+        session.commit()
+
+        def read(headers):
+            response = Response()
+            payload = main.list_waves(source.id, session=session,
+                                      request=SimpleNamespace(headers=headers), response=response)
+            return response, payload
+
+        first, payload = read({})
+        assert payload[0]["status"] == "READY_FOR_RESTORE"
+        assert main.list_waves(source.id, session=session)[0]["id"] == wave.id
+        unchanged, cached = read({"if-none-match": first.headers["ETag"]})
+        assert unchanged.status_code == 304 and cached is None
+        wave.status = "RESTORING"
+        session.commit()
+        changed, current = read({"if-none-match": first.headers["ETag"]})
+        assert changed.status_code == 200
+        assert changed.headers["ETag"] != first.headers["ETag"]
+        assert current[0]["status"] == "RESTORING"
+
+
 def test_s3_inventory_manifest_is_streamed_by_a_durable_discovery_job():
     columns = DiscoveryJob.__table__.columns
     assert {"mode", "inventory_manifest_uri", "inventory_file_index", "inventory_rows_completed"} <= set(columns.keys())
