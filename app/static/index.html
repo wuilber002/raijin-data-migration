@@ -909,9 +909,16 @@ let inventoryRequestController=null;
 function cancelInventoryRead(){inventoryRequestController?.abort();inventoryRequestController=null}
 document.addEventListener('raijin:source-changed',cancelInventoryRead);
 document.addEventListener('raijin:project-changed',cancelInventoryRead);
+let waveListRequestController=null;
+function cancelWaveListRead(){waveListRequestController?.abort();waveListRequestController=null}
+document.addEventListener('raijin:source-changed',cancelWaveListRead);
+document.addEventListener('raijin:project-changed',cancelWaveListRead);
 const showViewBeforeInventoryCancellation=showView;
 showView=function(view,options){
-  if(view!=='migrations'&&!$('#discovered-objects-modal').classList.contains('hidden'))closeDiscoveredObjectsModal();
+  if(view!=='migrations'){
+    cancelWaveListRead();
+    if(!$('#discovered-objects-modal').classList.contains('hidden'))closeDiscoveredObjectsModal();
+  }
   return showViewBeforeInventoryCancellation(view,options);
 };
 async function loadInventory(){
@@ -947,7 +954,18 @@ function previewAutomaticWaves(){return previewWaveSet('#automatic-wave-preview'
 function previewPrefixWaves(){return previewWaveSet('#prefix-wave-preview','#prefix-wave-size','#prefix-wave-unit',$('#prefix-wave-prefix').value.trim())}
 function setDynamicWaveCreationBusy(busy,message='Criando waves dinâmicas e preparando o pipeline. Isso pode levar alguns segundos…'){const action=$('#wave-create-submit'),method=$('#wave-creation-method'),preview=$('#dynamic-wave-preview');if(!action||!method)return;if(busy){action.dataset.idleText=action.textContent;action.textContent='Criando waves…';action.classList.add('wave-create-busy');action.disabled=true;action.setAttribute('aria-busy','true');method.disabled=true;document.querySelectorAll('#dynamic-wave-form input,#dynamic-wave-form select').forEach(input=>input.disabled=true);if(preview)preview.innerHTML=`<span class="wave-creation-progress">${escape(message)}</span>`;return}action.textContent=action.dataset.idleText||'Criar onda';action.classList.remove('wave-create-busy');action.removeAttribute('aria-busy');method.disabled=false;document.querySelectorAll('#dynamic-wave-form input,#dynamic-wave-form select').forEach(input=>input.disabled=false);syncSourceDependentControls()}
 async function showObject(id){try{const d=await api(`/api/objects/${id}`);const i=d.integrity;const status=i.verified_at?'ok':i.error?'error':'warning';const integrity=i.verified_at?`Verificado em ${new Date(i.verified_at).toLocaleString(raijinLocale())}`:i.error?`Falha: ${escape(i.error)}`:'Pendente';$('#object-detail-title').textContent=`Detalhe do objeto: ${d.key}`;$('#object-detail-content').innerHTML=`<p><b>${escape(d.key)}</b></p><p>Estado: ${escape(d.state)} · Tamanho: ${bytes(d.size_bytes)} · Classe: ${escape(d.storage_class||'—')} · ETag: ${escape(d.etag||'—')}</p><h3>Integridade</h3><p class="${status}">${integrity}</p><p>Algoritmo: ${escape(i.algorithm||'—')}<br>Origem: <code>${escape(i.source_checksum||'—')}</code><br>Destino: <code>${escape(i.destination_checksum||'—')}</code></p><h3>Metadados</h3><pre>${escape(JSON.stringify(d.metadata,null,2))}</pre><h3>Tags</h3><pre>${escape(JSON.stringify(d.tags,null,2))}</pre>`;openModal('#object-detail-modal')}catch(e){say(`Objeto: ${e.message}`,true)}}
-async function loadWaves(){const rows=await api(`/api/sources/${selectedSource}/waves`);const canVerify=x=>['TRANSFERRED','TRANSFERRED_WITH_ERRORS','VERIFICATION_FAILED'].includes(x.status);const completed=x=>x.status==='VERIFIED';const statusHelp=`DRAFT: rascunho legado, ainda não operacional.
+async function loadWaves(){
+  cancelWaveListRead();
+  const controller=new AbortController(),sourceId=String(selectedSource||''),projectId=String(window.raijinSelectedProjectId||'');
+  waveListRequestController=controller;
+  const path=`/api/sources/${sourceId}/waves`;
+  apiReadCache.delete(projectScopedPath(path));
+  let rows;
+  try{rows=await api(path,{signal:controller.signal})}
+  catch(error){if(error.name==='AbortError')return;throw error}
+  finally{if(waveListRequestController===controller)waveListRequestController=null}
+  if(controller.signal.aborted||sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||'')||!$('#view-migrations').classList.contains('active'))return;
+  const canVerify=x=>['TRANSFERRED','TRANSFERRED_WITH_ERRORS','VERIFICATION_FAILED'].includes(x.status);const completed=x=>x.status==='VERIFIED';const statusHelp=`DRAFT: rascunho legado, ainda não operacional.
 READY_FOR_RESTORE: criada e aguardando o worker solicitar o restore.
 RESTORE_REQUESTED: Batch Job submetido; aguardando confirmação da AWS.
 RESTORE_REQUEST_ACCEPTED: todos os pedidos foram aceitos pela AWS com evidência por objeto; aguardando disponibilização.

@@ -16,6 +16,16 @@ def test_inventory_read_is_cancelled_when_context_or_modal_changes():
     assert "projectId!==String(window.raijinSelectedProjectId||'')" in page
 
 
+def test_wave_list_discards_responses_from_an_obsolete_source_or_view():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "function cancelWaveListRead(){waveListRequestController?.abort()" in page
+    assert "document.addEventListener('raijin:source-changed',cancelWaveListRead)" in page
+    assert "document.addEventListener('raijin:project-changed',cancelWaveListRead)" in page
+    assert "cancelWaveListRead();\n  const controller=new AbortController()" in page
+    assert "rows=await api(path,{signal:controller.signal})" in page
+    assert "!$('#view-migrations').classList.contains('active')" in page
+
+
 def test_raijin_uses_the_shared_operational_card_contract():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     shell = (ROOT / "app/static/operational-shell.js").read_text(encoding="utf-8")
