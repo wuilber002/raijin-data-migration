@@ -61,6 +61,15 @@ def test_archive_probe_shows_candidate_total_and_bounded_eta_only_when_available
     assert "a pesquisa pode terminar antes ao encontrar um objeto arquivado" in page
 
 
+def test_source_summary_marks_old_or_incomplete_inventory_without_blocking_work():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "summary.discovery?.inventory_health" in page
+    assert "Inventário incompleto" in page
+    assert "Inventário antigo · ${ageDays}d" in page
+    assert "Uma nova leitura está em andamento; até concluí-la, o inventário anterior continua sendo a referência." in page
+    assert "if(String(selectedSource||'')!==sourceId)return" in page
+
+
 def test_archive_probe_displays_price_only_when_regional_rate_is_available():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "requestCost.full_scan_estimate_usd" in page

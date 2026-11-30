@@ -12888,6 +12888,28 @@ def refresh_source_inventory_size_cache(session: Session, source: Source) -> int
     return int(source.discovery_size_bytes)
 
 
+def discovery_inventory_health(source: Source, *, now: datetime | None = None,
+                               old_after_days: int = 7) -> dict:
+    """Describe inventory freshness without confusing a previous complete scan with an active one."""
+    last_completed = source.discovery_completed_at
+    age_seconds = (max(0, int((utc_timestamp(now or utcnow()) - utc_timestamp(last_completed)).total_seconds()))
+                   if last_completed else None)
+    status = str(source.status or "CONFIGURED").upper()
+    if status == "DISCOVERY_FAILED":
+        state = "FAILED_REDISCOVERY" if last_completed else "INCOMPLETE"
+    elif status in {"DISCOVERING", "DISCOVERY_QUEUED"}:
+        state = "UPDATING" if last_completed else "IN_PROGRESS"
+    elif not last_completed:
+        state = "UNKNOWN" if status == "DISCOVERED" else "NOT_DISCOVERED"
+    elif age_seconds is not None and age_seconds >= old_after_days * 86400:
+        state = "OLD"
+    else:
+        state = "CURRENT"
+    return {"state": state, "last_completed_at": last_completed,
+            "age_seconds": age_seconds, "old_after_days": old_after_days,
+            "has_partial_run": bool(source.discovery_continuation_token)}
+
+
 @app.get("/api/sources/{source_id}/summary")
 def source_summary(source_id: int, session: Session = Depends(get_session)) -> dict:
     source_or_404(session, source_id)
@@ -12972,6 +12994,7 @@ def source_summary(source_id: int, session: Session = Depends(get_session)) -> d
                                        "current_for_modified_changes": bool(newest_pending_change and source.destination_validation_at and source.destination_validation_at >= newest_pending_change)},
             "discovery": {"status": source.status, "requested_at": source.discovery_requested_at,
                           "completed_at": source.discovery_completed_at, "error": source.discovery_error,
+                          "inventory_health": discovery_inventory_health(source),
                           "duration_seconds": int(discovery_duration_seconds),
                           "pages_completed": source.discovery_pages_completed,
                           "objects_inserted": source.discovery_objects_inserted,

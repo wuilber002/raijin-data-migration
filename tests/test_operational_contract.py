@@ -2955,6 +2955,31 @@ def test_wave_list_etag_tracks_operational_status_and_preserves_internal_call():
         assert current[0]["status"] == "RESTORING"
 
 
+def test_inventory_health_distinguishes_old_complete_and_incomplete_rediscovery():
+    from app.main import discovery_inventory_health
+
+    now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    source = SimpleNamespace(status="DISCOVERED", discovery_completed_at=now - timedelta(days=8),
+                             discovery_continuation_token=None)
+    old = discovery_inventory_health(source, now=now)
+    assert old["state"] == "OLD" and old["age_seconds"] == 8 * 86400
+    source.discovery_completed_at = (now - timedelta(days=2)).replace(tzinfo=None)
+    assert discovery_inventory_health(source, now=now)["state"] == "CURRENT"
+    source.discovery_completed_at = now - timedelta(days=8)
+    source.status = "DISCOVERING"
+    assert discovery_inventory_health(source, now=now)["state"] == "UPDATING"
+    source.status = "DISCOVERY_FAILED"
+    source.discovery_continuation_token = "opaque-token"
+    failed = discovery_inventory_health(source, now=now)
+    assert failed["state"] == "FAILED_REDISCOVERY" and failed["has_partial_run"]
+    source.discovery_completed_at = None
+    assert discovery_inventory_health(source, now=now)["state"] == "INCOMPLETE"
+    source.status = "DISCOVERING"
+    assert discovery_inventory_health(source, now=now)["state"] == "IN_PROGRESS"
+    source.status = "CONFIGURED"
+    assert discovery_inventory_health(source, now=now)["state"] == "NOT_DISCOVERED"
+
+
 def test_s3_inventory_manifest_is_streamed_by_a_durable_discovery_job():
     columns = DiscoveryJob.__table__.columns
     assert {"mode", "inventory_manifest_uri", "inventory_file_index", "inventory_rows_completed"} <= set(columns.keys())
@@ -4261,6 +4286,7 @@ def test_source_summary_keeps_final_report_out_of_selection_path():
         session.commit()
         summary = source_summary(source.id, session=session)
         assert summary["completion_statistics_available"] is True
+        assert summary["discovery"]["inventory_health"]["state"] == "UNKNOWN"
         assert "completion_statistics" not in summary
         assert summary["storage_classes"] == ["DEEP_ARCHIVE", "STANDARD"]
         assert summary["storage_class_sizes"] == [
