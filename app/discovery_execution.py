@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from app.real_worker import (
     DiscoveryJob, MigrationProject, SessionLocal, Source, TaskState,
-    claim_discovery_job, cloud_backend, discover, event,
+    actionable_aws_error_summary, claim_discovery_job, cloud_backend, discover,
+    enrich_intelligent_tiering_archive_status, event,
     import_s3_inventory_manifest, or_, runtime_context, runtime_settings,
     select, utcnow,
 )
@@ -47,7 +48,9 @@ def run_once(role: str = ROLE) -> None:
         if not discovery_job:
             return
         source = session.get(Source, discovery_job.source_id)
-        if not source or source.status != "DISCOVERY_QUEUED":
+        is_tiering_enrichment = discovery_job.mode == "INTELLIGENT_TIERING_ARCHIVE_PROBE"
+        if (not source or source.archived_at is not None or
+                (not is_tiering_enrichment and source.status != "DISCOVERY_QUEUED")):
             discovery_job.state, discovery_job.error, discovery_job.lease_expires_at, discovery_job.completed_at = TaskState.FAILED, "Source is no longer eligible for remote discovery", None, utcnow()
             session.commit()
             return
@@ -56,9 +59,17 @@ def run_once(role: str = ROLE) -> None:
                 discover(session, source, settings, discovery_job)
             elif discovery_job.mode == "S3_INVENTORY_MANIFEST":
                 import_s3_inventory_manifest(session, source, settings, discovery_job)
+            elif is_tiering_enrichment:
+                enrich_intelligent_tiering_archive_status(session, source, settings, discovery_job)
             else:
                 raise RuntimeError(f"Unsupported discovery job mode {discovery_job.mode}")
         except Exception as error:
+            if is_tiering_enrichment:
+                discovery_job.state, discovery_job.error = TaskState.FAILED, actionable_aws_error_summary(error)
+                discovery_job.lease_expires_at, discovery_job.completed_at = None, utcnow()
+                event(session, "INTELLIGENT_TIERING_ARCHIVE_PROBE_FAILED", discovery_job.error, source_id=source.id)
+                session.commit()
+                return
             finished_at = utcnow()
             if source.discovery_started_at:
                 source.discovery_elapsed_seconds = float(source.discovery_elapsed_seconds or 0) + max(0, (finished_at - source.discovery_started_at).total_seconds())

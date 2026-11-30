@@ -2,8 +2,10 @@ import os
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from botocore.exceptions import ClientError
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
@@ -15,6 +17,117 @@ os.environ.setdefault("POSTGRES_PASSWORD_FILE", str(_password))
 os.environ.setdefault("OCI_RUNTIME_CONFIG_FILE", "/tmp/raijin-test-oci-runtime.json")
 
 import app.main as main
+import app.discovery_execution as discovery_execution
+import app.real_worker as real_worker
+
+
+@pytest.mark.parametrize("probe_fails", [False, True])
+def test_real_discovery_entrypoint_runs_archive_probe_for_discovered_source(
+    tmp_path, monkeypatch, probe_fails,
+):
+    """The deployed Raikou::Ko entrypoint must not require a rediscovery state."""
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'worker-probe.db'}")
+    main.Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, expire_on_commit=False)
+    monkeypatch.setattr(discovery_execution, "SessionLocal", Session)
+    monkeypatch.setattr(discovery_execution, "runtime_settings", lambda _session: SimpleNamespace(task_lease_seconds=300))
+    monkeypatch.setattr(real_worker, "event", lambda *_args, **_kwargs: None)
+    recorded_events = []
+    monkeypatch.setattr(discovery_execution, "event", lambda _session, kind, *_args, **_kwargs: recorded_events.append(kind))
+
+    def perform_probe(session, source, _settings, job):
+        assert source.status == "DISCOVERED"
+        if probe_fails:
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "synthetic HeadObject failure"},
+                               "ResponseMetadata": {"HTTPStatusCode": 403}}, "HeadObject")
+        job.state = main.TaskState.SUCCEEDED
+        job.completed_at = main.utcnow()
+        job.lease_expires_at = None
+        session.commit()
+
+    monkeypatch.setattr(discovery_execution, "enrich_intelligent_tiering_archive_status", perform_probe)
+    with Session() as session:
+        session.add(main.Source(id=1, name="discovered-source", s3_bucket="source-bucket",
+                                aws_region="us-east-1", destination_bucket="destination-bucket",
+                                status="DISCOVERED"))
+        session.add(main.DiscoveryJob(id=86, source_id=1, mode="INTELLIGENT_TIERING_ARCHIVE_PROBE"))
+        session.commit()
+
+    discovery_execution.run_once()
+
+    with Session() as session:
+        source = session.get(main.Source, 1)
+        job = session.get(main.DiscoveryJob, 86)
+        assert source.status == "DISCOVERED"
+        assert job.state == (main.TaskState.FAILED if probe_fails else main.TaskState.SUCCEEDED)
+        if probe_fails:
+            assert "synthetic HeadObject failure" in job.error
+        else:
+            assert job.error is None
+        assert ("INTELLIGENT_TIERING_ARCHIVE_PROBE_FAILED" in recorded_events) == probe_fails
+
+
+def test_real_discovery_entrypoint_still_rejects_unqueued_remote_list(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'worker-remote.db'}")
+    main.Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, expire_on_commit=False)
+    monkeypatch.setattr(discovery_execution, "SessionLocal", Session)
+    monkeypatch.setattr(discovery_execution, "runtime_settings", lambda _session: SimpleNamespace(task_lease_seconds=300))
+    monkeypatch.setattr(real_worker, "event", lambda *_args, **_kwargs: None)
+    with Session() as session:
+        session.add(main.Source(id=1, name="discovered-source", s3_bucket="source-bucket",
+                                aws_region="us-east-1", destination_bucket="destination-bucket",
+                                status="DISCOVERED"))
+        session.add(main.DiscoveryJob(id=87, source_id=1, mode="REMOTE_LIST"))
+        session.commit()
+
+    discovery_execution.run_once()
+
+    with Session() as session:
+        job = session.get(main.DiscoveryJob, 87)
+        assert job.state == main.TaskState.FAILED
+        assert job.error == "Source is no longer eligible for remote discovery"
+
+
+def test_real_discovery_entrypoint_persists_headobject_archive_evidence(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'worker-head-object.db'}")
+    main.Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, expire_on_commit=False)
+    monkeypatch.setattr(discovery_execution, "SessionLocal", Session)
+    monkeypatch.setattr(discovery_execution, "runtime_settings", lambda _session: SimpleNamespace(task_lease_seconds=300))
+    monkeypatch.setattr(real_worker, "event", lambda *_args, **_kwargs: None)
+    calls = []
+
+    class S3:
+        def head_object(self, **arguments):
+            calls.append(arguments)
+            return {"ArchiveStatus": "ARCHIVE_ACCESS"}
+
+    monkeypatch.setattr(real_worker, "aws_clients", lambda *_args: (S3(), None, None))
+    with Session() as session:
+        project = main.MigrationProject(id=1, name="Archive search")
+        connection = main.AwsConnection(id=1, label="AWS", secret_ocid="ocid1.vaultsecret.oc1..probe",
+                                        aws_account_id="123456789012", default_region="us-east-1",
+                                        control_bucket="control-bucket")
+        source = main.Source(id=5, name="general-prd-misc", s3_bucket="general-prd-misc",
+                             aws_region="us-east-1", destination_bucket="destination-bucket",
+                             migration_project=project, aws_connection=connection, status="DISCOVERED")
+        session.add_all([source, main.ObjectRecord(
+            id=1, source=source, object_key="archived-object", size_bytes=42,
+            storage_class="INTELLIGENT_TIERING", state=main.ObjectState.DISCOVERED,
+            is_current_revision=True,
+        ), main.DiscoveryJob(id=86, source=source, mode="INTELLIGENT_TIERING_ARCHIVE_PROBE")])
+        session.commit()
+
+    discovery_execution.run_once()
+
+    with Session() as session:
+        assert session.get(main.Source, 5).status == "DISCOVERED"
+        assert session.get(main.ObjectRecord, 1).archive_status == "ARCHIVE_ACCESS"
+        job = session.get(main.DiscoveryJob, 86)
+        assert job.state == main.TaskState.SUCCEEDED
+        assert job.checkpoint_objects_observed == 1
+        assert calls == [{"Bucket": "general-prd-misc", "Key": "archived-object"}]
 
 
 def test_archive_probe_rejects_worker_without_capability(tmp_path, monkeypatch):
