@@ -3536,6 +3536,69 @@ def test_destination_provenance_requires_s3_etag_and_last_modified_when_known():
     assert not destination_provenance_matches(obj, headers)
 
 
+def test_aws_permission_evidence_keeps_denied_action_without_provider_secret_text():
+    import app.main as main
+
+    denied = type("AwsDenied", (Exception,), {"response": {
+        "ResponseMetadata": {"HTTPStatusCode": 403, "RequestId": "req-123"},
+        "Error": {"Code": "AccessDenied", "Message": (
+            "User: arn:aws:sts::123456789012:assumed-role/migration/worker is not authorized "
+            "to perform: s3:GetBucketLocation on resource: arn:aws:s3:::source-bucket "
+            "token=private-value secret_access_key=another-private-value")},
+    }})()
+    evidence = main.aws_permission_error_evidence(
+        denied, permission="s3:GetBucketLocation", resource="arn:aws:s3:::source-bucket"
+    )
+    assert evidence["http_status"] == 403
+    assert evidence["aws_code"] == "AccessDenied"
+    assert evidence["request_id"] == "req-123"
+    assert "s3:GetBucketLocation" in evidence["message"]
+    assert "arn:aws:s3:::source-bucket" in evidence["message"]
+    assert "arn:aws:sts::123456789012:assumed-role/migration/worker" in evidence["message"]
+    assert "private-value" not in str(evidence)
+    assert "another-private-value" not in str(evidence)
+
+    generic = main.aws_permission_error_evidence(RuntimeError("secret_access_key=private-value"))
+    assert generic["message"] == "AWS probe failed: RuntimeError"
+    assert "private-value" not in str(generic)
+    echoed = main.bounded_aws_permission_evidence(
+        exception="ClientError", status=403, raw_code="AccessDenied",
+        raw_message="not authorized to perform: s3:GetObject on resource: "
+                    "arn:aws:s3:::source-bucket/secret_access_key=private-value",
+        request_id=None, permission="s3:GetObject", resource="arn:aws:s3:::source-bucket/*",
+    )
+    assert "private-value" not in str(echoed)
+    assert "arn:aws:s3:::source-bucket/*" in echoed["message"]
+
+
+def test_historical_permission_report_redacts_provider_text_on_read():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        project = MigrationProject(name="legacy-evidence")
+        session.add(project)
+        session.flush()
+        report = {"project_id": project.id, "connections": [], "sources": [{"checks": [{
+            "status": "FAILED", "validated_at": "2026-11-30T00:00:00Z",
+            "permission": "s3:GetBucketLocation", "resource": "arn:aws:s3:::source-bucket",
+            "evidence": {"exception": "ClientError", "http_status": 403,
+                         "aws_code": "AccessDenied", "request_id": "req-123",
+                         "message": "User: arn:aws:sts::123456789012:assumed-role/migration/worker "
+                                    "is not authorized to perform: s3:GetBucketLocation "
+                                    "on resource: arn:aws:s3:::source-bucket token=private-value"},
+        }]}]}
+        session.add(main.ProjectAwsPermissionReport(project_id=project.id, report_json=json.dumps(report)))
+        session.commit()
+
+        opened = main.get_migration_project_aws_permissions_report(project.id, session)
+        evidence = opened["sources"][0]["checks"][0]["evidence"]
+        assert evidence["message"].startswith("AWS denied s3:GetBucketLocation on arn:aws:s3:::source-bucket")
+        assert "private-value" not in json.dumps(opened)
+        assert "private-value" in session.get(main.ProjectAwsPermissionReport, project.id).report_json
+
+
 def test_destination_validation_adopts_matching_external_copy_without_raijin_metadata(monkeypatch):
     """A rclone copy can be controlled without being mislabeled as Raijin work."""
     engine = create_engine("sqlite+pysqlite:///:memory:")

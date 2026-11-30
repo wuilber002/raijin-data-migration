@@ -4022,23 +4022,61 @@ def safe_aws_error_summary(error: Exception) -> str:
     return f"{type(error).__name__}{f' ({context})' if context else ''}"
 
 
-def aws_permission_error_evidence(error: Exception) -> dict:
-    """Keep the actionable AWS denial in an operator report without secrets.
+def bounded_aws_permission_evidence(*, exception: str, status: object, raw_code: object,
+                                    raw_message: object, request_id: object,
+                                    permission: str = "", resource: str = "") -> dict:
+    """Extract only bounded denial facts from current or historically stored evidence."""
+    exception = exception if isinstance(exception, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,79}", exception) else "AwsError"
+    status = status if isinstance(status, int) and 100 <= status <= 599 else None
+    code = raw_code if isinstance(raw_code, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,79}", raw_code) else None
+    raw_message = str(raw_message or "")[:8000]
+    action = re.search(r"\b(?:s3control|s3|sts|iam|kms):[A-Za-z][A-Za-z0-9*]*\b", raw_message)
+    arn_pattern = r"arn:aws(?:-[A-Za-z0-9-]+)?:[A-Za-z0-9-]+:[A-Za-z0-9_:/.*+=,@-]{1,512}"
+    aws_resource = re.search(r"\bon (?:resource:\s*)?(" + arn_pattern + r")", raw_message, re.IGNORECASE)
+    principal = re.search(r"\b(?:User:|for)\s*(" + arn_pattern + r")", raw_message)
+    def safe_arn(match) -> str | None:
+        value = match.group(1) if match else None
+        if value and re.search(r"(?i)(?:token|secret(?:[_-]?access[_-]?key)?|access[_-]?key|password|credential|signature|authorization|x-amz[-_a-z]*)=", value):
+            return None
+        return value
+    denied = code in {"AccessDenied", "AccessDeniedException"} or status == 403
+    if denied:
+        checked_action = action.group(0) if action else permission
+        checked_resource = safe_arn(aws_resource) or resource
+        message = f"AWS denied {checked_action or 'the requested action'}"
+        if checked_resource and checked_resource != "—":
+            message += f" on {checked_resource}"
+        if safe_arn(principal):
+            message += f" for {safe_arn(principal)}"
+    else:
+        message = f"AWS probe failed: {code or exception}"
+    request_id = request_id if isinstance(request_id, str) and re.fullmatch(r"[A-Za-z0-9-]{1,128}", request_id) else None
+    return {
+        "exception": exception,
+        "http_status": status,
+        "aws_code": code,
+        "message": message,
+        "request_id": request_id,
+    }
 
-    AWS includes the denied action, principal and resource in its service
-    message.  That evidence is exactly what an operator needs to correct a
-    bucket or role policy.  Credentials are never part of an SDK error body.
+
+def aws_permission_error_evidence(error: Exception, *, permission: str = "", resource: str = "") -> dict:
+    """Keep actionable denial facts without persisting arbitrary AWS text.
+
+    SDK errors may echo request parameters, including bearer material. The
+    checked permission/resource remain in their own report columns even when
+    the service's message does not follow a known authorization shape.
     """
     response = getattr(error, "response", {}) or {}
     metadata = response.get("ResponseMetadata", {}) if isinstance(response, dict) else {}
     detail = response.get("Error", {}) if isinstance(response, dict) else {}
-    return {
-        "exception": type(error).__name__,
-        "http_status": metadata.get("HTTPStatusCode") or getattr(error, "status_code", None),
-        "aws_code": detail.get("Code"),
-        "message": str(detail.get("Message") or str(error) or type(error).__name__)[:4000],
-        "request_id": metadata.get("RequestId") or metadata.get("RequestID"),
-    }
+    return bounded_aws_permission_evidence(
+        exception=type(error).__name__,
+        status=metadata.get("HTTPStatusCode") or getattr(error, "status_code", None),
+        raw_code=detail.get("Code"), raw_message=detail.get("Message"),
+        request_id=metadata.get("RequestId") or metadata.get("RequestID"),
+        permission=permission, resource=resource,
+    )
 
 
 def aws_permission_check(permission: str, resource: str, capability: str, probe) -> dict:
@@ -4052,7 +4090,7 @@ def aws_permission_check(permission: str, resource: str, capability: str, probe)
     except Exception as error:
         return {"capability": capability, "permission": permission, "resource": resource,
                 "method": "DIRECT_SAFE_PROBE", "status": "FAILED",
-                "evidence": aws_permission_error_evidence(error), "validated_at": validated_at}
+                "evidence": aws_permission_error_evidence(error, permission=permission, resource=resource), "validated_at": validated_at}
 
 
 def permission_restore_candidate(session: Session, source: Source) -> ObjectRecord | None:
@@ -4220,7 +4258,7 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
         except Exception as error:
             report["checks"].append({"capability": "Sessão da conexão AWS", "permission": "sts:AssumeRole",
                                      "resource": "—", "method": "DIRECT_SAFE_PROBE", "status": "FAILED",
-                                     "evidence": aws_permission_error_evidence(error)})
+                                     "evidence": aws_permission_error_evidence(error, permission="sts:AssumeRole")})
             return report
 
     bucket_arn = f"arn:aws:s3:::{source.s3_bucket}"
@@ -4329,7 +4367,7 @@ def project_connection_aws_permission_report(connection: AwsConnection, sources:
         report["checks"].append({"capability": "Assumir role de migração", "permission": "sts:AssumeRole",
                                  "resource": "—",
                                  "method": "DIRECT_SAFE_PROBE", "status": "FAILED",
-                                 "evidence": aws_permission_error_evidence(error)})
+                                 "evidence": aws_permission_error_evidence(error, permission="sts:AssumeRole")})
         return report, None, None, None
     control_bucket = source_control_bucket(reference_source, payload)
     control_arn = f"arn:aws:s3:::{control_bucket}"
@@ -11058,6 +11096,18 @@ def get_migration_project_aws_permissions_report(project_id: int,
         raise HTTPException(status_code=500, detail="Stored AWS permission report is unreadable") from error
     checks = [check for section in (report.get("connections") or []) + (report.get("sources") or [])
               for check in section.get("checks") or []]
+    for check in checks:
+        evidence = check.get("evidence")
+        if isinstance(evidence, dict) and "message" in evidence and "exception" in evidence:
+            # Old snapshots predate bounded AWS evidence. Sanitize on every
+            # read, including the JSON used by the browser's CSV export,
+            # without rewriting historical rows during this GET.
+            check["evidence"] = bounded_aws_permission_evidence(
+                exception=evidence.get("exception"), status=evidence.get("http_status"),
+                raw_code=evidence.get("aws_code"), raw_message=evidence.get("message"),
+                request_id=evidence.get("request_id"), permission=check.get("permission") or "",
+                resource=check.get("resource") or "",
+            )
     if any(check.get("status") not in {"PASSED", "FAILED", "UNKNOWN"} or
            (check.get("status") != "UNKNOWN" and not check.get("validated_at")) for check in checks):
         raise HTTPException(status_code=404, detail="The previous AWS permission report must be revalidated")
