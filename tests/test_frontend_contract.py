@@ -590,6 +590,10 @@ def test_login_page_waits_for_api_after_a_restart_network_failure():
     assert 'throw new Error("login-service-unavailable")' in script
     assert 'const ready = await waitForLoginApi()' in script
     assert 'response.status === 401 || response.ok' in script
+    assert 'currentSession = await fetch("/api/auth/me", {cache:"no-store"})' in script
+    assert 'if (currentSession.ok) { finishLogin(await currentSession.json()); return; }' in script
+    assert 'response = await sendLogin()' in script
+    assert 'Clique em Entrar novamente.' not in script
 
 
 def test_active_update_step_uses_spinner_instead_of_pulsing_dot():

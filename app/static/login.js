@@ -88,6 +88,13 @@
     }
     return false;
   };
+  const finishLogin = payload => {
+    if (payload.mfa_required) { mfaChallenge = payload.challenge_token; showMfa(); return; }
+    rememberCsrf(payload.csrf_token);
+    if (payload.must_change_password || payload.user?.must_change_password) showChangePassword();
+    else if (payload.mfa_enrollment_recommended) showMfaRecommendation();
+    else location.assign("/");
+  };
   form.addEventListener("submit", async event => {
     event.preventDefault(); event.stopImmediatePropagation();
     const button = form.querySelector('button[type="submit"]'); button.disabled = true; message().textContent = "";
@@ -110,24 +117,33 @@
         if (!response.ok) await responseError(response);
         showRecoveryCodes((await response.json()).recovery_codes); return;
       }
+      const credentials = JSON.stringify({username: form.username.value, password: form.password.value});
+      const sendLogin = () => fetch("/api/auth/login", {
+        method: "POST", headers: {"content-type": "application/json"}, body: credentials,
+      });
       let response;
       try {
-        response = await fetch("/api/auth/login", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({username: form.username.value, password: form.password.value})});
+        response = await sendLogin();
       } catch (_) {
-        throw new Error("login-service-unavailable");
-      }
-      if (!response.ok) await responseError(response);
-      const payload = await response.json();
-      if (payload.mfa_required) { mfaChallenge = payload.challenge_token; showMfa(); return; }
-      rememberCsrf(payload.csrf_token);
-      if (payload.must_change_password) showChangePassword(); else if (payload.mfa_enrollment_recommended) showMfaRecommendation(); else location.assign("/");
-    } catch (error) {
-      if (error.message === "login-service-unavailable") {
         message().textContent = portuguese ? "Raijin ainda está reiniciando. Aguardando o serviço de login…" : "Raijin is still restarting. Waiting for the sign-in service…";
         const ready = await waitForLoginApi();
-        message().textContent = ready
-          ? (portuguese ? "Serviço disponível. Clique em Entrar novamente." : "Service available. Click Sign in again.")
-          : (portuguese ? "O serviço de login ainda está indisponível. Tente novamente em instantes." : "The sign-in service is still unavailable. Try again shortly.");
+        if (!ready) throw new Error("login-service-unavailable");
+        // A lost response may still have created a valid session. Avoid a
+        // second credential submission when the first one actually succeeded.
+        let currentSession;
+        try { currentSession = await fetch("/api/auth/me", {cache:"no-store"}); }
+        catch (_) { throw new Error("login-service-unavailable"); }
+        if (currentSession.ok) { finishLogin(await currentSession.json()); return; }
+        if (currentSession.status !== 401) throw new Error("login-service-unavailable");
+        message().textContent = portuguese ? "Serviço disponível. Concluindo o login…" : "Service available. Completing sign-in…";
+        try { response = await sendLogin(); }
+        catch (_) { throw new Error("login-service-unavailable"); }
+      }
+      if (!response.ok) await responseError(response);
+      finishLogin(await response.json());
+    } catch (error) {
+      if (error.message === "login-service-unavailable") {
+        message().textContent = portuguese ? "O serviço de login ainda está indisponível. Tente novamente em instantes." : "The sign-in service is still unavailable. Try again shortly.";
       } else message().textContent = error.message === "password-mismatch"
         ? (portuguese ? "As senhas não coincidem." : "Passwords do not match.")
         : (error.message && error.message !== "request-failed" ? error.message
