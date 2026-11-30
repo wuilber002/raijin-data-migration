@@ -1424,7 +1424,13 @@ def test_console_phase_two_releases_hidden_realtime_work_and_bounds_api_reads():
     assert "timeoutError.code='API_READ_TIMEOUT'" in page
     assert "if(apiReadCache.get(requestPath)===cacheEntry)apiReadCache.delete(requestPath)" in page
     assert "const disconnect=()=>{if(!stream)return;stream.close();stream=null;window.raijinOperationalStream='paused'}" in page
-    assert "schedule({topics:['operations','sources','waves','queue','tasks','events','discovery']})" in page
+    assert "schedule({kind:'READY_SYNC',topics:['operations','sources','waves','queue','tasks','events','discovery']})" in page
+    assert "stream.addEventListener('ready',()=>{" in page
+    assert "pending.fullRefresh||!pending.sourceIds.size" in page
+    assert "if(change.kind==='RESYNC'||change.kind==='READY_SYNC')pending.fullRefresh=true" in page
+    assert "if(view==='migrations'&&sourceEditorOpen()){pending.deferred=true;return}" in page
+    assert "sourceRefresh.then(()=>loadSummary())" in page
+    assert "if(!sourceEditorOpen()&&pending.deferred)" in page
     assert "const sourceId=String(selectedSource||'');if(!sourceId)return;const d=await api(`/api/sources/${sourceId}/summary`);if(String(selectedSource||'')!==sourceId)return" in page
 
 

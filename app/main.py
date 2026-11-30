@@ -16,7 +16,7 @@ except ImportError:  # pragma: no cover - exercised only on Python < 3.11
         pass
 from typing import Generator
 from collections import deque
-from queue import Empty, Queue
+from queue import Empty, Full, Queue
 from threading import Event as ThreadEvent, Lock, Thread
 import asyncio
 import os
@@ -262,6 +262,7 @@ SessionLocal = sessionmaker(bind=engine)
 # to communicate exclusively through PostgreSQL.
 CONSOLE_CHANGE_NOTIFY_CHANNEL = "raijin_console_change"
 CONSOLE_SSE_HEARTBEAT_SECONDS = 15
+CONSOLE_FULL_REFRESH_TOPICS = ["operations", "sources", "waves", "queue", "tasks", "events", "discovery"]
 
 
 class ConsoleChangeBroadcaster:
@@ -283,18 +284,23 @@ class ConsoleChangeBroadcaster:
 
     def publish(self, change: dict) -> None:
         with self._lock:
-            subscribers = list(self._subscribers.values())
-        for subscriber in subscribers:
-            try:
-                subscriber.put_nowait(change)
-            except Exception:
-                # Keep the most recent invalidation when a disconnected or
-                # slow browser has filled its bounded queue.
+            for subscriber in self._subscribers.values():
                 try:
-                    subscriber.get_nowait()
                     subscriber.put_nowait(change)
-                except Exception:
-                    pass
+                except Full:
+                    # Individual hints may name different sources/topics. If
+                    # any are dropped, one broad invalidation is required to
+                    # recover a correct snapshot for the active view.
+                    while True:
+                        try:
+                            subscriber.get_nowait()
+                        except Empty:
+                            break
+                    subscriber.put_nowait({
+                        "kind": "RESYNC", "source_id": None, "wave_id": None,
+                        "migration_project_id": None,
+                        "topics": CONSOLE_FULL_REFRESH_TOPICS,
+                    })
 
 
 console_change_broadcaster = ConsoleChangeBroadcaster()

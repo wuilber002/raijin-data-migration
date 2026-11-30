@@ -1466,6 +1466,18 @@ def test_console_sse_change_hints_are_compact_and_fan_out_without_event_evidence
     assert subscriber.get_nowait() == payload
     broadcaster.unsubscribe(token)
 
+    token, subscriber = broadcaster.subscribe()
+    for source_id in range(64):
+        broadcaster.publish(main.console_change_payload(kind="TASK_UPDATED", source_id=source_id))
+    broadcaster.publish(main.console_change_payload(kind="DISCOVERY_COMPLETED", source_id=999))
+    overflow = subscriber.get_nowait()
+    assert overflow == {
+        "kind": "RESYNC", "source_id": None, "wave_id": None,
+        "migration_project_id": None, "topics": main.CONSOLE_FULL_REFRESH_TOPICS,
+    }
+    assert subscriber.empty()
+    broadcaster.unsubscribe(token)
+
     async def first_stream_frame():
         async def receive():
             return {"type": "http.request", "body": b"", "more_body": False}

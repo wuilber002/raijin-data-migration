@@ -16,9 +16,9 @@ HTTP existentes.
   qualquer snapshot operacional.
 - O PostgreSQL envia o aviso somente após o commit da transação (`pg_notify`).
   O processo web escuta o canal e replica a dica aos navegadores conectados.
-- Cada navegador possui fila limitada. Sob pressão, a dica mais antiga é
-  descartada em favor da mais recente; como os eventos invalidam estado, e não
-  transportam estado incremental, não há perda de correção.
+- Cada navegador possui fila limitada. Se ela transbordar, as dicas pendentes
+  são substituídas por uma única invalidação completa (`RESYNC`). Descartar
+  apenas a dica mais antiga poderia deixar um tópico ou source desatualizado.
 - Há comentário de keepalive a cada 15 segundos e os cabeçalhos impedem cache
   e buffering de proxy (`Cache-Control: no-cache, no-transform` e
   `X-Accel-Buffering: no`).
@@ -26,9 +26,13 @@ HTTP existentes.
 ## Comportamento da interface
 
 - Dicas próximas são agrupadas por 350 ms.
+- Cada conexão ou reconexão SSE dispara uma leitura agrupada do painel ativo.
+  O stream não armazena eventos para replay; esta leitura recupera mudanças
+  ocorridas enquanto o navegador ou o PostgreSQL estavam desconectados.
 - A interface limpa apenas seu cache curto de GET e recarrega somente o painel
   ativo afetado: dashboard, queue ou source selecionada em Migrações.
-- Um modal de edição de source aberto não é redesenhado pelo stream.
+- Um modal de edição de source aberto não é redesenhado pelo stream; avisos
+  recebidos nesse período ficam pendentes e o painel é sincronizado ao fechá-lo.
 - A atualização periódica de alertas e o refresh configurável da fila continuam
   como contingência para interrupção do SSE, reinício do PostgreSQL, proxy sem
   suporte a streaming ou navegador sem `EventSource`.
@@ -41,7 +45,8 @@ HTTP existentes.
    A interface deve atualizar o painel pertinente sem recarregar a página.
 3. Interrompa temporariamente o stream ou reinicie PostgreSQL: a console deve
    continuar utilizável e os refreshes de contingência devem preservar o
-   estado; após a reconexão, o stream volta automaticamente.
+   estado; após a reconexão, o stream volta automaticamente e sincroniza o
+   painel ativo sem aguardar o próximo evento.
 4. Nunca use o conteúdo do stream para investigação. A evidência durável está
    nos relatórios, eventos e no bundle de diagnóstico.
 
