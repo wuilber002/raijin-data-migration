@@ -743,8 +743,11 @@ def test_aws_connection_profiles_are_editable_from_settings():
     assert 'form="aws-connection-roles-form"' in page
     assert '<label class="aws-profile-active"><input id="aws-profile-active" type="checkbox"' in page
     assert '<span>Região ativa</span></label>' in page
-    assert '.aws-profile-active{display:inline-flex;align-items:center;' in page
+    assert '.aws-profile-active{display:flex;flex-wrap:nowrap;align-items:center;' in page
+    assert '.aws-profile-active span{display:block;flex:0 0 auto;white-space:nowrap}' in page
     assert 'class="aws-profile-control-bucket"' in page
+    assert 'class="aws-connection-profile-footer"' in page
+    assert 'class="aws-profile-inline-field aws-profile-region-field"' in page
 
 
 def test_intelligent_tiering_probe_shows_job_or_error_inside_permissions_modal():
