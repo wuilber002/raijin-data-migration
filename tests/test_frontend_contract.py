@@ -1478,7 +1478,9 @@ def test_console_shows_realtime_state_and_filters_project_scoped_changes():
     assert "setSyncState('connected')" in page
     assert "setSyncState('reconnecting')" in page
     assert "Promise.all(work).then(markSynced)" in page
-    assert "pending.projectIds.has(String(window.raijinSelectedProjectId||''))" in page
+    assert "!window.raijinSelectedProjectId||!pending.projectIds.size||pending.projectIds.has(String(window.raijinSelectedProjectId))" in page
+    assert "if(view==='queue'){if(!projectRelevant)return;" in page
+    assert "if(view==='dashboard'){if(projectRelevant)" in page
     assert "sourcesChanged&&projectRelevant?loadSources()" in page
 
 

@@ -1389,7 +1389,7 @@ const loadAwsConnectionsWithProfiles=loadAwsConnections;loadAwsConnections=async
     const pending={topics:new Set(),sourceIds:new Set(),projectIds:new Set(),fullRefresh:false,deferred:false};
     const activeView=()=>document.querySelector('.view.active')?.id?.replace('view-','')||'dashboard';
     const sourceEditorOpen=()=>!$('#source-modal')?.classList.contains('hidden');
-    const relevantToSelectedProject=()=>pending.fullRefresh||!pending.projectIds.size||pending.projectIds.has(String(window.raijinSelectedProjectId||''));
+    const relevantToSelectedProject=()=>pending.fullRefresh||!window.raijinSelectedProjectId||!pending.projectIds.size||pending.projectIds.has(String(window.raijinSelectedProjectId));
     const relevantToSelectedSource=()=>pending.fullRefresh||!pending.sourceIds.size||pending.sourceIds.has(String(selectedSource||''));
     const flush=()=>{
       refreshTimer=null;
@@ -1400,8 +1400,8 @@ const loadAwsConnectionsWithProfiles=loadAwsConnections;loadAwsConnections=async
       const topics=pending.topics,projectRelevant=relevantToSelectedProject(),relevant=projectRelevant&&relevantToSelectedSource();
       const queue=topics.has('queue'),discovery=topics.has('discovery'),tasks=topics.has('tasks'),sourcesChanged=topics.has('sources'),waves=topics.has('waves'),events=topics.has('events');
       pending.topics=new Set();pending.sourceIds=new Set();pending.projectIds=new Set();pending.fullRefresh=false;
-      if(view==='dashboard'){Promise.all([loadHealth(),loadDaily()]).then(markSynced).catch(()=>{});return}
-      if(view==='queue'){const work=[loadHealth(),loadDaily()];if(discovery)work.push(loadDiscoveryQueue());if(queue)work.push(loadFlightBoardAvailability());Promise.all(work).then(markSynced).catch(()=>{});return}
+      if(view==='dashboard'){if(projectRelevant)Promise.all([loadHealth(),loadDaily()]).then(markSynced).catch(()=>{});return}
+      if(view==='queue'){if(!projectRelevant)return;const work=[loadHealth(),loadDaily()];if(discovery)work.push(loadDiscoveryQueue());if(queue)work.push(loadFlightBoardAvailability());Promise.all(work).then(markSynced).catch(()=>{});return}
       if(view!=='migrations')return;
       const work=[];
       const sourceRefresh=sourcesChanged&&projectRelevant?loadSources():Promise.resolve();
