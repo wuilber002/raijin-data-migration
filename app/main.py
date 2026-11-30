@@ -10364,13 +10364,9 @@ def retry_migration_project_aws_permission_scope(project_id: int, payload: AwsPe
     return report
 
 
-def permission_preflight_wave_name(session: Session, source: Source) -> str:
-    sequence = 1
-    while True:
-        candidate = f"{source.name[:96].rstrip('-_') or 'source'}-permission-restore-{sequence:03d}"
-        if not session.scalar(select(Wave.id).where(Wave.source_id == source.id, Wave.name == candidate)):
-            return candidate
-        sequence += 1
+def permission_preflight_wave_name(source: Source) -> str:
+    """Stable, recognizable name for the one Batch certification per AWS connection."""
+    return f"aws-connection-{source.aws_connection_id}-batch-permission-certification"
 
 
 @app.post("/api/migration-projects/{project_id}/sources/{source_id}/restore-permission-test", status_code=201)
@@ -10392,22 +10388,28 @@ def start_restore_permission_test(project_id: int, source_id: int, payload: Rest
     if not source or source.migration_project_id != project.id or source.archived_at is not None:
         raise HTTPException(status_code=404, detail="Active source not found in this project")
     if source.aws_connection_id is not None:
-        existing = session.scalar(select(Wave.id).join(Source).where(
+        # Serialize certification creation per connection.  This makes a
+        # repeated click (or concurrent requests) reuse the same productive
+        # wave instead of creating one restore per request.
+        session.scalar(select(AwsConnection.id).where(
+            AwsConnection.id == source.aws_connection_id
+        ).with_for_update())
+        existing = session.scalar(select(Wave).join(Source).where(
             Source.migration_project_id == project.id,
             Source.aws_connection_id == source.aws_connection_id,
             Wave.planner_mode.in_(("PERMISSION_PREFLIGHT", "PERMISSION_OPERATIONAL")),
-            Wave.status != "FAILED",
-        ).limit(1))
+        ).order_by(Wave.id.desc()).limit(1))
         if existing is not None:
-            raise HTTPException(status_code=409, detail=(
-                "A real restore permission test already exists for this AWS connection; "
-                "review its wave report before creating another request"
-            ))
+            return {
+                "project_id": project.id, "source_id": existing.source_id, "wave_id": existing.id,
+                "wave_name": existing.name, "status": existing.status, "reused": True,
+                "message": "The existing operational Batch certification wave was reused for this AWS connection.",
+            }
     candidate = permission_restore_candidate(session, source)
     if not candidate:
         raise HTTPException(status_code=409, detail="No unassigned discovered object requiring restore is available for this source")
     wave = assign_wave(
-        session, source.id, permission_preflight_wave_name(session, source), max(1, int(candidate.size_bytes or 0)),
+        session, source.id, permission_preflight_wave_name(source), max(1, int(candidate.size_bytes or 0)),
         payload.restore_days, payload.restore_tier, [candidate], oversized=False,
         planner_mode="PERMISSION_OPERATIONAL", transfer_release_policy="AS_OBJECTS_AVAILABLE",
     )
@@ -10427,7 +10429,7 @@ def start_restore_permission_test(project_id: int, source_id: int, payload: Rest
         "storage_class": candidate.storage_class or "UNKNOWN", "restore_tier": payload.restore_tier,
         "restore_days": payload.restore_days,
         "retention_applies": str(candidate.storage_class or "").upper() != "INTELLIGENT_TIERING",
-        "status": wave.status,
+        "status": wave.status, "reused": False,
         "message": "Operational certification wave queued. Its Batch evidence, restore and later transfer will be reused by the normal migration.",
     }
 
