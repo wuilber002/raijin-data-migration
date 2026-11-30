@@ -9981,9 +9981,12 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
         selected_candidate = min(candidates, key=lambda item: (item[0].size_bytes, item[0].object_key)) if candidates else None
         connection_report["restore_test"] = (
             {"existing_wave_id": existing_restore_test.id, "wave_name": existing_restore_test.name,
-             "source_id": existing_restore_test.source_id, "status": existing_restore_test.status}
+             "source_id": existing_restore_test.source_id,
+             "source_name": existing_restore_test.source.name,
+             "status": existing_restore_test.status}
             if existing_restore_test else (
-                {**permission_restore_candidate_summary(session, selected_candidate[1]), "source_id": selected_candidate[1].id}
+                {**permission_restore_candidate_summary(session, selected_candidate[1]),
+                 "source_id": selected_candidate[1].id, "source_name": selected_candidate[1].name}
                 if selected_candidate else None
             )
         )
@@ -10297,7 +10300,8 @@ def get_migration_project_aws_permissions_report(project_id: int,
         if wave is not None:
             connection_report["restore_test"] = {
                 "existing_wave_id": wave.id, "wave_name": wave.name,
-                "source_id": wave.source_id, "status": wave.status,
+                "source_id": wave.source_id, "source_name": wave.source.name,
+                "status": wave.status,
             }
     return report
 
@@ -10402,7 +10406,8 @@ def start_restore_permission_test(project_id: int, source_id: int, payload: Rest
         if existing is not None:
             return {
                 "project_id": project.id, "source_id": existing.source_id, "wave_id": existing.id,
-                "wave_name": existing.name, "status": existing.status, "reused": True,
+                "source_name": existing.source.name, "wave_name": existing.name,
+                "status": existing.status, "reused": True,
                 "message": "The existing operational Batch certification wave was reused for this AWS connection.",
             }
     candidate = permission_restore_candidate(session, source)
@@ -10425,6 +10430,7 @@ def start_restore_permission_test(project_id: int, source_id: int, payload: Rest
     session.commit()
     return {
         "project_id": project.id, "source_id": source.id, "wave_id": wave.id, "wave_name": wave.name,
+        "source_name": source.name,
         "object_id": candidate.id, "object_key": candidate.object_key, "size_bytes": int(candidate.size_bytes or 0),
         "storage_class": candidate.storage_class or "UNKNOWN", "restore_tier": payload.restore_tier,
         "restore_days": payload.restore_days,
