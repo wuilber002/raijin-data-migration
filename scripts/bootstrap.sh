@@ -362,6 +362,7 @@ systemctl enable --now raijin-update-request.timer
 
 install -m 0750 "$install_root/scripts/backup-postgres.sh" /usr/local/sbin/raijin-backup-postgres
 install -m 0750 "$install_root/scripts/restore-postgres.sh" /usr/local/sbin/raijin-restore-postgres
+install -m 0750 "$install_root/scripts/verify-postgres-backup.sh" /usr/local/sbin/raijin-verify-postgres-backup
 cat >/etc/systemd/system/raijin-backup-postgres.service <<'EOF'
 [Unit]
 Description=Local PostgreSQL backup for S3 to OCI migration platform

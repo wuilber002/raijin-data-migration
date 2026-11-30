@@ -1,5 +1,6 @@
 import importlib.util
 import os
+import subprocess
 from pathlib import Path
 
 
@@ -68,3 +69,22 @@ def test_host_collects_current_database_size_without_blocking_status_on_failure(
     assert "size_multiplier_percent / 100 + minimum_free_bytes" in backup
     assert "backupHeadroomAlert(platform)" in page
     assert "Margem baixa para o próximo backup PostgreSQL" in page
+
+
+def test_isolated_restore_verifier_never_targets_the_production_database():
+    script = SCRIPT.parent / "verify-postgres-backup.sh"
+    source = script.read_text(encoding="utf-8")
+    recovery = (SCRIPT.parent / "restore-postgres.sh").read_text(encoding="utf-8")
+    bootstrap = (SCRIPT.parent / "bootstrap.sh").read_text(encoding="utf-8")
+    subprocess.run(["bash", "-n", str(script)], check=True)
+    assert 'scratch_db="raijin_verify_' in source
+    assert 'createdb -U migration -O migration "$scratch_db"' in source
+    assert 'pg_restore -U migration -d "$scratch_db"' in source
+    assert 'dropdb -U migration --force "$scratch_db"' in source
+    assert 'pg_restore -U migration -d migration' not in source
+    assert 'dropdb -U migration --force migration' not in source
+    assert 'trap cleanup EXIT' in source
+    assert 'available_bytes < required_bytes' in source
+    assert '/run/lock/raijin-postgres-restore.lock' in source
+    assert '/run/lock/raijin-postgres-restore.lock' in recovery
+    assert 'raijin-verify-postgres-backup' in bootstrap

@@ -42,6 +42,11 @@ backup_file_real=$(realpath "$backup_file")
   exit 2
 }
 
+# An isolated verification can be consuming disk/WAL on this same cluster.
+# Never replace the production database while it is running.
+exec 9>/run/lock/raijin-postgres-restore.lock
+flock -n 9 || { echo "Another PostgreSQL restore or verification is running" >&2; exit 1; }
+
 if [[ "$(podman inspect --format '{{.State.Running}}' raijin-postgres 2>/dev/null || true)" != true ]]; then
   echo "The PostgreSQL container must be running before a logical restore." >&2
   echo "Start raijin-data-migration.service first, then retry this command." >&2
