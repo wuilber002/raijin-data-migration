@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ParamValidationError
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
@@ -128,6 +128,55 @@ def test_real_discovery_entrypoint_persists_headobject_archive_evidence(tmp_path
         assert job.state == main.TaskState.SUCCEEDED
         assert job.checkpoint_objects_observed == 1
         assert calls == [{"Bucket": "general-prd-misc", "Key": "archived-object"}]
+
+
+def test_probe_reports_missing_migration_role_before_calling_sts(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'worker-missing-role.db'}")
+    main.Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, expire_on_commit=False)
+    monkeypatch.setattr(discovery_execution, "SessionLocal", Session)
+    monkeypatch.setattr(discovery_execution, "runtime_settings", lambda _session: SimpleNamespace(task_lease_seconds=300))
+    monkeypatch.setattr(discovery_execution, "event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(real_worker, "event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(real_worker, "connection_values", lambda _connection: {
+        "aws_account_id": "123456789012",
+        "bootstrap_access_key_id": "test-access-key",
+        "bootstrap_secret_access_key": "test-secret-key",
+    })
+    with Session() as session:
+        project = main.MigrationProject(id=1, name="Archive search")
+        connection = main.AwsConnection(id=1, label="Bioinfo", secret_ocid="ocid1.vaultsecret.oc1..probe",
+                                        aws_account_id="123456789012", default_region="us-east-1",
+                                        control_bucket="control-bucket")
+        source = main.Source(id=5, name="general-prd-misc", s3_bucket="general-prd-misc",
+                             aws_region="us-east-1", destination_bucket="destination-bucket",
+                             migration_project=project, aws_connection=connection, status="DISCOVERED")
+        session.add_all([source, main.ObjectRecord(
+            id=1, source=source, object_key="archived-object", size_bytes=42,
+            storage_class="INTELLIGENT_TIERING", state=main.ObjectState.DISCOVERED,
+            is_current_revision=True,
+        ), main.DiscoveryJob(id=87, source=source, mode="INTELLIGENT_TIERING_ARCHIVE_PROBE")])
+        session.commit()
+
+    discovery_execution.run_once()
+
+    with Session() as session:
+        job = session.get(main.DiscoveryJob, 87)
+        assert job.state == main.TaskState.FAILED
+        assert "migration_role_arn is not configured" in job.error
+        assert session.get(main.Source, 5).status == "DISCOVERED"
+
+
+@pytest.mark.parametrize("report,expected", [
+    ('Invalid length for parameter RoleArn, value: 0, valid min length: 20', 'Invalid length for parameter RoleArn'),
+    ('Invalid type for parameter Key, value: secret-object-key, type: str', 'Invalid type for parameter Key'),
+    ('Missing required parameter in input: "Bucket"', 'Missing required parameter Bucket'),
+])
+def test_botocore_parameter_error_reports_field_without_values(report, expected):
+    summary = real_worker.actionable_aws_error_summary(ParamValidationError(report=report))
+    assert expected in summary
+    assert "secret-object-key" not in summary
+    assert "value:" not in summary
 
 
 def test_archive_probe_rejects_worker_without_capability(tmp_path, monkeypatch):

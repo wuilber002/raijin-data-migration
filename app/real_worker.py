@@ -33,7 +33,7 @@ import boto3
 import oci
 from botocore.config import Config
 from botocore.credentials import RefreshableCredentials
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ParamValidationError
 from botocore.session import get_session as get_botocore_session
 from sqlalchemy import and_, case, delete, func, or_, select, update
 
@@ -41,7 +41,7 @@ from app.duration_format import format_duration
 from app.oci_runtime import resolve_object_storage_namespace
 from app.main import (
     AwsConnection, DiscoveryJob, Event, MigrationProject, MultipartCheckpointPart, ObjectRecord, ObjectState, RestoreAttempt, RestoreObjectResult, SessionLocal, Source, Task, TaskState, TransferAutoscaleState, TransferDispatchBatch, TransferLaneMeasurement, TransferLaneSegment, RuntimeLaneControlState, RuntimeLaneMeasurement, TransferQueueItem, TransferQueueState, merge_discovery_rows, refresh_source_inventory_size_cache, source_key_in_scope, source_prefix_values,
-    DynamicPipelineRun, RAIJU_MIN_WORKERS, TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE, Wave, capture_source_completion_estimate, cloud_backend, complete_project_transfer_drain_if_idle, continuous_transfer_drain_requested, enqueue_available_transfer_objects, mark_restore_reapproval_required, materialize_dynamic_pipeline_horizon, normalized_archive_status, object_destination_key, object_requires_restore, parse_aws_connection_payload, publish_console_change_hint, read_oci_runtime_config, reconcile_archived_source_work, refresh_dynamic_pipeline_run, refresh_due_global_aws_pricing, refresh_transfer_queue_priorities, release_dynamic_restore_horizon, replan_dynamic_pipeline, resolve_destination_object_key, restore_availability_poll_delay_seconds, restore_result_diagnostics, runtime_context, runtime_settings, select_global_transfer_lane_candidate, transfer_priority, utcnow,
+    DynamicPipelineRun, RAIJU_MIN_WORKERS, TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE, Wave, capture_source_completion_estimate, cloud_backend, complete_project_transfer_drain_if_idle, connection_role_arn, continuous_transfer_drain_requested, enqueue_available_transfer_objects, mark_restore_reapproval_required, materialize_dynamic_pipeline_horizon, normalized_archive_status, object_destination_key, object_requires_restore, parse_aws_connection_payload, publish_console_change_hint, read_oci_runtime_config, reconcile_archived_source_work, refresh_dynamic_pipeline_run, refresh_due_global_aws_pricing, refresh_transfer_queue_priorities, release_dynamic_restore_horizon, replan_dynamic_pipeline, resolve_destination_object_key, restore_availability_poll_delay_seconds, restore_result_diagnostics, runtime_context, runtime_settings, select_global_transfer_lane_candidate, transfer_priority, utcnow,
 )
 
 # Raiju is the operational worker identity.  Raikou is the separate governance
@@ -676,6 +676,18 @@ def actionable_aws_error_summary(error: Exception) -> str:
     operation = str(getattr(error, "operation_name", "") or "").strip()
     context = " ".join(str(value) for value in (status, code, operation) if value)
     summary = f"{type(error).__name__}{f' ({context})' if context else ''}"
+    if isinstance(error, RuntimeError) and re.fullmatch(
+        r"AWS connection .+ has no configured MIGRATION role", str(error)
+    ):
+        return "AWS connection migration_role_arn is not configured; configure its roles before retrying"
+    if isinstance(error, ParamValidationError):
+        # Botocore's report may contain object keys or supplied values. Expose
+        # only the parameter name and failure kind, never the raw report.
+        report = str(getattr(error, "kwargs", {}).get("report", ""))
+        match = re.search(r"(Missing required parameter|Invalid (?:type|length) for parameter)\s*(?:in input:\s*)?[\"']?([A-Za-z][A-Za-z0-9_.]*)", report)
+        if match:
+            return f"{summary}: {match.group(1)} {match.group(2)}"
+        return summary
     message = str(detail.get("Message") or "").strip()
     if not message:
         return summary
@@ -761,7 +773,7 @@ def aws_operation_config(source: Source, settings) -> dict[str, str]:
     # and the control bucket on the immutable regional profile selected by the
     # source. Legacy payloads remain supported during the one-time rollout.
     region = source.aws_connection_region
-    migration_role = connection.migration_role_arn or values.get("migration_role_arn", "")
+    migration_role = connection_role_arn(connection, values, "MIGRATION")
     batch_role = connection.batch_operations_role_arn or values.get("batch_operations_role_arn", "")
     control_bucket = (region.control_bucket if region else connection.control_bucket) or values.get("control_bucket", "")
     return {
