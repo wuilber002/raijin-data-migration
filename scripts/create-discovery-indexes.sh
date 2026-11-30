@@ -18,5 +18,7 @@ run_index() {
 
 run_index 'CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_objects_source_key_id ON objects (source_id, object_key, id)'
 run_index 'CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_objects_source_state_key_id ON objects (source_id, state, object_key, id)'
+run_index 'CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_objects_source_class_key_id ON objects (source_id, storage_class, object_key, id)'
+run_index "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_objects_it_archive_key_id ON objects (source_id, archive_status, object_key, id) WHERE is_current_revision = true AND storage_class = 'INTELLIGENT_TIERING'"
 
 echo 'Discovery indexes are ready.'

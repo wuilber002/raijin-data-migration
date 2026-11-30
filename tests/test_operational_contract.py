@@ -2920,6 +2920,63 @@ def test_inventory_etag_returns_not_modified_and_changes_with_object_state():
         assert current["items"][0]["state"] == ObjectState.RESTORED
 
 
+def test_inventory_filters_are_scoped_and_keep_literal_prefix_with_keyset_navigation():
+    import app.main as main
+    from fastapi.responses import Response
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        source = Source(name="filtered-inventory", s3_bucket="bucket", aws_region="us-east-1",
+                        destination_bucket="destination")
+        session.add(source)
+        session.flush()
+        session.add_all([
+            ObjectRecord(source_id=source.id, object_key="data_%/archived", size_bytes=2 * 1048576,
+                         storage_class="INTELLIGENT_TIERING", archive_status="ARCHIVE_ACCESS",
+                         state=ObjectState.DISCOVERED, is_current_revision=True),
+            ObjectRecord(source_id=source.id, object_key="data_%/unknown", size_bytes=3 * 1048576,
+                         storage_class="INTELLIGENT_TIERING", state=ObjectState.DISCOVERED,
+                         is_current_revision=True),
+            ObjectRecord(source_id=source.id, object_key="data_X/normal", size_bytes=1048576,
+                         storage_class="STANDARD", state=ObjectState.VERIFIED,
+                         is_current_revision=True),
+        ])
+        session.commit()
+
+        def read(**filters):
+            return main.list_inventory(source.id, request=SimpleNamespace(headers={}), response=Response(),
+                                       limit=1, offset=0, after_key="", after_id=0, search="",
+                                       session=session, **filters)
+
+        first = read(prefix="data_%/", storage_class="INTELLIGENT_TIERING",
+                     state="DISCOVERED", min_size_bytes=2 * 1048576)
+        assert first["total"] == 2 and first["items"][0]["archive_status"] == "ARCHIVE_ACCESS"
+        assert first["next_cursor"] is not None
+        next_page = main.list_inventory(source.id, request=SimpleNamespace(headers={}), response=Response(),
+                                        limit=1, offset=0, after_key=first["next_cursor"]["object_key"],
+                                        after_id=first["next_cursor"]["id"], search="", prefix="data_%/",
+                                        session=session)
+        assert [item["key"] for item in next_page["items"]] == ["data_%/unknown"]
+        assert [item["key"] for item in read(archive_status="UNOBSERVED")["items"]] == ["data_%/unknown"]
+        assert [item["key"] for item in read(archive_status="ARCHIVE_ACCESS")["items"]] == ["data_%/archived"]
+        assert [item["key"] for item in read(max_size_bytes=1048576)["items"]] == ["data_X/normal"]
+        with pytest.raises(HTTPException) as invalid:
+            read(state="NOT_A_STATE")
+        assert invalid.value.status_code == 422
+        with pytest.raises(HTTPException) as oversized:
+            read(min_size_bytes=2**63)
+        assert oversized.value.status_code == 422
+
+
+def test_inventory_class_and_archive_indexes_have_an_online_upgrade_path():
+    indexes = {index.name for index in ObjectRecord.__table__.indexes}
+    script = Path("scripts/create-discovery-indexes.sh").read_text(encoding="utf-8")
+    for name in ("ix_objects_source_class_key_id", "ix_objects_it_archive_key_id"):
+        assert name in indexes
+        assert f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {name}" in script
+
+
 def test_wave_list_etag_tracks_operational_status_and_preserves_internal_call():
     import app.main as main
     from fastapi.responses import Response

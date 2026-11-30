@@ -723,6 +723,9 @@ class ObjectRecord(Base):
     __table_args__ = (
         Index("ix_objects_source_key_id", "source_id", "object_key", "id"),
         Index("ix_objects_source_state_key_id", "source_id", "state", "object_key", "id"),
+        Index("ix_objects_source_class_key_id", "source_id", "storage_class", "object_key", "id"),
+        Index("ix_objects_it_archive_key_id", "source_id", "archive_status", "object_key", "id",
+              postgresql_where=text("is_current_revision = true AND storage_class = 'INTELLIGENT_TIERING'")),
         Index("ix_objects_source_destination_key_id", "source_id", "destination_object_key", "id"),
     )
 
@@ -13544,6 +13547,9 @@ def list_inventory(source_id: int, request: FastAPIRequest, response: Response,
                    after_key: str = Query(default="", max_length=2048),
                    after_id: int = Query(default=0, ge=0),
                    search: str = Query(default="", max_length=512),
+                   prefix: str = "", storage_class: str = "", state: str = "",
+                   archive_status: str = "", min_size_bytes: int = 0,
+                   max_size_bytes: int = 0,
                    session: Session = Depends(get_session)) -> dict | None:
     """Read inventory with keyset pagination when a cursor is supplied.
 
@@ -13554,6 +13560,33 @@ def list_inventory(source_id: int, request: FastAPIRequest, response: Response,
     source_or_404(session, source_id)
     limit = min(max(limit, 1), 1000)
     filters = [ObjectRecord.source_id == source_id, ObjectRecord.is_current_revision.is_(True)]
+    prefix = prefix.strip()
+    storage_class = storage_class.strip().upper()
+    state = state.strip().upper()
+    archive_status = archive_status.strip().upper()
+    if len(prefix) > 1024 or len(storage_class) > 64 or state not in {"", *(item.value for item in ObjectState)}:
+        raise HTTPException(status_code=422, detail="Invalid inventory filter")
+    if archive_status not in {"", "UNOBSERVED", *INTELLIGENT_TIERING_ARCHIVE_STATUSES}:
+        raise HTTPException(status_code=422, detail="Invalid archive status filter")
+    if (min_size_bytes < 0 or max_size_bytes < 0 or min_size_bytes > 2**63 - 1
+            or max_size_bytes > 2**63 - 1 or (max_size_bytes and min_size_bytes > max_size_bytes)):
+        raise HTTPException(status_code=422, detail="Invalid inventory size range")
+    if prefix:
+        literal_prefix = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        filters.append(ObjectRecord.object_key.like(f"{literal_prefix}%", escape="\\"))
+    if storage_class:
+        filters.append(ObjectRecord.storage_class == storage_class)
+    if state:
+        filters.append(ObjectRecord.state == state)
+    if archive_status == "UNOBSERVED":
+        filters.extend((ObjectRecord.storage_class == "INTELLIGENT_TIERING",
+                        ObjectRecord.archive_status.is_(None)))
+    elif archive_status:
+        filters.append(ObjectRecord.archive_status == archive_status)
+    if min_size_bytes:
+        filters.append(ObjectRecord.size_bytes >= min_size_bytes)
+    if max_size_bytes:
+        filters.append(ObjectRecord.size_bytes <= max_size_bytes)
     if search.strip():
         filters.append(ObjectRecord.object_key.ilike(f"%{search.strip()}%"))
     use_cursor = bool(after_key)
@@ -13576,10 +13609,13 @@ def list_inventory(source_id: int, request: FastAPIRequest, response: Response,
     total = None if use_cursor else session.scalar(select(func.count(ObjectRecord.id)).where(*filters)) or 0
     payload = {"items": [{"id": obj.id, "key": obj.object_key,
                        "destination_key": object_destination_key(obj), "version_id": obj.version_id,
-                       "size_bytes": obj.size_bytes, "storage_class": obj.storage_class, "state": obj.state,
+                       "size_bytes": obj.size_bytes, "storage_class": obj.storage_class,
+                       "archive_status": obj.archive_status, "state": obj.state,
                        "last_modified": obj.last_modified, "etag": obj.etag, "wave_id": obj.wave_id} for obj in rows],
             "limit": limit, "offset": offset, "total": total, "next_cursor": next_cursor,
-            "search": search.strip()}
+            "search": search.strip(), "prefix": prefix, "storage_class": storage_class,
+            "state": state, "archive_status": archive_status,
+            "min_size_bytes": min_size_bytes, "max_size_bytes": max_size_bytes}
     # The ETag reflects the exact visible page, including object state. It is
     # computed after the bounded keyset read, so a changed transfer/restore
     # row cannot be hidden by a coarse source-level timestamp.

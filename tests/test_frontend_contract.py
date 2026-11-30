@@ -34,6 +34,16 @@ def test_inventory_reuses_conditional_get_and_skips_unchanged_render():
     assert "inventoryRenderedData=null;inventoryRenderedPath=''" in page
 
 
+def test_inventory_filters_use_bounded_keyset_query_and_explain_archive_observation():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    for field in ("inventory-prefix", "inventory-storage-class", "inventory-state",
+                  "inventory-archive-status", "inventory-min-size", "inventory-max-size"):
+        assert f'id="{field}"' in page
+    assert "new URLSearchParams({limit:String(pageSize),search,prefix:" in page
+    assert "if(inventoryCursor){query.set('after_key'" in page
+    assert "x.storage_class==='INTELLIGENT_TIERING'?'Não observado':'—'" in page
+
+
 def test_wave_list_discards_responses_from_an_obsolete_source_or_view():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "function cancelWaveListRead(){waveListRequestController?.abort()" in page
