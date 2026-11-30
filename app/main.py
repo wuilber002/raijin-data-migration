@@ -9983,11 +9983,19 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
             {"existing_wave_id": existing_restore_test.id, "wave_name": existing_restore_test.name,
              "source_id": existing_restore_test.source_id,
              "source_name": existing_restore_test.source.name,
+             "eligible": True,
              "status": existing_restore_test.status}
             if existing_restore_test else (
                 {**permission_restore_candidate_summary(session, selected_candidate[1]),
-                 "source_id": selected_candidate[1].id, "source_name": selected_candidate[1].name}
-                if selected_candidate else None
+                 "source_id": selected_candidate[1].id, "source_name": selected_candidate[1].name,
+                 "eligible": True}
+                if selected_candidate else {
+                    "source_id": None, "source_name": None, "eligible": False,
+                    "reason": (
+                        "Nenhum objeto descoberto, desatribuído e comprovadamente arquivado está disponível "
+                        "nesta conexão para criar a certificação real de restore."
+                    ),
+                }
             )
         )
         certified = session.scalar(select(Event).where(
@@ -10301,7 +10309,7 @@ def get_migration_project_aws_permissions_report(project_id: int,
             connection_report["restore_test"] = {
                 "existing_wave_id": wave.id, "wave_name": wave.name,
                 "source_id": wave.source_id, "source_name": wave.source.name,
-                "status": wave.status,
+                "eligible": True, "status": wave.status,
             }
     return report
 
@@ -10412,7 +10420,12 @@ def start_restore_permission_test(project_id: int, source_id: int, payload: Rest
             }
     candidate = permission_restore_candidate(session, source)
     if not candidate:
-        raise HTTPException(status_code=409, detail="No unassigned discovered object requiring restore is available for this source")
+        raise HTTPException(
+            status_code=409,
+            detail=(f"A source '{source.name}' não possui objeto descoberto, desatribuído e comprovadamente "
+                    "arquivado para criar a certificação real de restore. Execute novo discovery e, para "
+                    "Intelligent-Tiering, uma observação Deep Audit antes de tentar novamente."),
+        )
     wave = assign_wave(
         session, source.id, permission_preflight_wave_name(source), max(1, int(candidate.size_bytes or 0)),
         payload.restore_days, payload.restore_tier, [candidate], oversized=False,
