@@ -1126,9 +1126,47 @@
     query("#console-log-download").addEventListener("click", () => { window.location.assign("/api/admin/application-logs/download"); });
     window.raijinLoadApplicationLogs = () => loadApplicationLogs().catch(error => { query("#console-log-status").textContent = error.message; });
     const diagnosticStatus = query("#console-diagnostic-bundle-status"), diagnosticButton = query("#console-diagnostic-bundle"), diagnosticParForm = query("#console-diagnostic-par-form"), diagnosticParInput = query("#console-diagnostic-par"), diagnosticParPrefixInput = query("#console-diagnostic-par-prefix");
+    const diagnosticParModal = document.createElement("section");
+    diagnosticParModal.id = "console-diagnostic-par-modal";
+    diagnosticParModal.className = "modal hidden";
+    diagnosticParModal.setAttribute("role", "dialog");
+    diagnosticParModal.setAttribute("aria-modal", "true");
+    diagnosticParModal.setAttribute("aria-labelledby", "console-diagnostic-par-title");
+    diagnosticParModal.innerHTML = `<div class="modal-panel console-profile-panel console-diagnostic-par-panel"><div class="modal-header"><h2 id="console-diagnostic-par-title">Renovar PAR do bundle de diagnóstico</h2><button type="button" class="secondary" data-close-diagnostic-par>Fechar</button></div><p id="console-diagnostic-par-reason" class="hint"></p></div>`;
+    diagnosticParForm.classList.remove("hidden");
+    diagnosticParModal.querySelector(".modal-panel").append(diagnosticParForm);
+    document.body.append(diagnosticParModal);
+    let pendingDiagnosticInterval = null;
+    const closeDiagnosticParModal = () => {
+      if (window.closeModal) window.closeModal("#console-diagnostic-par-modal");
+      else diagnosticParModal.classList.add("hidden");
+    };
+    diagnosticParModal.querySelector("[data-close-diagnostic-par]").addEventListener("click", closeDiagnosticParModal);
+    const openDiagnosticParModal = reason => {
+      diagnosticParModal.querySelector("#console-diagnostic-par-reason").textContent = reason;
+      if (window.openModal) window.openModal("#console-diagnostic-par-modal");
+      else diagnosticParModal.classList.remove("hidden");
+      diagnosticParInput.focus();
+    };
+    const parMustBeRenewed = error => error.status === 428 ||
+      ((error.status === 422 || error.status === 502) && /\bPAR\b/i.test(error.message));
+    const uploadDiagnosticBundle = async interval => {
+      diagnosticStatus.textContent = "Logs coletados. Validando PAR e enviando o bundle de diagnóstico…";
+      try {
+        const result = await apiCall("/api/admin/diagnostic-bundle", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify(interval)});
+        diagnosticStatus.textContent = `Bundle enviado: ${result.object_name} · ${result.size_bytes} bytes · logs completos: ${result.application_log_bytes} bytes · SHA-256 ${result.sha256}`;
+        pendingDiagnosticInterval = null;
+        closeDiagnosticParModal();
+      } catch (error) {
+        diagnosticStatus.textContent = error.message;
+        if (parMustBeRenewed(error)) openDiagnosticParModal(`A PAR atual não permite enviar o bundle. ${error.message} Informe uma nova PAR para tentar novamente.`);
+        else if (error.status === 409) pendingDiagnosticInterval = null;
+        throw error;
+      }
+    };
     const requestDiagnosticBundle = async () => {
       diagnosticButton.disabled = true;
-      let uploadStarted = false;
+      pendingDiagnosticInterval = null;
       try {
         const hours = Number(query("#console-diagnostic-period").value);
         const end = new Date(), start = new Date(end.getTime() - hours * 3600_000);
@@ -1142,20 +1180,16 @@
           if (state.status !== "SUCCEEDED" || !state.full_export || state.truncated || new Date(state.from).getTime() !== start.getTime() || new Date(state.until).getTime() !== end.getTime()) throw new Error(!state.full_export ? "O coletor de logs do host não suporta bundles completos. Atualize a plataforma e tente novamente." : (state.message || "A coleta completa de logs não foi concluída."));
           break;
         }
-        diagnosticStatus.textContent = "Logs coletados. Validando PAR e enviando o bundle de diagnóstico…";
-        uploadStarted = true;
-        const result = await apiCall("/api/admin/diagnostic-bundle", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify(interval)});
-        diagnosticStatus.textContent = `Bundle enviado: ${result.object_name} · ${result.size_bytes} bytes · logs completos: ${result.application_log_bytes} bytes · SHA-256 ${result.sha256}`;
-        diagnosticParForm.classList.add("hidden");
+        pendingDiagnosticInterval = interval;
+        await uploadDiagnosticBundle(interval);
       } catch (error) {
         diagnosticStatus.textContent = error.message;
-        if (uploadStarted && /PAR OCI|PAR |prefixo/i.test(error.message)) { diagnosticParForm.classList.remove("hidden"); diagnosticParInput.focus(); }
       } finally { diagnosticButton.disabled = false; }
     };
     diagnosticButton.addEventListener("click", async () => {
       try {
         const state = await apiCall("/api/admin/diagnostic-bundle");
-        if (!state.configured) { diagnosticStatus.textContent = "Informe uma PAR OCI para o prefixo dedicado de diagnósticos."; diagnosticParForm.classList.remove("hidden"); diagnosticParInput.focus(); return; }
+        if (!state.configured) { openDiagnosticParModal("Informe uma PAR OCI de leitura e escrita para o prefixo dedicado de diagnósticos. Após salvar, a coleta e o envio começarão automaticamente."); return; }
         await requestDiagnosticBundle();
       } catch (error) { diagnosticStatus.textContent = error.message; }
     });
@@ -1166,8 +1200,15 @@
         await apiCall("/api/admin/diagnostic-bundle/par", {method:"PUT", headers:{"content-type":"application/json"}, body:JSON.stringify({par_url:diagnosticParInput.value,prefix:diagnosticParPrefixInput.value})});
         diagnosticParInput.value = "";
         diagnosticParPrefixInput.value = "";
-        await requestDiagnosticBundle();
-      } catch (error) { diagnosticStatus.textContent = error.message; }
+        closeDiagnosticParModal();
+        if (pendingDiagnosticInterval) await uploadDiagnosticBundle(pendingDiagnosticInterval);
+        else await requestDiagnosticBundle();
+      } catch (error) {
+        diagnosticStatus.textContent = error.message;
+        if (!diagnosticParModal.classList.contains("hidden")) diagnosticParModal.querySelector("#console-diagnostic-par-reason").textContent = error.message;
+        else if (parMustBeRenewed(error)) openDiagnosticParModal(error.message);
+        else if (error.status === 409) await requestDiagnosticBundle();
+      }
       finally { submit.disabled = false; }
     });
     createUserModal.querySelector("#console-create-user").addEventListener("submit", async event => {

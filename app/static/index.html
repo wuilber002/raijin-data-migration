@@ -22,6 +22,11 @@
     /* Align action buttons with the bottom edge of the labeled inputs. */
     #console-application-logs-section > .row,
     #console-diagnostic-par-form{align-items:flex-end}
+    #console-diagnostic-par-modal .console-diagnostic-par-panel{width:min(660px,calc(100vw - 2rem))}
+    #console-diagnostic-par-modal #console-diagnostic-par-reason{line-height:1.45}
+    #console-diagnostic-par-modal #console-diagnostic-par-form{display:grid;grid-template-columns:1fr;gap:.8rem;margin-top:1rem}
+    #console-diagnostic-par-modal #console-diagnostic-par-form > *{min-width:0;width:100%}
+    #console-diagnostic-par-modal #console-diagnostic-par-form button{justify-self:end;width:auto}
     #console-application-logs-section > .row select,
     #console-application-logs-section > .row input,
     #console-application-logs-section > .row button,

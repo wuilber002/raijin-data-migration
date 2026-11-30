@@ -761,6 +761,12 @@ def test_console_application_logs_support_periods_and_download():
     assert "/api/admin/diagnostic-bundle" in script
     assert "PAR OCI para pasta (leitura e escrita)" in script
     assert "Prefixo da PAR" in script
+    assert 'diagnosticParModal.id = "console-diagnostic-par-modal"' in script
+    assert 'diagnosticParModal.querySelector(".modal-panel").append(diagnosticParForm)' in script
+    assert 'if (!state.configured) { openDiagnosticParModal(' in script
+    assert 'if (pendingDiagnosticInterval) await uploadDiagnosticBundle(pendingDiagnosticInterval)' in script
+    assert 'else await requestDiagnosticBundle()' in script
+    assert '#console-diagnostic-par-modal #console-diagnostic-par-form{display:grid' in page
 
 
 def test_console_disables_dynamic_migration_mutations_for_viewers():
