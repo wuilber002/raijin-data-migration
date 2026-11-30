@@ -1950,6 +1950,8 @@ def test_import_pipeline_recovery_action_is_visible_in_history():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "run.planner_version!=='v5-import-list'" in page
     assert "button.textContent='Reassimilar pipeline'" in page
+    assert "cell.querySelector('[data-pipeline-recovery-run-id]')" in page
+    assert "button.dataset.pipelineRecoveryRunId=String(run.id)" in page
     assert "#pipeline-history th:last-child,#pipeline-history td:last-child{display:none}" not in page
     assert "#pipeline-history{overflow-x:auto}" in page
 

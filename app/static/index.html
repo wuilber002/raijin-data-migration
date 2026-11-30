@@ -1112,13 +1112,14 @@ loadPipelineHistory=async function(){
     const rows=[...($('#pipeline-history tbody')?.querySelectorAll('tr')||[])];
     runs.forEach((run,index)=>{
       const identity=rows[index]?.firstElementChild;
-      if(identity&&run.recovered_from_run_id)identity.insertAdjacentHTML('beforeend',`<br><small>Recuperação da execução #${run.recovered_from_run_id}</small>`);
-      if(identity&&run.successor_run_id)identity.insertAdjacentHTML('beforeend',`<br><small>Reassimilada na execução #${run.successor_run_id}</small>`);
+      if(identity&&run.recovered_from_run_id&&!identity.querySelector('[data-pipeline-recovered-from]'))identity.insertAdjacentHTML('beforeend',`<br><small data-pipeline-recovered-from>Recuperação da execução #${run.recovered_from_run_id}</small>`);
+      if(identity&&run.successor_run_id&&!identity.querySelector('[data-pipeline-successor]'))identity.insertAdjacentHTML('beforeend',`<br><small data-pipeline-successor>Reassimilada na execução #${run.successor_run_id}</small>`);
       if(run.planner_version!=='v5-import-list'||['COMPLETED','HISTORICAL'].includes(run.status))return;
       const cell=rows[index]?.lastElementChild;
-      if(!cell)return;
+      if(!cell||cell.querySelector('[data-pipeline-recovery-run-id]'))return;
       const button=document.createElement('button');
       button.type='button';button.className='secondary';button.textContent='Reassimilar pipeline';
+      button.dataset.pipelineRecoveryRunId=String(run.id);
       button.dataset.requiredRole='OPERATOR';button.onclick=()=>recoverImportPipeline(run.id);
       cell.prepend(button);
     });
