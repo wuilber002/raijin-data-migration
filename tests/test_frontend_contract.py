@@ -849,15 +849,13 @@ def test_aws_connection_interface_never_places_secret_content_in_javascript():
     assert "bootstrap_secret_access_key" not in page.split("<script>", 1)[1]
 
 
-def test_aws_connection_interface_can_submit_generic_private_endpoints_without_separado_mode():
+def test_aws_connection_registration_keeps_endpoints_in_regional_profiles():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     for identifier in ("aws-sts-endpoint-url", "aws-s3-endpoint-url", "aws-s3control-endpoint-url", "aws-s3-addressing-style", "aws-tls-ca-bundle-path"):
-        assert f'id="{identifier}"' in page
-    assert "Endpoints privados (opcional)" in page
+        assert f'id="{identifier}"' not in page
     submit = page[page.index("$('#aws-connection-form').addEventListener('submit'"):page.index("$('#discovery-form')")]
-    assert "sts_endpoint_url:b('#aws-sts-endpoint-url')" in submit
-    assert "s3_endpoint_url:b('#aws-s3-endpoint-url')" in submit
-    assert "s3control_endpoint_url:b('#aws-s3control-endpoint-url')" in submit
+    assert "JSON.stringify({secret_ocid:secret})" in submit
+    assert "id=\"aws-profile-s3\"" in page
     assert "separado" not in submit and "LOCAL" not in submit
 
 
@@ -2115,9 +2113,9 @@ def test_activity_auto_refresh_is_a_compact_horizontal_control():
 def test_aws_connection_actions_are_compact_and_region_never_wraps():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
 
-    assert "action('⚙️','Ver configuração'" in page
+    assert "action('🌐','Roles e perfis regionais'" in page
     assert "action('💰','Tarifas'" in page
-    assert "action('🔄','Sincronizar Secret'" in page
+    assert "action('🔄','Sincronizar Secret'" not in page
     assert "action('📋','Pré-check'" in page
     assert "action('📄','Templates de permissões das roles'" in page
     assert "c.sources?'🗄️':'🗑️'" in page

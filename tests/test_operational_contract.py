@@ -6044,18 +6044,18 @@ def test_overdue_restore_without_a_head_hit_emits_one_alert_and_reforecasts_futu
         assert real_worker.record_restore_forecast_delay(session, settings, wave, attempt, 10, 0) is False
 
 
-def test_aws_connection_secret_schema_requires_matching_account_role_arns():
+def test_aws_connection_secret_rejects_legacy_and_operational_fields():
     payload = {
-        "schema_version": AWS_CONNECTION_SCHEMA_VERSION, "connection_name": "Finance Production",
-        "aws_account_id": "123456789012", "default_region": "us-east-1",
-        "bootstrap_access_key_id": "AKIAEXAMPLE", "bootstrap_secret_access_key": "secret",
-        "migration_role_arn": "arn:aws:iam::123456789012:role/migration",
-        "batch_operations_role_arn": "arn:aws:iam::123456789012:role/batch",
-        "control_bucket": "finance-raijin-control",
+        "schema_version": AWS_CONNECTION_SCHEMA_VERSION,
+        "aws_account_id": "123456789012", "access_key_id": "AKIAEXAMPLE", "secret_access_key": "secret",
     }
-    assert parse_aws_connection_payload(__import__("json").dumps(payload))["connection_name"] == "Finance Production"
-    payload["migration_role_arn"] = "arn:aws:iam::000000000000:role/migration"
-    with pytest.raises(ValueError, match="aws_account_id"):
+    assert parse_aws_connection_payload(__import__("json").dumps(payload))["aws_account_id"] == "123456789012"
+    payload["control_bucket"] = "old-control-bucket"
+    with pytest.raises(ValueError, match="Obsolete or unsupported"):
+        parse_aws_connection_payload(__import__("json").dumps(payload))
+    payload.pop("control_bucket")
+    payload["schema_version"] = 1
+    with pytest.raises(ValueError, match="Expected schema_version 2"):
         parse_aws_connection_payload(__import__("json").dumps(payload))
 
 
@@ -6066,84 +6066,48 @@ def test_aws_connection_secret_v2_keeps_only_credentials_and_uses_vault_name_ext
     }
     parsed = parse_aws_connection_payload(__import__("json").dumps(payload))
 
-    assert parsed["legacy_operational_profile"] is False
-    assert "connection_name" not in parsed
-    assert parsed["bootstrap_access_key_id"] == "AKIAEXAMPLE"
-    assert parsed["bootstrap_secret_access_key"] == "secret"
-    assert parsed["private_endpoint"] is None
+    assert set(parsed) == {"schema_version", "aws_account_id", "access_key_id", "secret_access_key"}
+    assert parsed["access_key_id"] == "AKIAEXAMPLE"
+    assert parsed["secret_access_key"] == "secret"
 
 
-def test_aws_connection_secret_accepts_independent_optional_private_endpoint_overrides():
+def test_aws_connection_secret_rejects_v1_private_endpoint_fields():
     payload = {
-        "schema_version": AWS_CONNECTION_SCHEMA_VERSION, "connection_name": "Private S3",
-        "aws_account_id": "123456789012", "default_region": "us-east-1",
-        "bootstrap_access_key_id": "AKIAEXAMPLE", "bootstrap_secret_access_key": "secret",
-        "migration_role_arn": "arn:aws:iam::123456789012:role/migration",
-        "batch_operations_role_arn": "arn:aws:iam::123456789012:role/batch",
-        "control_bucket": "private-raijin-control",
-        "private_endpoint": {
-            "sts_endpoint_url": "https://sts.us-east-1.example.internal/",
-            "s3_endpoint_url": "https://vpce-example.s3.us-east-1.example.internal",
-            "s3control_endpoint_url": "https://control.vpce-example.s3.us-east-1.example.internal",
-            "s3_addressing_style": "virtual",
-            "tls_ca_bundle_path": "/etc/private-cloud/ca.crt",
-        },
+        "schema_version": 2, "aws_account_id": "123456789012",
+        "access_key_id": "AKIAEXAMPLE", "secret_access_key": "secret",
+        "private_endpoint": {"s3_endpoint_url": "https://example.internal"},
     }
-    parsed = parse_aws_connection_payload(__import__("json").dumps(payload))
-    assert parsed["private_endpoint"]["sts_endpoint_url"] == "https://sts.us-east-1.example.internal"
-    assert parsed["private_endpoint"]["s3_addressing_style"] == "virtual"
-    payload["private_endpoint"].pop("s3control_endpoint_url")
-    partial = parse_aws_connection_payload(__import__("json").dumps(payload))
-    assert partial["private_endpoint"]["s3control_endpoint_url"] is None
-    assert partial["private_endpoint"]["s3_endpoint_url"] == "https://vpce-example.s3.us-east-1.example.internal"
-    payload["private_endpoint"] = {"s3_endpoint_url": ""}
-    blank = parse_aws_connection_payload(__import__("json").dumps(payload))
-    assert blank["private_endpoint"]["s3_endpoint_url"] is None
+    with pytest.raises(ValueError, match="Obsolete or unsupported"):
+        parse_aws_connection_payload(__import__("json").dumps(payload))
 
 
-def test_aws_connection_secret_without_private_endpoint_remains_compatible():
-    payload = {
-        "schema_version": AWS_CONNECTION_SCHEMA_VERSION, "connection_name": "Public S3",
-        "aws_account_id": "123456789012", "default_region": "us-east-1",
-        "bootstrap_access_key_id": "AKIAEXAMPLE", "bootstrap_secret_access_key": "secret",
-        "migration_role_arn": "arn:aws:iam::123456789012:role/migration",
-        "batch_operations_role_arn": "arn:aws:iam::123456789012:role/batch",
-        "control_bucket": "public-raijin-control",
-    }
-    assert parse_aws_connection_payload(__import__("json").dumps(payload))["private_endpoint"] is None
+def test_aws_connection_secret_credentials_only_remains_compatible():
+    payload = {"schema_version": 2, "aws_account_id": "123456789012",
+               "access_key_id": "AKIAEXAMPLE", "secret_access_key": "secret"}
+    assert parse_aws_connection_payload(__import__("json").dumps(payload)) == payload
 
 
-def test_aws_connection_registration_uses_partial_private_endpoint_from_secret(tmp_path, monkeypatch):
+def test_aws_connection_registration_uses_vault_name_and_no_v1_profile(tmp_path, monkeypatch):
     import app.main as module
-    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'private-endpoint.db'}")
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'credentials-only.db'}")
     Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine)
-    secret_ocid = "ocid1.vaultsecret.oc1..privateendpoint"
-    secret = {
-        "schema_version": 1, "connection_name": "Private S3", "aws_account_id": "123456789012",
-        "default_region": "us-east-1", "bootstrap_access_key_id": "AKIAEXAMPLE",
-        "bootstrap_secret_access_key": "secret",
-        "migration_role_arn": "arn:aws:iam::123456789012:role/migration",
-        "batch_operations_role_arn": "arn:aws:iam::123456789012:role/batch",
-        "control_bucket": "private-raijin-control",
-        "private_endpoint": {
-            "s3_endpoint_url": "https://bucket.vpce-0da4ab045f501323b-jvccrlvq.s3.us-east-1.vpce.amazonaws.com",
-        },
-    }
-    monkeypatch.setattr(module, "aws_secret_payload", lambda _ocid: parse_aws_connection_payload(__import__("json").dumps(secret)))
+    secret_ocid = "ocid1.vaultsecret.oc1..credentialsonly"
+    secret = {"schema_version": 2, "aws_account_id": "123456789012",
+              "access_key_id": "AKIAEXAMPLE", "secret_access_key": "secret"}
+    monkeypatch.setattr(module, "aws_secret_payload", lambda _ocid: secret)
     monkeypatch.setattr(module, "record_event", lambda *_args, **_kwargs: None)
     with Session() as session:
-        session.add(module.AwsSecretCache(secret_ocid=secret_ocid, name="private",
+        session.add(module.AwsSecretCache(secret_ocid=secret_ocid, name="Bioinfo",
                                           compartment_id="ocid1.compartment.oc1..test", valid=True))
         session.commit()
-        result = module.create_aws_connection(module.AwsConnectionCreate(secret_ocid=secret_ocid, label="Private"), session)
+        result = module.create_aws_connection(module.AwsConnectionCreate(secret_ocid=secret_ocid), session)
         connection = session.get(AwsConnection, result["id"])
-        assert connection.s3_endpoint_url == "https://bucket.vpce-0da4ab045f501323b-jvccrlvq.s3.us-east-1.vpce.amazonaws.com"
-        assert connection.sts_endpoint_url is None
-        assert connection.s3control_endpoint_url == "https://control.vpce-0da4ab045f501323b-jvccrlvq.s3.us-east-1.vpce.amazonaws.com"
-        assert connection.s3_addressing_style == "auto"
-        assert connection.tls_ca_bundle_path is None
-        assert module.derived_s3control_endpoint("https://s3.example.internal") is None
+        assert connection.label == "Bioinfo"
+        assert connection.default_region == ""
+        assert connection.control_bucket == ""
+        assert connection.migration_role_arn == ""
+        assert connection.regions == []
 
 
 def test_archived_connection_releases_reused_secret_for_new_identity(tmp_path, monkeypatch):
@@ -6152,14 +6116,8 @@ def test_archived_connection_releases_reused_secret_for_new_identity(tmp_path, m
     Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine)
     secret_ocid = "ocid1.vaultsecret.oc1..reusedlocalbucket"
-    secret = {
-        "schema_version": 1, "connection_name": "Replacement LOCAL bucket",
-        "aws_account_id": "222222222222", "default_region": "us-east-1",
-        "bootstrap_access_key_id": "AKIAREPLACEMENT", "bootstrap_secret_access_key": "secret",
-        "migration_role_arn": "arn:aws:iam::222222222222:role/migration",
-        "batch_operations_role_arn": "arn:aws:iam::222222222222:role/batch",
-        "control_bucket": "replacement-control-bucket",
-    }
+    secret = {"schema_version": 2, "aws_account_id": "222222222222",
+              "access_key_id": "AKIAREPLACEMENT", "secret_access_key": "secret"}
     monkeypatch.setattr(module, "aws_secret_payload", lambda _ocid: secret)
     monkeypatch.setattr(module, "record_event", lambda *_args, **_kwargs: None)
     with Session() as session:

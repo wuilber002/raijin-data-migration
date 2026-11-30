@@ -41,7 +41,7 @@ from app.duration_format import format_duration
 from app.oci_runtime import resolve_object_storage_namespace
 from app.main import (
     AwsConnection, DiscoveryJob, Event, MigrationProject, MultipartCheckpointPart, ObjectRecord, ObjectState, RestoreAttempt, RestoreObjectResult, SessionLocal, Source, Task, TaskState, TransferAutoscaleState, TransferDispatchBatch, TransferLaneMeasurement, TransferLaneSegment, RuntimeLaneControlState, RuntimeLaneMeasurement, TransferQueueItem, TransferQueueState, merge_discovery_rows, refresh_source_inventory_size_cache, source_key_in_scope, source_prefix_values,
-    DynamicPipelineRun, RAIJU_MIN_WORKERS, TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE, Wave, capture_source_completion_estimate, cloud_backend, complete_project_transfer_drain_if_idle, connection_role_arn, continuous_transfer_drain_requested, enqueue_available_transfer_objects, mark_restore_reapproval_required, materialize_dynamic_pipeline_horizon, normalized_archive_status, object_destination_key, object_requires_restore, parse_aws_connection_payload, publish_console_change_hint, read_oci_runtime_config, reconcile_archived_source_work, refresh_dynamic_pipeline_run, refresh_due_global_aws_pricing, refresh_transfer_queue_priorities, release_dynamic_restore_horizon, replan_dynamic_pipeline, resolve_destination_object_key, restore_availability_poll_delay_seconds, restore_result_diagnostics, runtime_context, runtime_settings, select_global_transfer_lane_candidate, transfer_priority, utcnow,
+    DynamicPipelineRun, RAIJU_MIN_WORKERS, TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE, Wave, capture_source_completion_estimate, cloud_backend, complete_project_transfer_drain_if_idle, connection_role_arn, continuous_transfer_drain_requested, enqueue_available_transfer_objects, mark_restore_reapproval_required, materialize_dynamic_pipeline_horizon, normalized_archive_status, object_destination_key, object_requires_restore, parse_aws_connection_payload, publish_console_change_hint, read_oci_runtime_config, reconcile_archived_source_work, refresh_dynamic_pipeline_run, refresh_due_global_aws_pricing, refresh_transfer_queue_priorities, release_dynamic_restore_horizon, replan_dynamic_pipeline, resolve_destination_object_key, restore_availability_poll_delay_seconds, restore_result_diagnostics, runtime_context, runtime_settings, select_global_transfer_lane_candidate, source_endpoint_configuration, transfer_priority, utcnow,
 )
 
 # Raiju is the operational worker identity.  Raikou is the separate governance
@@ -864,15 +864,14 @@ def aws_operation_config(source: Source, settings) -> dict[str, str]:
     values = connection_values(source.aws_connection)
     connection = source.aws_connection
     # Schema v2 places credentials in Vault only. Roles live on the connection
-    # and the control bucket on the immutable regional profile selected by the
-    # source. Legacy payloads remain supported during the one-time rollout.
+    # and the control bucket on the regional profile selected by the source.
     region = source.aws_connection_region
     migration_role = connection_role_arn(connection, values, "MIGRATION")
-    batch_role = connection.batch_operations_role_arn or values.get("batch_operations_role_arn", "")
-    control_bucket = (region.control_bucket if region else connection.control_bucket) or values.get("control_bucket", "")
+    batch_role = connection.batch_operations_role_arn
+    control_bucket = region.control_bucket if region else connection.control_bucket
     return {
-        "access_key_id": values["bootstrap_access_key_id"],
-        "secret_access_key": values["bootstrap_secret_access_key"],
+        "access_key_id": values["access_key_id"],
+        "secret_access_key": values["secret_access_key"],
         "migration_role_arn": migration_role,
         "batch_role_arn": batch_role,
         "control_bucket": control_bucket,
@@ -887,17 +886,14 @@ def aws_clients(settings, region: str, source: Source):
     connection = source.aws_connection
     if not connection:
         raise RuntimeError("Source has no AWS connection")
-    try:
-        endpoint_snapshot = json.loads(source.aws_endpoint_snapshot_json or "{}")
-    except (TypeError, ValueError):
-        endpoint_snapshot = {}
-    # Sources created before endpoint snapshots exist retain their original
-    # public/default behavior.  New sources never follow later connection edits.
-    addressing_style = endpoint_snapshot.get("s3_addressing_style") or connection.s3_addressing_style
-    sts_endpoint = endpoint_snapshot.get("sts_endpoint_url", connection.sts_endpoint_url)
-    s3_endpoint = endpoint_snapshot.get("s3_endpoint_url", connection.s3_endpoint_url)
-    s3control_endpoint = endpoint_snapshot.get("s3control_endpoint_url", connection.s3control_endpoint_url)
-    verify = endpoint_snapshot.get("tls_ca_bundle_path") or connection.tls_ca_bundle_path or True
+    # A frozen source snapshot remains authoritative. Older sources without a
+    # snapshot use their configured regional profile, not stale v1 columns.
+    endpoints = source_endpoint_configuration(source)
+    addressing_style = endpoints["s3_addressing_style"]
+    sts_endpoint = endpoints["sts_endpoint_url"]
+    s3_endpoint = endpoints["s3_endpoint_url"]
+    s3control_endpoint = endpoints["s3control_endpoint_url"]
+    verify = endpoints["tls_ca_bundle_path"] or True
     config = AWS_CLIENT_CONFIG.merge(Config(s3={"addressing_style": addressing_style}))
     bootstrap = boto3.Session(
         aws_access_key_id=values["access_key_id"],

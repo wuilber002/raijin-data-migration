@@ -13,7 +13,7 @@ os.environ.setdefault("POSTGRES_PASSWORD_FILE", str(_password))
 os.environ.setdefault("OCI_RUNTIME_CONFIG_FILE", "/tmp/raijin-test-oci-runtime.json")
 
 from app.main import (
-    AwsConnection, AwsConnectionRolesUpdate, Base, Source,
+    AwsConnection, AwsConnectionRegion, AwsConnectionRolesUpdate, Base, Source,
     get_aws_connection_roles, sync_aws_connection, update_aws_connection_roles,
 )
 
@@ -44,7 +44,7 @@ def test_roles_modal_reads_current_saved_arns(tmp_path, monkeypatch):
         }
 
 
-def test_roles_modal_reads_legacy_secret_before_roles_are_saved(tmp_path, monkeypatch):
+def test_roles_modal_does_not_read_roles_from_secret(tmp_path, monkeypatch):
     import app.main as module
 
     engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'legacy-roles.db'}")
@@ -63,10 +63,12 @@ def test_roles_modal_reads_legacy_secret_before_roles_are_saved(tmp_path, monkey
         )
         session.add(connection)
         session.commit()
-        assert get_aws_connection_roles(connection.id, session) == roles
+        assert get_aws_connection_roles(connection.id, session) == {
+            "migration_role_arn": "", "batch_operations_role_arn": "",
+        }
 
 
-def test_sync_updates_secret_endpoint_and_failed_discovery_snapshot(tmp_path, monkeypatch):
+def test_sync_is_retired_without_mutating_connection_or_sources(tmp_path, monkeypatch):
     import app.main as module
 
     engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'connection-sync.db'}")
@@ -110,12 +112,60 @@ def test_sync_updates_secret_endpoint_and_failed_discovery_snapshot(tmp_path, mo
         session.add_all([connection, failed, active])
         session.commit()
 
-        result = sync_aws_connection(connection.id, session)
-
-        assert connection.default_region == "sa-east-1"
-        assert connection.control_bucket == "updated-control-bucket"
-        assert connection.s3_endpoint_url == secret["private_endpoint"]["s3_endpoint_url"]
-        assert connection.s3control_endpoint_url == "https://control.vpce-0123456789abcdef0-abc.s3.sa-east-1.vpce.amazonaws.com"
+        from fastapi import HTTPException
+        import pytest
+        with pytest.raises(HTTPException) as error:
+            sync_aws_connection(connection.id, session)
+        assert error.value.status_code == 410
+        assert connection.default_region == "us-east-1"
+        assert connection.control_bucket == "old-control-bucket"
         assert json.loads(failed.aws_endpoint_snapshot_json)["s3_endpoint_url"] == connection.s3_endpoint_url
-        assert json.loads(active.aws_endpoint_snapshot_json)["s3_endpoint_url"] != connection.s3_endpoint_url
-        assert result["failed_discovery_sources_refreshed"] == 1
+
+
+def test_v2_precheck_uses_regional_endpoint_and_current_credentials(tmp_path, monkeypatch):
+    import app.main as module
+    import boto3
+
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'v2-precheck.db'}")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    calls = []
+
+    class Client:
+        def get_caller_identity(self):
+            return {"Account": "123456789012"}
+
+        def assume_role(self, **kwargs):
+            calls.append(("assume_role", kwargs["RoleArn"]))
+            return {"Credentials": {"AccessKeyId": "ASSUMED", "SecretAccessKey": "assumed-secret", "SessionToken": "token"}}
+
+        def head_bucket(self, **kwargs):
+            calls.append(("head_bucket", kwargs["Bucket"]))
+
+    class FakeSession:
+        def __init__(self, **kwargs):
+            calls.append(("session", kwargs["aws_access_key_id"], kwargs["region_name"]))
+
+        def client(self, service, **kwargs):
+            calls.append(("client", service, kwargs["endpoint_url"]))
+            return Client()
+
+    monkeypatch.setattr(boto3, "Session", FakeSession)
+    monkeypatch.setattr(module, "aws_secret_payload", lambda _ocid: {
+        "schema_version": 2, "aws_account_id": "123456789012",
+        "access_key_id": "AKIA-V2", "secret_access_key": "v2-secret",
+    })
+    with Session() as session:
+        connection = AwsConnection(label="Bioinfo", secret_ocid="ocid1.vaultsecret.oc1..v2",
+                                   aws_account_id="123456789012", default_region="", control_bucket="",
+                                   migration_role_arn="arn:aws:iam::123456789012:role/migration")
+        connection.regions.append(AwsConnectionRegion(aws_region="us-east-1", control_bucket="regional-control",
+            sts_endpoint_url="https://sts.example.internal", active=True))
+        session.add(connection)
+        session.commit()
+        result = module.validate_aws_connection(connection)
+
+    assert result["status"] == "VALIDATED"
+    assert ("session", "AKIA-V2", "us-east-1") in calls
+    assert ("client", "sts", "https://sts.example.internal") in calls
+    assert ("head_bucket", "regional-control") in calls

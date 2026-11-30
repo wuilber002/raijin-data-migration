@@ -2085,14 +2085,6 @@ class LegacySourceConnectionMigration(BaseModel):
 class AwsConnectionCreate(BaseModel):
     secret_ocid: str = Field(min_length=20, max_length=255)
     # The OCI Vault Secret display name is the immutable connection identity.
-    # ``label`` remains accepted temporarily for older API clients, but is not
-    # used when registering a new connection.
-    label: str = Field(default="", max_length=255)
-    sts_endpoint_url: str | None = Field(default=None, max_length=2048)
-    s3_endpoint_url: str | None = Field(default=None, max_length=2048)
-    s3control_endpoint_url: str | None = Field(default=None, max_length=2048)
-    s3_addressing_style: str = Field(default="auto", pattern="^(auto|virtual|path)$")
-    tls_ca_bundle_path: str | None = Field(default=None, max_length=2048)
 
 
 class InventoryManifestImport(BaseModel):
@@ -4252,8 +4244,8 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
             config = Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 2, "mode": "standard"})
             bootstrap = boto3.client(
                 "sts", region_name=source.aws_region,
-                aws_access_key_id=payload["bootstrap_access_key_id"],
-                aws_secret_access_key=payload["bootstrap_secret_access_key"],
+                aws_access_key_id=payload["access_key_id"],
+                aws_secret_access_key=payload["secret_access_key"],
                 **aws_client_options(connection, "sts", config),
             )
             assumed = bootstrap.assume_role(
@@ -4343,7 +4335,7 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
 def project_connection_aws_permission_report(connection: AwsConnection, sources: list[Source]) -> tuple[dict, object | None, object | None, dict | None]:
     """Validate connection-scoped AWS capabilities exactly once per connection."""
     report = {"connection_id": connection.id, "connection_label": connection.label,
-              "control_bucket": connection.control_bucket, "checks": []}
+              "control_bucket": source_control_bucket(sources[0]) if sources else "", "checks": []}
     reference_source = sources[0] if sources else None
     if not reference_source:
         return report, None, None, None
@@ -4353,10 +4345,10 @@ def project_connection_aws_permission_report(connection: AwsConnection, sources:
         from botocore.config import Config
         config = Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 2, "mode": "standard"})
         bootstrap = boto3.client(
-            "sts", region_name=connection.default_region,
-            aws_access_key_id=payload["bootstrap_access_key_id"],
-            aws_secret_access_key=payload["bootstrap_secret_access_key"],
-            **aws_client_options(connection, "sts", config),
+            "sts", region_name=reference_source.aws_region,
+            aws_access_key_id=payload["access_key_id"],
+            aws_secret_access_key=payload["secret_access_key"],
+            **aws_client_options_from_endpoint_configuration(source_endpoint_configuration(reference_source), "sts", config),
         )
         assumed = bootstrap.assume_role(
             RoleArn=connection_role_arn(connection, payload, "MIGRATION"), RoleSessionName="raijin-project-permission-preflight",
@@ -4364,11 +4356,11 @@ def project_connection_aws_permission_report(connection: AwsConnection, sources:
         )["Credentials"]
         role_session = boto3.Session(
             aws_access_key_id=assumed["AccessKeyId"], aws_secret_access_key=assumed["SecretAccessKey"],
-            aws_session_token=assumed["SessionToken"], region_name=connection.default_region,
+            aws_session_token=assumed["SessionToken"], region_name=reference_source.aws_region,
         )
         endpoints = source_endpoint_configuration(reference_source)
         s3 = role_session.client("s3", **aws_client_options_from_endpoint_configuration(endpoints, "s3", config))
-        sts = role_session.client("sts", **aws_client_options(connection, "sts", config))
+        sts = role_session.client("sts", **aws_client_options_from_endpoint_configuration(endpoints, "sts", config))
         identity = sts.get_caller_identity()
         report["assumed_role_arn"] = identity.get("Arn")
         report["checks"].append({"capability": "Assumir role de migração", "permission": "sts:AssumeRole",
@@ -4422,6 +4414,8 @@ def safe_aws_secret_validation_summary(error: Exception) -> str:
     }
     if detail in safe_exact:
         return detail
+    if detail.startswith("Obsolete or unsupported v2 field(s): "):
+        return "v2 Secret contains unsupported field names"
     for prefix in (
         "Missing or empty field(s): ",
         "Placeholder value(s) must be replaced: ",
@@ -4453,7 +4447,6 @@ def oci_object_storage_client(signer, runtime: dict | None = None):
 
 
 AWS_CONNECTION_SCHEMA_VERSION = 2
-AWS_CONNECTION_LEGACY_SCHEMA_VERSION = 1
 
 
 def parse_secret_private_endpoint(value) -> dict | None:
@@ -4503,25 +4496,14 @@ def parse_secret_private_endpoint(value) -> dict | None:
 
 
 def parse_aws_connection_payload(content: str) -> dict:
-    """Validate a Secret payload without ever returning its credential values."""
+    """Accept only the credentials-only v2 Secret; never select legacy keys."""
     try:
         payload = json.loads(content)
     except json.JSONDecodeError as error:
         raise ValueError("Secret content is not valid JSON") from error
-    if not isinstance(payload, dict) or payload.get("schema_version") not in {
-        AWS_CONNECTION_LEGACY_SCHEMA_VERSION, AWS_CONNECTION_SCHEMA_VERSION,
-    }:
-        raise ValueError(f"Expected schema_version {AWS_CONNECTION_LEGACY_SCHEMA_VERSION} or {AWS_CONNECTION_SCHEMA_VERSION}")
-    # Accept the former payload shape even if an operator updated only the
-    # version marker first.  This makes Secret conversion non-disruptive; the
-    # v2 template remains the canonical new shape.
-    legacy = payload["schema_version"] == AWS_CONNECTION_LEGACY_SCHEMA_VERSION or {
-        "default_region", "bootstrap_access_key_id", "bootstrap_secret_access_key",
-        "migration_role_arn", "batch_operations_role_arn", "control_bucket",
-    }.issubset(payload)
-    required = (("connection_name", "aws_account_id", "default_region", "bootstrap_access_key_id",
-                 "bootstrap_secret_access_key", "migration_role_arn", "batch_operations_role_arn", "control_bucket")
-                if legacy else ("aws_account_id", "access_key_id", "secret_access_key"))
+    if not isinstance(payload, dict) or payload.get("schema_version") != AWS_CONNECTION_SCHEMA_VERSION:
+        raise ValueError(f"Expected schema_version {AWS_CONNECTION_SCHEMA_VERSION}")
+    required = ("aws_account_id", "access_key_id", "secret_access_key")
     missing = [name for name in required if not isinstance(payload.get(name), str) or not payload[name].strip()]
     if missing:
         raise ValueError(f"Missing or empty field(s): {', '.join(missing)}")
@@ -4531,20 +4513,11 @@ def parse_aws_connection_payload(content: str) -> dict:
     account_id = payload["aws_account_id"].strip()
     if not re.fullmatch(r"[0-9]{12}", account_id):
         raise ValueError("aws_account_id must contain 12 digits")
-    if legacy:
-        for field in ("migration_role_arn", "batch_operations_role_arn"):
-            if not re.fullmatch(rf"arn:(aws|aws-us-gov|aws-cn):iam::{account_id}:role/.+", payload[field].strip()):
-                raise ValueError(f"{field} must be a role ARN for aws_account_id")
-        if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", payload["control_bucket"].strip()):
-            raise ValueError("control_bucket is not a valid S3 bucket name")
-    normalized = {name: value.strip() if isinstance(value, str) else value for name, value in payload.items()}
-    # Callers keep the existing internal credential names during the staged
-    # rollout.  Schema v2 never needs to carry roles or topology in OCI Vault.
-    normalized["bootstrap_access_key_id"] = normalized.get("bootstrap_access_key_id") or normalized["access_key_id"]
-    normalized["bootstrap_secret_access_key"] = normalized.get("bootstrap_secret_access_key") or normalized["secret_access_key"]
-    normalized["private_endpoint"] = parse_secret_private_endpoint(payload.get("private_endpoint")) if legacy else None
-    normalized["legacy_operational_profile"] = legacy
-    return normalized
+    obsolete = sorted(set(payload) - {"schema_version", *required})
+    if obsolete:
+        raise ValueError(f"Obsolete or unsupported v2 field(s): {', '.join(obsolete)}")
+    return {"schema_version": AWS_CONNECTION_SCHEMA_VERSION,
+            **{field: payload[field].strip() for field in required}}
 
 
 def aws_secret_payload(secret_ocid: str) -> dict:
@@ -4644,38 +4617,21 @@ def connection_endpoint_configuration(connection: AwsConnection) -> dict:
 
 
 def connection_role_arn(connection: AwsConnection, secret: dict, role: str) -> str:
-    """Resolve a role during the v1→v2 Secret transition."""
+    """Resolve a role stored on the connection, never in the Secret."""
     field = "migration_role_arn" if role == "MIGRATION" else "batch_operations_role_arn"
-    value = getattr(connection, field) or secret.get(field, "")
+    value = getattr(connection, field)
     if not value:
         raise RuntimeError(f"AWS connection {connection.label!r} has no configured {role} role")
     return value
 
 
 def source_control_bucket(source: Source, secret: dict | None = None) -> str:
-    """Return the regional control bucket, with legacy fallback only."""
+    """Return the regional control bucket configured on the connection."""
     value = ((source.aws_connection_region.control_bucket if source.aws_connection_region else "") or
-             (source.aws_connection.control_bucket if source.aws_connection else "") or
-             ((secret or {}).get("control_bucket", "")))
+             (source.aws_connection.control_bucket if source.aws_connection else ""))
     if not value:
         raise RuntimeError("AWS source has no configured regional control bucket")
     return value
-
-
-def secret_endpoint_configuration(secret: dict) -> dict:
-    """Build the safe endpoint profile represented by a validated AWS Secret."""
-    private_endpoint = secret.get("private_endpoint") or {}
-    endpoints = {
-        field: normalized_private_endpoint(private_endpoint.get(field), field)
-        for field in ("sts_endpoint_url", "s3_endpoint_url", "s3control_endpoint_url")
-    }
-    if not endpoints["s3control_endpoint_url"]:
-        endpoints["s3control_endpoint_url"] = derived_s3control_endpoint(endpoints["s3_endpoint_url"])
-    return {
-        **endpoints,
-        "s3_addressing_style": private_endpoint.get("s3_addressing_style", "auto"),
-        "tls_ca_bundle_path": private_endpoint.get("tls_ca_bundle_path"),
-    }
 
 
 def regional_endpoint_configuration(region: AwsConnectionRegion) -> dict:
@@ -4711,7 +4667,8 @@ def source_endpoint_configuration(source: Source) -> dict:
         snapshot = json.loads(source.aws_endpoint_snapshot_json or "{}")
     except (TypeError, ValueError):
         snapshot = {}
-    current = connection_endpoint_configuration(connection)
+    current = (regional_endpoint_configuration(source.aws_connection_region)
+               if source.aws_connection_region else connection_endpoint_configuration(connection))
     return {
         field: snapshot[field] if field in snapshot else current[field]
         for field in ("sts_endpoint_url", "s3_endpoint_url", "s3control_endpoint_url",
@@ -4752,10 +4709,11 @@ def aws_client_options_from_endpoint_configuration(endpoint_configuration: dict,
     }
 
 
-def aws_client_options(connection: AwsConnection, service: str, config):
+def aws_client_options(connection: AwsConnection | AwsConnectionRegion, service: str, config):
     """Return neutral boto3 kwargs for public or explicitly configured endpoints."""
     return aws_client_options_from_endpoint_configuration(
-        connection_endpoint_configuration(connection), service, config,
+        regional_endpoint_configuration(connection) if isinstance(connection, AwsConnectionRegion)
+        else connection_endpoint_configuration(connection), service, config,
     )
 
 
@@ -4792,8 +4750,8 @@ def precheck_source_aws_topology(source: Source) -> dict:
         endpoints = source_endpoint_configuration(source)
         config = Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 3, "mode": "standard"})
         bootstrap = boto3.Session(
-            aws_access_key_id=payload["bootstrap_access_key_id"],
-            aws_secret_access_key=payload["bootstrap_secret_access_key"],
+            aws_access_key_id=payload["access_key_id"],
+            aws_secret_access_key=payload["secret_access_key"],
             region_name=source.aws_region,
         )
         assumed = bootstrap.client(
@@ -5238,15 +5196,15 @@ def aws_connection_configuration(connection: AwsConnection, secret: dict) -> dic
         "connection_name": connection.label,
         "aws_account_id": secret["aws_account_id"],
         "default_region": connection.default_region,
-        "migration_role_arn": connection.migration_role_arn or secret.get("migration_role_arn", ""),
-        "batch_operations_role_arn": connection.batch_operations_role_arn or secret.get("batch_operations_role_arn", ""),
+        "migration_role_arn": connection.migration_role_arn,
+        "batch_operations_role_arn": connection.batch_operations_role_arn,
         "control_bucket": connection.control_bucket,
         "regions": [aws_connection_region_dict(region) for region in sorted(
             connection.regions, key=lambda item: (item.aws_region, item.id)
         )],
-        "secret_profile": "LEGACY" if secret.get("legacy_operational_profile") else "CREDENTIALS_ONLY",
+        "secret_profile": "CREDENTIALS_ONLY",
         "private_endpoint": connection_endpoint_configuration(connection),
-        "redacted_fields": ["bootstrap_access_key_id", "bootstrap_secret_access_key"],
+        "redacted_fields": ["access_key_id", "secret_access_key"],
     }
 
 
@@ -7438,18 +7396,9 @@ def oci_readiness(project_id: int | None = None,
         checks.append({"name": "AWS connections", "status": "NOT_CONFIGURED", "detail": "register an AWS connection before operating sources"})
     for connection in connections:
         try:
-            payload = aws_secret_payload(connection.secret_ocid)
-            import boto3
-            from botocore.config import Config
-            check_config = Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 3, "mode": "standard"})
-            sts = boto3.client("sts", region_name=payload["default_region"], aws_access_key_id=payload["bootstrap_access_key_id"], aws_secret_access_key=payload["bootstrap_secret_access_key"], **aws_client_options(connection, "sts", check_config))
-            assumed = sts.assume_role(RoleArn=connection_role_arn(connection, payload, "MIGRATION"), RoleSessionName="raijin-readiness", DurationSeconds=900)["Credentials"]
-            role = boto3.Session(aws_access_key_id=assumed["AccessKeyId"], aws_secret_access_key=assumed["SecretAccessKey"], aws_session_token=assumed["SessionToken"], region_name=payload["default_region"])
-            account_id = role.client("sts", **aws_client_options(connection, "sts", check_config)).get_caller_identity()["Account"]
-            if account_id != connection.aws_account_id:
-                raise RuntimeError("Assumed account differs from registered connection")
-            role.client("s3", **aws_client_options(connection, "s3", check_config)).head_bucket(Bucket=connection.control_bucket)
-            checks.append({"name": f"AWS connection {connection.label}", "status": "VALIDATED", "detail": f"account {account_id}; control bucket validated"})
+            result = validate_aws_connection(connection)
+            checks.append({"name": f"AWS connection {connection.label}", "status": "VALIDATED",
+                           "detail": f"account {result['aws_account_id']}; {len(result['regions'])} regional control bucket(s) validated"})
         except Exception as error:
             checks.append({"name": f"AWS connection {connection.label}", "status": "FAILED", "detail": safe_aws_error_summary(error)})
 
@@ -10195,18 +10144,8 @@ def update_aws_connection_region(connection_id: int, region_id: int, payload: Aw
 @app.get("/api/aws-connections/{connection_id}/roles")
 def get_aws_connection_roles(connection_id: int, session: Session = Depends(get_session)) -> dict:
     connection = connection_or_404(session, connection_id)
-    roles = {"migration_role_arn": connection.migration_role_arn,
-             "batch_operations_role_arn": connection.batch_operations_role_arn}
-    if (not all(roles.values()) and not is_retired_secret_reference(connection.secret_ocid)):
-        try:
-            secret = aws_secret_payload(connection.secret_ocid)
-            for field in roles:
-                roles[field] = roles[field] or secret.get(field, "")
-        except Exception:
-            # Roles saved on the connection remain readable even if OCI Vault
-            # is temporarily unavailable or the legacy Secret was replaced.
-            pass
-    return roles
+    return {"migration_role_arn": connection.migration_role_arn,
+            "batch_operations_role_arn": connection.batch_operations_role_arn}
 
 
 @app.put("/api/aws-connections/{connection_id}/roles")
@@ -10247,35 +10186,8 @@ def create_aws_connection(payload: AwsConnectionCreate, session: Session = Depen
         secret = aws_secret_payload(payload.secret_ocid)
     except Exception as error:
         raise HTTPException(status_code=422, detail=f"AWS connection Secret is no longer compatible: {type(error).__name__}") from error
-    # Keep the registration path tolerant of callers that supplied a parsed
-    # schema-v1 payload directly (some integrations do this during startup).
-    legacy_profile = bool(secret.get("legacy_operational_profile") or
-                          secret.get("schema_version") == AWS_CONNECTION_LEGACY_SCHEMA_VERSION)
-    duplicate_bucket = legacy_profile and session.scalar(select(AwsConnection.id).where(
-        AwsConnection.aws_account_id == secret["aws_account_id"], AwsConnection.control_bucket == secret["control_bucket"]
-    ))
-    if duplicate_bucket:
-        raise HTTPException(status_code=409, detail="This AWS account/control bucket pair is already registered")
-    requested_endpoint_values = (payload.sts_endpoint_url, payload.s3_endpoint_url, payload.s3control_endpoint_url)
-    request_has_endpoint = any(value and value.strip() for value in requested_endpoint_values)
-    secret_endpoint = secret.get("private_endpoint") or {}
-    secret_profile = secret_endpoint_configuration(secret)
-    endpoint_source = ({"sts_endpoint_url": payload.sts_endpoint_url,
-                        "s3_endpoint_url": payload.s3_endpoint_url,
-                        "s3control_endpoint_url": payload.s3control_endpoint_url}
-                       if request_has_endpoint else secret_endpoint)
-    endpoints = {field: normalized_private_endpoint(endpoint_source.get(field), field)
-                 for field in ("sts_endpoint_url", "s3_endpoint_url", "s3control_endpoint_url")}
-    # AWS S3 Interface Endpoints use the same VPCE suffix for their documented
-    # bucket and S3 Control hostnames.  An explicit S3 Control endpoint always
-    # wins; an unrecognised/custom S3 hostname deliberately retains the public
-    # S3 Control SDK default instead of guessing an internal DNS convention.
-    if not endpoints["s3control_endpoint_url"]:
-        endpoints["s3control_endpoint_url"] = derived_s3control_endpoint(endpoints["s3_endpoint_url"])
-    ca_bundle = ((payload.tls_ca_bundle_path or "").strip() or
-                 (secret_endpoint.get("tls_ca_bundle_path") if not request_has_endpoint else None))
-    if ca_bundle and not os.path.isabs(ca_bundle):
-        raise HTTPException(status_code=422, detail="tls_ca_bundle_path must be an absolute infrastructure path")
+    if secret["schema_version"] != AWS_CONNECTION_SCHEMA_VERSION:
+        raise HTTPException(status_code=422, detail="AWS connection Secret must use schema v2")
     if previous:
         previous.secret_ocid = retired_secret_reference(previous)
         record_event(
@@ -10286,20 +10198,11 @@ def create_aws_connection(payload: AwsConnectionCreate, session: Session = Depen
         session.flush()
     connection = AwsConnection(label=connection_label, secret_ocid=payload.secret_ocid,
                                aws_account_id=secret["aws_account_id"],
-                               default_region=secret.get("default_region", ""),
-                               control_bucket=secret.get("control_bucket", ""),
-                               migration_role_arn=secret.get("migration_role_arn", ""),
-                               batch_operations_role_arn=secret.get("batch_operations_role_arn", ""),
-                               s3_addressing_style=(payload.s3_addressing_style if request_has_endpoint
-                                                    else secret_profile["s3_addressing_style"]),
-                               tls_ca_bundle_path=ca_bundle, **endpoints)
+                               default_region="", control_bucket="",
+                               migration_role_arn="", batch_operations_role_arn="",
+                               s3_addressing_style="auto")
     session.add(connection)
     session.flush()
-    if legacy_profile:
-        session.add(AwsConnectionRegion(
-            aws_connection_id=connection.id, aws_region=connection.default_region,
-            control_bucket=connection.control_bucket, **connection_endpoint_configuration(connection),
-        ))
     record_event(session, "AWS_CONNECTION_CREATED", f"AWS connection '{connection.label}' registered for account {connection.aws_account_id}")
     session.commit()
     return connection_summary(session, connection)
@@ -10316,29 +10219,47 @@ def archive_aws_connection(connection_id: int, session: Session = Depends(get_se
     return connection_summary(session, connection)
 
 
+def validate_aws_connection(connection: AwsConnection) -> dict:
+    """Read-only STS and S3 probes for every active v2 regional profile."""
+    regions = [region for region in connection.regions if region.active]
+    if not regions:
+        raise HTTPException(status_code=409, detail="Configure at least one active AWS region before pre-check")
+    payload = aws_secret_payload(connection.secret_ocid)
+    import boto3
+    from botocore.config import Config
+    config = Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 3, "mode": "standard"})
+    if payload["aws_account_id"] != connection.aws_account_id:
+        raise RuntimeError("Secret AWS account does not match registered connection")
+    for region in regions:
+        bootstrap = boto3.Session(aws_access_key_id=payload["access_key_id"], aws_secret_access_key=payload["secret_access_key"], region_name=region.aws_region)
+        sts_options = aws_client_options(region, "sts", config)
+        bootstrap_sts = bootstrap.client("sts", **sts_options)
+        identity = bootstrap_sts.get_caller_identity()["Account"]
+        if identity != connection.aws_account_id:
+            raise RuntimeError(f"Bootstrap account does not match registered connection in {region.aws_region}")
+        assumed = bootstrap_sts.assume_role(RoleArn=connection_role_arn(connection, payload, "MIGRATION"), RoleSessionName="raijin-connection-precheck", DurationSeconds=900)["Credentials"]
+        role = boto3.Session(aws_access_key_id=assumed["AccessKeyId"], aws_secret_access_key=assumed["SecretAccessKey"], aws_session_token=assumed["SessionToken"], region_name=region.aws_region)
+        account_id = role.client("sts", **sts_options).get_caller_identity()["Account"]
+        if account_id != connection.aws_account_id:
+            raise RuntimeError(f"Assumed account does not match registered connection in {region.aws_region}")
+        role.client("s3", **aws_client_options(region, "s3", config)).head_bucket(Bucket=region.control_bucket)
+    return {"id": connection.id, "status": "VALIDATED", "aws_account_id": account_id,
+            "regions": [{"aws_region": region.aws_region, "control_bucket": region.control_bucket} for region in regions]}
+
+
 @app.post("/api/aws-connections/{connection_id}/precheck")
 def precheck_aws_connection(connection_id: int, session: Session = Depends(get_session)) -> dict:
-    """Validate one connection with STS and its control bucket, never listing source data."""
+    """Validate v2 credentials and every active regional control bucket."""
     connection = connection_or_404(session, connection_id)
     try:
-        payload = aws_secret_payload(connection.secret_ocid)
-        import boto3
-        from botocore.config import Config
-        config = Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 3, "mode": "standard"})
-        bootstrap = boto3.Session(aws_access_key_id=payload["bootstrap_access_key_id"], aws_secret_access_key=payload["bootstrap_secret_access_key"], region_name=payload["default_region"])
-        assumed = bootstrap.client("sts", **aws_client_options(connection, "sts", config)).assume_role(RoleArn=connection_role_arn(connection, payload, "MIGRATION"), RoleSessionName="raijin-connection-precheck", DurationSeconds=900)["Credentials"]
-        role = boto3.Session(aws_access_key_id=assumed["AccessKeyId"], aws_secret_access_key=assumed["SecretAccessKey"], aws_session_token=assumed["SessionToken"], region_name=payload["default_region"])
-        account_id = role.client("sts", **aws_client_options(connection, "sts", config)).get_caller_identity()["Account"]
-        if account_id != connection.aws_account_id or account_id != payload["aws_account_id"]:
-            raise RuntimeError("Assumed account does not match registered connection")
-        role.client("s3", **aws_client_options(connection, "s3", config)).head_bucket(Bucket=connection.control_bucket)
+        result = validate_aws_connection(connection)
     except Exception as error:
         record_event(session, "AWS_CONNECTION_PRECHECK_FAILED", f"AWS connection '{connection.label}' pre-check failed: {safe_aws_error_summary(error)}")
         session.commit()
         raise HTTPException(status_code=422, detail=f"AWS connection pre-check failed: {safe_aws_error_summary(error)}") from error
-    record_event(session, "AWS_CONNECTION_PRECHECK_VALIDATED", f"AWS connection '{connection.label}' validated for account {account_id}")
+    record_event(session, "AWS_CONNECTION_PRECHECK_VALIDATED", f"AWS connection '{connection.label}' validated for account {result['aws_account_id']}")
     session.commit()
-    return {"id": connection.id, "status": "VALIDATED", "aws_account_id": account_id, "control_bucket": connection.control_bucket}
+    return result
 
 
 @app.get("/api/aws-connections/{connection_id}/configuration")
@@ -10355,7 +10276,7 @@ def get_aws_connection_configuration(connection_id: int, session: Session = Depe
             "batch_operations_role_arn": "Unavailable in frozen metadata",
             "control_bucket": connection.control_bucket,
             "private_endpoint": connection_endpoint_configuration(connection),
-            "redacted_fields": ["bootstrap_access_key_id", "bootstrap_secret_access_key"],
+            "redacted_fields": ["access_key_id", "secret_access_key"],
             "historical_snapshot": True,
         }
     try:
@@ -10441,77 +10362,9 @@ def refresh_global_aws_pricing_now(session: Session = Depends(get_session)) -> d
 
 @app.post("/api/aws-connections/{connection_id}/sync")
 def sync_aws_connection(connection_id: int, session: Session = Depends(get_session)) -> dict:
-    """Synchronize the safe Secret metadata and recover failed discovery routes.
-
-    Sources that are already executing retain their frozen endpoint snapshot.
-    A failed discovery has not produced a remote mutation, so it can safely be
-    rebound to the current connection endpoint after an explicit sync.
-    """
-    connection = connection_or_404(session, connection_id)
-    try:
-        secret = aws_secret_payload(connection.secret_ocid)
-    except Exception as error:
-        raise HTTPException(status_code=422, detail=f"AWS connection Secret is no longer compatible: {type(error).__name__}") from error
-    if secret["aws_account_id"] != connection.aws_account_id:
-        raise HTTPException(status_code=409, detail="Secret AWS account ID differs from the immutable registered connection")
-    if not secret.get("legacy_operational_profile") and secret.get("schema_version") != AWS_CONNECTION_LEGACY_SCHEMA_VERSION:
-        raise HTTPException(status_code=409, detail="Secret schema v2 contains credentials only; configure roles and at least one AWS region in the connection")
-    profile = secret_endpoint_configuration(secret)
-    before = {
-        "default_region": connection.default_region,
-        "control_bucket": connection.control_bucket,
-        **connection_endpoint_configuration(connection),
-    }
-    connection.default_region, connection.control_bucket = secret["default_region"], secret["control_bucket"]
-    connection.migration_role_arn, connection.batch_operations_role_arn = (
-        secret["migration_role_arn"], secret["batch_operations_role_arn"]
-    )
-    for field, value in profile.items():
-        setattr(connection, field, value)
-    region = session.scalar(select(AwsConnectionRegion).where(
-        AwsConnectionRegion.aws_connection_id == connection.id,
-        AwsConnectionRegion.aws_region == connection.default_region,
-    ))
-    if not region:
-        region = AwsConnectionRegion(aws_connection_id=connection.id, aws_region=connection.default_region)
-        session.add(region)
-    region.control_bucket = connection.control_bucket
-    for field, value in connection_endpoint_configuration(connection).items():
-        setattr(region, field, value)
-    cached = session.scalar(select(AwsSecretCache).where(AwsSecretCache.secret_ocid == connection.secret_ocid))
-    if cached:
-        cached.schema_version = secret["schema_version"]
-        cached.connection_name = secret.get("connection_name") or cached.name
-        cached.aws_account_id, cached.default_region, cached.valid, cached.validation_error = (
-            secret["aws_account_id"], secret.get("default_region"), True, None
-        )
-        cached.refreshed_at = utcnow()
-    changed = [field for field, old in before.items() if getattr(connection, field) != old]
-    refreshed_sources = list(session.scalars(select(Source).where(
-        Source.aws_connection_id == connection.id,
-        Source.archived_at.is_(None),
-        Source.status == "DISCOVERY_FAILED",
-    )))
-    for source in refreshed_sources:
-        freeze_source_endpoint_configuration(source, connection)
-        record_event(
-            session,
-            "SOURCE_AWS_ENDPOINT_SYNCED",
-            f"Source '{source.name}' adopted the current AWS endpoint profile after failed discovery.",
-            source_id=source.id,
-        )
-    record_event(
-        session,
-        "AWS_CONNECTION_SYNCED",
-        f"AWS connection '{connection.label}' synchronized from its current Secret version; changed: {', '.join(changed) or 'none'}; failed-discovery source routes refreshed: {len(refreshed_sources)}",
-    )
-    session.commit()
-    return {
-        "connection": connection_summary(session, connection),
-        "changed": changed,
-        "failed_discovery_sources_refreshed": len(refreshed_sources),
-        "configuration": aws_connection_configuration(connection, secret),
-    }
+    """Retired v1 operation: v2 roles and regional settings are edited directly."""
+    connection_or_404(session, connection_id)
+    raise HTTPException(status_code=410, detail="Secret synchronization was removed; edit roles and AWS regional profiles directly")
 
 
 @app.delete("/api/aws-connections/{connection_id}")
