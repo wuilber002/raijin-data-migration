@@ -1273,7 +1273,7 @@ new MutationObserver(addSourceDeepAuditButton).observe($('#source-summary'),{chi
 document.addEventListener('raijin:language-changed',renameDeepAuditButtons);renameDeepAuditButtons();
 // Wave actions are inside a horizontally scrollable table. Render their help
 // in a body-level layer, anchored to its owner, so it cannot be clipped.
-(()=>{const waves=$('#waves');if(!waves)return;const tooltip=document.createElement('div');tooltip.className='waves-action-tooltip hidden';tooltip.setAttribute('role','tooltip');document.body.appendChild(tooltip);let owner=null;const place=target=>{const text=target?.dataset?.costHelp;if(!text)return;owner=target;tooltip.textContent=text;tooltip.classList.remove('hidden');tooltip.style.visibility='hidden';const rect=target.getBoundingClientRect(),margin=12,width=tooltip.offsetWidth,height=tooltip.offsetHeight,left=Math.min(window.innerWidth-width-margin,Math.max(margin,rect.left)),below=rect.bottom+8,top=below+height<=window.innerHeight-margin?below:Math.max(margin,rect.top-height-8);tooltip.style.left=`${left}px`;tooltip.style.top=`${top}px`;tooltip.style.visibility='visible'};const hide=target=>{if(!target||target===owner){owner=null;tooltip.classList.add('hidden')}};const targetFor=node=>node?.closest?.('#waves .cost-action[data-cost-help]')||null;waves.addEventListener('mouseover',event=>{const target=targetFor(event.target);if(target)place(target)});waves.addEventListener('mouseout',event=>{const target=targetFor(event.target);if(target&&!target.contains(event.relatedTarget))hide(target)});waves.addEventListener('focusin',event=>{const target=targetFor(event.target);if(target)place(target)});waves.addEventListener('focusout',event=>{const target=targetFor(event.target);if(target&&!target.contains(event.relatedTarget))hide(target)});new MutationObserver(()=>{if(owner&&!tooltip.classList.contains('hidden'))place(owner)}).observe(waves,{subtree:true,attributes:true,attributeFilter:['data-cost-help']});window.addEventListener('resize',()=>{if(owner)place(owner)});window.addEventListener('scroll',()=>{if(owner)place(owner)},{capture:true,passive:true})})();
+(()=>{const waves=$('#waves');if(!waves)return;const tooltip=document.createElement('div');tooltip.className='waves-action-tooltip hidden';tooltip.setAttribute('role','tooltip');document.body.appendChild(tooltip);let owner=null;const place=target=>{const text=target?.dataset?.costHelp;if(!text)return;owner=target;tooltip.textContent=`Custo — ${text}`;tooltip.classList.remove('hidden');tooltip.style.visibility='hidden';const rect=target.getBoundingClientRect(),margin=12,width=tooltip.offsetWidth,height=tooltip.offsetHeight,left=Math.min(window.innerWidth-width-margin,Math.max(margin,rect.left)),below=rect.bottom+8,top=below+height<=window.innerHeight-margin?below:Math.max(margin,rect.top-height-8);tooltip.style.left=`${left}px`;tooltip.style.top=`${top}px`;tooltip.style.visibility='visible'};const hide=target=>{if(!target||target===owner){owner=null;tooltip.classList.add('hidden')}};const targetFor=node=>node?.closest?.('#waves .cost-action[data-cost-help]')||null;waves.addEventListener('mouseover',event=>{const target=targetFor(event.target);if(target)place(target)});waves.addEventListener('mouseout',event=>{const target=targetFor(event.target);if(target&&!target.contains(event.relatedTarget))hide(target)});waves.addEventListener('focusin',event=>{const target=targetFor(event.target);if(target)place(target)});waves.addEventListener('focusout',event=>{const target=targetFor(event.target);if(target&&!target.contains(event.relatedTarget))hide(target)});new MutationObserver(()=>{if(owner&&!tooltip.classList.contains('hidden'))place(owner)}).observe(waves,{subtree:true,attributes:true,attributeFilter:['data-cost-help']});window.addEventListener('resize',()=>{if(owner)place(owner)});window.addEventListener('scroll',()=>{if(owner)place(owner)},{capture:true,passive:true})})();
 (()=>{const tooltip=document.createElement('div');tooltip.className='raijin-tooltip hidden';tooltip.setAttribute('role','tooltip');document.body.appendChild(tooltip);let owner=null;const visibleText=node=>{if(!node)return '';const copy=node.cloneNode(true);copy.querySelectorAll('.help').forEach(item=>item.remove());return copy.textContent.replace(/\s+/g,' ').trim()};const scopeName=help=>{const scope=help.closest('section,.modal-panel,.card');const heading=scope?[...scope.querySelectorAll('h2,h3,h4')].find(item=>!item.closest('section,.modal-panel,.card')||item.closest('section,.modal-panel,.card')===scope):null;const text=visibleText(heading);if(text)return text;const view=help.closest('main.view')?.id;return({"view-dashboard":"Dashboard","view-queue":"Queue","view-migrations":"Migrations","view-settings":"Settings"})[view]||'Raijin'};const titleFor=help=>{const owner=help.closest('.with-help,.field-label,label,h1,h2,h3,h4,button')||help.parentElement;const item=visibleText(owner)||'Information';const scope=scopeName(help);return scope===item?item:`${scope}: ${item}`};const emphasized=text=>{const value=escape(String(text||''));const first=value.match(/^(.+?[.!?])(?:\s+|$)([\s\S]*)$/);return first?`<strong>${first[1]}</strong>${first[2]?`<span>${first[2]}</span>`:''}`:`<strong>${value}</strong>`};const contentFor=help=>help.dataset.richHelp||`<div class="raijin-tooltip-title">${escape(titleFor(help))}</div><div class="raijin-tooltip-body">${emphasized(help.dataset.help)}</div>`;const place=target=>{owner=target;tooltip.innerHTML=contentFor(target);tooltip.classList.remove('hidden');tooltip.style.visibility='hidden';const rect=target.getBoundingClientRect(),margin=12,width=tooltip.offsetWidth,height=tooltip.offsetHeight,left=Math.min(window.innerWidth-width-margin,Math.max(margin,rect.left)),below=rect.bottom+8,top=below+height<=window.innerHeight-margin?below:Math.max(margin,rect.top-height-8);tooltip.style.left=`${left}px`;tooltip.style.top=`${top}px`;tooltip.style.visibility='visible'};const hide=target=>{if(!target||target===owner){owner=null;tooltip.classList.add('hidden')}};const targetFor=node=>node?.closest?.('.help[data-help],.help[data-rich-help],.state-history-trigger[data-rich-help]')||null;document.addEventListener('mouseover',event=>{const target=targetFor(event.target);if(target)place(target)});document.addEventListener('mouseout',event=>{const target=targetFor(event.target);if(target&&!target.contains(event.relatedTarget))hide(target)});document.addEventListener('focusin',event=>{const target=targetFor(event.target);if(target)place(target)});document.addEventListener('focusout',event=>{const target=targetFor(event.target);if(target&&!target.contains(event.relatedTarget))hide(target)});window.addEventListener('resize',()=>{if(owner)place(owner)});window.addEventListener('scroll',()=>{if(owner)place(owner)},{capture:true,passive:true})})();
 window.OperationalShell?.enhanceCards();
 function closeAuditModal(){closeModal('#audit-modal');auditWaveId=null}
@@ -2213,6 +2213,12 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
      availability is unchanged; disabled controls deliberately retain their
      place so rows do not visually jump as a wave changes state. */
   function normalizeWaveActions(){
+    const icons={
+      report:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3h8l4 4v14H4V3h4z"/><path d="M16 3v5h4M8 12h8M8 16h8"/></svg>',
+      pause:'<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="4" width="5" height="16" rx="1"/><rect x="14" y="4" width="5" height="16" rx="1"/></svg>',
+      resume:'<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 3.5a1 1 0 0 1 1.5-.86l13 8.5a1 1 0 0 1 0 1.72l-13 8.5A1 1 0 0 1 6 20.5z"/></svg>',
+      remove:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2m3 0-1 15H6L5 6m5 4v7m4-7v7"/></svg>'
+    };
     for(const actions of document.querySelectorAll('#waves tbody td:last-child')){
       const label=element=>(element?.textContent||'').replace(/\s+/g,' ').trim();
       const children=()=>[...actions.children];
@@ -2227,33 +2233,41 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
         manifest.replaceWith(button);manifest=button;
       }
       const cost=find(element=>element.classList.contains('wave-cost-action'));
-      const report=find(element=>/^(Relatório|Report)$/.test(label(element)));
+      const report=find(element=>element.classList.contains('wave-report-action')||/^(Relatório|Report)$/.test(label(element)));
       const queue=find(element=>/^(Adicionar à fila|Add to queue)$/.test(label(element)));
       const audit=find(element=>/SHA-256|Auditoria profunda|Deep audit|Verificar integridade/i.test(label(element)));
-      const pause=find(element=>/^(Pausar|Pause)$/.test(label(element)));
-      const resume=find(element=>/^(Retomar|Resume)$/.test(label(element)));
+      const pause=find(element=>element.classList.contains('wave-pause-action')||/^(Pausar|Pause)$/.test(label(element)));
+      const resume=find(element=>element.classList.contains('wave-resume-action')||/^(Retomar|Resume)$/.test(label(element)));
       const reprocess=find(element=>/^(Reprocessar|Reprocess)$/.test(label(element)));
-      const remove=find(element=>/^(Excluir|Delete)$/.test(label(element)));
-      const actionItems=[cost,report,manifest,queue,audit,pause,resume,reprocess,remove].filter(Boolean);
+      const remove=find(element=>element.classList.contains('wave-remove-action')||/^(Excluir|Delete)$/.test(label(element)));
+      const actionItems=[cost,report,pause,resume,remove,manifest,queue,audit,reprocess].filter(Boolean);
       if(!actionItems.length)continue;
       actions.classList.add('wave-actions','wave-actions-cell');
       for(const item of actionItems)item.classList.add('wave-action');
       const setText=(item,text)=>{if(item&&item.textContent.trim()!==text)item.textContent=text};
-      if(cost){cost.classList.add('cost-action');setText(cost,'💰 Custo');}
-      setText(report,'Report');
+      const setIcon=(item,name,icon)=>{if(!item)return;item.classList.add(name,'wave-icon-action');if(item.dataset.waveIcon!==icon){item.innerHTML=icons[icon]||'💰';item.dataset.waveIcon=icon}};
+      if(cost){cost.classList.add('cost-action','wave-icon-action');setIcon(cost,'wave-cost-action','cost');}
+      setIcon(report,'wave-report-action','report');
       if(manifest){manifest.classList.add('manifest-action');setText(manifest,'Manifest');}
       if(queue)queue.classList.add('queue-action');
       // The existing audit formatter owns its translated label and help icon.
       if(audit)audit.classList.add('audit-action');
-      setText(pause,'Pause');
-      setText(resume,'Resume');
+      setIcon(pause,'wave-pause-action','pause');
+      setIcon(resume,'wave-resume-action','resume');
       setText(reprocess,'Reprocess');
-      setText(remove,'Delete');
+      setIcon(remove,'wave-remove-action','remove');
       if(actions.closest('tr')?.children[1]?.textContent.includes('SUPERSEDED')){
         for(const control of [queue,audit,pause,resume,reprocess,remove].filter(Boolean)){
           control.disabled=true;
-          control.title='Wave histórica reassimilada; use a nova execução do pipeline.';
+          control.dataset.waveDisabledReason='Wave histórica reassimilada; use a nova execução do pipeline.';
         }
+      }
+      const names=new Map([[cost,'Custo'],[report,'Report'],[pause,'Pause'],[resume,'Resume'],[remove,'Delete'],[manifest,'Manifest'],[queue,'Adicionar à fila'],[audit,'Auditoria profunda SHA-256'],[reprocess,'Reprocess']]);
+      for(const item of actionItems){
+        const name=names.get(item);
+        if(item.disabled&&!item.dataset.waveDisabledReason)item.dataset.waveDisabledReason=item.title||'Ação indisponível para esta wave.';
+        item.title=item.disabled?`${name} — ${item.dataset.waveDisabledReason}`:name;
+        item.setAttribute('aria-label',name);
       }
       const current=children().filter(item=>actionItems.includes(item));
       if(current.length!==actionItems.length||current.some((item,index)=>item!==actionItems[index])){
@@ -2312,7 +2326,9 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
      visible stair-step between the data and action areas. */
   #waves td.wave-actions{display:table-cell;min-width:max-content;white-space:nowrap}
   #waves .wave-actions .wave-action{display:inline-flex!important;align-items:center;justify-content:center;flex:0 0 auto!important;min-width:0!important;height:40px;min-height:40px;margin:0;padding:.45rem .7rem!important;border-radius:5px;font-size:.86rem;line-height:1.1;white-space:nowrap}
-  #waves .wave-actions .wave-cost-action{width:92px!important}.wave-actions .manifest-action{width:104px!important}.wave-actions .audit-action{width:154px!important}.wave-actions .queue-action{width:110px!important}.wave-actions .warn{width:64px!important}.wave-actions .wave-action:not(.wave-cost-action):not(.manifest-action):not(.audit-action):not(.queue-action):not(.warn){width:72px!important}
+  #waves .wave-actions .wave-icon-action{width:40px!important;min-width:40px!important;padding:0!important;font-size:1.05rem}
+  #waves .wave-actions .wave-icon-action svg{display:block;width:19px;height:19px}
+  .wave-actions .manifest-action{width:104px!important}.wave-actions .audit-action{width:154px!important}.wave-actions .queue-action{width:110px!important}.wave-actions .wave-action:not(.wave-icon-action):not(.manifest-action):not(.audit-action):not(.queue-action){width:82px!important}
   #waves .wave-actions-cell{padding-block:.5rem;vertical-align:middle}
   #waves td.wave-actions .wave-action:not(:last-child){margin-right:.3rem}
   #waves table{table-layout:auto;min-width:1320px}#waves th,#waves td{white-space:nowrap}#waves th:nth-child(1),#waves td:nth-child(1){min-width:210px}#waves th:nth-child(2),#waves td:nth-child(2){min-width:104px}#waves th:nth-child(3),#waves td:nth-child(3){min-width:68px}#waves th:nth-child(4),#waves td:nth-child(4){min-width:72px}#waves th:nth-child(5),#waves td:nth-child(5){min-width:122px}#waves td:nth-child(5) small{white-space:nowrap}

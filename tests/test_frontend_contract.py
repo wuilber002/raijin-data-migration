@@ -1138,8 +1138,14 @@ def test_wave_actions_use_a_fixed_order_and_manifest_is_a_button():
     handler = page[start:page.index("const loadWavesWithNormalizedActions", start)]
     assert "manifest.replaceWith(button)" in handler
     assert "button.onclick=()=>window.location.assign(href)" in handler
-    assert "const actionItems=[cost,report,manifest,queue,audit,pause,resume,reprocess,remove]" in handler
-    assert "setText(report,'Report')" in handler
+    assert "const actionItems=[cost,report,pause,resume,remove,manifest,queue,audit,reprocess]" in handler
+    assert "setIcon(report,'wave-report-action','report')" in handler
+    assert "setIcon(pause,'wave-pause-action','pause')" in handler
+    assert "setIcon(resume,'wave-resume-action','resume')" in handler
+    assert "setIcon(remove,'wave-remove-action','remove')" in handler
+    assert "item.setAttribute('aria-label',name)" in handler
+    assert 'item.title=item.disabled?' in handler
+    assert "setText(reprocess,'Reprocess')" in handler
     assert "setText(manifest,'Manifest')" in handler
     assert "#waves .wave-actions .wave-action" in page
 
@@ -1176,7 +1182,7 @@ def test_wave_actions_stay_inside_their_scroll_container_and_cost_is_compact():
     assert "waves-action-tooltip" in page
     assert "document.body.appendChild(tooltip)" in page
     assert "#waves .cost-action[data-cost-help]:hover::after" in page
-    assert "setText(cost,'💰 Custo')" in page
+    assert "setIcon(cost,'wave-cost-action','cost')" in page
     assert "button.removeAttribute('title')" in page
     assert "button:disabled{opacity:1!important" in page
 
