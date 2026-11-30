@@ -16553,6 +16553,103 @@ def wave_manifest(wave_id: int, session: Session = Depends(get_session)) -> Stre
     return StreamingResponse(iter([content.getvalue()]), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
+def wave_operational_timeline(session: Session, wave: Wave, *, requires_restore: bool,
+                              attempts: list[RestoreAttempt], timing: dict,
+                              transfer_started_at: datetime | None,
+                              transfer_completed_at: datetime | None,
+                              transferred_files: int, adopted_files: int, total_objects: int,
+                              integrity_verified: int, integrity_failed: int,
+                              integrity_last_at: datetime | None) -> list[dict]:
+    """Expose persisted milestones; never turn a forecast into a completed step."""
+    event_kinds = (
+        "BATCH_RESTORE_SUBMITTED", "RESTORE_REQUEST_ACCEPTED", "RESTORE_REQUEST_FAILED",
+    )
+    event_times = {kind: (first_at, last_at) for kind, first_at, last_at in session.execute(
+        select(Event.kind, func.min(Event.created_at), func.max(Event.created_at))
+        .where(Event.wave_id == wave.id, Event.kind.in_(event_kinds))
+        .group_by(Event.kind)
+    )}
+    discovery_at = session.scalar(select(DiscoveryJob.completed_at).where(
+        DiscoveryJob.source_id == wave.source_id,
+        DiscoveryJob.state == TaskState.SUCCEEDED,
+        DiscoveryJob.completed_at.is_not(None),
+        DiscoveryJob.completed_at <= wave.created_at,
+        DiscoveryJob.mode != "INTELLIGENT_TIERING_ARCHIVE_PROBE",
+    ).order_by(DiscoveryJob.completed_at.desc()).limit(1))
+    if not discovery_at and wave.source.discovery_completed_at and utc_timestamp(wave.source.discovery_completed_at) <= utc_timestamp(wave.created_at):
+        discovery_at = wave.source.discovery_completed_at
+
+    def stage(code: str, label: str, state: str, at: datetime | None, detail: str) -> dict:
+        return {"code": code, "label": label, "state": state, "at": at, "detail": detail}
+
+    timeline = [
+        stage("DISCOVERY", "Inventário", "RECORDED" if discovery_at else "UNKNOWN", discovery_at,
+              "Último discovery completo anterior à criação da wave." if discovery_at else
+              "A data da geração de inventário usada por esta wave não está persistida."),
+        stage("WAVE", "Wave criada", "RECORDED", wave.created_at,
+              "A wave foi registrada; isso não significa que restore ou cópia começaram."),
+    ]
+    if not requires_restore:
+        timeline.extend(stage(code, label, "NOT_REQUIRED", None,
+                              "Nenhum objeto desta wave exige restore AWS.") for code, label in (
+                                  ("MANIFEST", "Manifesto Batch"), ("BATCH", "Job Batch"),
+                                  ("RESTORE", "Pedido de restore"), ("AVAILABILITY", "Disponibilidade restaurada")))
+    else:
+        manifested = next((attempt for attempt in attempts if attempt.manifest_key), None)
+        submitted = next((attempt for attempt in attempts if attempt.job_id), None)
+        batch_at = event_times.get("BATCH_RESTORE_SUBMITTED", (None, None))[0]
+        accepted_at = event_times.get("RESTORE_REQUEST_ACCEPTED", (None, None))[0]
+        failed_at = event_times.get("RESTORE_REQUEST_FAILED", (None, None))[1]
+        timeline.extend([
+            stage("MANIFEST", "Manifesto Batch", "RECORDED" if manifested else "PENDING", None,
+                  "Chave e ETag do manifesto persistidos; o horário exato do PutObject não é registrado." if manifested else
+                  "Ainda não há evidência persistida de manifesto."),
+            stage("BATCH", "Job Batch", "RECORDED" if submitted else "FAILED" if failed_at else "PENDING",
+                  batch_at or failed_at if not submitted else batch_at,
+                  f"Job AWS {submitted.job_id} persistido." if submitted else
+                  "A submissão falhou; consulte as tentativas e tarefas." if failed_at else
+                  "Nenhum Job ID AWS persistido."),
+            stage("RESTORE", "Pedido de restore", "RECORDED" if accepted_at else
+                  "IN_PROGRESS" if timing.get("requested_at") else "FAILED" if failed_at else "PENDING",
+                  accepted_at or timing.get("requested_at") or failed_at,
+                  "Aceitação por objeto confirmada no relatório Batch." if accepted_at else
+                  "Solicitado; aceitação por objeto ainda não confirmada." if timing.get("requested_at") else
+                  "A solicitação falhou; consulte a evidência AWS." if failed_at else
+                  "Aguardando confirmação da AWS."),
+        ])
+        requested = int(timing.get("requested_objects") or 0)
+        available = int(timing.get("available_objects") or 0)
+        timeline.append(stage("AVAILABILITY", "Disponibilidade restaurada",
+                              "REAPPROVAL_REQUIRED" if wave.restore_reapproval_required else
+                              "NOT_REQUIRED" if wave.status == "RESTORE_PERMISSION_VALIDATED" else
+                              "RECORDED" if requested and available >= requested else "IN_PROGRESS" if available else "PENDING",
+                              wave.restore_reapproval_detected_at if wave.restore_reapproval_required else
+                              None if wave.status == "RESTORE_PERMISSION_VALIDATED" else
+                              timing.get("last_available_at") if requested and available >= requested else timing.get("first_available_at"),
+                              "A cópia restaurada expirou antes da transferência; um novo restore exige aprovação." if wave.restore_reapproval_required else
+                              "Certificação encerrada após a aceitação AWS; disponibilidade não foi testada." if wave.status == "RESTORE_PERMISSION_VALIDATED" else
+                              f"{available} de {requested} objeto(s) observados disponíveis pelo HeadObject." if requested else
+                              "Nenhuma disponibilidade restaurada foi observada."))
+    delivered_files = transferred_files + adopted_files
+    timeline.append(stage("TRANSFER", "Entrega no OCI",
+                          "NOT_REQUIRED" if wave.status == "RESTORE_PERMISSION_VALIDATED" or
+                          (total_objects and adopted_files >= total_objects) else
+                          "RECORDED" if total_objects and delivered_files >= total_objects else
+                          "IN_PROGRESS" if transfer_started_at else "PENDING",
+                          None if wave.status == "RESTORE_PERMISSION_VALIDATED" else
+                          transfer_completed_at if total_objects and delivered_files >= total_objects else transfer_started_at,
+                          "Certificação encerrada antes da transferência OCI." if wave.status == "RESTORE_PERMISSION_VALIDATED" else
+                          f"{transferred_files} copiado(s), {adopted_files} adotado(s), de {total_objects} objeto(s)."))
+    timeline.append(stage("VALIDATION", "Validação de integridade",
+                          "NOT_REQUIRED" if wave.status == "RESTORE_PERMISSION_VALIDATED" else
+                          "FAILED" if integrity_failed else
+                          "RECORDED" if total_objects and integrity_verified >= total_objects else
+                          "IN_PROGRESS" if integrity_verified else "PENDING",
+                          None if wave.status == "RESTORE_PERMISSION_VALIDATED" or integrity_failed else integrity_last_at,
+                          f"{integrity_verified} verificado(s), {integrity_failed} com falha; auditoria explícita é separada da cópia normal."))
+    return timeline
+
+
 @app.get("/api/waves/{wave_id}/report")
 def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
     wave = wave_or_404(session, wave_id)
@@ -16569,10 +16666,11 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
         ObjectRecord.wave_id == wave_id,
         archive_object_filter(),
     )).one()
-    integrity_verified, integrity_failed = session.execute(
+    integrity_verified, integrity_failed, integrity_last_at = session.execute(
         select(
             func.coalesce(func.sum(case((ObjectRecord.integrity_verified_at.is_not(None), 1), else_=0)), 0),
             func.coalesce(func.sum(case((ObjectRecord.integrity_error.is_not(None), 1), else_=0)), 0),
+            func.max(ObjectRecord.integrity_verified_at),
         ).where(ObjectRecord.wave_id == wave_id)
     ).one()
     attempts = list(session.scalars(select(RestoreAttempt).where(RestoreAttempt.wave_id == wave_id).order_by(RestoreAttempt.id.desc())))
@@ -16706,7 +16804,17 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
         group["objects"] += 1
         if len(group["sample_queue_item_ids"]) < 5:
             group["sample_queue_item_ids"].append(item.id)
+    timeline = wave_operational_timeline(
+        session, wave, requires_restore=bool(archive_objects), attempts=attempts, timing=timing,
+        transfer_started_at=transfer_started_at, transfer_completed_at=transfer_completed_at,
+        transferred_files=int(transferred_files or 0),
+        adopted_files=int(by_state.get(ObjectState.PRESENT_IN_DESTINATION, 0)),
+        total_objects=int(total_objects or 0),
+        integrity_verified=int(integrity_verified or 0), integrity_failed=int(integrity_failed or 0),
+        integrity_last_at=integrity_last_at,
+    )
     return {"wave_id": wave_id, "status": wave.status, "objects": total_objects, "bytes": total_bytes, "object_states": by_state,
+            "timeline": timeline,
             "restore_requirement": {
                 "required": bool(archive_objects),
                 "archive_objects": int(archive_objects or 0),

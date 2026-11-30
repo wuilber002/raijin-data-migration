@@ -63,6 +63,13 @@ def test_wave_list_reuses_etag_and_skips_duplicate_decoration():
     assert page.count("if(!changed)return changed") >= 2
 
 
+def test_wave_report_renders_persisted_operational_timeline():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "function renderWaveTimeline(reportData)" in page
+    assert "Somente marcos persistidos recebem data" in page
+    assert "renderWaveTimeline(data);renderWaveReportOverall(data)" in page
+
+
 def test_archive_probe_shows_candidate_total_and_bounded_eta_only_when_available():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "0 de ${fmt(j.target_objects)} candidato(s) iniciais" in page

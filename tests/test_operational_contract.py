@@ -3012,6 +3012,108 @@ def test_wave_list_etag_tracks_operational_status_and_preserves_internal_call():
         assert current[0]["status"] == "RESTORING"
 
 
+def test_wave_timeline_uses_persisted_milestones_and_marks_skipped_restore():
+    from app.main import wave_operational_timeline
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        created = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
+        source = Source(name="timeline-source", s3_bucket="source", aws_region="us-east-1",
+                        destination_bucket="destination", status="DISCOVERED",
+                        discovery_completed_at=created - timedelta(hours=1))
+        session.add(source)
+        session.flush()
+        wave = Wave(source_id=source.id, name="timeline-wave", max_bytes=1,
+                    restore_days=1, restore_tier="BULK", created_at=created)
+        session.add(wave)
+        session.flush()
+        session.add_all([
+            Event(source_id=source.id, wave_id=wave.id, kind="BATCH_RESTORE_SUBMITTED",
+                  message="Submitted", created_at=created + timedelta(minutes=2)),
+            Event(source_id=source.id, wave_id=wave.id, kind="RESTORE_REQUEST_ACCEPTED",
+                  message="Accepted", created_at=created + timedelta(minutes=3)),
+        ])
+        attempt = RestoreAttempt(wave_id=wave.id, aws_region="us-east-1", job_id="job-123",
+                                 manifest_key="control/manifest.csv")
+        session.add(attempt)
+        session.commit()
+
+        timing = {"requested_at": created + timedelta(minutes=2), "requested_objects": 1,
+                  "available_objects": 1, "first_available_at": created + timedelta(minutes=6),
+                  "last_available_at": created + timedelta(minutes=6)}
+        stages = wave_operational_timeline(
+            session, wave, requires_restore=True, attempts=[attempt], timing=timing,
+            transfer_started_at=None, transfer_completed_at=None, transferred_files=0,
+            adopted_files=0, total_objects=1, integrity_verified=0, integrity_failed=0,
+            integrity_last_at=None,
+        )
+        by_code = {stage["code"]: stage for stage in stages}
+        assert [stage["code"] for stage in stages] == ["DISCOVERY", "WAVE", "MANIFEST", "BATCH",
+                                                         "RESTORE", "AVAILABILITY", "TRANSFER", "VALIDATION"]
+        assert by_code["MANIFEST"]["state"] == "RECORDED" and by_code["MANIFEST"]["at"] is None
+        assert by_code["BATCH"]["state"] == "RECORDED" and by_code["BATCH"]["at"] is not None
+        assert by_code["RESTORE"]["state"] == "RECORDED"
+        assert by_code["AVAILABILITY"]["state"] == "RECORDED"
+        assert by_code["TRANSFER"]["state"] == "PENDING"
+
+        no_restore = wave_operational_timeline(
+            session, wave, requires_restore=False, attempts=[], timing={},
+            transfer_started_at=None, transfer_completed_at=None, transferred_files=0,
+            adopted_files=1, total_objects=1, integrity_verified=0, integrity_failed=0,
+            integrity_last_at=None,
+        )
+        skipped = {stage["code"]: stage for stage in no_restore}
+        assert all(skipped[code]["state"] == "NOT_REQUIRED" for code in
+                   ("MANIFEST", "BATCH", "RESTORE", "AVAILABILITY", "TRANSFER"))
+
+        wave.restore_reapproval_required = True
+        wave.restore_reapproval_detected_at = created + timedelta(days=1)
+        reapproval = wave_operational_timeline(
+            session, wave, requires_restore=True, attempts=[attempt], timing=timing,
+            transfer_started_at=None, transfer_completed_at=None, transferred_files=0,
+            adopted_files=0, total_objects=1, integrity_verified=0, integrity_failed=0,
+            integrity_last_at=None,
+        )
+        assert {stage["code"]: stage for stage in reapproval}["AVAILABILITY"]["state"] == "REAPPROVAL_REQUIRED"
+        wave.restore_reapproval_required = False
+        wave.status = "RESTORE_PERMISSION_VALIDATED"
+        certification = wave_operational_timeline(
+            session, wave, requires_restore=True, attempts=[attempt], timing=timing,
+            transfer_started_at=None, transfer_completed_at=None, transferred_files=0,
+            adopted_files=0, total_objects=1, integrity_verified=0, integrity_failed=0,
+            integrity_last_at=None,
+        )
+        certified = {stage["code"]: stage for stage in certification}
+        assert all(certified[code]["state"] == "NOT_REQUIRED" for code in
+                   ("AVAILABILITY", "TRANSFER", "VALIDATION"))
+
+
+def test_wave_report_exposes_timeline_without_provider_calls():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        source = Source(name="report-timeline", s3_bucket="source", aws_region="us-east-1",
+                        destination_bucket="destination", status="DISCOVERED")
+        session.add(source)
+        session.flush()
+        wave = Wave(source_id=source.id, name="report-timeline-wave", max_bytes=1,
+                    restore_days=1, restore_tier="BULK", status="READY_FOR_RESTORE")
+        session.add(wave)
+        session.flush()
+        session.add(ObjectRecord(source_id=source.id, wave_id=wave.id, object_key="file.bin",
+                                 size_bytes=1, storage_class="STANDARD", state=ObjectState.WAVE_ASSIGNED))
+        session.commit()
+
+        report = main.wave_report(wave.id, session=session)
+        assert report["timeline"][0]["code"] == "DISCOVERY"
+        assert report["timeline"][1]["code"] == "WAVE"
+        assert report["timeline"][2]["state"] == "NOT_REQUIRED"
+        assert report["timeline"][-2]["code"] == "TRANSFER"
+
+
 def test_inventory_health_distinguishes_old_complete_and_incomplete_rediscovery():
     from app.main import discovery_inventory_health
 
