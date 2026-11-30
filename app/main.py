@@ -2823,10 +2823,7 @@ def create_schema() -> None:
     existing_autoscale_columns = {column["name"] for column in inspect(engine).get_columns("transfer_autoscale_states")}
     existing_discovery_change_columns = {column["name"] for column in inspect(engine).get_columns("discovery_changes")}
     existing_event_columns = {column["name"] for column in inspect(engine).get_columns("events")}
-    existing_task_columns = {column["name"] for column in inspect(engine).get_columns("tasks")}
     with engine.begin() as connection:
-        if "failure_count" not in existing_task_columns:
-            connection.execute(text("ALTER TABLE tasks ADD COLUMN failure_count INTEGER NOT NULL DEFAULT 0"))
         if engine.dialect.name == "postgresql" and "test execution_enabled" in existing_runtime_columns:
             connection.execute(text("ALTER TABLE runtime_settings DROP COLUMN test execution_enabled"))
         for column, sql_type in expected_columns.items():

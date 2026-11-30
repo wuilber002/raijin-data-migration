@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 12
+PRODUCTION_SCHEMA_VERSION = 13
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -23,6 +23,7 @@ MIGRATION_DESCRIPTIONS = {
     10: "Allow discovery job modes longer than 32 characters",
     11: "Persist discovery checkpoint bytes and current prefix",
     12: "Persist targeted discovery candidate total and processing start for bounded ETA",
+    13: "Count durable task failures separately from task claims",
 }
 
 
@@ -287,6 +288,20 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 "checksum": migration_checksum(12, MIGRATION_DESCRIPTIONS[12]),
             })
             revision = 12
+        if revision < 13:
+            if connection.dialect.has_table(connection, "tasks"):
+                columns = {column["name"] for column in inspect(connection).get_columns("tasks")}
+                if "failure_count" not in columns:
+                    connection.execute(text(
+                        "ALTER TABLE tasks ADD COLUMN failure_count INTEGER NOT NULL DEFAULT 0"
+                    ))
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (13, :description, :checksum)"
+            ), {
+                "description": MIGRATION_DESCRIPTIONS[13],
+                "checksum": migration_checksum(13, MIGRATION_DESCRIPTIONS[13]),
+            })
+            revision = 13
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:
