@@ -1332,6 +1332,16 @@ def discover(session, source: Source, settings, job: DiscoveryJob | None = None)
 INTELLIGENT_TIERING_PROBE_BATCH_SIZE = max(1, int(os.getenv(
     "RAIJIN_INTELLIGENT_TIERING_PROBE_BATCH_SIZE", "25"
 )))
+DISCOVERY_PROGRESS_HINT_INTERVAL_SECONDS = 5.0
+
+
+def discovery_progress_hint(session, source_id: int, last_sent_at: float | None) -> float:
+    """Coalesce committed checkpoint refreshes without sending object data over SSE."""
+    now = time.monotonic()
+    if last_sent_at is None or now - last_sent_at >= DISCOVERY_PROGRESS_HINT_INTERVAL_SECONDS:
+        publish_console_change_hint(session, kind="DISCOVERY_PROGRESS", source_id=source_id)
+        return now
+    return last_sent_at
 
 
 def enrich_intelligent_tiering_archive_status(session, source: Source, settings, job: DiscoveryJob) -> None:
@@ -1462,6 +1472,7 @@ def import_s3_inventory_manifest(session, source: Source, settings, job: Discove
     if manifest.get("sourceBucket") and str(manifest["sourceBucket"]).removeprefix("arn:aws:s3:::") != source.s3_bucket:
         raise RuntimeError("S3 Inventory manifest source bucket does not match this Raijin source")
     inserted = 0
+    last_progress_hint_at = None
     for file_index in range(job.inventory_file_index, len(files)):
         file_key = files[file_index].get("key")
         if not file_key:
@@ -1477,7 +1488,7 @@ def import_s3_inventory_manifest(session, source: Source, settings, job: Discove
         row_number = 0
 
         def checkpoint() -> None:
-            nonlocal inserted, processed_since_checkpoint
+            nonlocal inserted, processed_since_checkpoint, last_progress_hint_at
             if not processed_since_checkpoint:
                 return
             if pending:
@@ -1497,6 +1508,7 @@ def import_s3_inventory_manifest(session, source: Source, settings, job: Discove
             job.checkpoint_bytes_observed += sum(int(item["size_bytes"]) for item in pending)
             job.checkpoint_recorded_at = utcnow()
             job.lease_expires_at = utcnow() + timedelta(seconds=max(settings.task_lease_seconds, 300))
+            last_progress_hint_at = discovery_progress_hint(session, source.id, last_progress_hint_at)
             session.commit()
             pending.clear()
             processed_since_checkpoint = 0
@@ -1536,6 +1548,7 @@ def import_s3_inventory_manifest(session, source: Source, settings, job: Discove
         job.checkpoint_pages_completed += 1
         job.checkpoint_recorded_at = utcnow()
         job.lease_expires_at = utcnow() + timedelta(seconds=max(settings.task_lease_seconds, 300))
+        last_progress_hint_at = discovery_progress_hint(session, source.id, last_progress_hint_at)
         session.commit()
     finished_at = utcnow()
     if source.discovery_started_at:
@@ -1573,10 +1586,11 @@ def remote_discover(session, source: Source, settings, job: DiscoveryJob | None 
     next_request_at = 0.0
     connection = source.aws_connection
     request_interval = 1.0 / max(1, int(getattr(connection, "discovery_requests_per_second", 10) or 10))
+    last_progress_hint_at = None
 
     def checkpoint_batch() -> None:
         """Atomically persist a bounded discovery batch and its S3 cursor."""
-        nonlocal inserted, pending_pages
+        nonlocal inserted, pending_pages, last_progress_hint_at
         if not pending_pages:
             return
         if pending_rows:
@@ -1599,6 +1613,7 @@ def remote_discover(session, source: Source, settings, job: DiscoveryJob | None 
             job.checkpoint_prefix = pending_prefix
             job.checkpoint_recorded_at = utcnow()
             job.lease_expires_at = utcnow() + timedelta(seconds=max(settings.task_lease_seconds, 300))
+            last_progress_hint_at = discovery_progress_hint(session, source.id, last_progress_hint_at)
         session.commit()
         pending_rows.clear()
         pending_pages = 0
