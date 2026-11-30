@@ -1502,7 +1502,7 @@ def test_project_summary_counts_sources_and_waves_formats_cost_and_tags_state():
     assert "const projectStateTooltipLayer=document.createElement('div')" in page
     assert "function showProjectStateTooltip(target)" in page
     assert "event.stopImmediatePropagation();ensureProjectStateHelp(target);showProjectStateTooltip(target)" in page
-    assert "await show();ensureProjectStateHelp(summary);enhanceProjectDelivery()" in page
+    assert "await show();if(controller.signal.aborted||currentProjectId!==selected())return;ensureProjectStateHelp(summary);enhanceProjectDelivery()" in page
     assert "Status possíveis do projeto" in page
     assert "COMPLETED WITH ATTENTION','Processamento concluído com pendências" in page
 
@@ -2224,8 +2224,8 @@ def test_project_waves_are_aggregated_without_replacing_source_waves():
 
     assert "Ondas do projeto" in page
     assert "Filtrar por source" in page
-    assert "/api/migration-projects/${selected()}/waves" in page
-    assert "/api/migration-projects/${selected()}/transfer/${stopped?'resume':'drain'}" in page
+    assert "/api/migration-projects/${projectId}/waves" in page
+    assert "/api/migration-projects/${projectId}/transfer/${stopped?'resume':'drain'}" in page
     assert "Cópias já em execução serão concluídas" in page
     assert ".project-waves-filter>span{display:none}" in page
     assert ".project-waves-header{align-items:center;flex-wrap:nowrap}" in page
@@ -2295,3 +2295,13 @@ def test_inventory_oci_filter_identifies_snapshot_evidence_not_live_presence():
     assert "oci_status:$('#inventory-oci-status').value" in page
     assert "OCI representa a última validação completa do inventário" in page
     assert "Não validado" in page
+
+
+def test_project_panels_discard_obsolete_reads_after_project_or_filter_change():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "projectSummaryReadController?.abort()" in page
+    assert "projectWavesReadController?.abort()" in page
+    assert "projectListReadController?.abort()" in page
+    assert "if(controller.signal.aborted||projectId!==selected())return;const drain=" in page
+    assert "if(controller.signal.aborted||projectId!==selected())return;window.raijinSelectedProjectName=" in page
+    assert "if(projectId!==selected())return;try{const result=await api(" in page
