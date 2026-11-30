@@ -12,7 +12,58 @@ os.environ.setdefault("DATABASE_URL", "sqlite+pysqlite:///:memory:")
 os.environ.setdefault("POSTGRES_PASSWORD_FILE", str(_password))
 os.environ.setdefault("OCI_RUNTIME_CONFIG_FILE", "/tmp/raijin-test-oci-runtime.json")
 
-from app.main import AwsConnection, Base, Source, sync_aws_connection
+from app.main import (
+    AwsConnection, AwsConnectionRolesUpdate, Base, Source,
+    get_aws_connection_roles, sync_aws_connection, update_aws_connection_roles,
+)
+
+
+def test_roles_modal_reads_current_saved_arns(tmp_path, monkeypatch):
+    import app.main as module
+
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'roles.db'}")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    monkeypatch.setattr(module, "record_event", lambda *_args, **_kwargs: None)
+    with Session() as session:
+        connection = AwsConnection(
+            label="Example", secret_ocid="ocid1.vaultsecret.oc1..roles",
+            aws_account_id="123456789012", default_region="us-east-1",
+            control_bucket="example-control-bucket",
+        )
+        session.add(connection)
+        session.commit()
+        migration = "arn:aws:iam::123456789012:role/new-migration"
+        batch = "arn:aws:iam::123456789012:role/new-batch"
+        update_aws_connection_roles(connection.id, AwsConnectionRolesUpdate(
+            migration_role_arn=migration, batch_operations_role_arn=batch,
+        ), session)
+        assert get_aws_connection_roles(connection.id, session) == {
+            "migration_role_arn": migration,
+            "batch_operations_role_arn": batch,
+        }
+
+
+def test_roles_modal_reads_legacy_secret_before_roles_are_saved(tmp_path, monkeypatch):
+    import app.main as module
+
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'legacy-roles.db'}")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    roles = {
+        "migration_role_arn": "arn:aws:iam::123456789012:role/legacy-migration",
+        "batch_operations_role_arn": "arn:aws:iam::123456789012:role/legacy-batch",
+    }
+    monkeypatch.setattr(module, "aws_secret_payload", lambda _ocid: roles)
+    with Session() as session:
+        connection = AwsConnection(
+            label="Legacy", secret_ocid="ocid1.vaultsecret.oc1..legacy-roles",
+            aws_account_id="123456789012", default_region="us-east-1",
+            control_bucket="example-control-bucket",
+        )
+        session.add(connection)
+        session.commit()
+        assert get_aws_connection_roles(connection.id, session) == roles
 
 
 def test_sync_updates_secret_endpoint_and_failed_discovery_snapshot(tmp_path, monkeypatch):

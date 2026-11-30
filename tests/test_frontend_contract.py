@@ -730,6 +730,8 @@ def test_aws_connection_profiles_are_editable_from_settings():
     assert "openAwsConnectionProfiles" in page
     assert "/roles" in page and "/regions" in page
     assert "Roles e perfis regionais" in page
+    assert "const roles=await api(`/api/aws-connections/${id}/roles`)" in page
+    assert 'form="aws-connection-roles-form"' in page
 
 
 def test_only_active_connection_secrets_are_disabled_and_archived_ones_can_be_reused():

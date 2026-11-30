@@ -9726,6 +9726,23 @@ def update_aws_connection_region(connection_id: int, region_id: int, payload: Aw
     return aws_connection_region_dict(region)
 
 
+@app.get("/api/aws-connections/{connection_id}/roles")
+def get_aws_connection_roles(connection_id: int, session: Session = Depends(get_session)) -> dict:
+    connection = connection_or_404(session, connection_id)
+    roles = {"migration_role_arn": connection.migration_role_arn,
+             "batch_operations_role_arn": connection.batch_operations_role_arn}
+    if (not all(roles.values()) and not is_retired_secret_reference(connection.secret_ocid)):
+        try:
+            secret = aws_secret_payload(connection.secret_ocid)
+            for field in roles:
+                roles[field] = roles[field] or secret.get(field, "")
+        except Exception:
+            # Roles saved on the connection remain readable even if OCI Vault
+            # is temporarily unavailable or the legacy Secret was replaced.
+            pass
+    return roles
+
+
 @app.put("/api/aws-connections/{connection_id}/roles")
 def update_aws_connection_roles(connection_id: int, payload: AwsConnectionRolesUpdate,
                                 session: Session = Depends(get_session)) -> dict:
