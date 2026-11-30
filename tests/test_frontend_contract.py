@@ -438,7 +438,18 @@ def test_update_workflow_does_not_render_completed_check_as_completed_installati
 
 def test_selective_update_refreshes_settings_with_terminal_host_state():
     script = (ROOT / "app/static/console-auth-ui.js").read_text(encoding="utf-8")
-    assert "await render();\n          return;" in script
+    assert "await acceptUpdateState(state);\n          return;" in script
+    assert "await render();" in script
+
+
+def test_update_workflow_uses_sse_with_request_identity_and_poll_fallback():
+    script = (ROOT / "app/static/console-auth-ui.js").read_text(encoding="utf-8")
+    assert 'new EventSource("/api/admin/updates/stream")' in script
+    assert "state.request_id !== updateWorkflowRequestId" in script
+    assert "updateWorkflowStream.onerror" in script
+    assert "pollUpdateWorkflow()" in script
+    assert 'fetch("/healthz", {cache:"no-store"})' in script
+    assert 'sessionStorage.setItem("raijin-update-request-id", updateWorkflowRequestId)' in script
 
 
 def test_active_update_step_uses_spinner_instead_of_pulsing_dot():

@@ -613,6 +613,13 @@
     let updateWorkflowLocked = false;
     let updateWorkflowSelective = false;
     let updateWorkflowPollTimer = null;
+    let updateWorkflowStream = null;
+    let updateStreamRetryTimer = null;
+    let updateWorkflowRequestId = null;
+    let updateRestartTimer = null;
+    let updateRestartObserved = false;
+    let updateWorkflowResumed = false;
+    let updateRestartDeadline = 0;
     let latestWebBindState = null;
     let webBindRedirectTimer = null;
     let sessionTab = "active";
@@ -757,16 +764,18 @@
       const finalFailure = ["FAILED", "ROLLED_BACK", "REJECTED"].includes(state.state);
       if (finalSuccess || finalFailure) updateWorkflowLocked = false;
       const reconnecting = state.state === "RECONNECTING";
-      const message = reconnecting ? uiText("Reconectando à plataforma…") : ({
+      const message = reconnecting ? (state.message || uiText("Reconectando à plataforma…")) : ({
         VALIDATING: uiText("Validando a revisão aprovada e a fila drenada."),
         BACKING_UP: uiText("Criando backup do PostgreSQL antes da atualização."),
         DEPLOYING: uiText("Instalando a revisão aprovada."),
-        RESTARTING: uiText("A plataforma será reiniciada agora; a sessão atual será encerrada."),
+        RESTARTING: uiText("Aguardando a plataforma voltar. Sua sessão será encerrada durante o reinício."),
         VERIFYING: uiText("Reiniciando a plataforma e validando o health check local."),
         SUCCEEDED: uiText("Atualização concluída e validada pelo health check local."),
       }[state.state] || state.message || uiText("Processando atualização…"));
       const action = finalSuccess
-        ? updateWorkflowSelective
+        ? updateWorkflowResumed
+          ? `<p class="console-update-workflow-final">${escapeHtml(uiText("Atualização concluída. A plataforma está disponível novamente."))}</p><button type="button" class="secondary" id="console-update-workflow-close" data-console-i18n="Fechar"></button>`
+          : updateWorkflowSelective
           ? `<p class="console-update-workflow-final" data-console-i18n="Atualização seletiva concluída. Sua sessão permaneceu ativa."></p><button type="button" class="secondary" id="console-update-workflow-close" data-console-i18n="Fechar"></button>`
           : `<p class="console-update-workflow-final" data-console-i18n="Atualização concluída. Sua sessão atual será encerrada para concluir a instalação."></p><button type="button" id="console-update-workflow-logout" data-console-i18n="Entrar novamente"></button>`
         : finalFailure
@@ -775,16 +784,63 @@
       updateWorkflowContent.innerHTML = `<p class="hint">${escapeHtml(message)}</p>${updateWorkflowSteps(state)}<div class="console-update-workflow-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-label="${escapeHtml(uiText("Progresso"))}"><span style="width:${progress}%"></span></div><p class="console-update-workflow-percent">${progress}%</p>${action}`;
       applyAuthTranslations(updateModal);
       updateModal.querySelector("#console-update-workflow-close")?.addEventListener("click", () => {
-        updateWorkflowActive = false; updateWorkflowLocked = false; clearTimeout(updateWorkflowPollTimer); window.closeModal?.("#console-update-workflow-modal");
+        updateWorkflowActive = false; updateWorkflowLocked = false; clearTimeout(updateWorkflowPollTimer);
+        updateWorkflowStream?.close(); updateWorkflowStream = null;
+        clearTimeout(updateStreamRetryTimer); clearTimeout(updateRestartTimer); window.closeModal?.("#console-update-workflow-modal");
       });
       updateModal.querySelector("#console-update-workflow-logout")?.addEventListener("click", async () => {
         try { await apiCall("/api/auth/logout", {method:"POST"}); } finally { location.assign("/login"); }
       });
     };
+    const monitorUpdateRestart = async () => {
+      if (!updateWorkflowActive || updateWorkflowSelective || !updateWorkflowRequestId) return;
+      try {
+        const response = await fetch("/healthz", {cache:"no-store"});
+        const health = response.ok ? await response.json() : null;
+        if (health?.status === "ok" && health?.revision && health.revision !== updateRestartRevision) {
+          updateWorkflowStream?.close(); updateWorkflowStream = null;
+          location.assign("/login");
+          return;
+        }
+        if (health?.status === "ok") {
+          const auth = await fetch("/api/auth/me", {cache:"no-store"});
+          if (auth.status === 401) { location.assign("/login"); return; }
+        }
+      } catch (_) { /* The host may still be restarting. */ }
+      if (Date.now() > updateRestartDeadline) {
+        showUpdateWorkflow({state:"RECONNECTING", progress:90,
+          message:uiText("A plataforma ainda não voltou. Verifique o serviço no host e recarregue a página para consultar o resultado persistido.")});
+        return;
+      }
+      updateRestartTimer = window.setTimeout(monitorUpdateRestart, 3000);
+    };
+    let updateRestartRevision = null;
+    const acceptUpdateState = async state => {
+      if (!updateWorkflowActive || state.request_id !== updateWorkflowRequestId) return;
+      latestUpdateState = state;
+      showUpdateWorkflow(state);
+      if (state.state === "RESTARTING" && !updateWorkflowSelective && !updateRestartTimer) {
+        updateRestartObserved = true;
+        updateRestartRevision = state.current_revision;
+        updateRestartDeadline = Date.now() + 15 * 60_000;
+        updateRestartTimer = window.setTimeout(monitorUpdateRestart, 3000);
+      }
+      if (["SUCCEEDED", "FAILED", "ROLLED_BACK", "REJECTED"].includes(state.state) && !state.pending) {
+        updateWorkflowStream?.close(); updateWorkflowStream = null;
+        clearTimeout(updateWorkflowPollTimer); clearTimeout(updateStreamRetryTimer); clearTimeout(updateRestartTimer);
+        if (!updateWorkflowSelective && updateRestartObserved) { location.assign("/login"); return; }
+        sessionStorage.removeItem("raijin-update-request-id");
+        await render();
+      }
+    };
     const pollUpdateWorkflow = async () => {
       if (!updateWorkflowActive) return;
       try {
         const state = await apiCall("/api/admin/updates");
+        if (state.request_id !== updateWorkflowRequestId) {
+          updateWorkflowPollTimer = window.setTimeout(pollUpdateWorkflow, 3000);
+          return;
+        }
         latestUpdateState = state;
         // The request file is visible before the root timer has written its
         // first progress state. Do not render the prior AVAILABLE result
@@ -795,16 +851,37 @@
           ? {...state, state:"VALIDATING", progress:10, message:uiText("Validando a revisão aprovada e a fila drenada.")}
           : state);
         if (["SUCCEEDED", "FAILED", "ROLLED_BACK", "REJECTED"].includes(state.state) && !state.pending) {
-          // A selective rollout keeps this page alive. Refresh the Settings
-          // card using the terminal host state so it cannot retain the prior
-          // AVAILABLE revision or leave the install button enabled.
-          await render();
+          await acceptUpdateState(state);
           return;
         }
       } catch (_) {
         showUpdateWorkflow({state:"RECONNECTING", progress:90});
       }
-      updateWorkflowPollTimer = window.setTimeout(pollUpdateWorkflow, 1500);
+      if (!updateWorkflowStream || updateWorkflowStream.readyState !== EventSource.OPEN)
+        updateWorkflowPollTimer = window.setTimeout(pollUpdateWorkflow, 3000);
+      else updateWorkflowPollTimer = null;
+    };
+    const connectUpdateWorkflow = () => {
+      clearTimeout(updateStreamRetryTimer); updateStreamRetryTimer = null;
+      updateWorkflowStream?.close(); updateWorkflowStream = null;
+      if (!window.EventSource) { pollUpdateWorkflow(); return; }
+      updateWorkflowStream = new EventSource("/api/admin/updates/stream");
+      updateWorkflowStream.onopen = () => {
+        clearTimeout(updateWorkflowPollTimer); updateWorkflowPollTimer = null;
+      };
+      updateWorkflowStream.addEventListener("update", event => {
+        try { acceptUpdateState(JSON.parse(event.data)).catch(() => {}); } catch (_) { /* A later snapshot will recover. */ }
+      });
+      updateWorkflowStream.onerror = () => {
+        updateWorkflowStream?.close(); updateWorkflowStream = null;
+        if (!updateWorkflowSelective && !updateRestartTimer) {
+          updateRestartRevision = latestUpdateState?.current_revision;
+          updateRestartDeadline = Date.now() + 15 * 60_000;
+          updateRestartTimer = window.setTimeout(monitorUpdateRestart, 3000);
+        }
+        if (updateWorkflowActive && !updateWorkflowPollTimer) pollUpdateWorkflow();
+        if (updateWorkflowActive) updateStreamRetryTimer = window.setTimeout(connectUpdateWorkflow, 10000);
+      };
     };
     const openUpdateConfirmation = () => {
       updateWorkflowActive = true; updateWorkflowLocked = false;
@@ -823,8 +900,12 @@
         updateModal.querySelector("h2").textContent = uiText("Atualização da plataforma em andamento");
         showUpdateWorkflow({state:"VALIDATING", progress:10, message:uiText("Validando a revisão aprovada e a fila drenada.")});
         try {
-          await apiCall("/api/admin/updates/apply", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({revision:latestUpdateState.available_revision})});
-          pollUpdateWorkflow();
+          const accepted = await apiCall("/api/admin/updates/apply", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({revision:latestUpdateState.available_revision})});
+          updateWorkflowRequestId = accepted.request_id;
+          updateRestartObserved = false;
+          updateWorkflowResumed = false;
+          sessionStorage.setItem("raijin-update-request-id", updateWorkflowRequestId);
+          connectUpdateWorkflow();
         } catch (error) {
           updateWorkflowLocked = false;
           showUpdateWorkflow({state:"FAILED", progress:0, message:error.message});
@@ -891,6 +972,18 @@
         ROLLED_BACK: uiText("A nova revisão falhou; a revisão anterior foi restaurada."),
       }[updateState.state] || updateState.message || "";
       latestUpdateState = updateState;
+      const resumedRequestId = sessionStorage.getItem("raijin-update-request-id");
+      if (resumedRequestId && updateState.request_id === resumedRequestId &&
+          ["SUCCEEDED", "FAILED", "ROLLED_BACK", "REJECTED"].includes(updateState.state) && !updateState.pending) {
+        sessionStorage.removeItem("raijin-update-request-id");
+        updateWorkflowRequestId = resumedRequestId;
+        updateWorkflowActive = true;
+        updateWorkflowSelective = false;
+        updateWorkflowResumed = true;
+        showUpdateWorkflow(updateState);
+        if (window.openModal) window.openModal("#console-update-workflow-modal");
+        else updateModal.classList.remove("hidden");
+      }
       const impactPreview = updateAvailable ? updateImpactMarkup(updateState.impact) : "";
       const failedUpdate = ["FAILED", "ROLLED_BACK", "REJECTED"].includes(updateState.state);
       const schemaRevision = Number.isInteger(Number(updateState.database_schema_revision)) ? `v${Number(updateState.database_schema_revision)}` : "—";

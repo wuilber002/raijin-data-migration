@@ -229,7 +229,7 @@ write_result() {
   [[ "$database_revision" =~ ^[0-9]+$ ]] || database_revision=""
   local impact
   impact="$(update_impact "$current" "$available")" || impact='{}'
-  python3 - "$state" "$message" "$current" "$available" "$previous" "$progress" "$impact" "$database_revision" >"$result.tmp" <<'PY'
+  python3 - "$state" "$message" "$current" "$available" "$previous" "$progress" "$impact" "$database_revision" "${request_id:-}" >"$result.tmp" <<'PY'
 import datetime
 import json
 import sys
@@ -245,6 +245,7 @@ print(json.dumps({
     "progress": max(0, min(100, int(sys.argv[6] or 0))),
     "impact": impact,
     "database_schema_revision": int(sys.argv[8]) if len(sys.argv) > 8 and sys.argv[8].isdigit() else None,
+    "request_id": sys.argv[9] if len(sys.argv) > 9 and len(sys.argv[9]) == 32 else None,
     "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
 }, separators=(",", ":")))
 PY
@@ -583,14 +584,16 @@ try:
     data=json.load(open(sys.argv[1], encoding="utf-8"))
     action=str(data.get("action") or "")
     revision=str(data.get("revision") or "")
+    request_id=str(data.get("request_id") or "")
     if action not in {"check", "apply"}: raise ValueError("invalid action")
     if action == "apply" and not re.fullmatch(r"[0-9a-f]{40}", revision): raise ValueError("invalid revision")
-    print(action); print(revision)
+    if request_id and not re.fullmatch(r"[0-9a-f]{32}", request_id): raise ValueError("invalid request ID")
+    print(action); print(revision); print(request_id)
 except Exception:
     raise SystemExit(2)
 PY
 )
-action="${values[0]:-}"; requested_revision="${values[1]:-}"
+action="${values[0]:-}"; requested_revision="${values[1]:-}"; request_id="${values[2]:-}"
 if [[ "$action" == check ]]; then
   check_update >/dev/null || true
 else

@@ -1,4 +1,5 @@
 import os
+import json
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -183,8 +184,72 @@ def test_console_update_requests_are_single_flight_and_status_is_sanitized(tmp_p
     assert state["impact"]["changed_files"] == ["app/static/index.html"]
     accepted = main.request_console_update("apply", revision=revision)
     assert accepted["accepted"] is True and accepted["pending"] is True
+    assert len(accepted["request_id"]) == 32
+    assert json.loads(request.read_text(encoding="utf-8"))["request_id"] == accepted["request_id"]
     with pytest.raises(main.HTTPException, match="already being processed"):
         main.request_console_update("check")
+    request.rename(request.with_name("request.json.processing"))
+    with pytest.raises(main.HTTPException, match="already being processed"):
+        main.request_console_update("check")
+
+
+def test_update_stream_starts_with_persisted_state(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    result = tmp_path / "result.json"
+    result.write_text(json.dumps({"state": "BACKING_UP", "progress": 35,
+                                  "request_id": "a" * 32, "updated_at": "now"}), encoding="utf-8")
+    monkeypatch.setenv("RAIJIN_UPDATE_RESULT_FILE", str(result))
+    monkeypatch.setenv("RAIJIN_UPDATE_REQUEST_FILE", str(tmp_path / "request.json"))
+
+    async def first_event():
+        class Request:
+            state = SimpleNamespace(console_principal={"id": 1})
+            checks = 0
+
+            async def is_disconnected(self):
+                self.checks += 1
+                return self.checks > 1
+
+        response = await main.console_stream_update_state(Request())
+        frames = [frame async for frame in response.body_iterator]
+        return frames[0]
+
+    frame = asyncio.run(first_event())
+    assert "event: update" in frame
+    assert '"state":"BACKING_UP"' in frame
+    assert '"request_id":"' + "a" * 32 + '"' in frame
+
+
+def test_update_stream_emits_host_transition_after_snapshot(tmp_path, monkeypatch):
+    import asyncio
+
+    result = tmp_path / "result.json"
+    monkeypatch.setenv("RAIJIN_UPDATE_RESULT_FILE", str(result))
+    monkeypatch.setenv("RAIJIN_UPDATE_REQUEST_FILE", str(tmp_path / "request.json"))
+    result.write_text(json.dumps({"state": "BACKING_UP", "request_id": "b" * 32}), encoding="utf-8")
+
+    async def transitions():
+        class Request:
+            state = SimpleNamespace(console_principal={"id": 1})
+
+            async def is_disconnected(self):
+                return False
+
+        response = await main.console_stream_update_state(Request())
+        iterator = response.body_iterator
+        try:
+            first = await asyncio.wait_for(anext(iterator), timeout=3)
+            result.write_text(json.dumps({"state": "DEPLOYING", "request_id": "b" * 32}), encoding="utf-8")
+            second = await asyncio.wait_for(anext(iterator), timeout=3)
+            return first, second
+        finally:
+            await iterator.aclose()
+
+    first, second = asyncio.run(transitions())
+    assert '"state":"BACKING_UP"' in first
+    assert '"state":"DEPLOYING"' in second
 
 
 def test_totp_accepts_current_window_and_rejects_wrong_pin():

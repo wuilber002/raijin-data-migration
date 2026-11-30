@@ -5781,6 +5781,7 @@ def console_update_control_state() -> dict:
         "impact": {},
         "database_schema_revision": None,
         "updated_at": None,
+        "request_id": None,
     }
     try:
         state = json.loads(result_file.read_text(encoding="utf-8")) if result_file.is_file() else fallback
@@ -5789,6 +5790,8 @@ def console_update_control_state() -> dict:
     except (OSError, ValueError, json.JSONDecodeError):
         state = {**fallback, "state": "UNKNOWN", "message": "Host update status is unreadable."}
     state = {**fallback, **{key: state.get(key) for key in fallback if key in state}}
+    if not re.fullmatch(r"[0-9a-f]{32}", str(state.get("request_id") or "")):
+        state["request_id"] = None
     try:
         state["progress"] = min(100, max(0, int(state.get("progress") or 0)))
     except (TypeError, ValueError):
@@ -5830,16 +5833,19 @@ def console_update_control_state() -> dict:
 
 def request_console_update(action: str, *, revision: str | None = None) -> dict:
     request_file = Path(os.environ.get("RAIJIN_UPDATE_REQUEST_FILE", "/run/update-control/request.json"))
+    request_id = uuid.uuid4().hex
     try:
         request_file.parent.mkdir(parents=True, exist_ok=True)
+        if request_file.with_name(f"{request_file.name}.processing").exists():
+            raise FileExistsError("An update request is already being processed")
         with request_file.open("x", encoding="utf-8") as destination:
-            json.dump({"action": action, "revision": revision or ""}, destination,
+            json.dump({"action": action, "revision": revision or "", "request_id": request_id}, destination,
                       sort_keys=True, separators=(",", ":"))
     except FileExistsError as error:
         raise HTTPException(status_code=409, detail="An update request is already being processed") from error
     except OSError as error:
         raise HTTPException(status_code=503, detail="Host update control channel is unavailable") from error
-    return {"accepted": True, **console_update_control_state()}
+    return {"accepted": True, **console_update_control_state(), "request_id": request_id}
 
 
 APPLICATION_LOG_COMPONENTS = {"all", "app", "controller", "restore", "discovery", "audit", "transfer", "runtime"}
@@ -6344,6 +6350,39 @@ def console_get_web_bind_addresses() -> dict:
 @app.get("/api/admin/updates")
 def console_get_update_state() -> dict:
     return console_update_control_state()
+
+
+@app.get("/api/admin/updates/stream")
+async def console_stream_update_state(request: FastAPIRequest) -> StreamingResponse:
+    """Send host-persisted update transitions without a browser polling loop.
+
+    The host writes result.json atomically; the API only observes it. Each
+    connection starts with the current snapshot so reconnects cannot miss a
+    transition. No credentials or raw host files enter the stream.
+    """
+    console_principal(request)
+
+    async def stream() -> Generator[str, None, None]:
+        previous = None
+        elapsed = 0
+        while not await request.is_disconnected():
+            state = console_update_control_state()
+            marker = json.dumps(state, separators=(",", ":"), sort_keys=True)
+            if marker != previous:
+                yield sse_frame("update", state)
+                previous = marker
+                elapsed = 0
+            elif elapsed >= CONSOLE_SSE_HEARTBEAT_SECONDS:
+                yield ": keepalive\n\n"
+                elapsed = 0
+            await asyncio.sleep(1)
+            elapsed += 1
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache, no-transform",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",
+    })
 
 
 @app.post("/api/admin/updates/check", status_code=202)
