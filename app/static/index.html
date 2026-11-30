@@ -719,7 +719,7 @@ async function openNewSourceModal(){const project=selectedSourceCreationProject(
 function closeAwsConnectionConfigurationModal(){closeModal('#aws-connection-configuration-modal')}
 function closeAwsConnectionProfileModal(){closeModal('#aws-connection-profile-modal')}
 function closeAwsConnectionPermissionTemplateModal(){closeModal('#aws-connection-permission-template-modal')}
-function closeDiscoveredObjectsModal(){closeModal('#discovered-objects-modal')}
+function closeDiscoveredObjectsModal(){inventoryRequestController?.abort();closeModal('#discovered-objects-modal')}
 function closeObjectDetailModal(){closeModal('#object-detail-modal')}
 function closeWaveReportModal(){closeModal('#wave-report-modal')}
 function closeWaveRestoreModal(){closeModal('#wave-restore-modal')}
@@ -905,8 +905,36 @@ const loadSummaryWithContinuousSourceConfiguration=loadSummary;loadSummary=async
 const loadSummaryWithObjectsIcon=loadSummary;loadSummary=async function(){await loadSummaryWithObjectsIcon();const objects=$('#source-summary-actions button:first-child');if(objects)objects.innerHTML='📄 Objetos'};
 const loadSummaryWithContinuousWaveFormVisibility=loadSummary;loadSummary=async function(){await loadSummaryWithContinuousWaveFormVisibility();const source=sources.find(item=>String(item.id)===String(selectedSource)),continuous=Boolean(source?.pipeline_scheduled_restores),controls=$('#wave-creation-controls'),notice=$('#continuous-wave-creation-lock'),method=$('#wave-creation-method'),submit=$('#wave-create-submit');controls?.classList.toggle('continuous-wave-creation-locked',continuous);notice?.classList.toggle('hidden',!continuous);if(!continuous&&method&&submit){method.disabled=false;method.title='Escolha como as ondas serão criadas';syncSourceDependentControls()}};
 function resetInventoryCursor(){inventoryOffset=0;inventoryCursor=null;inventoryCursorHistory=[];inventoryNextCursor=null;inventoryPage=0}
-async function loadInventory(){const pageSize=Number($('#inventory-page-size').value||10);const search=$('#inventory-search').value.trim();const cursor=inventoryCursor?`&after_key=${encodeURIComponent(inventoryCursor.object_key)}&after_id=${inventoryCursor.id}`:'';const d=await api(`/api/sources/${selectedSource}/inventory?limit=${pageSize}&search=${encodeURIComponent(search)}${cursor}`);inventoryNextCursor=d.next_cursor;const rows=d.items.map(x=>`<tr><td><button class="secondary" title="Ver detalhe" onclick="showObject(${x.id})">${escape(x.key)}</button></td><td>${bytes(x.size_bytes)}</td><td>${escape(x.storage_class||'—')}</td><td>${escape(x.state)}</td><td>${x.wave_id||'—'}</td></tr>`).join('');const from=d.items.length?(inventoryPage*pageSize)+1:0,to=inventoryPage*pageSize+d.items.length;const filterNote=d.search?` para “${escape(d.search)}”`:'';$('#inventory').innerHTML=`<p class="hint">Exibindo ${fmt(from)}–${fmt(to)} objeto(s)${filterNote}. A navegação usa cursor e não percorre páginas anteriores.</p><table><thead><tr><th>Chave</th><th>Tamanho</th><th>Classe</th><th>Estado</th><th>Onda</th></tr></thead><tbody>${rows||`<tr><td colspan="5">${d.search?'Nenhum objeto encontrado para a busca.':'Nenhum objeto. O discovery AWS ainda não foi executado.'}</td></tr>`}</tbody></table><div class="row"><button class="secondary" ${inventoryCursor?'':'disabled'} onclick="changeInventoryPage(-1)">Anterior</button><button class="secondary" ${inventoryNextCursor?'':'disabled'} onclick="changeInventoryPage(1)">Próxima</button></div>`}
-async function openDiscoveredObjectsModal(){if(!selectedSource)return say('Selecione uma origem.',true);resetInventoryCursor();$('#inventory').innerHTML='<p class="hint">Carregando objetos…</p>';openModal('#discovered-objects-modal');try{await loadInventory()}catch(error){$('#inventory').innerHTML=`<p class="warning">Não foi possível carregar os objetos: ${escape(error.message)}</p>`}}
+let inventoryRequestController=null;
+function cancelInventoryRead(){inventoryRequestController?.abort();inventoryRequestController=null}
+document.addEventListener('raijin:source-changed',cancelInventoryRead);
+document.addEventListener('raijin:project-changed',cancelInventoryRead);
+const showViewBeforeInventoryCancellation=showView;
+showView=function(view,options){
+  if(view!=='migrations'&&!$('#discovered-objects-modal').classList.contains('hidden'))closeDiscoveredObjectsModal();
+  return showViewBeforeInventoryCancellation(view,options);
+};
+async function loadInventory(){
+  cancelInventoryRead();
+  const controller=new AbortController(),sourceId=String(selectedSource||''),projectId=String(window.raijinSelectedProjectId||'');
+  inventoryRequestController=controller;
+  const pageSize=Number($('#inventory-page-size').value||10),search=$('#inventory-search').value.trim();
+  const cursor=inventoryCursor?`&after_key=${encodeURIComponent(inventoryCursor.object_key)}&after_id=${inventoryCursor.id}`:'';
+  const path=`/api/sources/${sourceId}/inventory?limit=${pageSize}&search=${encodeURIComponent(search)}${cursor}`;
+  // A scoped read must own its fetch: an older cached promise cannot be aborted.
+  apiReadCache.delete(projectScopedPath(path));
+  let d;
+  try{d=await api(path,{signal:controller.signal})}
+  catch(error){if(error.name==='AbortError')return;throw error}
+  finally{if(inventoryRequestController===controller)inventoryRequestController=null}
+  if(controller.signal.aborted||sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||'')||$('#discovered-objects-modal').classList.contains('hidden'))return;
+  inventoryNextCursor=d.next_cursor;
+  const rows=d.items.map(x=>`<tr><td><button class="secondary" title="Ver detalhe" onclick="showObject(${x.id})">${escape(x.key)}</button></td><td>${bytes(x.size_bytes)}</td><td>${escape(x.storage_class||'—')}</td><td>${escape(x.state)}</td><td>${x.wave_id||'—'}</td></tr>`).join('');
+  const from=d.items.length?(inventoryPage*pageSize)+1:0,to=inventoryPage*pageSize+d.items.length;
+  const filterNote=d.search?` para “${escape(d.search)}”`:'';
+  $('#inventory').innerHTML=`<p class="hint">Exibindo ${fmt(from)}–${fmt(to)} objeto(s)${filterNote}. A navegação usa cursor e não percorre páginas anteriores.</p><table><thead><tr><th>Chave</th><th>Tamanho</th><th>Classe</th><th>Estado</th><th>Onda</th></tr></thead><tbody>${rows||`<tr><td colspan="5">${d.search?'Nenhum objeto encontrado para a busca.':'Nenhum objeto. O discovery AWS ainda não foi executado.'}</td></tr>`}</tbody></table><div class="row"><button class="secondary" ${inventoryCursor?'':'disabled'} onclick="changeInventoryPage(-1)">Anterior</button><button class="secondary" ${inventoryNextCursor?'':'disabled'} onclick="changeInventoryPage(1)">Próxima</button></div>`
+}
+async function openDiscoveredObjectsModal(){if(!selectedSource)return say('Selecione uma origem.',true);resetInventoryCursor();$('#inventory').innerHTML='<p class="hint">Carregando objetos…</p>';openModal('#discovered-objects-modal');try{await loadInventory()}catch(error){if(!$('#discovered-objects-modal').classList.contains('hidden'))$('#inventory').innerHTML=`<p class="warning">Não foi possível carregar os objetos: ${escape(error.message)}</p>`}}
 async function applyInventoryFilter(){resetInventoryCursor();if(selectedSource)await loadInventory()}
 async function changeInventoryPage(direction){if(direction>0&&inventoryNextCursor){inventoryCursorHistory.push(inventoryCursor);inventoryCursor=inventoryNextCursor;inventoryPage+=1}else if(direction<0&&inventoryCursor){inventoryCursor=inventoryCursorHistory.pop()||null;inventoryPage=Math.max(0,inventoryPage-1)}await loadInventory()}
 const waveUnits={MB:1024**2,GB:1024**3,TB:1024**4};

@@ -4,6 +4,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_inventory_read_is_cancelled_when_context_or_modal_changes():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "function cancelInventoryRead(){inventoryRequestController?.abort()" in page
+    assert "document.addEventListener('raijin:source-changed',cancelInventoryRead)" in page
+    assert "document.addEventListener('raijin:project-changed',cancelInventoryRead)" in page
+    assert "function closeDiscoveredObjectsModal(){inventoryRequestController?.abort()" in page
+    assert "api(path,{signal:controller.signal})" in page
+    assert "if(error.name==='AbortError')return" in page
+    assert "sourceId!==String(selectedSource||'')" in page
+    assert "projectId!==String(window.raijinSelectedProjectId||'')" in page
+
+
 def test_raijin_uses_the_shared_operational_card_contract():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     shell = (ROOT / "app/static/operational-shell.js").read_text(encoding="utf-8")
