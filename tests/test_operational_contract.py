@@ -2880,6 +2880,46 @@ def test_large_inventory_uses_keyset_pagination_and_production_indexes():
     assert "CREATE INDEX CONCURRENTLY" in script
 
 
+def test_inventory_etag_returns_not_modified_and_changes_with_object_state():
+    import app.main as main
+    from fastapi.responses import Response
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    with Session() as session:
+        source = Source(name="etag-inventory", s3_bucket="etag-bucket", aws_region="us-east-1",
+                        destination_bucket="destination")
+        session.add(source)
+        session.flush()
+        obj = ObjectRecord(source_id=source.id, object_key="one.bin", size_bytes=1,
+                           storage_class="STANDARD", state=ObjectState.DISCOVERED,
+                           is_current_revision=True)
+        session.add(obj)
+        session.commit()
+
+        def read(headers):
+            response = Response()
+            payload = main.list_inventory(
+                source.id, request=SimpleNamespace(headers=headers), response=response,
+                limit=10, offset=0, after_key="", after_id=0, search="", session=session,
+            )
+            return response, payload
+
+        first, payload = read({})
+        assert payload["items"][0]["state"] == ObjectState.DISCOVERED
+        assert first.headers["ETag"].startswith('"')
+        assert first.headers["Cache-Control"] == "private, no-cache"
+        unchanged, cached = read({"if-none-match": first.headers["ETag"]})
+        assert unchanged.status_code == 304 and cached is None
+        obj.state = ObjectState.RESTORED
+        session.commit()
+        changed, current = read({"if-none-match": first.headers["ETag"]})
+        assert changed.status_code == 200
+        assert changed.headers["ETag"] != first.headers["ETag"]
+        assert current["items"][0]["state"] == ObjectState.RESTORED
+
+
 def test_s3_inventory_manifest_is_streamed_by_a_durable_discovery_job():
     columns = DiscoveryJob.__table__.columns
     assert {"mode", "inventory_manifest_uri", "inventory_file_index", "inventory_rows_completed"} <= set(columns.keys())

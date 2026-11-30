@@ -16,6 +16,16 @@ def test_inventory_read_is_cancelled_when_context_or_modal_changes():
     assert "projectId!==String(window.raijinSelectedProjectId||'')" in page
 
 
+def test_inventory_reuses_conditional_get_and_skips_unchanged_render():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "const apiConditionalCache=new Map()" in page
+    assert "headers.set('If-None-Match',conditional.etag)" in page
+    assert "if(r.status===304)" in page
+    assert "while(apiConditionalCache.size>8)" in page
+    assert "if(d===inventoryRenderedData&&path===inventoryRenderedPath)return" in page
+    assert "inventoryRenderedData=null;inventoryRenderedPath=''" in page
+
+
 def test_wave_list_discards_responses_from_an_obsolete_source_or_view():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "function cancelWaveListRead(){waveListRequestController?.abort()" in page

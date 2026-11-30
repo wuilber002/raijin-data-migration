@@ -13501,11 +13501,12 @@ def validate_destination(source_id: int, session: Session = Depends(get_session)
 
 
 @app.get("/api/sources/{source_id}/inventory")
-def list_inventory(source_id: int, limit: int = 10, offset: int = 0,
+def list_inventory(source_id: int, request: FastAPIRequest, response: Response,
+                   limit: int = 10, offset: int = 0,
                    after_key: str = Query(default="", max_length=2048),
                    after_id: int = Query(default=0, ge=0),
                    search: str = Query(default="", max_length=512),
-                   session: Session = Depends(get_session)) -> dict:
+                   session: Session = Depends(get_session)) -> dict | None:
     """Read inventory with keyset pagination when a cursor is supplied.
 
     ``offset`` remains for old clients only. Raijin's UI uses the key/id
@@ -13535,12 +13536,23 @@ def list_inventory(source_id: int, limit: int = 10, offset: int = 0,
     # omitted for cursor calls; source summary already exposes its durable
     # inventory total.
     total = None if use_cursor else session.scalar(select(func.count(ObjectRecord.id)).where(*filters)) or 0
-    return {"items": [{"id": obj.id, "key": obj.object_key,
+    payload = {"items": [{"id": obj.id, "key": obj.object_key,
                        "destination_key": object_destination_key(obj), "version_id": obj.version_id,
                        "size_bytes": obj.size_bytes, "storage_class": obj.storage_class, "state": obj.state,
                        "last_modified": obj.last_modified, "etag": obj.etag, "wave_id": obj.wave_id} for obj in rows],
             "limit": limit, "offset": offset, "total": total, "next_cursor": next_cursor,
             "search": search.strip()}
+    # The ETag reflects the exact visible page, including object state. It is
+    # computed after the bounded keyset read, so a changed transfer/restore
+    # row cannot be hidden by a coarse source-level timestamp.
+    encoded = json.dumps(jsonable_encoder(payload), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    etag = '"' + hashlib.sha256(encoded.encode("utf-8")).hexdigest() + '"'
+    response.headers["ETag"] = etag
+    response.headers["Cache-Control"] = "private, no-cache"
+    if request.headers.get("if-none-match") == etag:
+        response.status_code = 304
+        return None
+    return payload
 
 
 @app.get("/api/objects/{object_id}")
