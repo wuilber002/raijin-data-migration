@@ -2385,6 +2385,20 @@ def api_latency_snapshot(limit: int = 1_000) -> dict:
     }
 
 
+def api_latency_overview() -> dict:
+    """Bounded, label-free API timing for infrastructure monitoring."""
+    with API_TIMING_LOCK:
+        samples = [sample for sample in API_TIMING_SAMPLES
+                   if sample.get("path") != "/api/stream/operations"]
+    elapsed = sorted(float(sample["elapsed_ms"]) for sample in samples)
+    return {
+        "requests": len(samples),
+        "errors": sum(int(sample.get("status_code", 0)) >= 500 for sample in samples),
+        "p95_seconds": (elapsed[min(len(elapsed) - 1, math.ceil(len(elapsed) * .95) - 1)] / 1000)
+        if elapsed else 0.0,
+    }
+
+
 @app.middleware("http")
 async def api_timing_capture(request: FastAPIRequest, call_next):
     started = time.perf_counter()
@@ -7136,6 +7150,7 @@ def healthz() -> dict[str, str]:
 def prometheus_metrics(session: Session = Depends(get_session)) -> Response:
     """Prometheus text exposition, loopback-only with the rest of the API."""
     data = observability(session)
+    api_timing = api_latency_overview()
     now = utcnow()
     if hasattr(session, "scalar"):
         active_console_sessions = session.scalar(select(func.count(ConsoleSession.id)).where(
@@ -7162,6 +7177,15 @@ def prometheus_metrics(session: Session = Depends(get_session)) -> Response:
         "# HELP raijin_repeated_failure_tasks Latest actionable tasks with at least three failed attempts.",
         "# TYPE raijin_repeated_failure_tasks gauge",
         f"raijin_repeated_failure_tasks {data['tasks']['repeated_failures']}",
+        "# HELP raijin_api_recent_requests Number of recent bounded API timing samples, excluding SSE.",
+        "# TYPE raijin_api_recent_requests gauge",
+        f"raijin_api_recent_requests {api_timing['requests']}",
+        "# HELP raijin_api_recent_server_errors HTTP 5xx responses among recent bounded API timing samples.",
+        "# TYPE raijin_api_recent_server_errors gauge",
+        f"raijin_api_recent_server_errors {api_timing['errors']}",
+        "# HELP raijin_api_recent_p95_seconds P95 response-header latency among recent bounded API samples.",
+        "# TYPE raijin_api_recent_p95_seconds gauge",
+        f"raijin_api_recent_p95_seconds {api_timing['p95_seconds']}",
         "# HELP raijin_stale_task_leases Number of running tasks whose lease expired.",
         "# TYPE raijin_stale_task_leases gauge",
         f"raijin_stale_task_leases {data['tasks']['stale_leases']}",

@@ -1686,12 +1686,14 @@ def test_diagnostic_bundle_captures_sanitized_postgres_and_host_pressure_evidenc
         ])
     try:
         latency = main.api_latency_snapshot()
+        overview = main.api_latency_overview()
     finally:
         with main.API_TIMING_LOCK:
             main.API_TIMING_SAMPLES.clear()
             main.API_TIMING_SAMPLES.extend(previous_samples)
     assert latency["endpoints"][0]["path"] == "/api/sources/:id/waves"
     assert latency["endpoints"][0]["p95_ms"] == 420.0
+    assert overview == {"requests": 2, "errors": 0, "p95_seconds": 0.42}
     assert "query strings" in latency["redaction"]
     source = Path("app/main.py").read_text(encoding="utf-8")
     assert '"host-status.json": platform_status()' in source
@@ -3466,6 +3468,9 @@ def test_prometheus_contract_contains_safe_operational_metrics(monkeypatch):
     assert "raijin_failed_tasks 2" in response.body.decode()
     body = response.body.decode()
     assert "raijin_repeated_failure_tasks 11" in body
+    assert "raijin_api_recent_requests " in body
+    assert "raijin_api_recent_server_errors " in body
+    assert "raijin_api_recent_p95_seconds " in body
     assert "raijin_active_multipart_checkpoints 5" in body
     assert "raijin_stale_task_leases 4" in body
     assert "raijin_stalled_transfers 6" in body
