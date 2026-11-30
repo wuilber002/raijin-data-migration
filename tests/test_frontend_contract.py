@@ -2315,3 +2315,6 @@ def test_operational_lists_discard_obsolete_project_source_and_filter_reads():
     assert "state!==$('#task-state').value||projectId!==String(window.raijinSelectedProjectId||'')" in page
     assert "requestedFocus!==focusedDiscoveryJobId||projectId!==String(window.raijinSelectedProjectId||'')" in page
     assert "sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||'')" in page
+    assert "dailyReadController?.abort()" in page
+    assert "api('/api/tasks?limit=8',{signal:controller.signal})" in page
+    assert "api('/api/events?limit=8',{signal:controller.signal})" in page
