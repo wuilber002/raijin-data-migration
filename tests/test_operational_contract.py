@@ -1854,6 +1854,48 @@ def test_operations_overview_reports_raiju_and_raikou_occupancy():
         }
 
 
+def test_active_operations_shows_durable_work_and_respects_project_scope():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    with Session() as session:
+        first_project = main.MigrationProject(name="active-ops-first")
+        second_project = main.MigrationProject(name="active-ops-second")
+        session.add_all([first_project, second_project])
+        session.flush()
+        first = Source(name="active-ops-source", s3_bucket="first-bucket", aws_region="us-east-1",
+                       destination_bucket="destination", migration_project_id=first_project.id)
+        second = Source(name="other-ops-source", s3_bucket="second-bucket", aws_region="us-east-1",
+                        destination_bucket="destination", migration_project_id=second_project.id)
+        session.add_all([first, second])
+        session.flush()
+        wave = Wave(source_id=first.id, name="active-ops-wave", max_bytes=1024,
+                    restore_days=1, restore_tier="BULK", status="RESTORING")
+        session.add(wave)
+        session.flush()
+        session.add_all([
+            Task(wave_id=wave.id, kind="POLL_RESTORE", state=TaskState.RUNNING),
+            DiscoveryJob(source_id=first.id, mode="INTELLIGENT_TIERING_ARCHIVE_PROBE",
+                         state=TaskState.RUNNING, checkpoint_objects_observed=5,
+                         checkpoint_target_objects=12),
+            DiscoveryJob(source_id=second.id, mode="REMOTE_LIST", state=TaskState.RUNNING),
+        ])
+        session.commit()
+
+        result = main.active_operations(session=session, project_id=first_project.id)
+        assert result["shown"] == 2
+        assert {item["source_id"] for item in result["items"]} == {first.id}
+        probe = next(item for item in result["items"] if item["kind"] == "DISCOVERY")
+        assert probe["owner"] == "Raikō::Kō"
+        assert (probe["progress_current"], probe["progress_total"]) == (5, 12)
+        restore = next(item for item in result["items"] if item["kind"] == "TASK")
+        assert restore["owner"] == "Raikō::Sei"
+        assert restore["wave_id"] == wave.id
+        assert main.active_operations(session=session, project_id=second_project.id)["shown"] == 1
+
+
 def test_active_sources_cannot_silently_share_an_s3_prefix_scope():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)

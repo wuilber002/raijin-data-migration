@@ -7543,6 +7543,69 @@ def operations_overview(session: Session = Depends(get_session),
     }
 
 
+@app.get("/api/active-operations")
+def active_operations(session: Session = Depends(get_session),
+                      project_id: int | None = None) -> dict:
+    """Bounded, local snapshot of work in progress for the operator panel."""
+    project = migration_project_or_404(session, project_id) if project_id is not None else None
+    source_scope = Source.migration_project_id == project.id if project else True
+    now = utcnow()
+    discoveries = session.execute(
+        select(DiscoveryJob, Source)
+        .join(Source, Source.id == DiscoveryJob.source_id)
+        .where(DiscoveryJob.state == TaskState.RUNNING, Source.archived_at.is_(None), source_scope)
+        .order_by(DiscoveryJob.id.desc()).limit(20)
+    ).all()
+    tasks = session.execute(
+        select(Task, Wave, Source)
+        .join(Wave, Wave.id == Task.wave_id)
+        .join(Source, Source.id == Wave.source_id)
+        .where(Task.state == TaskState.RUNNING, Source.archived_at.is_(None), source_scope)
+        .order_by(Task.id.desc()).limit(20)
+    ).all()
+
+    def elapsed(start: datetime | None) -> int:
+        return max(0, int((now - utc_timestamp(start)).total_seconds())) if start else 0
+
+    items = []
+    for job, source in discoveries:
+        target = int(job.checkpoint_target_objects or 0)
+        examined = int(job.checkpoint_objects_observed or 0)
+        probe = job.mode == "INTELLIGENT_TIERING_ARCHIVE_PROBE"
+        items.append({
+            "kind": "DISCOVERY", "id": job.id, "source_id": source.id,
+            "source_name": source.name, "wave_id": None, "wave_name": None,
+            "stage": "Pesquisa de subtier" if probe else "Discovery",
+            "owner": "Raikō::Kō", "started_at": job.processing_started_at or job.created_at,
+            "elapsed_seconds": elapsed(job.processing_started_at or job.created_at),
+            "progress_current": examined, "progress_total": target if target > 0 else None,
+            "progress_unit": "objetos", "checkpoint_at": job.checkpoint_recorded_at,
+            "next_action": "Aguardar análise dos objetos" if probe else "Aguardar próximo checkpoint",
+            "worker_id": job.worker_id,
+        })
+    task_stages = {
+        "SUBMIT_BATCH_RESTORE": ("Envio do Batch", "Raikō::Sei", "Aguardar confirmação da AWS"),
+        "POLL_RESTORE": ("Restore e disponibilidade", "Raikō::Sei", "Aguardar próximo polling"),
+        "VERIFY_WAVE": ("Validação da wave", "Raikō::Kai", "Aguardar conclusão da auditoria"),
+        "TRANSFER_CONTINUOUS": ("Transferência", "Raiju", "Acompanhar fila contínua"),
+    }
+    for task, wave, source in tasks:
+        stage, owner, next_action = task_stages.get(
+            task.kind, (task.kind.replace("_", " ").title(), "Raikō::Shin", "Acompanhar tarefa")
+        )
+        items.append({
+            "kind": "TASK", "id": task.id, "source_id": source.id,
+            "source_name": source.name, "wave_id": wave.id, "wave_name": wave.name,
+            "stage": stage, "owner": owner, "started_at": task.created_at,
+            "elapsed_seconds": elapsed(task.created_at),
+            "progress_current": None, "progress_total": None, "progress_unit": None,
+            "checkpoint_at": wave.last_poll_at if task.kind == "POLL_RESTORE" else None,
+            "next_action": next_action, "worker_id": task.worker_id,
+        })
+    items.sort(key=lambda item: utc_timestamp(item["started_at"] or now), reverse=True)
+    return {"items": items, "shown": len(items), "limit_per_kind": 20, "generated_at": now}
+
+
 @app.get("/api/operational-alerts")
 def operational_alerts(session: Session = Depends(get_session)) -> dict:
     """Cheap global ticker data; safe to poll while a huge discovery writes.
