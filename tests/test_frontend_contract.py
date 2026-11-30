@@ -572,6 +572,26 @@ def test_update_workflow_uses_sse_with_request_identity_and_poll_fallback():
     assert "await new Promise(resolve => window.setTimeout(resolve, 500))" not in script
 
 
+def test_update_waits_for_auth_api_before_opening_login_after_restart():
+    script = (ROOT / "app/static/console-auth-ui.js").read_text(encoding="utf-8")
+    monitor = script[script.index("const monitorUpdateRestart = async () => {"):script.index("let updateRestartRevision = null;")]
+    assert 'fetch("/healthz", {cache:"no-store"})' in monitor
+    assert 'fetch("/api/auth/me", {cache:"no-store"})' in monitor
+    assert 'if (auth.status === 401 || auth.ok)' in monitor
+    assert 'if (updateReadyProbes >= 2)' in monitor
+    assert monitor.index('if (auth.status === 401 || auth.ok)') < monitor.index('location.assign("/login")')
+    terminal = script[script.index('if (["SUCCEEDED", "FAILED", "ROLLED_BACK", "REJECTED"].includes(state.state)'):]
+    assert 'updateRestartTimer = window.setTimeout(monitorUpdateRestart, 0)' in terminal
+    assert 'if (!updateWorkflowSelective && updateRestartObserved) { location.assign("/login")' not in script
+
+
+def test_login_page_waits_for_api_after_a_restart_network_failure():
+    script = (ROOT / "app/static/login.js").read_text(encoding="utf-8")
+    assert 'throw new Error("login-service-unavailable")' in script
+    assert 'const ready = await waitForLoginApi()' in script
+    assert 'response.status === 401 || response.ok' in script
+
+
 def test_active_update_step_uses_spinner_instead_of_pulsing_dot():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert ".console-update-workflow-steps li.active .console-update-workflow-step-mark::after" in page

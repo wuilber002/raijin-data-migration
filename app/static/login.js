@@ -74,6 +74,20 @@
     form.innerHTML = `<code class="recovery-codes">${codes.join("  ")}</code><p id="message" role="alert"></p><button type="button" id="mfa-complete">${portuguese ? "Continuar para a console" : "Continue to console"}</button>`;
     form.querySelector("#mfa-complete").addEventListener("click", () => location.assign("/"));
   };
+  const waitForLoginApi = async () => {
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 3000);
+      try {
+        const response = await fetch("/api/auth/me", {cache:"no-store", signal:controller.signal});
+        if (response.status === 401 || response.ok) return true;
+      } catch (_) { /* The web API is still restarting. */ }
+      finally { clearTimeout(timeout); }
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
+    return false;
+  };
   form.addEventListener("submit", async event => {
     event.preventDefault(); event.stopImmediatePropagation();
     const button = form.querySelector('button[type="submit"]'); button.disabled = true; message().textContent = "";
@@ -96,14 +110,25 @@
         if (!response.ok) await responseError(response);
         showRecoveryCodes((await response.json()).recovery_codes); return;
       }
-      const response = await fetch("/api/auth/login", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({username: form.username.value, password: form.password.value})});
+      let response;
+      try {
+        response = await fetch("/api/auth/login", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({username: form.username.value, password: form.password.value})});
+      } catch (_) {
+        throw new Error("login-service-unavailable");
+      }
       if (!response.ok) await responseError(response);
       const payload = await response.json();
       if (payload.mfa_required) { mfaChallenge = payload.challenge_token; showMfa(); return; }
       rememberCsrf(payload.csrf_token);
       if (payload.must_change_password) showChangePassword(); else if (payload.mfa_enrollment_recommended) showMfaRecommendation(); else location.assign("/");
     } catch (error) {
-      message().textContent = error.message === "password-mismatch"
+      if (error.message === "login-service-unavailable") {
+        message().textContent = portuguese ? "Raijin ainda está reiniciando. Aguardando o serviço de login…" : "Raijin is still restarting. Waiting for the sign-in service…";
+        const ready = await waitForLoginApi();
+        message().textContent = ready
+          ? (portuguese ? "Serviço disponível. Clique em Entrar novamente." : "Service available. Click Sign in again.")
+          : (portuguese ? "O serviço de login ainda está indisponível. Tente novamente em instantes." : "The sign-in service is still unavailable. Try again shortly.");
+      } else message().textContent = error.message === "password-mismatch"
         ? (portuguese ? "As senhas não coincidem." : "Passwords do not match.")
         : (error.message && error.message !== "request-failed" ? error.message
           : (changingPassword ? (portuguese ? "Não foi possível alterar a senha." : "Unable to change the password.") : (portuguese ? "Não foi possível autenticar com essas credenciais." : "Unable to authenticate with these credentials.")));

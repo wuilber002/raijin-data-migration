@@ -617,6 +617,7 @@
     let updateStreamRetryTimer = null;
     let updateWorkflowRequestId = null;
     let updateRestartTimer = null;
+    let updateReadyProbes = 0;
     let updateRestartObserved = false;
     let updateWorkflowResumed = false;
     let updateRestartDeadline = 0;
@@ -789,6 +790,11 @@
         clearTimeout(updateStreamRetryTimer); clearTimeout(updateRestartTimer); window.closeModal?.("#console-update-workflow-modal");
       });
       updateModal.querySelector("#console-update-workflow-logout")?.addEventListener("click", async () => {
+        if (updateRestartObserved) {
+          clearTimeout(updateRestartTimer);
+          updateRestartTimer = window.setTimeout(monitorUpdateRestart, 0);
+          return;
+        }
         try { await apiCall("/api/auth/logout", {method:"POST"}); } finally { location.assign("/login"); }
       });
     };
@@ -797,16 +803,21 @@
       try {
         const response = await fetch("/healthz", {cache:"no-store"});
         const health = response.ok ? await response.json() : null;
-        if (health?.status === "ok" && health?.revision && health.revision !== updateRestartRevision) {
-          updateWorkflowStream?.close(); updateWorkflowStream = null;
-          location.assign("/login");
-          return;
-        }
-        if (health?.status === "ok") {
+        const terminal = ["SUCCEEDED", "FAILED", "ROLLED_BACK", "REJECTED"].includes(latestUpdateState?.state) && !latestUpdateState?.pending;
+        if (health?.status === "ok" && (terminal || (health.revision && health.revision !== updateRestartRevision))) {
+          // /healthz is a liveness probe. The login API can still be coming
+          // online, so only leave the update screen after auth responds too.
           const auth = await fetch("/api/auth/me", {cache:"no-store"});
-          if (auth.status === 401) { location.assign("/login"); return; }
-        }
-      } catch (_) { /* The host may still be restarting. */ }
+          if (auth.status === 401 || auth.ok) {
+            updateReadyProbes += 1;
+            if (updateReadyProbes >= 2) {
+              updateWorkflowStream?.close(); updateWorkflowStream = null;
+              location.assign("/login");
+              return;
+            }
+          } else updateReadyProbes = 0;
+        } else updateReadyProbes = 0;
+      } catch (_) { updateReadyProbes = 0; /* The host may still be restarting. */ }
       if (Date.now() > updateRestartDeadline) {
         showUpdateWorkflow({state:"RECONNECTING", progress:90,
           message:uiText("A plataforma ainda não voltou. Verifique o serviço no host e recarregue a página para consultar o resultado persistido.")});
@@ -827,8 +838,16 @@
       }
       if (["SUCCEEDED", "FAILED", "ROLLED_BACK", "REJECTED"].includes(state.state) && !state.pending) {
         updateWorkflowStream?.close(); updateWorkflowStream = null;
-        clearTimeout(updateWorkflowPollTimer); clearTimeout(updateStreamRetryTimer); clearTimeout(updateRestartTimer);
-        if (!updateWorkflowSelective && updateRestartObserved) { location.assign("/login"); return; }
+        clearTimeout(updateWorkflowPollTimer); clearTimeout(updateStreamRetryTimer);
+        if (!updateWorkflowSelective && ["SUCCEEDED", "ROLLED_BACK"].includes(state.state) && !updateRestartObserved) {
+          updateRestartObserved = true;
+          updateRestartDeadline = Date.now() + 15 * 60_000;
+        }
+        if (!updateWorkflowSelective && updateRestartObserved) {
+          clearTimeout(updateRestartTimer);
+          updateRestartTimer = window.setTimeout(monitorUpdateRestart, 0);
+          return;
+        }
         sessionStorage.removeItem("raijin-update-request-id");
         await render();
       }
@@ -903,6 +922,7 @@
           const accepted = await apiCall("/api/admin/updates/apply", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({revision:latestUpdateState.available_revision})});
           updateWorkflowRequestId = accepted.request_id;
           updateRestartObserved = false;
+          updateReadyProbes = 0;
           updateWorkflowResumed = false;
           sessionStorage.setItem("raijin-update-request-id", updateWorkflowRequestId);
           connectUpdateWorkflow();
