@@ -78,6 +78,17 @@ def test_task_queue_explains_wait_and_only_offers_expired_running_leases_for_rec
         assert tasks["RESTORE"]["source_name"] == source.name
         assert tasks["RESTORE"]["wave_name"] == wave.name
 
+        expired_id = tasks["RESTORE"]["id"]
+        active_id = tasks["VERIFY"]["id"]
+        assert main.recover_expired_task(expired_id, session=session)["recovered"] is True
+        assert main.recover_expired_task(expired_id, session=session)["recovered"] is False
+        assert main.recover_expired_task(active_id, session=session)["recovered"] is False
+        assert session.get(Task, expired_id).state == TaskState.READY
+        assert session.get(Task, active_id).state == TaskState.RUNNING
+        assert session.scalar(select(func.count(Event.id)).where(Event.kind == "TASK_RECOVERED")) == 1
+        assert main.auth_route_requirement(f"/api/tasks/{expired_id}/recover", "POST") == main.ConsoleRole.OPERATOR
+        assert main.auth_route_requirement(f"/api/tasks/{expired_id}/fail", "POST") == "INTERNAL"
+
 
 def test_prioritized_wave_import_preserves_file_order_and_only_packs_discovered_objects():
     engine = create_engine("sqlite+pysqlite:///:memory:")

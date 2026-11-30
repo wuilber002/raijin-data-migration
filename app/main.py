@@ -2469,6 +2469,8 @@ def auth_route_requirement(path: str, method: str) -> ConsoleRole | str | None:
     # recurring authorization-denied audit event.
     if path == "/api/console-presence/heartbeat":
         return ConsoleRole.VIEWER
+    if method == "POST" and re.fullmatch(r"/api/tasks/\d+/recover", path):
+        return ConsoleRole.OPERATOR
     if path.startswith("/api/tasks/") and method != "GET" and path != "/api/tasks/recover":
         return "INTERNAL"
     if path.startswith("/api/admin/"):
@@ -17198,3 +17200,27 @@ def recover_expired_tasks(session: Session = Depends(get_session)) -> dict:
         record_event(session, "TASK_RECOVERED", f"Task {task.id} recovered after lease expiration", wave_id=task.wave_id)
     session.commit()
     return {"recovered": len(expired)}
+
+
+@app.post("/api/tasks/{task_id}/recover")
+def recover_expired_task(task_id: int, session: Session = Depends(get_session)) -> dict:
+    """Recover only one expired lease; repeated operator requests are harmless."""
+    now = utcnow()
+    task = session.scalar(select(Task).where(
+        Task.id == task_id,
+        Task.state == TaskState.RUNNING,
+        Task.lease_expires_at < now,
+    ).with_for_update(skip_locked=True))
+    if task is None:
+        if session.get(Task, task_id) is None:
+            raise HTTPException(status_code=404, detail="Task not found")
+        return {"task_id": task_id, "recovered": False,
+                "message": "Task is not recoverable now"}
+    task.state = TaskState.READY
+    task.available_at = now
+    task.worker_id = None
+    task.lease_expires_at = None
+    task.error = "Lease expired; task recovered after worker interruption"
+    record_event(session, "TASK_RECOVERED", f"Task {task.id} recovered after lease expiration", wave_id=task.wave_id)
+    session.commit()
+    return {"task_id": task.id, "recovered": True, "state": task.state}
