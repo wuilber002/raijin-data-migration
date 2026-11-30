@@ -487,6 +487,12 @@ class Source(Base):
     aws_region: Mapped[str] = mapped_column(String(64))
     aws_bucket_region: Mapped[str | None] = mapped_column(String(64), nullable=True)
     aws_connection_id: Mapped[int | None] = mapped_column(ForeignKey("aws_connections.id"), nullable=True, index=True)
+    # Phase 1 of the multi-region connection model.  Existing operational
+    # routing continues to use the frozen legacy fields until phase 2 switches
+    # workers to this explicit regional profile.
+    aws_connection_region_id: Mapped[int | None] = mapped_column(
+        ForeignKey("aws_connection_regions.id"), nullable=True, index=True
+    )
     # The connection remains reusable, but data endpoints are frozen before
     # discovery so an administrative edit cannot redirect an executing source.
     aws_endpoint_snapshot_json: Mapped[str] = mapped_column(Text, default="{}")
@@ -573,6 +579,7 @@ class Source(Base):
     objects: Mapped[list[ObjectRecord]] = relationship(back_populates="source")
     waves: Mapped[list[Wave]] = relationship(back_populates="source")
     aws_connection: Mapped["AwsConnection | None"] = relationship(back_populates="sources")
+    aws_connection_region: Mapped["AwsConnectionRegion | None"] = relationship(back_populates="sources")
     migration_project: Mapped["MigrationProject | None"] = relationship(back_populates="sources")
     prefixes: Mapped[list["SourcePrefix"]] = relationship(back_populates="source", cascade="all, delete-orphan")
 
@@ -587,6 +594,11 @@ class AwsConnection(Base):
     aws_account_id: Mapped[str] = mapped_column(String(12), index=True)
     default_region: Mapped[str] = mapped_column(String(64))
     control_bucket: Mapped[str] = mapped_column(String(255))
+    # IAM roles are account-wide configuration, not credential material.  The
+    # legacy Secret remains the authority for existing connections until the
+    # phase-2 worker cutover.
+    migration_role_arn: Mapped[str] = mapped_column(String(2048), default="")
+    batch_operations_role_arn: Mapped[str] = mapped_column(String(2048), default="")
     # Per-account ceilings keep one aggressive source from surprising a
     # customer with request bursts.  They affect future API calls only.
     discovery_requests_per_second: Mapped[int] = mapped_column(Integer, default=10)
@@ -604,6 +616,34 @@ class AwsConnection(Base):
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     sources: Mapped[list["Source"]] = relationship(back_populates="aws_connection")
+    regions: Mapped[list["AwsConnectionRegion"]] = relationship(
+        back_populates="aws_connection", cascade="all, delete-orphan"
+    )
+
+
+class AwsConnectionRegion(Base):
+    """One operational AWS profile per connection and AWS region.
+
+    This is deliberately additive.  It holds no credentials and is seeded
+    from each legacy connection before any worker starts consuming it.
+    """
+    __tablename__ = "aws_connection_regions"
+    __table_args__ = (UniqueConstraint("aws_connection_id", "aws_region", name="uq_aws_connection_region"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    aws_connection_id: Mapped[int] = mapped_column(ForeignKey("aws_connections.id"), index=True)
+    aws_region: Mapped[str] = mapped_column(String(64), index=True)
+    control_bucket: Mapped[str] = mapped_column(String(255), default="")
+    sts_endpoint_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    s3_endpoint_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    s3control_endpoint_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    s3_addressing_style: Mapped[str] = mapped_column(String(16), default="auto")
+    tls_ca_bundle_path: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    aws_connection: Mapped["AwsConnection"] = relationship(back_populates="regions")
+    sources: Mapped[list["Source"]] = relationship(back_populates="aws_connection_region")
 
 
 class CostPricing(Base):
@@ -1982,7 +2022,10 @@ class LegacySourceConnectionMigration(BaseModel):
 
 class AwsConnectionCreate(BaseModel):
     secret_ocid: str = Field(min_length=20, max_length=255)
-    label: str = Field(min_length=1, max_length=255)
+    # The OCI Vault Secret display name is the immutable connection identity.
+    # ``label`` remains accepted temporarily for older API clients, but is not
+    # used when registering a new connection.
+    label: str = Field(default="", max_length=255)
     sts_endpoint_url: str | None = Field(default=None, max_length=2048)
     s3_endpoint_url: str | None = Field(default=None, max_length=2048)
     s3control_endpoint_url: str | None = Field(default=None, max_length=2048)
@@ -2027,6 +2070,25 @@ class AwsConnectionOperationalLimitsUpdate(BaseModel):
     discovery_requests_per_second: int = Field(default=10, ge=1, le=100)
     restore_poll_requests_per_second: int = Field(default=10, ge=1, le=100)
     restore_poll_concurrency: int = Field(default=10, ge=1, le=64)
+
+
+class AwsConnectionRolesUpdate(BaseModel):
+    migration_role_arn: str = Field(min_length=20, max_length=2048)
+    batch_operations_role_arn: str = Field(min_length=20, max_length=2048)
+
+
+class AwsConnectionRegionCreate(BaseModel):
+    aws_region: str = Field(min_length=3, max_length=64)
+    control_bucket: str = Field(min_length=3, max_length=255)
+    sts_endpoint_url: str | None = Field(default=None, max_length=2048)
+    s3_endpoint_url: str | None = Field(default=None, max_length=2048)
+    s3control_endpoint_url: str | None = Field(default=None, max_length=2048)
+    s3_addressing_style: str = Field(default="auto", pattern="^(auto|virtual|path)$")
+    tls_ca_bundle_path: str | None = Field(default=None, max_length=2048)
+
+
+class AwsConnectionRegionUpdate(AwsConnectionRegionCreate):
+    active: bool = True
 
 
 class InventoryItem(BaseModel):
@@ -2693,7 +2755,7 @@ def create_schema() -> None:
         "restore_forecast_standard_first_seconds": "INTEGER NOT NULL DEFAULT 14400",
         "restore_forecast_standard_complete_seconds": "INTEGER NOT NULL DEFAULT 64800",
     }
-    source_columns = {"discovery_requested_at": "TIMESTAMP WITH TIME ZONE", "discovery_started_at": "TIMESTAMP WITH TIME ZONE", "discovery_elapsed_seconds": "DOUBLE PRECISION NOT NULL DEFAULT 0", "discovery_completed_at": "TIMESTAMP WITH TIME ZONE", "discovery_error": "TEXT", "discovery_continuation_token": "TEXT", "discovery_prefix_index": "INTEGER NOT NULL DEFAULT 0", "discovery_pages_completed": "INTEGER NOT NULL DEFAULT 0", "discovery_size_bytes": "BIGINT", "last_discovery_mode": "VARCHAR(32)", "discovery_generation": "INTEGER NOT NULL DEFAULT 0", "aws_connection_id": "INTEGER", "aws_endpoint_snapshot_json": "TEXT NOT NULL DEFAULT '{}'", "aws_bucket_region": "VARCHAR(64)", "migration_project_id": "BIGINT", "destination_prefix": "VARCHAR(1024) NOT NULL DEFAULT ''", "destination_identity_copy": "BOOLEAN NOT NULL DEFAULT FALSE", "business_priority": "INTEGER NOT NULL DEFAULT 999", "continuous_transfer_drain_requested": "BOOLEAN NOT NULL DEFAULT FALSE", "continuous_transfer_drain_requested_at": "TIMESTAMP WITH TIME ZONE", "continuous_transfer_drain_completed_at": "TIMESTAMP WITH TIME ZONE"}
+    source_columns = {"discovery_requested_at": "TIMESTAMP WITH TIME ZONE", "discovery_started_at": "TIMESTAMP WITH TIME ZONE", "discovery_elapsed_seconds": "DOUBLE PRECISION NOT NULL DEFAULT 0", "discovery_completed_at": "TIMESTAMP WITH TIME ZONE", "discovery_error": "TEXT", "discovery_continuation_token": "TEXT", "discovery_prefix_index": "INTEGER NOT NULL DEFAULT 0", "discovery_pages_completed": "INTEGER NOT NULL DEFAULT 0", "discovery_size_bytes": "BIGINT", "last_discovery_mode": "VARCHAR(32)", "discovery_generation": "INTEGER NOT NULL DEFAULT 0", "aws_connection_id": "INTEGER", "aws_connection_region_id": "INTEGER", "aws_endpoint_snapshot_json": "TEXT NOT NULL DEFAULT '{}'", "aws_bucket_region": "VARCHAR(64)", "migration_project_id": "BIGINT", "destination_prefix": "VARCHAR(1024) NOT NULL DEFAULT ''", "destination_identity_copy": "BOOLEAN NOT NULL DEFAULT FALSE", "business_priority": "INTEGER NOT NULL DEFAULT 999", "continuous_transfer_drain_requested": "BOOLEAN NOT NULL DEFAULT FALSE", "continuous_transfer_drain_requested_at": "TIMESTAMP WITH TIME ZONE", "continuous_transfer_drain_completed_at": "TIMESTAMP WITH TIME ZONE"}
     source_columns["archived_at"] = "TIMESTAMP WITH TIME ZONE"
     source_columns.update({"destination_validation_at": "TIMESTAMP WITH TIME ZONE", "destination_validation_status": "VARCHAR(32)", "destination_missing_count": "INTEGER NOT NULL DEFAULT 0", "destination_size_mismatch_count": "INTEGER NOT NULL DEFAULT 0", "destination_metadata_mismatch_count": "INTEGER NOT NULL DEFAULT 0", "destination_extra_count": "INTEGER NOT NULL DEFAULT 0", "destination_found_count": "BIGINT", "destination_found_bytes": "BIGINT", "destination_missing_bytes": "BIGINT", "destination_size_mismatch_bytes": "BIGINT", "completion_estimate_created_at": "TIMESTAMP WITH TIME ZONE", "completion_estimated_transfer_seconds": "DOUBLE PRECISION", "completion_estimate_json": "TEXT NOT NULL DEFAULT '{}'"})
     wave_columns = {"batch_job_id": "VARCHAR(128)", "batch_job_status": "VARCHAR(64)", "manifest_key": "VARCHAR(2048)", "manifest_etag": "VARCHAR(128)", "last_poll_at": "TIMESTAMP WITH TIME ZONE", "poll_count": "INTEGER NOT NULL DEFAULT 0", "pipeline_run_id": "BIGINT", "availability_head_requests": "BIGINT NOT NULL DEFAULT 0", "availability_poll_elapsed_seconds": "DOUBLE PRECISION NOT NULL DEFAULT 0", "availability_throttle_retries": "INTEGER NOT NULL DEFAULT 0", "last_availability_poll_objects": "INTEGER NOT NULL DEFAULT 0", "last_availability_poll_seconds": "DOUBLE PRECISION NOT NULL DEFAULT 0", "planner_mode": "VARCHAR(32) NOT NULL DEFAULT 'MANUAL'", "predicted_transfer_seconds": "DOUBLE PRECISION NOT NULL DEFAULT 0", "prediction_samples": "INTEGER NOT NULL DEFAULT 0", "predicted_restore_first_seconds": "DOUBLE PRECISION NOT NULL DEFAULT 0", "predicted_restore_complete_seconds": "DOUBLE PRECISION NOT NULL DEFAULT 0", "predicted_restore_confidence_seconds": "DOUBLE PRECISION NOT NULL DEFAULT 0", "active_transfer_workers": "INTEGER NOT NULL DEFAULT 0", "planned_restore_at": "TIMESTAMP WITH TIME ZONE", "restore_submission_deadline_at": "TIMESTAMP WITH TIME ZONE", "planned_transfer_start_at": "TIMESTAMP WITH TIME ZONE", "restore_observed_at": "TIMESTAMP WITH TIME ZONE", "first_restore_available_at": "TIMESTAMP WITH TIME ZONE", "last_restore_available_at": "TIMESTAMP WITH TIME ZONE", "transfer_observed_started_at": "TIMESTAMP WITH TIME ZONE", "transfer_observed_completed_at": "TIMESTAMP WITH TIME ZONE", "transfer_clock_held": "BOOLEAN NOT NULL DEFAULT FALSE", "restore_reapproval_required": "BOOLEAN NOT NULL DEFAULT FALSE", "restore_reapproval_reason": "TEXT", "restore_reapproval_detected_at": "TIMESTAMP WITH TIME ZONE", "transfer_release_policy": "VARCHAR(32) NOT NULL DEFAULT 'AS_OBJECTS_AVAILABLE'"}
@@ -2847,9 +2909,40 @@ def create_schema() -> None:
             "s3control_endpoint_url": "VARCHAR(2048)",
             "s3_addressing_style": "VARCHAR(16) NOT NULL DEFAULT 'auto'",
             "tls_ca_bundle_path": "VARCHAR(2048)",
+            "migration_role_arn": "VARCHAR(2048) NOT NULL DEFAULT ''",
+            "batch_operations_role_arn": "VARCHAR(2048) NOT NULL DEFAULT ''",
         }.items():
             if column not in existing_connection_columns:
                 connection.execute(text(f"ALTER TABLE aws_connections ADD COLUMN {column} {sql_type}"))
+        # Seed the new regional profiles from the configuration that has
+        # already been used in production.  The worker does not consume these
+        # rows until phase 2, so this is an additive, reversible migration.
+        connection.execute(text("""
+            INSERT INTO aws_connection_regions
+                (aws_connection_id, aws_region, control_bucket, sts_endpoint_url,
+                 s3_endpoint_url, s3control_endpoint_url, s3_addressing_style,
+                 tls_ca_bundle_path, active, created_at, updated_at)
+            SELECT id, default_region, control_bucket, sts_endpoint_url,
+                   s3_endpoint_url, s3control_endpoint_url, s3_addressing_style,
+                   tls_ca_bundle_path, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+            FROM aws_connections
+            WHERE default_region <> ''
+              AND NOT EXISTS (
+                  SELECT 1 FROM aws_connection_regions region
+                  WHERE region.aws_connection_id = aws_connections.id
+                    AND region.aws_region = aws_connections.default_region
+              )
+        """))
+        connection.execute(text("""
+            UPDATE sources
+            SET aws_connection_region_id = (
+                SELECT region.id FROM aws_connection_regions region
+                WHERE region.aws_connection_id = sources.aws_connection_id
+                  AND region.aws_region = sources.aws_region
+            )
+            WHERE aws_connection_region_id IS NULL
+              AND aws_connection_id IS NOT NULL
+        """))
         for column, sql_type in {
             "restore_horizon_waves": "INTEGER NOT NULL DEFAULT 3",
             "selection_prefix": "VARCHAR(1024) NOT NULL DEFAULT ''",
@@ -4165,7 +4258,8 @@ def oci_object_storage_client(signer, runtime: dict | None = None):
     return build_oci_object_storage_client(signer, values)
 
 
-AWS_CONNECTION_SCHEMA_VERSION = 1
+AWS_CONNECTION_SCHEMA_VERSION = 2
+AWS_CONNECTION_LEGACY_SCHEMA_VERSION = 1
 
 
 def parse_secret_private_endpoint(value) -> dict | None:
@@ -4220,10 +4314,20 @@ def parse_aws_connection_payload(content: str) -> dict:
         payload = json.loads(content)
     except json.JSONDecodeError as error:
         raise ValueError("Secret content is not valid JSON") from error
-    if not isinstance(payload, dict) or payload.get("schema_version") != AWS_CONNECTION_SCHEMA_VERSION:
-        raise ValueError(f"Expected schema_version {AWS_CONNECTION_SCHEMA_VERSION}")
-    required = ("connection_name", "aws_account_id", "default_region", "bootstrap_access_key_id",
-                "bootstrap_secret_access_key", "migration_role_arn", "batch_operations_role_arn", "control_bucket")
+    if not isinstance(payload, dict) or payload.get("schema_version") not in {
+        AWS_CONNECTION_LEGACY_SCHEMA_VERSION, AWS_CONNECTION_SCHEMA_VERSION,
+    }:
+        raise ValueError(f"Expected schema_version {AWS_CONNECTION_LEGACY_SCHEMA_VERSION} or {AWS_CONNECTION_SCHEMA_VERSION}")
+    # Accept the former payload shape even if an operator updated only the
+    # version marker first.  This makes Secret conversion non-disruptive; the
+    # v2 template remains the canonical new shape.
+    legacy = payload["schema_version"] == AWS_CONNECTION_LEGACY_SCHEMA_VERSION or {
+        "default_region", "bootstrap_access_key_id", "bootstrap_secret_access_key",
+        "migration_role_arn", "batch_operations_role_arn", "control_bucket",
+    }.issubset(payload)
+    required = (("connection_name", "aws_account_id", "default_region", "bootstrap_access_key_id",
+                 "bootstrap_secret_access_key", "migration_role_arn", "batch_operations_role_arn", "control_bucket")
+                if legacy else ("aws_account_id", "access_key_id", "secret_access_key"))
     missing = [name for name in required if not isinstance(payload.get(name), str) or not payload[name].strip()]
     if missing:
         raise ValueError(f"Missing or empty field(s): {', '.join(missing)}")
@@ -4233,13 +4337,19 @@ def parse_aws_connection_payload(content: str) -> dict:
     account_id = payload["aws_account_id"].strip()
     if not re.fullmatch(r"[0-9]{12}", account_id):
         raise ValueError("aws_account_id must contain 12 digits")
-    for field in ("migration_role_arn", "batch_operations_role_arn"):
-        if not re.fullmatch(rf"arn:(aws|aws-us-gov|aws-cn):iam::{account_id}:role/.+", payload[field].strip()):
-            raise ValueError(f"{field} must be a role ARN for aws_account_id")
-    if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", payload["control_bucket"].strip()):
-        raise ValueError("control_bucket is not a valid S3 bucket name")
+    if legacy:
+        for field in ("migration_role_arn", "batch_operations_role_arn"):
+            if not re.fullmatch(rf"arn:(aws|aws-us-gov|aws-cn):iam::{account_id}:role/.+", payload[field].strip()):
+                raise ValueError(f"{field} must be a role ARN for aws_account_id")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", payload["control_bucket"].strip()):
+            raise ValueError("control_bucket is not a valid S3 bucket name")
     normalized = {name: value.strip() if isinstance(value, str) else value for name, value in payload.items()}
-    normalized["private_endpoint"] = parse_secret_private_endpoint(payload.get("private_endpoint"))
+    # Callers keep the existing internal credential names during the staged
+    # rollout.  Schema v2 never needs to carry roles or topology in OCI Vault.
+    normalized["bootstrap_access_key_id"] = normalized.get("bootstrap_access_key_id") or normalized["access_key_id"]
+    normalized["bootstrap_secret_access_key"] = normalized.get("bootstrap_secret_access_key") or normalized["secret_access_key"]
+    normalized["private_endpoint"] = parse_secret_private_endpoint(payload.get("private_endpoint")) if legacy else None
+    normalized["legacy_operational_profile"] = legacy
     return normalized
 
 
@@ -4263,6 +4373,11 @@ def connection_summary(session: Session, connection: AwsConnection) -> dict:
     return {"id": connection.id, "label": connection.label, "secret_ocid": connection.secret_ocid,
             "aws_account_id": connection.aws_account_id, "default_region": connection.default_region,
             "control_bucket": connection.control_bucket, "archived_at": connection.archived_at,
+            "migration_role_configured": bool(connection.migration_role_arn),
+            "batch_operations_role_configured": bool(connection.batch_operations_role_arn),
+            "regions": [{"id": region.id, "aws_region": region.aws_region,
+                         "control_bucket": region.control_bucket, "active": region.active}
+                        for region in sorted(connection.regions, key=lambda item: (item.aws_region, item.id))],
             "operational_limits": {"discovery_requests_per_second": connection.discovery_requests_per_second,
                                    "restore_poll_requests_per_second": connection.restore_poll_requests_per_second,
                                    "restore_poll_concurrency": connection.restore_poll_concurrency},
@@ -4898,12 +5013,16 @@ def aws_connection_configuration(connection: AwsConnection, secret: dict) -> dic
         "label": connection.label,
         "secret_ocid": connection.secret_ocid,
         "schema_version": secret["schema_version"],
-        "connection_name": secret["connection_name"],
+        "connection_name": connection.label,
         "aws_account_id": secret["aws_account_id"],
-        "default_region": secret["default_region"],
-        "migration_role_arn": secret["migration_role_arn"],
-        "batch_operations_role_arn": secret["batch_operations_role_arn"],
-        "control_bucket": secret["control_bucket"],
+        "default_region": connection.default_region,
+        "migration_role_arn": connection.migration_role_arn or secret.get("migration_role_arn", ""),
+        "batch_operations_role_arn": connection.batch_operations_role_arn or secret.get("batch_operations_role_arn", ""),
+        "control_bucket": connection.control_bucket,
+        "regions": [aws_connection_region_dict(region) for region in sorted(
+            connection.regions, key=lambda item: (item.aws_region, item.id)
+        )],
+        "secret_profile": "LEGACY" if secret.get("legacy_operational_profile") else "CREDENTIALS_ONLY",
         "private_endpoint": connection_endpoint_configuration(connection),
         "redacted_fields": ["bootstrap_access_key_id", "bootstrap_secret_access_key"],
     }
@@ -9484,7 +9603,12 @@ def refresh_aws_secret_cache(session: Session = Depends(get_session)) -> dict:
             bundle = secrets_client.get_secret_bundle(secret_ocid).data
             payload = parse_aws_connection_payload(base64.b64decode(bundle.secret_bundle_content.content).decode("utf-8").strip())
             cached.schema_version = payload["schema_version"]
-            cached.connection_name, cached.aws_account_id, cached.default_region = payload["connection_name"], payload["aws_account_id"], payload["default_region"]
+            # v2 intentionally keeps no display name in its JSON.  OCI Vault
+            # is the source of truth for the name shown at discovery and
+            # registration; legacy payloads retain their historical field.
+            cached.connection_name = payload.get("connection_name") or cached.name
+            cached.aws_account_id = payload["aws_account_id"]
+            cached.default_region = payload.get("default_region")
             cached.valid, compatible = True, compatible + 1
         except Exception as error:
             cached.validation_error = safe_aws_secret_validation_summary(error)
@@ -9500,6 +9624,92 @@ def refresh_aws_secret_cache(session: Session = Depends(get_session)) -> dict:
 @app.get("/api/aws-connections")
 def list_aws_connections(session: Session = Depends(get_session)) -> list[dict]:
     return [connection_summary(session, item) for item in session.scalars(select(AwsConnection).order_by(AwsConnection.id))]
+
+
+def aws_connection_region_dict(region: AwsConnectionRegion) -> dict:
+    return {"id": region.id, "aws_connection_id": region.aws_connection_id,
+            "aws_region": region.aws_region, "control_bucket": region.control_bucket,
+            "sts_endpoint_url": region.sts_endpoint_url, "s3_endpoint_url": region.s3_endpoint_url,
+            "s3control_endpoint_url": region.s3control_endpoint_url,
+            "s3_addressing_style": region.s3_addressing_style,
+            "tls_ca_bundle_path": region.tls_ca_bundle_path, "active": region.active,
+            "created_at": region.created_at, "updated_at": region.updated_at}
+
+
+def apply_aws_connection_region(region: AwsConnectionRegion, payload: AwsConnectionRegionCreate) -> None:
+    if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", payload.control_bucket.strip()):
+        raise HTTPException(status_code=422, detail="control_bucket is not a valid S3 bucket name")
+    try:
+        profile = parse_secret_private_endpoint({
+            "sts_endpoint_url": payload.sts_endpoint_url, "s3_endpoint_url": payload.s3_endpoint_url,
+            "s3control_endpoint_url": payload.s3control_endpoint_url,
+            "s3_addressing_style": payload.s3_addressing_style,
+            "tls_ca_bundle_path": payload.tls_ca_bundle_path,
+        })
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=safe_aws_secret_validation_summary(error)) from error
+    region.aws_region, region.control_bucket = payload.aws_region.strip(), payload.control_bucket.strip()
+    for field, value in profile.items():
+        setattr(region, field, value)
+
+
+@app.get("/api/aws-connections/{connection_id}/regions")
+def list_aws_connection_regions(connection_id: int, session: Session = Depends(get_session)) -> list[dict]:
+    connection_or_404(session, connection_id)
+    return [aws_connection_region_dict(item) for item in session.scalars(select(AwsConnectionRegion).where(
+        AwsConnectionRegion.aws_connection_id == connection_id
+    ).order_by(AwsConnectionRegion.aws_region, AwsConnectionRegion.id))]
+
+
+@app.post("/api/aws-connections/{connection_id}/regions", status_code=201)
+def create_aws_connection_region(connection_id: int, payload: AwsConnectionRegionCreate,
+                                 session: Session = Depends(get_session)) -> dict:
+    connection = connection_or_404(session, connection_id)
+    region = AwsConnectionRegion(aws_connection_id=connection.id, aws_region=payload.aws_region.strip())
+    apply_aws_connection_region(region, payload)
+    session.add(region)
+    try:
+        session.flush()
+    except IntegrityError as error:
+        raise HTTPException(status_code=409, detail="This AWS region is already configured for the connection") from error
+    record_event(session, "AWS_CONNECTION_REGION_CREATED",
+                 f"AWS region '{region.aws_region}' configured for connection '{connection.label}'")
+    session.commit()
+    return aws_connection_region_dict(region)
+
+
+@app.put("/api/aws-connections/{connection_id}/regions/{region_id}")
+def update_aws_connection_region(connection_id: int, region_id: int, payload: AwsConnectionRegionUpdate,
+                                 session: Session = Depends(get_session)) -> dict:
+    connection = connection_or_404(session, connection_id)
+    region = session.scalar(select(AwsConnectionRegion).where(
+        AwsConnectionRegion.id == region_id, AwsConnectionRegion.aws_connection_id == connection.id
+    ))
+    if not region:
+        raise HTTPException(status_code=404, detail="AWS connection region not found")
+    if region.sources and region.aws_region != payload.aws_region.strip():
+        raise HTTPException(status_code=409, detail="A region with sources cannot be renamed")
+    apply_aws_connection_region(region, payload)
+    region.active = payload.active
+    record_event(session, "AWS_CONNECTION_REGION_UPDATED",
+                 f"AWS region '{region.aws_region}' updated for connection '{connection.label}'")
+    session.commit()
+    return aws_connection_region_dict(region)
+
+
+@app.put("/api/aws-connections/{connection_id}/roles")
+def update_aws_connection_roles(connection_id: int, payload: AwsConnectionRolesUpdate,
+                                session: Session = Depends(get_session)) -> dict:
+    connection = connection_or_404(session, connection_id)
+    for field, value in payload.model_dump().items():
+        if not re.fullmatch(rf"arn:(aws|aws-us-gov|aws-cn):iam::{connection.aws_account_id}:role/.+", value.strip()):
+            raise HTTPException(status_code=422, detail=f"{field} must be a role ARN for aws_account_id")
+        setattr(connection, field, value.strip())
+    record_event(session, "AWS_CONNECTION_ROLES_UPDATED",
+                 f"AWS roles updated for connection '{connection.label}'")
+    session.commit()
+    return {"migration_role_arn": connection.migration_role_arn,
+            "batch_operations_role_arn": connection.batch_operations_role_arn}
 
 
 @app.get("/api/aws-connections/{connection_id}/permission-template")
@@ -9518,13 +9728,18 @@ def create_aws_connection(payload: AwsConnectionCreate, session: Session = Depen
     previous = session.scalar(select(AwsConnection).where(AwsConnection.secret_ocid == payload.secret_ocid))
     if previous and previous.archived_at is None:
         raise HTTPException(status_code=409, detail="This Secret is already registered as an active AWS connection")
-    if session.scalar(select(AwsConnection.id).where(AwsConnection.label == payload.label.strip())):
+    connection_label = cached.name.strip()
+    if session.scalar(select(AwsConnection.id).where(AwsConnection.label == connection_label)):
         raise HTTPException(status_code=409, detail="AWS connection label already exists")
     try:
         secret = aws_secret_payload(payload.secret_ocid)
     except Exception as error:
         raise HTTPException(status_code=422, detail=f"AWS connection Secret is no longer compatible: {type(error).__name__}") from error
-    duplicate_bucket = session.scalar(select(AwsConnection.id).where(
+    # Keep the registration path tolerant of callers that supplied a parsed
+    # schema-v1 payload directly (some integrations do this during startup).
+    legacy_profile = bool(secret.get("legacy_operational_profile") or
+                          secret.get("schema_version") == AWS_CONNECTION_LEGACY_SCHEMA_VERSION)
+    duplicate_bucket = legacy_profile and session.scalar(select(AwsConnection.id).where(
         AwsConnection.aws_account_id == secret["aws_account_id"], AwsConnection.control_bucket == secret["control_bucket"]
     ))
     if duplicate_bucket:
@@ -9557,13 +9772,22 @@ def create_aws_connection(payload: AwsConnectionCreate, session: Session = Depen
             f"Archived AWS connection '{previous.label}' retained as a frozen historical record; its OCI Secret was released for a new connection",
         )
         session.flush()
-    connection = AwsConnection(label=payload.label.strip(), secret_ocid=payload.secret_ocid,
-                               aws_account_id=secret["aws_account_id"], default_region=secret["default_region"], control_bucket=secret["control_bucket"],
+    connection = AwsConnection(label=connection_label, secret_ocid=payload.secret_ocid,
+                               aws_account_id=secret["aws_account_id"],
+                               default_region=secret.get("default_region", ""),
+                               control_bucket=secret.get("control_bucket", ""),
+                               migration_role_arn=secret.get("migration_role_arn", ""),
+                               batch_operations_role_arn=secret.get("batch_operations_role_arn", ""),
                                s3_addressing_style=(payload.s3_addressing_style if request_has_endpoint
                                                     else secret_profile["s3_addressing_style"]),
                                tls_ca_bundle_path=ca_bundle, **endpoints)
     session.add(connection)
     session.flush()
+    if legacy_profile:
+        session.add(AwsConnectionRegion(
+            aws_connection_id=connection.id, aws_region=connection.default_region,
+            control_bucket=connection.control_bucket, **connection_endpoint_configuration(connection),
+        ))
     record_event(session, "AWS_CONNECTION_CREATED", f"AWS connection '{connection.label}' registered for account {connection.aws_account_id}")
     session.commit()
     return connection_summary(session, connection)
@@ -9718,6 +9942,8 @@ def sync_aws_connection(connection_id: int, session: Session = Depends(get_sessi
         raise HTTPException(status_code=422, detail=f"AWS connection Secret is no longer compatible: {type(error).__name__}") from error
     if secret["aws_account_id"] != connection.aws_account_id:
         raise HTTPException(status_code=409, detail="Secret AWS account ID differs from the immutable registered connection")
+    if not secret.get("legacy_operational_profile") and secret.get("schema_version") != AWS_CONNECTION_LEGACY_SCHEMA_VERSION:
+        raise HTTPException(status_code=409, detail="Secret schema v2 contains credentials only; configure roles and at least one AWS region in the connection")
     profile = secret_endpoint_configuration(secret)
     before = {
         "default_region": connection.default_region,
@@ -9725,12 +9951,28 @@ def sync_aws_connection(connection_id: int, session: Session = Depends(get_sessi
         **connection_endpoint_configuration(connection),
     }
     connection.default_region, connection.control_bucket = secret["default_region"], secret["control_bucket"]
+    connection.migration_role_arn, connection.batch_operations_role_arn = (
+        secret["migration_role_arn"], secret["batch_operations_role_arn"]
+    )
     for field, value in profile.items():
         setattr(connection, field, value)
+    region = session.scalar(select(AwsConnectionRegion).where(
+        AwsConnectionRegion.aws_connection_id == connection.id,
+        AwsConnectionRegion.aws_region == connection.default_region,
+    ))
+    if not region:
+        region = AwsConnectionRegion(aws_connection_id=connection.id, aws_region=connection.default_region)
+        session.add(region)
+    region.control_bucket = connection.control_bucket
+    for field, value in connection_endpoint_configuration(connection).items():
+        setattr(region, field, value)
     cached = session.scalar(select(AwsSecretCache).where(AwsSecretCache.secret_ocid == connection.secret_ocid))
     if cached:
-        cached.schema_version, cached.connection_name = secret["schema_version"], secret["connection_name"]
-        cached.aws_account_id, cached.default_region, cached.valid, cached.validation_error = secret["aws_account_id"], secret["default_region"], True, None
+        cached.schema_version = secret["schema_version"]
+        cached.connection_name = secret.get("connection_name") or cached.name
+        cached.aws_account_id, cached.default_region, cached.valid, cached.validation_error = (
+            secret["aws_account_id"], secret.get("default_region"), True, None
+        )
         cached.refreshed_at = utcnow()
     changed = [field for field, old in before.items() if getattr(connection, field) != old]
     refreshed_sources = list(session.scalars(select(Source).where(

@@ -5018,6 +5018,20 @@ def test_aws_connection_secret_schema_requires_matching_account_role_arns():
         parse_aws_connection_payload(__import__("json").dumps(payload))
 
 
+def test_aws_connection_secret_v2_keeps_only_credentials_and_uses_vault_name_externally():
+    payload = {
+        "schema_version": 2, "aws_account_id": "123456789012", "access_key_id": "AKIAEXAMPLE",
+        "secret_access_key": "secret",
+    }
+    parsed = parse_aws_connection_payload(__import__("json").dumps(payload))
+
+    assert parsed["legacy_operational_profile"] is False
+    assert "connection_name" not in parsed
+    assert parsed["bootstrap_access_key_id"] == "AKIAEXAMPLE"
+    assert parsed["bootstrap_secret_access_key"] == "secret"
+    assert parsed["private_endpoint"] is None
+
+
 def test_aws_connection_secret_accepts_independent_optional_private_endpoint_overrides():
     payload = {
         "schema_version": AWS_CONNECTION_SCHEMA_VERSION, "connection_name": "Private S3",

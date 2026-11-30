@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 8
+PRODUCTION_SCHEMA_VERSION = 9
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -19,6 +19,7 @@ MIGRATION_DESCRIPTIONS = {
     6: "Store OCI diagnostic bundle PAR prefix",
     7: "Store S3 Intelligent-Tiering archive access status",
     8: "Store latest sanitized AWS permission report per migration project",
+    9: "Add AWS connection regional profiles and persisted role configuration",
 }
 
 
@@ -201,6 +202,36 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 "checksum": migration_checksum(8, MIGRATION_DESCRIPTIONS[8]),
             })
             revision = 8
+        # Regional AWS configuration is additive.  Existing sources retain
+        # their legacy routing until the application backfill associates them
+        # with the profile matching their already persisted AWS region.
+        if revision < 9:
+            connection_columns = ({column["name"] for column in inspect(connection).get_columns("aws_connections")}
+                                  if connection.dialect.has_table(connection, "aws_connections") else set())
+            for column, sql_type in {
+                "migration_role_arn": "VARCHAR(2048) NOT NULL DEFAULT ''",
+                "batch_operations_role_arn": "VARCHAR(2048) NOT NULL DEFAULT ''",
+            }.items():
+                if connection_columns and column not in connection_columns:
+                    connection.execute(text(f"ALTER TABLE aws_connections ADD COLUMN {column} {sql_type}"))
+            source_columns = ({column["name"] for column in inspect(connection).get_columns("sources")}
+                              if connection.dialect.has_table(connection, "sources") else set())
+            if source_columns and "aws_connection_region_id" not in source_columns:
+                connection.execute(text("ALTER TABLE sources ADD COLUMN aws_connection_region_id BIGINT"))
+            regional_profiles = metadata.tables.get("aws_connection_regions")
+            if regional_profiles is not None:
+                regional_profiles.create(connection, checkfirst=True)
+                connection.execute(text(
+                    "CREATE INDEX IF NOT EXISTS ix_aws_connection_regions_connection_region "
+                    "ON aws_connection_regions (aws_connection_id, aws_region)"
+                ))
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (9, :description, :checksum)"
+            ), {
+                "description": MIGRATION_DESCRIPTIONS[9],
+                "checksum": migration_checksum(9, MIGRATION_DESCRIPTIONS[9]),
+            })
+            revision = 9
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

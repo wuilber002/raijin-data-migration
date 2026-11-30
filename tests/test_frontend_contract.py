@@ -716,8 +716,11 @@ def test_aws_connection_template_is_formatted_and_copyable():
     assert "copyAwsSecretTemplate()" in page
     assert "navigator.clipboard.writeText" in page
     assert ".json-key" in page and ".json-string" in page
-    assert '"private_endpoint"' in page
-    assert '"s3control_endpoint_url"' in page
+    assert '"schema_version"</span>: <span class="json-number">2</span>' in page
+    assert '"access_key_id"' in page and '"secret_access_key"' in page
+    assert '"connection_name"' not in page
+    assert '"private_endpoint"' not in page
+    assert '"s3control_endpoint_url"' not in page
     assert "Nenhuma conexão AWS cadastrada" in page
 
 
