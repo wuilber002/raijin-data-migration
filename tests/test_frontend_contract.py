@@ -2039,7 +2039,7 @@ def test_discovery_message_history_opens_as_an_overlay_without_resizing_queue_ro
     assert ".discovery-messages[open] ol{display:grid}" in page
 
 
-def test_project_executive_summary_has_project_button_modal_and_grouped_aws_oci_table():
+def test_project_executive_summary_has_project_button_modal_and_compact_delivery_status_table():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
 
     assert 'id="migration-project-executive-summary"' in page
@@ -2049,17 +2049,19 @@ def test_project_executive_summary_has_project_button_modal_and_grouped_aws_oci_
     assert "/executive-summary.csv" in page
     assert "Exportar CSV" in page
     assert "/executive-summary" in page
-    assert "Porcentagem entregue" in page
-    assert 'colspan="5">AWS (Origem)' in page and 'colspan="5">OCI (Destino)' in page
+    assert 'rowspan="2">Status</th>' in page
+    assert 'colspan="5">AWS (Origem)' in page and 'colspan="2">OCI (Destino)' in page
     assert "Total de arquivos" in page and "Total de dados" in page
     assert "project-executive-summary-table-wrap{max-width:100%;flex:1 1 auto;min-height:0;overflow:auto" in page
     assert "project-executive-summary-table th:first-child,.project-executive-summary-table td:first-child{position:sticky" in page
     assert "const data=await api(`/api/migration-projects/${projectId}/executive-summary`),size=value=>" in page
     assert '<td class="executive-cell-left"><b>${escape(source.source_name)}</b></td>' in page
-    assert 'class="executive-cell-center">${percent(source.percentage?.files)}</td>' in page
+    assert "deliveryStatus(source.percentage?.size)" in page
+    assert "executive-delivery-status" in page
     assert 'class="executive-cell-right">${fmt(source.aws?.bucket_files||0)}</td>' in page
     assert "tier=value=>String(value||'—').split(/\\s*\\/\\s*/).map(escape).join('<br>')" in page
     assert 'class="executive-cell-center executive-tier-cell">${tier(source.aws?.bucket_tier)}</td>' in page
+    assert "os detalhes completos de destino OCI permanecem no CSV" in page
     assert "Bucket total size (GB)" not in page
     assert 'class="metric executive-summary-metric"' in page
     assert 'th rowspan="2">Source</th>' in page
