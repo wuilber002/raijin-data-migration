@@ -4109,12 +4109,22 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
         report["checks"].append(aws_permission_check("s3:ListBucket", bucket_arn,
             f"Discovery remoto (prefixo {scope})",
             lambda prefix=prefix: s3.list_objects_v2(Bucket=source.s3_bucket, Prefix=prefix, MaxKeys=1)))
+    readable_objects = ~or_(
+        func.coalesce(ObjectRecord.storage_class, "").in_(ARCHIVE_STORAGE_CLASSES),
+        and_(ObjectRecord.storage_class == "INTELLIGENT_TIERING",
+             func.coalesce(ObjectRecord.archive_status, "").in_(INTELLIGENT_TIERING_ARCHIVE_STATUSES)),
+    )
+    preferred_sample_order = (case((ObjectRecord.size_bytes > 0, 0), else_=1), ObjectRecord.object_key)
     versioned = session.scalar(select(ObjectRecord).where(
         ObjectRecord.source_id == source.id, ObjectRecord.is_current_revision.is_(True),
-        ObjectRecord.version_id.is_not(None), ObjectRecord.version_id != ""
-    ).order_by(ObjectRecord.object_key).limit(1))
+        ObjectRecord.version_id.is_not(None), ObjectRecord.version_id != "", readable_objects,
+    ).order_by(*preferred_sample_order).limit(1))
     def get_one(item: ObjectRecord, *, versioned_read: bool = False):
-        arguments = {"Bucket": source.s3_bucket, "Key": item.object_key, "Range": "bytes=0-0"}
+        arguments = {"Bucket": source.s3_bucket, "Key": item.object_key}
+        # A zero-byte object has no byte 0: Range=bytes=0-0 returns HTTP 416,
+        # which is not evidence of a missing s3:GetObject permission.
+        if item.size_bytes > 0:
+            arguments["Range"] = "bytes=0-0"
         if versioned_read:
             arguments["VersionId"] = item.version_id
         response = s3.get_object(**arguments)
@@ -4122,21 +4132,31 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
         response["Body"].close()
     for prefix in prefixes:
         sample_query = select(ObjectRecord).where(
-            ObjectRecord.source_id == source.id, ObjectRecord.is_current_revision.is_(True)
+            ObjectRecord.source_id == source.id, ObjectRecord.is_current_revision.is_(True),
+            readable_objects,
         )
         if prefix:
             sample_query = sample_query.where(ObjectRecord.object_key.startswith(prefix))
-        sample = session.scalar(sample_query.order_by(ObjectRecord.object_key).limit(1))
+        sample = session.scalar(sample_query.order_by(*preferred_sample_order).limit(1))
         if sample:
             report["checks"].append(aws_permission_check("s3:GetObject", f"{bucket_arn}/{sample.object_key}",
                 f"Leitura para transferência (prefixo {prefix or '/'})", lambda sample=sample: get_one(sample)))
         else:
             object_scope = f"{bucket_arn}/{prefix}*" if prefix else f"{bucket_arn}/*"
+            any_object_query = select(ObjectRecord.id).where(
+                ObjectRecord.source_id == source.id, ObjectRecord.is_current_revision.is_(True)
+            )
+            if prefix:
+                any_object_query = any_object_query.where(ObjectRecord.object_key.startswith(prefix))
+            only_archived_objects = session.scalar(any_object_query.limit(1)) is not None
             report["checks"].append({
                 "capability": f"Leitura para transferência (prefixo {prefix or '/'})",
                 "permission": "s3:GetObject", "resource": object_scope,
                 "method": "NO_SAFE_OBJECT_SAMPLE", "status": "UNKNOWN", "validated_at": None,
                 "evidence": {"message": (
+                    "Os objetos descobertos neste escopo exigem restore antes da leitura; não há amostra "
+                    "segura para testar GetObject agora. Isso não indica falha de permissão."
+                    if only_archived_objects else
                     "Nenhum objeto foi encontrado no discovery deste escopo. A permissão é necessária para "
                     "a source, mas o Raijin não inventa uma chave para testar GetObject; execute novo discovery "
                     "quando houver um objeto para obter uma evidência real."
