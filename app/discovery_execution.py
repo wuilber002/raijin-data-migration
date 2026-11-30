@@ -7,7 +7,7 @@ from app.real_worker import (
     actionable_aws_error_summary, claim_discovery_job, cloud_backend, discover,
     enrich_intelligent_tiering_archive_status, event,
     import_s3_inventory_manifest, or_, runtime_context, runtime_settings,
-    select, utcnow,
+    safe_worker_error_summary, select, utcnow,
 )
 
 
@@ -74,7 +74,7 @@ def run_once(role: str = ROLE) -> None:
             if source.discovery_started_at:
                 source.discovery_elapsed_seconds = float(source.discovery_elapsed_seconds or 0) + max(0, (finished_at - source.discovery_started_at).total_seconds())
             source.discovery_started_at = None
-            source.status, source.discovery_error = "DISCOVERY_FAILED", str(error)[:8000]
+            source.status, source.discovery_error = "DISCOVERY_FAILED", safe_worker_error_summary(error)
             discovery_job.state, discovery_job.error, discovery_job.lease_expires_at, discovery_job.completed_at = TaskState.FAILED, source.discovery_error, None, finished_at
             event(session, "DISCOVERY_FAILED", source.discovery_error, source_id=source.id)
             session.commit()

@@ -15,7 +15,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app.real_worker import request_worker_shutdown, run_once, worker_loop_sleep_seconds, worker_shutdown_requested
+from app.real_worker import request_worker_shutdown, run_once, safe_worker_error_summary, worker_loop_sleep_seconds, worker_shutdown_requested
 
 
 ROLE = "raikou-shin"
@@ -51,7 +51,7 @@ def main() -> None:
             failure_delay = 5
             write_heartbeat(state="READY")
         except Exception as error:
-            print(f"controller worker loop error: {type(error).__name__}: {error}", flush=True)
+            print(f"controller worker loop error: {safe_worker_error_summary(error)}", flush=True)
             write_heartbeat(state="RETRYING")
             if worker_shutdown_requested():
                 break

@@ -12,6 +12,44 @@ os.environ.setdefault("POSTGRES_PASSWORD_FILE", str(_password))
 os.environ.setdefault("OCI_RUNTIME_CONFIG_FILE", "/tmp/raijin-test-oci-runtime.json")
 
 import app.real_worker as worker
+import app.discovery_execution as discovery_execution
+
+
+def test_dedicated_discovery_worker_redacts_untrusted_failure_text(monkeypatch):
+    events = []
+
+    class Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def scalars(self, _query):
+            return []
+
+        def get(self, _model, _id):
+            return source
+
+        def commit(self):
+            pass
+
+    source = SimpleNamespace(id=4, archived_at=None, status="DISCOVERY_QUEUED",
+                             discovery_started_at=None, discovery_elapsed_seconds=0)
+    job = SimpleNamespace(source_id=4, mode="REMOTE_LIST", state="RUNNING")
+    monkeypatch.setattr(discovery_execution, "SessionLocal", Session)
+    monkeypatch.setattr(discovery_execution, "runtime_settings", lambda _session: SimpleNamespace(task_lease_seconds=300))
+    monkeypatch.setattr(discovery_execution, "claim_discovery_job", lambda *_args: job)
+    monkeypatch.setattr(discovery_execution, "discover", lambda *_args: (_ for _ in ()).throw(
+        RuntimeError("secret_access_key=private-value patient=123")))
+    monkeypatch.setattr(discovery_execution, "event", lambda _session, kind, message, **_kwargs: events.append((kind, message)))
+
+    discovery_execution.run_once()
+
+    assert source.status == "DISCOVERY_FAILED"
+    assert source.discovery_error == "RuntimeError"
+    assert job.error == "RuntimeError"
+    assert events == [("DISCOVERY_FAILED", "RuntimeError")]
 
 
 def test_remote_discovery_checkpoint_records_volume_and_current_prefix(monkeypatch):
