@@ -18,6 +18,22 @@
     .console-active-session-actions{display:flex;gap:.4rem;flex-wrap:nowrap;white-space:nowrap}
   </style>
   <style>
+    /* Align action buttons with the bottom edge of the labeled inputs. */
+    #console-application-logs-section > .row,
+    #console-diagnostic-par-form{align-items:flex-end}
+    #console-application-logs-section > .row select,
+    #console-application-logs-section > .row input,
+    #console-application-logs-section > .row button,
+    #console-diagnostic-par-form input,
+    #console-diagnostic-par-form button{height:42px}
+    @media(max-width:600px){
+      #console-application-logs-section > .row > .field,
+      #console-application-logs-section > .row > button,
+      #console-diagnostic-par-form > .field,
+      #console-diagnostic-par-form > button{flex:1 1 100%;width:100%}
+    }
+  </style>
+  <style>
     .deep-audit-list{display:grid;gap:.2rem}
     .audit-progress-collapsible{padding:0;overflow:hidden}
     .audit-progress-summary{display:flex;align-items:center;min-height:42px;padding:.65rem .85rem;font-size:1rem;font-weight:750;line-height:1.3;cursor:pointer;list-style:none}
