@@ -13326,6 +13326,10 @@ def reprocess_modified_discovery_objects(source_id: int, session: Session = Depe
         created += 1
     if not created:
         raise HTTPException(status_code=409, detail="No active source revision could be prepared for reprocessing")
+    # The prior OCI reconciliation covered the old object revision. A new
+    # successor may share the destination key but is not itself validated.
+    source.destination_observation_at = None
+    source.destination_validation_status = "STALE"
     record_event(session, "MODIFIED_SOURCE_REPROCESS_QUEUED",
                  f"Prepared {created} changed source object revision(s) for a new wave after successful OCI destination validation",
                  source_id=source.id)

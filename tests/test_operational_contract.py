@@ -3603,6 +3603,40 @@ def test_destination_validation_keeps_raijin_provenance_requirement_after_wave_a
     assert not destination_is_adoptable_external_copy(obj)
 
 
+def test_reprocessed_source_revision_invalidates_previous_oci_observation():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        now = datetime.now(timezone.utc)
+        source = Source(name="changed", s3_bucket="source", aws_region="us-east-1",
+                        destination_bucket="destination", status="DISCOVERED",
+                        destination_validation_status="VALID", destination_validation_at=now,
+                        destination_observation_at=now)
+        session.add(source)
+        session.flush()
+        prior = ObjectRecord(source_id=source.id, object_key="changed.bin",
+                             destination_object_key="changed.bin", size_bytes=3,
+                             state=ObjectState.VERIFIED, is_current_revision=True)
+        session.add(prior)
+        session.add(DiscoveryChange(source_id=source.id, object_key="changed.bin",
+                                    change_type="MODIFIED", previous_size_bytes=3,
+                                    current_size_bytes=4, detected_at=now - timedelta(seconds=1)))
+        session.commit()
+
+        result = main.reprocess_modified_discovery_objects(source.id, session=session)
+        assert result["created"] == 1
+        assert source.destination_validation_status == "STALE"
+        assert source.destination_observation_at is None
+        assert source.destination_validation_at.replace(tzinfo=timezone.utc) == now
+        inventory = main.list_inventory(source.id, request=SimpleNamespace(headers={}), response=Response(),
+                                        after_key="", after_id=0, search="", session=session)
+        assert inventory["total"] == 1
+        assert inventory["items"][0]["size_bytes"] == 4
+        assert inventory["items"][0]["oci_status"] == "UNKNOWN"
+
+
 def test_destination_validation_does_not_claim_provenance_mismatch_when_head_fails(monkeypatch):
     import app.main as main
 
