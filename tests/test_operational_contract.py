@@ -1605,6 +1605,28 @@ def test_diagnostic_bundle_rejects_stale_or_partial_log_collection(monkeypatch):
     assert '"collected_at"' in collector
 
 
+def test_application_log_state_exposes_collection_time_and_supports_older_collectors(tmp_path, monkeypatch):
+    from app import main
+
+    result_file = tmp_path / "result.json"
+    (tmp_path / "application.log").write_text("RAIJIN all all logs", encoding="utf-8")
+    monkeypatch.setenv("RAIJIN_APPLICATION_LOG_RESULT_FILE", str(result_file))
+    monkeypatch.setenv("RAIJIN_APPLICATION_LOG_REQUEST_FILE", str(tmp_path / "request.json"))
+    finished = datetime.now(timezone.utc).isoformat()
+    result = {"status": "SUCCEEDED", "from": "2026-11-30T00:00:00+00:00",
+              "until": "2026-11-30T01:00:00+00:00", "component": "all", "level": "all",
+              "collected_at": finished}
+    result_file.write_text(json.dumps(result), encoding="utf-8")
+    state = main.console_application_log_state(include_content=True)
+    assert state["collected_at"] == finished
+    assert state["content"] == "RAIJIN all all logs"
+
+    result.pop("collected_at")
+    result_file.write_text(json.dumps(result), encoding="utf-8")
+    fallback = main.console_application_log_state()
+    assert abs(datetime.fromisoformat(fallback["collected_at"]).timestamp() - result_file.stat().st_mtime) < 1
+
+
 def test_global_actionable_failure_banner_ignores_archived_sources():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)

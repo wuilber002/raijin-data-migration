@@ -5848,10 +5848,18 @@ def console_application_log_state(*, include_content: bool = False) -> dict:
     except (OSError, ValueError, json.JSONDecodeError):
         result = {"status": "UNKNOWN", "message": "The host log result is unreadable."}
     processing = request_file.with_name(f"{request_file.name}.processing")
+    collected_at = result.get("collected_at")
+    if not collected_at and result.get("status") == "SUCCEEDED":
+        # Older host collectors did not include collected_at in result.json.
+        # The result file's mtime still proves when that exact request finished.
+        try:
+            collected_at = datetime.fromtimestamp(result_file.stat().st_mtime, timezone.utc).isoformat()
+        except OSError:
+            pass
     state = {"pending": request_file.exists() or processing.exists(), "status": str(result.get("status") or "IDLE"),
              "message": str(result.get("message") or "No log collection has been requested."),
              "from": result.get("from"), "until": result.get("until"), "component": str(result.get("component") or "all"),
-             "level": str(result.get("level") or "all"),
+             "level": str(result.get("level") or "all"), "collected_at": collected_at,
              "truncated": bool(result.get("truncated")),
              "available": log_file.is_file()}
     if include_content and log_file.is_file():
