@@ -5225,6 +5225,54 @@ def test_restore_queue_contract_exposes_durable_batch_wait_details_only():
     assert detail["next_attempt_at"] == now
 
 
+def test_batch_progress_checkpoints_before_completion_and_ignores_stale_lower_counts():
+    attempt = SimpleNamespace(job_status=None, succeeded_objects=0, failed_objects=0)
+    real_worker.checkpoint_batch_describe_progress(attempt, {
+        "Status": "Active",
+        "ProgressSummary": {"NumberOfTasksSucceeded": 4, "NumberOfTasksFailed": 1},
+    })
+    assert (attempt.job_status, attempt.succeeded_objects, attempt.failed_objects) == ("Active", 4, 1)
+    real_worker.checkpoint_batch_describe_progress(attempt, {
+        "Status": "Active",
+        "ProgressSummary": {"NumberOfTasksSucceeded": 3, "NumberOfTasksFailed": 0},
+    })
+    assert (attempt.succeeded_objects, attempt.failed_objects) == (4, 1)
+
+
+def test_restore_queue_batch_progress_excludes_superseded_attempts():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    with Session() as session:
+        source = Source(name="batch-progress-source", s3_bucket="bucket", aws_region="us-east-1",
+                        destination_bucket="destination")
+        session.add(source)
+        session.flush()
+        wave = Wave(source_id=source.id, name="batch-progress-wave", max_bytes=1024,
+                    restore_days=1, restore_tier="BULK", status="RESTORE_REQUESTED")
+        session.add(wave)
+        session.flush()
+        old = RestoreAttempt(wave_id=wave.id, aws_region="us-east-1", job_id="old-job",
+                             expected_objects=10, succeeded_objects=10)
+        current = RestoreAttempt(wave_id=wave.id, aws_region="us-east-1", job_id="current-job",
+                                 job_status="Active", expected_objects=1, succeeded_objects=0,
+                                 failed_objects=0, batch_describe_requests=2)
+        session.add_all([old, current])
+        session.flush()
+        session.add(ObjectRecord(source_id=source.id, wave_id=wave.id, restore_attempt_id=current.id,
+                                 object_key="archive.bin", size_bytes=1024,
+                                 storage_class="GLACIER", state=ObjectState.RESTORE_REQUESTED))
+        task = Task(wave_id=wave.id, kind="POLL_RESTORE", state=TaskState.RUNNING)
+        session.add(task)
+        session.commit()
+
+        detail = restore_queue_details(wave, task, datetime.now(timezone.utc), session=session)
+        assert detail["batch_progress"] == {
+            "jobs": 1, "expected": 1, "succeeded": 0, "failed": 0, "reports": 0,
+        }
+        assert detail["batch_evidence_polling"]["describe_requests"] == 2
+
+
 def test_restore_availability_polling_starts_at_two_hours_then_converges_to_thirty_minutes():
     accepted = datetime(2026, 8, 17, 12, 0, tzinfo=timezone.utc)
     assert restore_availability_poll_delay_seconds(accepted, accepted, "BULK") == 7200

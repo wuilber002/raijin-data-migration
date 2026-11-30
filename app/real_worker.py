@@ -2161,6 +2161,20 @@ def submit_restore(session, task: Task, settings) -> None:
     succeed(session, task, "POLL_RESTORE")
 
 
+def checkpoint_batch_describe_progress(attempt: RestoreAttempt, job: dict) -> None:
+    """Persist monotonic AWS task counts even before its Batch job completes."""
+    attempt.job_status = job.get("Status")
+    progress = job.get("ProgressSummary", {}) or {}
+    attempt.succeeded_objects = max(
+        int(attempt.succeeded_objects or 0),
+        int(progress.get("NumberOfTasksSucceeded") or 0),
+    )
+    attempt.failed_objects = max(
+        int(attempt.failed_objects or 0),
+        int(progress.get("NumberOfTasksFailed") or 0),
+    )
+
+
 def poll_restore(session, task: Task, settings) -> None:
     wave, source = session.get(Wave, task.wave_id), session.get(Wave, task.wave_id).source
     if restore_reapproval_is_required(wave):
@@ -2193,7 +2207,7 @@ def poll_restore(session, task: Task, settings) -> None:
             continue
         current_attempt.batch_describe_requests = int(current_attempt.batch_describe_requests or 0) + 1
         job = s3control.describe_job(AccountId=account_id, JobId=current_attempt.job_id)["Job"]
-        current_attempt.job_status = job.get("Status")
+        checkpoint_batch_describe_progress(current_attempt, job)
         if current_attempt.job_id == wave.batch_job_id:
             wave.batch_job_status = current_attempt.job_status
         if job["Status"] not in {"Complete", "Completed"}:
@@ -2202,9 +2216,6 @@ def poll_restore(session, task: Task, settings) -> None:
                 return
             waiting_message = f"Batch job {current_attempt.job_id} status is {job['Status']}"
             continue
-        progress = job.get("ProgressSummary", {}) or {}
-        current_attempt.succeeded_objects = int(progress.get("NumberOfTasksSucceeded") or 0)
-        current_attempt.failed_objects = int(progress.get("NumberOfTasksFailed") or 0)
         objects = list(session.scalars(select(ObjectRecord).where(
             ObjectRecord.restore_attempt_id == current_attempt.id,
         )))

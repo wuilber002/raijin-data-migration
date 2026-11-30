@@ -7749,9 +7749,17 @@ def restore_queue_details(wave: Wave, task: Task, now: datetime, session: Sessio
         # column. The durable timestamp is UTC, so normalize before deriving
         # the display-only wait duration.
         task_created_at = task_created_at.replace(tzinfo=timezone.utc)
-    attempt = session.scalar(select(RestoreAttempt).where(
-        RestoreAttempt.wave_id == wave.id
-    ).order_by(RestoreAttempt.id.desc()).limit(1)) if session is not None else None
+    # Reprocessing preserves older attempts as evidence. Count only attempts
+    # currently referenced by this wave's objects, or the queue would display
+    # duplicate work and inflated Batch progress after a retry.
+    attempts = list(session.scalars(select(RestoreAttempt).where(
+        RestoreAttempt.wave_id == wave.id,
+        select(ObjectRecord.id).where(
+            ObjectRecord.restore_attempt_id == RestoreAttempt.id,
+            ObjectRecord.wave_id == wave.id,
+        ).limit(1).correlate(RestoreAttempt).exists(),
+    ).order_by(RestoreAttempt.id))) if session is not None else []
+    attempt = attempts[-1] if attempts else None
     timing = restore_timing(session, wave.id) if session is not None else {
         "requested_at": None, "first_available_at": None, "last_available_at": None,
         "earliest_expiry_at": None, "latest_expiry_at": None, "expired_objects": 0,
@@ -7766,6 +7774,13 @@ def restore_queue_details(wave: Wave, task: Task, now: datetime, session: Sessio
         "next_attempt_at": task.available_at if task.state == TaskState.READY else None,
         "waiting_seconds": max(0, int((now - task_created_at).total_seconds())) if task_created_at and task.kind in {"SUBMIT_BATCH_RESTORE", "POLL_RESTORE"} else 0,
         "last_error": task.error,
+        "batch_progress": {
+            "jobs": sum(1 for item in attempts if item.job_id),
+            "expected": sum(int(item.expected_objects or 0) for item in attempts),
+            "succeeded": sum(int(item.succeeded_objects or 0) for item in attempts),
+            "failed": sum(int(item.failed_objects or 0) for item in attempts),
+            "reports": sum(1 for item in attempts if item.report_manifest_key),
+        },
         "availability_poll_interval_seconds": restore_availability_poll_delay_seconds(
             attempt.completed_at if attempt else None, now, wave.restore_tier,
             partial_availability=bool(timing["available_objects"] and timing["pending_objects"]),
@@ -7782,9 +7797,9 @@ def restore_queue_details(wave: Wave, task: Task, now: datetime, session: Sessio
             "last_elapsed_seconds": round(float(getattr(wave, "last_availability_poll_seconds", 0) or 0), 2),
         },
         "batch_evidence_polling": {
-            "describe_requests": int(getattr(attempt, "batch_describe_requests", 0) or 0) if attempt else 0,
-            "completion_report_list_requests": int(getattr(attempt, "completion_report_list_requests", 0) or 0) if attempt else 0,
-            "completion_report_get_requests": int(getattr(attempt, "completion_report_get_requests", 0) or 0) if attempt else 0,
+            "describe_requests": sum(int(item.batch_describe_requests or 0) for item in attempts),
+            "completion_report_list_requests": sum(int(item.completion_report_list_requests or 0) for item in attempts),
+            "completion_report_get_requests": sum(int(item.completion_report_get_requests or 0) for item in attempts),
         },
         **timing,
     }

@@ -933,7 +933,7 @@ def test_source_summary_identifies_its_aws_connection_with_an_orange_tag():
 def test_restore_by_wave_uses_combined_progress_and_status_history_tooltip():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     queue_renderer = page[page.index('// Day-to-day operations are two independent flows.'):]
-    assert '<th>Totais</th><th>Progresso</th><th>Expiração</th>' in queue_renderer
+    assert '<th>Totais</th><th>Batch</th><th>Progresso</th><th>Expiração</th>' in queue_renderer
     assert '<th>Arquivos</th><th>Restore</th>' not in queue_renderer
     assert 'const fixedBytes=' in queue_renderer
     assert 'minimumFractionDigits:2,maximumFractionDigits:2' in queue_renderer
@@ -1472,6 +1472,14 @@ def test_console_uses_sse_invalidation_with_targeted_refresh_and_polling_fallbac
     assert "setInterval(pollOperationalMessages,30000)" in page
 
 
+def test_restore_queue_shows_batch_progress_before_and_after_submission():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "const batchCell=wave=>" in page
+    assert "progress.expected" in page and "progress.succeeded" in page
+    assert "<th>Batch</th>" in page
+    assert "w.status==='READY_FOR_RESTORE'" in page
+
+
 def test_console_shows_realtime_state_and_filters_project_scoped_changes():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "syncIndicator.id='console-sync-indicator'" in page
@@ -1611,7 +1619,7 @@ def test_reprocess_uses_compact_preview_instead_of_loading_the_wave_report():
 
 def test_queue_restore_panel_hides_completed_waves_but_migrations_keeps_history():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert "w.status!=='COMPLETED'&&(restoreStates.has(w.status)||w.restore?.requested_at)" in page
+    assert "w.status!=='COMPLETED'&&(restoreStates.has(w.status)||w.restore?.requested_at||w.status==='READY_FOR_RESTORE')" in page
     assert "async function loadWaves" in page
 
 
