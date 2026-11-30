@@ -34,6 +34,8 @@ try:
     if start.tzinfo is None or end.tzinfo is None or start >= end or end > now + dt.timedelta(minutes=1) or end-start > dt.timedelta(days=7): raise ValueError()
     print(start.astimezone(dt.timezone.utc).isoformat())
     print(end.astimezone(dt.timezone.utc).isoformat())
+    print(f"@{start.timestamp():.6f}")
+    print(f"@{end.timestamp():.6f}")
     component=str(value.get("component", "all")).strip().lower()
     if component not in {"all", "app", "controller", "restore", "discovery", "audit", "transfer", "runtime"}: raise ValueError()
     print(component)
@@ -46,8 +48,9 @@ try:
 except Exception: raise SystemExit(2)
 PY
 )
-[[ ${#range[@]} -eq 5 ]] || { finish REJECTED "Invalid log interval."; exit 0; }
-from="${range[0]}"; until="${range[1]}"; component="${range[2]}"; level="${range[3]}"; full_export="${range[4]}"
+[[ ${#range[@]} -eq 7 ]] || { finish REJECTED "Invalid log interval."; exit 0; }
+from="${range[0]}"; until="${range[1]}"; journal_from="${range[2]}"; journal_until="${range[3]}"
+component="${range[4]}"; level="${range[5]}"; full_export="${range[6]}"
 if [[ "$full_export" == true ]]; then
   result="$control_root/bundle-result.json"
   output="$control_root/bundle.log"
@@ -80,9 +83,9 @@ filter_by_level() {
   if [[ "$component" == all || "$component" == runtime ]]; then
     printf '\n===== raijin-data-migration.service =====\n'
     if [[ "$full_export" == true ]]; then
-      journalctl --no-pager --output=short-iso --since "$from" --until "$until" -u raijin-data-migration.service 2>&1 || exit 1
+      journalctl --no-pager --output=short-iso --since "$journal_from" --until "$journal_until" -u raijin-data-migration.service 2>&1 || exit 1
     else
-      journalctl --no-pager --output=short-iso --since "$from" --until "$until" -u raijin-data-migration.service 2>&1 || true
+      journalctl --no-pager --output=short-iso --since "$journal_from" --until "$journal_until" -u raijin-data-migration.service 2>&1 || true
     fi
   fi
 # The UI preview is bounded; a diagnostic bundle must retain the full interval.

@@ -607,6 +607,7 @@ def test_console_application_logs_support_periods_and_download():
     assert "#settings-topic-modal #console-log-content{" in page
     assert "flex:1 1 auto;min-height:0;max-height:none" in page
     assert "grid-template-columns:repeat(3,minmax(0,1fr)) auto auto" in page
+    assert "display:flex;flex:1;flex-direction:column;width:100%;min-width:0;min-height:0" in page
     assert "#settings-topic-modal #console-application-logs-section > .row:not(:first-of-type) > .field" in page
     assert 'data-settings-section="console-application-logs-section"' in page
     for label in ("1 hora", "6 horas", "12 horas", "1 dia", "Customizado"):

@@ -39,19 +39,20 @@
       height:calc(100vh - 2rem)
     }
     #settings-topic-modal:has(#console-application-logs-section) .settings-topic-modal-content{
-      display:flex;overflow:hidden;padding-top:1rem
+      display:flex;min-width:0;overflow:hidden;padding-top:1rem
     }
     #settings-topic-modal #console-application-logs-section{
-      display:flex;flex:1;flex-direction:column;min-height:0;padding:0 .35rem;
+      display:flex;flex:1;flex-direction:column;width:100%;min-width:0;min-height:0;padding:0 .35rem;
       background:transparent;box-shadow:none
     }
     #settings-topic-modal #console-application-logs-section > h2,
     #settings-topic-modal #console-application-logs-section > p.hint:not([id]){display:none}
     #settings-topic-modal #console-application-logs-section > .row:first-of-type{
       display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto auto;
-      gap:.5rem;align-items:end;flex-wrap:nowrap
+      width:100%;min-width:0;gap:.5rem;align-items:end;flex-wrap:nowrap
     }
     #settings-topic-modal #console-application-logs-section > .row:first-of-type > *{min-width:0}
+    #settings-topic-modal #console-application-logs-section > .row:first-of-type select{min-width:0}
     #settings-topic-modal #console-application-logs-section > .row:first-of-type > button{white-space:nowrap}
     #settings-topic-modal #console-log-status{margin:.85rem .85rem .35rem}
     #settings-topic-modal #console-log-content{

@@ -1603,6 +1603,9 @@ def test_diagnostic_bundle_rejects_stale_or_partial_log_collection(monkeypatch):
     collector = Path("scripts/process-application-log-request.sh").read_text(encoding="utf-8")
     assert "tail -c 4194305" in collector
     assert 'if [[ "$full_export" == true ]]; then cat' in collector
+    assert 'print(f"@{start.timestamp():.6f}")' in collector
+    assert '--since "$journal_from" --until "$journal_until"' in collector
+    assert '--since "$from" --until "$until" -u raijin-data-migration.service' not in collector
     assert "truncated=true" in collector
     assert '"collected_at"' in collector
 
