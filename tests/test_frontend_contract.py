@@ -4,6 +4,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_persistent_notification_center_filters_durable_events_and_links_evidence():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    script = (ROOT / "app/static/notification-center.js").read_text(encoding="utf-8")
+    assert 'id="notification-center"' in page
+    assert 'src="/static/notification-center.js"' in page
+    for marker in ("notification-center-severity", "notification-center-period",
+                   "notification-center-list", "notification-center-more"):
+        assert marker in page
+    assert "new URLSearchParams({limit: String(pageSize), severity: selectedSeverity, since_hours: selectedPeriod})" in script
+    assert "params.set('project_id', projectId)" in script
+    assert "params.set('before_at', previousCursor.created_at)" in script
+    assert "request !== requestNumber" in script
+    assert "report(Number(button.dataset.waveId))" in script
+    assert "return selectSource()" in script
+
+
 def test_inventory_read_is_cancelled_when_context_or_modal_changes():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "function cancelInventoryRead(){inventoryRequestController?.abort()" in page

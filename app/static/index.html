@@ -394,6 +394,7 @@
   <main id="view-dashboard" class="view active">
   <section class="card"><h2>Saúde da plataforma</h2><div id="health" class="grid">Carregando…</div><div id="active-transfers" class="hint">Carregando transferências ativas…</div><div id="services" class="hint">Carregando estado dos serviços…</div><div id="workers-status" class="hint">Carregando estado dos workers…</div><p class="hint">O estado é gerado no host a cada minuto e exposto ao container somente para leitura. Inclui o espaço do volume local, onde estão PostgreSQL e seus backups. O backup de volume é acompanhado no Console OCI.</p></section>
   <section class="card"><h2>Observabilidade operacional <span class="help" tabindex="0" data-help="Sinais locais da plataforma: falhas de tarefa, checkpoints multipart, transferências sem progresso e espaço persistente. Clique no valor de um cartão para consultar as evidências correspondentes.">i</span></h2><div id="observability" class="grid activity-grid">Carregando indicadores operacionais…</div><div id="observability-details" class="observability-details hidden" aria-live="polite"></div></section>
+  <section class="card" id="notification-center"><h2>Notificações persistidas</h2><p class="hint">Eventos operacionais registrados no banco. A categoria indica o tipo de evento, não substitui o estado atual da tarefa ou wave.</p><div class="notification-center-controls"><label class="field"><span>Categoria</span><select id="notification-center-severity"><option value="">Todas</option><option value="ERROR">Erros</option><option value="WARNING">Avisos</option><option value="RESOLUTION">Resoluções</option><option value="INFO">Informações</option></select></label><label class="field"><span>Período</span><select id="notification-center-period"><option value="24">24 horas</option><option value="168" selected>7 dias</option><option value="0">Todo o histórico</option></select></label><button type="button" class="secondary" id="notification-center-refresh">Atualizar</button></div><div id="notification-center-list" aria-live="polite">Carregando notificações…</div><button type="button" class="secondary hidden" id="notification-center-more">Mais antigos</button></section>
   <section class="card real-only"><h2>Credenciais e integrações</h2><p class="hint">Valida as Secrets OCI e os ARNs configurados localmente. Quando preenchidos, testa a credencial AWS e a role de migração sem listar ou restaurar objetos.</p><button class="secondary" onclick="runReadiness()">Validar agora</button><div id="readiness-dashboard" class="hint">Ainda não validado nesta sessão.</div></section>
 
   </main>
@@ -2724,10 +2725,23 @@ const loadAwsConnectionsWithProfiles=loadAwsConnections;loadAwsConnections=async
   })();
 </script>
 <script src="/static/active-operations.js"></script>
+<script src="/static/notification-center.js"></script>
 <style>
   .active-operations-wrap{max-width:100%;overflow-x:auto}
   .active-operations-wrap table{min-width:940px;width:100%}
   .active-operations-wrap th,.active-operations-wrap td{vertical-align:top}
   .active-operation-link{width:auto;min-height:32px;padding:.3rem .55rem;white-space:nowrap}
+  .notification-center-controls{display:flex;align-items:end;gap:.6rem;flex-wrap:wrap;margin:.75rem 0}
+  .notification-center-controls .field{min-width:170px;max-width:240px;flex:1 1 170px}
+  .notification-center-controls select{width:100%}
+  #notification-center-list{display:grid;gap:.45rem;max-height:520px;overflow-y:auto}
+  .notification-center-item{border:1px solid #475569;border-left:4px solid #64748b;border-radius:5px;padding:.55rem .7rem;overflow-wrap:anywhere}
+  .notification-center-error{border-left-color:#f87171}.notification-center-warning{border-left-color:#fbbf24}.notification-center-resolution{border-left-color:#34d399}
+  .notification-center-heading,.notification-center-context{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap}
+  .notification-center-heading time,.notification-center-context{color:#bac9dd;font-size:.78rem}
+  .notification-center-level{font-size:.73rem;font-weight:800;text-transform:uppercase}
+  .notification-center-item p{margin:.35rem 0;white-space:pre-wrap}
+  .notification-center-wave,.notification-center-source{min-height:28px;padding:.2rem .45rem;font-size:.75rem}
+  #notification-center-more{margin-top:.75rem}
 </style>
 </body></html>

@@ -17524,21 +17524,43 @@ def export_tasks(session: Session = Depends(get_session)) -> StreamingResponse:
     return StreamingResponse(iter([content.getvalue()]), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="tasks.csv"'})
 
 
+def event_notification_severity():
+    """Portable SQL categorization of durable events, without reading message text."""
+    kind = func.upper(Event.kind)
+    matches = lambda tokens: or_(*(kind.like(f"%{token}%") for token in tokens))
+    return case(
+        (matches(("FAILED", "DENIED", "DIVERGENT", "MISSED", "EXPIRED", "ERROR", "BLOCKED")), "ERROR"),
+        (matches(("RECOVERED", "RESUMED", "RELEASED", "RESOLVED")), "RESOLUTION"),
+        (matches(("RETRY", "REAPPROVAL", "PAUSED", "RISK", "WARNING")), "WARNING"),
+        else_="INFO",
+    )
+
+
 @app.get("/api/events")
 def list_events(limit: int = 100, source_id: int | None = None,
                 wave_id: int | None = None, project_id: int | None = None,
+                severity: str = "", since_hours: int = 0, before_id: int = 0,
+                before_at: datetime | None = None,
                 session: Session = Depends(get_session)) -> list[dict]:
     limit = min(max(limit, 1), 500)
+    severity = severity.strip().upper()
+    if severity not in {"", "ERROR", "WARNING", "RESOLUTION", "INFO"}:
+        raise HTTPException(status_code=422, detail="Invalid event severity")
+    if (since_hours < 0 or since_hours > 24 * 365 or before_id < 0
+            or bool(before_id) != bool(before_at)):
+        raise HTTPException(status_code=422, detail="Invalid event period or cursor")
     # An event can be associated directly with a source, only with a wave, or
     # with both. Join both paths so the operational history remains readable
     # when wave names are reused by different sources.
     wave_source = aliased(Source)
+    notification_severity = event_notification_severity().label("severity")
     query = (
         select(
             Event,
             func.coalesce(Source.id, wave_source.id).label("resolved_source_id"),
             func.coalesce(Source.name, wave_source.name).label("source_name"),
             Wave.name.label("wave_name"),
+            notification_severity,
         )
         .outerjoin(Source, Event.source_id == Source.id)
         .outerjoin(Wave, Event.wave_id == Wave.id)
@@ -17552,16 +17574,24 @@ def list_events(limit: int = 100, source_id: int | None = None,
         project_source_ids = select(project_source.id).where(
             project_source.migration_project_id == project.id
         )
-        query = query.where(or_(Event.source_id.in_(project_source_ids),
+        query = query.where(or_(Event.migration_project_id == project.id,
+                                Event.source_id.in_(project_source_ids),
                                 Wave.source_id.in_(project_source_ids)))
     if wave_id is not None:
         query = query.where(Event.wave_id == wave_id)
+    if severity:
+        query = query.where(event_notification_severity() == severity)
+    if since_hours:
+        query = query.where(Event.created_at >= utcnow() - timedelta(hours=since_hours))
+    if before_id:
+        query = query.where(or_(Event.created_at < before_at,
+                                and_(Event.created_at == before_at, Event.id < before_id)))
     rows = session.execute(query.order_by(Event.created_at.desc(), Event.id.desc()).limit(limit))
     return [{"id": event.id, "kind": event.kind, "message": event.message,
              "source_id": resolved_source_id, "source_name": source_name,
-             "wave_id": event.wave_id, "wave_name": wave_name,
+             "wave_id": event.wave_id, "wave_name": wave_name, "severity": event_severity,
              "created_at": event.created_at}
-            for event, resolved_source_id, source_name, wave_name in rows]
+            for event, resolved_source_id, source_name, wave_name, event_severity in rows]
 
 
 @app.get("/api/events.csv")

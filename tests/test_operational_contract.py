@@ -6693,6 +6693,46 @@ def test_project_queue_filter_is_read_only_and_does_not_include_other_sources():
         assert operations["objects"] == 1
 
 
+def test_event_notification_filters_include_project_only_history_and_paginate():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        project = MigrationProject(name="notification-project")
+        other = MigrationProject(name="notification-other")
+        session.add_all([project, other])
+        session.flush()
+        now = datetime.now(timezone.utc)
+        session.add_all([
+            Event(migration_project_id=project.id, kind="TASK_FAILED_PERMANENTLY",
+                  message="failed", created_at=now - timedelta(minutes=3)),
+            Event(migration_project_id=project.id, kind="TASK_RECOVERED",
+                  message="recovered", created_at=now - timedelta(minutes=2)),
+            Event(migration_project_id=project.id, kind="TASK_RETRY_QUEUED",
+                  message="retry", created_at=now - timedelta(minutes=1)),
+            Event(migration_project_id=other.id, kind="TASK_FAILED_PERMANENTLY",
+                  message="other project", created_at=now),
+            Event(migration_project_id=project.id, kind="TASK_FAILED_PERMANENTLY",
+                  message="old", created_at=now - timedelta(days=8)),
+        ])
+        session.commit()
+
+        rows = main.list_events(project_id=project.id, since_hours=24 * 7,
+                                session=session)
+        assert [row["severity"] for row in rows] == ["WARNING", "RESOLUTION", "ERROR"]
+        assert {row["message"] for row in rows} == {"failed", "recovered", "retry"}
+        errors = main.list_events(project_id=project.id, severity="ERROR", since_hours=24 * 7,
+                                  session=session)
+        assert [row["message"] for row in errors] == ["failed"]
+        assert main.list_events(project_id=project.id, before_id=rows[-1]["id"],
+                                before_at=rows[-1]["created_at"],
+                                session=session)[0]["message"] == "old"
+        with pytest.raises(HTTPException) as invalid:
+            main.list_events(severity="CRITICAL", session=session)
+        assert invalid.value.status_code == 422
+
+
 def test_global_lane_uses_durable_project_fairness_only_after_priority_and_expiry():
     import app.main as main
 
