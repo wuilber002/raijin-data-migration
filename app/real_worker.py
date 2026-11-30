@@ -29,12 +29,12 @@ from email.utils import parsedate_to_datetime
 from urllib.parse import quote, unquote, urlparse
 from uuid import UUID, NAMESPACE_URL, uuid4, uuid5
 
-import boto3
 import oci
 from botocore.config import Config
 from botocore.credentials import RefreshableCredentials
 from botocore.exceptions import ClientError, ParamValidationError
 from botocore.session import get_session as get_botocore_session
+from app.aws_call_audit import audited_session, redact_aws_message
 from sqlalchemy import and_, case, delete, func, or_, select, update
 
 from app.duration_format import format_duration
@@ -763,15 +763,7 @@ def actionable_aws_error_summary(error: Exception) -> str:
     message = str(detail.get("Message") or "").strip()
     if not message:
         return summary
-    message = re.sub(r"(?i)https?://[^\s]+", "[REDACTED_URL]", message)
-    message = re.sub(
-        r"(?i)(x-amz-security-token|x-amz-signature|authorization|credential|signature|token|"
-        r"secret_access_key|aws_secret_access_key|access_key_id|password|session_token)\s*[:=]\s*[^\s&;,]+",
-        r"\1=[REDACTED]", message,
-    )
-    message = re.sub(r"(?i)\bBearer\s+[^\s]+", "Bearer [REDACTED]", message)
-    message = re.sub(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b", "[REDACTED_ACCESS_KEY]", message)
-    message = " ".join(message.split())[:1200]
+    message = redact_aws_message(message)
     return f"{summary}: {message}"
 
 
@@ -927,10 +919,11 @@ def aws_clients(settings, region: str, source: Source):
     s3control_endpoint = endpoints["s3control_endpoint_url"]
     verify = endpoints["tls_ca_bundle_path"] or True
     config = AWS_CLIENT_CONFIG.merge(Config(s3={"addressing_style": addressing_style}))
-    bootstrap = boto3.Session(
+    bootstrap = audited_session(
         aws_access_key_id=values["access_key_id"],
         aws_secret_access_key=values["secret_access_key"],
         region_name=region,
+        audit_context={"source_id": source.id, "connection_id": connection.id},
     )
     sts = bootstrap.client("sts", config=config, endpoint_url=sts_endpoint, verify=verify)
 
@@ -967,7 +960,10 @@ def aws_clients(settings, region: str, source: Source):
         method="sts-assume-role",
     )
     botocore_session.set_config_variable("region", region)
-    session = boto3.Session(botocore_session=botocore_session)
+    session = audited_session(
+        botocore_session=botocore_session,
+        audit_context={"source_id": source.id, "connection_id": connection.id},
+    )
     account_id = session.client("sts", config=config, endpoint_url=sts_endpoint, verify=verify).get_caller_identity()["Account"]
     if values["expected_account_id"] and account_id != values["expected_account_id"]:
         raise RuntimeError("Assumed AWS account does not match the registered AWS connection")

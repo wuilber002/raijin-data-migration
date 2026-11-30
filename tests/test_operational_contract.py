@@ -1570,7 +1570,8 @@ def test_real_aws_clients_use_refreshable_assume_role_credentials():
     assert "refresh_using=refresh_assumed_role" in function
     assert 'method="sts-assume-role"' in function
     assert 'DurationSeconds=3600' in function
-    assert "boto3.Session(botocore_session=botocore_session)" in function
+    assert "session = audited_session(" in function
+    assert "botocore_session=botocore_session" in function
 
 
 def test_completion_report_keeps_retry_evidence_without_repeated_payload():

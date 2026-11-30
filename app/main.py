@@ -40,6 +40,7 @@ import tempfile
 import qrcode
 from qrcode.image.svg import SvgPathImage
 from pathlib import Path
+from app.aws_call_audit import audited_session
 from cryptography.fernet import Fernet, InvalidToken
 from urllib.request import Request, urlopen
 from urllib.parse import quote, unquote, urlparse
@@ -4289,22 +4290,22 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
     if s3 is None or payload is None:
         try:
             payload = aws_secret_payload(connection.secret_ocid)
-            import boto3
             from botocore.config import Config
             config = Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 2, "mode": "standard"})
-            bootstrap = boto3.client(
-                "sts", region_name=source.aws_region,
+            bootstrap = audited_session(
+                region_name=source.aws_region,
                 aws_access_key_id=payload["access_key_id"],
                 aws_secret_access_key=payload["secret_access_key"],
-                **aws_client_options(connection, "sts", config),
-            )
+                audit_context={"source_id": source.id, "connection_id": connection.id},
+            ).client("sts", **aws_client_options(connection, "sts", config))
             assumed = bootstrap.assume_role(
                 RoleArn=connection_role_arn(connection, payload, "MIGRATION"), RoleSessionName="raijin-project-permission-preflight",
                 DurationSeconds=900,
             )["Credentials"]
-            role_session = boto3.Session(
+            role_session = audited_session(
                 aws_access_key_id=assumed["AccessKeyId"], aws_secret_access_key=assumed["SecretAccessKey"],
                 aws_session_token=assumed["SessionToken"], region_name=source.aws_region,
+                audit_context={"source_id": source.id, "connection_id": connection.id},
             )
             endpoints = source_endpoint_configuration(source)
             s3 = role_session.client("s3", **aws_client_options_from_endpoint_configuration(endpoints, "s3", config))
@@ -4391,22 +4392,22 @@ def project_connection_aws_permission_report(connection: AwsConnection, sources:
         return report, None, None, None
     try:
         payload = aws_secret_payload(connection.secret_ocid)
-        import boto3
         from botocore.config import Config
         config = Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 2, "mode": "standard"})
-        bootstrap = boto3.client(
-            "sts", region_name=reference_source.aws_region,
+        bootstrap = audited_session(
+            region_name=reference_source.aws_region,
             aws_access_key_id=payload["access_key_id"],
             aws_secret_access_key=payload["secret_access_key"],
-            **aws_client_options_from_endpoint_configuration(source_endpoint_configuration(reference_source), "sts", config),
-        )
+            audit_context={"source_id": reference_source.id, "connection_id": connection.id},
+        ).client("sts", **aws_client_options_from_endpoint_configuration(source_endpoint_configuration(reference_source), "sts", config))
         assumed = bootstrap.assume_role(
             RoleArn=connection_role_arn(connection, payload, "MIGRATION"), RoleSessionName="raijin-project-permission-preflight",
             DurationSeconds=900,
         )["Credentials"]
-        role_session = boto3.Session(
+        role_session = audited_session(
             aws_access_key_id=assumed["AccessKeyId"], aws_secret_access_key=assumed["SecretAccessKey"],
             aws_session_token=assumed["SessionToken"], region_name=reference_source.aws_region,
+            audit_context={"source_id": reference_source.id, "connection_id": connection.id},
         )
         endpoints = source_endpoint_configuration(reference_source)
         s3 = role_session.client("s3", **aws_client_options_from_endpoint_configuration(endpoints, "s3", config))
@@ -4794,24 +4795,25 @@ def precheck_source_aws_topology(source: Source) -> dict:
         raise RuntimeError("Source has no AWS connection")
     try:
         payload = aws_secret_payload(connection.secret_ocid)
-        import boto3
         from botocore.config import Config
 
         endpoints = source_endpoint_configuration(source)
         config = Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 3, "mode": "standard"})
-        bootstrap = boto3.Session(
+        bootstrap = audited_session(
             aws_access_key_id=payload["access_key_id"],
             aws_secret_access_key=payload["secret_access_key"],
             region_name=source.aws_region,
+            audit_context={"source_id": source.id, "connection_id": connection.id},
         )
         assumed = bootstrap.client(
             "sts", **aws_client_options_from_endpoint_configuration(endpoints, "sts", config)
         ).assume_role(
             RoleArn=connection_role_arn(connection, payload, "MIGRATION"), RoleSessionName="raijin-source-precheck", DurationSeconds=900,
         )["Credentials"]
-        role = boto3.Session(
+        role = audited_session(
             aws_access_key_id=assumed["AccessKeyId"], aws_secret_access_key=assumed["SecretAccessKey"],
             aws_session_token=assumed["SessionToken"], region_name=source.aws_region,
+            audit_context={"source_id": source.id, "connection_id": connection.id},
         )
         account_id = role.client(
             "sts", **aws_client_options_from_endpoint_configuration(endpoints, "sts", config)
@@ -10306,20 +10308,19 @@ def validate_aws_connection(connection: AwsConnection) -> dict:
     if not regions:
         raise HTTPException(status_code=409, detail="Configure at least one active AWS region before pre-check")
     payload = aws_secret_payload(connection.secret_ocid)
-    import boto3
     from botocore.config import Config
     config = Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 3, "mode": "standard"})
     if payload["aws_account_id"] != connection.aws_account_id:
         raise RuntimeError("Secret AWS account does not match registered connection")
     for region in regions:
-        bootstrap = boto3.Session(aws_access_key_id=payload["access_key_id"], aws_secret_access_key=payload["secret_access_key"], region_name=region.aws_region)
+        bootstrap = audited_session(aws_access_key_id=payload["access_key_id"], aws_secret_access_key=payload["secret_access_key"], region_name=region.aws_region, audit_context={"connection_id": connection.id})
         sts_options = aws_client_options(region, "sts", config)
         bootstrap_sts = bootstrap.client("sts", **sts_options)
         identity = bootstrap_sts.get_caller_identity()["Account"]
         if identity != connection.aws_account_id:
             raise RuntimeError(f"Bootstrap account does not match registered connection in {region.aws_region}")
         assumed = bootstrap_sts.assume_role(RoleArn=connection_role_arn(connection, payload, "MIGRATION"), RoleSessionName="raijin-connection-precheck", DurationSeconds=900)["Credentials"]
-        role = boto3.Session(aws_access_key_id=assumed["AccessKeyId"], aws_secret_access_key=assumed["SecretAccessKey"], aws_session_token=assumed["SessionToken"], region_name=region.aws_region)
+        role = audited_session(aws_access_key_id=assumed["AccessKeyId"], aws_secret_access_key=assumed["SecretAccessKey"], aws_session_token=assumed["SessionToken"], region_name=region.aws_region, audit_context={"connection_id": connection.id})
         account_id = role.client("sts", **sts_options).get_caller_identity()["Account"]
         if account_id != connection.aws_account_id:
             raise RuntimeError(f"Assumed account does not match registered connection in {region.aws_region}")
