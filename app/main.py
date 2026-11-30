@@ -7602,6 +7602,38 @@ def active_operations(session: Session = Depends(get_session),
             "checkpoint_at": wave.last_poll_at if task.kind == "POLL_RESTORE" else None,
             "next_action": next_action, "worker_id": task.worker_id,
         })
+    wave_ids = {int(item["wave_id"]) for item in items if item["wave_id"] is not None}
+    source_ids = {int(item["source_id"]) for item in items if item["kind"] == "DISCOVERY"}
+    latest_wave_event_ids = (
+        select(func.max(Event.id)).where(Event.wave_id.in_(wave_ids)).group_by(Event.wave_id)
+    )
+    latest_source_event_ids = (
+        select(func.max(Event.id)).where(
+            Event.source_id.in_(source_ids), Event.wave_id.is_(None)
+        ).group_by(Event.source_id)
+    )
+    event_ids = []
+    if wave_ids:
+        event_ids.extend(session.scalars(latest_wave_event_ids).all())
+    if source_ids:
+        event_ids.extend(session.scalars(latest_source_event_ids).all())
+    events_by_wave = {}
+    events_by_source = {}
+    if event_ids:
+        for event in session.scalars(select(Event).where(Event.id.in_(event_ids))):
+            if event.wave_id is not None:
+                events_by_wave[int(event.wave_id)] = event
+            elif event.source_id is not None:
+                events_by_source[int(event.source_id)] = event
+    for item in items:
+        event = (events_by_wave.get(int(item["wave_id"])) if item["wave_id"] is not None
+                 else events_by_source.get(int(item["source_id"])))
+        if event and utc_timestamp(event.created_at) >= utc_timestamp(item["started_at"]):
+            item["last_event_kind"] = event.kind
+            item["last_event_at"] = event.created_at
+        else:
+            item["last_event_kind"] = None
+            item["last_event_at"] = None
     items.sort(key=lambda item: utc_timestamp(item["started_at"] or now), reverse=True)
     return {"items": items, "shown": len(items), "limit_per_kind": 20, "generated_at": now}
 

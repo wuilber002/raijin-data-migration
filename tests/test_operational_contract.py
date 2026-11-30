@@ -1882,6 +1882,9 @@ def test_active_operations_shows_durable_work_and_respects_project_scope():
                          checkpoint_target_objects=12),
             DiscoveryJob(source_id=second.id, mode="REMOTE_LIST", state=TaskState.RUNNING),
         ])
+        session.flush()
+        session.add(main.Event(source_id=first.id, wave_id=wave.id,
+                               kind="RESTORE_POLL", message="Still restoring"))
         session.commit()
 
         result = main.active_operations(session=session, project_id=first_project.id)
@@ -1893,6 +1896,7 @@ def test_active_operations_shows_durable_work_and_respects_project_scope():
         restore = next(item for item in result["items"] if item["kind"] == "TASK")
         assert restore["owner"] == "Raikō::Sei"
         assert restore["wave_id"] == wave.id
+        assert restore["last_event_kind"] == "RESTORE_POLL"
         assert main.active_operations(session=session, project_id=second_project.id)["shown"] == 1
 
 
