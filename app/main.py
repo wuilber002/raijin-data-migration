@@ -4084,7 +4084,7 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
                 **aws_client_options(connection, "sts", config),
             )
             assumed = bootstrap.assume_role(
-                RoleArn=payload["migration_role_arn"], RoleSessionName="raijin-project-permission-preflight",
+                RoleArn=connection_role_arn(connection, payload, "MIGRATION"), RoleSessionName="raijin-project-permission-preflight",
                 DurationSeconds=900,
             )["Credentials"]
             role_session = boto3.Session(
@@ -4166,7 +4166,7 @@ def project_connection_aws_permission_report(connection: AwsConnection, sources:
             **aws_client_options(connection, "sts", config),
         )
         assumed = bootstrap.assume_role(
-            RoleArn=payload["migration_role_arn"], RoleSessionName="raijin-project-permission-preflight",
+            RoleArn=connection_role_arn(connection, payload, "MIGRATION"), RoleSessionName="raijin-project-permission-preflight",
             DurationSeconds=900,
         )["Credentials"]
         role_session = boto3.Session(
@@ -4179,7 +4179,7 @@ def project_connection_aws_permission_report(connection: AwsConnection, sources:
         identity = sts.get_caller_identity()
         report["assumed_role_arn"] = identity.get("Arn")
         report["checks"].append({"capability": "Assumir role de migração", "permission": "sts:AssumeRole",
-                                 "resource": payload["migration_role_arn"], "method": "DIRECT_SAFE_PROBE",
+                                 "resource": connection_role_arn(connection, payload, "MIGRATION"), "method": "DIRECT_SAFE_PROBE",
                                  "status": "PASSED", "evidence": {"account": identity.get("Account")}})
     except Exception as error:
         report["checks"].append({"capability": "Assumir role de migração", "permission": "sts:AssumeRole",
@@ -4187,7 +4187,7 @@ def project_connection_aws_permission_report(connection: AwsConnection, sources:
                                  "method": "DIRECT_SAFE_PROBE", "status": "FAILED",
                                  "evidence": aws_permission_error_evidence(error)})
         return report, None, None, None
-    control_bucket = payload["control_bucket"]
+    control_bucket = source_control_bucket(reference_source, payload)
     control_arn = f"arn:aws:s3:::{control_bucket}"
     report["checks"].append(aws_permission_check("s3:GetBucketLocation", control_arn,
         "Região do bucket de controle", lambda: s3.get_bucket_location(Bucket=control_bucket)))
@@ -7087,12 +7087,12 @@ def oci_readiness(project_id: int | None = None,
             from botocore.config import Config
             check_config = Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 3, "mode": "standard"})
             sts = boto3.client("sts", region_name=payload["default_region"], aws_access_key_id=payload["bootstrap_access_key_id"], aws_secret_access_key=payload["bootstrap_secret_access_key"], **aws_client_options(connection, "sts", check_config))
-            assumed = sts.assume_role(RoleArn=payload["migration_role_arn"], RoleSessionName="raijin-readiness", DurationSeconds=900)["Credentials"]
+            assumed = sts.assume_role(RoleArn=connection_role_arn(connection, payload, "MIGRATION"), RoleSessionName="raijin-readiness", DurationSeconds=900)["Credentials"]
             role = boto3.Session(aws_access_key_id=assumed["AccessKeyId"], aws_secret_access_key=assumed["SecretAccessKey"], aws_session_token=assumed["SessionToken"], region_name=payload["default_region"])
             account_id = role.client("sts", **aws_client_options(connection, "sts", check_config)).get_caller_identity()["Account"]
             if account_id != connection.aws_account_id:
                 raise RuntimeError("Assumed account differs from registered connection")
-            role.client("s3", **aws_client_options(connection, "s3", check_config)).head_bucket(Bucket=payload["control_bucket"])
+            role.client("s3", **aws_client_options(connection, "s3", check_config)).head_bucket(Bucket=connection.control_bucket)
             checks.append({"name": f"AWS connection {connection.label}", "status": "VALIDATED", "detail": f"account {account_id}; control bucket validated"})
         except Exception as error:
             checks.append({"name": f"AWS connection {connection.label}", "status": "FAILED", "detail": safe_aws_error_summary(error)})
@@ -9843,12 +9843,12 @@ def precheck_aws_connection(connection_id: int, session: Session = Depends(get_s
         from botocore.config import Config
         config = Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 3, "mode": "standard"})
         bootstrap = boto3.Session(aws_access_key_id=payload["bootstrap_access_key_id"], aws_secret_access_key=payload["bootstrap_secret_access_key"], region_name=payload["default_region"])
-        assumed = bootstrap.client("sts", **aws_client_options(connection, "sts", config)).assume_role(RoleArn=payload["migration_role_arn"], RoleSessionName="raijin-connection-precheck", DurationSeconds=900)["Credentials"]
+        assumed = bootstrap.client("sts", **aws_client_options(connection, "sts", config)).assume_role(RoleArn=connection_role_arn(connection, payload, "MIGRATION"), RoleSessionName="raijin-connection-precheck", DurationSeconds=900)["Credentials"]
         role = boto3.Session(aws_access_key_id=assumed["AccessKeyId"], aws_secret_access_key=assumed["SecretAccessKey"], aws_session_token=assumed["SessionToken"], region_name=payload["default_region"])
         account_id = role.client("sts", **aws_client_options(connection, "sts", config)).get_caller_identity()["Account"]
         if account_id != connection.aws_account_id or account_id != payload["aws_account_id"]:
             raise RuntimeError("Assumed account does not match registered connection")
-        role.client("s3", **aws_client_options(connection, "s3", config)).head_bucket(Bucket=payload["control_bucket"])
+        role.client("s3", **aws_client_options(connection, "s3", config)).head_bucket(Bucket=connection.control_bucket)
     except Exception as error:
         record_event(session, "AWS_CONNECTION_PRECHECK_FAILED", f"AWS connection '{connection.label}' pre-check failed: {safe_aws_error_summary(error)}")
         session.commit()
