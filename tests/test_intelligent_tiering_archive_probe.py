@@ -53,3 +53,7 @@ def test_archive_probe_is_durable_visible_and_reused(tmp_path, monkeypatch):
         assert main.intelligent_tiering_archive_probe_summary(session, project, 1)["job_id"] == 101
         assert main.start_intelligent_tiering_archive_probe(1, 1, request, session)["reused"] is True
         assert main.discovery_queue(focus_job_id=101, session=session)[0]["id"] == 101
+        session.add(main.DiscoveryJob(id=102, source_id=source.id, mode="REMOTE_LIST"))
+        session.commit()
+        assert main.discovery_queue(session=session)[0]["id"] == 102
+        assert main.discovery_queue(focus_job_id=101, session=session)[0]["id"] == 101

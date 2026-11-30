@@ -739,6 +739,10 @@ def test_intelligent_tiering_probe_shows_job_or_error_inside_permissions_modal()
     assert 'data-discovery-job-id="${escape(result.job_id)}"' in page
     assert 'Não foi possível iniciar: ${error.message}' in page
     assert 'Job #${result.job_id} criado na fila de discovery.' in page
+    assert 'id="discovery-queue-lookup"' in page
+    assert 'focusedDiscoveryJobId=jobId;closeModal' in page
+    assert 'if(requestedFocus!==focusedDiscoveryJobId)return' in page
+    assert 'O job #${requestedFocus} não foi encontrado' in page
 
 
 def test_only_active_connection_secrets_are_disabled_and_archived_ones_can_be_reused():
