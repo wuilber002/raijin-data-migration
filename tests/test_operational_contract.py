@@ -995,6 +995,7 @@ def test_project_transfer_control_exposes_a_global_drain_as_the_effective_blocke
 
 def test_project_executive_summary_reports_inventory_and_delivered_oci_evidence():
     import app.main as main
+    from fastapi.responses import Response
 
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
@@ -1019,6 +1020,31 @@ def test_project_executive_summary_reports_inventory_and_delivered_oci_evidence(
         assert report["sources"][0]["oci"]["bucket_files"] == 1
         assert report["sources"][0]["oci"]["bucket_tier"] == "STANDARD"
         assert report["sources"][0]["percentage"] == {"files": 50.0, "size": 25.0}
+        first_response = Response()
+        first = main.migration_project_executive_summary(
+            project.id, session=session, request=SimpleNamespace(headers={}),
+            response=first_response,
+        )
+        assert first == report and first_response.headers["ETag"]
+        unchanged_response = Response()
+        assert main.migration_project_executive_summary(
+            project.id, session=session,
+            request=SimpleNamespace(headers={"if-none-match": first_response.headers["ETag"]}),
+            response=unchanged_response,
+        ) is None
+        assert unchanged_response.status_code == 304
+        pending = session.scalar(select(ObjectRecord).where(ObjectRecord.object_key == "pending"))
+        pending.state = ObjectState.TRANSFERRED
+        session.commit()
+        changed_response = Response()
+        changed = main.migration_project_executive_summary(
+            project.id, session=session,
+            request=SimpleNamespace(headers={"if-none-match": first_response.headers["ETag"]}),
+            response=changed_response,
+        )
+        assert changed_response.status_code == 200
+        assert changed_response.headers["ETag"] != first_response.headers["ETag"]
+        assert changed["sources"][0]["percentage"]["size"] == 100.0
 
 
 def test_project_executive_summary_exports_the_same_source_evidence_as_csv():

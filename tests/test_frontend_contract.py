@@ -2264,6 +2264,7 @@ def test_project_executive_summary_has_project_button_modal_and_compact_delivery
     assert "/executive-summary.csv" in page
     assert "Exportar CSV" in page
     assert "/executive-summary" in page
+    assert r"\/api\/migration-projects\/\d+\/executive-summary(?:\?|$)" in page
     assert 'rowspan="2">Status</th>' in page
     assert 'colspan="5">AWS (Origem)' in page and 'colspan="2">OCI (Destino)' in page
     assert "Total de arquivos" in page and "Total de dados" in page

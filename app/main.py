@@ -11288,7 +11288,9 @@ def start_intelligent_tiering_archive_probe(project_id: int, connection_id: int,
 
 @app.get("/api/migration-projects/{project_id}/executive-summary")
 def migration_project_executive_summary(project_id: int,
-                                        session: Session = Depends(get_session)) -> dict:
+                                        session: Session = Depends(get_session),
+                                        request: FastAPIRequest = None,
+                                        response: Response = None) -> dict | None:
     """Compact per-source migration evidence for an executive status view."""
     project = migration_project_or_404(session, project_id)
     sources = list(session.scalars(select(Source).where(
@@ -11343,11 +11345,12 @@ def migration_project_executive_summary(project_id: int,
                 if inventory.get("bytes", 0) else 0
             )},
         })
-    return {"project_id": project.id, "project_name": project.name,
+    payload = {"project_id": project.id, "project_name": project.name,
             "source_count": len(sources),
             "total_files": sum(row["aws"]["bucket_files"] for row in source_rows),
             "total_size_bytes": sum(row["aws"]["bucket_size_bytes"] for row in source_rows),
             "sources": source_rows}
+    return conditional_json_payload(payload, request, response)
 
 
 @app.get("/api/migration-projects/{project_id}/executive-summary.csv")

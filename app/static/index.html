@@ -763,7 +763,7 @@ async function api(path, options={}){
   const cacheableRead=isRead&&!options.signal;
   if(!isRead)apiReadCache.clear();
   if(cacheableRead){const cached=apiReadCache.get(requestPath);if(cached&&cached.expiresAt>Date.now())return cached.promise}
-  const conditionalRead=isRead&&/^\/api\/sources\/\d+\/(?:inventory\?|waves(?:\?|$))/.test(requestPath);
+  const conditionalRead=isRead&&(/^\/api\/sources\/\d+\/(?:inventory\?|waves(?:\?|$))/.test(requestPath)||/^\/api\/migration-projects\/\d+\/executive-summary(?:\?|$)/.test(requestPath));
   const conditional=conditionalRead?apiConditionalCache.get(requestPath):null;
   const cacheEntry={promise:null,expiresAt:Date.now()+API_READ_CACHE_MS};
   const request=(async()=>{
