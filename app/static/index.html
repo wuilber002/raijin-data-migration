@@ -757,8 +757,11 @@ function consoleCsrfToken(){const stored=sessionStorage.getItem('raijin_csrf');i
 function consoleAuthenticationRequired(code){if(code==='AUTH_REQUIRED'||code==='PASSWORD_CHANGE_REQUIRED'){sessionStorage.removeItem('raijin_csrf');location.assign(code==='PASSWORD_CHANGE_REQUIRED'?'/login?change-password=1':'/login');return true}return false}
 async function api(path, options={}){
   const requestPath=projectScopedPath(path,options),method=String(options.method||'GET').toUpperCase(),isRead=method==='GET';
+  // A caller-owned AbortSignal must never share a promise with another view:
+  // aborting the old source's read would otherwise abort its replacement too.
+  const cacheableRead=isRead&&!options.signal;
   if(!isRead)apiReadCache.clear();
-  if(isRead){const cached=apiReadCache.get(requestPath);if(cached&&cached.expiresAt>Date.now())return cached.promise}
+  if(cacheableRead){const cached=apiReadCache.get(requestPath);if(cached&&cached.expiresAt>Date.now())return cached.promise}
   const conditionalRead=isRead&&/^\/api\/sources\/\d+\/(?:inventory\?|waves(?:\?|$))/.test(requestPath);
   const conditional=conditionalRead?apiConditionalCache.get(requestPath):null;
   const cacheEntry={promise:null,expiresAt:Date.now()+API_READ_CACHE_MS};
@@ -797,7 +800,7 @@ async function api(path, options={}){
       throw error;
     }finally{if(timer)clearTimeout(timer);callerSignal?.removeEventListener('abort',abortForCaller)}
   })();
-  cacheEntry.promise=request;if(isRead)apiReadCache.set(requestPath,cacheEntry);
+  cacheEntry.promise=request;if(cacheableRead)apiReadCache.set(requestPath,cacheEntry);
   try{return await request}catch(error){if(apiReadCache.get(requestPath)===cacheEntry)apiReadCache.delete(requestPath);throw error}
 }
 const consolePresenceStorageKey='raijin:anonymous-console-session';let consolePresenceSessionId='';

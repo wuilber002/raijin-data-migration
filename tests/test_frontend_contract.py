@@ -16,6 +16,14 @@ def test_inventory_read_is_cancelled_when_context_or_modal_changes():
     assert "projectId!==String(window.raijinSelectedProjectId||'')" in page
 
 
+def test_abortable_reads_do_not_share_a_cached_promise():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "const cacheableRead=isRead&&!options.signal" in page
+    assert "if(cacheableRead){const cached=apiReadCache.get(requestPath)" in page
+    assert "if(cacheableRead)apiReadCache.set(requestPath,cacheEntry)" in page
+    assert "const conditionalRead=isRead&&" in page
+
+
 def test_inventory_reuses_conditional_get_and_skips_unchanged_render():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "const apiConditionalCache=new Map()" in page
