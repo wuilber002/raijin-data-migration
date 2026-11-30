@@ -927,6 +927,31 @@
       button.innerHTML = `<span class="console-update-check-idle" data-console-i18n="Verificar atualizações"></span><span class="console-update-check-progress" role="status"><span data-console-i18n="Verificando"></span><span class="console-update-check-spinner" aria-hidden="true"></span></span>`;
       applyAuthTranslations(button);
     };
+    const waitForUpdateCheck = requestId => new Promise((resolve, reject) => {
+      let stream = null, pollTimer = null, deadlineTimer = null, finished = false;
+      const cleanup = () => {
+        stream?.close(); clearTimeout(pollTimer); clearTimeout(deadlineTimer);
+      };
+      const complete = state => {
+        if (finished || state.request_id !== requestId || state.pending) return;
+        finished = true; cleanup(); resolve(state);
+      };
+      const poll = async () => {
+        if (finished) return;
+        try { complete(await apiCall("/api/admin/updates")); } catch (_) { /* Retry until deadline. */ }
+        if (!finished) pollTimer = window.setTimeout(poll, 3000);
+      };
+      deadlineTimer = window.setTimeout(() => {
+        if (finished) return;
+        finished = true; cleanup(); reject(new Error(uiText("A verificação de atualização não respondeu em 60 segundos. Consulte o estado persistido antes de tentar novamente.")));
+      }, 60000);
+      if (!window.EventSource) { poll(); return; }
+      stream = new EventSource("/api/admin/updates/stream");
+      stream.addEventListener("update", event => {
+        try { complete(JSON.parse(event.data)); } catch (_) { /* A later snapshot will recover. */ }
+      });
+      stream.onerror = () => { stream?.close(); stream = null; poll(); };
+    });
     const render = async () => {
       const [users, activeSessions, sessionHistory, audit, authSettings, webBind, bindAddresses, updateState] = await Promise.all([
         apiCall("/api/admin/users"), apiCall("/api/admin/sessions?active_only=true"),
@@ -1208,19 +1233,15 @@
       updateCheckInProgress = true;
       renderUpdateCheckButton(true, true);
       try {
-        const priorUpdatedAt = latestUpdateState?.updated_at || "";
-        await apiCall("/api/admin/updates/check", {method:"POST"});
-        for (let attempt = 0; attempt < 60; attempt += 1) {
-          await render();
-          if ((latestUpdateState?.updated_at || "") !== priorUpdatedAt && !latestUpdateState?.pending) break;
-          await new Promise(resolve => window.setTimeout(resolve, 500));
-        }
+        const accepted = await apiCall("/api/admin/updates/check", {method:"POST"});
+        await waitForUpdateCheck(accepted.request_id);
+        await render();
         updateCheckInProgress = false;
         renderUpdateCheckButton(false, Boolean(latestUpdateState?.pending));
       } catch (error) {
         updateCheckInProgress = false;
         renderUpdateCheckButton(false, Boolean(latestUpdateState?.pending));
-        throw error;
+        query("#console-update-status").textContent = error.message;
       }
     });
     query("#console-update-apply").addEventListener("click", async () => {

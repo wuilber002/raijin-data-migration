@@ -722,6 +722,7 @@
   "Atualização concluída. A plataforma está disponível novamente.": "Atualização concluída. A plataforma está disponível novamente.",
   "A plataforma ainda não voltou. Verifique o serviço no host e recarregue a página para consultar o resultado persistido.": "A plataforma ainda não voltou. Verifique o serviço no host e recarregue a página para consultar o resultado persistido.",
   "Aguardando a plataforma voltar. Sua sessão será encerrada durante o reinício.": "Aguardando a plataforma voltar. Sua sessão será encerrada durante o reinício.",
+  "A verificação de atualização não respondeu em 60 segundos. Consulte o estado persistido antes de tentar novamente.": "A verificação de atualização não respondeu em 60 segundos. Consulte o estado persistido antes de tentar novamente.",
   "Entrar novamente": "Entrar novamente",
   "Atualização não foi concluída. Nenhuma alteração adicional será feita nesta sessão.": "Atualização não foi concluída. Nenhuma alteração adicional será feita nesta sessão.",
   "Impacto da atualização": "Impacto da atualização",

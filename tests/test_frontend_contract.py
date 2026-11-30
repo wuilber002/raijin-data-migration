@@ -450,6 +450,9 @@ def test_update_workflow_uses_sse_with_request_identity_and_poll_fallback():
     assert "pollUpdateWorkflow()" in script
     assert 'fetch("/healthz", {cache:"no-store"})' in script
     assert 'sessionStorage.setItem("raijin-update-request-id", updateWorkflowRequestId)' in script
+    assert "await waitForUpdateCheck(accepted.request_id)" in script
+    assert "state.request_id !== requestId" in script
+    assert "await new Promise(resolve => window.setTimeout(resolve, 500))" not in script
 
 
 def test_active_update_step_uses_spinner_instead_of_pulsing_dot():
