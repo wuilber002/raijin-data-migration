@@ -40,3 +40,31 @@ def test_host_status_exposes_backup_inventory_without_claiming_restore_proof():
     assert "backup-inventory.py" in host
     assert "postgresBackupInventoryMarkup" in page
     assert "não comprova restaurabilidade" in page
+
+
+def test_backup_headroom_matches_precheck_and_warns_before_failure():
+    gib = 1024**3
+    policy = {"database_bytes": 20 * gib, "minimum_free_bytes": 10 * gib,
+              "size_multiplier_percent": 120}
+    assert module.backup_headroom(33 * gib, **policy)["state"] == "BLOCKED"
+    warning = module.backup_headroom(36 * gib, **policy)
+    assert warning["state"] == "WARNING"
+    assert warning["required_free_bytes"] == 34 * gib
+    assert warning["warning_free_bytes"] == 39 * gib
+    assert warning["headroom_bytes"] == 2 * gib
+    assert module.backup_headroom(40 * gib, **policy)["state"] == "READY"
+    assert module.backup_headroom(40 * gib, database_bytes=None,
+                                  minimum_free_bytes=10 * gib,
+                                  size_multiplier_percent=120)["state"] == "UNKNOWN"
+
+
+def test_host_collects_current_database_size_without_blocking_status_on_failure():
+    host = (SCRIPT.parent / "write-platform-status.sh").read_text(encoding="utf-8")
+    backup = (SCRIPT.parent / "backup-postgres.sh").read_text(encoding="utf-8")
+    page = (SCRIPT.parents[1] / "app/static/index.html").read_text(encoding="utf-8")
+    assert "SELECT pg_database_size(current_database())" in host
+    assert "|| true" in host
+    assert '"$backup_root" "$database_bytes"' in host
+    assert "size_multiplier_percent / 100 + minimum_free_bytes" in backup
+    assert "backupHeadroomAlert(platform)" in page
+    assert "Margem baixa para o próximo backup PostgreSQL" in page

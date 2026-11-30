@@ -34,7 +34,10 @@ latest_backup_json() {
 }
 
 real_backup_json=$(latest_backup_json 'migration-*.dump')
-backup_inventory_json=$(python3 /opt/raijin-data-migration/release/scripts/backup-inventory.py "$backup_root" 2>/dev/null || printf '{}')
+database_bytes=$(podman exec raijin-postgres psql -U migration -d migration -Atqc \
+  'SELECT pg_database_size(current_database())' 2>/dev/null | tr -d '[:space:]' || true)
+[[ "$database_bytes" =~ ^[0-9]+$ ]] || database_bytes=''
+backup_inventory_json=$(python3 /opt/raijin-data-migration/release/scripts/backup-inventory.py "$backup_root" "$database_bytes" 2>/dev/null || printf '{}')
 
 # CPU is calculated from consecutive host-wide /proc/stat samples. The status
 # timer runs every minute, so this represents VM utilization during the last
