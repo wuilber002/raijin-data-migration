@@ -603,6 +603,11 @@ def test_console_application_logs_support_periods_and_download():
     assert "#console-application-logs-section > .row," in page
     assert "#console-diagnostic-par-form{align-items:flex-end}" in page
     assert "#console-application-logs-section > .row button," in page
+    assert "#settings-topic-modal:has(#console-application-logs-section) .settings-topic-modal-panel" in page
+    assert "#settings-topic-modal #console-log-content{" in page
+    assert "flex:1 1 auto;min-height:0;max-height:none" in page
+    assert "grid-template-columns:repeat(3,minmax(0,1fr)) auto auto" in page
+    assert "#settings-topic-modal #console-application-logs-section > .row:not(:first-of-type) > .field" in page
     assert 'data-settings-section="console-application-logs-section"' in page
     for label in ("1 hora", "6 horas", "12 horas", "1 dia", "Customizado"):
         assert label in script

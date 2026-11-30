@@ -34,6 +34,57 @@
     }
   </style>
   <style>
+    /* Application logs use the full settings dialog, with the log viewer as the flexible area. */
+    #settings-topic-modal:has(#console-application-logs-section) .settings-topic-modal-panel{
+      height:calc(100vh - 2rem)
+    }
+    #settings-topic-modal:has(#console-application-logs-section) .settings-topic-modal-content{
+      display:flex;overflow:hidden;padding-top:1rem
+    }
+    #settings-topic-modal #console-application-logs-section{
+      display:flex;flex:1;flex-direction:column;min-height:0;padding:0 .35rem;
+      background:transparent;box-shadow:none
+    }
+    #settings-topic-modal #console-application-logs-section > h2,
+    #settings-topic-modal #console-application-logs-section > p.hint:not([id]){display:none}
+    #settings-topic-modal #console-application-logs-section > .row:first-of-type{
+      display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto auto;
+      gap:.5rem;align-items:end;flex-wrap:nowrap
+    }
+    #settings-topic-modal #console-application-logs-section > .row:first-of-type > *{min-width:0}
+    #settings-topic-modal #console-application-logs-section > .row:first-of-type > button{white-space:nowrap}
+    #settings-topic-modal #console-log-status{margin:.85rem .85rem .35rem}
+    #settings-topic-modal #console-log-content{
+      flex:1 1 auto;min-height:0;max-height:none;margin:.35rem .85rem 0;
+      border:1px solid #334155;white-space:pre;overflow:auto
+    }
+    #settings-topic-modal #console-application-logs-section > hr{
+      width:calc(100% - 1.7rem);margin:.7rem .85rem .4rem;border:0;border-top:1px solid #cbd5e1
+    }
+    #settings-topic-modal #console-application-logs-section > h3{margin:0 .85rem .6rem}
+    #settings-topic-modal #console-application-logs-section > .row:not(:first-of-type){
+      margin:0 .85rem;flex-wrap:nowrap
+    }
+    #settings-topic-modal #console-application-logs-section > .row:not(:first-of-type) > .field{
+      flex:1 1 auto;flex-direction:row;align-items:center;white-space:nowrap
+    }
+    #settings-topic-modal #console-application-logs-section > .row:not(:first-of-type) > .field select{
+      flex:1;min-width:0
+    }
+    #settings-topic-modal #console-diagnostic-bundle-status{margin:.8rem .85rem .15rem}
+    @media(max-width:800px){
+      #settings-topic-modal:has(#console-application-logs-section) .settings-topic-modal-content{overflow-y:auto}
+      #settings-topic-modal #console-application-logs-section > .row:first-of-type{
+        display:flex;flex-wrap:wrap
+      }
+      #settings-topic-modal #console-application-logs-section > .row:first-of-type > .field{
+        flex:1 1 30%;min-width:130px
+      }
+      #settings-topic-modal #console-log-content{flex:none;min-height:18rem;height:48vh}
+      #settings-topic-modal #console-application-logs-section > .row:not(:first-of-type){flex-wrap:wrap}
+    }
+  </style>
+  <style>
     .deep-audit-list{display:grid;gap:.2rem}
     .audit-progress-collapsible{padding:0;overflow:hidden}
     .audit-progress-summary{display:flex;align-items:center;min-height:42px;padding:.65rem .85rem;font-size:1rem;font-weight:750;line-height:1.3;cursor:pointer;list-style:none}
