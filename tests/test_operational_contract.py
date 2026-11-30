@@ -3026,7 +3026,8 @@ def test_inventory_filters_are_scoped_and_keep_literal_prefix_with_keyset_naviga
 
         def read(**filters):
             return main.list_inventory(source.id, request=SimpleNamespace(headers={}), response=Response(),
-                                       limit=1, offset=0, after_key="", after_id=0, search="",
+                                       limit=1, offset=0, after_key="", after_id=0,
+                                       search=filters.pop("search", ""),
                                        session=session, **filters)
 
         first = read(prefix="data_%/", storage_class="INTELLIGENT_TIERING",
@@ -3041,6 +3042,9 @@ def test_inventory_filters_are_scoped_and_keep_literal_prefix_with_keyset_naviga
         assert [item["key"] for item in read(archive_status="UNOBSERVED")["items"]] == ["data_%/unknown"]
         assert [item["key"] for item in read(archive_status="ARCHIVE_ACCESS")["items"]] == ["data_%/archived"]
         assert [item["key"] for item in read(max_size_bytes=1048576)["items"]] == ["data_X/normal"]
+        assert [item["key"] for item in read(search="data_%")["items"]] == ["data_%/archived"]
+        assert read(search="data_%")["total"] == 2
+        assert read(search="data_X")["total"] == 1
         with pytest.raises(HTTPException) as invalid:
             read(state="NOT_A_STATE")
         assert invalid.value.status_code == 422
@@ -3597,6 +3601,49 @@ def test_destination_validation_keeps_raijin_provenance_requirement_after_wave_a
     })()
     assert destination_requires_raijin_provenance(obj)
     assert not destination_is_adoptable_external_copy(obj)
+
+
+def test_destination_validation_does_not_claim_provenance_mismatch_when_head_fails(monkeypatch):
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        source = Source(name="head-error", s3_bucket="source", aws_region="us-east-1",
+                        destination_bucket="destination", status="DISCOVERED")
+        session.add(source)
+        session.flush()
+        session.add(ObjectRecord(source_id=source.id, object_key="managed.bin",
+                                 destination_object_key="managed.bin", size_bytes=3,
+                                 state=ObjectState.VERIFIED, is_current_revision=True))
+        session.commit()
+
+        class Client:
+            def list_objects(self, *_args, **_kwargs):
+                return SimpleNamespace(data=SimpleNamespace(
+                    objects=[SimpleNamespace(name="managed.bin", size=3)], next_start_with=None))
+
+            def head_object(self, *_args, **_kwargs):
+                raise RuntimeError("secret service detail must not reach the operator")
+
+        fake_oci = SimpleNamespace(auth=SimpleNamespace(signers=SimpleNamespace(
+            InstancePrincipalsSecurityTokenSigner=lambda: object()
+        )))
+        monkeypatch.setitem(__import__("sys").modules, "oci", fake_oci)
+        monkeypatch.setattr("app.main.read_oci_runtime_config", lambda: object())
+        monkeypatch.setattr("app.main.oci_object_storage_client", lambda *_args, **_kwargs: Client())
+        monkeypatch.setattr("app.main.resolve_object_storage_namespace", lambda *_args, **_kwargs: ("namespace", "tenancy"))
+
+        with pytest.raises(HTTPException) as failed:
+            validate_destination(source.id, session)
+        assert failed.value.status_code == 502
+        assert "provenance read failed: RuntimeError" in failed.value.detail
+        assert "secret service detail" not in failed.value.detail
+        assert source.destination_validation_status == "FAILED"
+        assert source.destination_observation_at is None
+        inventory = main.list_inventory(source.id, request=SimpleNamespace(headers={}), response=Response(),
+                                        after_key="", after_id=0, search="", session=session)
+        assert inventory["items"][0]["oci_status"] == "UNKNOWN"
 
 
 def test_destination_validation_persists_aws_oci_volume_comparison(monkeypatch):

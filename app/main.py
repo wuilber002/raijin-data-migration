@@ -13500,6 +13500,17 @@ def validate_destination(source_id: int, session: Session = Depends(get_session)
     )}
     if not expected:
         raise HTTPException(status_code=409, detail="Run discovery before validating the destination")
+
+    def fail_validation(error: Exception, stage: str) -> None:
+        # An OCI read error is not evidence that an object is absent or has
+        # wrong provenance. Invalidate the observation, preserve prior rows
+        # only as history, and require a complete new validation.
+        source.destination_validation_at, source.destination_validation_status = utcnow(), "FAILED"
+        detail = f"OCI destination {stage} failed: {safe_oci_error_summary(error)}"
+        record_event(session, "DESTINATION_VALIDATION_FAILED", detail, source_id=source.id)
+        session.commit()
+        raise HTTPException(status_code=502, detail=detail) from error
+
     client = namespace = None
     try:
         import oci
@@ -13521,18 +13532,7 @@ def validate_destination(source_id: int, session: Session = Depends(get_session)
                 if not start:
                     break
     except Exception as error:
-        source.destination_validation_at, source.destination_validation_status = utcnow(), "FAILED"
-        target = "OCI destination"
-        # Keep the API response actionable without exposing a traceback or
-        # credentials. The event preserves the same bounded diagnostic for
-        # the operator's audit trail.
-        diagnostic = str(error).replace("\n", " ").strip()[:500]
-        detail = f"{target} validation failed: {type(error).__name__}"
-        if diagnostic:
-            detail += f" — {diagnostic}"
-        record_event(session, "DESTINATION_VALIDATION_FAILED", detail, source_id=source.id)
-        session.commit()
-        raise HTTPException(status_code=502, detail=detail) from error
+        fail_validation(error, "listing")
     missing = sorted(key for key in expected if key not in found)
     mismatched = sorted(key for key, obj in expected.items() if key in found and found[key] != obj.size_bytes)
     # The listing establishes coverage cheaply.  HeadObject is performed only
@@ -13550,8 +13550,8 @@ def validate_destination(source_id: int, session: Session = Depends(get_session)
             headers = client.head_object(namespace, source.destination_bucket, key).headers
             if not destination_provenance_matches(obj, headers):
                 metadata_mismatched.append(key)
-        except Exception:
-            metadata_mismatched.append(key)
+        except Exception as error:
+            fail_validation(error, "provenance read")
     extras = sorted(key for key in found if key not in expected)
     missing_bytes = sum(int(expected[key].size_bytes or 0) for key in missing)
     size_mismatch_bytes = sum(
@@ -13718,8 +13718,10 @@ def list_inventory(source_id: int, request: FastAPIRequest, response: Response,
         filters.append(ObjectRecord.size_bytes >= min_size_bytes)
     if max_size_bytes:
         filters.append(ObjectRecord.size_bytes <= max_size_bytes)
-    if search.strip():
-        filters.append(ObjectRecord.object_key.ilike(f"%{search.strip()}%"))
+    search = search.strip()
+    if search:
+        literal_search = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        filters.append(ObjectRecord.object_key.ilike(f"%{literal_search}%", escape="\\"))
     use_cursor = bool(after_key)
     if use_cursor:
         filters.append(or_(
@@ -13752,7 +13754,7 @@ def list_inventory(source_id: int, request: FastAPIRequest, response: Response,
                        "last_modified": obj.last_modified, "etag": obj.etag, "wave_id": obj.wave_id}
                       for obj, finding_status, found_size in rows],
             "limit": limit, "offset": offset, "total": total, "next_cursor": next_cursor,
-            "search": search.strip(), "prefix": prefix, "storage_class": storage_class,
+            "search": search, "prefix": prefix, "storage_class": storage_class,
             "state": state, "archive_status": archive_status, "oci_status": oci_status,
             "min_size_bytes": min_size_bytes, "max_size_bytes": max_size_bytes}
     # The ETag reflects the exact visible page, including object state. It is
