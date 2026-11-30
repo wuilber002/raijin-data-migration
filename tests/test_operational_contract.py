@@ -1581,13 +1581,14 @@ def test_diagnostic_bundle_rejects_stale_or_partial_log_collection(monkeypatch):
     payload = main.DiagnosticBundleRequest(start_at=end - timedelta(hours=1), end_at=end)
     complete = {
         "pending": False, "status": "SUCCEEDED", "available": True,
-        "content": "collected evidence", "component": "all", "level": "all",
+        "full_export": True, "truncated": False, "component": "all", "level": "all",
         "from": payload.start_at.isoformat(), "until": end.isoformat(),
         "collected_at": (end + timedelta(seconds=1)).isoformat(),
     }
     for changes in ({"component": "discovery"}, {"status": "FAILED"},
                     {"pending": True}, {"from": (end - timedelta(hours=6)).isoformat()},
-                    {"collected_at": None}, {"available": False}):
+                    {"collected_at": None}, {"available": False},
+                    {"full_export": False}, {"truncated": True}):
         monkeypatch.setattr(main, "console_application_log_state", lambda **_kwargs: {**complete, **changes})
         with pytest.raises(HTTPException) as failure:
             main.upload_diagnostic_bundle(payload, None, None)
@@ -1598,9 +1599,10 @@ def test_diagnostic_bundle_rejects_stale_or_partial_log_collection(monkeypatch):
     with pytest.raises(RuntimeError, match="log validation passed"):
         main.upload_diagnostic_bundle(payload, None, None)
 
-    assert "io.BytesIO()" in Path("app/main.py").read_text(encoding="utf-8")
+    assert "bundle.write(log_path, arcname=\"application-log.txt\")" in Path("app/main.py").read_text(encoding="utf-8")
     collector = Path("scripts/process-application-log-request.sh").read_text(encoding="utf-8")
     assert "tail -c 4194305" in collector
+    assert 'if [[ "$full_export" == true ]]; then cat' in collector
     assert "truncated=true" in collector
     assert '"collected_at"' in collector
 
@@ -1625,6 +1627,97 @@ def test_application_log_state_exposes_collection_time_and_supports_older_collec
     result_file.write_text(json.dumps(result), encoding="utf-8")
     fallback = main.console_application_log_state()
     assert abs(datetime.fromisoformat(fallback["collected_at"]).timestamp() - result_file.stat().st_mtime) < 1
+
+    (tmp_path / "bundle-result.json").write_text(json.dumps({**result, "full_export": True}), encoding="utf-8")
+    (tmp_path / "bundle.log").write_text("complete bundle log", encoding="utf-8")
+    bundle_state = main.console_application_log_state(bundle=True)
+    assert bundle_state["full_export"] is True
+    assert bundle_state["available"] is True
+    assert "content" not in bundle_state
+
+
+def test_diagnostic_bundle_preserves_complete_log_beyond_preview_limit(tmp_path, monkeypatch):
+    import zipfile
+    from app import main
+
+    log_path = tmp_path / "bundle.log"
+    log_bytes = b"A" * (5 * 1024 * 1024) + b"LAST LOG LINE\n"
+    log_path.write_bytes(log_bytes)
+    archive_path = tmp_path / "bundle.zip"
+    monkeypatch.setattr(main, "runtime_settings", lambda _session: object())
+    monkeypatch.setattr(main, "settings_dict", lambda _settings: {})
+    monkeypatch.setattr(main, "platform_status", lambda: {})
+    monkeypatch.setattr(main, "platform_status_history", lambda: {})
+    monkeypatch.setattr(main, "postgres_diagnostic_snapshot", lambda _session: {})
+    monkeypatch.setattr(main, "api_latency_snapshot", lambda: {})
+    monkeypatch.setattr(main, "list_sources", lambda _session, compact: [])
+    monkeypatch.setattr(main, "diagnostic_rows", lambda _session, _model, _fields: [])
+    monkeypatch.setattr(main, "diagnostic_transfer_failures", lambda _session: [])
+    name, metadata = main.build_diagnostic_bundle(
+        None, app_logs={"status": "SUCCEEDED", "full_export": True},
+        log_path=log_path, archive_path=archive_path)
+
+    assert name.endswith(".zip")
+    assert metadata["application_log_bytes"] == len(log_bytes)
+    with zipfile.ZipFile(archive_path) as bundle:
+        assert bundle.read("application-log.txt") == log_bytes
+        manifest = json.loads(bundle.read("manifest.json"))
+        assert manifest["application_log_bytes"] == len(log_bytes)
+        assert "application_log_bytes" not in manifest["limits"]
+
+
+def test_diagnostic_bundle_streams_upload_and_removes_local_files(tmp_path, monkeypatch):
+    from app import main
+
+    end = datetime.now(timezone.utc).replace(microsecond=0)
+    payload = main.DiagnosticBundleRequest(start_at=end - timedelta(hours=1), end_at=end)
+    log_file = tmp_path / "bundle.log"
+    log_file.write_bytes(b"complete collected log")
+    monkeypatch.setenv("RAIJIN_APPLICATION_LOG_RESULT_FILE", str(tmp_path / "result.json"))
+    monkeypatch.setattr(main, "console_application_log_state", lambda **_kwargs: {
+        "pending": False, "status": "SUCCEEDED", "available": True, "full_export": True,
+        "truncated": False, "component": "all", "level": "all",
+        "from": payload.start_at.isoformat(), "until": end.isoformat(),
+        "collected_at": (end + timedelta(seconds=1)).isoformat(),
+    })
+    monkeypatch.setattr(main, "runtime_settings", lambda _session: SimpleNamespace(
+        diagnostic_par_encrypted="encrypted", diagnostic_par_prefix="diagnostics"))
+    monkeypatch.setattr(main, "diagnostic_par_decrypt", lambda _encrypted: "https://objectstorage.example.com/p/token/n/ns/b/bucket/o/")
+    monkeypatch.setattr(main, "diagnostic_par_preflight", lambda *_args: None)
+    monkeypatch.setattr(main, "auth_audit", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(main, "console_principal", lambda _request: {"id": 1})
+
+    def fake_bundle(_session, *, app_logs, log_path, archive_path):
+        assert log_path.read_bytes() == b"complete collected log"
+        assert app_logs["full_export"] is True
+        archive_path.write_bytes(b"streamed zip")
+        return "bundles/diagnostic.zip", {"sha256": "digest", "size_bytes": 12, "application_log_bytes": 22}
+
+    class Uploaded:
+        def __enter__(self): return self
+        def __exit__(self, *_args): return None
+        def getcode(self): return 200
+
+    def fake_urlopen(request, *, timeout):
+        assert timeout == 90
+        assert hasattr(request.data, "read")
+        assert request.data.read() == b"streamed zip"
+        return Uploaded()
+
+    monkeypatch.setattr(main, "build_diagnostic_bundle", fake_bundle)
+    monkeypatch.setattr(main, "urlopen", fake_urlopen)
+    result = main.upload_diagnostic_bundle(payload, None, SimpleNamespace(commit=lambda: None))
+    assert result["uploaded"] is True
+    assert not log_file.exists()
+    assert not list(tmp_path.glob("raijin-bundle-*"))
+
+    log_file.write_bytes(b"complete collected log")
+    monkeypatch.setattr(main, "urlopen", lambda *_args, **_kwargs: (_ for _ in ()).throw(main.URLError("offline")))
+    with pytest.raises(HTTPException) as failure:
+        main.upload_diagnostic_bundle(payload, None, SimpleNamespace(commit=lambda: None))
+    assert failure.value.status_code == 502
+    assert log_file.read_bytes() == b"complete collected log"
+    assert not list(tmp_path.glob("raijin-bundle-*"))
 
 
 def test_global_actionable_failure_banner_ignores_archived_sources():

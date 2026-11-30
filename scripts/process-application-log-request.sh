@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Export bounded application logs through a constrained, root-owned channel.
+# Export application logs through a constrained, root-owned channel.
 set -euo pipefail
 
 control_root=/var/lib/raijin-data-migration/application-log-control
@@ -7,6 +7,7 @@ request="$control_root/request.json"
 result="$control_root/result.json"
 output="$control_root/application.log"
 truncated=false
+full_export=false
 mkdir -p "$control_root"
 chmod 0750 "$control_root"
 [[ -s "$request" ]] || exit 0
@@ -14,11 +15,12 @@ mv "$request" "$request.processing"
 
 finish() {
   local status="$1" message="$2" from="${3:-}" until="${4:-}" component="${5:-all}" level="${6:-all}"
-  python3 - "$status" "$message" "$from" "$until" "$component" "$level" "$truncated" >"$result.tmp" <<'PY'
+  python3 - "$status" "$message" "$from" "$until" "$component" "$level" "$truncated" "$full_export" >"$result.tmp" <<'PY'
 import datetime as dt, json, sys
-print(json.dumps({"status":sys.argv[1],"message":sys.argv[2],"from":sys.argv[3],"until":sys.argv[4],"component":sys.argv[5],"level":sys.argv[6],"truncated":sys.argv[7] == "true","collected_at":dt.datetime.now(dt.timezone.utc).isoformat()}))
+print(json.dumps({"status":sys.argv[1],"message":sys.argv[2],"from":sys.argv[3],"until":sys.argv[4],"component":sys.argv[5],"level":sys.argv[6],"truncated":sys.argv[7] == "true","full_export":sys.argv[8] == "true","collected_at":dt.datetime.now(dt.timezone.utc).isoformat()}))
 PY
   chmod 0640 "$result.tmp"; mv "$result.tmp" "$result"; rm -f "$request.processing"
+  [[ -z "${temporary:-}" ]] || rm -f "$temporary" "$temporary.trimmed"
 }
 trap 'finish FAILED "The host could not collect application logs."' ERR
 
@@ -38,11 +40,18 @@ try:
     level=str(value.get("level", "all")).strip().lower()
     if level not in {"all", "debug", "info", "warning", "error", "critical"}: raise ValueError()
     print(level)
+    full_export=value.get("full_export", False)
+    if not isinstance(full_export, bool): raise ValueError()
+    print("true" if full_export else "false")
 except Exception: raise SystemExit(2)
 PY
 )
-[[ ${#range[@]} -eq 4 ]] || { finish REJECTED "Invalid log interval."; exit 0; }
-from="${range[0]}"; until="${range[1]}"; component="${range[2]}"; level="${range[3]}"
+[[ ${#range[@]} -eq 5 ]] || { finish REJECTED "Invalid log interval."; exit 0; }
+from="${range[0]}"; until="${range[1]}"; component="${range[2]}"; level="${range[3]}"; full_export="${range[4]}"
+if [[ "$full_export" == true ]]; then
+  result="$control_root/bundle-result.json"
+  output="$control_root/bundle.log"
+fi
 temporary="$(mktemp "$control_root/application.log.XXXXXX")"
 filter_by_level() {
   case "$level" in
@@ -62,15 +71,26 @@ filter_by_level() {
   for container in "${selected[@]}"; do
     podman container exists "$container" 2>/dev/null || continue
     printf '\n===== %s =====\n' "$container"
-    podman logs --timestamps --since "$from" --until "$until" "$container" 2>&1 || true
+    if [[ "$full_export" == true ]]; then
+      podman logs --timestamps --since "$from" --until "$until" "$container" 2>&1 || exit 1
+    else
+      podman logs --timestamps --since "$from" --until "$until" "$container" 2>&1 || true
+    fi
   done
   if [[ "$component" == all || "$component" == runtime ]]; then
     printf '\n===== raijin-data-migration.service =====\n'
-    journalctl --no-pager --output=short-iso --since "$from" --until "$until" -u raijin-data-migration.service 2>&1 || true
+    if [[ "$full_export" == true ]]; then
+      journalctl --no-pager --output=short-iso --since "$from" --until "$until" -u raijin-data-migration.service 2>&1 || exit 1
+    else
+      journalctl --no-pager --output=short-iso --since "$from" --until "$until" -u raijin-data-migration.service 2>&1 || true
+    fi
   fi
-# Retain the newest evidence when the selected period exceeds the export cap.
-} | sed -E 's/((password|secret|token|authorization)[=:][[:space:]]*)[^[:space:],}]+/\1[REDACTED]/Ig' | filter_by_level | tail -c 4194305 >"$temporary"
-if [[ $(wc -c < "$temporary") -gt 4194304 ]]; then
+# The UI preview is bounded; a diagnostic bundle must retain the full interval.
+} | sed -E \
+  -e 's/((password|secret|token|authorization)[=:][[:space:]]*)[^[:space:],}]+/\1[REDACTED]/Ig' \
+  -e 's#https://[^[:space:]]*/p/[^[:space:]]+#[OCI PAR REDACTED]#g' | filter_by_level |
+  if [[ "$full_export" == true ]]; then cat; else tail -c 4194305; fi >"$temporary"
+if [[ "$full_export" != true && $(wc -c < "$temporary") -gt 4194304 ]]; then
   tail -c 4194304 "$temporary" >"$temporary.trimmed"
   mv "$temporary.trimmed" "$temporary"
   truncated=true

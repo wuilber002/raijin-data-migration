@@ -311,7 +311,7 @@ systemctl enable --now raijin-web-bind-request.timer
 
 cat >/etc/systemd/system/raijin-application-log-request.service <<'EOF'
 [Unit]
-Description=Collect bounded RAIJIN application logs
+Description=Collect RAIJIN application logs
 After=raijin-data-migration.service
 
 [Service]

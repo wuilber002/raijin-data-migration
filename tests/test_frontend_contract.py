@@ -618,8 +618,9 @@ def test_console_application_logs_support_periods_and_download():
     assert 'id="console-diagnostic-period"' in script
     for period in ('value="1">1 hora', 'value="6">6 horas', 'value="12">12 horas', 'value="24">24 horas', 'value="168">7 dias'):
         assert period in script
-    assert 'component:"all", level:"all"' in script
-    assert "/api/admin/application-logs?include_content=false" in script
+    assert 'component:"all", level:"all", full_export:true' in script
+    assert "/api/admin/application-logs?bundle=true&include_content=false" in script
+    assert "sem limite de tamanho imposto pelo Raijin" in script
     assert "/api/admin/diagnostic-bundle" in script
     assert "PAR OCI para pasta (leitura e escrita)" in script
     assert "Prefixo da PAR" in script

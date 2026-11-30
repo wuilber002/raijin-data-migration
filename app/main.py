@@ -36,6 +36,7 @@ import base64
 import struct
 import time
 import secrets
+import tempfile
 import qrcode
 from qrcode.image.svg import SvgPathImage
 from pathlib import Path
@@ -2289,6 +2290,7 @@ class ConsoleApplicationLogRequest(BaseModel):
     end_at: datetime
     component: str = Field(default="all", max_length=48)
     level: str = Field(default="all", max_length=16)
+    full_export: bool = False
 
 
 class DiagnosticParUpdate(BaseModel):
@@ -5838,10 +5840,12 @@ APPLICATION_LOG_COMPONENTS = {"all", "app", "controller", "restore", "discovery"
 APPLICATION_LOG_LEVELS = {"all", "debug", "info", "warning", "error", "critical"}
 
 
-def console_application_log_state(*, include_content: bool = False) -> dict:
+def console_application_log_state(*, include_content: bool = False, bundle: bool = False) -> dict:
     request_file = Path(os.environ.get("RAIJIN_APPLICATION_LOG_REQUEST_FILE", "/run/application-log-control/request.json"))
     result_file = Path(os.environ.get("RAIJIN_APPLICATION_LOG_RESULT_FILE", "/run/application-log-control/result.json"))
-    log_file = result_file.parent / "application.log"
+    if bundle:
+        result_file = result_file.parent / "bundle-result.json"
+    log_file = result_file.parent / ("bundle.log" if bundle else "application.log")
     try:
         result = json.loads(result_file.read_text(encoding="utf-8")) if result_file.is_file() else {}
         if not isinstance(result, dict): raise ValueError("Invalid host log result")
@@ -5860,17 +5864,21 @@ def console_application_log_state(*, include_content: bool = False) -> dict:
              "message": str(result.get("message") or "No log collection has been requested."),
              "from": result.get("from"), "until": result.get("until"), "component": str(result.get("component") or "all"),
              "level": str(result.get("level") or "all"), "collected_at": collected_at,
+             "full_export": bool(result.get("full_export")),
              "truncated": bool(result.get("truncated")),
              "available": log_file.is_file()}
     if include_content and log_file.is_file():
-        try: state["content"] = log_file.read_text(encoding="utf-8", errors="replace")[:4 * 1024 * 1024]
+        try:
+            with log_file.open("r", encoding="utf-8", errors="replace") as source:
+                state["content"] = source.read(4 * 1024 * 1024)
         except OSError: state["content"] = ""
     return state
 
 
 @app.get("/api/admin/application-logs")
-def console_get_application_logs(include_content: bool = Query(default=True)) -> dict:
-    return console_application_log_state(include_content=include_content)
+def console_get_application_logs(include_content: bool = Query(default=True),
+                                 bundle: bool = Query(default=False)) -> dict:
+    return console_application_log_state(include_content=include_content, bundle=bundle)
 
 
 @app.post("/api/admin/application-logs", status_code=202)
@@ -5883,6 +5891,8 @@ def console_collect_application_logs(payload: ConsoleApplicationLogRequest, requ
         raise HTTPException(status_code=422, detail="Unknown log component")
     if level not in APPLICATION_LOG_LEVELS:
         raise HTTPException(status_code=422, detail="Unknown log level")
+    if payload.full_export and (component != "all" or level != "all"):
+        raise HTTPException(status_code=422, detail="O bundle exige logs de todos os componentes e níveis")
     if start_at.tzinfo is None or end_at.tzinfo is None:
         raise HTTPException(status_code=422, detail="Log interval must include a time zone")
     start_at, end_at = start_at.astimezone(timezone.utc), end_at.astimezone(timezone.utc)
@@ -5892,7 +5902,8 @@ def console_collect_application_logs(payload: ConsoleApplicationLogRequest, requ
     try:
         request_file.parent.mkdir(parents=True, exist_ok=True)
         with request_file.open("x", encoding="utf-8") as destination:
-            json.dump({"from": start_at.isoformat(), "until": end_at.isoformat(), "component": component, "level": level}, destination, separators=(",", ":"))
+            json.dump({"from": start_at.isoformat(), "until": end_at.isoformat(), "component": component,
+                       "level": level, "full_export": payload.full_export}, destination, separators=(",", ":"))
     except FileExistsError as error:
         raise HTTPException(status_code=409, detail="A log collection is already being processed") from error
     except OSError as error:
@@ -5900,7 +5911,7 @@ def console_collect_application_logs(payload: ConsoleApplicationLogRequest, requ
     auth_audit(session, "APPLICATION_LOGS_REQUESTED", actor_user_id=console_principal(request)["id"],
                target=f"{component}/{level}:{start_at.isoformat()}..{end_at.isoformat()}", request=request)
     session.commit()
-    return {"accepted": True, **console_application_log_state()}
+    return {"accepted": True, **console_application_log_state(bundle=payload.full_export)}
 
 
 @app.get("/api/admin/application-logs/download")
@@ -6131,10 +6142,10 @@ def platform_status_history(limit: int = 120) -> dict:
         return {"available": False, "samples": []}
 
 
-def build_diagnostic_bundle(session: Session, *, app_logs: dict | None = None) -> tuple[bytes, str, dict]:
-    """Create a bounded, credential-free operational evidence archive."""
+def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
+                            archive_path: Path) -> tuple[str, dict]:
+    """Write a complete-log ZIP without loading the log or archive into memory."""
     generated_at = utcnow()
-    app_logs = app_logs if app_logs is not None else console_application_log_state(include_content=True)
     settings = runtime_settings(session)
     entries = {
         "runtime.json": {
@@ -6164,28 +6175,33 @@ def build_diagnostic_bundle(session: Session, *, app_logs: dict | None = None) -
         "transfer-failures.json": diagnostic_transfer_failures(session),
         "events.json": diagnostic_rows(session, Event,
             ("id", "source_id", "wave_id", "migration_project_id", "kind", "message", "created_at")),
-        "application-log.txt": redact_diagnostic_text(str(app_logs.get("content") or "No application log collection is available.")),
-        "application-log-collection.json": {key: app_logs.get(key) for key in ("status", "from", "until", "component", "level", "collected_at", "truncated")},
+        "application-log-collection.json": {key: app_logs.get(key) for key in ("status", "from", "until", "component", "level", "collected_at", "truncated", "full_export")},
     }
     manifest = {
         "format": "raijin-diagnostic-bundle/v1",
         "generated_at": generated_at,
-        "contains": sorted(entries),
-        "limits": {"operational_rows_per_dataset": 1000, "application_log_bytes": 4 * 1024 * 1024},
+        "contains": sorted([*entries, "application-log.txt"]),
+        "limits": {"operational_rows_per_dataset": 1000},
+        "application_log_bytes": log_path.stat().st_size,
         "secrets_included": False,
         "par_included": False,
     }
-    archive = io.BytesIO()
-    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+    with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED,
+                         allowZip64=True) as bundle:
         for name, content in entries.items():
             if name.endswith(".json"):
                 content = json.dumps(jsonable_encoder(content), sort_keys=True, indent=2, ensure_ascii=False)
             bundle.writestr(name, content)
+        bundle.write(log_path, arcname="application-log.txt")
         bundle.writestr("manifest.json", json.dumps(jsonable_encoder(manifest), sort_keys=True, indent=2, ensure_ascii=False))
-    content = archive.getvalue()
-    digest = hashlib.sha256(content).hexdigest()
+    checksum = hashlib.sha256()
+    with archive_path.open("rb") as archive:
+        for block in iter(lambda: archive.read(1024 * 1024), b""):
+            checksum.update(block)
+    digest = checksum.hexdigest()
     filename = f"bundles/raijin-diagnostic-{generated_at.strftime('%Y%m%dT%H%M%SZ')}-{digest[:12]}.zip"
-    return content, filename, {"sha256": digest, "size_bytes": len(content), "generated_at": generated_at}
+    return filename, {"sha256": digest, "size_bytes": archive_path.stat().st_size,
+                      "generated_at": generated_at, "application_log_bytes": log_path.stat().st_size}
 
 
 @app.get("/api/admin/diagnostic-bundle")
@@ -6219,9 +6235,9 @@ def upload_diagnostic_bundle(payload: DiagnosticBundleRequest, request: FastAPIR
     if (start_at.tzinfo is None or end_at.tzinfo is None or
             end_at <= start_at or end_at - start_at < timedelta(minutes=59) or
             end_at - start_at > timedelta(days=7) or
-            end_at > now + timedelta(minutes=1) or now - end_at > timedelta(minutes=15)):
+            end_at > now + timedelta(minutes=1)):
         raise HTTPException(status_code=422, detail="Selecione uma coleta recente de logs entre 1 hora e 7 dias")
-    app_logs = console_application_log_state(include_content=True)
+    app_logs = console_application_log_state(bundle=True)
     try:
         collected_from = datetime.fromisoformat(str(app_logs.get("from")).replace("Z", "+00:00"))
         collected_until = datetime.fromisoformat(str(app_logs.get("until")).replace("Z", "+00:00"))
@@ -6230,9 +6246,11 @@ def upload_diagnostic_bundle(payload: DiagnosticBundleRequest, request: FastAPIR
         raise HTTPException(status_code=409, detail="Colete novamente os logs antes de enviar o bundle") from None
     if (app_logs.get("pending") or app_logs.get("status") != "SUCCEEDED" or
             app_logs.get("component") != "all" or app_logs.get("level") != "all" or
-            not app_logs.get("available") or not app_logs.get("content") or
+            not app_logs.get("full_export") or app_logs.get("truncated") or
+            not app_logs.get("available") or
             collected_from != start_at or collected_until != end_at or
-            collected_at < end_at or collected_at > now + timedelta(minutes=1)):
+            collected_at < end_at or collected_at > now + timedelta(minutes=1) or
+            now - collected_at > timedelta(minutes=15)):
         raise HTTPException(status_code=409, detail="A coleta completa de logs não terminou ou não corresponde ao período solicitado")
     settings = runtime_settings(session)
     if not settings.diagnostic_par_encrypted:
@@ -6246,26 +6264,55 @@ def upload_diagnostic_bundle(payload: DiagnosticBundleRequest, request: FastAPIR
                    target="validation_failed", result="FAILED", request=request)
         session.commit()
         raise HTTPException(status_code=422, detail=str(error)) from error
-    content, filename, metadata = build_diagnostic_bundle(session, app_logs=app_logs)
+    result_file = Path(os.environ.get("RAIJIN_APPLICATION_LOG_RESULT_FILE", "/run/application-log-control/result.json"))
+    log_file = result_file.parent / "bundle.log"
+    snapshot_inode = None
+    upload_succeeded = False
     try:
-        target = diagnostic_par_object_url(par_url, prefix, filename)
-        upload = Request(target, data=content, method="PUT", headers={
-            "Content-Type": "application/zip", "Content-Length": str(len(content)),
-            "User-Agent": "raijin-diagnostic-bundle/1",
-        })
-        with urlopen(upload, timeout=90) as response:
-            if not 200 <= int(response.getcode() or 0) < 300:
-                raise RuntimeError(f"HTTP {response.getcode()}")
-    except HTTPError as error:
-        auth_audit(session, "DIAGNOSTIC_BUNDLE_UPLOAD_FAILED", actor_user_id=console_principal(request)["id"],
-                   target="upload_failed", result="FAILED", request=request, detail={"http_status": error.code})
-        session.commit()
-        raise HTTPException(status_code=502, detail=f"Upload do bundle recusado pela PAR (HTTP {error.code})") from error
-    except (URLError, TimeoutError, OSError, RuntimeError) as error:
-        auth_audit(session, "DIAGNOSTIC_BUNDLE_UPLOAD_FAILED", actor_user_id=console_principal(request)["id"],
-                   target="upload_failed", result="FAILED", request=request)
-        session.commit()
-        raise HTTPException(status_code=502, detail="Não foi possível enviar o bundle de diagnóstico") from error
+        with tempfile.TemporaryDirectory(prefix="raijin-bundle-", dir=log_file.parent) as temporary:
+            snapshot = Path(temporary) / "application-log.txt"
+            archive_path = Path(temporary) / "bundle.zip"
+            try:
+                os.link(log_file, snapshot)
+                snapshot_inode = snapshot.stat().st_ino
+                filename, metadata = build_diagnostic_bundle(
+                    session, app_logs=app_logs, log_path=snapshot, archive_path=archive_path)
+            except OSError as error:
+                raise HTTPException(status_code=507, detail=(
+                    "Não foi possível montar o bundle completo. Verifique o espaço livre da VM."
+                )) from error
+            try:
+                target = diagnostic_par_object_url(par_url, prefix, filename)
+                with archive_path.open("rb") as archive:
+                    upload = Request(target, data=archive, method="PUT", headers={
+                        "Content-Type": "application/zip", "Content-Length": str(metadata["size_bytes"]),
+                        "User-Agent": "raijin-diagnostic-bundle/1",
+                    })
+                    with urlopen(upload, timeout=90) as response:
+                        if not 200 <= int(response.getcode() or 0) < 300:
+                            raise RuntimeError(f"HTTP {response.getcode()}")
+                    upload_succeeded = True
+            except HTTPError as error:
+                auth_audit(session, "DIAGNOSTIC_BUNDLE_UPLOAD_FAILED", actor_user_id=console_principal(request)["id"],
+                           target="upload_failed", result="FAILED", request=request, detail={"http_status": error.code})
+                session.commit()
+                raise HTTPException(status_code=502, detail=f"Upload do bundle recusado pela PAR (HTTP {error.code})") from error
+            except (URLError, TimeoutError, OSError, RuntimeError) as error:
+                auth_audit(session, "DIAGNOSTIC_BUNDLE_UPLOAD_FAILED", actor_user_id=console_principal(request)["id"],
+                           target="upload_failed", result="FAILED", request=request)
+                session.commit()
+                raise HTTPException(status_code=502, detail="Não foi possível enviar o bundle de diagnóstico") from error
+    except OSError as error:
+        raise HTTPException(status_code=507, detail=(
+            "Não foi possível criar os arquivos temporários do bundle. Verifique o espaço livre da VM."
+        )) from error
+    finally:
+        # Delete the collected log only after OCI confirms the upload. Never delete a newer run.
+        try:
+            if upload_succeeded and snapshot_inode is not None and log_file.stat().st_ino == snapshot_inode:
+                log_file.unlink()
+        except OSError:
+            pass
     auth_audit(session, "DIAGNOSTIC_BUNDLE_UPLOADED", actor_user_id=console_principal(request)["id"],
                target=filename, request=request, detail={"sha256": metadata["sha256"], "size_bytes": metadata["size_bytes"]})
     session.commit()
