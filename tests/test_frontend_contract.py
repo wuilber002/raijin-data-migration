@@ -1521,7 +1521,9 @@ def test_console_phase_two_releases_hidden_realtime_work_and_bounds_api_reads():
     assert "stream.addEventListener('ready',()=>{" in page
     assert "pending.fullRefresh||!pending.sourceIds.size" in page
     assert "if(change.kind==='RESYNC'||change.kind==='READY_SYNC')pending.fullRefresh=true" in page
-    assert "if(view==='migrations'&&sourceEditorOpen()){pending.deferred=true;return}" in page
+    assert "if(view==='migrations'&&visibleRelevant&&sourceEditorOpen()){pending.deferred=true;return}" in page
+    assert "if(!visibleRelevant)return;\n      apiReadCache.clear()" in page
+    assert "relevant||(sourcesChanged&&projectRelevant)" in page
     assert "sourceRefresh.then(()=>loadSummary())" in page
     assert "if(!sourceEditorOpen()&&pending.deferred)" in page
     assert "const sourceId=String(selectedSource||'');if(!sourceId)return;const d=await api(`/api/sources/${sourceId}/summary`);if(String(selectedSource||'')!==sourceId)return" in page

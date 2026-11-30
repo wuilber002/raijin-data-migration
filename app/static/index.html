@@ -1449,13 +1449,15 @@ const loadAwsConnectionsWithProfiles=loadAwsConnections;loadAwsConnections=async
     const relevantToSelectedSource=()=>pending.fullRefresh||!pending.sourceIds.size||pending.sourceIds.has(String(selectedSource||''));
     const flush=()=>{
       refreshTimer=null;
-      apiReadCache.clear();
       if(document.hidden)return;
       const view=activeView();
-      if(view==='migrations'&&sourceEditorOpen()){pending.deferred=true;return}
       const topics=pending.topics,projectRelevant=relevantToSelectedProject(),relevant=projectRelevant&&relevantToSelectedSource();
       const queue=topics.has('queue'),discovery=topics.has('discovery'),tasks=topics.has('tasks'),sourcesChanged=topics.has('sources'),waves=topics.has('waves'),events=topics.has('events');
+      const visibleRelevant=(view==='dashboard'||view==='queue')?projectRelevant:view==='migrations'?(relevant||(sourcesChanged&&projectRelevant)):false;
+      if(view==='migrations'&&visibleRelevant&&sourceEditorOpen()){pending.deferred=true;return}
       pending.topics=new Set();pending.sourceIds=new Set();pending.projectIds=new Set();pending.fullRefresh=false;
+      if(!visibleRelevant)return;
+      apiReadCache.clear();
       if(view==='dashboard'){if(projectRelevant)Promise.all([loadHealth(),loadDaily()]).then(markSynced).catch(()=>{});return}
       if(view==='queue'){if(!projectRelevant)return;const work=[loadHealth(),loadDaily()];if(discovery)work.push(loadDiscoveryQueue());if(queue)work.push(loadFlightBoardAvailability());Promise.all(work).then(markSynced).catch(()=>{});return}
       if(view!=='migrations')return;
