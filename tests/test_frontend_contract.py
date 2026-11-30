@@ -1062,7 +1062,8 @@ def test_source_region_is_derived_and_read_only_from_the_aws_connection():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert 'id="region" required readonly' in page
     assert "applyAwsConnectionRegion(){const c=" in page
-    assert "$('#region').value=c?c.default_region:''" in page
+    assert "aws-connection-region" in page
+    assert "region.control_bucket" in page
 
 
 def test_source_summary_shows_discovery_duration_and_checkpoint_progress():
