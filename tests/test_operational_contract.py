@@ -167,10 +167,11 @@ def test_import_pipeline_materializes_only_validated_list_items_and_leaves_other
 
         waves = materialize_dynamic_pipeline_horizon(session, settings, run)
 
-        assert len(waves) == 1
+        assert len(waves) == 2
         assert waves[0].planner_mode == "IMPORT_PIPELINE"
         assert chosen[0].wave_id == waves[0].id
-        assert chosen[1].wave_id is None
+        assert chosen[1].wave_id == waves[1].id
+        assert chosen[2].wave_id is None
         assert remaining.wave_id is None
         assert remaining.state == ObjectState.DISCOVERED
 
@@ -227,7 +228,7 @@ def test_failed_import_pipeline_recovery_preserves_history_and_replans_on_demand
         assert main.recover_import_pipeline(run.id, main.PipelineRecoveryRequest(confirmed=True), session)["successor_run_id"] == successor_id
         successor = session.get(DynamicPipelineRun, successor_id)
         assert successor.next_sequence == 3
-        assert len(materialize_dynamic_pipeline_horizon(session, settings, successor)) == 1
+        assert len(materialize_dynamic_pipeline_horizon(session, settings, successor)) == 2
         new_wave = session.scalar(select(Wave).where(Wave.pipeline_run_id == successor_id))
         assert new_wave is not None
         assert new_wave.name.endswith("wave-003")
@@ -4099,6 +4100,9 @@ def test_multipart_size_runtime_setting_has_safe_bounds():
     assert RuntimeSettingsUpdate(**payload).multipart_part_size_mib == 64
     assert RuntimeSettingsUpdate(**payload).cost_estimation_enabled is False
     continuous = RuntimeSettingsUpdate(**payload)
+    assert continuous.dynamic_restore_horizon_waves == 2
+    with pytest.raises(ValidationError):
+        RuntimeSettingsUpdate(**(payload | {"dynamic_restore_horizon_waves": 3}))
     assert (continuous.continuous_transfer_min_buffer_seconds,
             continuous.continuous_transfer_target_buffer_seconds,
             continuous.continuous_transfer_max_buffer_seconds) == (3 * 3600, 6 * 3600, 24 * 3600)
@@ -5085,10 +5089,10 @@ def test_dynamic_pipeline_restore_horizon_advances_while_prior_transfer_drains()
     now = datetime(2026, 8, 25, 12, 0, tzinfo=timezone.utc)
     with Session() as session:
         source = Source(id=965, name="adaptive-horizon", s3_bucket="source", aws_region="us-east-1", destination_bucket="destination")
-        settings = RuntimeSettings(id=1, dynamic_restore_horizon_waves=2)
+        settings = RuntimeSettings(id=1, dynamic_restore_horizon_waves=3)
         run = DynamicPipelineRun(id=966, source_id=source.id, status="SCHEDULED", scheduled_restores=True,
                                  target_max_bytes=100, target_transfer_seconds=3600, max_objects=100,
-                                 restore_days=1, restore_tier="BULK", restore_horizon_waves=2)
+                                 restore_days=1, restore_tier="BULK", restore_horizon_waves=3)
         session.add_all([source, settings, run])
         session.add_all([
             ObjectRecord(id=967 + index, source_id=source.id, object_key=f"file-{index}", size_bytes=60,

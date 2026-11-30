@@ -945,7 +945,7 @@ class DynamicPipelineRun(Base):
     target_transfer_seconds: Mapped[int] = mapped_column(Integer, default=0)
     max_objects: Mapped[int] = mapped_column(Integer, default=0)
     restore_safety_seconds: Mapped[int] = mapped_column(Integer, default=0)
-    restore_horizon_waves: Mapped[int] = mapped_column(Integer, default=3)
+    restore_horizon_waves: Mapped[int] = mapped_column(Integer, default=2)
     restore_days: Mapped[int] = mapped_column(Integer, default=0)
     restore_tier: Mapped[str] = mapped_column(String(16), default="BULK")
     transfer_strategy: Mapped[str] = mapped_column(String(32), default="AFTER_ALL_RESTORED")
@@ -1705,7 +1705,7 @@ class RuntimeSettings(Base):
     dynamic_wave_target_seconds: Mapped[int] = mapped_column(Integer, default=12 * 3600)
     dynamic_wave_max_objects: Mapped[int] = mapped_column(Integer, default=50000)
     dynamic_restore_safety_seconds: Mapped[int] = mapped_column(Integer, default=6 * 3600)
-    dynamic_restore_horizon_waves: Mapped[int] = mapped_column(Integer, default=3)
+    dynamic_restore_horizon_waves: Mapped[int] = mapped_column(Integer, default=2)
     # Raikou starts with two restore slots and may grow only up to this
     # operator-defined ceiling after it has timing evidence.
     dynamic_restore_max_slots: Mapped[int] = mapped_column(Integer, default=4)
@@ -2279,7 +2279,7 @@ class RuntimeSettingsUpdate(BaseModel):
     cost_pricing_auto_refresh_enabled: bool = True
     cost_pricing_refresh_days: int = Field(default=7, ge=1, le=90)
     dynamic_restore_safety_seconds: int = Field(default=6 * 3600, ge=0, le=7 * 24 * 3600)
-    dynamic_restore_horizon_waves: int = Field(default=3, ge=1, le=20)
+    dynamic_restore_horizon_waves: int = Field(default=2, ge=2, le=2)
     dynamic_restore_max_slots: int = Field(default=4, ge=2, le=4)
     continuous_transfer_min_buffer_seconds: int = Field(default=3 * 3600, ge=0, le=7 * 24 * 3600)
     continuous_transfer_target_buffer_seconds: int = Field(default=6 * 3600, ge=0, le=7 * 24 * 3600)
@@ -2839,7 +2839,7 @@ def create_schema() -> None:
         "dynamic_wave_target_seconds": "INTEGER NOT NULL DEFAULT 43200",
         "dynamic_wave_max_objects": "INTEGER NOT NULL DEFAULT 50000",
         "dynamic_restore_safety_seconds": "INTEGER NOT NULL DEFAULT 21600",
-        "dynamic_restore_horizon_waves": "INTEGER NOT NULL DEFAULT 3",
+        "dynamic_restore_horizon_waves": "INTEGER NOT NULL DEFAULT 2",
         "dynamic_restore_max_slots": "INTEGER NOT NULL DEFAULT 4",
         "continuous_transfer_min_buffer_seconds": "INTEGER NOT NULL DEFAULT 10800",
         "continuous_transfer_target_buffer_seconds": "INTEGER NOT NULL DEFAULT 21600",
@@ -3045,7 +3045,7 @@ def create_schema() -> None:
               AND aws_connection_id IS NOT NULL
         """))
         for column, sql_type in {
-            "restore_horizon_waves": "INTEGER NOT NULL DEFAULT 3",
+            "restore_horizon_waves": "INTEGER NOT NULL DEFAULT 2",
             "selection_prefix": "VARCHAR(1024) NOT NULL DEFAULT ''",
             "selection_storage_class": "VARCHAR(64) NOT NULL DEFAULT ''",
             "discovery_generation": "INTEGER NOT NULL DEFAULT 0",
@@ -3209,6 +3209,7 @@ def wave_or_404(session: Session, wave_id: int) -> Wave:
 
 
 IMPORT_PIPELINE_PLANNER_VERSION = "v5-import-list"
+CONTINUOUS_PIPELINE_WAVE_HORIZON = 2
 
 
 def import_pipeline_run(run: DynamicPipelineRun) -> bool:
@@ -4032,7 +4033,7 @@ def settings_dict(settings: RuntimeSettings) -> dict:
             "deep_audit_queue_paused": settings.deep_audit_queue_paused,
             "activity_refresh_seconds": settings.activity_refresh_seconds,
             "dynamic_restore_safety_seconds": settings.dynamic_restore_safety_seconds,
-            "dynamic_restore_horizon_waves": settings.dynamic_restore_horizon_waves,
+            "dynamic_restore_horizon_waves": CONTINUOUS_PIPELINE_WAVE_HORIZON,
             "dynamic_restore_max_slots": settings.dynamic_restore_max_slots,
             "continuous_transfer_min_buffer_seconds": settings.continuous_transfer_min_buffer_seconds,
             "continuous_transfer_target_buffer_seconds": settings.continuous_transfer_target_buffer_seconds,
@@ -14738,9 +14739,7 @@ def materialize_import_pipeline_horizon(session: Session, settings: RuntimeSetti
         return []
     source = session.get(Source, run.source_id) or source_or_404(session, run.source_id)
     scheduler_now = now or source_scheduler_clock(source).effective_now
-    slots = adaptive_restore_slot_limit(session, run, settings)
-    configured_horizon = int(run.restore_horizon_waves or settings.dynamic_restore_horizon_waves or 1)
-    horizon = configured_horizon if slots == 2 else max(configured_horizon, slots + 1)
+    horizon = CONTINUOUS_PIPELINE_WAVE_HORIZON
     existing = list(session.scalars(select(Wave).where(Wave.pipeline_run_id == run.id).order_by(
         Wave.planned_transfer_start_at, Wave.id
     )))
@@ -14798,14 +14797,10 @@ def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSett
         return []
     source = session.get(Source, run.source_id) or source_or_404(session, run.source_id)
     scheduler_now = now or source_scheduler_clock(source).effective_now
-    slots = adaptive_restore_slot_limit(session, run, settings)
-    # One future wave remains unsubmitted and can be repacked after fresh
-    # observations.  The initial 3-wave horizon therefore means two restore
-    # slots plus one mutable planning slice.
-    configured_horizon = int(run.restore_horizon_waves or settings.dynamic_restore_horizon_waves or 1)
-    # Respect an explicit smaller horizon used by controlled tests/operators.
-    # The default remains three (two restore slots plus one mutable slice).
-    horizon = configured_horizon if slots == 2 else max(configured_horizon, slots + 1)
+    # Keep at most two restore-planning slices, including for older runs whose
+    # persisted setting allowed a larger horizon. Later slices are created as
+    # an earlier restore frees a slot; already-created waves are not deleted.
+    horizon = CONTINUOUS_PIPELINE_WAVE_HORIZON
     existing = list(session.scalars(select(Wave).where(Wave.pipeline_run_id == run.id).order_by(
         Wave.planned_transfer_start_at, Wave.id
     )))
@@ -15091,7 +15086,7 @@ def create_import_continuous_pipeline(source_id: int, payload: PrioritizedWaveIm
         status="SCHEDULED", target_max_bytes=payload.max_bytes,
         target_transfer_seconds=target_transfer_seconds, max_objects=DYNAMIC_PLATFORM_MAX_OBJECTS,
         restore_safety_seconds=settings.dynamic_restore_safety_seconds,
-        restore_horizon_waves=settings.dynamic_restore_horizon_waves,
+        restore_horizon_waves=CONTINUOUS_PIPELINE_WAVE_HORIZON,
         restore_days=payload.restore_days, restore_tier=payload.restore_tier,
         transfer_strategy="AS_OBJECTS_AVAILABLE", scheduled_restores=True,
         discovery_generation=int(source.discovery_generation or 0), next_sequence=1,
@@ -15235,7 +15230,7 @@ def recover_import_pipeline(run_id: int, payload: PipelineRecoveryRequest,
         status="SCHEDULED", target_max_bytes=run.target_max_bytes,
         target_transfer_seconds=run.target_transfer_seconds, max_objects=run.max_objects,
         restore_safety_seconds=run.restore_safety_seconds,
-        restore_horizon_waves=run.restore_horizon_waves,
+        restore_horizon_waves=CONTINUOUS_PIPELINE_WAVE_HORIZON,
         restore_days=run.restore_days, restore_tier=run.restore_tier,
         transfer_strategy=run.transfer_strategy, scheduled_restores=True,
         discovery_generation=run.discovery_generation,
@@ -15800,11 +15795,9 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
         within_minimum = available_backlog_seconds < minimum_buffer
         projected_backlog_seconds = available_backlog_seconds
         projected_at_seconds = 0.0
-        configured_horizon = int(run.restore_horizon_waves or settings.dynamic_restore_horizon_waves or 1)
-        horizon = (configured_horizon if source_release_capacity == 2
-                   else max(configured_horizon, source_release_capacity + 1))
-        # Keep a future slice mutable.  The baseline is always two concurrent
-        # restores; Raikou may safely add slots only after sufficient evidence.
+        horizon = CONTINUOUS_PIPELINE_WAVE_HORIZON
+        # At most two restore slots may belong to this run, even if adaptive
+        # capacity across all sources is higher.
         waves = list(session.scalars(select(Wave).where(Wave.pipeline_run_id == run.id).order_by(
             Wave.planned_restore_at, Wave.id
         )))
@@ -15832,7 +15825,7 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
         # projects. Both constraints are required for one physical host.
         project_id = run.source.migration_project_id
         project_grant = project_slots_available.get(project_id, global_slots_available)
-        release_capacity = min(source_release_capacity, occupied + project_grant)
+        release_capacity = min(source_release_capacity, horizon, occupied + project_grant)
         if not import_bootstrap_accepted:
             release_capacity = min(release_capacity, 1)
         blocked_older_waves: list[Wave] = []
@@ -16701,7 +16694,7 @@ def preview_dynamic_waves(source_id: int, prefix: str = Query(default="", max_le
         "historical_samples": sum(value["samples"] for value in result["profiles"].values()),
         "forecast": {"pipeline_completion_at": (times[-1][1] + timedelta(seconds=plans[-1]["predicted_transfer_seconds"])) if times else scheduler_now,
                      "total_predicted_transfer_seconds": total_predicted_seconds,
-                     "restore_horizon_waves": result["settings"].dynamic_restore_horizon_waves,
+                     "restore_horizon_waves": CONTINUOUS_PIPELINE_WAVE_HORIZON,
                      "historical_waves": historical_waves, "cold_start_waves": len(plans) - historical_waves},
         "waves": [{"objects": plan["object_count"], "bytes": plan["bytes"],
                     "predicted_transfer_seconds": plan["predicted_transfer_seconds"],
@@ -16734,7 +16727,7 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
         transfer_strategy="AS_OBJECTS_AVAILABLE", scheduled_restores=True,
         selection_prefix=payload.prefix.strip(), selection_storage_class=selected_class,
         discovery_generation=int(source.discovery_generation or 0), next_sequence=1,
-        restore_horizon_waves=settings.dynamic_restore_horizon_waves,
+        restore_horizon_waves=CONTINUOUS_PIPELINE_WAVE_HORIZON,
         historical_samples=sum(value["samples"] for value in transfer_history_profiles(
             session, source.id, settings.multipart_part_size_mib
         ).values()),
