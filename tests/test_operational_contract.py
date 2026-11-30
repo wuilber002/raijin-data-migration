@@ -464,12 +464,23 @@ def test_platform_status_reports_missing_or_invalid_snapshot_as_unavailable(
 
 def test_platform_status_collector_tracks_the_real_raijin_runtime():
     script = Path("scripts/write-platform-status.sh").read_text(encoding="utf-8")
-    assert "latest_backup_json 'migration-[0-9]*.dump'" in script
+    assert "latest_backup_json 'migration-*.dump'" in script
     assert '"last_postgres_backups"' in script
     assert '"cpu_count"' in script
     bootstrap = Path("scripts/bootstrap.sh").read_text(encoding="utf-8")
     assert "OnActiveSec=30" in bootstrap
     assert "systemctl restart raijin-platform-status.timer" in bootstrap
+
+
+def test_postgres_update_backups_are_atomic_and_bounded():
+    backup_script = Path("scripts/backup-postgres.sh").read_text(encoding="utf-8")
+    update_script = Path("scripts/process-update-request.sh").read_text(encoding="utf-8")
+
+    assert "update_retention_count=7" in backup_script
+    assert "migration-update-*.dump" in backup_script
+    assert "mktemp \"$backup_root/.migration-$reason-$timestamp.XXXXXX.tmp\"" in backup_script
+    assert 'mv "$temporary_file" "$backup_file"' in backup_script
+    assert '"$backup" --reason update' in update_script
 
 
 def test_source_model_has_a_durable_discovery_page_checkpoint():

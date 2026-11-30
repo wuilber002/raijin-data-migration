@@ -33,7 +33,7 @@ latest_backup_json() {
     "$(stat -c %s "$latest_backup")"
 }
 
-real_backup_json=$(latest_backup_json 'migration-[0-9]*.dump')
+real_backup_json=$(latest_backup_json 'migration-*.dump')
 
 # CPU is calculated from consecutive host-wide /proc/stat samples. The status
 # timer runs every minute, so this represents VM utilization during the last

@@ -530,7 +530,7 @@ apply_update() {
       ;;
   esac
   write_result BACKING_UP "Creating a PostgreSQL backup before update." "$current" "$available" "" 35
-  if ! "$backup"; then
+  if ! "$backup" --reason update; then
     write_result FAILED "PostgreSQL backup failed; no update was applied." "$current" "$available"
     return 1
   fi

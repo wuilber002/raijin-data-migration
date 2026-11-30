@@ -31,9 +31,14 @@ e, portanto, pode exigir reconciliação OCI e revisão das tarefas posteriores.
 
    ```bash
    sudo raijin-restore-postgres \
-     --backup /var/lib/raijin-data-migration/backups/migration-YYYYMMDDTHHMMSSZ.dump \
+     --backup /var/lib/raijin-data-migration/backups/migration-daily-YYYYMMDDTHHMMSSZ.dump \
      --confirm-restore
    ```
+
+Backups produzidos imediatamente antes de uma atualização completa usam o
+prefixo `migration-update-`; somente os sete mais recentes desse tipo são
+mantidos. Os backups diários usam `migration-daily-` e seguem a retenção por
+dias configurada no host.
 
 O comando exige confirmação explícita, aceita somente arquivos do diretório de
 backups e cria um backup adicional do estado atual. Ele mantém o PostgreSQL em
