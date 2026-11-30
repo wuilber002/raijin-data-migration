@@ -1047,6 +1047,7 @@ class Task(Base):
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     worker_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
+    failure_count: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     wave: Mapped[Wave] = relationship(back_populates="tasks")
@@ -2802,7 +2803,10 @@ def create_schema() -> None:
     existing_autoscale_columns = {column["name"] for column in inspect(engine).get_columns("transfer_autoscale_states")}
     existing_discovery_change_columns = {column["name"] for column in inspect(engine).get_columns("discovery_changes")}
     existing_event_columns = {column["name"] for column in inspect(engine).get_columns("events")}
+    existing_task_columns = {column["name"] for column in inspect(engine).get_columns("tasks")}
     with engine.begin() as connection:
+        if "failure_count" not in existing_task_columns:
+            connection.execute(text("ALTER TABLE tasks ADD COLUMN failure_count INTEGER NOT NULL DEFAULT 0"))
         if engine.dialect.name == "postgresql" and "test execution_enabled" in existing_runtime_columns:
             connection.execute(text("ALTER TABLE runtime_settings DROP COLUMN test execution_enabled"))
         for column, sql_type in expected_columns.items():
@@ -6896,6 +6900,14 @@ def observability(session: Session = Depends(get_session)) -> dict:
         Task.error.is_not(None),
         Task.error != "",
     )) or 0
+    repeated_failure_tasks = session.scalar(active_task.where(
+        Task.id == latest_task_id,
+        Task.state.in_([TaskState.READY, TaskState.FAILED]),
+        Task.failure_count >= 3,
+        Task.kind != "POLL_RESTORE",
+        Task.error.is_not(None), Task.error != "",
+        Wave.status != "COMPLETED",
+    )) or 0
     stale_leases = session.scalar(active_task.where(Task.state == TaskState.RUNNING, Task.lease_expires_at < now)) or 0
     recent_failure_events = list(session.scalars(select(Event).where(
         Event.kind.like("%FAILED%"), Event.created_at >= now - timedelta(hours=24)
@@ -6955,7 +6967,9 @@ def observability(session: Session = Depends(get_session)) -> dict:
             })
     volume = shutil.disk_usage("/")
     return {
-        "generated_at": now, "tasks": {"failed": int(failed_tasks), "retrying": int(retrying_tasks), "stale_leases": int(stale_leases)},
+        "generated_at": now, "tasks": {"failed": int(failed_tasks), "retrying": int(retrying_tasks),
+                                         "repeated_failures": int(repeated_failure_tasks),
+                                         "stale_leases": int(stale_leases)},
         "transfers": {"active_multipart_checkpoints": int(active_multipart), "stalled": int(stalled_transfers)},
         "events": {
             "failures_last_24h": int(recent_failures),
@@ -6998,7 +7012,7 @@ def observability_details(indicator: str, limit: int = 100,
     now = utcnow()
     stale_cutoff = now - timedelta(minutes=10)
     allowed = {
-        "failed_tasks", "retrying_tasks", "restore_expiry", "multipart_checkpoints",
+        "failed_tasks", "retrying_tasks", "repeated_failures", "restore_expiry", "multipart_checkpoints",
         "stalled_transfers", "failures_24h", "restore_deadlines", "disk_space",
     }
     if indicator not in allowed:
@@ -7006,7 +7020,7 @@ def observability_details(indicator: str, limit: int = 100,
 
     limit = max(1, min(500, int(limit)))
     rows: list[dict] = []
-    if indicator in {"failed_tasks", "retrying_tasks"}:
+    if indicator in {"failed_tasks", "retrying_tasks", "repeated_failures"}:
         latest_task = aliased(Task)
         latest_task_id = select(func.max(latest_task.id)).where(
             latest_task.wave_id == Wave.id
@@ -7020,17 +7034,25 @@ def observability_details(indicator: str, limit: int = 100,
         )
         if indicator == "failed_tasks":
             statement = statement.where(Task.state == TaskState.FAILED, Wave.status != "COMPLETED")
-        else:
+        elif indicator == "retrying_tasks":
             statement = statement.where(
                 Task.state == TaskState.READY, Task.attempts > 1,
                 Task.kind != "POLL_RESTORE", Task.error.is_not(None), Task.error != "",
+            )
+        else:
+            statement = statement.where(
+                Task.state.in_([TaskState.READY, TaskState.FAILED]),
+                Task.failure_count >= 3, Task.kind != "POLL_RESTORE",
+                Task.error.is_not(None), Task.error != "", Wave.status != "COMPLETED",
             )
         for task, wave_name, source_name in session.execute(
             statement.order_by(Task.created_at.desc()).limit(limit)
         ):
             rows.append({"occurred_at": task.created_at, "source": source_name,
                          "wave": wave_name, "type": task.kind, "state": task.state,
-                         "message": task.error or "Sem mensagem adicional.", "task_id": task.id})
+                         "message": task.error or "Sem mensagem adicional.", "task_id": task.id,
+                         "attempts": int(task.attempts or 0),
+                         "failure_count": int(task.failure_count or 0)})
     elif indicator == "failures_24h":
         statement = select(Event, Source.name, Wave.name).outerjoin(
             Source, Source.id == Event.source_id
@@ -7137,6 +7159,9 @@ def prometheus_metrics(session: Session = Depends(get_session)) -> Response:
         "# HELP raijin_retrying_tasks Number of tasks waiting for a retry.",
         "# TYPE raijin_retrying_tasks gauge",
         f"raijin_retrying_tasks {data['tasks']['retrying']}",
+        "# HELP raijin_repeated_failure_tasks Latest actionable tasks with at least three failed attempts.",
+        "# TYPE raijin_repeated_failure_tasks gauge",
+        f"raijin_repeated_failure_tasks {data['tasks']['repeated_failures']}",
         "# HELP raijin_stale_task_leases Number of running tasks whose lease expired.",
         "# TYPE raijin_stale_task_leases gauge",
         f"raijin_stale_task_leases {data['tasks']['stale_leases']}",
@@ -17421,6 +17446,7 @@ def list_tasks(limit: int = 100, state: TaskState | None = None,
         result.append({"id": task.id, "wave_id": task.wave_id, "wave_name": wave_name,
                        "source_id": source_id, "source_name": source_name,
                        "kind": task.kind, "state": task.state, "attempts": task.attempts,
+                       "failure_count": task.failure_count,
                        "available_at": task.available_at, "lease_expires_at": task.lease_expires_at,
                        "worker_id": task.worker_id, "error": task.error,
                        "wait_reason": wait_reason, "recoverable": recoverable})
@@ -17443,7 +17469,8 @@ def task_details(task_id: int, session: Session = Depends(get_session)) -> dict:
         "id": task.id, "kind": task.kind, "state": task.state,
         "source_id": source.id, "source_name": source.name,
         "wave_id": wave.id, "wave_name": wave.name,
-        "attempts": task.attempts, "worker_id": task.worker_id,
+        "attempts": task.attempts, "failure_count": task.failure_count,
+        "worker_id": task.worker_id,
         "available_at": task.available_at, "lease_expires_at": task.lease_expires_at,
         "created_at": task.created_at, "error": task.error,
     }
@@ -17575,6 +17602,7 @@ def fail_task(task_id: int, payload: TaskUpdate, session: Session = Depends(get_
     task.available_at = utcnow() + timedelta(seconds=payload.retry_after_seconds)
     task.lease_expires_at = None
     task.error = payload.error or "Worker reported failure"
+    task.failure_count = int(task.failure_count or 0) + 1
     record_event(session, "TASK_RETRY_QUEUED", f"Task {task.id} returned to queue: {task.error}", wave_id=task.wave_id)
     session.commit()
     return {"task_id": task.id, "state": task.state, "available_at": task.available_at}

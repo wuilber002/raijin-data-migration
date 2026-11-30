@@ -70,6 +70,14 @@ def test_wave_report_renders_persisted_operational_timeline():
     assert "renderWaveTimeline(data);renderWaveReportOverall(data)" in page
 
 
+def test_observability_links_repeated_failures_to_stable_task_evidence():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "data.tasks?.repeated_failures" in page
+    assert "showObservabilityDetails('repeated_failures')" in page
+    assert "api(`/api/task-details/${taskId}`)" in page
+    assert "openTaskEvidence(row.task_id,indicator)" in page
+
+
 def test_archive_probe_shows_candidate_total_and_bounded_eta_only_when_available():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "0 de ${fmt(j.target_objects)} candidato(s) iniciais" in page

@@ -1260,6 +1260,50 @@ def test_observability_details_uses_unambiguous_joins_for_task_and_object_eviden
     assert stalled["rows"][0]["message"] == "large.bin"
 
 
+def test_repeated_failure_indicator_excludes_polling_and_superseded_tasks():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        source = Source(name="repeated-failure", s3_bucket="source", aws_region="us-east-1",
+                        destination_bucket="destination")
+        session.add(source)
+        session.flush()
+        repeated = Wave(source_id=source.id, name="repeated", max_bytes=1,
+                        restore_days=1, restore_tier="BULK", status="RESTORED")
+        polling = Wave(source_id=source.id, name="polling", max_bytes=1,
+                       restore_days=1, restore_tier="BULK", status="RESTORING")
+        recovered = Wave(source_id=source.id, name="recovered", max_bytes=1,
+                         restore_days=1, restore_tier="BULK", status="RESTORED")
+        lease_recovered = Wave(source_id=source.id, name="lease-recovered", max_bytes=1,
+                               restore_days=1, restore_tier="BULK", status="RESTORED")
+        session.add_all([repeated, polling, recovered, lease_recovered])
+        session.flush()
+        session.add_all([
+            Task(wave_id=repeated.id, kind="TRANSFER_CONTINUOUS", state=TaskState.READY,
+                 attempts=3, failure_count=3, error="transient failure"),
+            Task(wave_id=polling.id, kind="POLL_RESTORE", state=TaskState.READY,
+                 attempts=30, failure_count=30, error="last poll failed"),
+            Task(wave_id=recovered.id, kind="TRANSFER_CONTINUOUS", state=TaskState.FAILED,
+                 attempts=4, failure_count=4, error="old failure"),
+            Task(wave_id=lease_recovered.id, kind="TRANSFER_CONTINUOUS", state=TaskState.READY,
+                 attempts=8, failure_count=1, error="only one failure"),
+        ])
+        session.flush()
+        session.add(Task(wave_id=recovered.id, kind="VERIFY_WAVE", state=TaskState.READY,
+                         attempts=0, error=None))
+        session.commit()
+
+        data = main.observability(session=session)
+        details = main.observability_details("repeated_failures", session=session)
+        assert data["tasks"]["repeated_failures"] == 1
+        assert len(details["rows"]) == 1
+        assert details["rows"][0]["wave"] == "repeated"
+        assert details["rows"][0]["attempts"] == 3
+        assert details["rows"][0]["failure_count"] == 3
+
+
 def test_real_aws_clients_use_refreshable_assume_role_credentials():
     worker = Path("app/real_worker.py").read_text(encoding="utf-8")
     function = worker[worker.index("def aws_clients("):worker.index("\n\ndef worker_can_reclaim_lease")]
@@ -3414,13 +3458,14 @@ def test_source_creation_and_update_require_the_connection_region():
 def test_prometheus_contract_contains_safe_operational_metrics(monkeypatch):
     class Data:
         def __getitem__(self, key):
-            return {"tasks": {"failed": 2, "retrying": 3, "stale_leases": 4}, "transfers": {"active_multipart_checkpoints": 5, "stalled": 6}, "events": {"failures_last_24h": 7}, "planning": {"restore_submission_deadline_missed": 10}, "restore_expiry": {"at_risk": 9, "waves": []}, "disk": {"free_bytes": 8}}[key]
+            return {"tasks": {"failed": 2, "retrying": 3, "repeated_failures": 11, "stale_leases": 4}, "transfers": {"active_multipart_checkpoints": 5, "stalled": 6}, "events": {"failures_last_24h": 7}, "planning": {"restore_submission_deadline_missed": 10}, "restore_expiry": {"at_risk": 9, "waves": []}, "disk": {"free_bytes": 8}}[key]
 
     monkeypatch.setattr("app.main.observability", lambda _session: Data())
     response = prometheus_metrics(object())
     assert response.media_type.startswith("text/plain")
     assert "raijin_failed_tasks 2" in response.body.decode()
     body = response.body.decode()
+    assert "raijin_repeated_failure_tasks 11" in body
     assert "raijin_active_multipart_checkpoints 5" in body
     assert "raijin_stale_task_leases 4" in body
     assert "raijin_stalled_transfers 6" in body
@@ -3854,6 +3899,33 @@ def test_permanent_task_failure_incident_aggregates_identical_burst():
         assert len(incidents) == 1
         assert "repeated 2 task failures" in incidents[0].message
         assert first.state == second.state == TaskState.FAILED
+        assert first.failure_count == second.failure_count == 1
+
+
+def test_retry_failure_counter_tracks_failures_not_claims_or_graceful_release():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        source = Source(name="retry-counter", s3_bucket="source", aws_region="us-east-1",
+                        destination_bucket="destination")
+        session.add(source)
+        session.flush()
+        wave = Wave(source_id=source.id, name="retry-counter", max_bytes=1,
+                    restore_days=1, restore_tier="BULK")
+        session.add(wave)
+        session.flush()
+        task = Task(wave_id=wave.id, kind="TRANSFER_CONTINUOUS", state=TaskState.RUNNING,
+                    attempts=8)
+        session.add(task)
+        session.commit()
+
+        real_worker.retry(session, task, "transient error", seconds=1)
+        assert task.failure_count == 1
+        assert task.attempts == 8
+        real_worker.release_task_for_graceful_shutdown(session, task, "shutdown")
+        assert task.failure_count == 1
+        real_worker.retry(session, task, "another error", seconds=1)
+        assert task.failure_count == 2
 
 
 def test_dynamic_planner_uses_scalar_boundaries_and_assigns_every_object_once():

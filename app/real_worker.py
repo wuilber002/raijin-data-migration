@@ -1267,6 +1267,7 @@ def retry(session, task: Task, error: Exception | str, seconds: int | None = Non
     task.available_at = utcnow() + timedelta(seconds=delay)
     classification = retry_classification(task, error)
     task.error = str(error)[:8000]
+    task.failure_count = int(task.failure_count or 0) + 1
     if task.kind == "TRANSFER_CONTINUOUS":
         wave = session.get(Wave, task.wave_id)
         # A retry remains a transfer in progress.  Reverting to RESTORED made
@@ -1306,6 +1307,7 @@ def release_task_for_graceful_shutdown(session, task: Task, message: str) -> Non
 def fail_permanently(session, task: Task, error: str) -> None:
     """End a task that cannot succeed without an operator correction."""
     task.state, task.lease_expires_at, task.error = TaskState.FAILED, None, error[:8000]
+    task.failure_count = int(task.failure_count or 0) + 1
     wave = session.get(Wave, task.wave_id)
     # A Batch job may have been accepted by AWS even when a later, local
     # polling/report-processing step fails. Persist that distinction on the
