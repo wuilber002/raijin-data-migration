@@ -550,7 +550,7 @@ class Source(Base):
     # The data origin is operational evidence, not presentation-only state.
     # A later controlled rediscovery advances the generation without erasing
     # the prior inventory or the migration history attached to it.
-    last_discovery_mode: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    last_discovery_mode: Mapped[str | None] = mapped_column(String(64), nullable=True)
     discovery_generation: Mapped[int] = mapped_column(Integer, default=0)
     # Legacy database name retained for a zero-downtime schema transition.
     # For sources this timestamp now means "deactivated at": deactivation
@@ -1305,7 +1305,7 @@ class DiscoveryJob(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     source_id: Mapped[int] = mapped_column(ForeignKey("sources.id"), index=True)
-    mode: Mapped[str] = mapped_column(String(32), default="REMOTE_LIST")
+    mode: Mapped[str] = mapped_column(String(64), default="REMOTE_LIST")
     inventory_manifest_uri: Mapped[str | None] = mapped_column(String(4096), nullable=True)
     inventory_file_index: Mapped[int] = mapped_column(Integer, default=0)
     inventory_rows_completed: Mapped[int] = mapped_column(BigInteger, default=0)

@@ -734,6 +734,13 @@ def test_aws_connection_profiles_are_editable_from_settings():
     assert 'form="aws-connection-roles-form"' in page
 
 
+def test_intelligent_tiering_probe_shows_job_or_error_inside_permissions_modal():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert 'data-discovery-job-id="${escape(result.job_id)}"' in page
+    assert 'Não foi possível iniciar: ${error.message}' in page
+    assert 'Job #${result.job_id} criado na fila de discovery.' in page
+
+
 def test_only_active_connection_secrets_are_disabled_and_archived_ones_can_be_reused():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "activeBySecret" in page

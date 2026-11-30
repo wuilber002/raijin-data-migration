@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 9
+PRODUCTION_SCHEMA_VERSION = 10
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -20,6 +20,7 @@ MIGRATION_DESCRIPTIONS = {
     7: "Store S3 Intelligent-Tiering archive access status",
     8: "Store latest sanitized AWS permission report per migration project",
     9: "Add AWS connection regional profiles and persisted role configuration",
+    10: "Allow discovery job modes longer than 32 characters",
 }
 
 
@@ -232,6 +233,26 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 "checksum": migration_checksum(9, MIGRATION_DESCRIPTIONS[9]),
             })
             revision = 9
+        # The Intelligent-Tiering HeadObject probe uses a 33-character mode.
+        # Widen the existing PostgreSQL columns before the first job is queued.
+        if revision < 10:
+            if connection.dialect.name == "postgresql":
+                for table_name, column_name in (
+                    ("discovery_jobs", "mode"),
+                    ("sources", "last_discovery_mode"),
+                ):
+                    if (connection.dialect.has_table(connection, table_name)
+                            and column_name in {column["name"] for column in inspect(connection).get_columns(table_name)}):
+                        connection.execute(text(
+                            f"ALTER TABLE {table_name} ALTER COLUMN {column_name} TYPE VARCHAR(64)"
+                        ))
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (10, :description, :checksum)"
+            ), {
+                "description": MIGRATION_DESCRIPTIONS[10],
+                "checksum": migration_checksum(10, MIGRATION_DESCRIPTIONS[10]),
+            })
+            revision = 10
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:
