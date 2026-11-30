@@ -220,7 +220,7 @@ def test_update_check_keeps_a_stable_busy_indicator_until_the_host_finishes():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "updateCheckInProgress" in script
     assert 'data-console-i18n="Verificando"' in script
-    assert "const priorUpdatedAt = latestUpdateState?.updated_at || \"\"" in script
+    assert "await waitForUpdateCheck(accepted.request_id)" in script
     assert "console-update-check-progress" in page
     assert "console-update-check-spinner" in page
 
@@ -401,9 +401,10 @@ def test_selective_update_keeps_console_session_active_in_final_modal():
 
 def test_update_check_waits_for_host_agent_result_before_clearing_spinner():
     script = (ROOT / "app/static/console-auth-ui.js").read_text(encoding="utf-8")
-    assert "const priorUpdatedAt = latestUpdateState?.updated_at || \"\"" in script
-    assert "attempt < 60" in script
-    assert "window.setTimeout(resolve, 500)" in script
+    assert "state.request_id !== requestId || state.pending" in script
+    assert "await waitForUpdateCheck(accepted.request_id)" in script
+    assert "updateCheckInProgress = false" in script
+    assert "window.setTimeout(resolve, 500)" not in script
 
 
 def test_update_state_keeps_request_processing_file_visible_to_console():
