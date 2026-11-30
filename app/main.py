@@ -1320,6 +1320,8 @@ class DiscoveryJob(Base):
     # may observe every object while inserting zero new inventory rows.
     checkpoint_pages_completed: Mapped[int] = mapped_column(Integer, default=0)
     checkpoint_objects_observed: Mapped[int] = mapped_column(BigInteger, default=0)
+    checkpoint_bytes_observed: Mapped[int] = mapped_column(BigInteger, default=0)
+    checkpoint_prefix: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     checkpoint_recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_rediscovery: Mapped[bool] = mapped_column(default=False)
     justification: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -2986,6 +2988,8 @@ def create_schema() -> None:
             "inventory_rows_completed": "BIGINT NOT NULL DEFAULT 0",
             "checkpoint_pages_completed": "INTEGER NOT NULL DEFAULT 0",
             "checkpoint_objects_observed": "BIGINT NOT NULL DEFAULT 0",
+            "checkpoint_bytes_observed": "BIGINT NOT NULL DEFAULT 0",
+            "checkpoint_prefix": "VARCHAR(1024)",
             "checkpoint_recorded_at": "TIMESTAMP WITH TIME ZONE",
             "is_rediscovery": "BOOLEAN NOT NULL DEFAULT FALSE",
             "justification": "TEXT",
@@ -6181,7 +6185,7 @@ def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
         "tasks.json": diagnostic_rows(session, Task,
             ("id", "wave_id", "kind", "state", "attempts", "error", "available_at", "lease_expires_at", "created_at")),
         "discovery-jobs.json": diagnostic_rows(session, DiscoveryJob,
-            ("id", "source_id", "mode", "state", "attempts", "checkpoint_pages_completed", "checkpoint_objects_observed", "error", "created_at", "completed_at")),
+            ("id", "source_id", "mode", "state", "attempts", "checkpoint_pages_completed", "checkpoint_objects_observed", "checkpoint_bytes_observed", "checkpoint_prefix", "error", "created_at", "completed_at")),
         "transfer-queue.json": diagnostic_rows(session, TransferQueueItem,
             ("id", "project_id", "source_id", "wave_id", "object_id", "size_bytes", "state", "attempts", "priority_score", "priority_band", "retry_at", "lease_expires_at", "decision_reason", "priority_details_json", "created_at", "updated_at")),
         "transfer-failures.json": diagnostic_transfer_failures(session),
@@ -13182,6 +13186,9 @@ def discovery_queue(limit: int = 5, project_id: int | None = None,
         # here: on a rediscovery they can legitimately stay at zero.
         "pages_completed": job.checkpoint_pages_completed,
         "objects_observed": job.checkpoint_objects_observed,
+        "bytes_observed": job.checkpoint_bytes_observed,
+        "current_prefix": job.checkpoint_prefix,
+        "objects_per_second": round(int(job.checkpoint_objects_observed or 0) / max(1, elapsed(job)), 2) if job.checkpoint_recorded_at else None,
         "checkpoint_recorded_at": job.checkpoint_recorded_at,
         "elapsed_seconds": elapsed(job),
         "history": [summary(entry) for entry in reversed(history_by_source.get(source.id, []))],

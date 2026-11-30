@@ -1381,6 +1381,7 @@ def enrich_intelligent_tiering_archive_status(session, source: Source, settings,
         status = normalized_archive_status(response.get("ArchiveStatus"))
         target.archive_status = status or "DIRECT_ACCESS"
         job.checkpoint_objects_observed = int(job.checkpoint_objects_observed or 0) + 1
+        job.checkpoint_bytes_observed = int(job.checkpoint_bytes_observed or 0) + int(target.size_bytes or 0)
         job.checkpoint_recorded_at = utcnow()
         if status in {"ARCHIVE_ACCESS", "DEEP_ARCHIVE_ACCESS"}:
             job.state, job.lease_expires_at, job.completed_at = TaskState.SUCCEEDED, None, utcnow()
@@ -1493,6 +1494,7 @@ def import_s3_inventory_manifest(session, source: Source, settings, job: Discove
             # this durable chunk.  It must be recorded before clearing the
             # buffer so a resumed job never reports the source-wide total.
             job.checkpoint_objects_observed += len(pending)
+            job.checkpoint_bytes_observed += sum(int(item["size_bytes"]) for item in pending)
             job.checkpoint_recorded_at = utcnow()
             job.lease_expires_at = utcnow() + timedelta(seconds=max(settings.task_lease_seconds, 300))
             session.commit()
@@ -1567,6 +1569,7 @@ def remote_discover(session, source: Source, settings, job: DiscoveryJob | None 
     pending_rows: list[dict] = []
     pending_pages = 0
     pending_token = continuation_token
+    pending_prefix = None
     next_request_at = 0.0
     connection = source.aws_connection
     request_interval = 1.0 / max(1, int(getattr(connection, "discovery_requests_per_second", 10) or 10))
@@ -1592,6 +1595,8 @@ def remote_discover(session, source: Source, settings, job: DiscoveryJob | None 
         if job:
             job.checkpoint_pages_completed += pending_pages
             job.checkpoint_objects_observed += len(pending_rows)
+            job.checkpoint_bytes_observed += sum(int(item["size_bytes"]) for item in pending_rows)
+            job.checkpoint_prefix = pending_prefix
             job.checkpoint_recorded_at = utcnow()
             job.lease_expires_at = utcnow() + timedelta(seconds=max(settings.task_lease_seconds, 300))
         session.commit()
@@ -1599,7 +1604,8 @@ def remote_discover(session, source: Source, settings, job: DiscoveryJob | None 
         pending_pages = 0
 
     while prefix_index < len(prefixes):
-        request = {"Bucket": source.s3_bucket, "Prefix": prefixes[prefix_index], "MaxKeys": DISCOVERY_MAX_KEYS}
+        current_prefix = prefixes[prefix_index]
+        request = {"Bucket": source.s3_bucket, "Prefix": current_prefix, "MaxKeys": DISCOVERY_MAX_KEYS}
         if continuation_token:
             request["ContinuationToken"] = continuation_token
         throttle_attempt = 0
@@ -1632,6 +1638,7 @@ def remote_discover(session, source: Source, settings, job: DiscoveryJob | None 
             "state": ObjectState.DISCOVERED,
         } for item in items)
         pending_pages += 1
+        pending_prefix = current_prefix
         continuation_token = page.get("NextContinuationToken")
         if not continuation_token:
             prefix_index += 1

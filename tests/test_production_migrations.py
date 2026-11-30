@@ -111,6 +111,30 @@ def test_v7_adds_intelligent_tiering_archive_status_to_existing_objects_table():
         assert "archive_status" in columns
 
 
+def test_v11_adds_discovery_progress_to_existing_jobs_without_losing_rows():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    with engine.begin() as connection:
+        connection.execute(text(
+            "CREATE TABLE raijin_schema_revisions ("
+            "version INTEGER PRIMARY KEY, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, description TEXT NOT NULL, checksum VARCHAR(64))"
+        ))
+        connection.execute(text("CREATE TABLE discovery_jobs (id INTEGER PRIMARY KEY, state VARCHAR(16))"))
+        connection.execute(text("INSERT INTO discovery_jobs (id, state) VALUES (87, 'SUCCEEDED')"))
+        for version in range(1, 11):
+            connection.execute(text(
+                "INSERT INTO raijin_schema_revisions (version, description, checksum) "
+                "VALUES (:version, :description, :checksum)"
+            ), {"version": version, "description": MIGRATION_DESCRIPTIONS[version],
+                "checksum": migration_checksum(version, MIGRATION_DESCRIPTIONS[version])})
+    assert migrate(engine, MetaData()) == PRODUCTION_SCHEMA_VERSION
+    with engine.connect() as connection:
+        columns = {column["name"] for column in connection.dialect.get_columns(connection, "discovery_jobs")}
+        assert {"checkpoint_bytes_observed", "checkpoint_prefix"} <= columns
+        assert connection.execute(text(
+            "SELECT state, checkpoint_bytes_observed, checkpoint_prefix FROM discovery_jobs WHERE id = 87"
+        )).one() == ("SUCCEEDED", 0, None)
+
+
 def test_newer_production_schema_is_rejected():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     metadata = MetaData()

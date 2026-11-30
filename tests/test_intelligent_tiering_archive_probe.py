@@ -127,6 +127,7 @@ def test_real_discovery_entrypoint_persists_headobject_archive_evidence(tmp_path
         job = session.get(main.DiscoveryJob, 86)
         assert job.state == main.TaskState.SUCCEEDED
         assert job.checkpoint_objects_observed == 1
+        assert job.checkpoint_bytes_observed == 42
         assert calls == [{"Bucket": "general-prd-misc", "Key": "archived-object"}]
 
 

@@ -2603,7 +2603,7 @@ def test_cooperative_preemption_targets_lowest_remaining_raiju_and_honors_cooldo
 
 def test_remote_discovery_has_a_durable_observable_queue_and_adaptive_throttle():
     columns = DiscoveryJob.__table__.columns
-    assert {"source_id", "state", "available_at", "lease_expires_at", "attempts", "error", "completed_at", "checkpoint_pages_completed", "checkpoint_objects_observed", "checkpoint_recorded_at"} <= set(columns.keys())
+    assert {"source_id", "state", "available_at", "lease_expires_at", "attempts", "error", "completed_at", "checkpoint_pages_completed", "checkpoint_objects_observed", "checkpoint_bytes_observed", "checkpoint_prefix", "checkpoint_recorded_at"} <= set(columns.keys())
     worker = Path("app/real_worker.py").read_text(encoding="utf-8")
     assert "def claim_discovery_job" in worker
     assert "DISCOVERY_REQUEST_INTERVAL_SECONDS = 0.1" in worker
@@ -2618,6 +2618,8 @@ def test_remote_discovery_has_a_durable_observable_queue_and_adaptive_throttle()
     assert "Remote discovery cannot replace or merge an existing inventory" in app_source
     assert '"objects_observed": job.checkpoint_objects_observed' in app_source
     assert '"pages_completed": job.checkpoint_pages_completed' in app_source
+    assert '"bytes_observed": job.checkpoint_bytes_observed' in app_source
+    assert '"current_prefix": job.checkpoint_prefix' in app_source
     assert '"checkpoint_recorded_at": job.checkpoint_recorded_at' in app_source
 
 
