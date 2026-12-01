@@ -7988,17 +7988,6 @@ def test_multi_source_project_reuses_connection_across_regions_and_isolates_same
             )
 
 
-def test_schema_upgrade_adds_source_project_column_before_lane_backfill():
-    """A legacy PostgreSQL table must be altered before its column is read."""
-    import inspect as python_inspect
-    import app.main as main
-
-    migration = python_inspect.getsource(main.create_schema)
-    add_source_columns = migration.index("for column, sql_type in source_columns.items()")
-    lane_backfill = migration.index("UPDATE transfer_queue_items")
-    assert add_source_columns < lane_backfill
-
-
 def test_postgres_claims_lock_only_non_nullable_task_and_discovery_tables():
     """PostgreSQL rejects an unqualified FOR UPDATE on an OUTER JOIN."""
     from sqlalchemy.dialects import postgresql

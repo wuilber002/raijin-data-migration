@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 17
+PRODUCTION_SCHEMA_VERSION = 18
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -28,6 +28,7 @@ MIGRATION_DESCRIPTIONS = {
     15: "Preserve immutable AWS permission report snapshots per validation execution",
     16: "Preserve failed import wave evidence and idempotent successor pipeline recovery",
     17: "Cache completed source inventory counts and storage-class totals for bounded console reads",
+    18: "Run legacy destination routing and transfer project backfills once before API startup",
 }
 
 
@@ -368,6 +369,51 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 "checksum": migration_checksum(17, MIGRATION_DESCRIPTIONS[17]),
             })
             revision = 17
+        if revision < 18:
+            # These data repairs used to scan the largest runtime tables on
+            # every API boot, exceeding its health deadline on cold storage.
+            # The explicit migrator runs before that deadline starts and the
+            # revision is committed atomically with the repairs.
+            if connection.dialect.has_table(connection, "objects"):
+                columns = {column["name"] for column in inspect(connection).get_columns("objects")}
+                if "object_key" in columns:
+                    if "destination_object_key" not in columns:
+                        connection.execute(text(
+                            "ALTER TABLE objects ADD COLUMN destination_object_key VARCHAR(2048) NOT NULL DEFAULT ''"
+                        ))
+                    connection.execute(text(
+                        "UPDATE objects SET destination_object_key = object_key "
+                        "WHERE destination_object_key IS NULL OR destination_object_key = ''"
+                    ))
+            if (connection.dialect.has_table(connection, "sources")
+                    and connection.dialect.has_table(connection, "transfer_queue_items")):
+                source_columns = {column["name"] for column in inspect(connection).get_columns("sources")}
+                lane_columns = {column["name"] for column in inspect(connection).get_columns("transfer_queue_items")}
+                if "source_id" in lane_columns:
+                    if "migration_project_id" not in source_columns:
+                        connection.execute(text("ALTER TABLE sources ADD COLUMN migration_project_id BIGINT"))
+                    if "project_id" not in lane_columns:
+                        connection.execute(text("ALTER TABLE transfer_queue_items ADD COLUMN project_id BIGINT"))
+                    connection.execute(text("""
+                        UPDATE transfer_queue_items
+                        SET project_id = (
+                            SELECT migration_project_id FROM sources
+                            WHERE sources.id = transfer_queue_items.source_id
+                        )
+                        WHERE project_id IS NULL AND EXISTS (
+                            SELECT 1 FROM sources
+                            WHERE sources.id = transfer_queue_items.source_id
+                              AND sources.migration_project_id IS NOT NULL
+                        )
+                    """))
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) "
+                "VALUES (18, :description, :checksum)"
+            ), {
+                "description": MIGRATION_DESCRIPTIONS[18],
+                "checksum": migration_checksum(18, MIGRATION_DESCRIPTIONS[18]),
+            })
+            revision = 18
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

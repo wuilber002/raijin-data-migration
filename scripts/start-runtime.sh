@@ -128,12 +128,14 @@ fi
 
 # Raijin has one production runtime. separado is a separate provider project and
 # is never started by this launcher.
+    echo "Applying database migrations before API startup; legacy data repairs may take several minutes."
     podman run --rm --network "$network" \
  \
       -e DATABASE_URL=postgresql+psycopg://migration@postgres:5432/migration \
       -e POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password \
       -v "$secret_root/postgres_password:/run/secrets/postgres_password:ro,z" \
       "$image" env PYTHONPATH=/app python3 scripts/migrate-production.py
+    echo "Database migrations completed; starting requested runtime components."
     if [[ "$runtime_component" == full || "$runtime_component" == web ]]; then
       podman run -d --name raijin-app --replace --restart unless-stopped \
       --network "$network" -p "$RAIJIN_WEB_BIND_PUBLISH" \

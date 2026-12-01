@@ -2901,13 +2901,8 @@ def create_schema() -> None:
         for column, sql_type in expected_columns.items():
             if column not in existing_columns:
                 connection.execute(text(f"ALTER TABLE objects ADD COLUMN {column} {sql_type}"))
-        # Existing records were transferred under identity routing. Persist
-        # that exact historical destination before any future route exists.
-        connection.execute(text("""
-            UPDATE objects
-            SET destination_object_key = object_key
-            WHERE destination_object_key IS NULL OR destination_object_key = ''
-        """))
+        # Legacy destination routing is backfilled once by migration v18,
+        # before the runtime starts the API health-check deadline.
         for column, sql_type in runtime_columns.items():
             if column not in existing_runtime_columns:
                 connection.execute(text(f"ALTER TABLE runtime_settings ADD COLUMN {column} {sql_type}"))
@@ -2943,22 +2938,7 @@ def create_schema() -> None:
         for column, sql_type in lane_columns.items():
             if column not in existing_lane_columns:
                 connection.execute(text(f"ALTER TABLE transfer_queue_items ADD COLUMN {column} {sql_type}"))
-        # Project adoption is prohibited once inventory or a wave exists, so
-        # this is both a safe historical backfill and a guard for databases
-        # upgraded between the routing and global-lane releases.
-        connection.execute(text("""
-            UPDATE transfer_queue_items
-            SET project_id = (
-                SELECT migration_project_id FROM sources
-                WHERE sources.id = transfer_queue_items.source_id
-            )
-            WHERE project_id IS NULL
-              AND EXISTS (
-                  SELECT 1 FROM sources
-                  WHERE sources.id = transfer_queue_items.source_id
-                    AND sources.migration_project_id IS NOT NULL
-              )
-        """))
+        # Legacy queue project ownership is also repaired once in v18.
         for column, sql_type in {
             "observed_lane_mbps": "DOUBLE PRECISION NOT NULL DEFAULT 0",
             "observed_per_raiju_mbps": "DOUBLE PRECISION NOT NULL DEFAULT 0",

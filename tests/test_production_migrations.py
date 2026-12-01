@@ -1,7 +1,8 @@
 import json
 from pathlib import Path
 
-from sqlalchemy import Column, Integer, MetaData, Table, create_engine, text
+import pytest
+from sqlalchemy import Column, Integer, MetaData, Table, create_engine, event, text
 
 from app.main import Base
 from app.production_migrations import (
@@ -273,6 +274,49 @@ def test_v14_adds_sparse_oci_findings_without_inventing_historical_matches():
             "SELECT destination_validation_status, destination_observation_at FROM sources WHERE id = 5"
         )).one() == ("VALID", None)
         assert connection.dialect.has_table(connection, "destination_validation_findings")
+
+
+@pytest.mark.parametrize("legacy_columns", [False, True])
+def test_v18_repairs_legacy_routing_once_without_overwriting_existing_routes(legacy_columns):
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    with engine.begin() as connection:
+        connection.execute(text(
+            "CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY, "
+            "description TEXT NOT NULL, checksum TEXT)"
+        ))
+        for version in range(1, 18):
+            description = MIGRATION_DESCRIPTIONS[version]
+            connection.execute(text(
+                "INSERT INTO raijin_schema_revisions VALUES (:version, :description, :checksum)"
+            ), dict(version=version, description=description, checksum=migration_checksum(version, description)))
+        source_project = "" if legacy_columns else ", migration_project_id BIGINT"
+        destination = "" if legacy_columns else ", destination_object_key TEXT"
+        queue_project = "" if legacy_columns else ", project_id BIGINT"
+        connection.execute(text(f"CREATE TABLE sources (id INTEGER PRIMARY KEY{source_project})"))
+        connection.execute(text(f"CREATE TABLE objects (id INTEGER PRIMARY KEY, object_key TEXT{destination})"))
+        connection.execute(text(f"CREATE TABLE transfer_queue_items (id INTEGER PRIMARY KEY, source_id INTEGER{queue_project})"))
+        if legacy_columns:
+            connection.execute(text("INSERT INTO sources VALUES (1)"))
+            connection.execute(text("INSERT INTO objects VALUES (1, 'original')"))
+            connection.execute(text("INSERT INTO transfer_queue_items VALUES (1, 1)"))
+        else:
+            connection.execute(text("INSERT INTO sources VALUES (1, 7), (2, NULL)"))
+            connection.execute(text("INSERT INTO objects VALUES (1, 'original', ''), (2, 'second', NULL), (3, 'third', 'routed/third')"))
+            connection.execute(text("INSERT INTO transfer_queue_items VALUES (1, 1, NULL), (2, 1, 9), (3, 2, NULL)"))
+    assert migrate(engine, MetaData()) == PRODUCTION_SCHEMA_VERSION
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT destination_object_key FROM objects WHERE id=1")).scalar_one() == "original"
+        project = connection.execute(text("SELECT project_id FROM transfer_queue_items WHERE id=1")).scalar_one()
+        assert project == (None if legacy_columns else 7)
+        if not legacy_columns:
+            assert connection.execute(text("SELECT destination_object_key FROM objects WHERE id=2")).scalar_one() == "second"
+            assert connection.execute(text("SELECT destination_object_key FROM objects WHERE id=3")).scalar_one() == "routed/third"
+            assert connection.execute(text("SELECT project_id FROM transfer_queue_items WHERE id=2")).scalar_one() == 9
+            assert connection.execute(text("SELECT project_id FROM transfer_queue_items WHERE id=3")).scalar_one() is None
+    statements = []
+    event.listen(engine, "before_cursor_execute", lambda _c, _cursor, statement, *_args: statements.append(statement))
+    assert migrate(engine, MetaData()) == PRODUCTION_SCHEMA_VERSION
+    assert not any("UPDATE objects" in sql or "UPDATE transfer_queue_items" in sql for sql in statements)
 
 
 def test_newer_production_schema_is_rejected():
