@@ -2508,3 +2508,20 @@ def test_wave_list_shows_persisted_heads_before_expensive_progress_aggregation()
     assert "api(`${path}/heads`,{signal:controller.signal})" in page
     assert "Ondas identificadas. Carregando totais e progresso" in page
     assert "const planned=(waveRenderedRows||[]).filter(w=>w.status==='PLANNED')" in page
+
+
+def test_lightweight_wave_rows_keep_all_actions_without_loading_totals():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    compact = page[page.index("function renderWaveHeads("):page.index("async function loadWaves()")]
+    assert '${waveActionButtons(wave)}' in compact
+    assert 'class="wave-status-cell"' in compact
+    assert 'data-wave-status="${escape(wave.status)}"' in compact
+    assert 'class="help status-help"' in compact
+    assert 'window.raijinDecorateWaveTable?.();' in compact
+    assert "const statusCell=row.querySelector('.wave-status-cell')||cells[2]" in page
+    assert "row?.dataset.waveStatus||row?.querySelector('.wave-status-cell')?.textContent" in page
+    assert '${waveActionButtons(x)}' in page
+    assert "button.disabled=!costEstimationEnabled" in page
+    assert "Estimativa de custos desativada nas configurações." in page
+    assert "if(largeInventory){waveRenderedRows=heads;waveRenderedKey=renderKey}" in page
+    assert "if(largeInventory)throw error" in page
