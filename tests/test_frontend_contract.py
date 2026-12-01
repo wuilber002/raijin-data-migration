@@ -2043,6 +2043,8 @@ def test_dynamic_wave_creation_acknowledges_request_without_blocking_wave_list()
     assert "renderPendingDynamicPipeline" not in page
     assert "dynamic-wave-size" in page
     assert "max_bytes:maxBytes" in handler
+    assert "/waves/dynamic-preview" not in handler
+    assert "O inventário da origem registra" in handler
     assert "/pipeline-history" in page
     assert ".wave-create-busy::before" in page
 

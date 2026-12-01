@@ -1399,6 +1399,11 @@ previewDynamicWaves=async function(){
   if(!sourceId){target.textContent='Selecione uma origem para calcular a previsão.';return}
   if(!restoreDays){target.textContent='Informe uma retenção válida.';return}
   if(!maxBytes){target.textContent='Informe um tamanho máximo válido, até 10 TB por wave.';return}
+  const source=sources.find(item=>String(item.id)===sourceId);
+  if(Number(source?.discovery_objects_inserted||0)>100000){
+    target.textContent='Inventário grande: a previsão detalhada é calculada pelo controlador após a confirmação. A criação não depende dessa prévia.';
+    return;
+  }
   try{
     target.textContent='Calculando previsão por objeto…';
     const d=await api(`/api/sources/${sourceId}/waves/dynamic-preview?restore_days=${restoreDays}&restore_tier=${$('#dynamic-restore-tier').value}&storage_class=${encodeURIComponent(storageClassValue())}&max_bytes=${maxBytes}`);
@@ -1417,18 +1422,18 @@ async function submitDynamicWaves(){
   let submitting=false;
   try{
     const selectedClass=storageClassValue(),tier=$('#dynamic-restore-tier').value;
-    const preview=await api(`/api/sources/${sourceId}/waves/dynamic-preview?restore_days=${restoreDays}&restore_tier=${tier}&storage_class=${encodeURIComponent(selectedClass)}&max_bytes=${maxBytes}`);
-    if(!preview.objects)return say('Não há objetos descobertos para essa seleção.',true);
-    if(!await ask(`Iniciar o pipeline contínuo para ${fmt(preview.objects)} objeto(s), com limite de ${bytes(maxBytes)} por wave? O horizonte inicial terá até ${fmt(preview.forecast.restore_horizon_waves)} wave(s).`,{confirmLabel:'Iniciar pipeline contínuo'}))return;
+    const source=sources.find(item=>String(item.id)===sourceId);
+    const inventoryHint=Number(source?.discovery_objects_inserted||0)>0?` O inventário da origem registra ${fmt(source.discovery_objects_inserted)} objeto(s); a seleção elegível será validada pelo servidor.`:'';
+    if(!await ask(`Iniciar o pipeline contínuo com limite de ${bytes(maxBytes)} por wave?${inventoryHint} O horizonte inicial terá até 2 waves.`,{confirmLabel:'Iniciar pipeline contínuo'}))return;
     if(String(selectedSource)!==sourceId)return;
     setDynamicWaveCreationBusy(true);submitting=true;
     const d=await api(`/api/sources/${sourceId}/waves/dynamic`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({restore_days:restoreDays,restore_tier:tier,storage_class:selectedClass,max_bytes:maxBytes})});
-    const source=sources.find(item=>String(item.id)===sourceId);if(source)source.pipeline_scheduled_restores=true;
+    if(source)source.pipeline_scheduled_restores=true;
     setDynamicWaveCreationBusy(false);submitting=false;
     $('#wave-creation-method').disabled=true;$('#wave-create-submit').disabled=true;
     $('#continuous-wave-creation-lock').classList.remove('hidden');
     showDynamicPipelineLaunchStatus(sourceId,`Pipeline #${d.pipeline_run_id} aceito. O controlador está materializando a primeira wave; você pode continuar navegando.`);
-    say(`Pipeline contínuo #${d.pipeline_run_id} aceito para ${fmt(d.objects)} objeto(s). Acompanhe as waves nesta página.`);
+    say(`Pipeline contínuo #${d.pipeline_run_id} aceito. Acompanhe a materialização das waves nesta página.`);
     const token=++dynamicPipelineWatchToken;
     void watchInitialDynamicPipelineWave(sourceId,d.pipeline_run_id,token);
     void loadSources().then(()=>Promise.all([loadSummary(),loadWaves(),loadPipelineHistory()])).catch(error=>say(`Atualização da tela: ${error.message}`,true));

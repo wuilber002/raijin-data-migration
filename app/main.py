@@ -16831,10 +16831,13 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
     settings = runtime_settings(session)
     selected_class = require_discovered_storage_class(session, source_id, payload.storage_class)
     target_transfer_seconds, reserve_seconds = automatic_dynamic_duration_limit(payload.restore_days)
-    matching_objects, matching_bytes = session.execute(select(
-        func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0)
-    ).where(*discovered_object_filters(source_id, payload.prefix, selected_class))).one()
-    if not matching_objects:
+    # Starting a pipeline must not scan and aggregate the entire inventory.
+    # On large sources that can exceed the HTTP timeout before the durable run
+    # exists. The controller counts and packs eligible objects asynchronously.
+    first_match = session.scalar(select(ObjectRecord.id).where(
+        *discovered_object_filters(source_id, payload.prefix, selected_class)
+    ).limit(1))
+    if first_match is None:
         raise HTTPException(status_code=409, detail="No discovered objects match this dynamic-wave selection")
     run = DynamicPipelineRun(
         source_id=source.id, planner_version="v4-adaptive-horizon",
@@ -16852,7 +16855,7 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
     )
     session.add(run); session.flush()
     record_event(session, "DYNAMIC_PIPELINE_STARTED",
-                 f"Dynamic pipeline run {run.id} scheduled with horizon {run.restore_horizon_waves} for {matching_objects} object(s) / {matching_bytes} byte(s). The controller will materialize the initial waves asynchronously.",
+                 f"Dynamic pipeline run {run.id} scheduled with horizon {run.restore_horizon_waves}. The controller will materialize eligible objects asynchronously.",
                  source_id=source.id)
     session.commit()
     # Packing and assigning an initial horizon can touch hundreds of
@@ -16861,8 +16864,8 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
     # misleading "creating" state for minutes and risks a reverse-proxy
     # timeout.  The durable run is enough for the controller to pick it up
     # on its next cycle.
-    return {"waves": 0, "objects": matching_objects,
-            "bytes": matching_bytes, "scheduled_restores": True,
+    return {"waves": 0, "objects": None,
+            "bytes": None, "scheduled_restores": True,
             "historical_samples": run.historical_samples, "pipeline_run_id": run.id,
             "names": [], "materialization": "SCHEDULED"}
 

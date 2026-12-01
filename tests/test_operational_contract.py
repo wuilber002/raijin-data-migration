@@ -4732,7 +4732,8 @@ def test_dynamic_planner_uses_scalar_boundaries_and_assigns_every_object_once():
             ),
             session,
         )
-        assert response["objects"] == 37
+        assert response["objects"] is None
+        assert response["bytes"] is None
         assert response["waves"] == 0
         assert response["materialization"] == "SCHEDULED"
         assert session.scalar(select(ObjectRecord.id).where(
