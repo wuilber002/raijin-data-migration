@@ -11627,16 +11627,17 @@ def migration_project_executive_summary(project_id: int,
     source_ids = [source.id for source in sources]
     totals: dict[int, dict] = {}
     tiers: dict[int, set[str]] = {}
+    # Destination reconciliation confirms pre-existing copies without marking
+    # them as Raijin transfers. They still count toward OCI delivery coverage.
+    confirmed_in_oci = ObjectRecord.state.in_([
+        ObjectState.TRANSFERRED, ObjectState.VERIFIED, ObjectState.PRESENT_IN_DESTINATION,
+    ])
     if source_ids:
         rows = session.execute(select(
             ObjectRecord.source_id, ObjectRecord.storage_class,
             func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state.in_([
-                ObjectState.TRANSFERRED, ObjectState.VERIFIED,
-            ]), 1), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state.in_([
-                ObjectState.TRANSFERRED, ObjectState.VERIFIED,
-            ]), ObjectRecord.size_bytes), else_=0)), 0),
+            func.coalesce(func.sum(case((confirmed_in_oci, 1), else_=0)), 0),
+            func.coalesce(func.sum(case((confirmed_in_oci, ObjectRecord.size_bytes), else_=0)), 0),
         ).where(
             ObjectRecord.source_id.in_(source_ids), ObjectRecord.is_current_revision.is_(True)
         ).group_by(ObjectRecord.source_id, ObjectRecord.storage_class)).all()

@@ -1337,6 +1337,51 @@ def test_project_executive_summary_reports_inventory_and_delivered_oci_evidence(
         assert changed["total_copied_percentage"] == 100.0
 
 
+@pytest.mark.parametrize("present_bytes,pending_bytes", [(42, 0), (10, 90), (0, 100)])
+def test_project_executive_summary_includes_confirmed_preexisting_oci_objects(present_bytes, pending_bytes):
+    import csv
+    from io import StringIO
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        project = MigrationProject(name="Preexisting executive")
+        source = Source(name="preexisting", s3_bucket="source", aws_region="us-east-1",
+                        destination_bucket="destination", migration_project=project,
+                        status="DISCOVERED",
+                        destination_validation_status="DIFFERENT" if pending_bytes else "VALID")
+        session.add(source)
+        session.flush()
+        if present_bytes:
+            session.add(ObjectRecord(
+                source_id=source.id, object_key="confirmed", size_bytes=present_bytes,
+                state=ObjectState.PRESENT_IN_DESTINATION,
+                delivery_integrity_status="OCI_PREEXISTING",
+                delivery_integrity_verified_at=main.utcnow(),
+            ))
+        if pending_bytes:
+            session.add(ObjectRecord(source_id=source.id, object_key="missing",
+                                     size_bytes=pending_bytes, state=ObjectState.DISCOVERED))
+        session.add(ObjectRecord(
+            source_id=source.id, object_key="historical", size_bytes=1000,
+            state=ObjectState.PRESENT_IN_DESTINATION, is_current_revision=False,
+        ))
+        session.commit()
+
+        report = main.migration_project_executive_summary(project.id, session=session)
+        row = report["sources"][0]
+        expected_files = int(bool(present_bytes))
+        expected_percentage = present_bytes / (present_bytes + pending_bytes) * 100
+        assert report["total_size_bytes"] == present_bytes + pending_bytes
+        assert report["total_oci_size_bytes"] == row["oci"]["bucket_size_bytes"] == present_bytes
+        assert report["total_oci_files"] == row["oci"]["bucket_files"] == expected_files
+        assert report["total_copied_percentage"] == row["percentage"]["size"] == expected_percentage
+        response = main.export_migration_project_executive_summary(project.id, session=session)
+        exported = list(csv.reader(StringIO(response.body.decode("utf-8-sig"))))
+        assert exported[2][7] == str(expected_files)
+
+
 def test_project_executive_summary_copied_percentage_is_weighted_by_bytes():
     import app.main as main
 
