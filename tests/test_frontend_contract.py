@@ -2446,7 +2446,7 @@ def test_project_executive_summary_has_project_button_modal_and_compact_delivery
     assert "${size(data.total_oci_size_bytes)}" in page
     assert "${fmt(data.total_oci_files||0)} arquivo(s) confirmado(s)" in page
     assert "${percent(data.total_copied_percentage)}" in page
-    assert ".project-executive-summary-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}" in page
+    assert ".project-executive-summary-metrics{grid-template-columns:repeat(6,minmax(0,1fr))" in page
     assert "project-executive-summary-table-wrap{max-width:100%;flex:1 1 auto;min-height:0;overflow:auto" in page
     assert "project-executive-summary-table th:first-child,.project-executive-summary-table td:first-child{position:sticky" in page
     assert "const data=await api(`/api/migration-projects/${projectId}/executive-summary`),size=value=>" in page
@@ -2465,7 +2465,7 @@ def test_project_executive_summary_has_project_button_modal_and_compact_delivery
     assert "thead tr:nth-child(2) th{position:sticky;top:var(--executive-header-row)" in page
     assert "thead tr:nth-child(2) th:first-child{left:auto" in page
     assert 'executive-summary-metric"><span class="with-help">Projeto' in page
-    assert ".executive-summary-metric>b{position:absolute;inset:0;display:flex;align-items:center;justify-content:center" in page
+    assert ".executive-summary-metric>b{position:static;grid-row:2;display:flex;align-items:center;justify-content:center" in page
 
 
 def test_inventory_oci_filter_identifies_snapshot_evidence_not_live_presence():
