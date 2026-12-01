@@ -1142,14 +1142,14 @@ def test_wave_actions_use_a_fixed_order_and_manifest_is_a_button():
     handler = page[start:page.index("const loadWavesWithNormalizedActions", start)]
     assert "manifest.replaceWith(button)" in handler
     assert "button.onclick=()=>window.location.assign(href)" in handler
-    assert "const actionItems=[cost,report,pause,resume,reprocess,remove,manifest,queue,audit]" in handler
+    assert "const actionItems=[...visible,...menuItems]" in handler
     assert "setIcon(report,'wave-report-action','report')" in handler
     assert "setIcon(pause,'wave-pause-action','pause')" in handler
     assert "setIcon(resume,'wave-resume-action','resume')" in handler
     assert "setIcon(reprocess,'wave-reprocess-action','reprocess')" in handler
     assert "setIcon(remove,'wave-remove-action','remove')" in handler
     assert "item.setAttribute('aria-label',name)" in handler
-    assert 'item.title=item.disabled?' in handler
+    assert 'item.title=`${name} — ${item.disabled?' in handler
     assert "[reprocess,'Reprocessar']" in handler
     assert "[audit,'Auditoria profunda']" in handler
     assert "element.classList.contains('wave-reprocess-action')" in handler
@@ -1162,7 +1162,7 @@ def test_wave_table_prioritizes_compact_operational_columns_without_copy_duratio
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     start = page.index("async function loadWaves()")
     renderer = page[start:page.index("async function verifyWave", start)]
-    assert '<th>Restore</th><th>Ações</th>' in renderer
+    assert '<th>Restore</th><th class="wave-actions-heading" aria-label="Ações"></th>' in renderer
     assert "Duração da cópia" not in renderer
     assert "transfer_duration_seconds" not in renderer
     assert "#waves th,#waves td{white-space:nowrap}" in page
@@ -1186,7 +1186,7 @@ def test_duration_displays_use_the_shared_calendar_clock_format():
 def test_wave_actions_stay_inside_their_scroll_container_and_cost_is_compact():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "#waves{max-width:100%;overflow-x:auto;overflow-y:clip" in page
-    assert "#waves table{table-layout:auto;min-width:1370px}" in page
+    assert "#waves table{table-layout:auto;min-width:1200px}" in page
     assert "waves-action-tooltip" in page
     assert "document.body.appendChild(tooltip)" in page
     assert "#waves .cost-action[data-cost-help]:hover::after" in page
@@ -1223,7 +1223,18 @@ def test_wave_table_shows_aws_and_oci_totals_and_byte_progress():
     assert "fmt(x.transferred_objects||0)" in page
     assert "bytes(x.transferred_bytes||0)" in page
     assert "100*copied/total" in page
-    assert "Porcentagem concluída: ${wavePercent(x)}%" in page
+    assert '<th><span class="with-help">Concluído' in page
+    assert 'class="wave-progress-cell">${wavePercent(x)}%' in page
+
+
+def test_wave_secondary_actions_are_grouped_in_an_icon_menu():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert '<th class="wave-actions-heading" aria-label="Ações"></th>' in page
+    assert "const visible=[pause,resume,reprocess].filter(Boolean)" in page
+    assert "menuItems=[cost,report,manifest,audit,remove,queue].filter(Boolean)" in page
+    assert "details.className='wave-more'" in page
+    assert "trigger.setAttribute('aria-label','Mais ações da wave')" in page
+    assert "item.title=`${name} — ${item.disabled?item.dataset.waveDisabledReason:descriptions.get(item)}`" in page
 
 
 def test_restore_queue_state_help_lists_all_operational_states_with_colored_tags():
