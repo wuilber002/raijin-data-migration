@@ -1116,6 +1116,26 @@ def claim_discovery_job(session, lease_seconds: int) -> DiscoveryJob | None:
     return job
 
 
+class DiscoveryJobCancelled(Exception):
+    """The operator stopped this discovery in a separate transaction."""
+
+
+def ensure_discovery_job_active(session, job: DiscoveryJob, *, lock: bool = False) -> None:
+    """Read durable state without flushing stale ORM fields over cancellation.
+
+    A row lock before each checkpoint/completion serializes the worker's
+    commit against the operator's cancellation request.
+    """
+    statement = select(DiscoveryJob.state).where(DiscoveryJob.id == job.id)
+    if lock:
+        statement = statement.with_for_update()
+    with session.no_autoflush:
+        state = session.scalar(statement)
+    if state != TaskState.RUNNING:
+        session.rollback()
+        raise DiscoveryJobCancelled(f"Discovery job #{job.id} is {state}")
+
+
 def succeed(session, task: Task, next_kind: str | None = None) -> None:
     if next_kind:
         session.add(Task(wave_id=task.wave_id, kind=next_kind))
@@ -1445,6 +1465,8 @@ def record_permanent_task_failure_incident(session, task: Task) -> None:
 
 
 def discover(session, source: Source, settings, job: DiscoveryJob | None = None) -> None:
+    if job:
+        ensure_discovery_job_active(session, job, lock=True)
     source.status, source.discovery_error = "DISCOVERING", None
     source.discovery_started_at = utcnow()
     session.commit()
@@ -1478,6 +1500,7 @@ def enrich_intelligent_tiering_archive_status(session, source: Source, settings,
     """
     if source.migration_project_id is None or source.aws_connection_id is None:
         raise RuntimeError("Intelligent-Tiering enrichment requires a project-owned AWS source")
+    ensure_discovery_job_active(session, job)
     targets = list(session.scalars(select(ObjectRecord).join(Source).where(
         Source.migration_project_id == source.migration_project_id,
         Source.aws_connection_id == source.aws_connection_id,
@@ -1490,6 +1513,7 @@ def enrich_intelligent_tiering_archive_status(session, source: Source, settings,
         INTELLIGENT_TIERING_PROBE_BATCH_SIZE
     )))
     if not targets:
+        ensure_discovery_job_active(session, job, lock=True)
         job.state, job.lease_expires_at, job.completed_at = TaskState.SUCCEEDED, None, utcnow()
         event(
             session, "INTELLIGENT_TIERING_ARCHIVE_PROBE_COMPLETED",
@@ -1501,6 +1525,7 @@ def enrich_intelligent_tiering_archive_status(session, source: Source, settings,
         return
     clients: dict[int, object] = {}
     for target in targets:
+        ensure_discovery_job_active(session, job)
         target_source = target.source
         s3 = clients.get(target_source.id)
         if s3 is None:
@@ -1516,6 +1541,7 @@ def enrich_intelligent_tiering_archive_status(session, source: Source, settings,
         job.checkpoint_bytes_observed = int(job.checkpoint_bytes_observed or 0) + int(target.size_bytes or 0)
         job.checkpoint_recorded_at = utcnow()
         if status in {"ARCHIVE_ACCESS", "DEEP_ARCHIVE_ACCESS"}:
+            ensure_discovery_job_active(session, job, lock=True)
             job.state, job.lease_expires_at, job.completed_at = TaskState.SUCCEEDED, None, utcnow()
             event(
                 session, "INTELLIGENT_TIERING_ARCHIVE_CANDIDATE_FOUND",
@@ -1525,6 +1551,7 @@ def enrich_intelligent_tiering_archive_status(session, source: Source, settings,
             )
             session.commit()
             return
+    ensure_discovery_job_active(session, job, lock=True)
     job.state, job.lease_expires_at = TaskState.READY, None
     job.available_at = utcnow()
     event(
@@ -1580,6 +1607,7 @@ def import_s3_inventory_manifest(session, source: Source, settings, job: Discove
     """
     if not job.inventory_manifest_uri:
         raise RuntimeError("Inventory manifest URI is missing")
+    ensure_discovery_job_active(session, job, lock=True)
     parsed = urlparse(job.inventory_manifest_uri)
     manifest_bucket, manifest_key = parsed.netloc, parsed.path.lstrip("/")
     source.status, source.discovery_error, source.discovery_started_at = "DISCOVERING", None, utcnow()
@@ -1613,6 +1641,7 @@ def import_s3_inventory_manifest(session, source: Source, settings, job: Discove
             nonlocal inserted, processed_since_checkpoint, last_progress_hint_at
             if not processed_since_checkpoint:
                 return
+            ensure_discovery_job_active(session, job, lock=True)
             if pending:
                 if job.is_rediscovery:
                     added, _updated, _changed = merge_discovery_rows(session, source, pending, job)
@@ -1638,6 +1667,8 @@ def import_s3_inventory_manifest(session, source: Source, settings, job: Discove
         try:
             for row in reader:
                 row_number += 1
+                if row_number % 500 == 0:
+                    ensure_discovery_job_active(session, job)
                 if row_number <= skip_rows:
                     continue
                 processed_since_checkpoint += 1
@@ -1670,8 +1701,10 @@ def import_s3_inventory_manifest(session, source: Source, settings, job: Discove
         job.checkpoint_pages_completed += 1
         job.checkpoint_recorded_at = utcnow()
         job.lease_expires_at = utcnow() + timedelta(seconds=max(settings.task_lease_seconds, 300))
+        ensure_discovery_job_active(session, job, lock=True)
         last_progress_hint_at = discovery_progress_hint(session, source.id, last_progress_hint_at)
         session.commit()
+    ensure_discovery_job_active(session, job, lock=True)
     finished_at = utcnow()
     if source.discovery_started_at:
         source.discovery_elapsed_seconds = float(source.discovery_elapsed_seconds or 0) + max(0, (finished_at - source.discovery_started_at).total_seconds())
@@ -1685,6 +1718,8 @@ def import_s3_inventory_manifest(session, source: Source, settings, job: Discove
 
 
 def remote_discover(session, source: Source, settings, job: DiscoveryJob | None = None) -> None:
+    if job:
+        ensure_discovery_job_active(session, job)
     s3, _, _ = aws_clients(settings, source.aws_region, source)
     # Discovering through a regional S3 endpoint without checking the bucket
     # region first produces a vague PermanentRedirect during ListObjectsV2.
@@ -1715,6 +1750,8 @@ def remote_discover(session, source: Source, settings, job: DiscoveryJob | None 
         nonlocal inserted, pending_pages, last_progress_hint_at
         if not pending_pages:
             return
+        if job:
+            ensure_discovery_job_active(session, job, lock=True)
         if pending_rows:
             # Mappings bypass the ORM identity map, keeping memory bounded even
             # when a bucket contains tens of millions of objects.
@@ -1741,12 +1778,16 @@ def remote_discover(session, source: Source, settings, job: DiscoveryJob | None 
         pending_pages = 0
 
     while prefix_index < len(prefixes):
+        if job:
+            ensure_discovery_job_active(session, job)
         current_prefix = prefixes[prefix_index]
         request = {"Bucket": source.s3_bucket, "Prefix": current_prefix, "MaxKeys": DISCOVERY_MAX_KEYS}
         if continuation_token:
             request["ContinuationToken"] = continuation_token
         throttle_attempt = 0
         while True:
+            if job:
+                ensure_discovery_job_active(session, job)
             wait = next_request_at - time.monotonic()
             if wait > 0:
                 time.sleep(wait)
@@ -1782,6 +1823,8 @@ def remote_discover(session, source: Source, settings, job: DiscoveryJob | None 
         pending_token = continuation_token
         if pending_pages >= DISCOVERY_CHECKPOINT_PAGES or not continuation_token:
             checkpoint_batch()
+    if job:
+        ensure_discovery_job_active(session, job, lock=True)
     finished_at = utcnow()
     if source.discovery_started_at:
         source.discovery_elapsed_seconds = float(source.discovery_elapsed_seconds or 0) + max(0, (finished_at - source.discovery_started_at).total_seconds())
@@ -4778,6 +4821,10 @@ def run_once(role: str = WORKER_ROLE) -> None:
             source = session.get(Source, discovery_job.source_id)
             is_tiering_enrichment = discovery_job.mode == "INTELLIGENT_TIERING_ARCHIVE_PROBE"
             if not source or (not is_tiering_enrichment and source.status != "DISCOVERY_QUEUED"):
+                try:
+                    ensure_discovery_job_active(session, discovery_job, lock=True)
+                except DiscoveryJobCancelled:
+                    return
                 discovery_job.state, discovery_job.error, discovery_job.lease_expires_at, discovery_job.completed_at = TaskState.FAILED, "Source is no longer eligible for remote discovery", None, utcnow()
                 session.commit()
                 return
@@ -4790,7 +4837,16 @@ def run_once(role: str = WORKER_ROLE) -> None:
                     enrich_intelligent_tiering_archive_status(session, source, settings, discovery_job)
                 else:
                     raise RuntimeError(f"Unsupported discovery job mode {discovery_job.mode}")
+            except DiscoveryJobCancelled:
+                # The API owns the durable CANCELLED state; never overwrite it
+                # with a stale RUNNING ORM object or a false FAILED result.
+                session.rollback()
+                return
             except Exception as error:
+                try:
+                    ensure_discovery_job_active(session, discovery_job, lock=True)
+                except DiscoveryJobCancelled:
+                    return
                 if is_tiering_enrichment:
                     discovery_job.state, discovery_job.error = TaskState.FAILED, actionable_aws_error_summary(error)
                     discovery_job.lease_expires_at, discovery_job.completed_at = None, utcnow()

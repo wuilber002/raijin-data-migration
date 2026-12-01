@@ -13627,6 +13627,29 @@ def discovery_queue(limit: int = 5, project_id: int | None = None,
     } for job, source in rows]
 
 
+@app.post("/api/discovery-jobs/{job_id}/cancel")
+def cancel_discovery_job(job_id: int, session: Session = Depends(get_session)) -> dict:
+    """Stop a queued/running discovery without discarding committed checkpoints."""
+    job = session.scalar(select(DiscoveryJob).where(DiscoveryJob.id == job_id).with_for_update())
+    if job is None:
+        raise HTTPException(status_code=404, detail="Discovery job not found")
+    if job.state not in (TaskState.READY, TaskState.RUNNING):
+        raise HTTPException(status_code=409, detail=f"Discovery job #{job_id} is already {job.state}")
+    now = utcnow()
+    job.state, job.worker_id, job.lease_expires_at = TaskState.CANCELLED, None, None
+    job.completed_at = now
+    job.error = "Interrompido pelo operador; checkpoints já confirmados foram preservados."
+    source = session.get(Source, job.source_id)
+    if job.mode != "INTELLIGENT_TIERING_ARCHIVE_PROBE" and source and source.status in {"DISCOVERY_QUEUED", "DISCOVERING"}:
+        if source.discovery_started_at:
+            source.discovery_elapsed_seconds = float(source.discovery_elapsed_seconds or 0) + max(0, (now - _completion_timestamp(source.discovery_started_at)).total_seconds())
+        source.discovery_started_at = None
+        source.status, source.discovery_error = "DISCOVERY_FAILED", job.error
+    record_event(session, "DISCOVERY_JOB_CANCELLED", f"Discovery job #{job.id} ({job.mode}) interrupted by operator; committed checkpoints retained.", source_id=job.source_id)
+    session.commit()
+    return {"job_id": job.id, "state": job.state, "message": "Job interrompido; o worker concluirá somente a chamada AWS já iniciada."}
+
+
 @app.post("/api/sources/{source_id}/validate-destination")
 def validate_destination(source_id: int, session: Session = Depends(get_session)) -> dict:
     """Explicit OCI-only final reconciliation against the durable discovery."""

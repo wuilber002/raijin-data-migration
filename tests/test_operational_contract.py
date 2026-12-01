@@ -3118,6 +3118,53 @@ def test_remote_discovery_has_a_durable_observable_queue_and_adaptive_throttle()
     assert '"checkpoint_recorded_at": job.checkpoint_recorded_at' in app_source
 
 
+def test_discovery_job_cancellation_preserves_checkpoint_and_stops_worker():
+    from app.main import cancel_discovery_job
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    with Session() as session:
+        source = Source(name="cancel-probe", s3_bucket="bucket", aws_region="us-east-1",
+                        destination_bucket="destination", status="DISCOVERED")
+        job = DiscoveryJob(source=source, mode="INTELLIGENT_TIERING_ARCHIVE_PROBE",
+                           state=TaskState.RUNNING, checkpoint_objects_observed=25,
+                           checkpoint_pages_completed=1, worker_id="raikou")
+        session.add(job)
+        session.commit()
+        result = cancel_discovery_job(job.id, session=session)
+        assert result["state"] == TaskState.CANCELLED
+        assert job.completed_at is not None and job.lease_expires_at is None
+        assert job.checkpoint_objects_observed == 25
+        assert source.status == "DISCOVERED"
+        with pytest.raises(real_worker.DiscoveryJobCancelled):
+            real_worker.ensure_discovery_job_active(session, job)
+        with pytest.raises(HTTPException) as error:
+            cancel_discovery_job(job.id, session=session)
+        assert error.value.status_code == 409
+
+
+def test_cancelling_regular_discovery_clears_source_running_state():
+    from app.main import cancel_discovery_job
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    with Session() as session:
+        source = Source(name="cancel-list", s3_bucket="bucket", aws_region="us-east-1",
+                        destination_bucket="destination", status="DISCOVERING",
+                        discovery_started_at=datetime.now(timezone.utc) - timedelta(seconds=30))
+        job = DiscoveryJob(source=source, mode="REMOTE_LIST", state=TaskState.RUNNING,
+                           checkpoint_pages_completed=5, checkpoint_objects_observed=5000)
+        session.add(job)
+        session.commit()
+        cancel_discovery_job(job.id, session=session)
+        assert source.status == "DISCOVERY_FAILED"
+        assert source.discovery_started_at is None
+        assert source.discovery_elapsed_seconds >= 29
+        assert job.checkpoint_pages_completed == 5
+
+
 def test_rediscovery_preserves_migration_evidence_and_requires_a_justification():
     assert {"last_discovery_mode", "discovery_generation"} <= set(Source.__table__.columns.keys())
     assert {"is_rediscovery", "justification", "objects_new", "objects_updated", "objects_changed"} <= set(DiscoveryJob.__table__.columns.keys())

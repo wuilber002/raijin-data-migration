@@ -2135,6 +2135,15 @@ def test_discovery_queue_renders_at_most_five_items():
     assert "Pesquisa Intelligent-Tiering (HeadObject)" in page
 
 
+def test_discovery_queue_offers_confirmed_cancellation_for_active_jobs():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "data-cancel-discovery-job" in page
+    assert "['READY','RUNNING'].includes(j.state)" in page
+    assert "Interromper o discovery #${id}" in page
+    assert "{confirmLabel:'Interromper job',danger:true}" in page
+    assert "api(`/api/discovery-jobs/${id}/cancel`,{method:'POST'})" in page
+
+
 def test_discovery_queue_uses_a_compact_checkpoint_placeholder_for_historic_jobs():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert 'title="Esta execução histórica não possui checkpoint individual persistido."' in page
