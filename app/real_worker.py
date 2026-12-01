@@ -3870,32 +3870,32 @@ def reconcile_continuous_source_waves(session, source: Source) -> None:
             continue
         if wave.status == "PAUSED":
             continue
-        reapproval = session.scalar(select(func.count(TransferQueueItem.id)).where(
+        reapproval = session.scalar(select(TransferQueueItem.id).where(
             TransferQueueItem.wave_id == wave.id,
             TransferQueueItem.state == TransferQueueState.REAPPROVAL_REQUIRED,
-        )) or 0
-        pending_restore = session.scalar(select(func.count(ObjectRecord.id)).where(
+        ).limit(1)) is not None
+        pending_restore = session.scalar(select(ObjectRecord.id).where(
             ObjectRecord.wave_id == wave.id,
             ObjectRecord.state.in_([
                 ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED,
                 ObjectState.RESTORING,
             ]),
-        )) or 0
-        outstanding = session.scalar(select(func.count(TransferQueueItem.id)).where(
+        ).limit(1)) is not None
+        outstanding = session.scalar(select(TransferQueueItem.id).where(
             TransferQueueItem.wave_id == wave.id,
             TransferQueueItem.state.in_([
                 TransferQueueState.READY, TransferQueueState.LEASED,
                 TransferQueueState.RETRY_WAIT, TransferQueueState.MULTIPART_RESUME,
             ]),
-        )) or 0
-        remaining = session.scalar(select(func.count(ObjectRecord.id)).where(
+        ).limit(1)) is not None
+        remaining = session.scalar(select(ObjectRecord.id).where(
             ObjectRecord.wave_id == wave.id,
             ObjectRecord.state.notin_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]),
-        )) or 0
-        failed_objects = session.scalar(select(func.count(ObjectRecord.id)).where(
+        ).limit(1)) is not None
+        failed_objects = session.scalar(select(ObjectRecord.id).where(
             ObjectRecord.wave_id == wave.id,
             ObjectRecord.state == ObjectState.FAILED,
-        )) or 0
+        ).limit(1)) is not None
         verification_pending = session.scalar(select(Task.id).where(
             Task.wave_id == wave.id,
             Task.kind == "VERIFY_WAVE",
@@ -3910,10 +3910,10 @@ def reconcile_continuous_source_waves(session, source: Source) -> None:
             # is waiting or already owned by Raikou.
             wave.status = "VERIFICATION_QUEUED"
         elif not remaining:
-            unverified = session.scalar(select(func.count(ObjectRecord.id)).where(
+            unverified = session.scalar(select(ObjectRecord.id).where(
                 ObjectRecord.wave_id == wave.id,
                 ObjectRecord.state != ObjectState.VERIFIED,
-            )) or 0
+            ).limit(1)) is not None
             terminal_status = "VERIFIED" if not unverified else "COMPLETED"
             recovered_failures = int(session.scalar(select(func.count(Task.id)).where(
                 Task.wave_id == wave.id, Task.state == TaskState.FAILED,

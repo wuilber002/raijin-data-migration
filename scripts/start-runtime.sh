@@ -206,9 +206,14 @@ fi
         "$image" "${worker_command[@]}"
     done
     for worker_role in "${worker_roles[@]}"; do
-      for attempt in $(seq 1 30); do
+      # The controller's first reconciliation may inspect a large durable
+      # backlog. Keep the readiness requirement, but do not tear down the
+      # entire platform after the generic 30-second worker window.
+      ready_attempts=30
+      [[ "$worker_role" == raikou-shin ]] && ready_attempts=300
+      for attempt in $(seq 1 "$ready_attempts"); do
         worker_heartbeat_ready "$runtime_root/${worker_role}.json" "$worker_role" && break
-        [[ "$attempt" -lt 30 ]] || { echo "${worker_role} did not become ready" >&2; exit 1; }
+        [[ "$attempt" -lt "$ready_attempts" ]] || { echo "${worker_role} did not become ready" >&2; exit 1; }
         sleep 1
       done
     done

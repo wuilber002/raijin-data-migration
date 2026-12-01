@@ -964,6 +964,31 @@ def test_completed_wave_records_recovered_task_evidence_without_erasing_the_fail
                                                       Event.kind == "TASK_FAILURE_RECOVERED")) is not None
 
 
+def test_wave_reconciliation_uses_bounded_existence_reads_for_large_backlogs():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        source = Source(name="bounded-reconcile", s3_bucket="source", aws_region="us-east-1",
+                        destination_bucket="destination")
+        wave = Wave(source=source, name="active-wave", max_bytes=1, restore_days=1,
+                    restore_tier="BULK", status="TRANSFER_DRAINING")
+        session.add_all([source, wave]); session.flush()
+        session.add(ObjectRecord(source_id=source.id, wave_id=wave.id, object_key="pending",
+                                 size_bytes=1, state=ObjectState.WAVE_ASSIGNED))
+        session.flush()
+        statements = []
+        def capture(_connection, _cursor, statement, _parameters, _context, _many):
+            statements.append(statement.lower())
+        event.listen(engine, "before_cursor_execute", capture)
+        try:
+            real_worker.reconcile_continuous_source_waves(session, source)
+        finally:
+            event.remove(engine, "before_cursor_execute", capture)
+        assert wave.status == "TRANSFER_DRAINING"
+        assert not any("count(objects.id)" in statement for statement in statements)
+        assert any("from objects" in statement and "limit" in statement for statement in statements)
+
+
 def test_lane_reconciliation_preserves_verified_wave_and_retires_its_dispatcher():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)

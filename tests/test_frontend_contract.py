@@ -425,6 +425,7 @@ def test_selective_worker_rollout_requires_a_ready_heartbeat_not_only_a_file():
     assert "worker_heartbeat_ready()" in launcher
     assert 'heartbeat.get("state") == "READY"' in launcher
     assert 'worker_heartbeat_ready "$runtime_root/${worker_role}.json" "$worker_role"' in launcher
+    assert '[[ "$worker_role" == raikou-shin ]] && ready_attempts=300' in launcher
 
 
 def test_restore_execution_isolated_from_generic_worker_loop():
