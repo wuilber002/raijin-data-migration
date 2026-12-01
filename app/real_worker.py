@@ -42,7 +42,7 @@ from app.oci_runtime import resolve_object_storage_namespace
 from app.main import WaveRecoverySnapshot
 from app.main import (
     AwsConnection, DiscoveryJob, Event, MigrationProject, MultipartCheckpointPart, ObjectRecord, ObjectState, RestoreAttempt, RestoreObjectResult, SessionLocal, Source, Task, TaskState, TransferAutoscaleState, TransferDispatchBatch, TransferLaneMeasurement, TransferLaneSegment, RuntimeLaneControlState, RuntimeLaneMeasurement, TransferQueueItem, TransferQueueState, merge_discovery_rows, refresh_source_inventory_size_cache, source_key_in_scope, source_prefix_values,
-    DynamicPipelineRun, RAIJU_MIN_WORKERS, TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE, Wave, capture_source_completion_estimate, cloud_backend, complete_project_transfer_drain_if_idle, connection_role_arn, continuous_transfer_drain_requested, enqueue_available_transfer_objects, mark_restore_reapproval_required, materialize_dynamic_pipeline_horizon, normalized_archive_status, object_destination_key, object_requires_restore, parse_aws_connection_payload, publish_console_change_hint, read_oci_runtime_config, reconcile_archived_source_work, refresh_dynamic_pipeline_run, refresh_due_global_aws_pricing, refresh_transfer_queue_priorities, release_dynamic_restore_horizon, replan_dynamic_pipeline, resolve_destination_object_key, restore_availability_poll_delay_seconds, restore_result_diagnostics, runtime_context, runtime_settings, select_global_transfer_lane_candidate, source_endpoint_configuration, transfer_priority, utcnow,
+    CONTINUOUS_PIPELINE_WAVE_HORIZON, DynamicPipelineRun, RAIJU_MIN_WORKERS, TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE, Wave, capture_source_completion_estimate, cloud_backend, complete_project_transfer_drain_if_idle, connection_role_arn, continuous_transfer_drain_requested, enqueue_available_transfer_objects, import_pipeline_run, mark_restore_reapproval_required, materialize_dynamic_pipeline_horizon, normalized_archive_status, object_destination_key, object_requires_restore, parse_aws_connection_payload, publish_console_change_hint, read_oci_runtime_config, reconcile_archived_source_work, record_event, refresh_dynamic_pipeline_run, refresh_due_global_aws_pricing, refresh_transfer_queue_priorities, release_dynamic_restore_horizon, replan_dynamic_pipeline, resolve_destination_object_key, restore_availability_poll_delay_seconds, restore_result_diagnostics, runtime_context, runtime_settings, select_global_transfer_lane_candidate, source_endpoint_configuration, transfer_priority, utcnow,
 )
 
 # Raiju is the operational worker identity.  Raikou is the separate governance
@@ -4763,14 +4763,40 @@ def run_once(role: str = WORKER_ROLE) -> None:
                 reconcile_continuous_source_waves(session, source)
             refresh_due_global_aws_pricing(session)
             replan_dynamic_pipeline(session, settings)
-            for run in session.scalars(select(DynamicPipelineRun).join(Source).outerjoin(
+            session.commit()
+            for run in list(session.scalars(select(DynamicPipelineRun).join(Source).outerjoin(
                 MigrationProject, Source.migration_project_id == MigrationProject.id
             ).where(
                 DynamicPipelineRun.scheduled_restores.is_(True),
                 DynamicPipelineRun.status.not_in(["COMPLETED", "HISTORICAL", "NEEDS_ATTENTION"]),
                 or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
-            )):
-                materialize_dynamic_pipeline_horizon(session, settings, run)
+            ))):
+                if import_pipeline_run(run):
+                    if materialize_dynamic_pipeline_horizon(session, settings, run):
+                        session.commit()
+                    continue
+                if not session.scalar(select(Wave.id).where(
+                    Wave.pipeline_run_id == run.id
+                ).limit(1)):
+                    start_message = f"Dynamic pipeline run {run.id} started materializing its initial horizon."
+                    if not session.scalar(select(Event.id).where(
+                        Event.source_id == run.source_id,
+                        Event.kind == "DYNAMIC_PIPELINE_MATERIALIZATION_STARTED",
+                        Event.message == start_message,
+                    ).limit(1)):
+                        record_event(session, "DYNAMIC_PIPELINE_MATERIALIZATION_STARTED",
+                                     start_message,
+                                     source_id=run.source_id)
+                        session.commit()
+                # Each large wave is independently durable. A second wave can
+                # take minutes to pack; it must not hide or roll back the first.
+                for _ in range(CONTINUOUS_PIPELINE_WAVE_HORIZON):
+                    created = materialize_dynamic_pipeline_horizon(
+                        session, settings, run, max_new_waves=1
+                    )
+                    if not created:
+                        break
+                    session.commit()
             release_dynamic_restore_horizon(session, settings)
             # A completed restore may have been held behind an earlier
             # transfer at the exact moment its polling task finished.

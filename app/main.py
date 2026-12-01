@@ -14597,7 +14597,7 @@ def dynamic_wave_schedule(run: DynamicPipelineRun, prior_waves: list[Wave],
     service_window = int(restore_complete_seconds or restore_forecast_seconds(run.restore_tier, settings)[1])
     if prior_waves:
         predecessor = prior_waves[-1]
-        predecessor_start = predecessor.planned_transfer_start_at or scheduler_now
+        predecessor_start = utc_timestamp(predecessor.planned_transfer_start_at or scheduler_now)
         predecessor_end = predecessor_start + timedelta(seconds=max(1, int(predecessor.predicted_transfer_seconds or 1)))
         transfer_start = max(scheduler_now + timedelta(seconds=service_window), predecessor_end)
     else:
@@ -14872,7 +14872,8 @@ def materialize_import_pipeline_horizon(session: Session, settings: RuntimeSetti
 
 def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSettings,
                                          run: DynamicPipelineRun,
-                                         now: datetime | None = None) -> list[Wave]:
+                                         now: datetime | None = None,
+                                         max_new_waves: int | None = None) -> list[Wave]:
     """Keep only a small, adaptive set of waves materialized ahead of the lane."""
     if import_pipeline_run(run):
         return materialize_import_pipeline_horizon(session, settings, run, now)
@@ -14900,6 +14901,8 @@ def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSett
     active = [wave for wave in existing if wave.status in restore_horizon_statuses]
     created: list[Wave] = []
     while len(active) < horizon:
+        if max_new_waves is not None and len(created) >= max_new_waves:
+            break
         plan, profiles, planner_settings = next_dynamic_wave_plan(
             session, source.id, run.target_max_bytes, run.target_transfer_seconds,
             run.max_objects, run.selection_prefix, run.selection_storage_class,

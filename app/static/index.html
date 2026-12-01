@@ -1383,14 +1383,14 @@ let dynamicPipelineWatchToken=0;
 document.addEventListener('raijin:source-changed',()=>{dynamicPipelineWatchToken++;const status=$('#continuous-pipeline-launch-status');status.classList.add('hidden');status.textContent='' });
 function showDynamicPipelineLaunchStatus(sourceId,message){if(String(selectedSource)!==String(sourceId))return;const status=$('#continuous-pipeline-launch-status');status.textContent=message;status.classList.remove('hidden')}
 async function watchInitialDynamicPipelineWave(sourceId,runId,token){
-  for(let attempt=0;attempt<15;attempt++){
+  for(let attempt=0;attempt<60;attempt++){
     if(token!==dynamicPipelineWatchToken||String(selectedSource)!==String(sourceId))return;
     try{
       const runs=await api(`/api/sources/${sourceId}/pipeline-history`),run=runs.find(item=>Number(item.id)===Number(runId));
       if(Number(run?.waves||0)>0){showDynamicPipelineLaunchStatus(sourceId,`Pipeline #${runId}: primeira wave criada. Acompanhe a execução em Ondas.`);await loadWaves();return}
       if(run&&['FAILED','NEEDS_ATTENTION'].includes(run.status)){showDynamicPipelineLaunchStatus(sourceId,`Pipeline #${runId} exige atenção. Consulte o histórico de bordo e os eventos.`);return}
-    }catch(error){if(attempt===14)showDynamicPipelineLaunchStatus(sourceId,`Pipeline #${runId} foi aceito; não foi possível consultar a materialização (${error.message}).`)}
-    await new Promise(resolve=>window.setTimeout(resolve,3000));
+    }catch(error){if(attempt===59)showDynamicPipelineLaunchStatus(sourceId,`Pipeline #${runId} foi aceito; não foi possível consultar a materialização (${error.message}).`)}
+    await new Promise(resolve=>window.setTimeout(resolve,10000));
   }
   showDynamicPipelineLaunchStatus(sourceId,`Pipeline #${runId} foi aceito e continua sob responsabilidade do controlador. Acompanhe as waves e os eventos; a página permanece disponível.`)
 }
@@ -1432,7 +1432,7 @@ async function submitDynamicWaves(){
     setDynamicWaveCreationBusy(false);submitting=false;
     $('#wave-creation-method').disabled=true;$('#wave-create-submit').disabled=true;
     $('#continuous-wave-creation-lock').classList.remove('hidden');
-    showDynamicPipelineLaunchStatus(sourceId,`Pipeline #${d.pipeline_run_id} aceito. O controlador está materializando a primeira wave; você pode continuar navegando.`);
+    showDynamicPipelineLaunchStatus(sourceId,`Pipeline #${d.pipeline_run_id} aceito. O controlador está materializando a primeira wave; em inventários grandes isso pode levar vários minutos. Você pode continuar navegando.`);
     say(`Pipeline contínuo #${d.pipeline_run_id} aceito. Acompanhe a materialização das waves nesta página.`);
     const token=++dynamicPipelineWatchToken;
     void watchInitialDynamicPipelineWave(sourceId,d.pipeline_run_id,token);

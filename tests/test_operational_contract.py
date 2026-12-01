@@ -4379,6 +4379,32 @@ def test_dynamic_pipeline_wave_size_limit_is_previewed_and_persisted():
         DynamicWaveCreate(restore_days=7, restore_tier="BULK", max_bytes=10 * 1024**4 + 1)
 
 
+def test_dynamic_pipeline_can_materialize_one_wave_per_transaction():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        source = Source(name="chunked-pipeline", s3_bucket="chunked-pipeline",
+                        aws_region="us-east-1", destination_bucket="destination")
+        settings = RuntimeSettings(id=1)
+        session.add_all([source, settings])
+        session.flush()
+        session.add_all(ObjectRecord(source_id=source.id, object_key=f"key-{index}",
+                                     size_bytes=6, state=ObjectState.DISCOVERED)
+                        for index in range(3))
+        session.commit()
+        result = create_dynamic_waves(source.id, DynamicWaveCreate(
+            restore_days=7, restore_tier="BULK", max_bytes=10), session)
+        run = session.get(DynamicPipelineRun, result["pipeline_run_id"])
+        first = materialize_dynamic_pipeline_horizon(session, settings, run, max_new_waves=1)
+        assert len(first) == 1
+        session.commit()
+        assert session.scalar(select(func.count(Wave.id)).where(Wave.pipeline_run_id == run.id)) == 1
+        second = materialize_dynamic_pipeline_horizon(session, settings, run, max_new_waves=1)
+        assert len(second) == 1
+        session.commit()
+        assert session.scalar(select(func.count(Wave.id)).where(Wave.pipeline_run_id == run.id)) == 2
+
+
 def test_continuous_lane_history_is_aggregate_and_never_exceeds_link_cap():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
