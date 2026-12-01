@@ -94,6 +94,26 @@ Em 1,2 Gbps, 10 TB levam cerca de 18,5 h no limite teórico; planeje 22–30 h. 
 
 O tamanho mínimo de operação é 2 OCPUs/8 GB. Ele suporta PostgreSQL, a interface e poucos workers para validar o fluxo, mas não é indicado para ondas de 10 TB nem para usar todo o link de 1,2 Gbps.
 
+## Pendência: resumos persistidos da console
+
+Em 01/12/2026, foi priorizada a restauração da fila detalhada de transferência
+para entrega de informações gerenciais e execução do teste de restore. Essa
+restauração mantém o modelo de dados e os cálculos existentes da fila.
+
+Após essas duas atividades, retomar a implementação dos resumos persistidos:
+
+- um consolidador interno dedicado atualiza os indicadores de forma incremental;
+- a console lê resultados persistidos, sem varrer inventário ou backlog ao abrir;
+- totais, progresso, Raijus, despachos, detalhes Batch e controles de drenagem
+  devem permanecer disponíveis, sem regressão para a tabela simplificada;
+- publicar a data da consolidação e distinguir informação ausente de zero;
+- mudanças no inventário, reprocessamentos e validações OCI devem ajustar os
+  resumos, preservando a distinção entre cópia do Raijin e presença preexistente;
+- os comandos operacionais continuam validando o estado real no servidor.
+
+Este é o próximo trabalho de desempenho após a entrega gerencial e o teste de
+restore, antes de ampliar o uso de atualizações automáticas da console.
+
 ## Recuperação
 
 PostgreSQL, backups lógicos locais, WAL, logs e releases residem no boot volume persistente. Uma policy automática de backup do boot volume deve ser associada à VM, com retenção padrão de 35 dias para cobrir a quarentena do ambiente antigo. Backup local acelera restauração, mas o backup do volume protege contra perda da VM ou do disco.

@@ -769,15 +769,13 @@ function invalidateCompletedApiReads(){for(const [path,entry] of apiReadCache){i
 function consoleCsrfToken(){const stored=sessionStorage.getItem('raijin_csrf');if(stored)return stored;const cookie=document.cookie.match(/(?:^|; )raijin_csrf=([^;]+)/);return cookie?decodeURIComponent(cookie[1]):''}
 function consoleAuthenticationRequired(code){if(code==='AUTH_REQUIRED'||code==='PASSWORD_CHANGE_REQUIRED'){sessionStorage.removeItem('raijin_csrf');location.assign(code==='PASSWORD_CHANGE_REQUIRED'?'/login?change-password=1':'/login');return true}return false}
 async function api(path, options={}){
-  // Navigation uses durable discovery checkpoints. Exact object-wide reports
-  // remain an explicit operation, never an automatic page refresh.
+  // Project navigation uses durable discovery checkpoints. The transfer
+  // queue retains its detailed operational payload until persisted summaries
+  // can replace the underlying calculations without removing information.
   if(/^\/api\/migration-projects\/\d+\/summary\?include_costs=true$/.test(path)){
     path=path.replace('include_costs=true','operational=true');
   }
   if(/^\/api\/migration-projects\/\d+\/waves(?:\?|$)/.test(path)){
-    path+=`${path.includes('?')?'&':'?'}operational=true`;
-  }
-  if(/^\/api\/transfer-queue(?:\?|$)/.test(path)){
     path+=`${path.includes('?')?'&':'?'}operational=true`;
   }
   const requestPath=projectScopedPath(path,options),method=String(options.method||'GET').toUpperCase(),isRead=method==='GET';
@@ -3109,25 +3107,4 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
   .notification-center-wave,.notification-center-source{min-height:28px;padding:.2rem .45rem;font-size:.75rem}
   #notification-center-more{margin-top:.75rem}
 </style>
-<script>
-  // The operational queue never claims zero transferred objects when those
-  // counters were intentionally omitted to protect the database.
-  const renderTransferQueueBeforeBoundedRead=renderTransferQueue;
-  renderTransferQueue=function(queue){
-    if(!queue?.operational_summary)return renderTransferQueueBeforeBoundedRead(queue);
-    const rows=queue.waves||[],target=document.querySelector('#transfer-queue');
-    if(!target)return;
-    const drained=queue.transfer_controls?.global?.state!=='RUNNING';
-    target.innerHTML=`<p class="hint">${drained?'Drenagem global ativa. ':''}Visão operacional sem varredura do inventário. Totais por onda estão disponíveis no relatório detalhado.</p>${rows.length?`<table class="queue-list"><thead><tr><th>Source / onda</th><th>Estado</th><th>Relatório</th></tr></thead><tbody>${rows.map(w=>`<tr><td>${escape(w.source_name)} / #${w.wave_id}: ${escape(w.wave_name)}</td><td>${escape(w.status)}</td><td><button class="secondary" onclick="report(${w.wave_id})">Abrir</button></td></tr>`).join('')}</tbody></table>`:'<p class="hint">Nenhuma onda operacional encontrada.</p>'}`;
-    const control=document.querySelector('#global-transfer-drain-button');
-    if(control){
-      control.textContent=drained?'Retomar transferências':'Parar novas transferências e drenar';
-      control.onclick=async()=>{
-        const action=drained?'resume':'drain';
-        if(!await ask(drained?'Retomar transferências globais?':'Parar novas transferências e drenar a fila global?',{confirmLabel:drained?'Retomar':'Drenar',danger:!drained}))return;
-        try{await api(`/api/transfer-queue/${action}`,{method:'POST'});await loadHealth()}catch(error){say(error.message,true)}
-      };
-    }
-  };
-</script>
 </body></html>
