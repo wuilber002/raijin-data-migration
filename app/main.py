@@ -1883,8 +1883,8 @@ def identity_destination_bucket_conflicts(session: Session, destination_bucket: 
 def source_route_is_locked(session: Session, source_id: int) -> bool:
     """A project route is immutable once inventory or any wave exists."""
     return bool(
-        session.scalar(select(ObjectRecord.id).where(ObjectRecord.source_id == source_id).limit(1))
-        or session.scalar(select(Wave.id).where(Wave.source_id == source_id).limit(1))
+        session.scalar(select(Wave.id).where(Wave.source_id == source_id).limit(1))
+        or session.scalar(select(ObjectRecord.id).where(ObjectRecord.source_id == source_id).limit(1))
     )
 
 
@@ -12296,6 +12296,7 @@ def list_sources(session: Session = Depends(get_session),
         ):
             wave_statuses.setdefault(source_id, set()).add(str(status))
     latest_pipeline_by_source: dict[int, DynamicPipelineRun] = {}
+    active_continuous_pipeline_by_source: dict[int, DynamicPipelineRun] = {}
     if source_ids:
         for run in session.scalars(
             select(DynamicPipelineRun)
@@ -12303,6 +12304,8 @@ def list_sources(session: Session = Depends(get_session),
             .order_by(DynamicPipelineRun.source_id, DynamicPipelineRun.id.desc())
         ):
             latest_pipeline_by_source.setdefault(run.source_id, run)
+            if run.scheduled_restores and run.status not in {"COMPLETED", "HISTORICAL"}:
+                active_continuous_pipeline_by_source.setdefault(run.source_id, run)
     # The source combobox is refreshed often. On a multi-million-object
     # discovery, aggregating every ObjectRecord here can monopolize Postgres
     # and make navigation itself time out. The compact view relies on
@@ -12430,6 +12433,11 @@ def list_sources(session: Session = Depends(get_session),
                                              if s.id in latest_pipeline_by_source else False),
              "pipeline_restore_days": (int(latest_pipeline_by_source[s.id].restore_days or 0)
                                        if s.id in latest_pipeline_by_source else 0),
+             "pipeline_discovery_generation": (int(latest_pipeline_by_source[s.id].discovery_generation or 0)
+                                               if s.id in latest_pipeline_by_source else 0),
+             "pipeline_wave_creation_locked": (int(active_continuous_pipeline_by_source[s.id].discovery_generation or 0)
+                                               >= int(s.discovery_generation or 0)
+                                               if s.id in active_continuous_pipeline_by_source else False),
              "destination_validation": {"status": s.destination_validation_status, "at": s.destination_validation_at,
                                         "missing": s.destination_missing_count, "size_mismatches": s.destination_size_mismatch_count,
                                         "metadata_mismatches": s.destination_metadata_mismatch_count, "extras": s.destination_extra_count,
@@ -12699,14 +12707,17 @@ def source_has_executed_wave(session: Session, source_id: int) -> bool:
     task_was_claimed = session.scalar(select(select(Task.id).join(Wave).where(
         Wave.source_id == source_id, Task.attempts > 0,
     ).exists()))
-    progressed_object = session.scalar(select(select(ObjectRecord.id).where(
-        ObjectRecord.source_id == source_id,
-        ObjectRecord.state.in_(progressed_states),
-    ).exists()))
+    if task_was_claimed:
+        return True
     submitted_batch = session.scalar(select(select(Wave.id).where(
         Wave.source_id == source_id, Wave.batch_job_id.is_not(None),
     ).exists()))
-    return bool(task_was_claimed or progressed_object or submitted_batch)
+    if submitted_batch:
+        return True
+    return bool(session.scalar(select(select(ObjectRecord.id).where(
+        ObjectRecord.source_id == source_id,
+        ObjectRecord.state.in_(progressed_states),
+    ).exists())))
 
 
 def active_source_or_409(session: Session, source_id: int) -> Source:

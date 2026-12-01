@@ -1799,6 +1799,32 @@ def test_compact_source_selector_avoids_inventory_aggregation_but_preserves_oper
     assert cached_row["inventory_size_bytes"] == 123
 
 
+def test_source_selector_wave_creation_lock_matches_pipeline_generation_and_status():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        connection = AwsConnection(label="wave-creation-lock", secret_ocid="ocid1.vaultsecret.oc1..wave-lock",
+                                   aws_account_id="123456789012", default_region="us-east-1", control_bucket="control")
+        source = Source(name="wave-creation-lock", s3_bucket="source", aws_region="us-east-1",
+                        destination_bucket="destination", discovery_generation=1)
+        source.aws_connection = connection
+        session.add(source)
+        session.flush()
+        run = DynamicPipelineRun(id=1901, source_id=source.id, status="NEEDS_ATTENTION",
+                                 scheduled_restores=True, discovery_generation=1)
+        session.add(run)
+        session.commit()
+
+        assert list_sources(session, compact=True)[0]["pipeline_wave_creation_locked"] is True
+        run.status = "COMPLETED"
+        session.commit()
+        assert list_sources(session, compact=True)[0]["pipeline_wave_creation_locked"] is False
+        run.status = "NEEDS_ATTENTION"
+        source.discovery_generation = 2
+        session.commit()
+        assert list_sources(session, compact=True)[0]["pipeline_wave_creation_locked"] is False
+
+
 def test_completed_empty_inventory_is_done_but_zero_byte_objects_remain_discovered():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
@@ -5293,6 +5319,32 @@ def test_source_delete_guard_uses_indexed_existence_instead_of_object_count():
         assert len(object_reads) == 1
         assert "EXISTS" in object_reads[0]
         assert "objects.state IN" in object_reads[0]
+
+
+def test_source_listing_predicates_skip_inventory_when_batch_wave_proves_execution():
+    from app.main import source_route_is_locked
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        source = Source(name="submitted-batch", s3_bucket="source", aws_region="us-east-1",
+                        destination_bucket="destination")
+        session.add(source)
+        session.flush()
+        session.add(Wave(id=1902, source_id=source.id, name="submitted", max_bytes=1,
+                         restore_days=1, restore_tier="BULK", batch_job_id="batch-1902"))
+        session.commit()
+        object_reads = []
+        def record_object_read(_connection, _cursor, statement, _parameters, _context, _executemany):
+            if "FROM objects" in statement:
+                object_reads.append(statement)
+        event.listen(engine, "before_cursor_execute", record_object_read)
+        try:
+            assert source_route_is_locked(session, source.id) is True
+            assert source_has_executed_wave(session, source.id) is True
+        finally:
+            event.remove(engine, "before_cursor_execute", record_object_read)
+        assert object_reads == []
 
 
 def test_dynamic_prediction_prefers_p75_history_then_conservative_link_model():

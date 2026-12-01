@@ -2020,6 +2020,16 @@ def test_global_operational_ticker_uses_lightweight_alert_endpoint():
     assert "api('/api/observability')" not in handler
 
 
+def test_wave_creation_reports_validation_and_continuous_lane_lock_to_operator():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "function continuousWaveCreationLocked(source)" in page
+    assert "source.pipeline_wave_creation_locked" in page
+    assert "if(continuousWaveCreationLocked(source))return say(" in page
+    assert "if(!form.reportValidity())return say(" in page
+    assert "submit.setAttribute('aria-disabled','true')" in page
+    assert "submit.disabled=false" in page
+
+
 def test_dynamic_wave_creation_acknowledges_request_without_blocking_wave_list():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "function setDynamicWaveCreationBusy(busy,message=" in page
