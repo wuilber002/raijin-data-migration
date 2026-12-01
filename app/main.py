@@ -16843,7 +16843,9 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
     )))
     rows = list(session.execute(
         select(Wave, func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
-               func.min(ObjectRecord.transfer_started_at), func.max(ObjectRecord.transferred_at))
+               func.min(ObjectRecord.transfer_started_at), func.max(ObjectRecord.transferred_at),
+               func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
+               func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), ObjectRecord.size_bytes), else_=0)), 0))
         .outerjoin(ObjectRecord, ObjectRecord.wave_id == Wave.id)
         .where(Wave.source_id == source_id)
         .group_by(Wave.id)
@@ -16911,6 +16913,8 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
              "restore_days": wave.restore_days,
              "objects": snapshots[wave.id]["objects"] if wave.id in snapshots else count,
              "bytes": snapshots[wave.id]["bytes"] if wave.id in snapshots else size,
+             "transferred_objects": snapshots[wave.id].get("summary", {}).get("transferred_files", 0) if wave.id in snapshots else int(transferred_count),
+             "transferred_bytes": snapshots[wave.id].get("summary", {}).get("transferred_bytes", 0) if wave.id in snapshots else int(transferred_size),
              "batch_job_id": wave.batch_job_id,
              "planner_mode": wave.planner_mode, "predicted_transfer_seconds": wave.predicted_transfer_seconds,
              "predicted_transfer_service_seconds": wave.predicted_transfer_seconds,
@@ -16928,7 +16932,7 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
              "last_poll_at": wave.last_poll_at,
              "can_delete": wave.id not in snapshots and wave.id not in executed_wave_ids and wave.id not in progressed_wave_ids,
              "is_transferring": wave.id in transferring_wave_ids}
-            for wave, count, size, started, finished in rows]
+            for wave, count, size, started, finished, transferred_count, transferred_size in rows]
     return conditional_json_payload(payload, request, response)
 
 

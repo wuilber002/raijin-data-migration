@@ -1060,6 +1060,33 @@ def test_active_deep_audit_remains_visible_during_lane_reconciliation():
         assert wave.status == "VERIFICATION_QUEUED"
 
 
+def test_list_waves_preserves_aws_totals_and_counts_only_delivered_oci_objects():
+    from app.main import list_waves
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    with Session() as session:
+        source = Source(name="wave-cloud-progress", s3_bucket="source", aws_region="us-east-1",
+                        destination_bucket="destination")
+        wave = Wave(source=source, name="progress-wave", max_bytes=600, restore_days=1,
+                    restore_tier="BULK", status="TRANSFERRING")
+        session.add_all([source, wave])
+        session.flush()
+        session.add_all([
+            ObjectRecord(source_id=source.id, wave_id=wave.id, object_key="copied",
+                         size_bytes=100, state=ObjectState.TRANSFERRED),
+            ObjectRecord(source_id=source.id, wave_id=wave.id, object_key="verified",
+                         size_bytes=200, state=ObjectState.VERIFIED),
+            ObjectRecord(source_id=source.id, wave_id=wave.id, object_key="pending",
+                         size_bytes=300, state=ObjectState.WAVE_ASSIGNED),
+        ])
+        session.commit()
+
+        result = list_waves(source.id, session=session)[0]
+        assert (result["objects"], result["bytes"]) == (3, 600)
+        assert (result["transferred_objects"], result["transferred_bytes"]) == (2, 300)
+
 def test_deep_audit_queue_orders_running_waiting_then_completed():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)

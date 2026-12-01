@@ -1186,7 +1186,7 @@ def test_duration_displays_use_the_shared_calendar_clock_format():
 def test_wave_actions_stay_inside_their_scroll_container_and_cost_is_compact():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "#waves{max-width:100%;overflow-x:auto;overflow-y:clip" in page
-    assert "#waves table{table-layout:auto;min-width:1320px}" in page
+    assert "#waves table{table-layout:auto;min-width:1370px}" in page
     assert "waves-action-tooltip" in page
     assert "document.body.appendChild(tooltip)" in page
     assert "#waves .cost-action[data-cost-help]:hover::after" in page
@@ -1213,6 +1213,17 @@ def test_superseded_wave_has_distinct_tag_and_is_explained_in_status_help():
     assert "['superseded','SUPERSEDED','Historical wave replaced" in page
     assert "['superseded','SUPERSEDED','Wave histórica substituída" in page
     assert "['waiting','RESTORE AGENDADO'" in page
+
+
+def test_wave_table_shows_aws_and_oci_totals_and_byte_progress():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "<th>Objetos</th><th>Cloud</th><th>Tamanho</th>" in page
+    assert 'wave-cloud-tag wave-cloud-aws">AWS' in page
+    assert 'wave-cloud-tag wave-cloud-oci">OCI' in page
+    assert "fmt(x.transferred_objects||0)" in page
+    assert "bytes(x.transferred_bytes||0)" in page
+    assert "100*copied/total" in page
+    assert "Porcentagem concluída: ${wavePercent(x)}%" in page
 
 
 def test_restore_queue_state_help_lists_all_operational_states_with_colored_tags():
