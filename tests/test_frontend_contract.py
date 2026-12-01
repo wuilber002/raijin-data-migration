@@ -1658,7 +1658,9 @@ def test_console_phase_two_releases_hidden_realtime_work_and_bounds_api_reads():
     assert "pending.fullRefresh||!pending.sourceIds.size" in page
     assert "if(change.kind==='RESYNC'||change.kind==='READY_SYNC')pending.fullRefresh=true" in page
     assert "if(view==='migrations'&&visibleRelevant&&sourceEditorOpen()){pending.deferred=true;return}" in page
-    assert "if(!visibleRelevant)return;\n      apiReadCache.clear()" in page
+    assert "if(!visibleRelevant)return;\n      invalidateCompletedApiReads()" in page
+    assert "cached.pending||cached.expiresAt>Date.now()" in page
+    assert "cacheEntry.pending=false;cacheEntry.expiresAt=Date.now()+API_READ_CACHE_MS" in page
     assert "relevant||(sourcesChanged&&projectRelevant)" in page
     assert "sourceRefresh.then(()=>loadSummary())" in page
     assert "if(!sourceEditorOpen()&&pending.deferred)" in page

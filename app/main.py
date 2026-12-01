@@ -40,6 +40,7 @@ import tempfile
 import qrcode
 from qrcode.image.svg import SvgPathImage
 from pathlib import Path
+from app.read_pressure import BoundedReadCache, ReadSaturated
 from app.aws_call_audit import audited_session
 from cryptography.fernet import Fernet, InvalidToken
 from urllib.request import Request, urlopen
@@ -12688,19 +12689,23 @@ def retire_legacy_aws_configuration(session: Session = Depends(get_session)) -> 
 
 def source_has_executed_wave(session: Session, source_id: int) -> bool:
     """A queued or drafted wave is removable; a claimed wave is audit data."""
-    task_was_claimed = session.scalar(
-        select(func.count(Task.id)).join(Wave).where(Wave.source_id == source_id, Task.attempts > 0)
-    ) or 0
-    progressed_object = session.scalar(select(func.count(ObjectRecord.id)).where(
+    # This predicate is called for every source in the console list. A COUNT
+    # across millions of objects flooded PostgreSQL even though only one match
+    # is needed. Positive states let the (source_id, state, ...) index answer it.
+    progressed_states = [state for state in ObjectState if state not in {
+        ObjectState.DISCOVERED, ObjectState.PRESENT_IN_DESTINATION,
+        ObjectState.WAVE_ASSIGNED,
+    }]
+    task_was_claimed = session.scalar(select(select(Task.id).join(Wave).where(
+        Wave.source_id == source_id, Task.attempts > 0,
+    ).exists()))
+    progressed_object = session.scalar(select(select(ObjectRecord.id).where(
         ObjectRecord.source_id == source_id,
-        ObjectRecord.state.not_in([
-            ObjectState.DISCOVERED, ObjectState.PRESENT_IN_DESTINATION,
-            ObjectState.WAVE_ASSIGNED,
-        ]),
-    )) or 0
-    submitted_batch = session.scalar(select(func.count(Wave.id)).where(
-        Wave.source_id == source_id, Wave.batch_job_id.is_not(None)
-    )) or 0
+        ObjectRecord.state.in_(progressed_states),
+    ).exists()))
+    submitted_batch = session.scalar(select(select(Wave.id).where(
+        Wave.source_id == source_id, Wave.batch_job_id.is_not(None),
+    ).exists()))
     return bool(task_was_claimed or progressed_object or submitted_batch)
 
 
@@ -13131,39 +13136,60 @@ def discovery_inventory_health(source: Source, *, now: datetime | None = None,
             "has_partial_run": bool(source.discovery_continuation_token)}
 
 
+_source_summary_reads = BoundedReadCache[dict](ttl_seconds=5, max_concurrent=1)
+
+
 @app.get("/api/sources/{source_id}/summary")
 def source_summary(source_id: int, session: Session = Depends(get_session)) -> dict:
-    source_or_404(session, source_id)
-    current = ObjectRecord.is_current_revision.is_(True)
-    count, bytes_total = session.execute(select(func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(ObjectRecord.source_id == source_id, current)).one()
-    # This replaces the former distinct-only query with the same scoped scan,
-    # retaining the class names while also supplying the compact tier badges
-    # with their actual inventory volume.  It is deliberately restricted to
-    # the selected source and its current discovery revision.
+    # The web process is single-worker, but separate browser tabs and SSE
+    # refreshes can overlap. Never allow them to fan out into many large scans.
+    if session.get_bind() is not engine:
+        return _calculate_source_summary(source_id, session)
+    try:
+        return _source_summary_reads.get(source_id, lambda: _calculate_source_summary(source_id, session))
+    except ReadSaturated as exc:
+        raise HTTPException(status_code=503, detail="Source summary is busy; retry shortly.",
+                            headers={"Retry-After": "5"}) from exc
+
+
+def _calculate_source_summary(source_id: int, session: Session) -> dict:
+    source = source_or_404(session, source_id)
+    # One source-scoped aggregate replaces four independent multi-million-row
+    # scans. Historical revisions still contribute to delivery_verified, as
+    # they did before, while inventory totals include only current revisions.
+    rows = session.execute(select(
+        ObjectRecord.storage_class,
+        ObjectRecord.state,
+        ObjectRecord.is_current_revision,
+        func.count(ObjectRecord.id),
+        func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
+        func.coalesce(func.sum(case(
+            (ObjectRecord.delivery_integrity_status == "OCI_ACCEPTED", 1), else_=0
+        )), 0),
+    ).where(ObjectRecord.source_id == source_id).group_by(
+        ObjectRecord.storage_class, ObjectRecord.state, ObjectRecord.is_current_revision
+    )).all()
+    count = bytes_total = delivery_verified = 0
+    class_totals: dict[str, list[int]] = {}
+    states: dict[str, int] = {}
+    for storage_class, state, is_current, objects, class_bytes, accepted in rows:
+        delivery_verified += int(accepted or 0)
+        if not is_current:
+            continue
+        objects = int(objects or 0)
+        class_bytes = int(class_bytes or 0)
+        count += objects
+        bytes_total += class_bytes
+        name = str(storage_class or "UNKNOWN").upper()
+        totals = class_totals.setdefault(name, [0, 0])
+        totals[0] += objects
+        totals[1] += class_bytes
+        states[str(state)] = states.get(str(state), 0) + objects
     storage_class_sizes = [
-        {
-            "storage_class": str(storage_class or "UNKNOWN").upper(),
-            "objects": int(objects or 0),
-            "bytes": int(class_bytes or 0),
-        }
-        for storage_class, objects, class_bytes in session.execute(
-            select(
-                ObjectRecord.storage_class,
-                func.count(ObjectRecord.id),
-                func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
-            )
-            .where(ObjectRecord.source_id == source_id, current)
-            .group_by(ObjectRecord.storage_class)
-            .order_by(ObjectRecord.storage_class)
-        ).all()
+        {"storage_class": name, "objects": totals[0], "bytes": totals[1]}
+        for name, totals in sorted(class_totals.items())
     ]
     storage_classes = [item["storage_class"] for item in storage_class_sizes]
-    states = dict(session.execute(
-        select(ObjectRecord.state, func.count(ObjectRecord.id))
-        .where(ObjectRecord.source_id == source_id, current)
-        .group_by(ObjectRecord.state)
-    ).all())
-    source = source_or_404(session, source_id)
     # Older discoveries predate the compact-list cache. This request already
     # calculated the exact total for the selected source, so persist it here
     # without adding any background/global inventory aggregation.
@@ -13187,7 +13213,6 @@ def source_summary(source_id: int, session: Session = Depends(get_session)) -> d
     discovery_duration_seconds = float(source.discovery_elapsed_seconds or 0)
     if source.status == "DISCOVERING" and source.discovery_started_at:
         discovery_duration_seconds += max(0, (utcnow() - source.discovery_started_at).total_seconds())
-    delivery_verified = session.scalar(select(func.count(ObjectRecord.id)).where(ObjectRecord.source_id == source_id, ObjectRecord.delivery_integrity_status == "OCI_ACCEPTED")) or 0
     all_transferred = (states.get(ObjectState.TRANSFERRED, 0) + states.get(ObjectState.VERIFIED, 0)) == count
     adopted = states.get(ObjectState.PRESENT_IN_DESTINATION, 0)
     migration_status = "DESTINATION_DIVERGENT" if source.destination_validation_status == "DIFFERENT" else "COMPLETED" if source.status == "DISCOVERED" and count and (source.destination_validation_status == "VALID" or states.get(ObjectState.VERIFIED, 0) == count or (all_transferred and delivery_verified == count)) else "AWAITING_INTEGRITY_VERIFICATION" if source.status == "DISCOVERED" and count and all_transferred else "IN_PROGRESS" if count else "NOT_STARTED"

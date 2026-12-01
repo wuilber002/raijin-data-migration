@@ -7,7 +7,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.responses import Response
 from pydantic import ValidationError
-from sqlalchemy import BigInteger, create_engine, func, select
+from sqlalchemy import BigInteger, create_engine, event, func, select
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
 
@@ -29,6 +29,7 @@ from datetime import datetime, timedelta, timezone
 from app.main import AWS_CONNECTION_SCHEMA_VERSION, AwsConnection, Base, CostPricing, CostPricingUpdate, DeepAuditStart, DiscoveryChange, DiscoveryJob, DynamicPipelineRun, DynamicWaveCreate, Event, GlobalAwsPricing, LegacySourceConnectionMigration, MigrationProject, MultipartCheckpointPart, OCI_VAULT_SECRET_SEARCH_QUERY, ObjectRecord, ObjectState, ProjectClosureIssueRequest, ProjectClosureReport, RestoreAttempt, RestoreObjectResult, RuntimeSettings, RuntimeSettingsUpdate, Source, SourcePrefix, Task, TaskState, TransferDispatchBatch, TransferLaneMeasurement, TransferLaneSegment, TransferQueueItem, TransferQueueState, Wave, WaveCreate, WaveReprocessRequest, active_source_scope_conflicts, adaptive_restore_slot_limit, automatic_dynamic_duration_limit, capture_source_completion_estimate, connection_endpoint_configuration, continuous_lane_capacity_profile, continuous_lane_forecast_profile, create_dynamic_waves, deep_audits, delete_unexecuted_source_data, destination_provenance_matches, dynamic_schedule_times, dynamic_wave_plan, enqueue_available_transfer_objects, flight_board, freeze_source_endpoint_configuration, internal_rate_value, issue_project_closure_report, list_sources, mark_restore_reapproval_required, materialize_dynamic_pipeline_horizon, normalize_source_prefixes, observed_restore_forecast_seconds, observability, operations_overview, parse_aws_connection_payload, percentile_75, predict_object_transfer_seconds, project_closure_readiness, project_closure_snapshot, prometheus_metrics, public_rate_value, public_s3_rates_from_catalog, public_transfer_rates_from_catalog, refresh_dynamic_pipeline_run, refresh_transfer_queue_priorities, release_dynamic_restore_horizon, repair_completed_deep_audit_statuses, replan_dynamic_pipeline, reprocess_preview, reprocess_wave, restore_availability_poll_delay_seconds, restore_forecast_seconds, restore_queue_details, restore_result_diagnostics, safe_aws_error_summary, safe_aws_secret_validation_summary, safe_oci_error_summary, source_completion_report, source_completion_statistics, source_deep_audit_preview, source_key_in_scope, source_summary, source_throughput_samples, start_source_deep_audit, pause_deep_audit_queue, resume_deep_audit_queue, transfer_queue, wave_cost_estimate
 from app.main import ConsolePresence, ConsolePresenceHeartbeat, console_presence_heartbeat
 from app.main import object_requires_restore
+from app.main import source_has_executed_wave
 from app.main import destination_is_adoptable_external_copy, destination_requires_raijin_provenance, validate_destination
 from app.main import IMPORT_PIPELINE_PLANNER_VERSION, ImportPipelineItem, PrioritizedWaveImport, parse_prioritized_wave_import, prioritized_wave_import_groups, prioritized_wave_import_preview
 from app.main import app as raijin_app, healthz
@@ -5247,7 +5248,16 @@ def test_source_summary_keeps_final_report_out_of_selection_path():
                          delivery_integrity_status="OCI_ACCEPTED"),
         ])
         session.commit()
-        summary = source_summary(source.id, session=session)
+        object_reads = []
+        def record_object_read(_connection, _cursor, statement, _parameters, _context, _executemany):
+            if statement.lstrip().upper().startswith("SELECT") and "FROM objects" in statement:
+                object_reads.append(statement)
+        event.listen(engine, "before_cursor_execute", record_object_read)
+        try:
+            summary = source_summary(source.id, session=session)
+        finally:
+            event.remove(engine, "before_cursor_execute", record_object_read)
+        assert len(object_reads) == 1
         assert summary["completion_statistics_available"] is True
         assert summary["discovery"]["inventory_health"]["state"] == "UNKNOWN"
         assert "completion_statistics" not in summary
@@ -5257,6 +5267,32 @@ def test_source_summary_keeps_final_report_out_of_selection_path():
             {"storage_class": "STANDARD", "objects": 1, "bytes": 1},
         ]
         assert "available" in source_completion_report(source.id, session=session)
+
+
+def test_source_delete_guard_uses_indexed_existence_instead_of_object_count():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    with Session() as session:
+        source = Source(name="source-delete-guard", s3_bucket="source", aws_region="us-east-1",
+                        destination_bucket="destination")
+        session.add(source)
+        session.flush()
+        session.add(ObjectRecord(source_id=source.id, object_key="unassigned", size_bytes=1,
+                                 storage_class="STANDARD", state=ObjectState.DISCOVERED))
+        session.commit()
+        object_reads = []
+        def record_object_read(_connection, _cursor, statement, _parameters, _context, _executemany):
+            if "FROM objects" in statement:
+                object_reads.append(statement)
+        event.listen(engine, "before_cursor_execute", record_object_read)
+        try:
+            assert source_has_executed_wave(session, source.id) is False
+        finally:
+            event.remove(engine, "before_cursor_execute", record_object_read)
+        assert len(object_reads) == 1
+        assert "EXISTS" in object_reads[0]
+        assert "objects.state IN" in object_reads[0]
 
 
 def test_dynamic_prediction_prefers_p75_history_then_conservative_link_model():

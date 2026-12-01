@@ -763,6 +763,7 @@ function consoleRoleDenied(error){return error?.code==='AUTH_FORBIDDEN'||String(
 const apiReadCache=new Map();
 const apiConditionalCache=new Map();
 const API_READ_CACHE_MS=5_000,API_READ_TIMEOUT_MS=30_000;
+function invalidateCompletedApiReads(){for(const [path,entry] of apiReadCache){if(!entry.pending)apiReadCache.delete(path)}}
 function consoleCsrfToken(){const stored=sessionStorage.getItem('raijin_csrf');if(stored)return stored;const cookie=document.cookie.match(/(?:^|; )raijin_csrf=([^;]+)/);return cookie?decodeURIComponent(cookie[1]):''}
 function consoleAuthenticationRequired(code){if(code==='AUTH_REQUIRED'||code==='PASSWORD_CHANGE_REQUIRED'){sessionStorage.removeItem('raijin_csrf');location.assign(code==='PASSWORD_CHANGE_REQUIRED'?'/login?change-password=1':'/login');return true}return false}
 async function api(path, options={}){
@@ -771,10 +772,10 @@ async function api(path, options={}){
   // aborting the old source's read would otherwise abort its replacement too.
   const cacheableRead=isRead&&!options.signal;
   if(!isRead)apiReadCache.clear();
-  if(cacheableRead){const cached=apiReadCache.get(requestPath);if(cached&&cached.expiresAt>Date.now())return cached.promise}
+  if(cacheableRead){const cached=apiReadCache.get(requestPath);if(cached&&(cached.pending||cached.expiresAt>Date.now()))return cached.promise}
   const conditionalRead=isRead&&(/^\/api\/sources\/\d+\/(?:inventory\?|waves(?:\?|$))/.test(requestPath)||/^\/api\/migration-projects\/\d+\/executive-summary(?:\?|$)/.test(requestPath));
   const conditional=conditionalRead?apiConditionalCache.get(requestPath):null;
-  const cacheEntry={promise:null,expiresAt:Date.now()+API_READ_CACHE_MS};
+  const cacheEntry={promise:null,expiresAt:0,pending:true};
   const request=(async()=>{
     const headers=new Headers(options.headers||{}),{signal:callerSignal,...fetchOptions}=options,controller=isRead?new AbortController():null;
     let timedOut=false,timer=null;
@@ -811,7 +812,7 @@ async function api(path, options={}){
     }finally{if(timer)clearTimeout(timer);callerSignal?.removeEventListener('abort',abortForCaller)}
   })();
   cacheEntry.promise=request;if(cacheableRead)apiReadCache.set(requestPath,cacheEntry);
-  try{return await request}catch(error){if(apiReadCache.get(requestPath)===cacheEntry)apiReadCache.delete(requestPath);throw error}
+  try{const value=await request;cacheEntry.pending=false;cacheEntry.expiresAt=Date.now()+API_READ_CACHE_MS;return value}catch(error){if(apiReadCache.get(requestPath)===cacheEntry)apiReadCache.delete(requestPath);throw error}
 }
 const consolePresenceStorageKey='raijin:anonymous-console-session';let consolePresenceSessionId='';
 function newAnonymousConsoleSession(){if(window.crypto?.randomUUID)return window.crypto.randomUUID();const bytes=new Uint8Array(16);window.crypto?.getRandomValues?.(bytes);if(!bytes.some(Boolean))return '';bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;const hex=[...bytes].map(value=>value.toString(16).padStart(2,'0')).join('');return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`}
@@ -1601,7 +1602,7 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
       if(view==='migrations'&&visibleRelevant&&sourceEditorOpen()){pending.deferred=true;return}
       pending.topics=new Set();pending.sourceIds=new Set();pending.projectIds=new Set();pending.fullRefresh=false;
       if(!visibleRelevant)return;
-      apiReadCache.clear();
+      invalidateCompletedApiReads();
       if(view==='dashboard'){if(projectRelevant)Promise.all([loadHealth(),loadDaily()]).then(markSynced).catch(()=>{});return}
       if(view==='queue'){if(!projectRelevant)return;const work=[loadHealth(),loadDaily()];if(discovery)work.push(loadDiscoveryQueue());if(queue)work.push(loadFlightBoardAvailability());Promise.all(work).then(markSynced).catch(()=>{});return}
       if(view!=='migrations')return;
@@ -1643,7 +1644,7 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
       if(!sseSupported||document.hidden||stream)return;
       setSyncState('connecting');
       stream=new EventSource('/api/stream/operations');
-      stream.addEventListener('change',event=>{try{const change=JSON.parse(event.data);schedule(change);document.dispatchEvent(new CustomEvent('raijin:operation-change',{detail:change}))}catch(_){apiReadCache.clear()}});
+      stream.addEventListener('change',event=>{try{const change=JSON.parse(event.data);schedule(change);document.dispatchEvent(new CustomEvent('raijin:operation-change',{detail:change}))}catch(_){invalidateCompletedApiReads()}});
       stream.addEventListener('ready',()=>{
         setSyncState('connected');
         // The stream cannot replay hints committed while this tab was offline.
@@ -1654,7 +1655,7 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
     const disconnect=()=>{if(!stream)return;stream.close();stream=null;setSyncState('paused')};
     document.addEventListener('visibilitychange',()=>{
       if(document.hidden){clearTimeout(refreshTimer);refreshTimer=null;disconnect();return}
-      apiReadCache.clear();connect();
+      invalidateCompletedApiReads();connect();
       // A hidden tab deliberately does not hold an SSE subscriber or render
       // incremental updates.  A single coalesced invalidation catches it up.
       schedule({kind:'READY_SYNC',topics:['operations','sources','waves','queue','tasks','events','discovery']});
