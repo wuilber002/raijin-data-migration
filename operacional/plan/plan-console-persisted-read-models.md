@@ -1,0 +1,348 @@
+# Plano — console leve e resumos persistidos do Raijin
+
+**Criado em:** 01/12/2026.
+
+**Status:** PLANEJAMENTO RETOMADO — implementação não iniciada por este plano.
+
+**Rodada atual:** R01 — inventário das leituras e definição dos indicadores.
+
+**Responsáveis:** operador/proprietário do produto nas decisões; implementação e validação técnica pelo desenvolvimento.
+
+**Referência inicial:** conversa sobre calcular fora da requisição e servir dados persistidos, retomada em 01/12/2026.
+
+## 1. Objetivo e limites desta entrega
+
+Retirar das requisições da console os cálculos que varrem inventário, backlog,
+histórico ou grandes conjuntos de objetos. Abrir uma tela, trocar a seleção ou
+conectar outro navegador deve apenas consultar resultados previamente publicados,
+metadados pequenos ou páginas indexadas e limitadas.
+
+Este arquivo é o registro central de escopo, decisões, tarefas e evidências.
+Sua criação não implementa novas tabelas, não altera o scheduler e não autoriza
+reconstruções nem intervenções na VM. A retomada do planejamento não comprova que
+a entrega gerencial e o teste de restore já terminaram; confirmar essa condição
+antes de promover mudanças que afetem a operação.
+
+## 2. Contexto e restrições já estabelecidas
+
+- A operação relatou CPU elevada, seletores demorando dezenas de segundos ou
+  minutos, timeouts e listas de waves que não terminavam de carregar.
+- A redução anterior da fila a uma tabela simplificada foi uma regressão
+  funcional. A fila detalhada foi restaurada no commit `3c945d4`.
+- A alteração `329b47e` compactou os IDs das waves e atualizou os contadores no
+  navegador. Preservar esse comportamento, sem consultar o banco a cada segundo.
+- No último relato disponível, a wave #64 tinha a tentativa #15 aceita pela AWS;
+  conclusão do restore e entrega OCI ainda não foram comprovadas nesta discussão.
+- Há backlog grande mesmo com a drenagem global ativada. Parar as transferências
+  não significa que os cálculos da console ou do controller deixaram de consumir CPU.
+- Preservar totais, progresso, Raijus, decisões de despacho, detalhes Batch,
+  expiração, relatórios, controles de drenagem e isolamento por projeto/source.
+- Presença preexistente confirmada no OCI não pode desaparecer do resumo nem ser
+  confundida com bytes efetivamente transferidos pelo Raijin.
+
+Referência de arquitetura no repositório:
+
+- [Arquitetura — pendência dos resumos persistidos](../../docs/architecture.md#pendência-resumos-persistidos-da-console).
+
+Referências complementares na cópia local de `operacional/plan` (não versionadas
+nesta revisão): `plan-raijin-product-evolution.md`,
+`plan-distributed-control-plane-evolution.md` e
+`plan-multi-source-migration-project.md`. Incorporar aqui as decisões relevantes
+para que o acompanhamento deste plano não dependa desses arquivos locais.
+
+## 3. Requisitos de aceitação do desenho
+
+- Nenhum endpoint de cards, seletores, resumos ou progresso agregado executará
+  varreduras de `objects`, `transfer_queue_items` ou histórico crescente para montar a resposta.
+- A ausência de resumo será `Preparando informações`/indisponível, nunca um zero inventado.
+- Um resumo antigo será preservado e identificado como desatualizado, com sua data.
+- O botão Atualizar relerá a versão publicada. Não iniciará cálculo nem backfill.
+- Ler a console não chamará AWS/OCI nem iniciará restore, discovery ou auditoria.
+- Operações continuarão validando o estado operacional real, independentemente do resumo.
+- Alterações financeiras e de segurança, como novos restores e liberação de waves,
+  continuarão exigindo suas validações e confirmações atuais.
+- Não introduzir Redis, outro banco, Kubernetes ou migração distribuída nesta fase.
+- Não esconder informações existentes para atingir metas de latência.
+
+## 4. Arquitetura proposta para deliberação
+
+```text
+Discovery / Restore / Transferência / Auditoria / Configuração
+                           |
+        Estado operacional + mudança durável na mesma transação
+                           |
+              Consolidador interno com orçamento limitado
+                           |
+       Resumos de wave / source / projeto + amostras temporais
+                           |
+          Publicação de versão -> API leve -> painéis da console
+```
+
+Um componente lógico será responsável pelas definições e consolidação dos
+indicadores, ainda que existam projeções distintas. O empacotamento em processo
+ou container próprio será decidido antes da implementação. Não colocar cálculos
+pesados no startup da API nem em uma thread acionada por cada navegador.
+
+Proposta inicial: tabelas incrementais no PostgreSQL, com fila transacional de
+mudanças (outbox), consumo em lotes, checkpoints e controle de concorrência.
+Não adotar um refresh global recorrente como substituto dessas projeções.
+
+O cache em memória e os ETags podem continuar reduzindo tráfego, mas não serão
+a fonte de verdade nem a proteção principal contra cálculos caros.
+
+### 4.1. Famílias de dados
+
+Nomes físicos das tabelas ainda não estão aprovados.
+
+| Informação | Origem e manutenção propostas | Consulta pela console |
+| --- | --- | --- |
+| Projetos e sources dos seletores | Metadados e estado resumido persistido | Lista pequena ou paginação indexada, sem juntar inventário |
+| Inventário AWS: objetos, bytes, classes | Checkpoints e conclusão da geração de discovery | Última geração completa; parcial identificado separadamente |
+| Presença confirmada no OCI | Cópias concluídas e adoções/validações persistidas | Contadores separados e cobertura consolidada sem dupla contagem |
+| Waves e progresso | Mudanças de pertencimento, restore e entrega | Projeção por wave, incluindo timestamps dos contadores |
+| Sources e projeto | Mudanças consolidadas das projeções-filhas | Totais versionados, com geração/coerência identificáveis |
+| Batch, disponibilidade e expiração | Evidência já persistida pelo worker | Resumo da tentativa atual e referências para os detalhes |
+| Atividade, taxas e gráficos | Amostras periódicas limitadas | Séries com janela e resolução definidas |
+| Custos e previsões | Mudança de parâmetros, preços ou evidências relevantes | Último cálculo, versão dos insumos e data |
+| Inventários, eventos e tarefas detalhadas | Registros operacionais indexados | Páginas por cursor, sem contagem global obrigatória |
+| Exportações grandes | Job assíncrono explícito | Estado do job e artefato pronto para download |
+
+### 4.2. Contrato mínimo dos resumos
+
+- Identidade e escopo: projeto, source, wave/execução quando aplicável.
+- Respeitar a diretriz de evolução distribuída: definir a identidade de tenant e
+  a versão dos contratos antes do DDL, sem ativar multi-tenancy neste trabalho.
+- Versão do schema da projeção, geração de inventário e revisão publicada.
+- `computed_at`, referência temporal dos dados observados e atraso de consolidação.
+- Estado explícito: preparando, disponível, desatualizado ou erro; completude
+  separada para inventário parcial e reconstrução em andamento.
+- Contadores inteiros de objetos e bytes; percentuais derivados dos mesmos
+  numerador e denominador, sem armazenar arredondamentos como fonte de verdade.
+- Checkpoint/versão de origem para rastrear a evidência e permitir reconciliação.
+- Último erro sanitizado e identificação da reconstrução, quando houver.
+
+### 4.3. Consistência, correções e idempotência
+
+- Gravar a mudança de domínio e sua notificação durável na mesma transação.
+  Falhar entre esses passos não pode perder progresso para a consolidação.
+- Deduplicar por identidade/versão do evento. Aplicar os ajustes e registrar o
+  consumo atomicamente; entrega repetida não pode somar os valores novamente.
+- Não usar apenas `MAX(id)` como garantia de consumo: IDs podem ser reservados
+  antes de outra transação concluir. Definir claim/ack ou protocolo equivalente
+  que não ignore commits tardios.
+- Definir ordenação por entidade e tratamento de eventos atrasados. Reprocessar,
+  remover ou invalidar evidência deve gerar compensação, não só incrementos positivos.
+- Uma identidade lógica/revisão de objeto não pode contribuir duas vezes por
+  aparecer em mais de uma tentativa, wave histórica ou fila reutilizada.
+- Hierarquias wave/source/projeto precisam publicar versões coerentes ou declarar
+  a defasagem; não apresentar uma soma parcialmente atualizada como snapshot exato.
+- Descoberta nova, source arquivada, mudança de escopo e reassociação exigem regras
+  explícitas para retirar contribuições antigas e publicar as novas.
+- Backfill precisa de snapshot/generation e fronteira de mudanças compatíveis
+  com escrita concorrente. Provar que não há perda nem dupla aplicação na virada.
+- Reconciliação completa será excepcional, assíncrona, retomável e limitada por
+  escopo. Não recontar todos os objetos a cada ciclo do consolidador.
+
+### 4.4. Definição compartilhada dos indicadores
+
+Registrar e aprovar na R01, antes de codificar:
+
+- Total AWS: última geração completa ou parcial? Como representar exclusões e revisões?
+- Copiado pelo Raijin: objetos e bytes com entrega confirmada, sem incluir apenas
+  bytes em trânsito ou partes multipart ainda não finalizadas.
+- Preexistente/adotado: evidência confirmada em destino, com tratamento separado
+  para `PRESENT_IN_DESTINATION`, revisão, proveniência e invalidação.
+- Total OCI: união das entregas e presenças confirmadas, sem duplicidade; não
+  significa inventário em tempo real de todo o bucket de destino.
+- Total copiado (%): explicitar se o nome significa cobertura no OCI ou somente
+  cópia feita pelo Raijin; a tela, o tooltip e o CSV devem usar o mesmo contrato.
+- Percentual por bytes e percentual por objetos serão indicadores distintos.
+  Denominador zero/ausente não comprova conclusão; definir apresentação específica.
+- Restore aceito pela AWS, objeto restaurado disponível e objeto entregue no OCI
+  continuam sendo marcos diferentes.
+- Auditoria explícita, transferência concluída e status administrativo não se
+  substituem; falha de auditoria não apaga automaticamente uma entrega histórica.
+
+## 5. Inventário técnico inicial — a confirmar na R01
+
+Pontos de entrada atuais em `app/main.py`, identificados por função para evitar
+dependência de números de linha:
+
+- `operations_overview` e `transfer_queue`.
+- `list_migration_projects`, `migration_project_summary`,
+  `migration_project_metrics` e `migration_project_executive_summary`.
+- `list_sources`, `source_summary`, `list_waves` e relatórios associados.
+- Gráficos, métricas, custos, exportações e fallback de endpoints compactos/detalhados.
+- `app/read_pressure.py`: cache de curta duração que ainda pode executar o cálculo
+  novamente quando vence; não considerar esse cache uma projeção persistida.
+- `app/static/index.html` e mecanismos SSE/refresh: mapear dependências por painel.
+- Controller e demais workers: mapear consultas independentes da interface em
+  trilha própria, sem atribuir automaticamente toda CPU alta à console.
+
+Para cada leitura registrar: painel, rota/função, tabelas consultadas, cardinalidade,
+agregações, índices, frequência, cache, orçamento e projeção substituta proposta.
+Usar diagnósticos existentes e medições seguras; `EXPLAIN ANALYZE` executa a consulta
+e não deve ser disparado indiscriminadamente na produção saturada.
+
+## 6. Fases e acompanhamento da implementação
+
+Marcar uma tarefa apenas com evidência. Código publicado, implantado e validado
+na VM são estados diferentes e devem constar no registro de execução.
+
+### F0 — diagnóstico e contratos
+
+- [ ] Confirmar estado da entrega gerencial e do teste #64 antes de definir janela.
+- [ ] Inventariar todas as leituras e atualizações automáticas da console.
+- [ ] Registrar baseline: latência, consultas, CPU, I/O e impacto de 1 e 10 consoles.
+- [ ] Aprovar dicionário dos indicadores, estados de disponibilidade e coerência.
+- [ ] Aprovar R01 e R02, incluindo escopo do primeiro piloto.
+
+### F1 — fundação durável, inicialmente sem trocar a console
+
+- [ ] Definir migração aditiva, índices e estratégia online para dados existentes.
+- [ ] Implementar contratos de mudança, outbox, consumo idempotente e checkpoints.
+- [ ] Capturar todos os caminhos que alteram contribuições, inclusive invalidações.
+- [ ] Implementar orçamento de execução, concorrência limitada e observabilidade.
+- [ ] Implementar carga inicial/reconstrução em lotes com retomada e cancelamento seguro.
+- [ ] Validar consistência com operações concorrentes e falha em cada fronteira.
+- [ ] Aprovar R03 antes de backfill em produção.
+
+### F2 — piloto e comparação em paralelo
+
+- [ ] Consolidar uma source/projeto piloto sem substituir suas informações atuais.
+- [ ] Comparar resultados por escopo e versão com referência calculada fora da requisição.
+- [ ] Cobrir cópia, adoção OCI, reprocessamento, falha, redescoberta e restore em andamento.
+- [ ] Medir custo da própria consolidação e interferência nos workers.
+- [ ] Aprovar R04; divergências bloqueiam a troca da leitura daquele escopo.
+
+### F3 — migrar leituras mais frequentes
+
+- [ ] Seletores de projetos e sources, com carregamento independente dos detalhes.
+- [ ] Cards, dashboard, resumo executivo e listas de waves.
+- [ ] Fila detalhada: preservar todos os dados e ações existentes, usando projeções
+  e páginas pequenas para detalhes, sem varreduras implícitas.
+- [ ] Exibir versão, data, preparação e desatualização; manter último resultado válido.
+- [ ] SSE publicado após commit da nova versão; invalidar apenas os painéis afetados.
+- [ ] Debounce, cancelamento de requisições obsoletas e polling de contingência limitado.
+- [ ] Contadores temporais no navegador, sem consultas extras por segundo.
+- [ ] Nenhum fallback silencioso para consulta pesada quando faltar um resumo.
+
+### F4 — relatórios, gráficos e retirada dos caminhos caros
+
+- [ ] Séries temporais amostradas, custos e previsões acionados por mudanças relevantes.
+- [ ] Relatórios resumidos versionados; detalhes e históricos com paginação indexada.
+- [ ] Exportações grandes como jobs assíncronos, com artefatos e retenção definida.
+- [ ] Remover agregações antigas das requisições migradas e testar sua ausência.
+- [ ] Revisar reconciliações do controller em entrega separável, sem mudar a política
+  de admissão de waves como efeito colateral desta otimização.
+
+### F5 — promoção, operação e encerramento
+
+- [ ] Ensaio de escala, falhas, retomada, autorização e regressão visual.
+- [ ] Aprovar R05 e promover por painel/escopo com rollback documentado.
+- [ ] Validar na VM e registrar revisão, schema, duração, métricas e limitações.
+- [ ] Documentar runbook de atraso, erro, reconstrução e retenção da outbox.
+- [ ] Atualizar arquitetura e este plano; mover para `ok/` somente após aceite final.
+
+## 7. Metas propostas e provas de aceite
+
+Valores abaixo são propostas para a R02, não resultados medidos nem compromissos
+já aprovados. Fixar volume de dados, hardware e condições do ensaio no baseline.
+
+| Critério | Proposta / evidência exigida |
+| --- | --- |
+| Seletores | p95 da API até 300 ms, sem depender de totais do inventário |
+| Cards/resumos/listas iniciais | p95 da API até 1 s, com tamanho de resposta limitado |
+| Atualização com trabalho ativo | atraso alvo até 15 s; consolidar em lotes, não por frame |
+| Console sem mudanças | não recalcular agregados; SSE/ETag evitam respostas repetidas |
+| 1 versus 10 consoles | mesmo número de aplicações de mudanças no consolidador; medir crescimento apenas das leituras leves |
+| Correção | contagens e bytes exatos para a mesma geração/versão, incluindo OCI preexistente |
+| Disponibilidade | parar o consolidador mantém a última versão e mostra sua idade |
+| Segurança | leituras não autorizam comandos nem geram chamadas cloud |
+| Regressão funcional | fila rica, ações, relatórios e contadores preservados em navegador |
+
+Testes obrigatórios: evento duplicado e fora de ordem; commit tardio; falha entre
+mudança e consumo; rollback transacional; reinício no meio de lote; troca de geração
+durante backfill; exclusão/invalidação; tentativas históricas; rediscovery; adoção OCI;
+restore parcial; isolamento por projeto; resumo ausente/antigo; reconexão SSE.
+
+Adicionar testes de contrato de consultas para impedir que rotas de resumo voltem
+a acessar as tabelas grandes. Validar planos e carga em PostgreSQL com dados
+representativos: testes SQLite e inspeção textual, sozinhos, não provam desempenho.
+
+## 8. Implantação, limites de recursos e rollback
+
+- Fundação aditiva e worker inicialmente desativado/limitado; bootstrap não fará
+  backfill completo dentro do prazo de saúde da API.
+- Proposta inicial: uma execução consolidadora concorrente, lotes curtos e
+  configuráveis, limites de conexões/tempo e recuo sob pressão. Calibrar na R02.
+- Medir backlog, idade da mudança mais antiga, latência, falhas, retries,
+  deduplicações, divergências e custo de CPU/I/O; evitar labels de alta cardinalidade.
+- Separar orçamento do consolidador, API e workers; não aumentar globalmente
+  memória/paralelismo do PostgreSQL sem medir o conjunto.
+- Falta de resumo não dispara reconstrução por acesso. Backfill terá comando
+  administrativo explícito, status, checkpoint e autorização própria.
+- Só podar mudanças após checkpoint seguro de todos os consumidores aplicáveis,
+  com janela de replay e retenção aprovadas; backup não substitui essa regra.
+- Rollback por painel/feature flag e versão de projeção. Não apagar tabelas de
+  domínio, evidências cloud ou histórico; preservar schema aditivo compatível.
+- Retorno temporário ao leitor antigo, se necessário, será decisão operacional
+  explícita e limitada — nunca fallback automático provocado por cada navegador.
+- Não parar containers, remover filas, alterar drenagem ou liberar restore como
+  parte deste planejamento. Qualquer implantação seguirá o runbook e janela aprovada.
+
+## 9. Rodadas de decisão
+
+Estados permitidos: **aberta**, **em análise**, **decidida** ou **reaberta**.
+Recomendação técnica não equivale a aprovação. Cada fechamento deve registrar
+quem decidiu, data, alternativa escolhida, consequências e evidências.
+
+| Rodada | Estado inicial | Decisões a fechar | Saída esperada |
+| --- | --- | --- | --- |
+| R00 — retomada | Decidida em 01/12/2026 | Registrar o plano e acompanhar implementação/decisões | Este documento; nenhuma implantação autorizada |
+| R01 — semântica e escopo | Aberta | Indicadores OCI/copiado, inventário parcial, telas e piloto; confirmar término das prioridades operacionais | Dicionário e matriz de leituras aprovados |
+| R02 — arquitetura e orçamento | Aberta | Modelo físico, contratos, processo/container, hierarquia, latência e limites de recursos | Desenho técnico e metas aprovados |
+| R03 — carga inicial | Aberta | Snapshot/fronteira de mudanças, convivência com escrita, janela, retenção e rollback | Runbook e testes de backfill aprovados |
+| R04 — troca das leituras | Aberta | Resultado do piloto, diferenças toleráveis de idade, ordem das telas e preservação funcional | Liberação explícita por painel/escopo |
+| R05 — aceite operacional | Aberta | Evidências de escala, falha e VM; pendências e operação contínua | Aceite ou plano de correção |
+
+### Registro inicial — R00
+
+- **Data:** 01/12/2026.
+- **Solicitante/decisor:** usuário responsável pela operação.
+- **Decisão:** retomar a discussão e criar um arquivo em `operacional/plan`
+  para acompanhar implementação e rodadas de decisão.
+- **Limite:** não equivale a aprovar automaticamente todos os detalhes propostos,
+  nem a iniciar a mudança do modelo em produção.
+- **Situação do plano:** estrutura criada; F0–F5 ainda pendentes.
+
+### Modelo para registrar cada decisão
+
+```text
+Rodada / decisão: Rxx / Dxx
+Data e estado:
+Pergunta e escopo:
+Alternativas avaliadas:
+Recomendação e justificativa:
+Decisão do responsável:
+Consequências / riscos / reversão:
+Tarefas afetadas:
+Evidências (teste, medição, relatório ou commit):
+Questões restantes / próxima revisão:
+```
+
+## 10. Diário de execução e próxima ação
+
+| Data | Rodada/fase | Registro | Evidência e pendências |
+| --- | --- | --- | --- |
+| 01/12/2026 | R00 / planejamento | Plano criado a pedido do operador, a partir da discussão retomada | Sem código funcional novo, backfill ou alteração da VM |
+
+Para novas entregas registrar também: commit, testes, métricas, implantação
+pendente/concluída, validação na VM e divergências conhecidas. Não marcar como
+validado apenas porque o código foi enviado à `main`.
+
+**Próxima ação proposta:** executar F0/R01 como levantamento técnico sem mutação
+da produção e trazer a matriz de leituras e o dicionário de indicadores para
+decisão. A primeira pergunta de produto é distinguir formalmente **cobertura
+confirmada no OCI** de **volume efetivamente copiado pelo Raijin**, preservando
+as duas informações na console e nos relatórios.

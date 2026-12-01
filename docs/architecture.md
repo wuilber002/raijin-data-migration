@@ -96,6 +96,11 @@ O tamanho mínimo de operação é 2 OCPUs/8 GB. Ele suporta PostgreSQL, a inter
 
 ## Pendência: resumos persistidos da console
 
+O planejamento foi retomado em 01/12/2026 e está registrado no
+[plano da console leve e dos resumos persistidos](../operacional/plan/plan-console-persisted-read-models.md),
+com fases, critérios de aceite e rodadas de decisão. Essa retomada documenta o
+trabalho; não inicia a mudança do modelo nem comprova a conclusão das prioridades abaixo.
+
 Em 01/12/2026, foi priorizada a restauração da fila detalhada de transferência
 para entrega de informações gerenciais e execução do teste de restore. Essa
 restauração mantém o modelo de dados e os cálculos existentes da fila.
