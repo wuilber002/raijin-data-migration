@@ -327,6 +327,24 @@ runtime_is_drained() {
   runtime_drain_status
 }
 
+runtime_is_quiescent_for_update() {
+  # A requested global drain stops new transfer admissions. Queued work and
+  # TRANSFER_DRAINING waves remain durable for resumption, so neither implies
+  # an in-flight operation. Require every executor to be idle before restart.
+  local quiescent
+  quiescent="$(podman exec raijin-postgres psql -U migration -d migration -Atc "
+    select coalesce((select continuous_transfer_drain_requested
+                       from runtime_settings where id = 1), false)
+       and not exists (select 1 from transfer_queue_items where state = 'LEASED')
+       and not exists (select 1 from tasks where state in ('READY','RUNNING'))
+       and not exists (select 1 from discovery_jobs where state in ('READY','RUNNING'))
+       and not exists (select 1 from waves where status in
+         ('RESTORE_REQUESTED','RESTORE_REQUEST_ACCEPTED','RESTORING',
+          'RESTORE_DRAINING','TRANSFERRING'));
+  " 2>/dev/null || true)"
+  [[ "$quiescent" == t ]]
+}
+
 update_strategy() {
   local current="$1" available="$2"
   update_impact "$current" "$available" | python3 -c '
@@ -496,7 +514,7 @@ apply_update() {
     return 0
   fi
   strategy="$(update_strategy "$current" "$available")"
-  if [[ "$strategy" != WEB_ONLY_ROLLING && "$strategy" != CONTROLLER_ONLY_ROLLING && "$strategy" != RESTORE_WORKER_ROLLING && "$strategy" != DISCOVERY_WORKER_ROLLING && "$strategy" != AUDIT_WORKER_ROLLING && "$strategy" != TRANSFER_WORKER_ROLLING ]] && ! runtime_is_drained; then
+  if [[ "$strategy" != WEB_ONLY_ROLLING && "$strategy" != CONTROLLER_ONLY_ROLLING && "$strategy" != RESTORE_WORKER_ROLLING && "$strategy" != DISCOVERY_WORKER_ROLLING && "$strategy" != AUDIT_WORKER_ROLLING && "$strategy" != TRANSFER_WORKER_ROLLING ]] && ! runtime_is_quiescent_for_update && ! runtime_is_drained; then
     write_result REJECTED "Atualização rejeitada: a fila não está drenada — ${RUNTIME_DRAIN_DETAIL:-estado da fila indisponível}." "$current" "$available"
     return 0
   fi
@@ -546,9 +564,20 @@ apply_update() {
     write_result FAILED "Could not build the approved revision." "$current" "$available" "$previous"
     return 1
   fi
+  # Backup and image build can take minutes; do not rely on the initial check.
+  if ! runtime_is_quiescent_for_update && ! runtime_is_drained; then
+    git -C "$install_root" checkout --detach --quiet "$previous" || true
+    write_result REJECTED "Atualização rejeitada: a fila deixou de estar em repouso — ${RUNTIME_DRAIN_DETAIL:-estado da fila indisponível}." "$current" "$available" "$previous"
+    return 0
+  fi
   if ! apply_database_migration "$available"; then
     git -C "$install_root" checkout --detach --quiet "$previous" || true
     return 1
+  fi
+  if ! runtime_is_quiescent_for_update && ! runtime_is_drained; then
+    git -C "$install_root" checkout --detach --quiet "$previous" || true
+    write_result REJECTED "Atualização rejeitada: surgiu trabalho ativo antes do reinício — ${RUNTIME_DRAIN_DETAIL:-estado da fila indisponível}." "$current" "$available" "$previous"
+    return 0
   fi
   # Console sessions are revoked on every service restart by design. Publish a
   # terminal pre-restart state briefly while the old web process can still

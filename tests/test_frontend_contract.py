@@ -522,6 +522,19 @@ def test_update_rejection_identifies_active_discovery_and_transfer_queues():
     assert "Atualização rejeitada: a fila não está drenada" in agent
 
 
+def test_update_accepts_preserved_queue_only_when_global_drain_is_idle():
+    agent = (ROOT / "scripts/process-update-request.sh").read_text(encoding="utf-8")
+    gate = agent.split("runtime_is_quiescent_for_update() {", 1)[1].split("\n}", 1)[0]
+    assert "continuous_transfer_drain_requested" in gate
+    assert "state = 'LEASED'" in gate
+    assert "tasks where state in ('READY','RUNNING')" in gate
+    assert "discovery_jobs where state in ('READY','RUNNING')" in gate
+    assert "'RESTORE_DRAINING','TRANSFERRING'" in gate
+    assert "'TRANSFER_DRAINING'" not in gate
+    assert '[[ "$quiescent" == t ]]' in gate
+    assert agent.count("! runtime_is_quiescent_for_update && ! runtime_is_drained") == 3
+
+
 def test_selective_update_keeps_console_session_active_in_final_modal():
     script = (ROOT / "app/static/console-auth-ui.js").read_text(encoding="utf-8")
     assert "updateWorkflowSelective" in script
