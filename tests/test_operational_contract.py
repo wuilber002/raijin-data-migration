@@ -175,6 +175,9 @@ def test_import_pipeline_materializes_only_validated_list_items_and_leaves_other
         assert chosen[2].wave_id is None
         assert remaining.wave_id is None
         assert remaining.state == ObjectState.DISCOVERED
+        waves[0].status = "TRANSFER_DRAINING"
+        assert materialize_dynamic_pipeline_horizon(session, settings, run) == []
+        assert chosen[2].wave_id is None
 
 
 def test_failed_import_pipeline_recovery_preserves_history_and_replans_on_demand():
@@ -1797,6 +1800,53 @@ def test_compact_source_selector_avoids_inventory_aggregation_but_preserves_oper
     assert row["operational_status"] == "DISCOVERED"
     assert row["inventory_size_bytes"] is None
     assert cached_row["inventory_size_bytes"] == 123
+
+
+def test_project_selector_lists_metadata_without_scanning_objects():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        session.add_all([MigrationProject(name="active"), MigrationProject(name="archived", archived_at=datetime.now(timezone.utc))])
+        session.commit()
+        statements = []
+        def record(_connection, _cursor, statement, _parameters, _context, _executemany):
+            statements.append(statement.lower())
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            rows = main.list_migration_projects(selector=True, session=session)
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+    assert [(row["name"], row["status"]) for row in rows] == [
+        ("active", "CONFIGURED"), ("archived", "ARCHIVED")]
+    assert len(statements) == 1
+    assert all("objects" not in statement for statement in statements)
+
+
+def test_compact_source_selector_batches_related_reads():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        connection = AwsConnection(label="batched-source-list", secret_ocid="ocid1.vaultsecret.oc1..batched-source-list",
+                                   aws_account_id="123456789012", default_region="us-east-1", control_bucket="control")
+        session.add_all([
+            Source(name=f"source-{index}", s3_bucket=f"bucket-{index}",
+                   aws_region="us-east-1", destination_bucket="destination",
+                   aws_connection=connection)
+            for index in range(12)
+        ])
+        session.commit()
+        statements = []
+        def record(_connection, _cursor, statement, _parameters, _context, _executemany):
+            statements.append(statement)
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            rows = list_sources(session, compact=True)
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+    assert len(rows) == 12
+    assert len(statements) < 20
 
 
 def test_source_selector_wave_creation_lock_matches_pipeline_generation_and_status():
@@ -5414,7 +5464,7 @@ def test_dynamic_scheduler_uses_a_durable_restore_horizon_and_not_all_jobs_at_on
     assert "release_dynamic_restore_horizon(session, settings)" in worker
 
 
-def test_dynamic_pipeline_restore_horizon_advances_while_prior_transfer_drains():
+def test_dynamic_pipeline_horizon_waits_for_transfer_completion():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine)
@@ -5436,13 +5486,77 @@ def test_dynamic_pipeline_restore_horizon_advances_while_prior_transfer_drains()
         assert len(first_batch) == 2
         assert session.scalar(select(func.count(Wave.id)).where(Wave.pipeline_run_id == run.id)) == 2
         assert session.scalar(select(func.count(ObjectRecord.id)).where(ObjectRecord.wave_id.is_not(None))) == 2
-        # Restore has released every object; the independent transfer lane is
-        # still draining and must not consume the next restore-planning slot.
+        # A STANDARD wave may have no restore at all. Transfer backlog still
+        # occupies one of the two outstanding-wave slots.
         first_batch[0].status = "TRANSFER_DRAINING"
         second_batch = materialize_dynamic_pipeline_horizon(session, settings, run, now=now)
-        assert len(second_batch) == 1
+        assert second_batch == []
+        assert session.scalar(select(func.count(Wave.id)).where(Wave.pipeline_run_id == run.id)) == 2
+        first_batch[0].status = "COMPLETED"
+        third_batch = materialize_dynamic_pipeline_horizon(session, settings, run, now=now)
+        assert len(third_batch) == 1
         assert session.scalar(select(func.count(Wave.id)).where(Wave.pipeline_run_id == run.id)) == 3
         assert session.scalar(select(func.count(ObjectRecord.id)).where(ObjectRecord.wave_id.is_not(None))) == 3
+
+
+def test_continuous_pipeline_refill_uses_object_rate_for_tiny_files():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        source = Source(name="tiny-files", s3_bucket="source", aws_region="us-east-1",
+                        destination_bucket="destination")
+        settings = RuntimeSettings(id=1, max_throughput_mbps=1000,
+                                   continuous_transfer_target_buffer_seconds=50)
+        session.add_all([source, settings]); session.flush()
+        wave = Wave(source_id=source.id, name="wave", max_bytes=1000,
+                    restore_days=1, restore_tier="BULK")
+        session.add(wave); session.flush()
+        items = [TransferQueueItem(source_id=source.id, wave_id=wave.id,
+                                   object_id=index, size_bytes=1,
+                                   state=TransferQueueState.READY)
+                 for index in (1, 2)]
+        session.add_all([ObjectRecord(id=index, source_id=source.id,
+                                      object_key=str(index), size_bytes=1)
+                         for index in (1, 2)])
+        session.add_all(items); session.flush()
+        assert not main.continuous_pipeline_needs_next_wave(session, source.id, settings)
+        now = datetime.now(timezone.utc)
+        session.add(TransferLaneSegment(source_id=source.id, wave_id=wave.id,
+                                        queue_item_id=items[0].id, bytes_transferred=1,
+                                        started_at=now - timedelta(seconds=101),
+                                        completed_at=now - timedelta(seconds=1)))
+        session.flush()
+        assert not main.continuous_pipeline_needs_next_wave(session, source.id, settings)
+        settings.continuous_transfer_target_buffer_seconds = 250
+        assert main.continuous_pipeline_needs_next_wave(session, source.id, settings)
+
+
+def test_wave_heads_do_not_scan_object_inventory():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        source = Source(name="wave-heads", s3_bucket="source", aws_region="us-east-1",
+                        destination_bucket="destination")
+        session.add(source); session.flush()
+        wave = Wave(source_id=source.id, name="first", max_bytes=100,
+                    restore_days=3, restore_tier="BULK", status="TRANSFER_DRAINING")
+        session.add(wave); session.flush()
+        statements = []
+        def capture(_connection, _cursor, statement, _parameters, _context, _many):
+            statements.append(statement.lower())
+        event.listen(engine, "before_cursor_execute", capture)
+        try:
+            heads = main.list_wave_heads(source.id, session)
+        finally:
+            event.remove(engine, "before_cursor_execute", capture)
+        assert heads == [{"id": wave.id, "name": "first", "status": "TRANSFER_DRAINING",
+                          "restore_tier": "BULK", "restore_days": 3}]
+        assert not any("objects" in statement or "transfer_queue_items" in statement
+                       for statement in statements)
 
 
 def test_dynamic_replan_preserves_submitted_waves_and_exposes_forecast():

@@ -1640,6 +1640,32 @@ def test_console_uses_sse_invalidation_with_targeted_refresh_and_polling_fallbac
     assert "schedule({kind:'RESYNC',topics:['operations','sources','waves','queue','tasks','events','discovery']})" in page
 
 
+def test_wave_refresh_decorates_before_paint_and_keeps_history_off_critical_path():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert page.index("window.raijinDecorateWaveTable?.();") < page.index("waveRenderedRows=rows;waveRenderedKey=renderKey")
+    assert "window.raijinDecorateWaveTable=()=>{" in page
+    assert "normalizeWaveActions();\n  };" in page
+    assert "if(selectedSource)void loadPipelineHistory();return changed" in page
+
+
+def test_project_picker_uses_lightweight_list_without_reloading_on_source_selection():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "api('/api/migration-projects?selector=true',{signal:controller.signal})" in page
+    assert "api('/api/migration-projects?selector=true')" in page
+    assert "document.addEventListener('raijin:source-changed',()=>load().catch(()=>{}))" not in page
+
+
+def test_realtime_migration_refresh_and_timeout_notices_are_coalesced():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "if(view==='migrations'&&migrationRefreshInFlight)return" in page
+    assert "migrationRefreshInFlight=true;Promise.all(work)" in page
+    assert "migrationRefreshInFlight=false;if(pending.topics.size||pending.fullRefresh)" in page
+    assert "if(pipelineHistoryRead&&pipelineHistoryReadSource===source)return pipelineHistoryRead" in page
+    assert "if(!selectedSource||$('#pipeline-history-card').classList.contains('hidden'))return" in page
+    assert "if(timeout&&now-(transientNoticeTimes.get(noticeKey)||0)<120000)return" in page
+    assert "A tela manterá os últimos dados disponíveis" in page
+
+
 def test_restore_queue_shows_batch_progress_before_and_after_submission():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "const batchCell=wave=>" in page
@@ -2452,3 +2478,10 @@ def test_operational_lists_discard_obsolete_project_source_and_filter_reads():
     assert "dailyReadController?.abort()" in page
     assert "api('/api/tasks?limit=8',{signal:controller.signal})" in page
     assert "api('/api/events?limit=8',{signal:controller.signal})" in page
+
+
+def test_wave_list_shows_persisted_heads_before_expensive_progress_aggregation():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "api(`${path}/heads`,{signal:controller.signal})" in page
+    assert "Ondas identificadas. Carregando totais e progresso" in page
+    assert "const planned=(waveRenderedRows||[]).filter(w=>w.status==='PLANNED')" in page

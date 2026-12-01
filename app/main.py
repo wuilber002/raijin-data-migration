@@ -3224,6 +3224,48 @@ IMPORT_PIPELINE_PLANNER_VERSION = "v5-import-list"
 CONTINUOUS_PIPELINE_WAVE_HORIZON = 2
 
 
+def continuous_pipeline_needs_next_wave(session: Session, source_id: int,
+                                        settings: RuntimeSettings) -> bool:
+    """Refill a freed wave slot only when measured transfer stock is low.
+
+    Byte throughput alone is misleading for millions of tiny objects. Use the
+    slower of byte and object rates from recently completed lane segments.
+    With no delivery evidence, preserve the existing buffer instead of
+    guessing from the configured network limit.
+    """
+    pending_states = (
+        TransferQueueState.AVAILABLE, TransferQueueState.READY,
+        TransferQueueState.LEASED, TransferQueueState.MULTIPART_RESUME,
+        TransferQueueState.RETRY_WAIT,
+    )
+    pending_count, pending_bytes = session.execute(select(
+        func.count(TransferQueueItem.id),
+        func.coalesce(func.sum(TransferQueueItem.size_bytes), 0),
+    ).where(TransferQueueItem.source_id == source_id,
+            TransferQueueItem.state.in_(pending_states))).one()
+    if not pending_count:
+        return True
+    cutoff = utcnow() - timedelta(hours=1)
+    completed_count, completed_bytes, first_started, last_completed = session.execute(select(
+        func.count(func.distinct(TransferLaneSegment.queue_item_id)),
+        func.coalesce(func.sum(TransferLaneSegment.bytes_transferred), 0),
+        func.min(TransferLaneSegment.started_at),
+        func.max(TransferLaneSegment.completed_at),
+    ).where(TransferLaneSegment.source_id == source_id,
+            TransferLaneSegment.completed_at >= cutoff,
+            TransferLaneSegment.bytes_transferred > 0)).one()
+    if not completed_count or not first_started or not last_completed:
+        return False
+    elapsed = max(1.0, (last_completed - first_started).total_seconds())
+    object_seconds = int(pending_count) * elapsed / int(completed_count)
+    ceiling_bps = max(1.0, float(settings.max_throughput_mbps) * 1_000_000 / 8)
+    observed_bps = min(ceiling_bps, float(completed_bytes) / elapsed)
+    byte_seconds = float(pending_bytes) / max(1.0, observed_bps)
+    return max(object_seconds, byte_seconds) <= max(
+        0, int(settings.continuous_transfer_target_buffer_seconds or 0)
+    )
+
+
 def import_pipeline_run(run: DynamicPipelineRun) -> bool:
     return run.planner_version == IMPORT_PIPELINE_PLANNER_VERSION
 
@@ -10682,8 +10724,15 @@ def migration_project_metrics(session: Session, project: MigrationProject,
 
 
 @app.get("/api/migration-projects")
-def list_migration_projects(session: Session = Depends(get_session)) -> list[dict]:
+def list_migration_projects(selector: bool = False,
+                            session: Session = Depends(get_session)) -> list[dict]:
     projects = list(session.scalars(select(MigrationProject).order_by(MigrationProject.id)))
+    if selector:
+        # The picker must not scan every current ObjectRecord just to list a
+        # handful of project names. Exact derived status remains in /summary.
+        return [{"id": project.id, "name": project.name,
+                 "status": "ARCHIVED" if project.archived_at else project.status,
+                 "archived_at": project.archived_at} for project in projects]
     return [migration_project_summary(session, project) for project in projects]
 
 
@@ -12287,14 +12336,55 @@ def list_sources(session: Session = Depends(get_session),
     # use the full, non-compact representation instead of treating the Query
     # metadata object as truthy.
     compact_mode = compact if isinstance(compact, bool) else False
-    sources = list(session.scalars(select(Source).order_by(Source.id)))
+    sources = list(session.scalars(select(Source).options(
+        selectinload(Source.prefixes),
+        selectinload(Source.migration_project),
+        selectinload(Source.aws_connection),
+        selectinload(Source.aws_connection_region),
+    ).order_by(Source.id)))
     source_ids = [s.id for s in sources]
+    # Scope conflicts used to issue one bucket query per source, then lazily
+    # reload the same prefixes. The picker already has all source scopes;
+    # compare them in memory and reserve SQL for the actual execution guard.
+    prefixes_by_id = {s.id: source_prefix_values(s) for s in sources}
+    active_by_bucket: dict[str, list[Source]] = {}
+    for source in sources:
+        if source.archived_at is None:
+            active_by_bucket.setdefault(source.s3_bucket, []).append(source)
+    scope_conflicts_by_id: dict[int, list[dict]] = {}
+    for source in sources:
+        scope_conflicts_by_id[source.id] = [
+            {"source_id": other.id, "source_name": other.name,
+             "requested_prefix": requested, "existing_prefix": existing}
+            for other in active_by_bucket.get(source.s3_bucket, []) if other.id != source.id
+            for requested in prefixes_by_id[source.id]
+            for existing in prefixes_by_id[other.id]
+            if s3_prefixes_overlap(requested, existing)
+        ]
     wave_statuses: dict[int, set[str]] = {}
     if source_ids:
         for source_id, status in session.execute(
             select(Wave.source_id, Wave.status).where(Wave.source_id.in_(source_ids))
         ):
             wave_statuses.setdefault(source_id, set()).add(str(status))
+    progressed_states = [state for state in ObjectState if state not in {
+        ObjectState.DISCOVERED, ObjectState.PRESENT_IN_DESTINATION,
+        ObjectState.WAVE_ASSIGNED,
+    }]
+    source_flags = {source_id: (bool(has_objects), bool(claimed_task),
+                                bool(submitted_batch), bool(progressed_object))
+                    for source_id, has_objects, claimed_task, submitted_batch, progressed_object
+                    in session.execute(select(
+                        Source.id,
+                        select(ObjectRecord.id).where(ObjectRecord.source_id == Source.id).limit(1).exists(),
+                        select(Task.id).join(Wave).where(
+                            Wave.source_id == Source.id, Task.attempts > 0).limit(1).exists(),
+                        select(Wave.id).where(
+                            Wave.source_id == Source.id, Wave.batch_job_id.is_not(None)).limit(1).exists(),
+                        select(ObjectRecord.id).where(
+                            ObjectRecord.source_id == Source.id,
+                            ObjectRecord.state.in_(progressed_states)).limit(1).exists(),
+                    ).where(Source.id.in_(source_ids)))} if source_ids else {}
     latest_pipeline_by_source: dict[int, DynamicPipelineRun] = {}
     active_continuous_pipeline_by_source: dict[int, DynamicPipelineRun] = {}
     if source_ids:
@@ -12390,14 +12480,14 @@ def list_sources(session: Session = Depends(get_session),
             return "DISCOVERED"
         return "CONFIGURED"
     return [{"id": s.id, "name": s.name, "s3_bucket": s.s3_bucket, "s3_prefix": s.s3_prefix,
-             "s3_prefixes": source_prefix_values(s),
+             "s3_prefixes": prefixes_by_id[s.id],
              "aws_region": s.aws_region, "destination_bucket": s.destination_bucket,
              "status": s.status,
              "migration_project_id": s.migration_project_id,
              "migration_project_name": (s.migration_project.name if s.migration_project else None),
              "destination_prefix": normalize_destination_prefix(s.destination_prefix),
              "destination_identity_copy": bool(s.destination_identity_copy),
-             "destination_route_locked": source_route_is_locked(session, s.id),
+             "destination_route_locked": bool(wave_statuses.get(s.id)) or source_flags[s.id][0],
              "aws_bucket_region": s.aws_bucket_region,
              "aws_connection_id": s.aws_connection_id,
              "aws_connection_region_id": s.aws_connection_region_id,
@@ -12445,9 +12535,8 @@ def list_sources(session: Session = Depends(get_session),
                                         "missing_bytes": s.destination_missing_bytes,
                                         "size_mismatch_bytes": s.destination_size_mismatch_bytes},
              "migration_status": migration_status(s), "operational_status": operational_status(s),
-             "can_delete": not source_has_executed_wave(session, s.id),
-             "scope_conflicts": ([] if False else
-                                 active_source_scope_conflicts(session, s.s3_bucket, source_prefix_values(s), s.id))}
+             "can_delete": not any(source_flags[s.id][1:]),
+             "scope_conflicts": scope_conflicts_by_id[s.id]}
             for s in sources]
 
 
@@ -14827,8 +14916,16 @@ def materialize_import_pipeline_horizon(session: Session, settings: RuntimeSetti
     existing = list(session.scalars(select(Wave).where(Wave.pipeline_run_id == run.id).order_by(
         Wave.planned_transfer_start_at, Wave.id
     )))
-    restore_horizon_statuses = {"RESTORE_SCHEDULED", "RESTORE_REQUESTED", "RESTORE_REQUEST_ACCEPTED", "RESTORING"}
-    active = [wave for wave in existing if wave.status in restore_horizon_statuses]
+    # The horizon limits outstanding work, not just AWS restore requests.
+    # STANDARD objects can reach TRANSFER_DRAINING immediately; excluding
+    # those waves used to materialize the entire inventory in one controller
+    # pass while the transfer lane was still busy.
+    terminal_statuses = {"COMPLETED", "VERIFIED", "TRANSFERRED", "SUPERSEDED"}
+    active = [wave for wave in existing if wave.status not in terminal_statuses]
+    if existing and active and len(active) < horizon and not continuous_pipeline_needs_next_wave(
+        session, source.id, settings
+    ):
+        return []
     created: list[Wave] = []
     while len(active) < horizon:
         selected, plan = next_import_pipeline_wave_objects(session, run, settings)
@@ -14882,23 +14979,22 @@ def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSett
         return []
     source = session.get(Source, run.source_id) or source_or_404(session, run.source_id)
     scheduler_now = now or source_scheduler_clock(source).effective_now
-    # Keep at most two restore-planning slices, including for older runs whose
-    # persisted setting allowed a larger horizon. Later slices are created as
-    # an earlier restore frees a slot; already-created waves are not deleted.
+    # Keep at most two outstanding waves, including for older runs whose
+    # persisted setting allowed a larger horizon. Already-created waves are
+    # never deleted or interrupted by this admission rule.
     horizon = CONTINUOUS_PIPELINE_WAVE_HORIZON
     existing = list(session.scalars(select(Wave).where(Wave.pipeline_run_id == run.id).order_by(
         Wave.planned_transfer_start_at, Wave.id
     )))
-    # This is a restore horizon, not a count of every wave still flowing
-    # through the independent transfer lane. Once all restore objects are
-    # available, RESTORED/TRANSFERRING/TRANSFER_DRAINING waves no longer
-    # consume a restore planning slot. Keeping them here left Raikou with no
-    # mutable next wave while Raiju drained an earlier transfer backlog.
-    restore_horizon_statuses = {
-        "RESTORE_SCHEDULED", "RESTORE_REQUESTED",
-        "RESTORE_REQUEST_ACCEPTED", "RESTORING",
-    }
-    active = [wave for wave in existing if wave.status in restore_horizon_statuses]
+    # A restore-only count allowed STANDARD waves to leave the horizon as
+    # soon as they entered TRANSFER_DRAINING. The controller then assigned
+    # hundreds of thousands more objects every cycle, despite a busy lane.
+    terminal_statuses = {"COMPLETED", "VERIFIED", "TRANSFERRED", "SUPERSEDED"}
+    active = [wave for wave in existing if wave.status not in terminal_statuses]
+    if existing and active and len(active) < horizon and not continuous_pipeline_needs_next_wave(
+        session, source.id, settings
+    ):
+        return []
     created: list[Wave] = []
     while len(active) < horizon:
         if max_new_waves is not None and len(created) >= max_new_waves:
@@ -16873,6 +16969,20 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
             "names": [], "materialization": "SCHEDULED"}
 
 
+@app.get("/api/sources/{source_id}/waves/heads")
+def list_wave_heads(source_id: int, session: Session = Depends(get_session)) -> list[dict]:
+    """Return durable wave identities before expensive object aggregates finish."""
+    source_or_404(session, source_id)
+    return [
+        {"id": wave_id, "name": name, "status": status,
+         "restore_tier": restore_tier, "restore_days": restore_days}
+        for wave_id, name, status, restore_tier, restore_days in session.execute(
+            select(Wave.id, Wave.name, Wave.status, Wave.restore_tier, Wave.restore_days)
+            .where(Wave.source_id == source_id).order_by(Wave.id)
+        )
+    ]
+
+
 @app.get("/api/sources/{source_id}/waves")
 def list_waves(source_id: int, session: Session = Depends(get_session),
                request: FastAPIRequest = None, response: Response = None) -> list[dict] | None:
@@ -16881,19 +16991,19 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
         select(Task.wave_id).join(Wave).where(Wave.source_id == source_id, Task.attempts > 0)
     ))
     progressed_wave_ids = set(session.scalars(
-        select(ObjectRecord.wave_id).where(ObjectRecord.source_id == source_id, ObjectRecord.wave_id.is_not(None),
+        select(ObjectRecord.wave_id).distinct().where(ObjectRecord.source_id == source_id, ObjectRecord.wave_id.is_not(None),
                                             ObjectRecord.state != ObjectState.WAVE_ASSIGNED)
     ))
     # A continuous dispatcher is source-scoped; queue ownership identifies
     # the wave whose bytes are actually being transferred.
     transferring_wave_ids = set(session.scalars(
-        select(TransferQueueItem.wave_id).where(
+        select(TransferQueueItem.wave_id).distinct().where(
             TransferQueueItem.source_id == source_id,
             TransferQueueItem.state == TransferQueueState.LEASED,
         )
     ))
     ready_transfer_wave_ids = set(session.scalars(
-        select(TransferQueueItem.wave_id).where(
+        select(TransferQueueItem.wave_id).distinct().where(
             TransferQueueItem.source_id == source_id,
             TransferQueueItem.state.in_([
                 TransferQueueState.AVAILABLE, TransferQueueState.READY,
