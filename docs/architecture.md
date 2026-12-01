@@ -119,6 +119,16 @@ Após essas duas atividades, retomar a implementação dos resumos persistidos:
 Este é o próximo trabalho de desempenho após a entrega gerencial e o teste de
 restore, antes de ampliar o uso de atualizações automáticas da console.
 
+## Evolução planejada: manutenção e atualização segura
+
+O [plano de modo de manutenção e atualização segura](../operacional/plan/plan-maintenance-mode-and-safe-updates.md)
+registra o fluxo proposto para inspecionar trabalhos, bloquear novas admissões,
+aguardar checkpoints seguros e atualizar com backlog e restores externos preservados.
+A plataforma deverá voltar em manutenção até liberação manual, mantendo as pausas
+e drenagens anteriores. O plano não representa funcionalidade já implementada nem
+autoriza intervenção na VM; inclui as decisões de compatibilidade, primeira
+instalação e rollback necessárias para não liberar workers antigos inadvertidamente.
+
 ## Recuperação
 
 PostgreSQL, backups lógicos locais, WAL, logs e releases residem no boot volume persistente. Uma policy automática de backup do boot volume deve ser associada à VM, com retenção padrão de 35 dias para cobrir a quarentena do ambiente antigo. Backup local acelera restauração, mas o backup do volume protege contra perda da VM ou do disco.
