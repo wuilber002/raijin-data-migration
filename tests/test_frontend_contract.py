@@ -1280,8 +1280,12 @@ def test_restore_queue_state_help_lists_all_operational_states_with_colored_tags
     assert "const expiryCountdown=expiry=>" in page
     assert "queue-restore-countdown" in page
     assert "target._restoreCountdownTimer=setInterval" in page
-    assert "<strong>#${fmt(wave.wave_id)}</strong>: ${escape(wave.source_name)}" in page
-    assert "queue-wave-name" in page
+    assert '<strong>#${wave.wave_id}</strong></button>' in page
+    assert 'title="${escape(wave.wave_name||\'\')}"' in page
+    assert "const restoreClockText=(mode,at)=>" in page
+    assert "scheduled?wave.planned_restore_at" in page
+    assert 'data-restore-clock="${mode}"' in page
+    assert "item.textContent=restoreClockText(item.dataset.restoreClock,item.dataset.clockAt)" in page
     assert "const restoreMoment=value=>" in page
     assert "const restoreRow=wave=>" in page
     assert "const totalCell=wave=>" in page

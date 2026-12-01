@@ -6303,7 +6303,8 @@ def test_transfer_queue_keeps_restore_lifecycle_distinct_from_worker_task_state(
     Session = sessionmaker(bind=engine)
     with Session() as session:
         source = Source(id=423, name="restore-state", s3_bucket="source", aws_region="us-east-1", destination_bucket="destination")
-        wave = Wave(id=424, source_id=source.id, name="wave-424", max_bytes=1024, restore_days=1, restore_tier="BULK", status="RESTORING")
+        planned = datetime.now(timezone.utc) + timedelta(hours=1)
+        wave = Wave(id=424, source_id=source.id, name="wave-424", max_bytes=1024, restore_days=1, restore_tier="BULK", status="RESTORING", planned_restore_at=planned)
         task = Task(id=425, wave_id=wave.id, kind="POLL_RESTORE", state=TaskState.READY,
                     available_at=datetime.now(timezone.utc))
         session.add_all([source, wave, task]); session.commit()
@@ -6313,6 +6314,7 @@ def test_transfer_queue_keeps_restore_lifecycle_distinct_from_worker_task_state(
         assert queued[0]["operational_state"] == "RESTORING"
         assert queued[0]["operational_state_since"] is not None
         assert queued[0]["operational_state_elapsed_seconds"] is not None
+        assert queued[0]["planned_restore_at"].replace(tzinfo=timezone.utc) == planned
 
 
 def test_transfer_queue_exposes_byte_and_file_progress_with_state_history():

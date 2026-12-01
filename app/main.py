@@ -8301,6 +8301,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             "operational_state": operational_state,
             "operational_state_since": state_since,
             "operational_state_elapsed_seconds": state_elapsed_seconds,
+            "planned_restore_at": wave.planned_restore_at,
             "task_kind": "TRANSFER_CONTINUOUS" if lane and active else (task.kind if task else "TRANSFER_CONTINUOUS"),
             "task_state": (TaskState.RUNNING if active else (task.state if task else TaskState.READY)),
             "available_at": lane.get("available_at") or (task.available_at if task else wave.planned_transfer_start_at) or now,

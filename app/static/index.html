@@ -1950,7 +1950,7 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
     addRestoreAvailabilityIndicators=()=>{};
     const when=value=>value?new Date(value).toLocaleString(raijinLocale()):'—';
     const restoreMoment=value=>value?new Date(value).toLocaleString(raijinLocale(),{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}).replace(',',''):'—';
-    const waveLink=wave=>`<button type="button" class="queue-wave-link" title="Ver acompanhamento do restore" onclick="showQueuedRestore(${wave.wave_id})"><strong>#${fmt(wave.wave_id)}</strong>: ${escape(wave.source_name)}</button><em class="queue-wave-name">${escape(wave.wave_name)}</em>`;
+    const waveLink=wave=>`<button type="button" class="queue-wave-link" title="${escape(wave.wave_name||'')}" data-help="${escape(wave.wave_name||'')}" aria-label="${escape(`#${wave.wave_id}: ${wave.wave_name||''} — Ver acompanhamento do restore`)}" onclick="showQueuedRestore(${wave.wave_id})"><strong>#${wave.wave_id}</strong></button>`;
     const laneState=wave=>{const states=wave.continuous_lane?.states||{};const ready=Number(states.READY||0)+Number(states.AVAILABLE||0);const leased=Number(states.LEASED||0);return `${ready?`${fmt(ready)} pronto(s)`:''}${ready&&leased?' · ':''}${leased?`${fmt(leased)} em cópia`:''}`||'sem arquivos na lane'};
     const restoreStatePresentation=state=>{const value=String(state||'').trim().toUpperCase().replaceAll('_',' ');const states={
       'RESTORE SCHEDULED':['neutral','RESTORE SCHEDULED'],
@@ -1966,10 +1966,22 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
     };return states[value]||['neutral',value||'—']};
     const stateHistoryTooltip=wave=>{const history=Array.isArray(wave.state_history)?wave.state_history:[];const rows=history.length?history.map(entry=>`<span class="status-tooltip-tag">${escape(entry.state||'—')}</span><span class="status-tooltip-description"><b>${duration(Number(entry.duration_seconds||0))}</b>${entry.current?' · Estado atual':''}</span>`).join(''):'<span class="status-tooltip-description">Histórico ainda não disponível.</span>';return `<div class="status-tooltip-title">Histórico da wave</div><div class="raijin-tooltip-body"><strong>Estados observados e tempo total em cada etapa.</strong><span>O estado atual é atualizado a cada leitura da fila.</span></div><div class="status-tooltip-grid restore-state-tooltip-grid">${rows}</div>`};
     const stateTagLabel=label=>{const words=String(label||'').trim().split(/\s+/);return words.length>1?`${escape(words.shift())}<br>${escape(words.join(' '))}`:escape(label)};
-    const restoreStateCell=wave=>{const [tone,label]=restoreStatePresentation(wave.operational_state||wave.status);const elapsed=wave.operational_state_elapsed_seconds;const title=wave.operational_state_since?`Estado ativo desde ${when(wave.operational_state_since)}`:'Início do estado ainda não disponível';return `<span class="queue-state status-${tone} state-history-trigger" tabindex="0" data-rich-help="${escape(stateHistoryTooltip(wave))}" title="${escape(title)}">${stateTagLabel(label)}</span><small class="queue-state-elapsed" title="${escape(title)}">${elapsed==null?'—':duration(elapsed)}</small>`};
+    const restoreClockText=(mode,at)=>{const timestamp=at?Date.parse(at):NaN;if(!Number.isFinite(timestamp))return mode==='remaining'?'Sem previsão':'—';if(mode==='remaining'){const seconds=Math.max(0,Math.ceil((timestamp-Date.now())/1000));return seconds>0?`Falta ${duration(seconds)}`:'0s · aguardando liberação'}return `Decorrido: ${duration(Math.max(0,Math.floor((Date.now()-timestamp)/1000)))}`};
+    const restoreStateCell=wave=>{
+      const [tone,label]=restoreStatePresentation(wave.operational_state||wave.status);
+      const scheduled=label==='RESTORE SCHEDULED',restoring=['RESTORE REQUESTED','RESTORE ACCEPTED','RESTORING','RESTORE + TRANSFER'].includes(label);
+      const mode=scheduled?'remaining':'elapsed',at=scheduled?wave.planned_restore_at:(restoring?wave.restore?.requested_at||wave.operational_state_since:wave.operational_state_since);
+      const title=scheduled?(at?`Início previsto em ${when(at)}. A execução depende da liberação e da capacidade do pipeline.`:'Sem previsão de início persistida.'):(at?`${restoring?'Restore solicitado':'Estado ativo'} desde ${when(at)}`:'Início ainda não disponível');
+      const elapsed=wave.operational_state_elapsed_seconds;
+      const text=at||scheduled?restoreClockText(mode,at):(elapsed==null?'—':duration(elapsed));
+      return `<span class="queue-state status-${tone} state-history-trigger" tabindex="0" data-rich-help="${escape(stateHistoryTooltip(wave))}" title="${escape(title)}">${stateTagLabel(label)}</span><small class="queue-state-elapsed" data-restore-clock="${mode}" data-clock-at="${escape(at||'')}" title="${escape(title)}">${escape(text)}</small>`;
+    };
     const expiryCountdown=expiry=>{if(!expiry)return '—';const seconds=Math.max(0,Math.ceil((new Date(expiry).getTime()-Date.now())/1000));return duration(seconds)};
     const restoreCountdown=expiry=>expiry?`<b class="queue-restore-countdown" data-expiry-at="${escape(expiry)}" title="Expira em ${when(expiry)}">${expiryCountdown(expiry)}</b>`:'—';
-    const refreshRestoreCountdowns=target=>target.querySelectorAll('.queue-restore-countdown[data-expiry-at]').forEach(item=>{const expiry=item.dataset.expiryAt;item.textContent=expiryCountdown(expiry);item.title=`Expira em ${when(expiry)}`});
+    const refreshRestoreCountdowns=target=>{
+      target.querySelectorAll('.queue-restore-countdown[data-expiry-at]').forEach(item=>{const expiry=item.dataset.expiryAt;item.textContent=expiryCountdown(expiry);item.title=`Expira em ${when(expiry)}`});
+      target.querySelectorAll('[data-restore-clock][data-clock-at]').forEach(item=>{if(item.dataset.clockAt)item.textContent=restoreClockText(item.dataset.restoreClock,item.dataset.clockAt)});
+    };
     const fixedBytes=value=>{let amount=Math.max(0,Number(value||0)),index=0;const units=['B','KB','MB','GB','TB','PB'];while(amount>=1024&&index<units.length-1){amount/=1024;index++}return `${amount.toLocaleString(raijinLocale(),{minimumFractionDigits:2,maximumFractionDigits:2})} ${units[index]}`};
     const displayPercent=(completed,total)=>{const value=total>0?Math.min(100,Math.max(0,100*completed/total)):0;return value>=99.95?'100%':`${value.toLocaleString(raijinLocale(),{minimumFractionDigits:1,maximumFractionDigits:1})}%`};
     const totalCell=wave=>`<span class="queue-cell-line">Arquivos: ${fmt(Number(wave.total_files||0))}</span><span class="queue-cell-line">Tamanho: ${fixedBytes(wave.total_bytes)}</span>`;
@@ -2103,8 +2115,8 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
         'Prioridade':'Faixa usada pelo scheduler para escolher o próximo objeto. Ela considera expiração, disponibilidade, idade na fila e prioridade da source.'
       };
       const restoreColumnHelp={
-        'Fonte / wave':'Identifica a source e a wave que delimita o trabalho de restore. A lane de transferência pode consumir arquivos de várias waves em paralelo.',
-        'Estado':'Estado operacional atual da wave. Waves em restore ou liberando arquivos aparecem antes; as planejadas ficam ao final.',
+        'Fonte / wave':'Identifica a wave pelo ID. Passe o mouse ou foque no ID para consultar o nome completo; clique para abrir o acompanhamento do restore.',
+        'Estado':'Estado operacional atual da wave. Abaixo da tag: tempo decorrido do restore ou tempo restante até o início previsto. A previsão não libera waves retidas nem garante execução imediata.',
         'Disponível':'Quantidade de arquivos restaurados e já visíveis para a lane, comparada ao total da wave. A porcentagem mostra o progresso do restore.',
         'Progresso':'Mostra o avanço exato de restore e transferência por bytes e por arquivos. Cada porcentagem é calculada sobre o total da própria wave.',
         'Restore':'Contador regressivo até a expiração mais próxima de uma cópia temporária desta wave. A data autoritativa vem do HeadObject e o contador é atualizado a cada segundo.',
@@ -2138,6 +2150,7 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
       for(const header of panel.querySelectorAll('thead th')){
         const text=header.textContent.trim(),help=restoreColumnHelp[text];
         if(help&&!header.querySelector('.help'))header.insertAdjacentHTML('beforeend',` <span class="help" tabindex="0" data-help="${escape(help)}">i</span>`);
+        if(text==='Fonte / wave')header.firstChild.textContent='Wave ';
         const stateHelp=header.querySelector('.help');if((text==='Estado'||text==='State')&&stateHelp){stateHelp.dataset.richHelp=simplifiedRestoreStateTooltip();stateHelp.removeAttribute('data-help')}
       }
       const tables=panel.querySelectorAll('table');if(tables.length<2)return;
@@ -2154,6 +2167,7 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
   .queue-operation-panel.restore-operation table{min-width:0}
   .restore-operation .queue-table-wrap{overflow:hidden}.restore-operation table.queue-list{width:100%;min-width:0;table-layout:auto}.restore-operation th,.restore-operation td{min-width:0;padding-inline:.42rem;text-align:center;white-space:normal}.restore-operation th:first-child,.restore-operation td:first-child{width:auto;min-width:0;text-align:left}.restore-operation .queue-wave-link{display:block;overflow-wrap:anywhere;white-space:normal}.restore-operation .queue-wave-name{display:block;margin-top:.16rem;color:#b7c6e0;font-style:italic;overflow-wrap:anywhere;white-space:normal}.restore-operation th:nth-child(2),.restore-operation td:nth-child(2),.restore-operation th:nth-child(3),.restore-operation td:nth-child(3),.restore-operation th:nth-child(4),.restore-operation td:nth-child(4),.restore-operation th:nth-child(5),.restore-operation td:nth-child(5){width:1%;white-space:nowrap}.restore-operation .queue-state{display:inline-block;line-height:1.14;text-align:center;white-space:normal}.queue-restore-countdown{display:block;color:#fcd34d;font-variant-numeric:tabular-nums;white-space:nowrap}.restore-operation .queue-cell-line{text-align:center}.state-history-trigger{cursor:help}
   /* The table uses the same colour contract as the State help legend. */
+  .restore-operation .queue-wave-link{white-space:nowrap;overflow-wrap:normal}
   .restore-operation .queue-state{border:1px solid transparent}.restore-operation .queue-state.status-completed{background:#0f766e;border-color:#2dd4bf;color:#ccfbf1}.restore-operation .queue-state.status-transferring{background:#1e3a8a;border-color:#60a5fa;color:#dbeafe}.restore-operation .queue-state.status-waiting{background:#713f12;border-color:#facc15;color:#fef3c7}.restore-operation .queue-state.status-error{background:#7f1d1d;border-color:#f87171;color:#fee2e2}.restore-operation .queue-state.status-neutral{background:#34425c;border-color:#64748b;color:#e7eefb}.queue-state-elapsed{display:block;margin-top:.3rem;color:#b7c6e0;font-variant-numeric:tabular-nums;white-space:nowrap}
   /* The Raiju panel is an operational snapshot, not a wide data grid. Keep
      it readable inside its card and scroll only when more than eight workers
