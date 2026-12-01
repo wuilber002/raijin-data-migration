@@ -1302,6 +1302,9 @@ def test_project_executive_summary_reports_inventory_and_delivered_oci_evidence(
 
         assert report["source_count"] == 1
         assert report["total_files"] == 2 and report["total_size_bytes"] == 400
+        assert report["total_oci_files"] == 1
+        assert report["total_oci_size_bytes"] == 100
+        assert report["total_copied_percentage"] == 25.0
         assert report["sources"][0]["oci"]["bucket_files"] == 1
         assert report["sources"][0]["oci"]["bucket_tier"] == "STANDARD"
         assert report["sources"][0]["percentage"] == {"files": 50.0, "size": 25.0}
@@ -1330,6 +1333,39 @@ def test_project_executive_summary_reports_inventory_and_delivered_oci_evidence(
         assert changed_response.status_code == 200
         assert changed_response.headers["ETag"] != first_response.headers["ETag"]
         assert changed["sources"][0]["percentage"]["size"] == 100.0
+        assert changed["total_oci_size_bytes"] == 400
+        assert changed["total_copied_percentage"] == 100.0
+
+
+def test_project_executive_summary_copied_percentage_is_weighted_by_bytes():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    with Session() as session:
+        project = MigrationProject(name="Weighted executive")
+        large = Source(name="weighted-large", s3_bucket="large", aws_region="us-east-1",
+                       destination_bucket="oci-large", migration_project=project)
+        small = Source(name="weighted-small", s3_bucket="small", aws_region="us-east-1",
+                       destination_bucket="oci-small", migration_project=project)
+        session.add_all([project, large, small])
+        session.flush()
+        session.add_all([
+            ObjectRecord(source_id=large.id, object_key="pending", size_bytes=900,
+                         storage_class="STANDARD", state=ObjectState.DISCOVERED),
+            ObjectRecord(source_id=small.id, object_key="delivered", size_bytes=100,
+                         storage_class="STANDARD", state=ObjectState.TRANSFERRED),
+        ])
+        session.commit()
+
+        report = main.migration_project_executive_summary(project.id, session=session)
+
+        assert report["total_size_bytes"] == 1000
+        assert report["total_oci_size_bytes"] == 100
+        assert report["total_oci_files"] == 1
+        assert report["total_copied_percentage"] == 10.0
+        assert [row["percentage"]["size"] for row in report["sources"]] == [0.0, 100.0]
 
 
 def test_project_executive_summary_exports_the_same_source_evidence_as_csv():

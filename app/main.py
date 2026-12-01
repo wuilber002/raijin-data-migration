@@ -11673,10 +11673,18 @@ def migration_project_executive_summary(project_id: int,
                 if inventory.get("bytes", 0) else 0
             )},
         })
+    total_files = sum(row["aws"]["bucket_files"] for row in source_rows)
+    total_size_bytes = sum(row["aws"]["bucket_size_bytes"] for row in source_rows)
+    total_oci_files = sum(row["oci"]["bucket_files"] for row in source_rows)
+    total_oci_size_bytes = sum(row["oci"]["bucket_size_bytes"] for row in source_rows)
     payload = {"project_id": project.id, "project_name": project.name,
             "source_count": len(sources),
-            "total_files": sum(row["aws"]["bucket_files"] for row in source_rows),
-            "total_size_bytes": sum(row["aws"]["bucket_size_bytes"] for row in source_rows),
+            "total_files": total_files, "total_size_bytes": total_size_bytes,
+            "total_oci_files": total_oci_files,
+            "total_oci_size_bytes": total_oci_size_bytes,
+            "total_copied_percentage": (
+                total_oci_size_bytes / total_size_bytes * 100 if total_size_bytes else 0
+            ),
             "sources": source_rows}
     return conditional_json_payload(payload, request, response)
 

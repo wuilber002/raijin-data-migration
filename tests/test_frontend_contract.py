@@ -2429,6 +2429,11 @@ def test_project_executive_summary_has_project_button_modal_and_compact_delivery
     assert 'rowspan="2">Status</th>' in page
     assert 'colspan="5">AWS (Origem)' in page and 'colspan="2">OCI (Destino)' in page
     assert "Total de arquivos" in page and "Total de dados" in page
+    assert "Total OCI" in page and "Total copiado (%)" in page
+    assert "${size(data.total_oci_size_bytes)}" in page
+    assert "${fmt(data.total_oci_files||0)} arquivo(s) confirmado(s)" in page
+    assert "${percent(data.total_copied_percentage)}" in page
+    assert ".project-executive-summary-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}" in page
     assert "project-executive-summary-table-wrap{max-width:100%;flex:1 1 auto;min-height:0;overflow:auto" in page
     assert "project-executive-summary-table th:first-child,.project-executive-summary-table td:first-child{position:sticky" in page
     assert "const data=await api(`/api/migration-projects/${projectId}/executive-summary`),size=value=>" in page
