@@ -40,6 +40,19 @@ def test_abortable_reads_do_not_share_a_cached_promise():
     assert "const conditionalRead=isRead&&" in page
 
 
+def test_source_selector_distinguishes_timeout_from_empty_inventory_and_retries():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    assert "sourceListState==='error'?'Não foi possível carregar as sources" in page
+    assert "sourceListState==='loading'?'Carregando sources…'" in page
+    assert "function scheduleSourceListRetry()" in page
+    assert "if(sourceListRetryTimer)return" in page
+    assert "if(document.hidden){scheduleSourceListRetry();return}" in page
+    assert "sourceListState='ready'" in page
+    assert "if(sourceListState!=='ready'&&!sources.length){renderSourceCombobox();return}" in page
+    assert "await loadRuntime();await loadSources();await Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
+    assert "refreshAll().catch(error=>say(`Carregamento inicial:" in page
+
+
 def test_inventory_reuses_conditional_get_and_skips_unchanged_render():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "const apiConditionalCache=new Map()" in page
@@ -1432,7 +1445,7 @@ def test_source_mutation_waits_for_confirmation_without_switching_projects():
 
 def test_source_creation_loads_cached_aws_connections_and_oci_buckets_outside_settings():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert "await Promise.all([loadSettings(),loadSources(),loadOciBuckets(),loadAwsConnections()])" in page
+    assert "await loadSources();await Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
     assert "async function openNewSourceModal()" in page
     assert "await Promise.all([loadOciBuckets(),loadAwsConnections()]);editingSource=''" in page
     assert 'ociBuckets.map(b=>`<option value="${escape(b.name)}"></option>`)' in page
@@ -2282,7 +2295,7 @@ def test_refresh_restores_the_current_view_and_selected_source_without_duplicate
     assert "showView(initialView,{persist:false,scroll:false,load:false})" in page
     assert "const requested=new URLSearchParams(location.search).get('source')||''" in page
     assert "url.searchParams.set('source',selectedSource)" in page
-    assert "await Promise.all([loadSettings(),loadSources(),loadOciBuckets(),loadAwsConnections()])" in page
+    assert "await loadSources();await Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
     assert "else if(view==='migrations'){await Promise.all([loadTasks(),loadEvents()])}" in page
 
 
