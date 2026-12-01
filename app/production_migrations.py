@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 16
+PRODUCTION_SCHEMA_VERSION = 17
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -27,6 +27,7 @@ MIGRATION_DESCRIPTIONS = {
     14: "Store object-level OCI reconciliation exceptions for current inventories",
     15: "Preserve immutable AWS permission report snapshots per validation execution",
     16: "Preserve failed import wave evidence and idempotent successor pipeline recovery",
+    17: "Cache completed source inventory counts and storage-class totals for bounded console reads",
 }
 
 
@@ -350,6 +351,23 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 "checksum": migration_checksum(16, MIGRATION_DESCRIPTIONS[16]),
             })
             revision = 16
+        if revision < 17:
+            if connection.dialect.has_table(connection, "sources"):
+                existing = {column["name"] for column in inspect(connection).get_columns("sources")}
+                for column, sql_type in {
+                    "discovery_inventory_objects": "BIGINT",
+                    "discovery_storage_classes_json": "TEXT",
+                }.items():
+                    if column not in existing:
+                        connection.execute(text(f"ALTER TABLE sources ADD COLUMN {column} {sql_type}"))
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) "
+                "VALUES (17, :description, :checksum)"
+            ), {
+                "description": MIGRATION_DESCRIPTIONS[17],
+                "checksum": migration_checksum(17, MIGRATION_DESCRIPTIONS[17]),
+            })
+            revision = 17
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

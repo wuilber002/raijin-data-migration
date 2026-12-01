@@ -1704,7 +1704,7 @@ def test_console_phase_two_releases_hidden_realtime_work_and_bounds_api_reads():
     assert "relevant||(sourcesChanged&&projectRelevant)" in page
     assert "sourceRefresh.then(()=>loadSummary())" in page
     assert "if(!sourceEditorOpen()&&pending.deferred)" in page
-    assert "const sourceId=String(selectedSource||'');if(!sourceId)return;const d=await api(`/api/sources/${sourceId}/summary`);if(String(selectedSource||'')!==sourceId)return" in page
+    assert "const sourceId=String(selectedSource||'');if(!sourceId)return;const d=await api(`/api/sources/${sourceId}/summary?operational=true`);if(String(selectedSource||'')!==sourceId)return" in page
 
 
 def test_project_summary_cards_fill_the_available_width_without_manual_gaps():

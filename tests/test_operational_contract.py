@@ -7384,6 +7384,81 @@ def test_migration_project_summary_aggregates_without_erasing_source_evidence():
         assert {item["aws_region"] for item in report["sources_detail"]} == {"us-east-1", "us-west-2"}
 
 
+def test_operational_navigation_reads_only_persisted_inventory_and_wave_headers():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        project = main.MigrationProject(name="bounded-navigation")
+        source = Source(name="bounded-source", s3_bucket="source", aws_region="us-east-1",
+                        destination_bucket="destination", migration_project=project,
+                        status="DISCOVERED", discovery_generation=2,
+                        discovery_objects_inserted=1, discovery_inventory_objects=20000000,
+                        discovery_size_bytes=250000000000)
+        session.add(source); session.flush()
+        wave = Wave(source_id=source.id, name="bounded-wave", max_bytes=100,
+                    restore_days=3, restore_tier="BULK", status="TRANSFER_DRAINING")
+        session.add(wave); session.flush()
+        statements = []
+        def capture(_connection, _cursor, statement, _parameters, _context, _many):
+            statements.append(statement.lower())
+        event.listen(engine, "before_cursor_execute", capture)
+        try:
+            summary = main.migration_project_operational_summary(session, project)
+            source_summary = main.source_summary(source.id, session=session, operational=True)
+            waves = main.list_project_waves(project.id, operational=True, session=session)
+        finally:
+            event.remove(engine, "before_cursor_execute", capture)
+        assert summary["inventory"]["objects"] == 20000000
+        assert summary["inventory"]["bytes"] == 250000000000
+        assert summary["inventory"]["transferred_objects"] is None
+        assert summary["status"] == "RUNNING"
+        assert source_summary["objects"] == 20000000
+        assert waves["waves"][0]["objects"] is None
+        assert not any("from objects" in statement or "join objects" in statement
+                       for statement in statements)
+
+
+def test_rediscovery_checkpoint_is_not_misreported_as_inventory_total():
+    import app.main as main
+
+    source = Source(name="rediscovered", s3_bucket="source", aws_region="us-east-1",
+                    destination_bucket="destination", status="DISCOVERED",
+                    discovery_generation=2, discovery_objects_inserted=4)
+    assert main.source_cached_inventory_count(source) is None
+    source.discovery_inventory_objects = 1000
+    assert main.source_cached_inventory_count(source) == 1000
+
+
+def test_operational_queue_keeps_wave_status_without_scanning_objects():
+    import app.main as main
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        source = Source(name="queue-operational", s3_bucket="source", aws_region="us-east-1",
+                        destination_bucket="destination")
+        session.add(source); session.flush()
+        session.add(Wave(source_id=source.id, name="wave-operational", max_bytes=100,
+                         restore_days=3, restore_tier="BULK", status="TRANSFER_DRAINING"))
+        session.flush()
+        statements = []
+        def capture(_connection, _cursor, statement, _parameters, _context, _many):
+            statements.append(statement.lower())
+        event.listen(engine, "before_cursor_execute", capture)
+        try:
+            queue = main.transfer_queue(session=session, operational=True)
+        finally:
+            event.remove(engine, "before_cursor_execute", capture)
+        assert queue["operational_summary"] is True
+        assert queue["waves"][0]["status"] == "TRANSFER_DRAINING"
+        assert queue["waves"][0]["total_files"] is None
+        assert not any("from objects" in statement for statement in statements)
+        assert all("state" in statement for statement in statements
+                   if "from transfer_queue_items" in statement)
+
+
 def test_global_lane_selection_uses_one_priority_order_and_persists_evidence():
     import app.main as main
 

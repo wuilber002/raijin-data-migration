@@ -49,6 +49,29 @@ def test_recovery_tables_are_present_after_upgrade():
         assert connection.dialect.has_table(connection, "wave_recovery_snapshots")
 
 
+def test_v17_adds_nullable_inventory_caches_without_scanning_existing_objects():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    with engine.begin() as connection:
+        connection.execute(text(
+            "CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY, "
+            "applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, description TEXT NOT NULL, checksum VARCHAR(64))"
+        ))
+        connection.execute(text("CREATE TABLE sources (id INTEGER PRIMARY KEY, name TEXT)"))
+        connection.execute(text("INSERT INTO sources (id, name) VALUES (1, 'legacy')"))
+        for version in range(1, 17):
+            connection.execute(text(
+                "INSERT INTO raijin_schema_revisions (version, description, checksum) "
+                "VALUES (:version, :description, :checksum)"
+            ), {"version": version, "description": MIGRATION_DESCRIPTIONS[version],
+                "checksum": migration_checksum(version, MIGRATION_DESCRIPTIONS[version])})
+    assert migrate(engine, MetaData()) == PRODUCTION_SCHEMA_VERSION
+    with engine.connect() as connection:
+        assert connection.execute(text(
+            "SELECT name, discovery_inventory_objects, discovery_storage_classes_json "
+            "FROM sources WHERE id = 1"
+        )).one() == ("legacy", None, None)
+
+
 def test_v15_backfills_latest_permission_report_once_and_keeps_old_snapshot():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     with engine.begin() as connection:

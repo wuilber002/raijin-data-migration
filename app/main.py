@@ -582,6 +582,10 @@ class Source(Base):
     # ``None`` means an older inventory has not been backfilled yet; zero is a
     # valid completed empty inventory.
     discovery_size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Exact current-revision count, persisted with discovery_size_bytes.
+    # discovery_objects_inserted is only a run checkpoint after rediscovery.
+    discovery_inventory_objects: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    discovery_storage_classes_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     # The data origin is operational evidence, not presentation-only state.
     # A later controlled rediscovery advances the generation without erasing
     # the prior inventory or the migration history attached to it.
@@ -2869,6 +2873,8 @@ def create_schema() -> None:
     }
     source_columns = {"discovery_requested_at": "TIMESTAMP WITH TIME ZONE", "discovery_started_at": "TIMESTAMP WITH TIME ZONE", "discovery_elapsed_seconds": "DOUBLE PRECISION NOT NULL DEFAULT 0", "discovery_completed_at": "TIMESTAMP WITH TIME ZONE", "discovery_error": "TEXT", "discovery_continuation_token": "TEXT", "discovery_prefix_index": "INTEGER NOT NULL DEFAULT 0", "discovery_pages_completed": "INTEGER NOT NULL DEFAULT 0", "discovery_size_bytes": "BIGINT", "last_discovery_mode": "VARCHAR(32)", "discovery_generation": "INTEGER NOT NULL DEFAULT 0", "aws_connection_id": "INTEGER", "aws_connection_region_id": "INTEGER", "aws_endpoint_snapshot_json": "TEXT NOT NULL DEFAULT '{}'", "aws_bucket_region": "VARCHAR(64)", "migration_project_id": "BIGINT", "destination_prefix": "VARCHAR(1024) NOT NULL DEFAULT ''", "destination_identity_copy": "BOOLEAN NOT NULL DEFAULT FALSE", "business_priority": "INTEGER NOT NULL DEFAULT 999", "continuous_transfer_drain_requested": "BOOLEAN NOT NULL DEFAULT FALSE", "continuous_transfer_drain_requested_at": "TIMESTAMP WITH TIME ZONE", "continuous_transfer_drain_completed_at": "TIMESTAMP WITH TIME ZONE"}
     source_columns["archived_at"] = "TIMESTAMP WITH TIME ZONE"
+    source_columns["discovery_inventory_objects"] = "BIGINT"
+    source_columns["discovery_storage_classes_json"] = "TEXT"
     source_columns.update({"destination_validation_at": "TIMESTAMP WITH TIME ZONE", "destination_validation_status": "VARCHAR(32)", "destination_missing_count": "INTEGER NOT NULL DEFAULT 0", "destination_size_mismatch_count": "INTEGER NOT NULL DEFAULT 0", "destination_metadata_mismatch_count": "INTEGER NOT NULL DEFAULT 0", "destination_extra_count": "INTEGER NOT NULL DEFAULT 0", "destination_found_count": "BIGINT", "destination_found_bytes": "BIGINT", "destination_missing_bytes": "BIGINT", "destination_size_mismatch_bytes": "BIGINT", "completion_estimate_created_at": "TIMESTAMP WITH TIME ZONE", "completion_estimated_transfer_seconds": "DOUBLE PRECISION", "completion_estimate_json": "TEXT NOT NULL DEFAULT '{}'"})
     wave_columns = {"batch_job_id": "VARCHAR(128)", "batch_job_status": "VARCHAR(64)", "manifest_key": "VARCHAR(2048)", "manifest_etag": "VARCHAR(128)", "last_poll_at": "TIMESTAMP WITH TIME ZONE", "poll_count": "INTEGER NOT NULL DEFAULT 0", "pipeline_run_id": "BIGINT", "availability_head_requests": "BIGINT NOT NULL DEFAULT 0", "availability_poll_elapsed_seconds": "DOUBLE PRECISION NOT NULL DEFAULT 0", "availability_throttle_retries": "INTEGER NOT NULL DEFAULT 0", "last_availability_poll_objects": "INTEGER NOT NULL DEFAULT 0", "last_availability_poll_seconds": "DOUBLE PRECISION NOT NULL DEFAULT 0", "planner_mode": "VARCHAR(32) NOT NULL DEFAULT 'MANUAL'", "predicted_transfer_seconds": "DOUBLE PRECISION NOT NULL DEFAULT 0", "prediction_samples": "INTEGER NOT NULL DEFAULT 0", "predicted_restore_first_seconds": "DOUBLE PRECISION NOT NULL DEFAULT 0", "predicted_restore_complete_seconds": "DOUBLE PRECISION NOT NULL DEFAULT 0", "predicted_restore_confidence_seconds": "DOUBLE PRECISION NOT NULL DEFAULT 0", "active_transfer_workers": "INTEGER NOT NULL DEFAULT 0", "planned_restore_at": "TIMESTAMP WITH TIME ZONE", "restore_submission_deadline_at": "TIMESTAMP WITH TIME ZONE", "planned_transfer_start_at": "TIMESTAMP WITH TIME ZONE", "restore_observed_at": "TIMESTAMP WITH TIME ZONE", "first_restore_available_at": "TIMESTAMP WITH TIME ZONE", "last_restore_available_at": "TIMESTAMP WITH TIME ZONE", "transfer_observed_started_at": "TIMESTAMP WITH TIME ZONE", "transfer_observed_completed_at": "TIMESTAMP WITH TIME ZONE", "transfer_clock_held": "BOOLEAN NOT NULL DEFAULT FALSE", "restore_reapproval_required": "BOOLEAN NOT NULL DEFAULT FALSE", "restore_reapproval_reason": "TEXT", "restore_reapproval_detected_at": "TIMESTAMP WITH TIME ZONE", "transfer_release_policy": "VARCHAR(32) NOT NULL DEFAULT 'AS_OBJECTS_AVAILABLE'"}
     existing_runtime_columns = {column["name"] for column in inspect(engine).get_columns("runtime_settings")}
@@ -3204,6 +3210,13 @@ def stop_console_change_listener_on_shutdown() -> None:
 def get_session() -> Generator[Session, None, None]:
     with SessionLocal() as session:
         yield session
+
+
+def bound_operational_read(session: Session) -> None:
+    """Bound interactive SQL that survives a cancelled browser fetch."""
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(text("SET LOCAL statement_timeout = '12s'"))
+        session.execute(text("SET LOCAL max_parallel_workers_per_gather = 0"))
 
 
 def source_or_404(session: Session, source_id: int) -> Source:
@@ -8063,8 +8076,56 @@ def wave_state_history(events: list[Event], current_state: str, state_since: dat
 
 
 @app.get("/api/transfer-queue")
-def transfer_queue(session: Session = Depends(get_session), project_id: int | None = None) -> dict:
+def transfer_queue(session: Session = Depends(get_session), project_id: int | None = None,
+                   operational: bool = False) -> dict:
     """Queue view for the dashboard; it only reads the local control database."""
+    if operational:
+        project = migration_project_or_404(session, project_id) if project_id is not None else None
+        source_scope = Source.migration_project_id == project.id if project else True
+        rows = list(session.execute(select(Wave, Source).join(Source).where(
+            Source.archived_at.is_(None), source_scope,
+            Wave.status.in_([
+                "RESTORE_SCHEDULED", "RESTORE_REQUESTED", "RESTORE_REQUEST_ACCEPTED",
+                "RESTORING", "RESTORE_DRAINING", "RESTORED", "TRANSFERRING",
+                "TRANSFER_DRAINING", "RESTORE_REAPPROVAL_REQUIRED", "FAILED",
+            ]),
+        ).order_by(Wave.id).limit(200)))
+        wave_ids = [wave.id for wave, _source in rows]
+        leased_by_wave = {int(wave_id): int(count) for wave_id, count in session.execute(select(
+            TransferQueueItem.wave_id, func.count(TransferQueueItem.id)
+        ).where(
+            TransferQueueItem.wave_id.in_(wave_ids),
+            TransferQueueItem.state == TransferQueueState.LEASED,
+        ).group_by(TransferQueueItem.wave_id))} if wave_ids else {}
+        settings = runtime_settings(session)
+        return {
+            "project_id": project.id if project else None,
+            "project_name": project.name if project else None,
+            "operational_summary": True,
+            "waves": [{"wave_id": wave.id, "wave_name": wave.name,
+                       "source_id": source.id, "source_name": source.name,
+                       "status": wave.status, "operational_state": wave.status,
+                       "restore_tier": wave.restore_tier,
+                       "restore": {"batch_job_id": wave.batch_job_id,
+                                   "batch_status": wave.batch_job_status,
+                                   "last_poll_at": wave.last_poll_at},
+                       "total_files": None, "total_bytes": None,
+                       "transferred_files": None, "transferred_bytes": None,
+                       "workers": [], "active": bool(leased_by_wave.get(wave.id))}
+                      for wave, source in rows],
+            "planned_lookahead": [],
+            "continuous_lane": {"items": None, "bytes": None, "workers": [],
+                                "active_items": sum(leased_by_wave.values()), "worker_capacity": 0,
+                                "recent_dispatches": [], "next_decision": None},
+            "transfer_controls": {"global": {
+                "state": ("DRAINING" if leased_by_wave else "DRAINED")
+                         if settings.continuous_transfer_drain_requested else "RUNNING",
+                "requested_at": settings.continuous_transfer_drain_requested_at,
+                "completed_at": settings.continuous_transfer_drain_completed_at,
+            }, "projects": {}, "sources": {}},
+            "generated_at": utcnow(),
+        }
+    bound_operational_read(session)
     project = migration_project_or_404(session, project_id) if project_id is not None else None
     # The queue still has one physical lane.  A project filter is an
     # observability lens only: it never changes admission, autoscaling or the
@@ -10723,6 +10784,69 @@ def migration_project_metrics(session: Session, project: MigrationProject,
     return metrics
 
 
+def migration_project_operational_summary(session: Session, project: MigrationProject) -> dict:
+    """Bounded navigation read; never aggregate the object inventory.
+
+    Discovery totals are durable source checkpoints. Delivery and cost totals
+    are deliberately unknown here, not zero: exact reports remain available
+    through the regular summary endpoint on explicit request.
+    """
+    sources = list(session.scalars(select(Source).where(
+        Source.migration_project_id == project.id
+    ).order_by(Source.id)))
+    source_ids = [source.id for source in sources]
+    waves = list(session.scalars(select(Wave).where(Wave.source_id.in_(source_ids)))) if source_ids else []
+    statuses = {wave.status for wave in waves}
+    if project.archived_at:
+        status = "ARCHIVED"
+    elif project.status == "PAUSED":
+        status = "PAUSED"
+    elif any(source.status == "DISCOVERING" for source in sources):
+        status = "DISCOVERING"
+    elif statuses.intersection({"RESTORING", "RESTORE_DRAINING", "TRANSFERRING", "TRANSFER_DRAINING"}):
+        status = "RUNNING"
+    elif statuses.intersection({"FAILED", "RESTORE_REAPPROVAL_REQUIRED", "TRANSFERRED_WITH_ERRORS", "VERIFICATION_FAILED"}):
+        status = "COMPLETED_WITH_ATTENTION"
+    elif sources and not waves and any(source.status == "CONFIGURED" for source in sources):
+        status = "CONFIGURED"
+    else:
+        # A lightweight read cannot prove delivery or integrity. Never claim
+        # COMPLETED from wave states alone.
+        status = "READY" if sources else "CONFIGURED"
+    counts = {value: sum(wave.status == value for wave in waves) for value in sorted(statuses)}
+    inventory_counts = [source_cached_inventory_count(source) for source in sources]
+    return {
+        "id": project.id, "name": project.name, "status": status,
+        "source_count": len(sources), "operational_summary": True,
+        "inventory": {
+            "objects": sum(inventory_counts) if all(value is not None for value in inventory_counts) else None,
+            "bytes": (sum(int(source.discovery_size_bytes or 0) for source in sources)
+                      if all(source.discovery_size_bytes is not None for source in sources) else None),
+            "transferred_objects": None, "transferred_bytes": None,
+        },
+        "discovery_elapsed_seconds": int(sum(float(source.discovery_elapsed_seconds or 0) for source in sources)),
+        "waves": {"total": len(waves), "by_status": counts},
+        "completion": {"sources": [], "all_delivered": False, "has_attention": False},
+        "cost": {"one_time": None, "complete": False},
+    }
+
+
+def source_cached_inventory_count(source: Source) -> int | None:
+    if source.discovery_inventory_objects is not None:
+        return int(source.discovery_inventory_objects)
+    # Initial discoveries predate the exact count cache. Their inserted
+    # checkpoint is the inventory count; rediscovery checkpoints are not.
+    if int(source.discovery_generation or 0) <= 1 and (
+        source.discovery_completed_at is not None or source.status == "DISCOVERED"
+    ):
+        checkpoint = int(source.discovery_objects_inserted or 0)
+        if checkpoint > 0:
+            return checkpoint
+        if source.discovery_completed_at is not None and source.discovery_size_bytes == 0:
+            return 0
+    return None
+
+
 @app.get("/api/migration-projects")
 def list_migration_projects(selector: bool = False,
                             session: Session = Depends(get_session)) -> list[dict]:
@@ -10737,9 +10861,13 @@ def list_migration_projects(selector: bool = False,
 
 
 @app.get("/api/migration-projects/{project_id}/summary")
-def migration_project_report(project_id: int, include_costs: bool = False,
+def migration_project_report(project_id: int, include_costs: bool = False, operational: bool = False,
                              session: Session = Depends(get_session)) -> dict:
-    return migration_project_metrics(session, migration_project_or_404(session, project_id),
+    project = migration_project_or_404(session, project_id)
+    if operational:
+        return migration_project_operational_summary(session, project)
+    bound_operational_read(session)
+    return migration_project_metrics(session, project,
                                      include_costs=include_costs)
 
 
@@ -13154,6 +13282,8 @@ def queue_discovery(source: Source, session: Session, *, mode: str = "REMOTE_LIS
         source.discovery_prefix_index = 0
         source.discovery_pages_completed = 0
         source.discovery_objects_inserted = 0
+        source.discovery_inventory_objects = None
+        source.discovery_storage_classes_json = None
         source.discovery_size_bytes = None
         source.discovery_started_at = None
         source.discovery_elapsed_seconds = 0
@@ -13206,11 +13336,19 @@ def request_inventory_manifest_rediscovery(source_id: int, payload: RediscoveryM
 
 
 def refresh_source_inventory_size_cache(session: Session, source: Source) -> int:
-    """Persist one completed inventory total for compact source-list rendering."""
-    total = session.scalar(select(func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(
+    """Persist current-revision inventory totals in the completion scan."""
+    rows = session.execute(select(
+        ObjectRecord.storage_class, func.count(ObjectRecord.id),
+        func.coalesce(func.sum(ObjectRecord.size_bytes), 0)
+    ).where(
         ObjectRecord.source_id == source.id, ObjectRecord.is_current_revision.is_(True),
-    ))
-    source.discovery_size_bytes = int(total or 0)
+    ).group_by(ObjectRecord.storage_class)).all()
+    classes = [{"storage_class": str(storage_class or "UNKNOWN").upper(),
+                "objects": int(count or 0), "bytes": int(size or 0)}
+               for storage_class, count, size in rows]
+    source.discovery_inventory_objects = sum(item["objects"] for item in classes)
+    source.discovery_size_bytes = sum(item["bytes"] for item in classes)
+    source.discovery_storage_classes_json = json.dumps(classes, sort_keys=True)
     return int(source.discovery_size_bytes)
 
 
@@ -13240,9 +13378,58 @@ _source_summary_reads = BoundedReadCache[dict](ttl_seconds=5, max_concurrent=1)
 
 
 @app.get("/api/sources/{source_id}/summary")
-def source_summary(source_id: int, session: Session = Depends(get_session)) -> dict:
+def source_summary(source_id: int, session: Session = Depends(get_session),
+                   operational: bool = False) -> dict:
+    if operational:
+        source = source_or_404(session, source_id)
+        storage_class_sizes = json.loads(source.discovery_storage_classes_json or "[]")
+        pipeline = session.scalar(select(DynamicPipelineRun).where(
+            DynamicPipelineRun.source_id == source_id
+        ).order_by(DynamicPipelineRun.id.desc()).limit(1))
+        newest_pending_change = session.scalar(select(func.max(DiscoveryChange.detected_at)).where(
+            DiscoveryChange.source_id == source_id,
+            DiscoveryChange.change_type == "MODIFIED",
+            DiscoveryChange.reprocessed_object_id.is_(None),
+        ))
+        return {
+            "source_id": source_id,
+            "objects": source_cached_inventory_count(source),
+            "bytes": source.discovery_size_bytes,
+            "inventory_cached": (source_cached_inventory_count(source) is not None
+                                 and source.discovery_size_bytes is not None),
+            "storage_classes": [item["storage_class"] for item in storage_class_sizes],
+            "storage_class_sizes": storage_class_sizes, "object_states": {},
+            "migration_status": "IN_PROGRESS" if pipeline else "NOT_STARTED",
+            "destination_validation": {
+                "status": source.destination_validation_status,
+                "at": source.destination_validation_at,
+                "missing": source.destination_missing_count,
+                "size_mismatches": source.destination_size_mismatch_count,
+                "metadata_mismatches": source.destination_metadata_mismatch_count,
+                "extras": source.destination_extra_count,
+                "found_objects": source.destination_found_count,
+                "found_bytes": source.destination_found_bytes,
+                "current_for_modified_changes": bool(
+                    newest_pending_change and source.destination_validation_at
+                    and source.destination_validation_at >= newest_pending_change
+                ),
+            },
+            "pipeline": {"status": pipeline.status if pipeline else "NOT_STARTED",
+                         "run_id": pipeline.id if pipeline else None,
+                         "scheduled_restores": bool(pipeline.scheduled_restores) if pipeline else False,
+                         "restore_days": int(pipeline.restore_days or 0) if pipeline else 0,
+                         "discovery_generation": int(pipeline.discovery_generation or 0) if pipeline else 0},
+            "discovery": {"status": source.status, "requested_at": source.discovery_requested_at,
+                          "completed_at": source.discovery_completed_at, "error": source.discovery_error,
+                          "duration_seconds": int(source.discovery_elapsed_seconds or 0),
+                          "pages_completed": source.discovery_pages_completed,
+                          "objects_inserted": source.discovery_objects_inserted,
+                          "mode": source.last_discovery_mode, "generation": source.discovery_generation,
+                          "can_resume": bool(source.discovery_continuation_token)},
+        }
     # The web process is single-worker, but separate browser tabs and SSE
     # refreshes can overlap. Never allow them to fan out into many large scans.
+    bound_operational_read(session)
     if session.get_bind() is not engine:
         return _calculate_source_summary(source_id, session)
     try:
@@ -13293,8 +13480,14 @@ def _calculate_source_summary(source_id: int, session: Session) -> dict:
     # Older discoveries predate the compact-list cache. This request already
     # calculated the exact total for the selected source, so persist it here
     # without adding any background/global inventory aggregation.
-    if source.status == "DISCOVERED" and source.discovery_size_bytes is None:
+    if source.status == "DISCOVERED" and (
+        source.discovery_size_bytes is None
+        or source.discovery_inventory_objects is None
+        or source.discovery_storage_classes_json is None
+    ):
+        source.discovery_inventory_objects = int(count)
         source.discovery_size_bytes = int(bytes_total or 0)
+        source.discovery_storage_classes_json = json.dumps(storage_class_sizes, sort_keys=True)
         session.commit()
     change_counts = dict(session.execute(
         select(DiscoveryChange.change_type, func.count(DiscoveryChange.id))
@@ -16986,6 +17179,7 @@ def list_wave_heads(source_id: int, session: Session = Depends(get_session)) -> 
 @app.get("/api/sources/{source_id}/waves")
 def list_waves(source_id: int, session: Session = Depends(get_session),
                request: FastAPIRequest = None, response: Response = None) -> list[dict] | None:
+    bound_operational_read(session)
     source_or_404(session, source_id)
     executed_wave_ids = set(session.scalars(
         select(Task.wave_id).join(Wave).where(Wave.source_id == source_id, Task.attempts > 0)
@@ -17113,9 +17307,12 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
 
 @app.get("/api/migration-projects/{project_id}/waves")
 def list_project_waves(project_id: int, source_id: int | None = Query(default=None, ge=1),
+                       operational: bool = False,
                        session: Session = Depends(get_session)) -> dict:
     """Aggregate project waves without changing their source ownership."""
     project = migration_project_or_404(session, project_id)
+    if not operational:
+        bound_operational_read(session)
     # Direct internal/test callers receive FastAPI's Query placeholder when
     # omitting this argument; requests receive an int or None.
     source_id = source_id if isinstance(source_id, int) else None
@@ -17127,8 +17324,14 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
         raise HTTPException(status_code=404, detail="Source does not belong to this migration project")
     waves = []
     for source in sources:
-        for wave in list_waves(source.id, session):
-            waves.append({"source_id": source.id, "source_name": source.name, **wave})
+        if operational:
+            for head in list_wave_heads(source.id, session):
+                waves.append({"source_id": source.id, "source_name": source.name,
+                              **head, "objects": None, "bytes": None,
+                              "is_transferring": head["status"] == "TRANSFERRING"})
+        else:
+            for wave in list_waves(source.id, session):
+                waves.append({"source_id": source.id, "source_name": source.name, **wave})
     waves.sort(key=lambda item: (item["source_name"].lower(), int(item["id"])))
     sources_with_waves = [source for source in sources if any(
         int(wave["source_id"]) == source.id for wave in waves
