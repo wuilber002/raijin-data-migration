@@ -2,9 +2,9 @@
 
 **Criado em:** 01/12/2026.
 
-**Status:** IMPLEMENTAÇÃO LOCAL CONCLUÍDA E VALIDADA — rollout/aceite na VM ainda não realizados.
+**Status:** IMPLEMENTAÇÃO INSTALADA NA VM — bootstrap e repouso confirmados pelo operador; aceite operacional ainda parcial.
 
-**Rodada atual:** R04 — aguarda decisão de janela e acompanhamento do operador para implantação CLI.
+**Rodada atual:** R04 — implantação CLI confirmada; correção visual do banner e validações de retomada/reboot pendentes.
 
 **Responsáveis:** operador/proprietário do produto nas decisões; desenvolvimento na implementação e validação técnica.
 
@@ -59,7 +59,7 @@ a drenagem global anterior deve continuar ativada.
 - Não usar a ação atual de pausar wave como mecanismo global de manutenção.
   Não cancelar tarefas nem reescrever estados de domínio em massa.
 - Fazer backup, instalar somente a revisão autorizada, reiniciar e validar saúde.
-- Voltar em manutenção, com banner fixo em todas as telas e liberação manual.
+- Voltar em manutenção, com aviso persistente em todas as telas, sem sobrepor conteúdo ou modais, e liberação manual.
 - Manter a trava em falha, rollback, reboot, queda do navegador ou perda do SSE.
 - Encerrar manutenção restaura a política anterior; não significa liberar tudo.
 - Não adicionar opção de forçar atualização ignorando execução ou evidência desconhecida.
@@ -279,7 +279,7 @@ implantação e validação na VM separadamente.
 
 ### F3 — retorno pausado e retomada manual
 
-- [x] Banner fixo em todas as telas; estado relido após login/reconexão, persistido no banco.
+- [x] Banner persistente em todas as telas; estado relido após login/reconexão, persistido no banco. Na R04 passou a ocupar uma faixa no fluxo da página, sem sobreposição.
 - [x] Configurações → Manutenção: estado, bloqueios, resultado e prévia da saída.
 - [x] Encerramento manual com confirmação e preservação das políticas anteriores.
 - [x] Preservar/reconciliar tarefas, agendamentos e evidências cloud sem criar outro restore na saída; não executar novo restore real para validar.
@@ -290,7 +290,7 @@ implantação e validação na VM separadamente.
 - [x] Concluir matriz local final: 735 testes aprovados, sem skips; ensaio PostgreSQL real e Chromium incluídos.
 - [x] Ensaiar migração v18→v19, workers retidos e contenção de protocolo antigo localmente; host exercitado com adaptadores inertes, não com systemd/OCI reais.
 - [x] Validar cenário equivalente à #64 e backlog retido em PostgreSQL isolado.
-- [ ] Aprovar janela e executar implantação supervisionada; nenhum novo restore real sem autorização.
+- [x] Aprovar janela e executar implantação supervisionada; operador confirmou revisão `9d8d24d` instalada por CLI, sem submissão de restore neste procedimento.
 - [x] Publicar [runbook CLI de recuperação](../../docs/maintenance-and-safe-update-runbook.md) e limites conhecidos.
 - [ ] Validar na VM o bootstrap, saúde, retenção após reboot e liberação manual, sem novo restore pago.
 - [x] Atualizar arquitetura com a implementação e distinção de aceite pendente.
@@ -401,6 +401,9 @@ Pendências e próxima revisão:
 | 01/12/2026 | R03 | Fluxo do host com falhas e rollback contido | `tests/test_maintenance_host.py`; adaptadores inertes, sem systemd real |
 | 01/12/2026 | R03 | Rodada final integrada concluída | `735 passed, 4 warnings in 251.12s`; nenhum skip; warnings de depreciação FastAPI/on_event existentes |
 | 01/12/2026 | Publicação | Implementação enviada para `origin/main` | Commit `14d3d5e1020d5b9a17cbd55e9fa7ec382bc6c1e7`; push confirmado; nenhuma intervenção na VM |
+| 01/12/2026 (BRT) | R04 — implantação | Operador enviou saída da instalação CLI e screenshot da manutenção | Revisão `9d8d24d`, schema 19, serviço ativo, `/healthz` 200, cinco executores HELD na geração 1, QUIESCENT, nenhum bloqueio e drenagem `t`; logs UTC de 02/12/2026 |
+| 01/12/2026 (BRT) | R04 — ajuste visual solicitado | Banner flutuante cobria o modal; substituído por faixa no fluxo da página abaixo do cabeçalho | Sem mudanças na barreira, nas pausas, nos agendamentos ou no restore AWS; validação visual automatizada em desktop/celular |
+| 01/12/2026 (BRT) | R04 — regressão do ajuste visual | 5 testes Chromium aprovados (incluindo 1920, 1024, 390 e 320 px) e 248 testes de manutenção/host/contrato frontend aprovados | Sintaxe JavaScript aprovada; navegador com respostas simuladas, sem acessar produção/cloud; 4 warnings FastAPI preexistentes |
 
 ### Evidências da R03
 
@@ -421,12 +424,15 @@ instaladas temporariamente, sem novas dependências no runtime. A rodada integra
 habilitou `RAIJIN_TEST_POSTGRES_URL` e `RAIJIN_TEST_BROWSER=1`, disponibilizou Node
 no PATH e executou `python3 -m pytest -q --tb=short --disable-warnings`.
 
-**Limite das provas:** não foram executados build/restart/rollback no systemd da
-VM nem chamadas AWS/OCI reais. Duração de drenagem/carga na VM, primeiro bootstrap
-e aceite operacional permanecem em R04. Não foi implantado o modelo de resumos
-persistidos, que segue no plano separado.
+**Limite das provas:** o operador executou build/restart e comprovou o primeiro
+bootstrap na VM; desenvolvimento apenas analisou as saídas recebidas. Reboot,
+rollback operacional, liberação manual e aceite completo ainda não foram
+comprovados. Não foram submetidas chamadas AWS/OCI reais por desenvolvimento.
+Não foi implantado o modelo de resumos persistidos, que segue no plano separado.
 
-**Próxima ação:** confirmar janela/acompanhamento para a primeira implantação
-CLI (R04), usando o runbook já publicado. O operador precisa confirmar
-quando pode começar e acompanhar os comandos na VM.
+**Próxima ação:** instalar e validar a correção visual; conferir o banner após
+novo login e retenção após reboot em janela aprovada. Encerrar a manutenção
+somente por confirmação manual, preservando a drenagem `t`; a liberação das
+transferências globais exige decisão operacional separada. Conferir o polling
+da wave #64 sem reprocessar ou autorizar um novo restore para o teste.
 Não mover este plano para `ok/` nem declarar aceite de produção sem essa evidência.

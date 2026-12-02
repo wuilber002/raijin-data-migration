@@ -31,7 +31,11 @@
       banner = document.createElement('aside');
       banner.id = 'raijin-maintenance-banner'; banner.className = 'hidden';
       banner.setAttribute('role','status'); banner.setAttribute('aria-live','polite');
-      document.body.append(banner);
+      // Keep the notice in document flow: it must not cover the operational
+      // footer, page controls, notifications or the settings dialog.
+      const header = document.querySelector('body > header');
+      if (header) header.after(banner);
+      else document.body.prepend(banner);
     }
     return banner;
   }
@@ -142,7 +146,21 @@
   document.addEventListener('raijin:auth-ready',()=>{render();void refresh()});
   document.addEventListener('click',event=>{if(event.target.closest('[data-view="settings"]'))void refresh()});
   const style=document.createElement('style');
-  style.textContent='#raijin-maintenance-banner{position:fixed;left:1rem;right:1rem;bottom:65px;z-index:180;display:flex;gap:1rem;align-items:center;justify-content:space-between;padding:.8rem 1rem;border:1px solid #fbbf24;border-radius:7px;background:#713f12;color:#fef3c7;box-shadow:0 4px 15px #0006}#raijin-maintenance-banner.hidden{display:none}.maintenance-active body{padding-bottom:150px}.maintenance-preview details{margin:.5rem 0}.maintenance-preview li{overflow-wrap:anywhere}#console-maintenance-section button{margin:.3rem .5rem .3rem 0}@media(max-width:700px){#raijin-maintenance-banner{flex-direction:column;align-items:flex-start;bottom:70px;font-size:.8rem}}';
+  style.textContent=`
+    #raijin-maintenance-banner {
+      display:flex;gap:1rem;align-items:center;justify-content:space-between;
+      width:min(1440px,100%);margin:0 auto 1rem;padding:.8rem 1rem;
+      border:1px solid #fbbf24;border-radius:7px;background:#713f12;color:#fef3c7;
+    }
+    #raijin-maintenance-banner.hidden {display:none}
+    #raijin-maintenance-banner strong {min-width:0;overflow-wrap:anywhere}
+    .maintenance-preview details {margin:.5rem 0}
+    .maintenance-preview li {overflow-wrap:anywhere}
+    #console-maintenance-section button {margin:.3rem .5rem .3rem 0}
+    @media(max-width:700px) {
+      #raijin-maintenance-banner {flex-direction:column;align-items:flex-start;font-size:.8rem}
+    }
+  `;
   document.head.append(style);
   void refresh();
 })();

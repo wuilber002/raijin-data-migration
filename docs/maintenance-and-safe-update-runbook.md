@@ -27,6 +27,8 @@ testar a atualização. O plano e as evidências estão em
    reinício não se oferece interrupção imediata.
 6. Após sucesso, falha, cancelamento ou rollback, o processamento permanece retido.
    Fechar navegador/modal, perder SSE ou fazer login novamente não libera nada.
+   O aviso ocupa uma faixa própria abaixo do cabeçalho, no fluxo da página:
+   permanece nas telas, mas não flutua sobre conteúdo, rodapé ou modais.
 7. Em **Configurações → Manutenção**, revisar revisão, resultado, participantes,
    bloqueios, trabalho preservado e políticas anteriores. **Encerrar manutenção**
    exige ADMIN e confirmação; remove somente a sobreposição de manutenção.

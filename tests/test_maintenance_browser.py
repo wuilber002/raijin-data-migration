@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import re
 
 import pytest
 
@@ -60,4 +61,62 @@ def test_paused_banner_manual_resume_and_reload(tmp_path):
         page.add_script_tag(content=source)
         page.locator("#raijin-maintenance-banner").wait_for(state="visible")
         assert page.evaluate("window.calls.every(c=>!c.options?.method)")
+        browser.close()
+
+
+@pytest.mark.parametrize("width,height", [(1920, 1080), (1024, 768), (390, 844), (320, 568)])
+def test_banner_has_own_space_and_never_covers_dialog_or_footer(width, height, tmp_path):
+    playwright = pytest.importorskip("playwright.sync_api")
+    shell = Path("app/static/index.html").read_text()
+    styles = "\n".join(re.findall(r"<style>(.*?)</style>", shell, re.S))
+    styles += Path("app/static/operational-shell.css").read_text()
+    document = '''<html><head></head><body>
+      <header class="app-banner"><strong>RAIJIN</strong></header>
+      <main id="view-dashboard" class="view active"><section class="card">
+        <button id="first-control">Controle da página</button>
+        <div style="height:1600px"></div><p id="last-content">Última informação</p>
+      </section></main>
+      <main id="view-settings" class="view"></main>
+      <footer class="operational-statusbar"><div class="operational-statusbar-inner">
+        <div class="statusbar-ticker idle">Outra mensagem operacional</div>
+      </div></footer>
+      <section id="settings-topic-modal" class="modal hidden"><div class="modal-panel">
+        <h2>Manutenção</h2><button id="dialog-action">Encerrar manutenção</button>
+      </div></section></body></html>'''
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": width, "height": height})
+        page.set_content(document)
+        page.add_style_tag(content=styles)
+        page.evaluate('''() => {
+          window.raijinConsoleRole='ADMIN';
+          window.data={active:true,state:'QUIESCENT',quiescent:true,blockers:[]};
+          window.api=async()=>structuredClone(window.data);
+        }''')
+        page.add_script_tag(content=Path("app/static/maintenance-ui.js").read_text())
+        banner = page.locator("#raijin-maintenance-banner")
+        banner.wait_for(state="visible")
+        bounds = banner.bounding_box()
+        header = page.locator("header").bounding_box()
+        control = page.locator("#first-control").bounding_box()
+        assert bounds["y"] >= header["y"] + header["height"]
+        assert control["y"] >= bounds["y"] + bounds["height"]
+        assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width
+        assert page.evaluate("getComputedStyle(document.querySelector('#raijin-maintenance-banner')).position") == "static"
+        # Long content remains reachable above the existing operational footer.
+        page.evaluate("window.scrollTo(0,document.body.scrollHeight)")
+        last = page.locator("#last-content").bounding_box()
+        footer = page.locator("footer").bounding_box()
+        assert last["y"] + last["height"] <= footer["y"]
+        page.evaluate("window.scrollTo(0,0);document.querySelector('#settings-topic-modal').classList.remove('hidden')")
+        assert page.locator("#dialog-action").is_visible()
+        assert page.evaluate('''() => {
+          const box=document.querySelector('#raijin-maintenance-banner').getBoundingClientRect();
+          return Boolean(document.elementFromPoint(box.x+8,box.y+8).closest('#settings-topic-modal'));
+        }''')
+        page.screenshot(path=str(tmp_path / f"maintenance-layout-{width}.png"))
+        page.evaluate("document.querySelector('#settings-topic-modal').classList.add('hidden');window.data.active=false")
+        page.evaluate("window.raijinMaintenance.refresh()")
+        banner.wait_for(state="hidden")
+        assert page.locator("#first-control").bounding_box()["y"] < control["y"]
         browser.close()
