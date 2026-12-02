@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 28)
+# Console: leituras persistidas (schema 29)
 
 Estado em 02/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -66,6 +66,35 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
 é justo entre scopes; um scope com mudanças pendentes não bloqueia os demais.
 
 ## Contratos e invariantes já implementados
+
+### Insumos temporais das métricas — schema 29
+
+- Contribuições por objeto mantêm contagem/bytes transferidos em 300s, bytes
+  de objetos pequenos concluídos em 15s, restores de arquivo em 300s, taxa de
+  amostra fresca em 120s e presença booleana de checkpoint multipart. Não
+  duplicam chaves de objetos, IDs de upload ou mensagens do provedor.
+- Janelas seguem os predicados anteriores, incluindo igualdade no corte e
+  evidência de transferência mesmo após mudança do estado do objeto. Bytes
+  são inteiros exatos; taxa não é convertida em bytes entregues. O filtro de
+  restore inclui os subtiers de Intelligent-Tiering e não inventa um pedido.
+- Cada objeto recente mantém só o próximo despertar temporal em índice
+  esparso. Expiração reinsere sua identidade original na outbox; compensação,
+  relógio seguinte e ack fazem parte da mesma transação. Nenhum navegador é
+  necessário para as janelas avançarem. Eventos antigos saem desse índice.
+- Células `activity` por source/wave e `activity-source:<id>` por wave conservam
+  os dois eixos de propriedade para leituras de taxa e operação. Revisões
+  históricas não são descartadas quando o contrato anterior também as contava.
+  Reassociação/exclusão compensa a célula anterior antes de contribuir na nova.
+- Upgrade 28→29 reinicia apenas o checkpoint do codec de objetos e a semeadura
+  dos painéis derivados, sob captura ativa. O ledger é percorrido por PK/lotes
+  e a atualização usa a outbox compartilhada; não há backfill no startup.
+  A base permanece OFF/opt-in e os leitores ainda não migrados de operações,
+  observabilidade e séries continuam pendentes, não liberados por esse codec.
+- Rodada ampliada local: **147 aprovados, nenhum ignorado, 235,69s**, PostgreSQL
+  e Chromium habilitados. Inclui compensação por propriedade/revisão, cortes
+  temporais exatos, ausência de scan no upgrade, orçamento compartilhado e
+  rollback de relógio/ack. Quatro avisos FastAPI preexistentes. A primeira
+  rodada teve 56/72,70s e está contida na ampliada, não é contagem adicional.
 
 ### Alertas e tarefas atuais — schema 28
 

@@ -82,12 +82,14 @@ def timestamp(value):
 def sync(connection, tenant, changes):
     from app.console_read_models import _upsert, entity_predicate, now
     from app.console_object_statistics import audit_fact
+    from app.console_activity_statistics import clock as activity_clock
     from app.console_transfer_read_model import TRANSFER_KINDS, WAVE_EVENT_STATES
     rows, removed = [], []
     expanded = dict(changes)
     for (kind, identity), payload in changes.items():
         if kind == "objects":
             expanded[("audit_objects", identity)] = audit_fact(payload)
+            expanded[("activity_clocks", identity)] = activity_clock(payload)
             expanded[("transferring_objects", identity)] = ({**payload, "expiry_accounted": True}
                 if payload and payload.get("t") == "TRANSFERRING" else None)
             deadline = (timestamp(payload["last_progress_at"])+timedelta(minutes=10)
@@ -215,6 +217,7 @@ def replay(connection, tenant, limit):
     for identity, raw in page:
         payload = json.loads(raw)
         if (payload.get("panel_version") != 1 or (job["entity_type"] == "tasks" and payload.get("task_version") != 1)
+                or (job["entity_type"] == "objects" and payload.get("activity_version") != 1)
                 or (job["entity_type"] in {"objects", "tasks", "events", "discovery_jobs"}
                 and payload.get("detail_version") != 1) or (job["entity_type"] in {
                     "objects", "tasks", "events", "transfer_queue_items"} and payload.get("queue_version") != 1)):
@@ -244,7 +247,7 @@ def expire_due(connection, tenant, at, limit):
     if rows:
         # Multiple derived deadlines may point to the same operational entity
         # in this batch. PostgreSQL ON CONFLICT cannot update a row twice.
-        identities = {("objects" if kind == "transfer_stall_clocks" else kind, identity): source
+        identities = {("objects" if kind in {"transfer_stall_clocks", "activity_clocks"} else kind, identity): source
                       for kind, identity, source in rows}
         _upsert(connection, changes, [dict(tenant_id=tenant, entity_type=kind, entity_id=identity, source_id=source,
             bootstrap=False, queued_at=at, changed_at=at) for (kind, identity), source in identities.items()],

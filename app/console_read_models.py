@@ -32,6 +32,7 @@ from app import console_queue_index as queue_index
 from app import console_membership_barrier as membership
 from app import console_panel_routing as panel_routing
 from app import console_task_statistics as task_statistics
+from app import console_activity_statistics as activity_statistics
 
 
 LOCK_ID = 818001605
@@ -546,6 +547,7 @@ def _encode_payload(entity_type, row):
         result["fact_available_requested_at"] = result["fact_requested_at"]
     if entity_type == "objects":
         result.update(object_statistics.encode(row))
+        result.update(activity_statistics.encode(row, now()))
         # Hash revision evidence; never duplicate object names, ETags or routes
         # into projection membership. Object ID alone cannot detect an in-place
         # rediscovery update of a not-yet-assigned revision.
@@ -581,7 +583,7 @@ def _payloads(connection, work):
                     "etag", "version_id", "last_modified", "object_key", "destination_object_key",
                     "transfer_started_at", "restore_expires_at", "integrity_verified_at") if name in available)
                 columns += "".join("," + name for name in ("audit_started_at", "audit_progress_bytes", "audit_rate_mbps",
-                    "integrity_error", "transfer_progress_at", "restore_attempt_id") if name in available)
+                    "integrity_error", "transfer_progress_at", "restore_attempt_id", "multipart_upload_id") if name in available)
             else:
                 available = {column["name"] for column in inspect(connection).get_columns(kind)}
                 columns += "".join("," + name for name in ("object_id", "project_id", "priority_score", "priority_band",
@@ -655,6 +657,8 @@ def _contributions(entity_type, payload):
         return {(scope, identity, dimension): values for scope, identity in
                 (("source", payload.get("s")), ("wave", payload.get("w"))) if identity is not None}
     result = {}
+    if entity_type == "objects":
+        result.update(activity_statistics.contributions(payload))
     if entity_type == "transfer_queue_items":
         result.update(queue_index.extra_contributions(payload))
     for scope, identity in (("source", payload["s"]), ("wave", payload.get("w"))):

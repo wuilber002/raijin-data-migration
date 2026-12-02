@@ -10,6 +10,8 @@ from test_console_read_models_integration import fixture
     ({"p": 10, "v": 5, "e": 2, "last_progress_at": "now"}, "transfer"),
     ({"audit_started_at": "now", "audit_bytes": 10, "audit_mbps": 5}, "audit"),
     ({"audit_bytes": 10, "p": 10}, "mixed"),
+    ({"activity_values": {"transfer_files_300": 1}, "activity_expires_at": "later"}, "transfer"),
+    ({"activity_version": 1, "activity_values": {}}, None),
     ({"t": "TRANSFERRED", "p": 10}, None),
     ({"b": 500, "p": 10}, None),
     ({"w": 4, "p": 10}, None),

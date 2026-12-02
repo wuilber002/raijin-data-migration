@@ -746,3 +746,20 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   frontend/publicação teve 214/12,05s, sobreposto aos testes acima. Sintaxe dos
   vinte scripts inline/assets e `git diff --check` aprovados. Nenhuma alteração
   na VM nem promoção automática dos leitores.
+
+### Continuidade — insumos temporais de atividade (schema 29)
+
+- Implementados contadores compensáveis das janelas de conclusão/restore e
+  taxa fresca; inteiros exatos para bytes, dois eixos source/wave e checkpoint
+  multipart somente booleano. Um relógio esparso guarda o próximo prazo de
+  cada objeto recente; o consumidor compartilhado avança sem navegador.
+- Predicados de igualdade, revisões históricas e archive/subtier preservam o
+  contrato anterior. Replay de upgrade é por ledger/outbox no mesmo orçamento,
+  sem scan ou recálculo de inventário no startup.
+- Esta é a fundação dos insumos, não o fechamento de Status/observabilidade:
+  os endpoints e séries restantes ainda precisam migrar para esses contadores.
+  Não promover leitores nem anunciar prontidão da atualização por esse avanço.
+- Evidência ampliada: **147 aprovados, nenhum ignorado, 235,69s**, PostgreSQL e
+  Chromium habilitados; quatro avisos FastAPI preexistentes. Primeira rodada
+  de 56/72,70s é sobreposta. Regressão congelada do checkpoint anterior
+  `2ff35aa` segue separada; não atribuir seu resultado à implementação seguinte.
