@@ -279,7 +279,7 @@ implantação e validação na VM separadamente.
 
 ### F3 — retorno pausado e retomada manual
 
-- [x] Banner persistente em todas as telas; estado relido após login/reconexão, persistido no banco. Na R04 passou a ocupar uma faixa no fluxo da página, sem sobreposição.
+- [x] Banner persistente e sempre visível em todas as telas; estado relido após login/reconexão, persistido no banco. Na R04 passou a ocupar faixa reservada abaixo do cabeçalho, com rolagem independente do conteúdo central, sem sobreposição.
 - [x] Configurações → Manutenção: estado, bloqueios, resultado e prévia da saída.
 - [x] Encerramento manual com confirmação e preservação das políticas anteriores.
 - [x] Preservar/reconciliar tarefas, agendamentos e evidências cloud sem criar outro restore na saída; não executar novo restore real para validar.
@@ -404,6 +404,9 @@ Pendências e próxima revisão:
 | 01/12/2026 (BRT) | R04 — implantação | Operador enviou saída da instalação CLI e screenshot da manutenção | Revisão `9d8d24d`, schema 19, serviço ativo, `/healthz` 200, cinco executores HELD na geração 1, QUIESCENT, nenhum bloqueio e drenagem `t`; logs UTC de 02/12/2026 |
 | 01/12/2026 (BRT) | R04 — ajuste visual solicitado | Banner flutuante cobria o modal; substituído por faixa no fluxo da página abaixo do cabeçalho | Sem mudanças na barreira, nas pausas, nos agendamentos ou no restore AWS; validação visual automatizada em desktop/celular |
 | 01/12/2026 (BRT) | R04 — regressão do ajuste visual | 5 testes Chromium aprovados (incluindo 1920, 1024, 390 e 320 px) e 248 testes de manutenção/host/contrato frontend aprovados | Sintaxe JavaScript aprovada; navegador com respostas simuladas, sem acessar produção/cloud; 4 warnings FastAPI preexistentes |
+| 01/12/2026 (BRT) | R04 — atualização pela console comprovada | Operador confirmou `b5690db`, resultado SUCCEEDED e estado PAUSED_AFTER_UPDATE; banner deixou de sobrepor, mas rolava junto com a página | Manutenção e drenagem `t` preservadas; aceite de saída/reboot ainda pendente |
+| 01/12/2026 (BRT) | R04 — aviso congelado solicitado | Faixa do banner reservada no viewport durante manutenção; apenas o main ativo rola, sem passar por trás da faixa | Modais continuam acima, rodapé separado, navegação reinicia rolagem e saída restaura layout normal; sem mudanças de fila/restore |
+| 01/12/2026 (BRT) | R04 — regressão da rolagem | 5 testes Chromium aprovados com roda do mouse, conteúdo longo, navegação e encerramento; 248 testes de regressão aprovados | Resoluções 1920, 1024, 390 e 320 px; posição do banner invariável, conteúdo acessível acima do rodapé e modal sem sobreposição; sintaxe JavaScript aprovada |
 
 ### Evidências da R03
 

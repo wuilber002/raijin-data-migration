@@ -76,6 +76,9 @@ def test_banner_has_own_space_and_never_covers_dialog_or_footer(width, height, t
         <button id="first-control">Controle da página</button>
         <div style="height:1600px"></div><p id="last-content">Última informação</p>
       </section></main>
+      <main id="view-queue" class="view"><section class="card">
+        <button>Outra tela</button><div style="height:1600px"></div>
+      </section></main>
       <main id="view-settings" class="view"></main>
       <footer class="operational-statusbar"><div class="operational-statusbar-inner">
         <div class="statusbar-ticker idle">Outra mensagem operacional</div>
@@ -103,20 +106,44 @@ def test_banner_has_own_space_and_never_covers_dialog_or_footer(width, height, t
         assert control["y"] >= bounds["y"] + bounds["height"]
         assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width
         assert page.evaluate("getComputedStyle(document.querySelector('#raijin-maintenance-banner')).position") == "static"
-        # Long content remains reachable above the existing operational footer.
-        page.evaluate("window.scrollTo(0,document.body.scrollHeight)")
+        # Scroll real content, not just the document: the reserved banner row
+        # stays at its original position and no content runs behind it.
+        main = page.locator("#view-dashboard")
+        page.mouse.move(width / 2, main.bounding_box()["y"] + 25)
+        page.mouse.wheel(0, 700)
+        page.wait_for_function("document.querySelector('#view-dashboard').scrollTop > 300")
+        assert banner.bounding_box() == bounds
+        main_bounds = main.bounding_box()
+        assert main_bounds["y"] >= bounds["y"] + bounds["height"]
+        page.screenshot(path=str(tmp_path / f"maintenance-scroll-{width}.png"))
+        main.evaluate("node=>node.scrollTop=node.scrollHeight")
         last = page.locator("#last-content").bounding_box()
         footer = page.locator("footer").bounding_box()
         assert last["y"] + last["height"] <= footer["y"]
-        page.evaluate("window.scrollTo(0,0);document.querySelector('#settings-topic-modal').classList.remove('hidden')")
+        assert main_bounds["y"] + main_bounds["height"] <= footer["y"]
+        assert page.evaluate("window.scrollY") == 0
+        page.evaluate("document.body.classList.add('modal-open');document.querySelector('#settings-topic-modal').classList.remove('hidden')")
         assert page.locator("#dialog-action").is_visible()
         assert page.evaluate('''() => {
           const box=document.querySelector('#raijin-maintenance-banner').getBoundingClientRect();
           return Boolean(document.elementFromPoint(box.x+8,box.y+8).closest('#settings-topic-modal'));
         }''')
+        assert main.evaluate("node=>getComputedStyle(node).overflowY") == "hidden"
         page.screenshot(path=str(tmp_path / f"maintenance-layout-{width}.png"))
-        page.evaluate("document.querySelector('#settings-topic-modal').classList.add('hidden');window.data.active=false")
+        page.evaluate("document.body.classList.remove('modal-open');document.querySelector('#settings-topic-modal').classList.add('hidden')")
+        # Real navigation still resets the selected view's scroll position.
+        page.evaluate("window.$=selector=>document.querySelector(selector);window.syncStatusbarContext=()=>{}")
+        page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith("function showView(")))
+        page.evaluate("showView('queue',{persist:false,load:false})")
+        queue = page.locator("#view-queue")
+        queue.evaluate("node=>node.scrollTop=500")
+        page.evaluate("showView('dashboard',{persist:false,load:false});showView('queue',{persist:false,load:false})")
+        page.wait_for_function("document.querySelector('#view-queue').scrollTop === 0")
+        assert banner.bounding_box() == bounds
+        page.evaluate("showView('dashboard',{persist:false,load:false});window.data.active=false")
         page.evaluate("window.raijinMaintenance.refresh()")
         banner.wait_for(state="hidden")
         assert page.locator("#first-control").bounding_box()["y"] < control["y"]
+        assert page.evaluate("getComputedStyle(document.body).display") != "flex"
+        assert main.evaluate("node=>getComputedStyle(node).overflowY") == "visible"
         browser.close()

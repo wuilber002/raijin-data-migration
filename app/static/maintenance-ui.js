@@ -31,8 +31,8 @@
       banner = document.createElement('aside');
       banner.id = 'raijin-maintenance-banner'; banner.className = 'hidden';
       banner.setAttribute('role','status'); banner.setAttribute('aria-live','polite');
-      // Keep the notice in document flow: it must not cover the operational
-      // footer, page controls, notifications or the settings dialog.
+      // The viewport shell reserves this row; only the active main scrolls.
+      // No floating layer may cover page controls, the footer or dialogs.
       const header = document.querySelector('body > header');
       if (header) header.after(banner);
       else document.body.prepend(banner);
@@ -147,8 +147,15 @@
   document.addEventListener('click',event=>{if(event.target.closest('[data-view="settings"]'))void refresh()});
   const style=document.createElement('style');
   style.textContent=`
+    .maintenance-active body {
+      display:flex;flex-direction:column;height:100vh;height:100dvh;overflow:hidden;
+    }
+    .maintenance-active body > main.view.active {
+      flex:1 1 0%;min-height:0;overflow:auto;overscroll-behavior:contain;
+    }
+    .maintenance-active body.modal-open > main.view.active {overflow:hidden}
     #raijin-maintenance-banner {
-      display:flex;gap:1rem;align-items:center;justify-content:space-between;
+      display:flex;flex:0 0 auto;gap:1rem;align-items:center;justify-content:space-between;
       width:min(1440px,100%);margin:0 auto 1rem;padding:.8rem 1rem;
       border:1px solid #fbbf24;border-radius:7px;background:#713f12;color:#fef3c7;
     }
