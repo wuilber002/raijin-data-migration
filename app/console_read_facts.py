@@ -5,7 +5,7 @@ MIN/MAX/history reads. These indexes belong to the derived model, so installing
 the empty schema never builds an index over the production object inventory.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 
 from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, MetaData,
@@ -80,22 +80,39 @@ def timestamp(value):
 
 
 def sync(connection, tenant, changes):
-    from app.console_read_models import _upsert, entity_predicate
+    from app.console_read_models import _upsert, entity_predicate, now
     from app.console_object_statistics import audit_fact
+    from app.console_transfer_read_model import TRANSFER_KINDS, WAVE_EVENT_STATES
     rows, removed = [], []
     expanded = dict(changes)
     for (kind, identity), payload in changes.items():
         if kind == "objects":
             expanded[("audit_objects", identity)] = audit_fact(payload)
+            expanded[("transferring_objects", identity)] = ({**payload, "expiry_accounted": True}
+                if payload and payload.get("t") == "TRANSFERRING" else None)
+            deadline = (timestamp(payload["last_progress_at"])+timedelta(minutes=10)
+                        if payload and payload.get("t") == "TRANSFERRING" and payload.get("last_progress_at") else None)
+            expanded[("transfer_stall_clocks", identity)] = (dict(s=payload.get("s"), w=payload.get("w"),
+                t=payload.get("t"), fact_expires_at=deadline.isoformat(), expiry_accounted=deadline <= now())
+                if deadline else None)
         elif kind == "tasks":
             expanded[("verify_tasks", identity)] = payload if payload and payload.get("kind") == "VERIFY_WAVE" else None
             expanded[("running_tasks", identity)] = payload if payload and payload.get("t") == "RUNNING" else None
+            for suffix in ("running_transfer", "running", "ready"):
+                selected = bool(payload and payload.get("kind") in TRANSFER_KINDS and (
+                    suffix == "running_transfer" and payload.get("t") == "RUNNING" and payload.get("kind") == "TRANSFER_CONTINUOUS"
+                    or suffix == "running" and payload.get("t") == "RUNNING"
+                    or suffix == "ready" and payload.get("t") == "READY"))
+                expanded[("queue_tasks_"+suffix, identity)] = payload if selected else None
         elif kind == "discovery_jobs":
             expanded[("running_discovery_jobs", identity)] = payload if payload and payload.get("t") == "RUNNING" else None
         elif kind == "events":
             expanded[("audit_completion_events", identity)] = (payload if payload and payload.get("kind") in
                 {"INTEGRITY_VERIFICATION_COMPLETED", ""} else None)
             expanded[("source_events", identity)] = payload if payload and payload.get("w") is None else None
+            expanded[("wave_state_events", identity)] = payload if payload and payload.get("kind") in WAVE_EVENT_STATES else None
+        elif kind == "transfer_lane_measurements":
+            expanded[("positive_lane_measurements", identity)] = payload if payload and payload.get("aggregate_mbps", 0) > 0 else None
     for (kind, identity), payload in expanded.items():
         # Totals/state membership already live in cells. The timestamp index
         # need not duplicate millions of untouched discovered objects with no
@@ -194,8 +211,9 @@ def replay(connection, tenant, limit):
     rows = []
     for identity, raw in page:
         payload = json.loads(raw)
-        if payload.get("panel_version") != 1 or (job["entity_type"] in {"objects", "tasks", "events", "discovery_jobs"}
-                and payload.get("detail_version") != 1):
+        if (payload.get("panel_version") != 1 or (job["entity_type"] in {"objects", "tasks", "events", "discovery_jobs"}
+                and payload.get("detail_version") != 1) or (job["entity_type"] in {
+                    "objects", "tasks", "events", "transfer_queue_items"} and payload.get("queue_version") != 1)):
             rows.append(dict(tenant_id=tenant, entity_type=job["entity_type"], entity_id=identity,
                 bootstrap=False, queued_at=stamp, changed_at=stamp, source_id=payload.get("s")))
     if rows:
@@ -219,7 +237,11 @@ def expire_due(connection, tenant, at, limit):
         facts.c.tenant_id == tenant, facts.c.expiry_accounted.is_(False), facts.c.expires_at <= at)
         .order_by(facts.c.expires_at, facts.c.entity_id).limit(limit)))
     if rows:
+        # Multiple derived deadlines may point to the same operational entity
+        # in this batch. PostgreSQL ON CONFLICT cannot update a row twice.
+        identities = {("objects" if kind == "transfer_stall_clocks" else kind, identity): source
+                      for kind, identity, source in rows}
         _upsert(connection, changes, [dict(tenant_id=tenant, entity_type=kind, entity_id=identity, source_id=source,
-            bootstrap=False, queued_at=at, changed_at=at) for kind, identity, source in rows],
+            bootstrap=False, queued_at=at, changed_at=at) for (kind, identity), source in identities.items()],
             ("tenant_id", "entity_type", "entity_id"), ("changed_at",))
     return len(rows)

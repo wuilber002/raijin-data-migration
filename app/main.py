@@ -8117,13 +8117,20 @@ def restore_queue_details(wave: Wave, task: Task, now: datetime, session: Sessio
     # Reprocessing preserves older attempts as evidence. Count only attempts
     # currently referenced by this wave's objects, or the queue would display
     # duplicate work and inflated Batch progress after a retry.
-    attempts = list(session.scalars(select(RestoreAttempt).where(
-        RestoreAttempt.wave_id == wave.id,
-        select(ObjectRecord.id).where(
-            ObjectRecord.restore_attempt_id == RestoreAttempt.id,
-            ObjectRecord.wave_id == wave.id,
-        ).limit(1).correlate(RestoreAttempt).exists(),
-    ).order_by(RestoreAttempt.id))) if session is not None else []
+    view = console_read_panels.current(session) if session is not None else None
+    if view is not None:
+        attempt_ids = [int(dimension[8:]) for dimension, values in view.groups("wave", wave.id).items()
+                       if dimension.startswith("attempt:") and values.get("objects")]
+        attempts = list(session.scalars(select(RestoreAttempt).where(
+            RestoreAttempt.wave_id == wave.id, RestoreAttempt.id.in_(attempt_ids)).order_by(RestoreAttempt.id))) if attempt_ids else []
+    else:
+        attempts = list(session.scalars(select(RestoreAttempt).where(
+            RestoreAttempt.wave_id == wave.id,
+            select(ObjectRecord.id).where(
+                ObjectRecord.restore_attempt_id == RestoreAttempt.id,
+                ObjectRecord.wave_id == wave.id,
+            ).limit(1).correlate(RestoreAttempt).exists(),
+        ).order_by(RestoreAttempt.id))) if session is not None else []
     attempt = attempts[-1] if attempts else None
     timing = restore_timing(session, wave.id) if session is not None else {
         "requested_at": None, "first_available_at": None, "last_available_at": None,
@@ -8178,18 +8185,8 @@ def wave_state_history(events: list[Event], current_state: str, state_since: dat
     final entry is the current operational state, whose duration is refreshed
     on every queue snapshot.
     """
-    event_states = {
-        "WAVE_CREATED": "RESTORE SCHEDULED",
-        "DYNAMIC_RESTORE_RELEASED": "RESTORE SCHEDULED",
-        "BATCH_RESTORE_SUBMITTED": "RESTORE REQUESTED",
-        "RESTORE_REQUEST_ACCEPTED": "RESTORE ACCEPTED",
-        "PERMISSION_PREFLIGHT_RESTORE_VALIDATED": "RESTORE PERMISSION VALIDATED",
-        "RESTORE_OBJECTS_RELEASED": "RESTORE + TRANSFER",
-        "RESTORE_AVAILABLE": "RESTORE COMPLETED",
-        "CONTINUOUS_WAVE_COMPLETED": "COMPLETED",
-        "RESTORE_REQUEST_FAILED": "RESTORE REQUEST FAILED",
-        "WAVE_PAUSED": "PAUSED",
-    }
+    from app.console_transfer_read_model import WAVE_EVENT_STATES
+    event_states = WAVE_EVENT_STATES
     transitions: list[tuple[str, datetime]] = []
     for event in events:
         state = event_states.get(event.kind)
@@ -8224,8 +8221,11 @@ def wave_state_history(events: list[Event], current_state: str, state_since: dat
 def transfer_queue(session: Session = Depends(get_session), project_id: int | None = None,
                    operational: bool = False) -> dict:
     """Queue view for the dashboard; it only reads the local control database."""
+    project = migration_project_or_404(session, project_id) if project_id is not None else None
+    persisted = console_read_panels.read(session, "transfer-queue", project_id or 0)
+    if persisted is not None:
+        return persisted
     if operational:
-        project = migration_project_or_404(session, project_id) if project_id is not None else None
         source_scope = Source.migration_project_id == project.id if project else True
         rows = list(session.execute(select(Wave, Source).join(Source).where(
             Source.archived_at.is_(None), source_scope,
@@ -8271,14 +8271,17 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             "generated_at": utcnow(),
         }
     bound_operational_read(session)
-    project = migration_project_or_404(session, project_id) if project_id is not None else None
     # The queue still has one physical lane.  A project filter is an
     # observability lens only: it never changes admission, autoscaling or the
     # shared network ceiling.
     source_scope = Source.migration_project_id == project.id if project else True
     now = utcnow()
+    projection = None
+    if (view := console_read_panels.current(session)) is not None:
+        from app.console_transfer_read_model import Inputs
+        projection = Inputs(view, project_id)
     transfer_kinds = ("SUBMIT_BATCH_RESTORE", "POLL_RESTORE", "TRANSFER_CONTINUOUS")
-    tasks = list(session.scalars(
+    tasks = projection.task_inputs()[0] if projection else list(session.scalars(
         select(Task).join(Wave).join(Source).where(
             Task.kind.in_(transfer_kinds), Task.state.in_([TaskState.READY, TaskState.RUNNING]),
             Wave.status.notin_(["PAUSED", "COMPLETED"]),
@@ -8302,7 +8305,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     # A continuous dispatcher is source-scoped, while queue ownership remains
     # object/wave-scoped.  Include every wave that has durable lane work even
     # when the current dispatcher happens to be anchored to another wave.
-    lane_rows = list(session.execute(
+    lane_rows = projection.lane_rows() if projection else list(session.execute(
         select(TransferQueueItem.wave_id, TransferQueueItem.state,
                func.count(TransferQueueItem.id), func.coalesce(func.sum(TransferQueueItem.size_bytes), 0),
                func.min(TransferQueueItem.available_at), func.min(TransferQueueItem.restore_expires_at))
@@ -8341,7 +8344,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     # The queue dashboard is a read model. Do not load every object in every
     # active wave merely to render a handful of totals; a 10 TB wave may have
     # millions of rows. In-flight object detail is bounded by the Raiju pool.
-    object_totals = {
+    object_totals = projection.object_totals(wave_ids) if projection else {
         int(wave_id): {
             "total_files": int(total_files or 0),
             "restored_files": int(restored_files or 0),
@@ -8378,8 +8381,8 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             ).where(ObjectRecord.wave_id.in_(wave_ids)).group_by(ObjectRecord.wave_id)
         )
     } if wave_ids else {}
-    in_flight_by_wave: dict[int, list[ObjectRecord]] = {}
-    if wave_ids:
+    in_flight_by_wave: dict[int, list[ObjectRecord]] = projection.in_flight(wave_ids) if projection else {}
+    if wave_ids and projection is None:
         for obj in session.scalars(
             select(ObjectRecord).where(
                 ObjectRecord.wave_id.in_(wave_ids),
@@ -8387,8 +8390,8 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             ).order_by(ObjectRecord.wave_id, ObjectRecord.id)
         ):
             in_flight_by_wave.setdefault(int(obj.wave_id), []).append(obj)
-    events_by_wave: dict[int, list[Event]] = {}
-    if wave_ids:
+    events_by_wave: dict[int, list[Event]] = projection.events(wave_ids) if projection else {}
+    if wave_ids and projection is None:
         for event in session.scalars(select(Event).where(
             Event.wave_id.in_(wave_ids)
         ).order_by(Event.wave_id, Event.created_at, Event.id)):
@@ -8469,7 +8472,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             "planned_restore_at": wave.planned_restore_at,
             "task_kind": "TRANSFER_CONTINUOUS" if lane and active else (task.kind if task else "TRANSFER_CONTINUOUS"),
             "task_state": (TaskState.RUNNING if active else (task.state if task else TaskState.READY)),
-            "available_at": lane.get("available_at") or (task.available_at if task else wave.planned_transfer_start_at) or now,
+            "available_at": utc_timestamp(lane.get("available_at") or (task.available_at if task else wave.planned_transfer_start_at) or now),
             "active": active,
             # Batch data comes from durable local records only.  It makes the
             # wait explainable without turning dashboard refreshes into AWS API
@@ -8541,7 +8544,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         expiry = lane.get("earliest_expiry_at")
         if expiry and (lane_totals["earliest_expiry_at"] is None or expiry < lane_totals["earliest_expiry_at"]):
             lane_totals["earliest_expiry_at"] = expiry
-    priority_rows = list(session.execute(
+    priority_rows = projection.priority_rows() if projection else list(session.execute(
         select(TransferQueueItem.priority_band, func.count(TransferQueueItem.id)).join(
             Source, Source.id == TransferQueueItem.source_id
         ).where(
@@ -8556,7 +8559,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     # A handoff is a durable reservation, not merely a transient event. Show
     # it in the read model so operators can distinguish "critical work is
     # waiting" from "critical work already owns the next safe Raiju slot".
-    lane_totals["handoff_reservations"] = int(session.scalar(
+    lane_totals["handoff_reservations"] = projection.handoffs() if projection else int(session.scalar(
         select(func.count(TransferQueueItem.id)).join(
             Source, Source.id == TransferQueueItem.source_id
         ).where(
@@ -8570,7 +8573,8 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     # occupying Raiju capacity, rather than the old "active wave owns the
     # workers" presentation.  Queue items are the durable ownership record;
     # ObjectRecord provides the bounded progress snapshot for the browser.
-    active_raiju_rows = list(session.execute(
+    projected_leases = projection.lease_rows() if projection else None
+    active_raiju_rows = projected_leases[0] if projection else list(session.execute(
         select(TransferQueueItem, ObjectRecord, Wave, Source)
         .join(ObjectRecord, ObjectRecord.id == TransferQueueItem.object_id)
         .join(Wave, Wave.id == TransferQueueItem.wave_id)
@@ -8584,7 +8588,9 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         .order_by(Source.id, TransferQueueItem.last_dispatched_at, TransferQueueItem.id)
     ))
     stalled_cutoff = now - timedelta(minutes=10)
-    stalled_rows = list(session.execute(
+    stalled_rows = (sorted((row for row in active_raiju_rows if row[1].transfer_progress_at is not None
+        and row[1].transfer_progress_at < stalled_cutoff), key=lambda row: (row[1].transfer_progress_at, row[0].id))[:20]
+        if projection else list(session.execute(
         select(TransferQueueItem, ObjectRecord, Wave, Source)
         .join(ObjectRecord, ObjectRecord.id == TransferQueueItem.object_id)
         .join(Wave, Wave.id == TransferQueueItem.wave_id)
@@ -8599,7 +8605,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         )
         .order_by(ObjectRecord.transfer_progress_at, TransferQueueItem.id)
         .limit(20)
-    ))
+    )))
     stalled_ids = {item.id for item, *_ in stalled_rows}
     def stalled_seconds(obj: ObjectRecord) -> int:
         progress_at = obj.transfer_progress_at
@@ -8650,7 +8656,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     # a delivered object is shown as reconciliation work until the next Raiju
     # loop finalizes it after an interruption.
     lane_totals["active_items"] = len(lane_totals["workers"])
-    reconciliation_items, reconciliation_bytes = session.execute(
+    reconciliation_items, reconciliation_bytes = projected_leases[1:] if projection else session.execute(
         select(
             func.count(TransferQueueItem.id),
             func.coalesce(func.sum(TransferQueueItem.size_bytes), 0),
@@ -8684,7 +8690,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     # The queue screen must explain what Raikou will do next without causing
     # another AWS call.  This is a read of the durable lane after the most
     # recent priority refresh performed by governance/dispatch.
-    next_item = session.scalar(
+    next_item = projection.next_item() if projection else session.scalar(
         select(TransferQueueItem)
         .join(Wave, Wave.id == TransferQueueItem.wave_id)
         .join(Source, Source.id == TransferQueueItem.source_id)
@@ -8734,7 +8740,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         )
     else:
         lane_totals["next_decision"] = {"state": "NO_ELIGIBLE_ITEM"}
-    oldest_available_at = session.scalar(select(func.min(TransferQueueItem.available_at)).join(
+    oldest_available_at = projection.oldest_available() if projection else session.scalar(select(func.min(TransferQueueItem.available_at)).join(
         Source, Source.id == TransferQueueItem.source_id
     ).where(
         TransferQueueItem.state.in_([
@@ -8746,7 +8752,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     lane_totals["oldest_wait_seconds"] = max(0, int((now - oldest_available_at).total_seconds())) if oldest_available_at else 0
     restore_schedule = {
         "planned": len(planned),
-        "submitted_or_polling": sum(1 for task in tasks if task.kind in {"SUBMIT_BATCH_RESTORE", "POLL_RESTORE"}),
+        "submitted_or_polling": projection.task_inputs()[1] if projection else sum(1 for task in tasks if task.kind in {"SUBMIT_BATCH_RESTORE", "POLL_RESTORE"}),
         "restore_slots_active": sum(1 for wave in waves if wave["status"] in {"RESTORING", "RESTORE_DRAINING"}),
     }
     # A zero transfer rate is not enough context for an operator.  Keep the
@@ -8780,7 +8786,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     # Compact, durable evidence for the lane-drain view.  These are recent
     # Raikou decisions, not a misleading per-browser-refresh approximation of
     # an instantaneous Raiju thread.
-    recent_batches = list(session.scalars(select(TransferDispatchBatch)
+    recent_batches = projection.recent_batches() if projection else list(session.scalars(select(TransferDispatchBatch)
         .join(Source, Source.id == TransferDispatchBatch.source_id)
         .where(Source.archived_at.is_(None), source_scope)
         .order_by(TransferDispatchBatch.started_at.desc()).limit(8)))
@@ -8805,7 +8811,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
 
     effective_ceiling_by_source: dict[int, float] = {}
     for state in autoscale_states:
-        recent_samples = list(session.scalars(
+        recent_samples = projection.rate_samples(state.source_id, now) if projection else list(session.scalars(
             select(TransferLaneMeasurement.aggregate_mbps).where(
                 TransferLaneMeasurement.source_id == state.source_id,
                 TransferLaneMeasurement.observed_at >= now - timedelta(hours=6),
@@ -8904,7 +8910,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         scoped_project = session.get(MigrationProject, scoped_project_id)
         if scoped_project is None:
             continue
-        active = int(session.scalar(select(func.count(TransferQueueItem.id)).where(
+        active = projection.queue_count("queue-project", scoped_project_id, "LEASED") if projection else int(session.scalar(select(func.count(TransferQueueItem.id)).where(
             TransferQueueItem.project_id == scoped_project_id,
             TransferQueueItem.state == TransferQueueState.LEASED,
         )) or 0)
@@ -8919,11 +8925,11 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         }
     source_controls = {}
     for source_id, source in session.execute(select(Source.id, Source).where(source_scope)):
-        active = int(session.scalar(select(func.count(TransferQueueItem.id)).where(
+        active = projection.queue_count("source", source_id, "LEASED") if projection else int(session.scalar(select(func.count(TransferQueueItem.id)).where(
             TransferQueueItem.source_id == source_id,
             TransferQueueItem.state == TransferQueueState.LEASED,
         )) or 0)
-        failed = int(session.scalar(select(func.count(TransferQueueItem.id)).where(
+        failed = projection.queue_count("source", source_id, "FAILED") if projection else int(session.scalar(select(func.count(TransferQueueItem.id)).where(
             TransferQueueItem.source_id == source_id,
             TransferQueueItem.state == TransferQueueState.FAILED,
         )) or 0)

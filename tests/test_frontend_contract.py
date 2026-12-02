@@ -1248,11 +1248,12 @@ def test_wave_table_shows_aws_and_oci_totals_and_byte_progress():
     assert "<th>Objetos</th><th>Cloud</th><th>Tamanho</th>" in page
     assert 'wave-cloud-tag wave-cloud-aws">AWS' in page
     assert 'wave-cloud-tag wave-cloud-oci">OCI' in page
-    assert "fmt(x.transferred_objects||0)" in page
-    assert "bytes(x.transferred_bytes||0)" in page
+    assert "waveMetric(x.transferred_objects,fmt)" in page
+    assert "waveMetric(x.transferred_bytes,bytes)" in page
+    assert "value==null?'<span class=\"hint\" title=\"Informações em preparação\">—</span>':format(value)" in page
     assert "100*copied/total" in page
     assert '<th><span class="with-help">Concluído' in page
-    assert 'class="wave-progress-cell">${wavePercent(x)}%' in page
+    assert 'class="wave-progress-cell">${waveMetric(x.bytes,()=>`${wavePercent(x)}%`)}' in page
 
 
 def test_wave_secondary_actions_are_grouped_in_an_icon_menu():

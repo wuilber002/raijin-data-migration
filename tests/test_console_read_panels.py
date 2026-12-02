@@ -29,6 +29,8 @@ def calls(session, project, source):
         ("deep-audits", project): main.deep_audits(project_id=project, session=session),
         ("active-operations", 0): main.active_operations(session=session),
         ("active-operations", project): main.active_operations(project_id=project, session=session),
+        ("transfer-queue", 0): main.transfer_queue(session=session),
+        ("transfer-queue", project): main.transfer_queue(project_id=project, session=session),
     }
 
 

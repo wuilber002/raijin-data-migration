@@ -71,6 +71,44 @@ def test_late_commit_below_bootstrap_cursor_is_not_lost(postgres):
     assert snapshot(postgres)["payload"]["totals"]["objects"] == 2
 
 
+def test_derived_queue_candidate_seeks_its_ordered_index_without_a_sort(postgres):
+    from app import console_queue_index as queue
+    with postgres.begin() as connection:
+        connection.execute(text("INSERT INTO console_queue_positions "
+            "(tenant_id,entity_id,source_id,wave_id,object_id,state,size_bytes,priority_score,priority_band,"
+            "expires_unknown,eligible,available_at) SELECT 'plan',number,1,2,number,'READY',100,number%100,"
+            "'NORMAL',true,true,CURRENT_TIMESTAMP FROM generate_series(1,10000) AS number"))
+        connection.execute(text("ANALYZE console_queue_positions"))
+        statement = queue.candidate_statement("plan", 2)
+        sql = str(statement.compile(dialect=connection.dialect, compile_kwargs={"literal_binds": True}))
+        plan = "\n".join(connection.execute(text("EXPLAIN (COSTS OFF) "+sql)).scalars())
+        assert "ix_console_queue_candidate" in plan and "Sort" not in plan and "Seq Scan" not in plan
+        assert queue.candidate(connection, "plan", 2)["priority_score"] == 99
+
+
+def test_same_object_restore_expiry_and_stall_deadline_coalesce_safely(postgres, monkeypatch):
+    from datetime import timedelta
+    from app import console_read_facts as facts
+    fixed = rm.now()
+    monkeypatch.setattr(rm, "now", lambda: fixed)
+    with postgres.begin() as connection:
+        connection.execute(text("ALTER TABLE objects ADD COLUMN restore_expires_at TIMESTAMPTZ"))
+        connection.execute(text("ALTER TABLE objects ADD COLUMN transfer_progress_at TIMESTAMPTZ"))
+        obj(connection, state="TRANSFERRING")
+        connection.execute(text("UPDATE objects SET restore_requested_at=:requested,restore_expires_at=:expiry,"
+            "transfer_progress_at=:progress"), {"requested": fixed-timedelta(hours=1),
+            "expiry": fixed+timedelta(minutes=1), "progress": fixed-timedelta(minutes=9)})
+    rm.start_bootstrap(postgres)
+    settle(postgres)
+    advanced = fixed+timedelta(minutes=2)
+    monkeypatch.setattr(rm, "now", lambda: advanced)
+    settle(postgres)
+    with postgres.connect() as connection:
+        assert connection.execute(select(rm.changes)).first() is None
+        assert facts.oldest_due(connection, rm.state(connection)["tenant_id"], advanced) is None
+    assert rm.consume(postgres)["processed"] == 0
+
+
 def test_postgres_diagnostics_are_bounded_and_never_scan_inventory(postgres):
     with postgres.connect() as connection:
         assert rm.state(connection)["baseline_complete"] is False

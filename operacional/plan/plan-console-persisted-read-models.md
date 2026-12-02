@@ -584,7 +584,37 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   assíncrona no sandbox foi interrompida e repetida integralmente fora dessa
   restrição, sem ser contada como aprovada.
 
-### Próxima frente técnica — fila rica e métricas compartilhadas
+### Continuidade — fila rica (schema 26)
+
+- Adaptador e snapshot da fila detalhada preservam o DTO completo anterior,
+  sem substituí-lo por uma tabela de metadados. Comparação cobre restore/Batch,
+  Raijus, reconciliação, reserva, stalled, prioridades, look-ahead, autoscale,
+  decisões e drenagem por escopo, inclusive source arquivada/projeto reassociado.
+- Posições numéricas derivadas e buscas indexadas substituem agregações do
+  backlog no builder; GET lê apenas a publicação. Metadados textuais necessários
+  vêm de PKs limitadas e campos permitidos, sem liberar scan/DML no guard.
+- Retry e stall têm prazos persistidos consumidos com orçamento; vencimentos
+  duplicados do mesmo objeto coalescem antes do ON CONFLICT em PostgreSQL.
+- Migração aditiva 26 prepara replay retomável, sem contagem/backfill no startup;
+  captura de decisões, amostras e controle global apenas invalida o snapshot.
+- Controles usam o project_id durável da fila, não o projeto atual da source.
+  Promoção da fila exige captura ALL; um cohort por source não cobre todos esses
+  proprietários. Não ampliar piloto/VM silenciosamente. Ownership source/wave
+  inconsistente preserva o painel anterior como STALE com erro explícito.
+- Limites de 512 detalhes e mil eventos de estado preservam o último snapshot
+  ao saturar, sem omissão silenciosa. Completar paginação/artefatos e validação
+  de saturação antes de declarar a frente inteira concluída.
+- Evidências parciais: 252 testes/51,32s de frontend/fila/escopo/migrações;
+  24 PostgreSQL/Chromium/49,37s (escala fora); upgrade/expansão 8/33,69s;
+  ownership inconsistente 1/5,73s. Regressão schema 25 teve 924 aprovados e um
+  teste estático antigo que exigia zeros para desconhecidos; corrigido, mas essa
+  execução não é uma suíte verde nem prova de schema 26 integral.
+- Rodada posterior: 142 testes de modelos/navegação/fila/escopo/upgrade/185,29s
+  e 234 de frontend/fila/migração/30,08s, com sobreposição entre grupos. Projeto
+  inválido não pode acessar a fila global. EXPLAIN da consulta exata e prazos
+  coalescidos: 2 casos PostgreSQL/5,13s. Falta regressão congelada da revisão.
+
+### Próxima frente técnica — fechamento da fila e métricas compartilhadas
 
 - Persistir posição/eligibilidade e metadados numéricos da fila em índice derivado;
   próximo item e extremos devem usar seeks por wave/estado, não revarrer backlog.

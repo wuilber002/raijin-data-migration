@@ -28,6 +28,7 @@ from app import console_read_facts as facts
 from app import console_read_panels as panels
 from app import console_read_scope as scopes
 from app import console_object_statistics as object_statistics
+from app import console_queue_index as queue_index
 
 
 LOCK_ID = 818001605
@@ -111,10 +112,14 @@ ENTITY_TABLES = (
     "aws_connection_regions", "project_scheduler_states", "wave_recovery_snapshots",
     "transfer_lane_segments",
     "events",
+    "transfer_dispatch_batches", "transfer_autoscale_states", "transfer_lane_measurements",
+    "runtime_lane_control_states", "project_restore_admission_states",
 )
 PANEL_CAPTURE_TABLES = ("aws_connection_regions", "project_scheduler_states", "wave_recovery_snapshots")
 REPORT_CAPTURE_TABLES = ("transfer_lane_segments",)
 AUDIT_CAPTURE_TABLES = ("events",)
+QUEUE_CAPTURE_TABLES = ("transfer_dispatch_batches", "transfer_autoscale_states", "transfer_lane_measurements",
+                        "runtime_lane_control_states", "project_restore_admission_states")
 PK_NAMES = {"destination_validation_findings": "object_id", "project_scheduler_states": "project_id",
             "wave_recovery_snapshots": "wave_id"}
 OBJECT_FIELDS = {
@@ -159,6 +164,8 @@ def register_tables(target):
         table.to_metadata(target)
     for table in scopes.metadata.sorted_tables:
         table.to_metadata(target)
+    for table in queue_index.metadata.sorted_tables:
+        table.to_metadata(target)
 
 
 def _upsert(connection, table, values, keys, updates, *, bulk_parameters=False):
@@ -199,6 +206,7 @@ def install(connection, *, entities=None):
     inventory.metadata.create_all(connection)
     facts.metadata.create_all(connection)
     scopes.metadata.create_all(connection)
+    queue_index.metadata.create_all(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
         "(id,tenant_id,capture_enabled,baseline_complete,state,generation,version,updated_at) "
@@ -485,6 +493,18 @@ def _encode_payload(entity_type, row):
         result = {alias: row[name] for name, alias in fields.items()}
     result["panel_version"] = 1
     result["detail_version"] = object_statistics.DETAIL_VERSION
+    if entity_type in {"objects", "tasks", "events", "transfer_queue_items"}:
+        result["queue_version"] = queue_index.VERSION
+    if entity_type == "transfer_queue_items":
+        result.update(queue_index.encode(row))
+    if entity_type == "tasks" and row.get("available_at") is not None:
+        result["fact_requested_at"] = facts.timestamp(row["available_at"]).isoformat()
+    if entity_type in {"transfer_dispatch_batches", "transfer_lane_measurements"}:
+        stamp = row.get("observed_at") if entity_type == "transfer_lane_measurements" else row.get("started_at")
+        if stamp is not None:
+            result["fact_observed_at"] = facts.timestamp(stamp).isoformat()
+        if row.get("aggregate_mbps") is not None:
+            result["aggregate_mbps"] = row["aggregate_mbps"]
     for original, alias in (("transfer_started_at", "started_at"), ("transferred_at", "completed_at"),
         ("restore_requested_at", "requested_at"), ("restored_at", "restored_at"),
         ("restore_expires_at", "expires_at"), ("integrity_verified_at", "verified_at"), ("detected_at", "observed_at")):
@@ -548,25 +568,33 @@ def _payloads(connection, work):
                     "transfer_started_at", "restore_expires_at", "integrity_verified_at") if name in available)
                 columns += "".join("," + name for name in ("audit_started_at", "audit_progress_bytes", "audit_rate_mbps",
                     "integrity_error", "transfer_progress_at", "restore_attempt_id") if name in available)
+            else:
+                available = {column["name"] for column in inspect(connection).get_columns(kind)}
+                columns += "".join("," + name for name in ("object_id", "project_id", "priority_score", "priority_band",
+                    "available_at", "retry_at", "restore_expires_at", "lease_expires_at", "last_dispatched_at",
+                    "preemption_successor_item_id") if name in available)
         else:
             available = {column["name"] for column in inspect(connection).get_columns(kind)}
             columns = ",".join([pk] + [name for name in (
                 "source_id", "wave_id", "migration_project_id", "state", "status", "kind", "attempts",
                 "change_type", "reprocessed_object_id", "scheduled_restores", "detected_at", "started_at", "completed_at",
-                "bytes_transferred", "created_at"
+                "bytes_transferred", "created_at", "available_at", "observed_at", "aggregate_mbps"
                 ) if name in available and name != pk])
         query = text(f"SELECT {columns} FROM {kind} WHERE {pk} IN :ids").bindparams(bindparam("ids", expanding=True))
         for row in connection.execute(query, {"ids": identities}).mappings():
             result[(kind, row[pk])] = _encode_payload(kind, row)
     # Resolve task/attempt ownership through a bounded PK lookup, not a history
     # join at every reader. Wave ownership itself remains domain metadata.
-    wave_ids = {value["w"] for value in result.values() if value.get("w") is not None and value.get("s") is None}
+    wave_ids = {value["w"] for (kind, _identity), value in result.items() if value.get("w") is not None
+                and (value.get("s") is None or kind == "transfer_queue_items")}
     if wave_ids and "source_id" in {column["name"] for column in inspect(connection).get_columns("waves")}:
         query = text("SELECT id,source_id FROM waves WHERE id IN :ids").bindparams(bindparam("ids", expanding=True))
         owners = dict(connection.execute(query, {"ids": list(wave_ids)}).all())
-        for value in result.values():
+        for (kind, _identity), value in result.items():
             if value.get("w") in owners and value.get("s") is None:
                 value["s"] = owners[value["w"]]
+            if kind == "transfer_queue_items" and value.get("w") in owners and value.get("s") != owners[value["w"]]:
+                value["queue_owner_mismatch"] = True
     return {key: value for key, value in result.items() if scopes.payload_allowed(connection, key[0], key[1], value)}
 
 
@@ -607,11 +635,18 @@ def _contributions(entity_type, payload):
         return {(scope, identity, dimension): values for scope, identity in
                 (("source", payload.get("s")), ("wave", payload.get("w"))) if identity is not None}
     result = {}
+    if entity_type == "transfer_queue_items":
+        result.update(queue_index.extra_contributions(payload))
     for scope, identity in (("source", payload["s"]), ("wave", payload.get("w"))):
         if identity is None:
             continue
         if entity_type == "transfer_queue_items":
             result[(scope, identity, "queue:" + str(payload["t"]))] = {"objects": 1, "bytes": int(payload["b"] or 0)}
+            if payload.get("queue_version") == queue_index.VERSION and payload.get("handoff"):
+                result[(scope, identity, "queue:" + str(payload["t"]))]["handoff"] = 1
+            if (payload.get("queue_version") == queue_index.VERSION and payload.get("queue_owner_mismatch")
+                    and payload.get("t") in queue_index.ACTIVE):
+                result[(scope, identity, "queue:" + str(payload["t"]))]["owner_mismatches"] = 1
         else:
             dimension = ":".join((str(payload["t"]), str(payload.get("k") or "UNKNOWN")))
             result[(scope, identity, "all:" + dimension)] = _metrics(payload)
@@ -675,6 +710,9 @@ def _apply(connection, current, entity_type, identity, payload, batch=None):
         touched.add(("source", int(identity)))
     if entity_type == "waves":
         touched.add(("wave", int(identity)))
+    if entity_type == "transfer_queue_items":
+        touched.update(("project", int(data["project_id"])) for data in (previous, payload)
+                       if data and data.get("project_id") is not None)
     if entity_type not in {"objects", "transfer_queue_items"}:
         for data in (previous, payload):
             if data:
@@ -687,7 +725,7 @@ def _apply(connection, current, entity_type, identity, payload, batch=None):
             touched.add(("project", int(identity)))
         if entity_type == "wave_recovery_snapshots":
             touched.add(("wave", int(identity)))
-        if entity_type in {"aws_connection_regions", "runtime_settings"}:
+        if entity_type in {"aws_connection_regions", "runtime_settings", "runtime_lane_control_states"}:
             # Both an explicit regional FK and legacy connection/region
             # resolution affect the catalog. Invalidate small metadata scopes,
             # including deletion before this region ever entered the ledger.
@@ -849,9 +887,10 @@ def _notify_publication(connection, scope, identity, version):
     topics = {"sources": ["sources"], "projects": ["sources"],
         "source-summary": ["sources"], "project-summary": ["sources"],
         "waves": ["waves"], "discovery-queue": ["discovery"],
-        "source-report": ["sources"], "executive": ["sources"], "deep-audits": ["queue"], "active-operations": ["operations"]}.get(family, ["operations"])
+        "source-report": ["sources"], "executive": ["sources"], "deep-audits": ["queue"],
+        "active-operations": ["operations"], "transfer-queue": ["queue"]}.get(family, ["operations"])
     source_id = identity if family in {"source-summary", "source-report", "waves"} else None
-    project_id = identity if family in {"project-summary", "executive", "discovery-queue", "deep-audits", "active-operations"} and identity else None
+    project_id = identity if family in {"project-summary", "executive", "discovery-queue", "deep-audits", "active-operations", "transfer-queue"} and identity else None
     if source_id and "migration_project_id" in {
             column["name"] for column in inspect(connection).get_columns("sources")}:
         project_id = connection.execute(text("SELECT migration_project_id FROM sources WHERE id=:id"),
@@ -934,7 +973,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
         reserve = min(max(1, batch_size // 4), batch_size - 1) if (
             current["baseline_complete"] and (inventory.pending(connection, current["tenant_id"])
                                              or not facts.ready(connection, current["tenant_id"])
-                                             or panels.pending(connection, current["tenant_id"]))) else 0
+                                             or panels.pending(connection, current["tenant_id"])
+                                             or queue_index.oldest_due(connection, current["tenant_id"], now()) is not None)) else 0
         statement = select(changes).where(changes.c.tenant_id == current["tenant_id"]).order_by(
             changes.c.queued_at, changes.c.entity_type, changes.c.entity_id).limit(batch_size - reserve)
         if connection.dialect.name == "postgresql":
@@ -958,6 +998,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
             processed += 1
         _flush(connection, current, batch)
         facts.sync(connection, current["tenant_id"], batch["ledger"])
+        queue_index.sync(connection, current["tenant_id"], batch["ledger"], now())
         touched.update(("source", identity) for identity in inventory.sync_objects(
             connection, current["tenant_id"], {identity: payload for (kind, identity), payload in batch["ledger"].items()
                                              if kind == "objects"}))
@@ -997,6 +1038,11 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
                 expired = facts.expire_due(connection, current["tenant_id"], now(), remaining)
                 inventory_processed += expired
                 remaining -= expired
+            if remaining > 0:
+                due_queue = queue_index.advance_due(connection, current["tenant_id"], now(), remaining)
+                inventory_processed += len(due_queue)
+                remaining -= len(due_queue)
+                touched.update(("source", row.source_id) for row in due_queue)
         version = int(current["version"]) + bool(processed or inventory_processed)
         for scope, identity in sorted(touched):
             _publish(connection, current, scope, identity, version)
@@ -1098,6 +1144,10 @@ def projection_health(connection, current, oldest):
     if due and _age(due) > 15:
         health["availability"] = "STALE"
         health["reason_codes"].append("TIMING_LAG")
+    queue_due = queue_index.oldest_due(connection, current["tenant_id"], now())
+    if queue_due and _age(queue_due) > 15:
+        health["availability"] = "STALE"
+        health["reason_codes"].append("QUEUE_ELIGIBILITY_LAG")
     if not facts.ready(connection, current["tenant_id"]):
         health["availability"] = "STALE"
         health["reason_codes"].append("FACTS_UPGRADE_PENDING")

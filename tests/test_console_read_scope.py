@@ -76,6 +76,20 @@ def test_pilot_indexes_only_its_frozen_inventory_and_durable_queue(pilot, kind):
         rm.start_bootstrap(engine)
 
 
+def test_source_pilot_cannot_publish_queue_drain_counts_for_uncaptured_durable_project_owners(pilot):
+    engine, _, projects, _, _ = pilot
+    rm.start_bootstrap(engine, project_id=projects[0]); settle(engine)
+    with engine.connect() as connection:
+        assert not scopes.covers_reader(connection, "transfer-queue", projects[0])
+        with pytest.raises(rm.ProjectionUnavailable, match="cobertura"):
+            rm.published_payload(connection, "ui/transfer-queue", projects[0])
+    rm.expand_bootstrap(engine)
+    settle(engine)
+    with engine.connect() as connection:
+        assert scopes.covers_reader(connection, "transfer-queue", projects[0])
+        assert rm.published_payload(connection, "ui/transfer-queue", projects[0])["project_id"] == projects[0]
+
+
 def test_capture_excludes_foreign_objects_but_compensates_cross_source_moves(pilot):
     engine, factory, projects, sources, waves = pilot
     rm.start_bootstrap(engine, project_id=projects[0]); settle(engine)

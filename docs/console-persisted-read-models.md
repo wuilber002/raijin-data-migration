@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 25)
+# Console: leituras persistidas (schema 26)
 
 Estado em 02/12/2026: **fundação, executivo e nove famílias de navegação/atividade/relatório opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -22,8 +22,8 @@ ativo, SSE e preferência de atualização; não multiplicar cálculo por navega
 | Source, `/summary?operational=true` | Checkpoints pequenos, mas `MAX` de discovery_changes e última execução | Sob flag da source recebe o resumo completo persistido; sem flag mantém comportamento anterior |
 | Waves, `/waves/heads` | Lista pequena de metadados, sem totais | Preservar navegação/ações; futura paginação indexada |
 | Waves, `/waves`, inclusive agregadas por projeto | `DISTINCT`, `COUNT/SUM/MIN/MAX` sobre objetos/fila e calibração histórica | Resposta completa por source, timing/calibração de fatos; shadow/opt-in, agregador de projeto reutiliza esse leitor |
-| Queue, `/api/transfer-queue` detalhado | Fila agrupada, totais/tempos por wave, workers e histórico | Projeção rica e detalhes limitados indexados; **pendente**, não substituir por tabela reduzida |
-| Queue, variante operacional | Conta leases por wave; informações incompletas | Não usar como substituto funcional da fila detalhada |
+| Queue, `/api/transfer-queue` detalhado | Fila agrupada, totais/tempos por wave, workers e histórico | DTO completo em snapshot shadow/opt-in; índices derivados de posição/prazo, células e detalhes por PK; paginação de históricos/saturação e integração final ainda pendentes |
+| Queue, variante operacional | Conta leases por wave; informações incompletas | Sob promoção recebe o DTO rico publicado; sem flag preserva o caminho anterior, sem usá-lo como substituto funcional |
 | Discovery, `/api/discovery-queue`, global/projeto/foco | Histórico crescente e escolha do último job por source | Snapshot de até cinco execuções; foco por PK e vinte entradas de histórico indexadas; shadow/opt-in |
 | Status/atividade, `/api/operations`, `/metrics` | Totais globais, janelas móveis, taxas e estados agregados de objetos/tarefas | Contadores e amostras temporais persistidos; **pendente** |
 | Operações em andamento, `/api/active-operations` | Últimos itens RUNNING e eventos, antes obtidos do histórico | Snapshot completo; índice esparso RUNNING limitado a vinte por tipo; shadow/opt-in |
@@ -210,6 +210,7 @@ Famílias administrativas disponíveis:
 | `source-report` | ID da source | Relatório consolidado e o mesmo CSV manual, sem recontagem |
 | `deep-audits` | 0 ou ID do projeto | Progresso, falhas e evidências de auditorias, sem reler o inventário |
 | `active-operations` | 0 ou ID do projeto | Até vinte pesquisas e vinte tarefas RUNNING com o último evento pertinente |
+| `transfer-queue` | 0 ou ID do projeto | Fila rica, controles por escopo, restores e workers; exige captura ALL, não um cohort de sources |
 | `source-summary` | ID da source | Inventário operacional, classes, estados, discovery e alterações |
 | `project-summary` | ID do projeto | Métricas e conclusão, **sem custos** |
 | `waves` | ID da source | Lista completa de waves, totais, timing, calibração e permissões de ação |
@@ -373,7 +374,63 @@ idempotente, não um journal imutável de eventos. A reconstrução gerencial po
 source preserva a geração ativa. Reconstrução integral dos demais modelos,
 reconciliação abrangente e retenção adicional ainda pertencem à continuação F1–F4.
 
+## Fila rica — continuidade schema 26
+
+O builder mantém o DTO anterior de `/api/transfer-queue`: restores e tentativa
+atual, tarefas, plano de próximas waves, prioridade, decisões, Raijus,
+reconciliação, reserva, stalled, autoscale, previsão e controles de drenagem.
+Compartilha o serializador anterior; não altera execução, admissão nem leases.
+
+`console_queue_positions` é um índice **derivado**, não uma segunda fila de
+trabalho. Guarda identidades, valores numéricos, estados e prazos; não guarda
+lease tokens, object keys, mensagens do provedor ou PAR. O próximo candidato
+faz um seek por wave elegível em prioridade/expiração/disponibilidade/ID. Os
+extremos fixam source/wave e estado em seeks individuais, evitando um sort de
+milhões de linhas. A migração cria índices apenas na tabela derivada vazia.
+
+Retries vencidos têm avanço limitado pelo mesmo orçamento do consolidador;
+`QUEUE_ELIGIBILITY_LAG` marca atraso. Prazos esparsos de dez minutos reavaliam
+transfers sem progresso sem depender de uma nova escrita ou do navegador. Se
+restore e stall vencerem para o mesmo objeto no lote, uma identidade coalescida
+evita a falha de ON CONFLICT do PostgreSQL. Não há polling por objeto na leitura.
+
+O estado/progresso vem do ledger aplicado. Somente nomes dos objetos e detalhes
+textuais do próximo item usam PKs previamente selecionadas, com lote máximo 512
+e allowlist de campos. O guard continua recusando scans, agregações e DML de
+domínio. Acima desse limite de detalhes ou de mil eventos de estado por wave,
+preserva o painel anterior com erro explícito; paginação/artefato do histórico e
+robustez de saturação ainda são pendências, não truncamento silencioso.
+
+Controles de projeto contam o `project_id` durável da fila, inclusive quando
+difere do projeto atual da source, como no contrato anterior. Por isso, promover
+`transfer-queue` exige captura **ALL**: o piloto congelado por source/projeto não
+captura todos os possíveis proprietários de controles. A expansão explícita
+continua exigindo janela; não foi executada na VM. Ownership source/wave
+inconsistente preserva o último painel com erro, sem inventar totais por projeto.
+
+Bootstrap/replay dos novos insumos é retomável após startup; a migração 26 não
+consulta objetos ou backlog para fazer backfill. Captura de decisões/amostras e
+controle persistido só invalida a projeção; o GET continua sem iniciar trabalho.
+
 ## Evidências locais e limites
+
+Regressão iniciada no checkpoint schema 25: **924 aprovados e um teste estático
+desatualizado falhou**, em 612,52s, PostgreSQL/Chromium/100 mil habilitados. O
+teste exigia fallback zero para métricas desconhecidas das waves; foi corrigido
+para o contrato testado em Chromium de mostrar `—`. Não registrar essa execução
+como suíte verde ou como evidência integral do schema 26 em desenvolvimento.
+
+Continuidade schema 26: 252 casos de frontend/fila/escopo/migrações aprovados em
+51,32s; 24 PostgreSQL/Chromium em 49,37s, sem o ensaio de 100 mil nessa rodada.
+Comparação adicional de upgrade 25→26 e expansão do cohort: 8 casos/33,69s.
+Ownership inconsistente: 1 caso/5,73s. As últimas revisões ainda exigem uma
+regressão integrada congelada. Nada disto libera atualização/ativação na VM.
+
+Validação focada posterior: 142 casos de modelos/navegação/fila/escopo/upgrade
+em 185,29s; 234 de frontend/fila/migrações em 30,08s. Os grupos se sobrepõem,
+não devem ser somados. O segundo inclui projeto inválido (0/negativo/ausente)
+recusado antes de ler a fila global. A consulta exata do candidato, compartilhada
+com o teste EXPLAIN, e coalescência dos prazos passaram em PostgreSQL (2/5,13s).
 
 Continuação schema 25: auditorias e operações usam o mesmo consolidador. Métricas
 de auditoria são versionadas para não subtrair de ledgers antigos contadores que

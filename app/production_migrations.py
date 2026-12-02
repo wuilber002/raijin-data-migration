@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 25
+PRODUCTION_SCHEMA_VERSION = 26
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -36,6 +36,7 @@ MIGRATION_DESCRIPTIONS = {
     23: "Capture transfer lane interval changes for incremental source reports",
     24: "Add explicit console pilot cohorts and indexed scoped bootstrap checkpoints",
     25: "Add incremental audit progress evidence and captured completion event identities",
+    26: "Add derived console queue positions and bounded transfer panel inputs",
 }
 
 
@@ -480,6 +481,17 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (25, :description, :checksum)"
             ), {"description": MIGRATION_DESCRIPTIONS[25], "checksum": migration_checksum(25, MIGRATION_DESCRIPTIONS[25])})
             revision = 25
+        if revision < 26:
+            from app.console_read_models import install as install_console_read_models, QUEUE_CAPTURE_TABLES, state as console_state
+            install_console_read_models(connection, entities=QUEUE_CAPTURE_TABLES)
+            if console_state(connection)["capture_enabled"]:
+                connection.execute(text("UPDATE console_read_facts_bootstrap SET cursor_id=0, done=false "
+                    "WHERE entity_type IN ('objects','tasks','events','transfer_queue_items') AND tenant_id=:tenant"),
+                    {"tenant": console_state(connection)["tenant_id"]})
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (26, :description, :checksum)"
+            ), {"description": MIGRATION_DESCRIPTIONS[26], "checksum": migration_checksum(26, MIGRATION_DESCRIPTIONS[26])})
+            revision = 26
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:
