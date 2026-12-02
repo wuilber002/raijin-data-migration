@@ -39,6 +39,22 @@ advisory lock, `statement_timeout=3s` e `lock_timeout=500ms`. O orçamento de 2s
 concluir atomicamente e têm limites por instrução. Medir fan-out por lote antes
 de ativação em inventário real. Não há promessa de p95 de produção nesta etapa.
 
+Orçamentos configuráveis no ambiente do controller, lidos no início da thread:
+
+| Variável | Padrão | Limite aceito |
+| --- | --- | --- |
+| `RAIJIN_CONSOLE_READ_BATCH_SIZE` | 200 entidades | Inteiro de 1 a 1000 |
+| `RAIJIN_CONSOLE_READ_BUDGET_SECONDS` | 2 segundos | Finito, de 0,01 a 30 |
+| `RAIJIN_CONSOLE_READ_IDLE_SECONDS` | 5 segundos | Finito, de 0,25 a 60 |
+
+O launcher do host repassa essas variáveis apenas ao `raikou-shin`; Compose
+também as oferece no controller. Persistência de configuração no ambiente da
+unidade systemd e reinício de container exigem a janela normal de operação.
+Exportar uma variável no terminal não muda um container já em execução.
+Valores inválidos impedem o início da thread/controller, sem repetir o conteúdo
+inválido na mensagem de erro. Validar antes de instalar uma configuração.
+Isso **não ativa captura nem bootstrap**: a fundação continua OFF por padrão.
+
 ## Contratos e invariantes já implementados
 
 - `console_read_control`: tenant local estável, schema do contrato, geração,
@@ -67,6 +83,10 @@ de ativação em inventário real. Não há promessa de p95 de produção nesta 
 - `console_read_snapshots`: payload serializável versionado e data de cálculo.
   Projeto é publicado a partir de snapshots de source na mesma transação;
   não há segunda agregação do inventário. Versões sem mudança não são regravadas.
+  O leitor recusa contrato desconhecido, geração diferente, revisão inválida ou
+  JSON incompatível: retorna indisponibilidade explícita, sem interpretar a
+  versão desconhecida nem cair no cálculo legado. Metadados públicos não incluem
+  uma idade variável a cada segundo, preservando a estabilidade do ETag.
 - `console_read_routes`: troca de leitor explícita por painel/projeto. Apenas
   resumo executivo implementado por enquanto. Um snapshot ausente após promoção
   responde 503/Retry-After; não volta silenciosamente à consulta pesada antiga.
@@ -114,6 +134,9 @@ sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-model
 # O controller consome automaticamente. tick é somente diagnóstico opcional.
 sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py tick --confirm
 
+# Unidade manual menor, dentro dos mesmos limites (não altera a configuração do worker).
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py tick --batch-size 50 --budget-seconds .5 --confirm
+
 # Suspende apenas consolidação; captura continua e backlog é preservado.
 sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py suspend --confirm
 sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py resume --confirm
@@ -141,6 +164,20 @@ consecutive_failures. Em erro repetido: preservar dados/outbox, coletar apenas
 diagnóstico sanitizado e corrigir antes de retomar. Não executar TRUNCATE,
 apagar outbox/ledger nem reiniciar bootstrap para zerar divergência.
 
+`status` e `GET /api/admin/console-read-models` usam o mesmo diagnóstico; a rota
+HTTP exige ADMIN e não cria carga nem trabalho. O status inclui códigos de
+motivo, idade do heartbeat, atraso global, checkpoints e flags de promoção.
+As pendências são uma amostra de no máximo 20 registros mais um sentinela:
+`count_lower_bound=21, more=true` significa **pelo menos 21**, nunca uma contagem
+exata do backlog. Checkpoints e flags também têm limites de resposta; a leitura
+não usa COUNT global, inventário ou chamadas cloud. A saúde global do consolidador
+não certifica que todo snapshot individual seja compatível; cada leitura valida
+seu contrato/geração e a promoção continua exigindo comparação explícita.
+
+Snapshot incompatível não é corrigido por uma atualização do navegador: verificar
+binário/versão/geração na janela administrativa e preservar a evidência antes de
+reconstruir. Não fazer downgrade de contrato alterando números diretamente no banco.
+
 Ack confirmado remove a entrada coalescida na mesma transação dos contadores e
 snapshots; não existe GC que apague pendências por idade. O ledger é a fronteira
 idempotente, não um journal imutável de eventos. Reconstrução paralela por nova
@@ -148,6 +185,10 @@ geração/reconciliação e retenção adicional ainda pertencem à continuaçã
 
 ## Evidências locais e limites
 
+- Continuação da fundação (diagnóstico/orçamento/compatibilidade): **807
+  aprovados**, nenhum ignorado, 274,63s, PostgreSQL/Chromium habilitados; quatro
+  avisos FastAPI já existentes. Inclui RBAC do novo GET, leitura limitada sem
+  COUNT global, recusa de contrato/geração inválidos e estabilidade do ETag.
 - Suíte integrada final em 02/12/2026: **775 aprovados**, nenhum teste opcional
   ignorado, 271,54s; PostgreSQL local e Chromium habilitados. Quatro avisos de
   depreciação FastAPI já existentes. Verificador JavaScript: 20 scripts inline

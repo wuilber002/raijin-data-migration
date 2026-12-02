@@ -14,17 +14,21 @@ def main():
     parser.add_argument("action", choices=("status", "start-bootstrap", "tick", "suspend", "resume",
                                            "promote-executive", "demote-executive"))
     parser.add_argument("--project-id", type=int)
+    parser.add_argument("--batch-size", type=int, default=200)
+    parser.add_argument("--budget-seconds", type=float, default=2.0)
     parser.add_argument("--confirm", action="store_true")
     options = parser.parse_args()
     if options.action != "status" and not options.confirm:
         parser.error("A mutating action requires --confirm")
     if options.action in {"promote-executive", "demote-executive"} and (not options.project_id or options.project_id <= 0):
         parser.error("A positive --project-id is required")
+    if not 1 <= options.batch_size <= 1000 or not .01 <= options.budget_seconds <= 30:
+        parser.error("Budget requires batch-size 1..1000 and budget-seconds .01..30")
     try:
         if options.action == "start-bootstrap":
             result = models.start_bootstrap(engine)
         elif options.action == "tick":
-            result = models.consume(engine)
+            result = models.consume(engine, batch_size=options.batch_size, budget_seconds=options.budget_seconds)
         elif options.action == "promote-executive":
             result = models.promote_executive(engine, options.project_id)
         elif options.action == "demote-executive":
@@ -33,9 +37,7 @@ def main():
             result = models.suspend(engine, resume=options.action == "resume")
         else:
             with engine.connect() as connection:
-                result = models.state(connection)
-                result["bootstrap"] = [dict(row) for row in connection.execute(models.bootstrap.select().where(
-                    models.bootstrap.c.tenant_id == result["tenant_id"])).mappings()]
+                result = models.status_report(connection)
         print(json.dumps(result, default=str))
         return 0
     except models.ProjectionUnavailable as error:

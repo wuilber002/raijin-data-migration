@@ -6726,6 +6726,12 @@ def console_cancel_update(payload: ConsoleUpdateCancel, request: FastAPIRequest,
     return {"accepted": True, "message": "Cancelamento solicitado ao host; aguarde a confirmação no próximo ponto seguro. A manutenção continuará ativa."}
 
 
+@app.get("/api/admin/console-read-models")
+def console_read_models_status(session: Session = Depends(get_session)) -> dict:
+    """ADMIN diagnostics only: no bootstrap, inventory scan or cloud call."""
+    return console_read_models.status_report(session.connection())
+
+
 @app.get("/api/admin/maintenance/preview")
 def preview_maintenance(session: Session = Depends(get_session)) -> dict:
     return maintenance.status(session.get_bind())

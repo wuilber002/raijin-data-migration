@@ -403,6 +403,28 @@ quem decidiu, data, alternativa escolhida, consequências e evidências.
   nem a iniciar a mudança do modelo em produção.
 - **Situação do plano:** estrutura criada; F0–F5 ainda pendentes.
 
+### R01/D01 — geração publicada durante rediscovery (aguardando decisão)
+
+- **Evidência técnica:** `ObjectRecord` mantém `is_current_revision`,
+  `previous_object_id` e evidência histórica, mas não uma associação completa
+  de cada objeto a cada geração publicada. A projeção inicial acompanha revisões
+  atuais e identifica parciais; isso ainda não implementa um inventário gerencial
+  congelado por geração completa.
+- **Opção recomendada:** manter o último inventário completo no resumo gerencial
+  e apresentar progresso parcial em separado. Exige fronteira e pertencimento
+  de geração na projeção para que a cobertura OCI use o mesmo conjunto do
+  denominador AWS. Copiar somente o total antigo e somar entregas da revisão
+  atual não é uma solução coerente.
+- **Alternativa:** trocar os totais pelo inventário parcial explicitamente
+  identificado enquanto o discovery avança. É mais simples, mas denominadores
+  e percentuais gerenciais podem oscilar durante a execução.
+- **Decisão do operador:** ainda não recebida. O pedido anterior de execução
+  autônoma autoriza trabalho técnico, mas não foi tratado como resposta a esta
+  mudança material de semântica. Não promover o piloto com essa definição aberta.
+- **Consequência:** a escolha orienta reconstrução paralela por geração e os
+  contratos dos consumidores seguintes. A escolha do projeto piloto é um gate
+  operacional distinto e não impede trabalho local independente desta decisão.
+
 ### Modelo para registrar cada decisão
 
 ```text
@@ -429,6 +451,8 @@ Questões restantes / próxima revisão:
 | 02/12/2026 | F1/F2 / ensaios locais | Testes de commit tardio, bloqueio produtor/consumidor, rollback, adoção, precisão e dez leitores; Chromium cobre seis cards/ausência/STALE | 100 mil objetos: bootstrap 132,543s; um leitor 10,4ms; máximo dez leitores 62,8ms. Ensaio sintético, não baseline da VM nem aceite F5 |
 | 02/12/2026 | F1/F2 / repetição e regressão | Suíte integrada final com PostgreSQL e Chromium habilitados: 775 aprovados/0 ignorados em 271,54s; quatro avisos FastAPI preexistentes; sintaxe de 20 scripts inline e assets válida | Repetição 100 mil: 110,680s/12,6ms/102,8ms; variação local, sem extrapolar para produção. Barreira aguarda console-consolidator mesmo com cinco executores HELD |
 | 02/12/2026 | R01/R03 / decisão solicitada | Confirmar último inventário completo versus parcial durante rediscovery; escolher primeiro projeto piloto e combinar janela antes de ativação | Recomendado último completo com parcial separado e piloto pequeno concluído. Não promover casos de rediscovery com a semântica ainda aberta |
+| 02/12/2026 | F1 / continuidade independente de R01 | Diagnóstico ADMIN/CLI limitado por amostras, atraso e checkpoints sem COUNT global; limites de lote/cadência configuráveis no controller e no tick; leitor recusa contrato/geração/JSON incompatível sem fallback | Não muda totais, geração de discovery ou promoção. Defaults mantidos, schema 20 preservado; ajuste do booleano inicial do adaptador SQLite, sem alteração semântica do PostgreSQL. Testes locais e publicação acompanhados nesta rodada |
+| 02/12/2026 | F1 / evidência da continuidade | Suíte integrada local: 807 aprovados, nenhum ignorado, 274,63s; PostgreSQL/Chromium habilitados; quatro avisos FastAPI já existentes | ADMIN/401/403, ausência de queries de inventário no diagnóstico, lote/cadência, compatibilidade e ETag estável verificados. Bash, YAML de Compose e JavaScript também validados; nenhuma intervenção na VM |
 
 Para novas entregas registrar também: commit, testes, métricas, implantação
 pendente/concluída, validação na VM e divergências conhecidas. Não marcar como

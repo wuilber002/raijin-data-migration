@@ -1,8 +1,9 @@
 """Full-model shadow comparison and opt-in executive HTTP-reader contract."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
+import runpy
 
 os.environ.setdefault("DATABASE_URL", "sqlite+pysqlite:///:memory:")
 os.environ.setdefault("POSTGRES_PASSWORD_FILE", "/tmp/raijin-test-password")
@@ -92,6 +93,60 @@ def test_promoted_missing_projection_fails_explicitly_without_fallback(fixture):
     with factory() as session, pytest.raises(HTTPException) as failure:
         main.migration_project_executive_summary(project_id, session=session)
     assert failure.value.status_code == 503
+
+
+def test_promoted_incompatible_projection_fails_without_legacy_inventory_query(fixture):
+    engine, factory, project_id, _ = fixture
+    rm.promote_executive(engine, project_id)
+    with engine.begin() as connection:
+        connection.execute(rm.snapshots.update().where(rm.snapshots.c.scope_type == "executive").values(contract_version=999))
+    observed = []
+    def capture(_c, _cur, sql, *_args):
+        observed.append(sql.lower())
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        with factory() as session, pytest.raises(HTTPException) as failure:
+            main.migration_project_executive_summary(project_id, session=session)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert failure.value.status_code == 503
+    assert not any("from objects" in sql or "from transfer_queue_items" in sql for sql in observed)
+
+
+def test_published_metadata_does_not_change_each_second_and_invalidate_etags(fixture, monkeypatch):
+    engine, _, project_id, _ = fixture
+    with engine.connect() as connection:
+        first = rm.published_payload(connection, "executive", project_id)
+    clock = rm.now()
+    monkeypatch.setattr(rm, "now", lambda: clock + timedelta(seconds=5))
+    with engine.connect() as connection:
+        second = rm.published_payload(connection, "executive", project_id)
+    assert rm.dumps(first) == rm.dumps(second)
+    assert "lag_seconds" not in second["read_model"]
+
+
+def test_cli_status_does_not_start_bootstrap_and_tick_passes_explicit_budget(fixture, monkeypatch, capsys):
+    engine, _, _, _ = fixture
+    cli = runpy.run_path("scripts/console-read-models.py")["main"]
+    monkeypatch.setitem(cli.__globals__, "engine", engine)
+    monkeypatch.setattr("sys.argv", ["console-read-models.py", "status"])
+    assert cli() == 0
+    assert '"count_lower_bound": 0' in capsys.readouterr().out
+    observed = []
+    monkeypatch.setattr(rm, "consume", lambda _e, **kw: observed.append(kw) or {"state": "SHADOW"})
+    monkeypatch.setattr("sys.argv", ["console-read-models.py", "tick", "--confirm", "--batch-size", "31", "--budget-seconds", ".5"])
+    assert cli() == 0
+    assert observed == [{"batch_size": 31, "budget_seconds": .5}]
+
+
+@pytest.mark.parametrize("args", [["--batch-size", "1001"], ["--budget-seconds", "nan"], ["--budget-seconds", "inf"]])
+def test_cli_invalid_budget_never_admits_a_unit(monkeypatch, args):
+    cli = runpy.run_path("scripts/console-read-models.py")["main"]
+    monkeypatch.setattr(rm, "consume", lambda *_a, **_k: pytest.fail("Invalid input admitted work"))
+    monkeypatch.setattr("sys.argv", ["console-read-models.py", "tick", "--confirm", *args])
+    with pytest.raises(SystemExit) as failure:
+        cli()
+    assert failure.value.code == 2
 
 
 def test_demote_is_explicit_and_keeps_projection_and_capture(fixture):

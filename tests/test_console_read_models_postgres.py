@@ -71,6 +71,43 @@ def test_late_commit_below_bootstrap_cursor_is_not_lost(postgres):
     assert snapshot(postgres)["payload"]["totals"]["objects"] == 2
 
 
+def test_postgres_diagnostics_are_bounded_and_never_scan_inventory(postgres):
+    with postgres.connect() as connection:
+        assert rm.state(connection)["baseline_complete"] is False
+        assert rm.status_report(connection)["availability"] == "PREPARING"
+    rm.start_bootstrap(postgres)
+    with postgres.begin() as connection:
+        for identity in range(1, 75):
+            obj(connection, identity=identity)
+    statements = []
+    def capture(_c, _cur, sql, *_args):
+        statements.append(sql.lower())
+    event.listen(postgres, "before_cursor_execute", capture)
+    try:
+        with postgres.connect() as connection:
+            report = rm.status_report(connection)
+    finally:
+        event.remove(postgres, "before_cursor_execute", capture)
+    assert report["pending"]["count_lower_bound"] == 21
+    assert report["pending"]["more"] is True
+    assert not any("count(" in sql or "from objects" in sql or "from transfer_queue_items" in sql for sql in statements)
+    assert rm.consume_if_enabled(postgres, batch_size=1, budget_seconds=.1)["processed"] == 1
+    settle(postgres)
+    assert snapshot(postgres)["payload"]["totals"]["objects"] == 74
+
+
+def test_postgres_rejects_snapshot_from_another_contract_generation(postgres):
+    rm.start_bootstrap(postgres)
+    with postgres.begin() as connection:
+        obj(connection)
+    settle(postgres)
+    with postgres.begin() as connection:
+        connection.execute(rm.snapshots.update().values(contract_version=999,generation="incompatible"))
+    result = snapshot(postgres)
+    assert result["availability"] == "ERROR" and result["payload"] is None
+    assert result["reason_codes"] == ["UNSUPPORTED_CONTRACT", "GENERATION_MISMATCH"]
+
+
 def test_initial_activation_waits_for_old_writer_and_captures_its_committed_row(postgres):
     delayed = postgres.connect()
     transaction = delayed.begin()

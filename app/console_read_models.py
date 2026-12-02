@@ -29,7 +29,7 @@ control = Table("console_read_control", metadata,
     Column("id", Integer, primary_key=True),
     Column("tenant_id", String(64), nullable=False),
     Column("capture_enabled", Boolean, nullable=False, default=False),
-    Column("baseline_complete", Boolean, nullable=False, server_default="false"),
+    Column("baseline_complete", Boolean, nullable=False, server_default=text("false")),
     Column("state", String(24), nullable=False, default="OFF"),
     Column("generation", String(32), nullable=False),
     Column("version", BigInteger, nullable=False, default=0),
@@ -147,8 +147,8 @@ def install(connection):
     metadata.create_all(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
-        "(id,tenant_id,capture_enabled,state,generation,version,updated_at) "
-        "VALUES (1,:tenant,false,'OFF',:generation,0,CURRENT_TIMESTAMP) "
+        "(id,tenant_id,capture_enabled,baseline_complete,state,generation,version,updated_at) "
+        "VALUES (1,:tenant,false,false,'OFF',:generation,0,CURRENT_TIMESTAMP) "
         "ON CONFLICT (id) DO NOTHING"
     ), {"tenant": "local-" + uuid.uuid4().hex, "generation": uuid.uuid4().hex})
     present = set(inspect(connection).get_table_names())
@@ -686,18 +686,79 @@ def read_snapshot(connection, scope, identity, *, allow_building=False):
         snapshots.c.scope_id == identity)).mappings().first()
     if not row or (not current["baseline_complete"] and not allow_building):
         return {"availability": "PREPARING", "payload": None,
+                "contract_version": CONTRACT_VERSION, "generation": current["generation"],
+                "reason_codes": ["SNAPSHOT_MISSING" if not row else "BASELINE_NOT_COMPLETE"]}
+    incompatible = []
+    if row["contract_version"] != CONTRACT_VERSION:
+        incompatible.append("UNSUPPORTED_CONTRACT")
+    if row["generation"] != current["generation"]:
+        incompatible.append("GENERATION_MISMATCH")
+    if row["version"] < 0 or row["version"] > current["version"]:
+        incompatible.append("INVALID_REVISION")
+    payload = None
+    if not incompatible:
+        try:
+            payload = json.loads(row["payload_json"])
+            if not isinstance(payload, dict):
+                incompatible.append("INVALID_PAYLOAD")
+        except (ValueError, TypeError):
+            incompatible.append("INVALID_PAYLOAD")
+    if incompatible:
+        return {"availability": "ERROR", "payload": None, "reason_codes": incompatible,
                 "contract_version": CONTRACT_VERSION, "generation": current["generation"]}
-    age = max(0, (now() - row["computed_at"].replace(tzinfo=row["computed_at"].tzinfo or timezone.utc)).total_seconds())
     oldest = connection.execute(select(changes.c.queued_at).where(
         changes.c.tenant_id == current["tenant_id"]).order_by(changes.c.queued_at).limit(1)).scalar_one_or_none()
-    lag = max(0, (now() - oldest.replace(tzinfo=oldest.tzinfo or timezone.utc)).total_seconds()) if oldest else 0
-    heartbeat_age = max(0, (now() - current["updated_at"].replace(tzinfo=current["updated_at"].tzinfo or timezone.utc)).total_seconds())
-    healthy = lag <= 15 and heartbeat_age <= 60 and not current["consecutive_failures"] and current["state"] != "SUSPENDED"
-    return {"availability": "AVAILABLE" if healthy else "STALE", "payload": json.loads(row["payload_json"]),
+    return {**_health(current, oldest), "payload": payload,
             "contract_version": row["contract_version"], "generation": row["generation"],
-            "version": row["version"], "computed_at": row["computed_at"], "age_seconds": age,
-            "lag_seconds": lag, "lag_scope": "tenant", "consolidator_seen_at": current["updated_at"],
+            "version": row["version"], "computed_at": row["computed_at"],
+            "age_seconds": _age(row["computed_at"])}
+
+
+def _age(stamp):
+    return max(0, (now() - stamp.replace(tzinfo=stamp.tzinfo or timezone.utc)).total_seconds())
+
+
+def _health(current, oldest):
+    lag = _age(oldest) if oldest else 0
+    heartbeat_age = _age(current["updated_at"])
+    reasons = []
+    if not current["capture_enabled"]:
+        reasons.append("CAPTURE_DISABLED")
+    if not current["baseline_complete"]:
+        reasons.append("BASELINE_NOT_COMPLETE")
+    if current["state"] == "SUSPENDED":
+        reasons.append("SUSPENDED")
+    if current["consecutive_failures"]:
+        reasons.append("CONSOLIDATION_ERROR")
+    if lag > 15:
+        reasons.append("CHANGE_LAG")
+    if heartbeat_age > 60:
+        reasons.append("HEARTBEAT_MISSING")
+    return {"availability": "PREPARING" if not current["baseline_complete"] else "STALE" if reasons else "AVAILABLE",
+            "reason_codes": reasons, "lag_seconds": lag, "lag_scope": "tenant",
+            "heartbeat_age_seconds": heartbeat_age, "consolidator_seen_at": current["updated_at"],
             "last_error_code": current["last_error_code"], "last_error_at": current["last_error_at"]}
+
+
+def status_report(connection):
+    """Bounded diagnostics, not an inventory COUNT or a request to rebuild."""
+    current = connection.execute(select(control).where(control.c.id == 1)).mappings().first()
+    if not current:
+        return {"state": "UNINITIALIZED", "availability": "PREPARING",
+                "reason_codes": ["CONTROL_MISSING"], "contract_version": CONTRACT_VERSION}
+    tenant = current["tenant_id"]
+    queued = list(connection.execute(select(changes.c.entity_type, changes.c.entity_id, changes.c.queued_at,
+        changes.c.bootstrap).where(changes.c.tenant_id == tenant).order_by(changes.c.queued_at).limit(21)).mappings())
+    jobs = list(connection.execute(select(bootstrap).where(
+        bootstrap.c.tenant_id == tenant).order_by(bootstrap.c.entity_type).limit(65)).mappings())
+    readers = list(connection.execute(select(routes).where(
+        routes.c.tenant_id == tenant).order_by(routes.c.route, routes.c.scope_id).limit(51)).mappings())
+    return {**dict(current), **_health(current, queued[0]["queued_at"] if queued else None),
+            "contract_version": CONTRACT_VERSION,
+            "pending": {"count_lower_bound": len(queued), "more": len(queued) > 20,
+                        "items": [dict(row) for row in queued[:20]]},
+            "bootstrap": [dict(row) for row in jobs[:64]], "bootstrap_more": len(jobs) > 64,
+            "readers": [dict(row) for row in readers[:50]], "readers_more": len(readers) > 50}
 
 
 class ProjectionUnavailable(RuntimeError):
@@ -718,9 +779,11 @@ def route_enabled(connection, route, identity):
 def published_payload(connection, scope, identity):
     snapshot = read_snapshot(connection, scope, identity)
     if snapshot["payload"] is None:
+        if snapshot["availability"] == "ERROR":
+            raise ProjectionUnavailable("Resumo persistido incompatível ou inválido; necessária revisão administrativa.")
         raise ProjectionUnavailable("Preparando informações persistidas; nenhum cálculo foi iniciado por esta leitura.")
     return {**snapshot["payload"], "read_model": {name: snapshot[name] for name in
-            ("availability", "contract_version", "generation", "version", "computed_at")}}
+            ("availability", "contract_version", "generation", "version", "computed_at", "reason_codes")}}
 
 
 def validate_executive(connection, project_id):
@@ -789,10 +852,10 @@ def promote_executive(engine, project_id):
         return result
 
 
-def consume_if_enabled(engine):
+def consume_if_enabled(engine, *, batch_size=200, budget_seconds=2.0):
     with engine.connect() as connection:
         current = state(connection)
-    return consume(engine) if current["capture_enabled"] and current["state"] != "SUSPENDED" else {"state": current["state"], "processed": 0}
+    return consume(engine, batch_size=batch_size, budget_seconds=budget_seconds) if current["capture_enabled"] and current["state"] != "SUSPENDED" else {"state": current["state"], "processed": 0}
 
 
 def suspend(engine, *, resume=False):

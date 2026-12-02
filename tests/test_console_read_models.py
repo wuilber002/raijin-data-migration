@@ -1,6 +1,6 @@
 """Projection semantics and read-only contracts; PostgreSQL races are separate."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 
 import pytest
@@ -57,6 +57,7 @@ def test_install_is_disabled_idempotent_and_does_not_scan_objects(engine):
     with engine.begin() as connection:
         obj(connection)
         assert connection.execute(select(rm.changes)).first() is None
+        assert rm.state(connection)["baseline_complete"] is False
         tenant = rm.state(connection)["tenant_id"]
     def capture(_connection, _cursor, sql, *_args):
         queries.append(sql)
@@ -68,6 +69,17 @@ def test_install_is_disabled_idempotent_and_does_not_scan_objects(engine):
     finally:
         event.remove(engine, "before_cursor_execute", capture)
     assert not any("select " in sql.lower() and " from objects" in sql.lower() for sql in queries)
+
+
+def test_uninitialized_status_does_not_seed_and_boolean_default_is_false(engine):
+    with engine.begin() as connection:
+        connection.execute(rm.control.delete())
+        result = rm.status_report(connection)
+        assert result["state"] == "UNINITIALIZED"
+        assert connection.execute(select(rm.control)).first() is None
+        connection.execute(rm.control.insert().values(id=1, tenant_id="local-fixture", capture_enabled=False,
+            state="OFF",generation="test",version=0,updated_at=rm.now()))
+        assert rm.state(connection)["baseline_complete"] is False
 
 
 def test_bootstrap_is_explicit_resumable_and_not_restarted_by_repeating_start(engine):
@@ -226,6 +238,80 @@ def test_read_never_touches_inventory_or_enqueues_and_keeps_quiet_snapshot_fresh
         event.remove(engine, "before_cursor_execute", capture)
     assert not any("from objects" in sql or "from transfer_queue_items" in sql for sql in queries)
     assert not any(sql.lstrip().startswith(("insert", "update", "delete")) for sql in queries)
+
+
+@pytest.mark.parametrize("alter,reason", [
+    ({"contract_version": 2}, "UNSUPPORTED_CONTRACT"),
+    ({"generation": "different-generation"}, "GENERATION_MISMATCH"),
+    ({"version": 2**40}, "INVALID_REVISION"),
+    ({"version": -1}, "INVALID_REVISION"),
+    ({"payload_json": '{"PRIVATE_TOKEN":'}, "INVALID_PAYLOAD"),
+    ({"payload_json": "[]"}, "INVALID_PAYLOAD"),
+])
+def test_incompatible_snapshot_is_explicit_error_without_fallback_or_data_leak(engine, alter, reason):
+    rm.start_bootstrap(engine)
+    with engine.begin() as connection:
+        obj(connection)
+    settle(engine)
+    with engine.begin() as connection:
+        connection.execute(update(rm.snapshots).where(rm.snapshots.c.scope_type == "source").values(**alter))
+    result = snapshot(engine)
+    assert result["availability"] == "ERROR" and result["payload"] is None
+    assert result["reason_codes"] == [reason]
+    with engine.connect() as connection, pytest.raises(rm.ProjectionUnavailable) as failure:
+        rm.published_payload(connection, "source", 1)
+    assert "PRIVATE_TOKEN" not in str(failure.value)
+
+
+def test_disabled_capture_does_not_announce_last_snapshot_as_current(engine):
+    rm.start_bootstrap(engine)
+    with engine.begin() as connection:
+        obj(connection)
+    settle(engine)
+    with engine.begin() as connection:
+        connection.execute(update(rm.control).values(capture_enabled=False))
+    result = snapshot(engine)
+    assert result["availability"] == "STALE"
+    assert result["payload"]["totals"]["objects"] == 1
+    assert result["reason_codes"] == ["CAPTURE_DISABLED"]
+
+
+def test_status_is_bounded_read_only_and_distinguishes_sample_from_exact_count(engine):
+    rm.start_bootstrap(engine)
+    with engine.begin() as connection:
+        current = rm.state(connection)
+        for identity in range(1, 75):
+            rm.enqueue(connection, current, "objects", identity)
+        connection.execute(update(rm.changes).values(queued_at=rm.now() - timedelta(seconds=20)))
+    queries = []
+    def capture(_c, _cur, sql, *_args):
+        queries.append(sql.lower())
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        with engine.connect() as connection:
+            result = rm.status_report(connection)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert result["pending"]["count_lower_bound"] == 21
+    assert result["pending"]["more"] is True
+    assert len(result["pending"]["items"]) == 20
+    assert "CHANGE_LAG" in result["reason_codes"]
+    assert "BASELINE_NOT_COMPLETE" in result["reason_codes"]
+    assert not any("count(" in sql or "from objects" in sql or "from transfer_queue_items" in sql for sql in queries)
+    assert not any(sql.lstrip().startswith(("insert", "update", "delete")) for sql in queries)
+
+
+def test_status_ignores_other_tenant_changes_and_reader_flags(engine):
+    with engine.begin() as connection:
+        connection.execute(rm.changes.insert().values(tenant_id="other",entity_type="objects",entity_id=99,
+            bootstrap=False,queued_at=rm.now()-timedelta(days=1),changed_at=rm.now()))
+        connection.execute(rm.routes.insert().values(tenant_id="other",route="executive",scope_id=999,
+            enabled=True,verified_version=1,verified_at=rm.now()))
+    with engine.connect() as connection:
+        result = rm.status_report(connection)
+    assert result["pending"]["count_lower_bound"] == 0
+    assert result["lag_seconds"] == 0
+    assert result["readers"] == []
 
 
 def test_maintenance_blocks_consolidation_without_consuming_changes(engine):
