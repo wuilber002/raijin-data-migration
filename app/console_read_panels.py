@@ -23,6 +23,8 @@ _reference_time = ContextVar("console_panel_reference_time", default=None)
 _http_reads = ContextVar("console_projection_http_reads", default=None)
 _point_read = ContextVar("console_projection_point_read", default=None)
 FAMILIES = {"sources", "source-summary", "projects", "project-summary", "waves", "discovery-queue", "source-report", "deep-audits", "active-operations", "transfer-queue"}
+PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue"}), "audit": frozenset({"deep-audits"}),
+                     "mixed": frozenset({"transfer-queue", "deep-audits"})}
 
 
 def valid_scope(family, identity):
@@ -286,9 +288,11 @@ def read(session, family, identity=0):
         raise HTTPException(status_code=503, detail=str(error), headers={"Retry-After": "5"}) from error
 
 
-def publish(connection, control, touched, version):
+def publish(connection, control, touched, version, *, families=None):
     """Schedule durable coalesced panel work; never calculate it on a GET."""
     from app import main, console_read_models as models
+    if families is not None and not set(families) <= FAMILIES:
+        raise ValueError("Unsupported progress panel family")
     if (not facts.ready(connection, control["tenant_id"]) or
         "s3_bucket" not in {column["name"] for column in inspect(connection).get_columns("sources")}):
         return
@@ -303,6 +307,10 @@ def publish(connection, control, touched, version):
         project_ids.update(value for value in connection.execute(select(main.Source.migration_project_id).where(
             main.Source.id.in_(source_ids))).scalars() if value is not None)
     pairs.update((family, identity) for identity in project_ids for family in ("project-summary", "discovery-queue", "deep-audits", "active-operations", "transfer-queue"))
+    if families is not None:
+        pairs = {(family, identity) for family, identity in pairs if family in families}
+    if not pairs:
+        return
     stamp = models.now()
     rows = [dict(tenant_id=control["tenant_id"], family=family, scope_id=identity,
         queued_at=stamp, due_at=stamp, attempts=0, error_code=None, requested_version=version) for family, identity in pairs]

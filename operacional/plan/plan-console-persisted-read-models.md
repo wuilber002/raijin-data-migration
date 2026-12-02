@@ -649,7 +649,9 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   corridas/31,61s, membership/commit tardio 2/6,11s e escritor REPEATABLE READ
   anterior à instalação 1/4,04s. Despertar seletivo foi corrigido após teste que
   aguardava relógio congelado; três casos de preparo/backoff real passaram.
-- Ainda executar regressão congelada, medir interferência e aceitar na VM.
+- Regressão congelada de `cfd2a83`: **949 aprovados, nenhum ignorado,
+  710,48s**, PostgreSQL/Chromium/100 mil habilitados. Interferência real e
+  aceite na VM continuam pendentes; não representa conclusão do plano inteiro.
 - Rodada conjunta posterior: 255 aprovados/63,55s com PostgreSQL/Chromium,
   escala fora da execução. Não somar aos grupos sobrepostos anteriores.
 
@@ -671,3 +673,16 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   mudarem; atividade, auditoria e fila devem receber apenas seus insumos relevantes.
 - Integração agregada com snapshots concluída localmente; continuar paginação,
   barreira de completude, controle de invalidação e validação no conjunto da UI.
+
+### Continuidade — invalidações por insumo
+
+- Alterações exclusivamente de bytes/taxa/elapsed/progresso de cópia ou heartbeat
+  de lease agendam a fila; progresso de auditoria agenda auditorias. Alterações
+  mistas agendam ambos. Campos desconhecidos, inserções, exclusões, mudanças de
+  revisão, estado, pertencimento ou evidência mantêm o caminho conservador.
+- Progresso não regrava pertencimento live/congelado nem o mesmo high-water de
+  última transferência; os totais continuam sendo compensados pelo ledger.
+- Testes focados: **142 aprovados, nenhum ignorado, 208,25s**. Verificam famílias
+  realmente modificadas, ausência de DML no pertencimento/high-water e retomada
+  da atualização gerencial após conclusão real. Não substituem a regressão
+  congelada anterior nem encerram o roteamento SSE no navegador.

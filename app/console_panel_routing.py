@@ -1,0 +1,28 @@
+"""Classify only proven progress changes; unknown mutations stay conservative.
+
+Metadata DTOs can depend on fields outside their compact numeric ledger. Never
+deduce that a metadata update is irrelevant from an unchanged encoded payload.
+"""
+
+TRANSFER_PROGRESS = frozenset({"p", "v", "e", "last_progress_at"})
+AUDIT_PROGRESS = frozenset({"audit_started_at", "audit_bytes", "audit_mbps"})
+
+
+def progress_mode(kind, before, after):
+    if not before or not after:
+        return None
+    changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
+    if not changed:
+        return None
+    if kind == "transfer_queue_items" and changed <= {"lease_expires_at"}:
+        return "transfer"
+    if kind != "objects" or not changed <= TRANSFER_PROGRESS | AUDIT_PROGRESS:
+        return None
+    transfer, audit = bool(changed & TRANSFER_PROGRESS), bool(changed & AUDIT_PROGRESS)
+    return "mixed" if transfer and audit else "transfer" if transfer else "audit"
+
+
+def inventory_signature(payload):
+    # Exactly the current-membership/coverage inputs consumed by
+    # console_inventory_generations._compact and its revision predicate.
+    return tuple(payload.get(name) for name in ("s", "b", "k", "t", "i", "c")) if payload else None

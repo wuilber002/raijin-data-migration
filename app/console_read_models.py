@@ -30,6 +30,7 @@ from app import console_read_scope as scopes
 from app import console_object_statistics as object_statistics
 from app import console_queue_index as queue_index
 from app import console_membership_barrier as membership
+from app import console_panel_routing as panel_routing
 
 
 LOCK_ID = 818001605
@@ -704,7 +705,8 @@ def _apply(connection, current, entity_type, identity, payload, batch=None):
     else:
         _upsert(connection, ledger, dict(tenant_id=tenant, entity_type=entity_type, entity_id=identity,
                                        payload_json=dumps(payload)), ("tenant_id", "entity_type", "entity_id"), ("payload_json",))
-    if entity_type == "objects" and payload and payload.get("x") is not None:
+    if (entity_type == "objects" and payload and payload.get("x") is not None
+            and (not previous or payload.get("x") != previous.get("x") or payload.get("s") != previous.get("s"))):
         # A historical success stays known after reprocessing/deleting an
         # inventory revision. Adoption alone never invents a transfer time.
         if batch is not None:
@@ -749,6 +751,11 @@ def _apply(connection, current, entity_type, identity, payload, batch=None):
                 row = connection.execute(text("SELECT * FROM waves WHERE id=:id"), {"id": wave_id}).mappings().first()
                 if row and row.get("source_id") is not None:
                     touched.add(("source", int(row["source_id"])))
+    if batch is not None and "panel_scopes" in batch:
+        mode = panel_routing.progress_mode(entity_type, previous, payload)
+        batch["panel_scopes"].setdefault(mode, set()).update(touched)
+        if entity_type == "objects" and panel_routing.inventory_signature(previous) != panel_routing.inventory_signature(payload):
+            batch["inventory_changes"][identity] = payload
     return touched
 
 
@@ -997,7 +1004,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
             ledger.c.entity_type, ledger.c.entity_id, ledger.c.payload_json
         ).where(ledger.c.tenant_id == current["tenant_id"],
                 entity_predicate(ledger, identities)))} if identities else {}
-        batch = {"previous": previous, "deltas": {}, "ledger": {}, "history": {}}
+        batch = {"previous": previous, "deltas": {}, "ledger": {}, "history": {}, "panel_scopes": {}, "inventory_changes": {}}
         touched, processed = set(), 0
         consumed = []
         for item in work:
@@ -1011,9 +1018,11 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
         facts.sync(connection, current["tenant_id"], batch["ledger"])
         queue_index.sync(connection, current["tenant_id"], batch["ledger"], now())
         membership.acknowledge(connection, current["tenant_id"], consumed)
-        touched.update(("source", identity) for identity in inventory.sync_objects(
-            connection, current["tenant_id"], {identity: payload for (kind, identity), payload in batch["ledger"].items()
-                                             if kind == "objects"}))
+        general_touched = set(batch["panel_scopes"].get(None, ()))
+        inventory_touched = {("source", identity) for identity in inventory.sync_objects(
+            connection, current["tenant_id"], batch["inventory_changes"])}
+        touched.update(inventory_touched)
+        general_touched.update(inventory_touched)
         if consumed:
             connection.execute(delete(changes).where(changes.c.tenant_id == current["tenant_id"],
                 entity_predicate(changes, consumed)))
@@ -1039,6 +1048,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
             initial = (inventory.bootstrap_live(connection, current["tenant_id"], remaining) if remaining > 0
                        else {"processed": 0, "ready": False, "touched": set()})
             touched.update(("source", identity) for identity in initial["touched"])
+            general_touched.update(("source", identity) for identity in initial["touched"])
             inventory_processed += initial["processed"]
             remaining -= initial["processed"]
             if initial["ready"] and next_state == "SHADOW" and remaining > 0:
@@ -1046,6 +1056,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
                 inventory_processed += advanced["processed"]
                 remaining -= advanced["processed"]
                 touched.update(("source", identity) for identity in advanced["touched"])
+                general_touched.update(("source", identity) for identity in advanced["touched"])
             if remaining > 0:
                 collected = inventory.collect(connection, current["tenant_id"], remaining)
                 inventory_processed += collected
@@ -1059,11 +1070,15 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
                 inventory_processed += len(due_queue)
                 remaining -= len(due_queue)
                 touched.update(("source", row.source_id) for row in due_queue)
+                general_touched.update(("source", row.source_id) for row in due_queue)
         version = int(current["version"]) + bool(processed or inventory_processed)
         for scope, identity in sorted(touched):
             _publish(connection, current, scope, identity, version)
-        _publish_projects(connection, current, touched, version, force=bool(inventory_processed))
-        panels.publish(connection, current, touched, version)
+        _publish_projects(connection, current, general_touched, version, force=bool(inventory_processed))
+        panels.publish(connection, current, general_touched, version)
+        for mode, dirty in batch["panel_scopes"].items():
+            if mode is not None:
+                panels.publish(connection, current, dirty, version, families=panels.PROGRESS_FAMILIES[mode])
         if remaining > 0 and next_state == "SHADOW" and time.monotonic() - started < budget_seconds:
             seeded = panels.seed(connection, current, int(current["version"]) + 1, remaining)
             inventory_processed += seeded

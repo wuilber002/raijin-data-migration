@@ -589,6 +589,14 @@ O PostgreSQL de teste foi descartado ao final, sem acessar produção.
   distintos de zero, data/versão/STALE, download desabilitado sem totais e nomes
   escapados contra injeção HTML. Fila rica/layout dos demais painéis não alterados.
 
+Continuação schema 27: regressão congelada de `cfd2a83` com **949 aprovados,
+nenhum ignorado, 710,48s**, PostgreSQL/Chromium/100 mil habilitados. Uma otimização
+posterior, sem alteração de schema, classifica apenas mudanças comprovadamente
+de progresso: cópia/heartbeat de lease invalida fila; auditoria invalida auditorias;
+campos desconhecidos e alterações de domínio continuam conservadores. Não
+regrava pertencimento nem high-water idêntico por atualização de bytes. Os 142
+testes focados passaram em 208,25s; roteamento SSE ainda é uma frente distinta.
+
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,
 restantes dos leitores da matriz, séries/custos/artefatos, publicação SSE após
