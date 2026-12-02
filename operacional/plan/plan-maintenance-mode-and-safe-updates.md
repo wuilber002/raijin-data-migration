@@ -400,6 +400,7 @@ Pendências e próxima revisão:
 | 01/12/2026 | R03 | Testes de corrida reais, migração v18→v19 e polling/backlog preservados | `tests/test_maintenance_postgres.py`; PostgreSQL local isolado |
 | 01/12/2026 | R03 | Fluxo do host com falhas e rollback contido | `tests/test_maintenance_host.py`; adaptadores inertes, sem systemd real |
 | 01/12/2026 | R03 | Rodada final integrada concluída | `735 passed, 4 warnings in 251.12s`; nenhum skip; warnings de depreciação FastAPI/on_event existentes |
+| 01/12/2026 | Publicação | Implementação enviada para `origin/main` | Commit `14d3d5e1020d5b9a17cbd55e9fa7ec382bc6c1e7`; push confirmado; nenhuma intervenção na VM |
 
 ### Evidências da R03
 
@@ -425,7 +426,7 @@ VM nem chamadas AWS/OCI reais. Duração de drenagem/carga na VM, primeiro boots
 e aceite operacional permanecem em R04. Não foi implantado o modelo de resumos
 persistidos, que segue no plano separado.
 
-**Próxima ação:** publicar em `main` e solicitar janela/acompanhamento para a
-primeira implantação CLI (R04), usando o runbook. O operador precisa confirmar
+**Próxima ação:** confirmar janela/acompanhamento para a primeira implantação
+CLI (R04), usando o runbook já publicado. O operador precisa confirmar
 quando pode começar e acompanhar os comandos na VM.
 Não mover este plano para `ok/` nem declarar aceite de produção sem essa evidência.
