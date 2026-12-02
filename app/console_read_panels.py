@@ -22,9 +22,9 @@ _active = ContextVar("console_panel_builder", default=None)
 _reference_time = ContextVar("console_panel_reference_time", default=None)
 _http_reads = ContextVar("console_projection_http_reads", default=None)
 _point_read = ContextVar("console_projection_point_read", default=None)
-FAMILIES = {"sources", "source-summary", "projects", "project-summary", "waves", "discovery-queue", "source-report", "deep-audits", "active-operations", "transfer-queue", "operational-alerts"}
-PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts"}), "audit": frozenset({"deep-audits"}),
-                     "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts"})}
+FAMILIES = {"sources", "source-summary", "projects", "project-summary", "waves", "discovery-queue", "source-report", "deep-audits", "active-operations", "transfer-queue", "operational-alerts", "operations"}
+PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts", "operations"}), "audit": frozenset({"deep-audits"}),
+                     "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations"})}
 
 
 def valid_scope(family, identity):
@@ -32,7 +32,7 @@ def valid_scope(family, identity):
         return False
     if family == "operational-alerts":
         return identity == 0
-    if family in {"discovery-queue", "deep-audits", "active-operations", "transfer-queue"}:
+    if family in {"discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"}:
         return True  # zero is the global queue; positive is a project ID
     return (family in {"sources", "projects"}) == (identity == 0)
 
@@ -111,6 +111,19 @@ class View:
                 select(cells.c.dimension, cells.c.metrics_json).where(cells.c.tenant_id == self.tenant,
                     cells.c.scope_type == scope, cells.c.scope_id == identity))}
         return self.cache[key]
+
+    def preload_groups(self, scope, identities):
+        """Fetch compact cells in bounded PK batches, not N source round trips."""
+        from app.console_read_models import cells
+        pending = sorted({identity for identity in identities if (scope, identity) not in self.cache})
+        for offset in range(0, len(pending), 512):
+            page = pending[offset:offset+512]
+            grouped = {identity: {} for identity in page}
+            for identity, dimension, raw in self.connection.execute(select(
+                cells.c.scope_id, cells.c.dimension, cells.c.metrics_json).where(
+                    cells.c.tenant_id == self.tenant, cells.c.scope_type == scope, cells.c.scope_id.in_(page))):
+                grouped[identity][dimension] = json.loads(raw)
+            self.cache.update({(scope, identity): values for identity, values in grouped.items()})
 
     def totals(self, scope, identity, *, all_revisions=False):
         result = defaultdict(int)
@@ -303,12 +316,12 @@ def publish(connection, control, touched, version, *, families=None):
     if not source_ids and not any(scope == "project" for scope, _ in touched):
         return
     pairs = {(family, identity) for identity in source_ids for family in ("source-summary", "waves", "source-report")}
-    pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0), ("transfer-queue", 0), ("operational-alerts", 0)})
+    pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0), ("transfer-queue", 0), ("operational-alerts", 0), ("operations", 0)})
     project_ids = {identity for scope, identity in touched if scope == "project"}
     if source_ids:
         project_ids.update(value for value in connection.execute(select(main.Source.migration_project_id).where(
             main.Source.id.in_(source_ids))).scalars() if value is not None)
-    pairs.update((family, identity) for identity in project_ids for family in ("project-summary", "discovery-queue", "deep-audits", "active-operations", "transfer-queue"))
+    pairs.update((family, identity) for identity in project_ids for family in ("project-summary", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"))
     if families is not None:
         pairs = {(family, identity) for family, identity in pairs if family in families}
     if not pairs:
@@ -368,7 +381,7 @@ def seed(connection, control, version, limit):
         row = dict(tenant_id=control["tenant_id"], source_cursor=0, project_cursor=0,
             sources_done=False, projects_done=False)
         connection.execute(facts.panel_bootstrap.insert().values(**row))
-        pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0), ("transfer-queue", 0), ("operational-alerts", 0)})
+        pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0), ("transfer-queue", 0), ("operational-alerts", 0), ("operations", 0)})
     if not row["sources_done"]:
         names = {column["name"] for column in inspect(connection).get_columns("sources")}
         predicate = text(models.scopes.enumeration_predicate(connection, "sources", names))
@@ -379,7 +392,7 @@ def seed(connection, control, version, limit):
     elif not row["projects_done"]:
         ids = list(connection.execute(select(main.MigrationProject.id).where(main.MigrationProject.id > row["project_cursor"])
             .order_by(main.MigrationProject.id).limit(limit)).scalars())
-        pairs.update((family, identity) for identity in ids for family in ("project-summary", "discovery-queue", "deep-audits", "active-operations", "transfer-queue"))
+        pairs.update((family, identity) for identity in ids for family in ("project-summary", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"))
         values = dict(project_cursor=ids[-1] if ids else row["project_cursor"], projects_done=len(ids) < limit)
     else:
         return 0
@@ -446,6 +459,10 @@ def build_payload(session, family, identity):
         return None
     if family == "operational-alerts":
         return main.operational_alerts(session=session)
+    if family == "operations":
+        if identity and session.get(main.MigrationProject, identity) is None:
+            return None
+        return main.operations_overview(project_id=identity or None, session=session)
     if family == "source-summary":
         return main._calculate_source_summary(identity, session) if session.get(main.Source, identity) else None
     if family == "source-report":
@@ -539,6 +556,11 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False):
         finally:
             event.remove(connection, "before_cursor_execute", read_only)
             session.close()
+        if family == "operations":
+            # These are independent live signals, not object/task aggregates.
+            # The HTTP envelope adds them after reading the persisted domain
+            # snapshot. Never weaken comparison of its counters or timestamps.
+            expected = {key: value for key, value in expected.items() if key not in {"disk", "console_presence"}}
         matches = _canonical(candidate) == _canonical(expected)
         if promote:
             if not matches:

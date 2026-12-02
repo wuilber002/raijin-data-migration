@@ -3,7 +3,8 @@
 (() => {
   const readers = new Set();
   const context = () => JSON.stringify([String(window.raijinSelectedProjectId || ''), window.raijinLocale?.() || 'pt-BR']);
-  const create = ({path, target, render, after, visible = () => true}) => {
+  const create = ({path, target, render, after, prepare = data => data,
+    fingerprint = data => data, visible = () => true}) => {
     let active = null, rendered = null, failures = 0, retryAt = 0, failedContext = null, errorNote = null;
     const clearError = () => { errorNote?.remove(); errorNote = null; };
     const reset = () => { active?.controller.abort(); active = null; failures = 0; retryAt = 0; };
@@ -23,9 +24,11 @@
       active = request;
       request.promise = (async () => {
         try {
-          const data = await api(path, {signal: request.controller.signal});
+          const response = await api(path, {signal: request.controller.signal});
           if (request.controller.signal.aborted || context() !== key || active !== request || !visible()) return false;
-          const signature = JSON.stringify([key, data]);
+          const data = await prepare(response, {signal: request.controller.signal});
+          if (request.controller.signal.aborted || context() !== key || active !== request || !visible()) return false;
+          const signature = JSON.stringify([key, fingerprint(data)]);
           clearError();
           // No-op responses preserve focus, open menus, detail nodes and scroll.
           if (rendered?.node !== node || rendered.signature !== signature) {

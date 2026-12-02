@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 29)
+# Console: leituras persistidas (schema 30)
 
 Estado em 02/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -25,7 +25,8 @@ ativo, SSE e preferência de atualização; não multiplicar cálculo por navega
 | Queue, `/api/transfer-queue` detalhado | Fila agrupada, totais/tempos por wave, workers e histórico | DTO completo em snapshot shadow/opt-in; índices derivados de posição/prazo, células e detalhes por PK; paginação de históricos/saturação e integração final ainda pendentes |
 | Queue, variante operacional | Conta leases por wave; informações incompletas | Sob promoção recebe o DTO rico publicado; sem flag preserva o caminho anterior, sem usá-lo como substituto funcional |
 | Discovery, `/api/discovery-queue`, global/projeto/foco | Histórico crescente e escolha do último job por source | Snapshot de até cinco execuções; foco por PK e vinte entradas de histórico indexadas; shadow/opt-in |
-| Status/atividade, `/api/operations`, `/metrics` | Totais globais, janelas móveis, taxas e estados agregados de objetos/tarefas | Contadores e amostras temporais persistidos; **pendente** |
+| Status/atividade, `/api/operations` | Totais globais/projeto, janelas móveis, taxas e tarefas | DTO persistido opt-in; contadores compartilhados de atividade/tarefas e índice esparso de leases, sem scan de inventário no HTTP |
+| Observabilidade, `/api/observability`, `/metrics` | Falhas recentes, risco, janelas e taxas; inclui agregações crescentes | Consumidores dos mesmos insumos incrementais, mais séries/forecast; **pendente** |
 | Operações em andamento, `/api/active-operations` | Últimos itens RUNNING e eventos, antes obtidos do histórico | Snapshot completo; índice esparso RUNNING limitado a vinte por tipo; shadow/opt-in |
 | Avisos operacionais, `/api/operational-alerts` | Última tarefa por wave, leases e cópias sem progresso | Snapshot global opt-in; contribuição compensável por wave e relógios derivados, sem varrer histórico no GET |
 | Auditorias profundas, `/api/deep-audits` | Carregava todos os objetos de até 25 waves | Contadores compensáveis, extremos e eventos por identidade; shadow/opt-in, sem alterar autorização/execução |
@@ -35,7 +36,7 @@ ativo, SSE e preferência de atualização; não multiplicar cálculo por navega
 | Objetos e eventos paginados | Cursor já presente no inventário/source e eventos; wave ainda tem OFFSET; filtros podem aumentar custo | Páginas indexadas limitadas, sem contagem global obrigatória; revisar índices/cursores |
 | Inventários/manifestos/CSV de eventos/tarefas | Exportações podem materializar conjuntos inteiros em memória | Jobs explícitos, artefatos e retenção; **pendente** |
 | Saúde da VM | Snapshot do timer do host, somente leitura | Manter; não atribuir CPU do controller à console sem medir |
-| SSE/refresh | Eventos de domínio ainda atualizam saúde/métricas legadas | Publicações direcionam somente a família/escopo afetados; painéis promovidos aguardam publicação, reconexão relê os visíveis; saúde/métricas antigas continuam pendentes |
+| SSE/refresh | Eventos de domínio ainda atualizam séries/observabilidade legadas | Publicações direcionam família/escopo; operações promovidas atualizam cards sem a cadeia de saúde/fila, reconexão relê os visíveis; inicialização/manual e demais séries ainda pendentes |
 
 Os limites locais do piloto são 200 entidades/unidade, compartilhadas entre
 outbox e pertencimento de inventário, teto administrativo
@@ -66,6 +67,44 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
 é justo entre scopes; um scope com mudanças pendentes não bloqueia os demais.
 
 ## Contratos e invariantes já implementados
+
+### Operações e atividade — schema 30
+
+- `/api/operations` tem snapshot global/projeto completo: totais de inventário
+  operacional (todas as revisões, como antes), tarefas atuais/históricas, taxas
+  fixas de 15s/300s, disponibilidade de restore, waves com lease e ocupação de
+  workers. Não substitui o inventário gerencial congelado do executivo.
+- Background lê células por source/wave, identidades esparsas de leases e
+  metadados pequenos. Propriedade da wave, do objeto e do projeto durável da
+  fila não são presumidas iguais. Instalação permanece OFF e promoção exige
+  captura ALL, pois o piloto restrito não garante os vínculos cruzados da fila.
+  Preload usa páginas de até 512 identidades, evitando uma ida ao banco para
+  cada source; onze sources vazias/parciais usam uma única consulta às células.
+- GET promovido lê o snapshot e acrescenta somente o envelope barato de disco
+  local e presença anônima (tabela pequena com limpeza no heartbeat). Esses
+  sinais vivos não pertencem à consolidação do inventário e são excluídos da
+  comparação do DTO de domínio; nenhum contador/timestamp de domínio é ignorado.
+  Os checks de disponibilidade fazem seeks limitados a um prazo derivado.
+- Ausência publicada é 503 sem fallback pesado; mudança estrutural mantém o
+  denominador anterior e avisa STALE. Mais de 512 waves com lease simultâneo
+  sinaliza saturação e mantém o último painel completo, não trunca totais.
+  Nenhum limite novo é aplicado à admissão ou execução das transferências.
+- Um heartbeat que não muda números conserva versão, ETag e referência temporal.
+  Expiração de janela ou amostra fresca atualiza os contadores sem navegador.
+  Upgrade 29→30 só reinicia a semeadura dos painéis, sem replay de objetos nem
+  consulta ao backlog no startup.
+- Publicação de operações relê somente cards e snapshot do timer do host. A
+  preparação compartilha cancelamento/contexto; uma resposta antiga de host não
+  reaparece em outro projeto. Idade do mesmo snapshot do host não reconstrói o
+  DOM. Falha preserva os números com aviso único/recuo, sem toast recorrente.
+- Essa integração ainda não retira as leituras antigas de observabilidade,
+  séries diárias e inicialização/manual da cadeia de saúde; essas frentes
+  permanecem explícitas no escopo para substituir seus cálculos e renderização.
+- Validação final focada: **331 aprovados, nenhum ignorado, 174,01s**, Chromium
+  e PostgreSQL habilitados; quatro avisos FastAPI preexistentes. Antes houve
+  duas expectativas novas incorretas (busca limitada de saúde e arredondamento
+  de Mbps) e uma ordem de chamadas SSE ajustada. Só a repetição concluída é
+  evidência verde. Sintaxe dos vinte scripts inline/assets aprovada.
 
 ### Insumos temporais das métricas — schema 29
 
@@ -689,6 +728,10 @@ Roteamento independente e estabilidade de painéis, revisão congelada `4abe672`
 **970 aprovados, nenhum ignorado, 823,80s**, PostgreSQL/Chromium/100 mil
 habilitados. Evidência separada da implementação de alertas do schema 28; não
 constitui aceite da VM ou conclusão das frentes restantes.
+
+Alertas operacionais, revisão congelada `2ff35aa`: **980 aprovados, nenhum
+ignorado, 885,78s**, PostgreSQL/Chromium/100 mil habilitados e quatro avisos
+FastAPI preexistentes. Não representa a suíte completa do schema 29/30 posterior.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,

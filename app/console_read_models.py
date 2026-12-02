@@ -893,6 +893,10 @@ def _store(connection, current, scope, identity, version, payload, *, computed_a
     previous = connection.execute(select(snapshots.c.payload_json, snapshots.c.generation, snapshots.c.contract_version).where(
         snapshots.c.tenant_id == current["tenant_id"], snapshots.c.scope_type == scope,
         snapshots.c.scope_id == identity)).first()
+    if previous and scope == "ui/operations" and previous[1] == current["generation"] and previous[2] == CONTRACT_VERSION:
+        old = json.loads(previous[0])
+        if {key: value for key, value in old.items() if key != "time"} == {key: value for key, value in payload.items() if key != "time"}:
+            return  # A later heartbeat alone must not republish identical metrics.
     if previous and previous[0] == serialized and previous[1] == current["generation"] and previous[2] == CONTRACT_VERSION:
         return  # No timestamp/ETag churn when a duplicate changes nothing.
     values = dict(tenant_id=current["tenant_id"], scope_type=scope, scope_id=identity,
@@ -919,9 +923,9 @@ def _notify_publication(connection, scope, identity, version):
         "waves": ["waves"], "discovery-queue": ["discovery"],
         "source-report": ["sources"], "executive": ["sources"], "deep-audits": ["queue"],
         "active-operations": ["operations"], "transfer-queue": ["queue"],
-        "operational-alerts": ["operations"]}.get(family, ["operations"])
+        "operational-alerts": ["operations"], "operations": ["operations"]}.get(family, ["operations"])
     source_id = identity if family in {"source-summary", "source-report", "waves"} else None
-    project_id = identity if family in {"project-summary", "executive", "discovery-queue", "deep-audits", "active-operations", "transfer-queue"} and identity else None
+    project_id = identity if family in {"project-summary", "executive", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"} and identity else None
     if source_id and "migration_project_id" in {
             column["name"] for column in inspect(connection).get_columns("sources")}:
         project_id = connection.execute(text("SELECT migration_project_id FROM sources WHERE id=:id"),

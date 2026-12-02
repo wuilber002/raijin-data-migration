@@ -7714,9 +7714,17 @@ def console_presence_heartbeat(payload: ConsolePresenceHeartbeat,
 def operations_overview(session: Session = Depends(get_session),
                         project_id: int | None = None) -> dict:
     """Local operational status; deliberately does not contact AWS or OCI."""
+    project = migration_project_or_404(session, project_id) if project_id is not None else None
+    persisted = console_read_panels.read(session, "operations", project_id or 0)
+    if persisted is not None:
+        from app import console_operations_metrics
+        return console_operations_metrics.live_envelope(session, persisted)
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        from app import console_operations_metrics
+        return console_operations_metrics.build(projection, project_id)
     session.execute(select(1))
     settings = runtime_settings(session)
-    project = migration_project_or_404(session, project_id) if project_id is not None else None
     source_scope = Source.migration_project_id == project.id if project else True
     source_ids = select(Source.id).where(source_scope)
     wave_scope = Wave.source_id.in_(source_ids)

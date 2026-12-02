@@ -81,13 +81,16 @@ def test_source_pilot_cannot_publish_queue_drain_counts_for_uncaptured_durable_p
     rm.start_bootstrap(engine, project_id=projects[0]); settle(engine)
     with engine.connect() as connection:
         assert not scopes.covers_reader(connection, "transfer-queue", projects[0])
+        assert not scopes.covers_reader(connection, "operations", projects[0])
         with pytest.raises(rm.ProjectionUnavailable, match="cobertura"):
             rm.published_payload(connection, "ui/transfer-queue", projects[0])
     rm.expand_bootstrap(engine)
     settle(engine)
     with engine.connect() as connection:
         assert scopes.covers_reader(connection, "transfer-queue", projects[0])
+        assert scopes.covers_reader(connection, "operations", projects[0])
         assert rm.published_payload(connection, "ui/transfer-queue", projects[0])["project_id"] == projects[0]
+        assert rm.published_payload(connection, "ui/operations", projects[0])["objects"] == 12
 
 
 def test_capture_excludes_foreign_objects_but_compensates_cross_source_moves(pilot):

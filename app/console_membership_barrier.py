@@ -32,7 +32,7 @@ class MembershipPending(RuntimeError):
 def panel_blocked(connection, tenant, family, identity):
     if family in {"waves", "source-report"}:
         return blocked(connection, tenant, [identity])
-    if family not in {"transfer-queue", "deep-audits"}:
+    if family not in {"transfer-queue", "deep-audits", "operations"}:
         return False
     query = "SELECT id FROM sources"
     if identity:

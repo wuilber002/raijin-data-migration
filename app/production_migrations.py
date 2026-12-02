@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 29
+PRODUCTION_SCHEMA_VERSION = 30
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -40,6 +40,7 @@ MIGRATION_DESCRIPTIONS = {
     27: "Track wave membership changes before publishing exact console denominators",
     28: "Consolidate current task failures and lease deadlines for persisted operational alerts",
     29: "Maintain compensated object activity windows and sparse expiry clocks for console metrics",
+    30: "Publish operational dashboard counters from persisted activity windows and task rollups",
 }
 
 
@@ -531,6 +532,16 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (29, :description, :checksum)"
             ), {"description": MIGRATION_DESCRIPTIONS[29], "checksum": migration_checksum(29, MIGRATION_DESCRIPTIONS[29])})
             revision = 29
+        if revision < 30:
+            from app.console_read_models import state as console_state
+            current = console_state(connection)
+            if current["capture_enabled"]:
+                connection.execute(text("DELETE FROM console_read_panel_bootstrap WHERE tenant_id=:tenant"),
+                    {"tenant": current["tenant_id"]})
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (30, :description, :checksum)"
+            ), {"description": MIGRATION_DESCRIPTIONS[30], "checksum": migration_checksum(30, MIGRATION_DESCRIPTIONS[30])})
+            revision = 30
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

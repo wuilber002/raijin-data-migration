@@ -1759,10 +1759,10 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
       pending.topics=new Set();pending.sourceIds=new Set();pending.projectIds=new Set();pending.fullRefresh=false;
       if(!visibleRelevant)return;
       invalidateCompletedApiReads();
-      if(view==='dashboard'){if(projectRelevant)Promise.all([loadCoreHealth(),loadDaily()]).then(markSynced).catch(()=>{});return}
       const modeContext={projectId:window.raijinSelectedProjectId,sourceId:selectedSource};
       const published=family=>!forceRead&&window.RaijinPublicationRefresh?.published(family,modeContext)===true;
-      if(view==='queue'){if(!projectRelevant)return;const work=[loadCoreHealth(),loadDaily()];if(discovery&&!published('discovery-queue'))work.push(loadDiscoveryQueue());if(queue&&!published('transfer-queue'))work.push(loadTransferQueuePanel({background:!forceRead}));if((tasks||queue)&&!published('deep-audits'))work.push(loadDeepAuditPanel({background:!forceRead}));if((tasks||queue||discovery||topics.has('operations'))&&!published('active-operations'))work.push(window.refreshActiveOperations?.({background:!forceRead}));if(waves||sourcesChanged)work.push(loadFlightBoardAvailability());if(forceRead)work.push(window.raijinRefreshQueueProjectCatalog?.());Promise.all(work).then(markSynced).catch(()=>{});return}
+      if(view==='dashboard'){if(projectRelevant){const work=[];if(!published('operations'))work.push(loadCoreHealth());work.push(loadDaily());Promise.all(work).then(markSynced).catch(()=>{})}return}
+      if(view==='queue'){if(!projectRelevant)return;const work=[];if(!published('operations'))work.push(loadCoreHealth());work.push(loadDaily());if(discovery&&!published('discovery-queue'))work.push(loadDiscoveryQueue());if(queue&&!published('transfer-queue'))work.push(loadTransferQueuePanel({background:!forceRead}));if((tasks||queue)&&!published('deep-audits'))work.push(loadDeepAuditPanel({background:!forceRead}));if((tasks||queue||discovery||topics.has('operations'))&&!published('active-operations'))work.push(window.refreshActiveOperations?.({background:!forceRead}));if(waves||sourcesChanged)work.push(loadFlightBoardAvailability());if(forceRead)work.push(window.raijinRefreshQueueProjectCatalog?.());Promise.all(work).then(markSynced).catch(()=>{});return}
       if(view!=='migrations')return;
       const work=[];
       if(forceRead)work.push(window.raijinRefreshProjectCatalog?.(),window.raijinRefreshProjectSummary?.(),window.raijinRefreshProjectWaves?.());
@@ -3199,6 +3199,7 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
   })();
 </script>
 <script src="/static/active-operations.js"></script>
+<script src="/static/console-operations-panel.js"></script>
 <script src="/static/console-publication-refresh.js"></script>
 <script src="/static/notification-center.js"></script>
 <script src="/static/maintenance-ui.js"></script>

@@ -83,7 +83,7 @@ def install_routing(page):
     page.evaluate("""() => {
       for(const name of ['loadTransferQueuePanel','loadDeepAuditPanel','refreshActiveOperations','loadDiscoveryQueue',
         'loadSources','raijinRefreshProjectCatalog','raijinRefreshQueueProjectCatalog','raijinRefreshProjectSummary',
-        'raijinRefreshProjectWaves','loadSummary','loadWaves','loadHealth','loadCoreHealth','loadDaily','loadTasks','loadEvents','loadFlightBoardAvailability','refreshOperationalMessages'])
+        'raijinRefreshProjectWaves','loadSummary','loadWaves','loadHealth','loadCoreHealth','loadDaily','loadTasks','loadEvents','loadFlightBoardAvailability','refreshOperationalMessages','raijinRefreshOperationsPanel'])
         window[name]=async()=>calls.push(name);
       window.invalidateCompletedApiReads=()=>calls.push('invalidate-all');
       window.EventSource=class {constructor(){window.stream=this;this.listeners={}}addEventListener(type,fn){this.listeners[type]=fn}close(){}emit(data){this.listeners.change({data:JSON.stringify(data)})}};
@@ -143,6 +143,72 @@ def test_global_alert_publication_refreshes_the_ticker_without_fallback_poll_thr
       {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operational-alerts',version:7,migration_project_id:null}
     ],{view:'migrations',projectId:'2',sourceId:'64'})""")
     assert page.evaluate("calls") == ["refreshOperationalMessages"]
+
+
+def test_operations_publication_refreshes_only_selected_project_cards_and_domain_hints_wait(page):
+    install_routing(page)
+    page.evaluate("""() => RaijinPublicationRefresh.refresh([
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',version:7,migration_project_id:2},
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operations',version:8,migration_project_id:3}
+    ],{view:'queue',projectId:'2',sourceId:'64'})""")
+    assert page.evaluate("calls") == ["raijinRefreshOperationsPanel"]
+    assert page.evaluate("RaijinPublicationRefresh.published('operations',{projectId:2})")
+    shell = Path("app/static/index.html").read_text()
+    block = shell.split("/* Server-Sent Events carry only small invalidation hints.", 1)[1].split("</script>", 1)[0]
+    page.add_script_tag(content="/* Server-Sent Events carry only small invalidation hints."+block)
+    page.evaluate("calls.length=0;stream.emit({kind:'OBJECT_UPDATED',topics:['operations'],migration_project_id:2})")
+    page.wait_for_timeout(450)
+    assert "loadCoreHealth" not in page.evaluate("calls")
+    # Reconnect is a resync, not a domain hint: it still refreshes all visible
+    # core data in case a publication was missed while the stream was down.
+    page.evaluate("calls.length=0;stream.emit({kind:'READY_SYNC',topics:['operations']})")
+    page.wait_for_timeout(450)
+    assert "loadCoreHealth" in page.evaluate("calls")
+
+
+def test_operations_reader_prepares_host_snapshot_without_age_only_dom_churn(page):
+    page.evaluate("""() => {
+      $('#test-panel').id='health';
+      window.host={generated_at:'2026-12-02T12:00:00Z',age_seconds:1,resources:{cpu_percent:20}};
+      window.ops={objects:5,console_presence:{active_consoles:1},activity:{}};
+      window.api=async path=>{calls.push(path);return path==='/api/operations'?ops:host};
+      window.renderConsolePresence=()=>{};window.renderActivity=()=>{};window.renderCompactWorkerStatus=()=>{};
+      window.renderPlatformHealthMetrics=data=>{$('#health').innerHTML=`<button>${data.objects}</button>`};
+    }""")
+    script(page, "console-panel-reads.js")
+    script(page, "console-operations-panel.js")
+    page.evaluate("raijinRefreshOperationsPanel()")
+    page.evaluate("$('#health button').dataset.keep='yes';$('#health button').focus();host.age_seconds=2;raijinRefreshOperationsPanel()")
+    assert page.locator("#health button[data-keep=yes]:focus").count() == 1
+    assert page.evaluate("calls") == ["/api/operations", "/api/platform/status"]*2
+    page.evaluate("api=async()=>{throw Error('timeout')};raijinRefreshOperationsPanel()")
+    assert page.locator("#health button").inner_text() == "5"
+    assert page.locator("[data-panel-read-error]").count() == 1
+
+
+def test_operations_preparation_shares_abort_and_rejects_previous_project_host_response(page):
+    page.evaluate("""() => {
+      $('#test-panel').id='health';
+      for(const id of ['activity','workers-status']){const node=document.createElement('div');node.id=id;$('#view-queue').append(node)}
+      window.hostFinishes=[];window.hostSignals=[];
+      window.api=(path,options)=>path==='/api/operations'?Promise.resolve({objects:raijinSelectedProjectId,activity:{}}):
+        new Promise(resolve=>{hostFinishes.push(resolve);hostSignals.push(options.signal)});
+      window.renderConsolePresence=()=>{};window.renderCompactWorkerStatus=()=>{};
+      window.renderPlatformHealthMetrics=data=>$('#health').textContent=data.objects;
+      window.renderActivity=data=>$('#activity').textContent='current';
+    }""")
+    script(page, "console-panel-reads.js")
+    script(page, "console-operations-panel.js")
+    page.evaluate("() => {window.oldRead=raijinRefreshOperationsPanel()}")
+    page.wait_for_function("hostFinishes.length===1")
+    page.evaluate("() => {raijinSelectedProjectId='3';document.dispatchEvent(new CustomEvent('raijin:project-changed'));window.newRead=raijinRefreshOperationsPanel()}")
+    page.wait_for_function("hostFinishes.length===2")
+    assert page.evaluate("hostSignals[0].aborted")
+    assert page.locator("#activity").inner_text() == "Preparando informações…"
+    page.evaluate("hostFinishes[1]({resources:{}});newRead")
+    assert page.locator("#health").inner_text() == "3"
+    page.evaluate("hostFinishes[0]({resources:{}});oldRead")
+    assert page.locator("#health").inner_text() == "3"
 
 
 def test_actual_sse_coalesces_publications_without_refreshing_the_health_chain(page):

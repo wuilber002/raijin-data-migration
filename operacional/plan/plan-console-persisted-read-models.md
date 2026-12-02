@@ -763,3 +763,47 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   Chromium habilitados; quatro avisos FastAPI preexistentes. Primeira rodada
   de 56/72,70s é sobreposta. Regressão congelada do checkpoint anterior
   `2ff35aa` segue separada; não atribuir seu resultado à implementação seguinte.
+
+### Continuidade — Status/atividade persistidos (schema 30)
+
+- `/api/operations` global/projeto usa os mesmos contadores, atividade temporal
+  e heads de tarefas, preservando o DTO completo. Envelope barato de disco e
+  presença continua atual, sem entrar no cálculo do inventário. Promoção requer
+  ALL; pertencimento parcial/saturação mantêm o último painel completo.
+- Heartbeat sem mudança de números não altera versão/data; expiração de janela
+  avança no consumidor. Upgrade só semeia painéis, não revarre objetos. GET
+  ausente devolve preparação/503, sem recontagem ou criação de tarefas/config.
+- Publicação atualiza cards independentemente da cadeia de saúde, com host
+  publicado, abort de contexto e aviso único. Séries diárias, observabilidade,
+  inicialização/manual e demais consumidores ainda precisam migrar seus cálculos.
+- Regressão congelada **do checkpoint anterior `2ff35aa`** concluída: 980
+  aprovados, nenhum ignorado, 885,78s, PostgreSQL/Chromium/100 mil habilitados.
+  Não atribuir esse resultado ao schema 30 ainda em validação.
+- Validação final do schema 30: **331 aprovados, nenhum ignorado, 174,01s**,
+  Chromium/PostgreSQL habilitados, quatro avisos FastAPI preexistentes. Inclui
+  preload em lote (onze sources, uma leitura de células), cobertura ALL,
+  saturação explícita, upgrade sem replay, ausência de agregação de inventário
+  no GET e respostas antigas de projeto/host descartadas. JavaScript e diff
+  validados. As execuções intermediárias com falhas de expectativa não contam
+  como suítes verdes; nenhuma operação na VM/cloud ou promoção de leitor.
+
+### Próxima frente — observabilidade sem histórico recontado
+
+- Reutilizar `latest-task` e atividade para falhas/retries/leases/multipart.
+  Preservar a distinção atual: ticker conta leases sem progresso, enquanto
+  observabilidade conta objetos sem progresso, mesmo sem lease.
+- Eventos recentes exigem contribuição compensável global (inclusive evento
+  sem source), categoria fechada de retry e clock de 24h; não copiar mensagem
+  para o ledger. Recuperação depende da data/estado da última tarefa da wave.
+  Uma mudança desse corte deve reinscrever eventos recentes por identidade em
+  lotes/retomada, com barreira que preserve o último painel até aplicar todos;
+  não recontar o histórico inteiro a cada progresso ou navegador.
+- Forecast global deve usar contadores de bytes/checkpoint e mínimo de expiração
+  em índice derivado esparso; validade de restore não pressupõe vínculo ao pedido
+  quando a definição anterior usava o campo bruto. Avançar riscos/deadlines pelo
+  relógio sem navegador. Variante projetada somente no builder; preflight de
+  admissão/restore continua validando o estado operacional autoritativo.
+- Depois migrar detalhes paginados, sinais de autenticação de `/metrics` e a
+  cadeia de saúde inicial/manual. `loadDaily` é um feed limitado de tarefas e
+  eventos, não uma série de bytes; revisar seeks por projeto vazio/arquivado,
+  não presumir que `LIMIT 8` sozinho impede varrer histórico.
