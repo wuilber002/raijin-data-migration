@@ -49,7 +49,8 @@ def test_source_selector_distinguishes_timeout_from_empty_inventory_and_retries(
     assert "if(document.hidden){scheduleSourceListRetry();return}" in page
     assert "sourceListState='ready'" in page
     assert "if(sourceListState!=='ready'&&!sources.length){renderSourceCombobox();return}" in page
-    assert "await loadRuntime();await loadSources();await Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
+    assert "await loadRuntime();await loadSources();" in page
+    assert "await Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
     assert "refreshAll().catch(error=>say(`Carregamento inicial:" in page
 
 
@@ -956,8 +957,9 @@ def test_intelligent_tiering_probe_shows_job_or_error_inside_permissions_modal()
     assert 'Job #${result.job_id} criado na fila de discovery.' in page
     assert 'id="discovery-queue-lookup"' in page
     assert 'focusedDiscoveryJobId=jobId;closeModal' in page
-    assert "if(controller.signal.aborted||requestedFocus!==focusedDiscoveryJobId||projectId!==String(window.raijinSelectedProjectId||''))return" in page
-    assert 'O job #${requestedFocus} não foi encontrado' in page
+    discovery = (ROOT / "app/static/console-discovery-panel.js").read_text()
+    assert "contextKey: context" in discovery and "focusedDiscoveryJobId" in discovery
+    assert 'O job #${focus} não foi encontrado' in discovery
     assert "Pesquisa #${escape(probe.job_id||'—')} falhou:" in page
     assert 'Tentar pesquisa novamente' in page
 
@@ -1465,7 +1467,8 @@ def test_source_mutation_waits_for_confirmation_without_switching_projects():
 
 def test_source_creation_loads_cached_aws_connections_and_oci_buckets_outside_settings():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert "await loadSources();await Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
+    assert "await loadSources();" in page
+    assert "await Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
     assert "async function openNewSourceModal()" in page
     assert "await Promise.all([loadOciBuckets(),loadAwsConnections()]);editingSource=''" in page
     assert 'ociBuckets.map(b=>`<option value="${escape(b.name)}"></option>`)' in page
@@ -1955,9 +1958,11 @@ def test_aws_settings_put_public_pricing_after_cost_estimation():
 
 def test_running_tasks_are_not_rendered_as_alerts_but_stale_leases_are():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    health = (ROOT / "app/static/console-health-panels.js").read_text()
+    observation = (ROOT / "app/static/console-observability-panel.js").read_text()
     assert "tarefa(s) em execução" not in page
-    assert "tarefa(s) com lease expirado" in page
-    assert "api('/api/observability')" in page
+    assert "tarefa(s) com lease expirado" in health
+    assert "path: '/api/observability'" in observation
 
 
 def test_deep_audit_panel_keeps_terminal_results_visible():
@@ -2203,7 +2208,8 @@ def test_final_report_correlates_link_occupancy_with_active_raijus():
 def test_discovery_queue_renders_at_most_five_items():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
 
-    assert "(await api(`/api/discovery-queue${query}`,{signal:controller.signal})).slice(0,5)" in page
+    discovery = (ROOT / "app/static/console-discovery-panel.js").read_text()
+    assert "rows: rows.slice(0, 5)" in discovery
     assert "data-discovery-queue-link" in page
     assert "Pesquisa Intelligent-Tiering (HeadObject)" in page
 
@@ -2247,15 +2253,17 @@ def test_operational_top_alerts_are_dismissible_without_removing_the_footer_cond
     assert "function renderTopAlerts(alerts)" in page
     assert 'class="alert-dismiss"' in page
     assert "if(!activeKeys.has(key))dismissedTopAlerts.delete(key)" in page
-    assert "updateOperationalMessages(d,p,o)" in page
+    health = (ROOT / "app/static/console-health-panels.js").read_text()
+    assert "window.updateOperationalMessages?.(data, platform, observation)" in health
     assert "renderTopAlerts(alerts)" in page
 
 
 def test_missing_backup_alert_requires_two_consecutive_status_snapshots():
-    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert "consecutiveMissingBackupSnapshots" in page
-    assert "consecutiveMissingBackupSnapshots<2" in page
-    assert "key==='missing-backup'" in page
+    decoder = (ROOT / "app/static/console-host-signals.js").read_text()
+    health = (ROOT / "app/static/console-health-panels.js").read_text()
+    assert "platform.generated_at !== lastSample" in decoder
+    assert "consecutiveMissingBackupSnapshots >= 2" in decoder
+    assert "const missingBackupConfirmed = RaijinHostSignals.backupTracker()" in health
 
 
 def test_public_project_links_use_current_repository_name():
@@ -2353,8 +2361,9 @@ def test_refresh_restores_the_current_view_and_selected_source_without_duplicate
     assert "showView(initialView,{persist:false,scroll:false,load:false})" in page
     assert "const requested=new URLSearchParams(location.search).get('source')||''" in page
     assert "url.searchParams.set('source',selectedSource)" in page
-    assert "await loadSources();await Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
-    assert "else if(view==='migrations'){await Promise.all([loadTasks(),loadEvents()])}" in page
+    assert "await loadSources();" in page
+    assert "await Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
+    assert "if($('#view-migrations')?.classList.contains('active'))await Promise.all([loadTasks(),loadEvents()])" in page
 
 
 def test_selected_project_is_persisted_in_and_restored_from_the_url():
@@ -2428,7 +2437,8 @@ def test_discovery_message_history_opens_outside_the_scrollable_table():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
 
     assert 'id="discovery-history-modal"' in page
-    assert 'class="discovery-queue-table-wrap"' in page
+    discovery = (ROOT / "app/static/console-discovery-panel.js").read_text()
+    assert 'class="discovery-queue-table-wrap"' in discovery
     assert 'data-discovery-history-job="${j.id}"' in page
     assert "openModal('#discovery-history-modal')" in page
     assert ".discovery-queue-table-wrap{max-width:100%;overflow-x:auto}" in page
@@ -2499,14 +2509,17 @@ def test_project_panels_discard_obsolete_reads_after_project_or_filter_change():
 def test_operational_lists_discard_obsolete_project_source_and_filter_reads():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "taskReadController?.abort()" in page
-    assert "discoveryQueueReadController?.abort()" in page
+    reader = (ROOT / "app/static/console-panel-reads.js").read_text()
+    health = (ROOT / "app/static/console-health-panels.js").read_text()
+    discovery = (ROOT / "app/static/console-discovery-panel.js").read_text()
+    assert "active?.controller.abort()" in reader
     assert "eventReadController?.abort()" in page
     assert "state!==$('#task-state').value||projectId!==String(window.raijinSelectedProjectId||'')" in page
-    assert "requestedFocus!==focusedDiscoveryJobId||projectId!==String(window.raijinSelectedProjectId||'')" in page
+    assert "contextKey: context" in discovery and "focusedDiscoveryJobId" in discovery
     assert "sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||'')" in page
-    assert "dailyReadController?.abort()" in page
-    assert "api('/api/tasks?limit=8',{signal:controller.signal})" in page
-    assert "api('/api/events?limit=8',{signal:controller.signal})" in page
+    assert "path: '/api/tasks?limit=8'" in health
+    assert "path: '/api/events?limit=8'" in health
+    assert "{signal: request.controller.signal}" in reader
 
 
 def test_wave_list_shows_persisted_heads_before_expensive_progress_aggregation():

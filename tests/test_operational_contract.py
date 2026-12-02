@@ -3768,7 +3768,9 @@ def test_discovery_queue_renders_execution_checkpoint_and_expandable_errors():
     assert 'class="discovery-messages"' in page
     assert "Abrir histórico completo desta source" in page
     assert "Estado atual" in page
-    assert "Mensagens" in page
+    discovery_panel = Path("app/static/console-discovery-panel.js").read_text(encoding="utf-8")
+    assert '/static/console-discovery-panel.js' in page
+    assert "Mensagens" in discovery_panel and "discoveryMessages(job)" in discovery_panel
 
 
 def test_discovery_queue_returns_only_the_latest_execution_per_source_with_history():

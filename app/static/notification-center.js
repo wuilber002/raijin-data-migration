@@ -87,16 +87,8 @@
     report(Number(button.dataset.waveId)).catch(error => say(`Relatório da wave: ${error.message}`, true));
   });
   document.addEventListener('raijin:project-changed', () => load());
-  const previousLoadHealth = loadHealth;
-  loadHealth = async function () {
-    await previousLoadHealth();
-    if (document.querySelector('#view-dashboard')?.classList.contains('active') && displayedPages <= 1) await load();
+  window.raijinRefreshNotificationCenter = () => {
+    if (document.querySelector('#view-dashboard')?.classList.contains('active') && displayedPages <= 1) return load();
+    return Promise.resolve(false);
   };
-  const previousShowView = showView;
-  showView = function (view, options) {
-    const result = previousShowView(view, options);
-    if (document.querySelector('#view-dashboard')?.classList.contains('active')) load();
-    return result;
-  };
-  if (document.querySelector('#view-dashboard')?.classList.contains('active')) load();
 })();

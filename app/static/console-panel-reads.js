@@ -4,7 +4,7 @@
   const readers = new Set();
   const context = () => JSON.stringify([String(window.raijinSelectedProjectId || ''), window.raijinLocale?.() || 'pt-BR']);
   const create = ({path, target, render, after, prepare = data => data,
-    fingerprint = data => data, visible = () => true, contextKey = context}) => {
+    fingerprint = data => data, visible = () => true, contextKey = context, onError}) => {
     let active = null, rendered = null, failures = 0, retryAt = 0, failedContext = null, errorNote = null;
     const clearError = () => { errorNote?.remove(); errorNote = null; };
     const reset = () => { active?.controller.abort(); active = null; failures = 0; retryAt = 0; };
@@ -24,7 +24,7 @@
       active = request;
       request.promise = (async () => {
         try {
-          const response = await api(path, {signal: request.controller.signal});
+          const response = await api(typeof path === 'function' ? path() : path, {signal: request.controller.signal});
           if (request.controller.signal.aborted || contextKey() !== key || active !== request || !visible()) return false;
           const data = await prepare(response, {signal: request.controller.signal});
           if (request.controller.signal.aborted || contextKey() !== key || active !== request || !visible()) return false;
@@ -32,11 +32,28 @@
           clearError();
           // No-op responses preserve focus, open menus, detail nodes and scroll.
           if (rendered?.node !== node || rendered.signature !== signature) {
-            const details = new Map([...node.querySelectorAll('details[data-task-id]')]
-              .map(item => [item.dataset.taskId, item.open]));
+            const focused = node.contains(document.activeElement) ? document.activeElement : null;
+            const identity = focused ? ['id','data-cancel-discovery-job','data-active-task','data-active-discovery',
+              'data-task-id','data-wave-id','data-source-id','onclick','data-help','name','aria-label']
+              .filter(name => focused.hasAttribute(name)).map(name => [name, focused.getAttribute(name)]) : [];
+            const taskSummary = focused?.tagName === 'SUMMARY' ? focused.closest('details')?.dataset.taskId : null;
+            const detailSummary = focused?.tagName === 'SUMMARY' ? focused.closest('details')?.id : null;
+            const scrollers = [...node.querySelectorAll('.table-wrap,.queue-table-wrap,.discovery-queue-table-wrap,[data-preserve-scroll]')]
+              .map(item => [item.scrollLeft, item.scrollTop]);
+            const detailKey = item => item.dataset.taskId ? 'task:'+item.dataset.taskId : 'id:'+item.id;
+            const details = new Map([...node.querySelectorAll('details[data-task-id],details[id]')]
+              .map(item => [detailKey(item), item.open]));
             render(data);
-            for (const item of node.querySelectorAll('details[data-task-id]'))
-              if (details.has(item.dataset.taskId)) item.open = details.get(item.dataset.taskId);
+            for (const item of node.querySelectorAll('details[data-task-id],details[id]'))
+              if (details.has(detailKey(item))) item.open = details.get(detailKey(item));
+            [...node.querySelectorAll('.table-wrap,.queue-table-wrap,.discovery-queue-table-wrap,[data-preserve-scroll]')].forEach((item,index) => {
+              if (scrollers[index]) [item.scrollLeft,item.scrollTop] = scrollers[index];
+            });
+            if (focused && (identity.length || taskSummary || detailSummary)) {
+              [...node.querySelectorAll(focused.tagName)].find(item => identity.every(([name,value]) => item.getAttribute(name) === value)
+                && (!taskSummary || item.closest('details')?.dataset.taskId === taskSummary)
+                && (!detailSummary || item.closest('details')?.id === detailSummary))?.focus({preventScroll:true});
+            }
             rendered = {node, signature, key};
           }
           failures = 0; retryAt = 0; failedContext = null;
@@ -53,6 +70,7 @@
           errorNote.textContent = window.raijinLocale?.() === 'en-US'
             ? `Update unavailable; previous data retained. ${error.message}`
             : `Atualização indisponível; dados anteriores preservados. ${error.message}`;
+          onError?.(error);
           return false;
         } finally { if (active === request) active = null; }
       })();

@@ -1,0 +1,244 @@
+"""Independent initial/manual reads, host unknowns and stable health UX."""
+
+import os
+import mimetypes
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import pytest
+
+from test_console_panel_reads_browser import page, script
+
+pytestmark = pytest.mark.skipif(os.getenv("RAIJIN_TEST_BROWSER") != "1", reason="Opt-in Chromium tests")
+
+
+def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_catalog(health):
+    """Load the actual HTML and every asset, not extracted loader functions."""
+    data = health.evaluate("({ops,host,obs})")
+    errors, catalog_requests, unknown = [], [], []
+    health.on("pageerror", lambda error: errors.append(str(error)))
+    root = Path("app/static").resolve()
+
+    def route_request(route):
+        path = urlsplit(route.request.url).path
+        if path == "/":
+            route.fulfill(content_type="text/html", body=(root / "index.html").read_text())
+        elif path.startswith("/static/"):
+            asset = (root / path.removeprefix("/static/")).resolve()
+            assert asset.is_relative_to(root)
+            if asset.is_file():
+                route.fulfill(path=str(asset), content_type=mimetypes.guess_type(asset)[0] or "application/octet-stream")
+            else:
+                route.fulfill(status=404)
+        elif path == "/api/sources":
+            # Keep the catalog in flight for the entire assertion: cards must
+            # initialize even if the user has millions of inventory entries.
+            catalog_requests.append(route)
+        elif path == "/api/stream/operations":
+            route.fulfill(content_type="text/event-stream", body=": isolated smoke test\n\n")
+        else:
+            payload = {
+                "/api/operations": data["ops"], "/api/platform/status": data["host"],
+                "/api/observability": data["obs"], "/api/events": [], "/api/tasks": [],
+                "/api/maintenance": {"active": False, "state": "NORMAL"},
+                "/api/migration-projects": [], "/api/operational-alerts": {"items": []},
+                "/api/active-operations": {"items": [], "limit_per_kind": 20},
+                "/api/discovery-queue": [], "/api/deep-audits": [],
+                "/api/flight-board/availability": {"available": False},
+                "/api/console-presence/heartbeat": {"active_consoles": 1, "sessions": []},
+                "/api/activity-refresh-settings": {"enabled": False, "interval_seconds": 30},
+            }.get(path)
+            if payload is None:
+                unknown.append(path)
+                route.fulfill(status=503, json={"detail": "Unconfigured smoke-test endpoint"})
+            else:
+                route.fulfill(json=payload)
+
+    health.route("http://raijin.test/**", route_request)
+    health.goto("http://raijin.test/?view=dashboard", wait_until="domcontentloaded")
+    health.wait_for_function("document.querySelectorAll('#health .metric').length===7")
+    health.wait_for_function("document.querySelectorAll('#services .service').length===9")
+    assert health.locator("#health").inner_text().find("5") >= 0
+    assert health.locator("#workers-status").inner_text().find("5") >= 0
+    assert len(catalog_requests) == 1
+    assert not errors
+    assert not unknown
+    for pending in catalog_requests:
+        pending.abort()
+
+
+def test_backup_alert_counts_host_samples_and_footer_is_kept_current(health):
+    health.evaluate("""() => {
+      window.footerReads=[];window.updateOperationalMessages=(...data)=>footerReads.push(data);
+      host.last_postgres_backup=null;
+      return RaijinHealthPanels.refreshCore();
+    }""")
+    assert health.locator('[data-alert-key="missing-backup"]').count() == 0
+    health.evaluate("ops.objects++;RaijinHealthPanels.refreshCore()")
+    assert health.locator('[data-alert-key="missing-backup"]').count() == 0
+    health.evaluate("host.age_seconds++;RaijinHealthPanels.refreshHost()")
+    assert health.locator('[data-alert-key="missing-backup"]').count() == 0
+    health.evaluate("host.generated_at='2026-12-02T12:01:00Z';RaijinHealthPanels.refreshHost()")
+    assert health.locator('[data-alert-key="missing-backup"]').count() == 1
+    assert health.evaluate("footerReads.at(-1)[0].objects") == 6
+    health.evaluate("host.generated_at='2026-12-02T12:02:00Z';host.last_postgres_backup={};RaijinHealthPanels.refreshHost()")
+    assert health.locator('[data-alert-key="missing-backup"]').count() == 0
+    health.evaluate("host.generated_at='2026-12-02T12:03:00Z';host.last_postgres_backup=null;RaijinHealthPanels.refreshHost()")
+    assert health.locator('[data-alert-key="missing-backup"]').count() == 0
+
+
+@pytest.fixture
+def health(page):
+    page.evaluate("""() => {
+      $('#test-panel').id='health';
+      for(const id of ['activity','workers-status','services','observability','daily-queue','daily-events','alerts','active-transfers']) {
+        const node=document.createElement('div');node.id=id;node.textContent='Preparing';$('#view-queue').append(node);
+      }
+      window.fmt=value=>String(value);window.bytes=value=>`${Math.round(Number(value)/1024)} KiB`;
+      window.duration=value=>`${value}s`;window.escape=value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
+      window.serviceLabel=name=>name;window.serviceHelp=name=>`Help ${name}`;window.serviceClass=state=>state==='active'?'good':'bad';
+      window.raikouServiceTag=name=>`<span class="service-role-tag">${name}</span>`;
+      window.backupHeadroomAlert=platform=>platform.risk||null;
+      window.renderTopAlerts=rows=>$('#alerts').innerHTML=rows.map(([key,tone,message])=>`<p data-alert-key="${key}">${message}</p>`).join('');
+      window.renderConsolePresence=()=>{};
+      window.renderPlatformHealthMetrics=data=>$('#health').innerHTML=`<button id="health-value">${data.objects}</button>`;
+      window.renderObservability=data=>$('#observability').innerHTML=`<button>${data.tasks.failed}</button>`;
+      window.ops={time:'first',sources:1,objects:5,bytes:1024,disk:{free:2**40},console_presence:{active_consoles:1},
+        tasks:{READY:0,RUNNING:0,ACTIONABLE_FAILED:0},activity:{transfer_live_window_seconds:15,transfer_live_mbps:2,transfer_mbps:1,
+          transferred_per_minute:2,transferred_per_hour:120,restore_available_total:1,restore_requested_total:2,transfer_limit_mbps:50},
+        workers:{raiju:{active:5,busy:2},raikou:{roles:{restore:{busy:1},discovery:{busy:0},audit:{busy:0}}}}};
+      window.host={available:true,generated_at:'2026-12-02T12:00:00Z',age_seconds:1,
+        services:Object.fromEntries(['raikou_shin_worker','raikou_sei_worker','raikou_ko_worker','raikou_kai_worker',
+          'transfer_worker','postgres_container','app_container','postgres_backup_timer','platform_status_timer'].map(name=>[name,'active'])),
+        resources:{cpu_percent:20,cpu_count:16,memory_total_bytes:1024,memory_used_bytes:512,memory_percent:50},
+        last_postgres_backup:{modified_at:'2026-12-02T11:00:00Z',size_bytes:1000},
+        postgres_backup_inventory:{items:[{name:'backup-one',reason:'daily',modified_at:'2026-12-02T11:00:00Z',size_bytes:1000,format_ok:true}],count:1,total_bytes:1000,update_count:0}};
+      window.obs={tasks:{failed:0,retrying:0,repeated_failures:0,stale_leases:0},
+        transfers:{active_multipart_checkpoints:0,stalled:0},events:{failures_last_24h:0},
+        planning:{restore_submission_deadline_missed:0},restore_expiry:{at_risk:0,waves:[]},disk:{free_bytes:2**40,used_percent:20}};
+      window.api=async path=>{calls.push(path);if(path==='/api/operations')return ops;if(path==='/api/platform/status')return host;
+        if(path==='/api/observability')return obs;if(path.startsWith('/api/tasks')||path.startsWith('/api/events'))return [];throw Error('unexpected '+path)};
+      for(const name of ['loadTransferQueuePanel','loadDeepAuditPanel','refreshActiveOperations','loadDiscoveryQueue'])window[name]=async()=>true;
+    }""")
+    shell = Path("app/static/index.html").read_text()
+    worker = "function workerState("+shell.split("function workerState(", 1)[1].split("function renderWorkerStatus(", 1)[0]
+    compact = "function renderCompactWorkerStatus("+shell.split("function renderCompactWorkerStatus(", 1)[1].split("\n", 1)[0]
+    backup = "function postgresBackupInventoryMarkup("+shell.split("function postgresBackupInventoryMarkup(", 1)[1].split("\nfunction money(", 1)[0]
+    page.add_script_tag(content=worker+compact+backup)
+    page.add_style_tag(content="#services .table-wrap{width:100px;overflow:auto}#services table{width:1000px}")
+    for name in ("console-panel-reads.js", "console-host-signals.js", "console-health-panels.js", "console-operations-panel.js", "console-observability-panel.js"):
+        script(page, name)
+    return page
+
+
+def test_domain_cards_do_not_wait_for_slow_host(health):
+    health.evaluate("""() => {
+      const base=api;window.api=(path,options)=>path==='/api/platform/status'?new Promise(resolve=>window.finishHost=resolve):base(path,options);
+      window.pending=RaijinHealthPanels.refreshCore();
+    }""")
+    health.wait_for_function("$('#health').textContent==='5' && $('#observability button')")
+    assert health.locator("#activity .activity-primary-value").nth(0).inner_text() == "—"
+    assert health.locator("#activity .activity-primary-value").nth(2).inner_text() == "2"
+    health.evaluate("finishHost(host);pending")
+    assert health.locator("#services .service").count() == 9
+    assert health.locator("#activity .activity-primary-value").nth(0).inner_text() == "20"
+    assert health.locator("#workers-status .worker-primary-value").last.inner_text() == "5"
+
+
+def test_host_and_cpu_do_not_wait_for_slow_domain_and_unknown_is_not_zero(health):
+    health.evaluate("""() => {
+      const base=api;window.api=(path,options)=>path==='/api/operations'?new Promise(resolve=>window.finishOps=resolve):base(path,options);
+      window.pending=RaijinHealthPanels.refreshCore();
+    }""")
+    health.wait_for_function("$('#services .service')!==null")
+    assert health.locator("#activity .activity-primary-value").nth(0).inner_text() == "20"
+    assert health.locator("#activity .activity-primary-value").nth(2).inner_text() == "—"
+    assert health.locator("#workers-status .worker-primary-value").last.inner_text() == "—"
+    assert health.locator("#postgres-backup-inventory").count() == 1
+    health.evaluate("finishOps(ops);pending")
+    assert health.locator("#health").inner_text() == "5"
+
+
+def test_noop_preserves_dom_and_only_changed_activity_repaints(health):
+    health.evaluate("RaijinHealthPanels.refreshCore()")
+    health.evaluate("$('#health-value').dataset.keep='yes';$('#health-value').focus();ops.activity.transfer_live_mbps=9;raijinRefreshOperationsPanel()")
+    assert health.locator("#health-value[data-keep=yes]:focus").count() == 1
+    assert health.locator("#activity .activity-primary-value").nth(2).inner_text() == "9"
+    health.evaluate("$('#postgres-backup-inventory').open=true;$('#postgres-backup-inventory summary').focus();$('#services .service').dataset.keep='yes';host.age_seconds=2;RaijinHealthPanels.refreshHost()")
+    assert health.locator("#services .service[data-keep=yes]").count() == 1
+    health.evaluate("host.generated_at='2026-12-02T12:01:00Z';RaijinHealthPanels.refreshHost()")
+    assert health.locator("#postgres-backup-inventory").evaluate("node=>node.open")
+    assert health.locator("#postgres-backup-inventory summary:focus").count() == 1
+    assert "backup-one" in health.locator("#postgres-backup-inventory").inner_text()
+
+
+def test_project_change_rejects_old_domain_but_keeps_global_host_read(health):
+    health.evaluate("RaijinHealthPanels.refreshCore()")
+    health.evaluate("""() => {
+      window.opsFinishes=[];window.opsSignals=[];window.hostSignals=[];
+      const base=api;window.api=(path,options)=>path==='/api/operations'?new Promise(resolve=>{opsFinishes.push(resolve);opsSignals.push(options.signal)}):
+        path==='/api/platform/status'?new Promise(resolve=>{window.finishHost=resolve;hostSignals.push(options.signal)}):base(path,options);
+      window.oldRead=RaijinHealthPanels.refreshCore();
+    }""")
+    health.wait_for_function("opsFinishes.length===1 && hostSignals.length===1")
+    health.evaluate("() => {raijinSelectedProjectId='3';document.dispatchEvent(new CustomEvent('raijin:project-changed'));window.newRead=RaijinHealthPanels.refreshCore()}")
+    health.wait_for_function("opsFinishes.length===2")
+    assert health.evaluate("opsSignals[0].aborted && !hostSignals[0].aborted && hostSignals.length===1")
+    health.evaluate("opsFinishes[1]({...ops,objects:3});finishHost(host);newRead")
+    health.evaluate("opsFinishes[0]({...ops,objects:2});oldRead")
+    assert health.locator("#health").inner_text() == "3"
+    assert health.locator("#activity .activity-primary-value").nth(0).inner_text() == "20"
+
+
+def test_return_to_same_project_after_failed_other_project_does_not_leave_placeholder(health):
+    health.evaluate("RaijinHealthPanels.refreshCore()")
+    health.evaluate("""() => {
+      window.originalApi=api;raijinSelectedProjectId='3';document.dispatchEvent(new CustomEvent('raijin:project-changed'));
+      window.api=async path=>{if(path==='/api/operations')throw Error('timeout');return originalApi(path)};
+      return RaijinHealthPanels.refreshCore();
+    }""")
+    assert health.locator("#health").inner_text() == "Preparando informações…"
+    health.evaluate("raijinSelectedProjectId='2';document.dispatchEvent(new CustomEvent('raijin:project-changed'));api=originalApi;RaijinHealthPanels.refreshCore()")
+    assert health.locator("#health-value").inner_text() == "5"
+
+
+def test_failures_keep_previous_data_and_single_notices_with_backoff(health):
+    health.evaluate("RaijinHealthPanels.refreshCore()")
+    health.evaluate("api=async path=>{calls.push(path);throw Error('timeout')};RaijinHealthPanels.refreshCore()")
+    health.evaluate("window.before=calls.length;RaijinHealthPanels.refreshCore({background:true})")
+    health.evaluate("RaijinHealthPanels.refreshCore({background:true})")
+    assert health.evaluate("calls.length===before")
+    assert health.locator("[data-panel-read-error]").count() == 3
+    assert health.locator("#health-value").inner_text() == "5"
+    assert health.locator("#services .service").count() == 9
+    assert health.locator("[data-alert-key=platform-unavailable]").count() == 1
+
+
+def test_initial_health_does_not_wait_for_source_catalog(health):
+    shell = Path("app/static/index.html").read_text()
+    block = "async function refreshAll("+shell.split("async function refreshAll(", 1)[1].split("\nlet activityRefreshTimer", 1)[0]
+    health.add_script_tag(content=block)
+    health.evaluate("""() => {
+      window.loadRuntime=async()=>{};window.loadSources=()=>new Promise(resolve=>window.finishCatalog=resolve);
+      for(const name of ['loadSettings','loadOciBuckets','loadAwsConnections','selectSource','loadTasks','loadEvents'])window[name]=async()=>{};
+      window.loadHealth=options=>RaijinHealthPanels.refresh(options);window.loadDaily=options=>RaijinHealthPanels.refreshDaily(options);
+      const select=document.createElement('select');select.id='source-select';document.body.append(select);
+      window.pending=refreshAll();
+    }""")
+    health.wait_for_function("$('#health-value')?.textContent==='5' && typeof finishCatalog==='function'")
+    health.evaluate("finishCatalog();pending")
+
+
+def test_unavailable_host_with_null_resources_displays_unknown_workers(health):
+    health.evaluate("host={...host,available:false,resources:{cpu_percent:null}};RaijinHealthPanels.refreshCore()")
+    assert health.locator("#activity .activity-primary-value").nth(0).inner_text() == "—"
+    assert set(health.locator("#workers-status .worker-primary-value").all_inner_texts()) == {"—"}
+    assert "indisponível" in health.locator("#services").inner_text()
+
+
+def test_malformed_host_snapshot_keeps_last_complete_services_and_backup_inventory(health):
+    health.evaluate("RaijinHealthPanels.refreshCore()")
+    health.evaluate("host={available:true,services:[],resources:{cpu_percent:0}};RaijinHealthPanels.refreshHost()")
+    assert health.locator("#services .service").count() == 9
+    assert health.locator("#postgres-backup-inventory").count() == 1
+    assert health.locator("[data-panel-read-error='#services']").count() == 1

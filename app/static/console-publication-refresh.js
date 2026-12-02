@@ -76,7 +76,7 @@
       operations: () => window.raijinRefreshOperationsPanel?.({background: true}),
       observability: () => window.raijinRefreshObservabilityPanel?.({background: true}),
       transfer: () => loadTransferQueuePanel({background: true}), audits: () => loadDeepAuditPanel({background: true}),
-      active: () => window.refreshActiveOperations?.({background: true}), discovery: () => loadDiscoveryQueue(),
+      active: () => window.refreshActiveOperations?.({background: true}), discovery: () => loadDiscoveryQueue(null, {background: true}),
       sources: () => loadSources(), projects: () => window.raijinRefreshProjectCatalog?.(),
       'queue-projects': () => window.raijinRefreshQueueProjectCatalog?.(),
       'project-summary': () => window.raijinRefreshProjectSummary?.(), 'project-waves': () => window.raijinRefreshProjectWaves?.(),

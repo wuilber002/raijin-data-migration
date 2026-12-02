@@ -41,7 +41,7 @@ ativo, SSE e preferência de atualização; não multiplicar cálculo por navega
 | Saúde da VM | Snapshot do timer do host, somente leitura | Manter; não atribuir CPU do controller à console sem medir |
 | Catálogos de buckets OCI e secrets AWS | GET lê cache cadastrado; chamadas cloud são POST `/refresh` explícito | Preservar a separação já existente; revisar somente ordenação/paginação e ausência de efeitos colaterais |
 | Tarifas cadastradas `/cost-pricing`, lista global | GET de tarifa pode criar registro e commit; cálculo pode buscar preço público | Eliminar seed/escrita do GET e publicar insumos de preço versionados com os demais custos; **pendente** |
-| SSE/refresh | Eventos de domínio ainda atualizam séries/observabilidade legadas | Publicações direcionam família/escopo; operações promovidas atualizam cards sem a cadeia de saúde/fila, reconexão relê os visíveis; inicialização/manual e demais séries ainda pendentes |
+| SSE/refresh | Eventos de domínio ainda atualizam séries/observabilidade legadas | Publicações direcionam família/escopo; inicialização/manual e saúde usam leitores independentes, reconexão relê os visíveis; históricos, notificações e demais séries ainda pendentes |
 
 Os limites locais do piloto são 200 entidades/unidade, compartilhadas entre
 outbox e pertencimento de inventário, teto administrativo
@@ -72,6 +72,42 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
 é justo entre scopes; um scope com mudanças pendentes não bloqueia os demais.
 
 ## Contratos e invariantes já implementados
+
+### Inicialização progressiva e estabilidade da saúde
+
+- Removida a cadeia de wrappers de `loadHealth`: um coordenador dispara operações,
+  observabilidade, estado publicado pelo timer do host e painéis visíveis sem
+  dependência entre as respostas. O catálogo não bloqueia os cards. O bootstrap
+  começa somente depois de instalar todos os módulos; navegar na Queue não
+  consulta resumo/inventário de uma source oculta.
+- CPU/memória vêm da amostra do host; taxas/restores vêm do snapshot de operações.
+  Os seis cards e suas unidades/ajudas são preservados. Ausência, serviço com
+  estado desconhecido e amostra malformada não viram zero nem serviço parado.
+  Falha de um painel conserva os demais e a última informação válida, com aviso
+  inline único e recuo exponencial, sem repetir toast a cada polling.
+- Host é global, compartilhado entre projetos; domínio é isolado/cancelável por
+  projeto. Resposta tardia não troca o projeto visível. Mesmo payload não
+  reconstrói DOM; alterações de taxas não refazem saúde. Foco por identidade,
+  detalhes abertos e rolagem interna são preservados em atualizações legítimas.
+  Nenhum botão de cancelamento é focado por posição após outro job desaparecer.
+- Discovery mantém os nove campos, histórico, checkpoint/ETA, cancelamento e
+  foco no job escolhido, com rolagem inicial única. Cada painel tem seu próprio
+  leitor/recuo. Feed diário de tarefas/eventos usa leitores independentes, mas
+  seus filtros/índices no backend e a central de notificações ainda são frentes
+  separadas: `LIMIT` sozinho não comprova custo limitado.
+- Inventário completo de backups, retenção/headroom, datas e serviços continuam
+  disponíveis. Apenas a idade da mesma amostra não reconstrói esse inventário.
+- Confirmação de backup ausente conta duas amostras distintas do timer, não
+  chamadas de renderização. Releitura da mesma amostra não cria um falso alerta;
+  a primeira amostra de backup conhecido reinicia a confirmação. Rodapé continua
+  recebendo os sinais já carregados, independentemente de dispensar o aviso superior.
+- Evidência local final: **569 testes aprovados, nenhum ignorado, 85,03s**, incluindo
+  PostgreSQL/Chromium, contratos, autenticação e manutenção. Inclui smoke da
+  página completa, ordem real dos assets e catálogo mantido em voo.
+  Sintaxe dos vinte scripts inline e assets validada; quatro avisos FastAPI
+  preexistentes. Contratos estáticos antigos foram atualizados para conferir os
+  módulos externos; comportamento de cancelamento/isolamento é testado no browser.
+  Não representa aceite da VM nem conclusão dos demais leitores.
 
 ### Indicadores privados de segurança — schema 33
 
@@ -208,13 +244,12 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
   Expiração de janela ou amostra fresca atualiza os contadores sem navegador.
   Upgrade 29→30 só reinicia a semeadura dos painéis, sem replay de objetos nem
   consulta ao backlog no startup.
-- Publicação de operações relê somente cards e snapshot do timer do host. A
-  preparação compartilha cancelamento/contexto; uma resposta antiga de host não
-  reaparece em outro projeto. Idade do mesmo snapshot do host não reconstrói o
+- Publicação de operações relê somente cards; o timer do host tem leitura
+  independente e global, sem depender do projeto. Idade do mesmo snapshot não reconstrói o
   DOM. Falha preserva os números com aviso único/recuo, sem toast recorrente.
 - A integração do schema 32 acrescenta o consumidor independente de observabilidade.
-  O feed diário de tarefas/eventos e a cadeia de inicialização/manual continuam
-  explícitos no escopo para substituir seus cálculos e renderização.
+  Inicialização/manual e renderização diária foram separadas posteriormente;
+  consultas do feed de tarefas/eventos continuam no escopo de revisão de índices.
 - Validação final focada: **331 aprovados, nenhum ignorado, 174,01s**, Chromium
   e PostgreSQL habilitados; quatro avisos FastAPI preexistentes. Antes houve
   duas expectativas novas incorretas (busca limitada de saúde e arredondamento
@@ -863,6 +898,10 @@ preexistentes. Não é evidência da integração posterior de observabilidade/s
 Observabilidade, revisão congelada `75cbd0a`: **1066 aprovados, nenhum ignorado,
 809,20s**, PostgreSQL/Chromium/100 mil habilitados e quatro avisos FastAPI
 preexistentes. Essa execução não inclui os indicadores de segurança do schema 33.
+
+Segurança, revisão congelada `82a0794`: **1090 aprovados, nenhum ignorado,
+758,22s**, PostgreSQL/Chromium/100 mil habilitados, quatro avisos FastAPI
+preexistentes. Execução distinta da refatoração posterior da inicialização/UI.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,

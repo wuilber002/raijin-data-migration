@@ -20,7 +20,10 @@
       if (focused) [...root.querySelectorAll('button[onclick]')]
         .find(button => button.getAttribute('onclick') === focused)?.focus({preventScroll: true});
       window.OperationalShell?.enhanceCards({root});
+      window.RaijinHealthPanels.acceptObservation(data);
     },
+    after: () => window.RaijinHealthPanels.recovered('observability'),
+    onError: () => window.RaijinHealthPanels.failed('observability'),
   });
   window.raijinRefreshObservabilityPanel = options => reader.load(options);
 })();

@@ -166,7 +166,7 @@ def test_operations_publication_refreshes_only_selected_project_cards_and_domain
     assert "loadCoreHealth" in page.evaluate("calls")
 
 
-def test_operations_reader_prepares_host_snapshot_without_age_only_dom_churn(page):
+def test_operations_reader_is_independent_from_host_and_skips_time_only_dom_churn(page):
     page.evaluate("""() => {
       $('#test-panel').id='health';
       window.host={generated_at:'2026-12-02T12:00:00Z',age_seconds:1,resources:{cpu_percent:20}};
@@ -174,13 +174,14 @@ def test_operations_reader_prepares_host_snapshot_without_age_only_dom_churn(pag
       window.api=async path=>{calls.push(path);return path==='/api/operations'?ops:host};
       window.renderConsolePresence=()=>{};window.renderActivity=()=>{};window.renderCompactWorkerStatus=()=>{};
       window.renderPlatformHealthMetrics=data=>{$('#health').innerHTML=`<button>${data.objects}</button>`};
+      window.RaijinHealthPanels={acceptOperations:data=>renderPlatformHealthMetrics(data),recovered:()=>{},failed:()=>{}};
     }""")
     script(page, "console-panel-reads.js")
     script(page, "console-operations-panel.js")
     page.evaluate("raijinRefreshOperationsPanel()")
     page.evaluate("$('#health button').dataset.keep='yes';$('#health button').focus();host.age_seconds=2;raijinRefreshOperationsPanel()")
     assert page.locator("#health button[data-keep=yes]:focus").count() == 1
-    assert page.evaluate("calls") == ["/api/operations", "/api/platform/status"]*2
+    assert page.evaluate("calls") == ["/api/operations"]*2
     page.evaluate("api=async()=>{throw Error('timeout')};raijinRefreshOperationsPanel()")
     assert page.locator("#health button").inner_text() == "5"
     assert page.locator("[data-panel-read-error]").count() == 1
@@ -210,6 +211,7 @@ def test_observability_reader_preserves_focus_details_and_global_read_across_pro
       window.bytes=value=>`${value} B`;
       window.api=async()=>value;
       window.renderObservability=data=>$('#observability').innerHTML=`<button onclick="showObservabilityDetails('failed_tasks')">${data.tasks.failed}</button>`;
+      window.RaijinHealthPanels={acceptObservation:()=>{},recovered:()=>{},failed:()=>{}};
     }""")
     script(page, "console-panel-reads.js")
     script(page, "console-observability-panel.js")
@@ -234,28 +236,29 @@ def test_observability_reader_preserves_focus_details_and_global_read_across_pro
     assert page.locator("#observability button").inner_text() == "3"
 
 
-def test_operations_preparation_shares_abort_and_rejects_previous_project_host_response(page):
+def test_operations_reader_aborts_and_rejects_previous_project_response(page):
     page.evaluate("""() => {
       $('#test-panel').id='health';
       for(const id of ['activity','workers-status']){const node=document.createElement('div');node.id=id;$('#view-queue').append(node)}
-      window.hostFinishes=[];window.hostSignals=[];
-      window.api=(path,options)=>path==='/api/operations'?Promise.resolve({objects:raijinSelectedProjectId,activity:{}}):
-        new Promise(resolve=>{hostFinishes.push(resolve);hostSignals.push(options.signal)});
+      window.finishes=[];window.signals=[];window.api=async()=>({objects:raijinSelectedProjectId});
       window.renderConsolePresence=()=>{};window.renderCompactWorkerStatus=()=>{};
       window.renderPlatformHealthMetrics=data=>$('#health').textContent=data.objects;
       window.renderActivity=data=>$('#activity').textContent='current';
+      window.RaijinHealthPanels={acceptOperations:data=>renderPlatformHealthMetrics(data),recovered:()=>{},failed:()=>{}};
     }""")
     script(page, "console-panel-reads.js")
     script(page, "console-operations-panel.js")
+    page.evaluate("raijinRefreshOperationsPanel()")
+    page.evaluate("() => {api=(_path,options)=>new Promise(resolve=>{finishes.push(resolve);signals.push(options.signal)})}")
     page.evaluate("() => {window.oldRead=raijinRefreshOperationsPanel()}")
-    page.wait_for_function("hostFinishes.length===1")
+    page.wait_for_function("finishes.length===1")
     page.evaluate("() => {raijinSelectedProjectId='3';document.dispatchEvent(new CustomEvent('raijin:project-changed'));window.newRead=raijinRefreshOperationsPanel()}")
-    page.wait_for_function("hostFinishes.length===2")
-    assert page.evaluate("hostSignals[0].aborted")
-    assert page.locator("#activity").inner_text() == "Preparando informações…"
-    page.evaluate("hostFinishes[1]({resources:{}});newRead")
+    page.wait_for_function("finishes.length===2")
+    assert page.evaluate("signals[0].aborted")
+    assert page.locator("#health").inner_text() == "Preparando informações…"
+    page.evaluate("finishes[1]({objects:3});newRead")
     assert page.locator("#health").inner_text() == "3"
-    page.evaluate("hostFinishes[0]({resources:{}});oldRead")
+    page.evaluate("finishes[0]({objects:2});oldRead")
     assert page.locator("#health").inner_text() == "3"
 
 

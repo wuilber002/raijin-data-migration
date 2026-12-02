@@ -457,14 +457,15 @@ Questões restantes / próxima revisão:
   frente atual e bloqueios. Separar implementação local, publicação e aceite
   operacional; não apresentar conclusão parcial como prontidão da VM.
 - Percentual é estimativa técnica do escopo inteiro, não razão de testes verdes
-  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 50%** do primeiro
+  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 55%** do primeiro
   plano; automação CSV/PAR ainda não iniciada. Sem prazo confiável, informar a
   incerteza explicitamente em vez de inventar um horário.
 - Conferir o tempo acumulado da tarefa interna durante a execução e ao retomar
-  contexto. Referência do último informe: `timeUsedSeconds=16803`, observado
-  em `2026-12-02T19:48:44Z`; próximo checkpoint em aproximadamente `22203`
-  segundos acumulados. Tempo restante comunicado: várias horas, sem faixa
-  confiável ainda, principalmente por relatórios/custos/exportações grandes.
+  contexto. Referência do último informe: `timeUsedSeconds=22231`, observado
+  em `2026-12-02T21:21:42Z`; próximo checkpoint em aproximadamente `27631`
+  segundos acumulados. Tempo restante comunicado: **8–16 horas de trabalho local,
+  baixa confiança**, sem incluir espera por janela/aceite da VM. Relatórios,
+  custos, exportações grandes e reconstrução integral concentram a incerteza.
   Atualizar a referência após enviar cada resumo.
 - Nenhum agendamento externo foi criado: a sessão não oferece a ferramenta
   nativa de automações. A cadência vale enquanto a tarefa estiver executando,
@@ -920,6 +921,20 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
 - Regressão congelada **anterior**, `75cbd0a`/schema 32: **1066 aprovados, nenhum
   ignorado, 809,20s**, PostgreSQL/Chromium/100 mil habilitados. Não atribuir esta
   execução à segurança do schema 33 nem ao aceite completo da ferramenta.
-- Frentes seguintes ainda em aberto: cadeia de saúde inicial/manual e sinais
-  desconhecidos de host, detalhes/cursores (inclusive segurança), relatórios,
-  séries/custos/artefatos, reconstrução integral e gates da VM. Cron/PAR não iniciado.
+- Continuação da UI: removida a cadeia de saúde inicial/manual. Operações,
+  observabilidade, host e discovery são independentes; catálogo lento não impede
+  cards. Sem informação do host, mostrar desconhecido, não zero/parado. DOM
+  idêntico, foco por identidade, detalhes de backup/discovery e rolagem ficam
+  preservados; falhas retêm dados, com aviso único/recuo por painel.
+- Testes focados finais dessa integração: **569 aprovados, nenhum ignorado, 85,03s**,
+  PostgreSQL/Chromium habilitados. Inclui smoke da página completa, que verifica
+  assets/bootstrap real com catálogo deliberadamente pendente. Sintaxe de 20
+  scripts inline e assets válida. Alerta de backup exige duas amostras distintas
+  do host, não dois renders; rodapé preservado. Não é regressão integral nem
+  aceite da VM. Quatro avisos FastAPI preexistentes.
+- Regressão congelada da segurança `82a0794`: **1090 aprovados, nenhum ignorado,
+  758,22s**, PostgreSQL/Chromium/100 mil habilitados. Não atribuir a execução à UI
+  posterior; grupos focados sobrepostos não se somam ao total.
+- Frentes seguintes ainda em aberto: feeds/detalhes/cursores (inclusive segurança)
+  e central de notificações, relatórios, séries/custos/artefatos, reconstrução
+  integral e gates da VM. Cron/PAR não iniciado.

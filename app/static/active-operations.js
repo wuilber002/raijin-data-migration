@@ -65,9 +65,4 @@
       }
     }
   });
-  const previousLoadHealth = loadHealth;
-  loadHealth = async function () {
-    await previousLoadHealth();
-    await refreshActiveOperations();
-  };
 })();
