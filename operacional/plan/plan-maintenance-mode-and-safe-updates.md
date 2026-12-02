@@ -2,9 +2,9 @@
 
 **Criado em:** 01/12/2026.
 
-**Status:** IMPLEMENTAÇÃO INSTALADA NA VM — bootstrap e repouso confirmados pelo operador; aceite operacional ainda parcial.
+**Status:** IMPLEMENTAÇÃO INSTALADA E RETOMADA VALIDADA NA VM — aguarda confirmação final da retenção em manutenção após reboot para aceite operacional.
 
-**Rodada atual:** R04 — implantação CLI confirmada; correção visual do banner e validações de retomada/reboot pendentes.
+**Rodada atual:** R04 — revisão `8a015bf` e progresso após liberação comprovados; operador relatou conclusão do ensaio de reboot, faltando confirmar explicitamente o estado antes da liberação manual.
 
 **Responsáveis:** operador/proprietário do produto nas decisões; desenvolvimento na implementação e validação técnica.
 
@@ -292,7 +292,8 @@ implantação e validação na VM separadamente.
 - [x] Validar cenário equivalente à #64 e backlog retido em PostgreSQL isolado.
 - [x] Aprovar janela e executar implantação supervisionada; operador confirmou revisão `9d8d24d` instalada por CLI, sem submissão de restore neste procedimento.
 - [x] Publicar [runbook CLI de recuperação](../../docs/maintenance-and-safe-update-runbook.md) e limites conhecidos.
-- [ ] Validar na VM o bootstrap, saúde, retenção após reboot e liberação manual, sem novo restore pago.
+- [x] Validar na VM o bootstrap, serviço ativo e liberação manual; revisão `8a015bf`, manutenção NORMAL, drenagem `f` e conclusões avançando em duas amostras, com Job ID da #64 preservado.
+- [ ] Confirmar com o operador que, após o reboot relatado, a VM voltou em manutenção e só retomou após liberação manual. O anexo final mostra o estado depois da liberação, não o intervalo anterior.
 - [x] Atualizar arquitetura com a implementação e distinção de aceite pendente.
 - [ ] Aceitar o plano operacionalmente antes de mover para `ok/`.
 
@@ -407,6 +408,8 @@ Pendências e próxima revisão:
 | 01/12/2026 (BRT) | R04 — atualização pela console comprovada | Operador confirmou `b5690db`, resultado SUCCEEDED e estado PAUSED_AFTER_UPDATE; banner deixou de sobrepor, mas rolava junto com a página | Manutenção e drenagem `t` preservadas; aceite de saída/reboot ainda pendente |
 | 01/12/2026 (BRT) | R04 — aviso congelado solicitado | Faixa do banner reservada no viewport durante manutenção; apenas o main ativo rola, sem passar por trás da faixa | Modais continuam acima, rodapé separado, navegação reinicia rolagem e saída restaura layout normal; sem mudanças de fila/restore |
 | 01/12/2026 (BRT) | R04 — regressão da rolagem | 5 testes Chromium aprovados com roda do mouse, conteúdo longo, navegação e encerramento; 248 testes de regressão aprovados | Resoluções 1920, 1024, 390 e 320 px; posição do banner invariável, conteúdo acessível acima do rodapé e modal sem sobreposição; sintaxe JavaScript aprovada |
+| 02/12/2026 (BRT) | R04 — retomada operacional | Operador respondeu "feito" ao ensaio de atualização/reboot/retomada e enviou duas amostras SQL posteriores à liberação | Serviço ativo, sete containers Up, cinco executores em `8a015bf`, manutenção `f`/NORMAL e drenagem `f`; conclusões da wave #67 avançam de 03:05:13 para 03:07:03 UTC; leases ativos nas waves #57/#67 |
+| 02/12/2026 (BRT) | R04 — evidência externa preservada e limite | Mesmo Job ID `d96b9e75-dfe2-4fba-9d98-1a55525ee805`, wave #64 RESTORING e tarefa #407 POLL_RESTORE READY, prevista para 08:15:20 UTC (05:15:20 BRT) | Não exige terminar o restore para aceitar manutenção; a mensagem de indisponibilidade é do polling anterior. Falta somente confirmação explícita do operador sobre a retenção antes de encerrar manutenção após reboot |
 
 ### Evidências da R03
 
@@ -427,15 +430,19 @@ instaladas temporariamente, sem novas dependências no runtime. A rodada integra
 habilitou `RAIJIN_TEST_POSTGRES_URL` e `RAIJIN_TEST_BROWSER=1`, disponibilizou Node
 no PATH e executou `python3 -m pytest -q --tb=short --disable-warnings`.
 
-**Limite das provas:** o operador executou build/restart e comprovou o primeiro
-bootstrap na VM; desenvolvimento apenas analisou as saídas recebidas. Reboot,
-rollback operacional, liberação manual e aceite completo ainda não foram
-comprovados. Não foram submetidas chamadas AWS/OCI reais por desenvolvimento.
+**Limite das provas:** o operador executou build/restart e comprovou bootstrap,
+saída da manutenção e cópias retomadas na revisão `8a015bf`; desenvolvimento
+apenas analisou as saídas recebidas. O operador relatou concluir o ensaio de
+reboot, mas os logs anexados mostram somente o estado depois da liberação:
+aguarda-se confirmação explícita da retenção em manutenção antes desse passo.
+Rollback em produção não foi provocado; os ensaios de falha/rollback são locais.
+Não foram submetidas chamadas AWS/OCI reais por desenvolvimento.
 Não foi implantado o modelo de resumos persistidos, que segue no plano separado.
 
-**Próxima ação:** instalar e validar a correção visual; conferir o banner após
-novo login e retenção após reboot em janela aprovada. Encerrar a manutenção
-somente por confirmação manual, preservando a drenagem `t`; a liberação das
-transferências globais exige decisão operacional separada. Conferir o polling
-da wave #64 sem reprocessar ou autorizar um novo restore para o teste.
+**Próxima ação:** obter do operador a confirmação de que a VM voltou pausada após
+o reboot, antes de clicar em Encerrar manutenção. Não solicitar outro reboot
+ou interromper novamente as cópias se o comportamento já foi observado.
+Com essa confirmação e aceite, registrar conclusão, arquivar em `ok/` e encerrar
+a tarefa interna. O último estado validado é NORMAL com drenagem `f`;
+não reativar manutenção nem alterar flags apenas para produzir evidência.
 Não mover este plano para `ok/` nem declarar aceite de produção sem essa evidência.
