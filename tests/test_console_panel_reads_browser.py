@@ -82,7 +82,7 @@ def test_panel_aborts_previous_project_and_does_not_present_it_as_the_new_one(pa
 def install_routing(page):
     page.evaluate("""() => {
       for(const name of ['loadTransferQueuePanel','loadDeepAuditPanel','refreshActiveOperations','loadDiscoveryQueue',
-        'loadSources','raijinRefreshProjectCatalog','raijinRefreshQueueProjectCatalog','raijinRefreshProjectSummary',
+        'loadSources','raijinRefreshObservabilityPanel','raijinRefreshProjectCatalog','raijinRefreshQueueProjectCatalog','raijinRefreshProjectSummary',
         'raijinRefreshProjectWaves','loadSummary','loadWaves','loadHealth','loadCoreHealth','loadDaily','loadTasks','loadEvents','loadFlightBoardAvailability','refreshOperationalMessages','raijinRefreshOperationsPanel'])
         window[name]=async()=>calls.push(name);
       window.invalidateCompletedApiReads=()=>calls.push('invalidate-all');
@@ -184,6 +184,54 @@ def test_operations_reader_prepares_host_snapshot_without_age_only_dom_churn(pag
     page.evaluate("api=async()=>{throw Error('timeout')};raijinRefreshOperationsPanel()")
     assert page.locator("#health button").inner_text() == "5"
     assert page.locator("[data-panel-read-error]").count() == 1
+
+
+def test_observability_is_global_and_publication_does_not_invalidate_health(page):
+    install_routing(page)
+    page.evaluate("""() => RaijinPublicationRefresh.refresh([
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'observability',version:3,migration_project_id:null}
+    ],{view:'queue',projectId:'2',sourceId:'64'})""")
+    assert page.evaluate("calls") == ["raijinRefreshObservabilityPanel"]
+    assert page.evaluate("RaijinPublicationRefresh.published('observability',{projectId:'999'})")
+    page.evaluate("""() => {
+      RaijinPublicationRefresh.observe('/api/observability',{ok:true,headers:new Headers()});
+    }""")
+    assert not page.evaluate("RaijinPublicationRefresh.published('observability',{projectId:'999'})")
+
+
+def test_observability_reader_preserves_focus_details_and_global_read_across_project_change(page):
+    page.evaluate("""() => {
+      $('#test-panel').id='observability';
+      const details=document.createElement('div');details.id='observability-details';details.textContent='Open evidence';
+      $('#view-queue').append(details);
+      window.value={generated_at:'first',tasks:{failed:1,retrying:0,repeated_failures:0},
+        transfers:{active_multipart_checkpoints:0,stalled:0},events:{failures_last_24h:0},
+        planning:{restore_submission_deadline_missed:0},restore_expiry:{at_risk:0,waves:[]},disk:{free_bytes:100,used_percent:25}};
+      window.bytes=value=>`${value} B`;
+      window.api=async()=>value;
+      window.renderObservability=data=>$('#observability').innerHTML=`<button onclick="showObservabilityDetails('failed_tasks')">${data.tasks.failed}</button>`;
+    }""")
+    script(page, "console-panel-reads.js")
+    script(page, "console-observability-panel.js")
+    page.evaluate("raijinRefreshObservabilityPanel()")
+    page.evaluate("$('#observability button').focus();$('#observability button').dataset.keep='yes';value.generated_at='second';raijinRefreshObservabilityPanel()")
+    assert page.locator("#observability button[data-keep=yes]:focus").count() == 1
+    page.evaluate("value.tasks.failed=2;raijinRefreshObservabilityPanel()")
+    assert page.locator("#observability button:focus").inner_text() == "2"
+    assert page.locator("#observability-details").inner_text() == "Open evidence"
+    page.evaluate("""() => {
+      window.api=(_path,options)=>new Promise(resolve=>{window.finish=resolve;window.signal=options.signal});
+      window.pending=raijinRefreshObservabilityPanel();raijinSelectedProjectId='3';
+      document.dispatchEvent(new CustomEvent('raijin:project-changed'));
+    }""")
+    assert not page.evaluate("signal.aborted")
+    assert page.locator("#observability button").inner_text() == "2"
+    page.evaluate("finish({...value,tasks:{...value.tasks,failed:3}});pending")
+    assert page.locator("#observability button").inner_text() == "3"
+    page.evaluate("api=async()=>{throw Error('timeout')};raijinRefreshObservabilityPanel()")
+    page.evaluate("raijinSelectedProjectId='4';document.dispatchEvent(new CustomEvent('raijin:project-changed'))")
+    assert page.locator("[data-panel-read-error]").count() == 1
+    assert page.locator("#observability button").inner_text() == "3"
 
 
 def test_operations_preparation_shares_abort_and_rejects_previous_project_host_response(page):

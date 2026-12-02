@@ -771,7 +771,7 @@ function projectionInfoTarget(path){
   if(source){if(String(selectedSource||'')!==source[1])return null;return[source[2]==='waves'?'waves':'source-summary',source[2]==='waves'?'#waves':'#source-summary']}
   if(project){if(String(window.raijinSelectedProjectId||'')!==project[1])return null;return[`project-${project[2]}`,project[2]==='waves'?'#migration-project-waves':'#migration-project-summary']}
   const scoped=url.searchParams.get('project_id');if(scoped&&scoped!==String(window.raijinSelectedProjectId||''))return null;
-  return({'/api/sources':['source-catalog','#source-summary'],'/api/migration-projects':['project-catalog','#migration-project-summary'],'/api/discovery-queue':['discovery-queue','#discovery-queue'],'/api/deep-audits':['deep-audits','#deep-audits'],'/api/active-operations':['active-operations','#active-operations'],'/api/transfer-queue':['transfer-queue','#transfer-queue'],'/api/operations':['operations','#health']})[route]||null;
+  return({'/api/sources':['source-catalog','#source-summary'],'/api/migration-projects':['project-catalog','#migration-project-summary'],'/api/discovery-queue':['discovery-queue','#discovery-queue'],'/api/deep-audits':['deep-audits','#deep-audits'],'/api/active-operations':['active-operations','#active-operations'],'/api/transfer-queue':['transfer-queue','#transfer-queue'],'/api/operations':['operations','#health'],'/api/observability':['observability','#observability']})[route]||null;
 }
 function renderProjectionInfo(node){
   const english=raijinLocale()==='en-US',stamp=new Date(node.dataset.computedAt),age=Math.max(0,Math.floor((Date.now()-stamp.getTime())/1000));
@@ -1761,8 +1761,8 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
       invalidateCompletedApiReads();
       const modeContext={projectId:window.raijinSelectedProjectId,sourceId:selectedSource};
       const published=family=>!forceRead&&window.RaijinPublicationRefresh?.published(family,modeContext)===true;
-      if(view==='dashboard'){if(projectRelevant){const work=[];if(!published('operations'))work.push(loadCoreHealth());work.push(loadDaily());Promise.all(work).then(markSynced).catch(()=>{})}return}
-      if(view==='queue'){if(!projectRelevant)return;const work=[];if(!published('operations'))work.push(loadCoreHealth());work.push(loadDaily());if(discovery&&!published('discovery-queue'))work.push(loadDiscoveryQueue());if(queue&&!published('transfer-queue'))work.push(loadTransferQueuePanel({background:!forceRead}));if((tasks||queue)&&!published('deep-audits'))work.push(loadDeepAuditPanel({background:!forceRead}));if((tasks||queue||discovery||topics.has('operations'))&&!published('active-operations'))work.push(window.refreshActiveOperations?.({background:!forceRead}));if(waves||sourcesChanged)work.push(loadFlightBoardAvailability());if(forceRead)work.push(window.raijinRefreshQueueProjectCatalog?.());Promise.all(work).then(markSynced).catch(()=>{});return}
+      if(view==='dashboard'){if(projectRelevant){const work=[];if(!published('operations'))work.push(loadCoreHealth());else if(!published('observability'))work.push(window.raijinRefreshObservabilityPanel?.({background:!forceRead}));work.push(loadDaily());Promise.all(work).then(markSynced).catch(()=>{})}return}
+      if(view==='queue'){if(!projectRelevant)return;const work=[];if(!published('operations'))work.push(loadCoreHealth());else if(!published('observability'))work.push(window.raijinRefreshObservabilityPanel?.({background:!forceRead}));work.push(loadDaily());if(discovery&&!published('discovery-queue'))work.push(loadDiscoveryQueue());if(queue&&!published('transfer-queue'))work.push(loadTransferQueuePanel({background:!forceRead}));if((tasks||queue)&&!published('deep-audits'))work.push(loadDeepAuditPanel({background:!forceRead}));if((tasks||queue||discovery||topics.has('operations'))&&!published('active-operations'))work.push(window.refreshActiveOperations?.({background:!forceRead}));if(waves||sourcesChanged)work.push(loadFlightBoardAvailability());if(forceRead)work.push(window.raijinRefreshQueueProjectCatalog?.());Promise.all(work).then(markSynced).catch(()=>{});return}
       if(view!=='migrations')return;
       const work=[];
       if(forceRead)work.push(window.raijinRefreshProjectCatalog?.(),window.raijinRefreshProjectSummary?.(),window.raijinRefreshProjectWaves?.());
@@ -3200,6 +3200,7 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
 </script>
 <script src="/static/active-operations.js"></script>
 <script src="/static/console-operations-panel.js"></script>
+<script src="/static/console-observability-panel.js"></script>
 <script src="/static/console-publication-refresh.js"></script>
 <script src="/static/notification-center.js"></script>
 <script src="/static/maintenance-ui.js"></script>

@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 31
+PRODUCTION_SCHEMA_VERSION = 32
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -42,6 +42,7 @@ MIGRATION_DESCRIPTIONS = {
     29: "Maintain compensated object activity windows and sparse expiry clocks for console metrics",
     30: "Publish operational dashboard counters from persisted activity windows and task rollups",
     31: "Consolidate recent failure events with bounded durable task-recovery re-evaluation",
+    32: "Publish observability and restore expiry risks from persisted forecast inputs and due clocks",
 }
 
 
@@ -557,6 +558,18 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (31, :description, :checksum)"
             ), {"description": MIGRATION_DESCRIPTIONS[31], "checksum": migration_checksum(31, MIGRATION_DESCRIPTIONS[31])})
             revision = 31
+        if revision < 32:
+            from app.console_read_models import state as console_state
+            current = console_state(connection)
+            if current["capture_enabled"]:
+                connection.execute(text("UPDATE console_read_facts_bootstrap SET cursor_id=0, done=false "
+                    "WHERE entity_type IN ('objects','waves') AND tenant_id=:tenant"), {"tenant": current["tenant_id"]})
+                connection.execute(text("DELETE FROM console_read_panel_bootstrap WHERE tenant_id=:tenant"),
+                    {"tenant": current["tenant_id"]})
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (32, :description, :checksum)"
+            ), {"description": MIGRATION_DESCRIPTIONS[32], "checksum": migration_checksum(32, MIGRATION_DESCRIPTIONS[32])})
+            revision = 32
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

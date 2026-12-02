@@ -35,6 +35,7 @@ from app import console_task_statistics as task_statistics
 from app import console_activity_statistics as activity_statistics
 from app import console_event_statistics as event_statistics
 from app import console_event_recovery as event_recovery
+from app import console_restore_risk as restore_risk
 
 
 LOCK_ID = 818001605
@@ -545,6 +546,10 @@ def _encode_payload(entity_type, row):
         result.update(task_statistics.encode(row, now()))
     if entity_type == "events":
         result.update(event_statistics.encode(row, now()))
+    if entity_type == "waves":
+        result["deadline_version"] = restore_risk.VERSION
+        if row.get("restore_submission_deadline_at") is not None:
+            result["restore_submission_deadline"] = facts.timestamp(row["restore_submission_deadline_at"]).isoformat()
     expiry = facts.timestamp(result.get("fact_expires_at"))
     result["expiry_accounted"] = expiry is None or expiry <= now()
     result["expired"] = bool(expiry and expiry <= now() and result.get("t") not in DONE)
@@ -553,6 +558,7 @@ def _encode_payload(entity_type, row):
     if entity_type == "objects":
         result.update(object_statistics.encode(row))
         result.update(activity_statistics.encode(row, now()))
+        result.update(restore_risk.encode(row))
         # Hash revision evidence; never duplicate object names, ETags or routes
         # into projection membership. Object ID alone cannot detect an in-place
         # rediscovery update of a not-yet-assigned revision.
@@ -599,7 +605,7 @@ def _payloads(connection, work):
             columns = ",".join([pk] + [name for name in (
                 "source_id", "wave_id", "migration_project_id", "state", "status", "kind", "attempts",
                 "change_type", "reprocessed_object_id", "scheduled_restores", "detected_at", "started_at", "completed_at",
-                "bytes_transferred", "created_at", "available_at", "observed_at", "aggregate_mbps"
+                "bytes_transferred", "created_at", "available_at", "observed_at", "aggregate_mbps", "restore_submission_deadline_at"
                 ) if name in available and name != pk])
             if kind == "tasks":
                 columns += "".join("," + name for name in ("failure_count", "error", "lease_expires_at") if name in available)
@@ -670,6 +676,7 @@ def _contributions(entity_type, payload):
     result = {}
     if entity_type == "objects":
         result.update(activity_statistics.contributions(payload))
+        result.update(restore_risk.contributions(payload))
     if entity_type == "transfer_queue_items":
         result.update(queue_index.extra_contributions(payload))
     for scope, identity in (("source", payload["s"]), ("wave", payload.get("w"))):
@@ -906,9 +913,10 @@ def _store(connection, current, scope, identity, version, payload, *, computed_a
     previous = connection.execute(select(snapshots.c.payload_json, snapshots.c.generation, snapshots.c.contract_version).where(
         snapshots.c.tenant_id == current["tenant_id"], snapshots.c.scope_type == scope,
         snapshots.c.scope_id == identity)).first()
-    if previous and scope == "ui/operations" and previous[1] == current["generation"] and previous[2] == CONTRACT_VERSION:
+    if previous and scope in {"ui/operations", "ui/observability"} and previous[1] == current["generation"] and previous[2] == CONTRACT_VERSION:
         old = json.loads(previous[0])
-        if {key: value for key, value in old.items() if key != "time"} == {key: value for key, value in payload.items() if key != "time"}:
+        clock = "time" if scope == "ui/operations" else "generated_at"
+        if {key: value for key, value in old.items() if key != clock} == {key: value for key, value in payload.items() if key != clock}:
             return  # A later heartbeat alone must not republish identical metrics.
     if previous and previous[0] == serialized and previous[1] == current["generation"] and previous[2] == CONTRACT_VERSION:
         return  # No timestamp/ETag churn when a duplicate changes nothing.

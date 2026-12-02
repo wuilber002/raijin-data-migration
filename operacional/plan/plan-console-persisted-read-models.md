@@ -2,7 +2,7 @@
 
 **Criado em:** 01/12/2026.
 
-**Status:** EM IMPLEMENTAÇÃO — fundação incremental, executivo e navegação opt-in em validação local; demais painéis e promoção na VM ainda pendentes.
+**Status:** EM IMPLEMENTAÇÃO — fundação incremental, executivo, navegação, filas, atividade e observabilidade opt-in em validação local; leitores restantes, reconstrução integral, custos/séries/artefatos e promoção na VM ainda pendentes.
 
 **Rodada atual:** R01/D01 aprovada — último inventário completo e parcial separado; piloto em projeto pequeno concluído. F1 em andamento, sem janela de produção autorizada.
 
@@ -833,3 +833,56 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   avisos FastAPI preexistentes. Grupos sobrepostos; não somar como casos únicos.
   Uma asserção de migração antiga foi corrigida: migrar até a revisão atual pode
   exigir replay adicional; continua comprovada a ausência de scan no startup.
+
+### Continuidade — observabilidade e risco global (schema 32)
+
+- Integração do DTO completo global de observabilidade aos insumos compartilhados
+  de tarefas/atividade/eventos. O HTTP promovido lê snapshot + disco local;
+  ausência é indisponibilidade explícita, sem zero nem fallback de inventário.
+- Forecast usa bytes/checkpoints compensáveis por wave e referência esparsa da
+  expiração bruta; preserva taxa global, propriedade cruzada e os predicados do
+  legado. Preflight operacional continua autoritativo, sem usar o resumo visual.
+- Clocks por wave acordam risco/expiração/deadline sem navegador. Inscrição na
+  outbox e marca do clock one-shot são atômicas. Pertencimento e recuperação de
+  eventos mantêm o último painel completo até aplicar todas as identidades.
+- Leitor global independente na UI, com foco/detalhes preservados, contexto que
+  não muda por projeto e aviso único/recuo. Não refaz cadeia de saúde por uma
+  publicação de observabilidade. Inicialização/manual ainda é frente pendente.
+- Upgrade 31→32 somente reinicia checkpoints/semeadura; reaplicação limitada
+  acontece depois, não por requisição ou startup. Nenhuma ativação na VM.
+- Regressão congelada da revisão anterior `6f1645b`: **1034 aprovados, nenhum
+  ignorado, 939,17s**, PostgreSQL/Chromium/100 mil habilitados; quatro avisos
+  FastAPI preexistentes. Não atribuir esta evidência ao schema 32.
+- Primeira integração de UI/forecast: **37 aprovados em 50,39s**. Upgrade e
+  clocks/rollback: **30 aprovados em 50,44s**, PostgreSQL habilitado. São grupos
+  sobrepostos; a regressão ampliada final está em execução. Um teste inicial
+  consultava o snapshot genérico em vez da resposta API com sinalização de erro;
+  corrigido para verificar STALE no leitor efetivo e a retenção do DTO inteiro.
+- Não encerra F3/F4/F5: evidências paginadas, autenticação de `/metrics`, séries,
+  custos, artefatos, reconstrução integral por geração e gates operacionais
+  continuam pendentes. Cron/PAR não iniciado. Próxima frente: retirar agregados
+  de autenticação e fechar a cadeia de saúde, antes de relatórios/custos/exports.
+- Inspeção da próxima frente: `ConsoleSession`/`ConsoleAuthAuditEvent` têm PK
+  inteira; sessões não são todas podadas no heartbeat. Não presumir que o COUNT
+  delas em `/metrics` seja sempre pequeno. Segurança ADMIN agrega também
+  `ConsoleLoginAttempt` por identidade; persistir contadores anônimos, manter
+  enforcement de autenticação autoritativo e nunca duplicar token/hash de sessão
+  ou mensagens no snapshot. Atualizada a matriz para não omitir esses leitores.
+- `/api/oci/buckets` e `/api/aws-secrets` já leem cache local; refresh cloud é
+  comando POST separado. Não mudar essa separação. Já o GET de `/cost-pricing`
+  ainda pode seedar/commitar: sua remoção está na trilha de custos, não resolvida
+  pelo forecast observacional desta rodada.
+- A regressão ampliada detectou duas expectativas de teste que usavam ID de
+  source para a nova família global. Corrigido o escopo esperado para zero,
+  preservando a validação estrita e repetindo promoção/semeadura. Não considerar
+  aquela execução (207 aprovados/2 falhas) uma rodada verde.
+- Busca de expiração agora é uma consulta em lote com subqueries correlacionadas
+  de seek ordenado, não uma ida ao banco por wave. Verificação PostgreSQL com
+  10 mil fatos confirmou `ix_console_facts_wave_expires_at`, sem agregado/scan
+  do inventário. Dois casos PG aprovados em 5,06s; 28 de forecast/observabilidade
+  em 53,39s antes do último caso PG. Não é medição de p95 nem baseline da VM.
+- Repetição final dos painéis, upgrade e forecast em lote: **74 aprovados,
+  nenhum ignorado, 187,54s**, incluindo os dois casos PostgreSQL. Contratos
+  operacionais existentes: **311 aprovados, 48,14s** em grupo separado. Sintaxe
+  dos vinte scripts inline/assets aprovada. Os grupos anteriores se sobrepõem;
+  não somar contagens como prova da suíte completa desta revisão.

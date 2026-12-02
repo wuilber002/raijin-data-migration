@@ -13,14 +13,14 @@
     const url = new URL(path, 'http://raijin.local'), route = url.pathname;
     let family = ({'/api/sources':'sources','/api/deep-audits':'deep-audits',
       '/api/transfer-queue':'transfer-queue','/api/active-operations':'active-operations',
-      '/api/discovery-queue':'discovery-queue', '/api/operations':'operations'})[route], scope = url.searchParams.get('project_id');
+      '/api/discovery-queue':'discovery-queue', '/api/operations':'operations', '/api/observability':'observability'})[route], scope = url.searchParams.get('project_id');
     const source = route.match(/^\/api\/sources\/(\d+)\/(summary|waves)$/);
     if (source) { family = source[2] === 'summary' ? 'source-summary' : 'waves'; scope = source[1]; }
-    if (family === 'sources') scope = null;
+    if (['sources', 'observability'].includes(family)) scope = null;
     if (family) recordMode(family, scope, Boolean(response.headers.get('X-Raijin-Read-State')));
   };
   const published = (family, {projectId, sourceId} = {}) => modes.get(modeKey(family,
-    ['waves','source-summary'].includes(family) ? sourceId : family === 'sources' ? null : projectId)) === true;
+    ['waves','source-summary'].includes(family) ? sourceId : ['sources', 'observability'].includes(family) ? null : projectId)) === true;
   const actions = (change, {view, projectId, sourceId}) => {
     if (change.kind !== 'CONSOLE_PROJECTION_PUBLISHED') return [];
     if (change.family === 'operational-alerts') return ['alerts'];
@@ -29,6 +29,7 @@
     const projectMatches = !project || change.migration_project_id == null || String(change.migration_project_id) === project;
     if (!projectMatches) return [];
     if (family === 'operations') return ['dashboard', 'queue'].includes(view) ? ['operations'] : [];
+    if (family === 'observability') return ['dashboard', 'queue'].includes(view) ? ['observability'] : [];
     if (view === 'queue') {
       return ({'transfer-queue': ['transfer'], 'deep-audits': ['audits'],
         'active-operations': ['active'], 'discovery-queue': ['discovery'], 'projects': ['queue-projects']})[family] || [];
@@ -53,6 +54,7 @@
     discovery: '/api/discovery-queue',
     alerts: '/api/operational-alerts',
     operations: '/api/operations',
+    observability: '/api/observability',
   };
   const refresh = async (changes, context) => {
     for (const change of changes) recordMode(change.family,
@@ -72,6 +74,7 @@
     const loaders = {
       alerts: () => refreshOperationalMessages(),
       operations: () => window.raijinRefreshOperationsPanel?.({background: true}),
+      observability: () => window.raijinRefreshObservabilityPanel?.({background: true}),
       transfer: () => loadTransferQueuePanel({background: true}), audits: () => loadDeepAuditPanel({background: true}),
       active: () => window.refreshActiveOperations?.({background: true}), discovery: () => loadDiscoveryQueue(),
       sources: () => loadSources(), projects: () => window.raijinRefreshProjectCatalog?.(),

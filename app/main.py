@@ -4009,6 +4009,10 @@ def global_continuous_lane_forecast(session: Session, *, now: datetime | None = 
     object priority or immutable transfer evidence.
     """
     reference = now or utcnow()
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        from app.console_restore_risk import forecast
+        return forecast(projection, reference)
     settings = runtime_settings(session)
     live_cutoff = reference - timedelta(minutes=2)
     live_rate = float(session.scalar(select(func.coalesce(func.sum(ObjectRecord.transfer_rate_mbps), 0)).join(
@@ -7178,6 +7182,14 @@ def platform_status() -> dict:
 @app.get("/api/observability")
 def observability(session: Session = Depends(get_session)) -> dict:
     """Local, non-sensitive operational signals for operators and monitors."""
+    persisted = console_read_panels.read(session, "observability", 0)
+    if persisted is not None:
+        from app.console_observability import live_envelope
+        return live_envelope(persisted)
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        from app.console_observability import build
+        return build(projection)
     now = utcnow()
     stale_cutoff = now - timedelta(minutes=10)
     active_task = select(func.count(Task.id)).join(Wave, Task.wave_id == Wave.id).join(Source, Wave.source_id == Source.id).where(Source.archived_at.is_(None))

@@ -84,6 +84,7 @@ def sync(connection, tenant, changes):
     from app.console_object_statistics import audit_fact
     from app.console_activity_statistics import clock as activity_clock
     from app import console_event_statistics as event_statistics
+    from app import console_restore_risk as restore_risk
     from app.console_transfer_read_model import TRANSFER_KINDS, WAVE_EVENT_STATES
     rows, removed = [], []
     expanded = dict(changes)
@@ -91,6 +92,7 @@ def sync(connection, tenant, changes):
         if kind == "objects":
             expanded[("audit_objects", identity)] = audit_fact(payload)
             expanded[("activity_clocks", identity)] = activity_clock(payload)
+            expanded[("restore_risk_objects", identity)] = restore_risk.fact(payload)
             expanded[("transferring_objects", identity)] = ({**payload, "expiry_accounted": True}
                 if payload and payload.get("t") == "TRANSFERRING" else None)
             deadline = (timestamp(payload["last_progress_at"])+timedelta(minutes=10)
@@ -98,6 +100,8 @@ def sync(connection, tenant, changes):
             expanded[("transfer_stall_clocks", identity)] = (dict(s=payload.get("s"), w=payload.get("w"),
                 t=payload.get("t"), fact_expires_at=deadline.isoformat(), expiry_accounted=deadline < now())
                 if deadline else None)
+        elif kind == "waves":
+            expanded[(restore_risk.DEADLINE_CLOCK, identity)] = restore_risk.deadline_clock(payload, identity, now())
         elif kind == "tasks":
             # Only the original task owns its deadline. Sparse lookup aliases
             # are not operational entity types and must never enter the outbox.
@@ -222,6 +226,8 @@ def replay(connection, tenant, limit):
         if (payload.get("panel_version") != 1 or (job["entity_type"] == "tasks" and payload.get("task_version") != 1)
                 or (job["entity_type"] == "events" and payload.get("event_version") != 1)
                 or (job["entity_type"] == "objects" and payload.get("activity_version") != 1)
+                or (job["entity_type"] == "objects" and payload.get("forecast_version") != 1)
+                or (job["entity_type"] == "waves" and payload.get("deadline_version") != 1)
                 or (job["entity_type"] in {"objects", "tasks", "events", "discovery_jobs"}
                 and payload.get("detail_version") != 1) or (job["entity_type"] in {
                     "objects", "tasks", "events", "transfer_queue_items"} and payload.get("queue_version") != 1)):
@@ -244,6 +250,7 @@ def ready(connection, tenant):
 
 def expire_due(connection, tenant, at, limit):
     from app.console_read_models import changes, _upsert
+    from app.console_restore_risk import RISK_CLOCK, DEADLINE_CLOCK
     rows = list(connection.execute(select(facts.c.entity_type, facts.c.entity_id, facts.c.source_id).where(
         facts.c.tenant_id == tenant, facts.c.expiry_accounted.is_(False), facts.c.expires_at <= at)
         .where(or_(facts.c.entity_type != "transfer_stall_clocks", facts.c.expires_at < at))
@@ -251,9 +258,18 @@ def expire_due(connection, tenant, at, limit):
     if rows:
         # Multiple derived deadlines may point to the same operational entity
         # in this batch. PostgreSQL ON CONFLICT cannot update a row twice.
-        identities = {("objects" if kind in {"transfer_stall_clocks", "activity_clocks"} else "events" if kind == "event_clocks" else kind, identity): source
+        identities = {("objects" if kind in {"transfer_stall_clocks", "activity_clocks"} else "events" if kind == "event_clocks"
+                      else "waves" if kind in {RISK_CLOCK, DEADLINE_CLOCK} else kind, identity): source
                       for kind, identity, source in rows}
         _upsert(connection, changes, [dict(tenant_id=tenant, entity_type=kind, entity_id=identity, source_id=source,
             bootstrap=False, queued_at=at, changed_at=at) for (kind, identity), source in identities.items()],
             ("tenant_id", "entity_type", "entity_id"), ("changed_at",))
+        # Forecast boundaries are builder-owned, unlike object/task clocks.
+        # The durable wave outbox is now their delivery guarantee. Mark them
+        # once here so a waiting panel cannot continually enqueue the same due
+        # boundary before its next successful build replaces it.
+        one_shot = [identity for kind, identity, _source in rows if kind == RISK_CLOCK]
+        if one_shot:
+            connection.execute(update(facts).where(facts.c.tenant_id == tenant,
+                facts.c.entity_type == RISK_CLOCK, facts.c.entity_id.in_(one_shot)).values(expiry_accounted=True))
     return len(rows)

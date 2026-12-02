@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 31)
+# Console: leituras persistidas (schema 32)
 
 Estado em 02/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -26,7 +26,10 @@ ativo, SSE e preferência de atualização; não multiplicar cálculo por navega
 | Queue, variante operacional | Conta leases por wave; informações incompletas | Sob promoção recebe o DTO rico publicado; sem flag preserva o caminho anterior, sem usá-lo como substituto funcional |
 | Discovery, `/api/discovery-queue`, global/projeto/foco | Histórico crescente e escolha do último job por source | Snapshot de até cinco execuções; foco por PK e vinte entradas de histórico indexadas; shadow/opt-in |
 | Status/atividade, `/api/operations` | Totais globais/projeto, janelas móveis, taxas e tarefas | DTO persistido opt-in; contadores compartilhados de atividade/tarefas e índice esparso de leases, sem scan de inventário no HTTP |
-| Observabilidade, `/api/observability`, `/metrics` | Falhas recentes, risco, janelas e taxas; inclui agregações crescentes | Consumidores dos mesmos insumos incrementais, mais séries/forecast; **pendente** |
+| Observabilidade, `/api/observability` | Falhas recentes, risco, janelas e taxas; antes agregava inventário/histórico | DTO completo global opt-in dos insumos compartilhados e clocks de forecast; HTTP só snapshot + disco local |
+| Prometheus, `/metrics` | Reutiliza observabilidade, mas ainda agrega histórico de autenticação | Domínio segue a promoção de observabilidade; sinais de autenticação de 15 min ainda **pendentes** |
+| Segurança ADMIN, `/api/admin/auth-security-summary` | Agrega auditoria por janela e tentativas por identidade; GROUP BY/HAVING de lockouts | Consolidar janelas/limiares anônimos sem levar identidades, tokens ou mensagens ao snapshot; **pendente** |
+| Sessões ADMIN, `/api/admin/sessions/history`, `/active-sessions` | COUNT/ordenação sobre sessões históricas; expiração e revogação têm semântica própria | Contadores persistidos e páginas indexadas; autorização continua autoritativa e independente da projeção; **pendente** |
 | Operações em andamento, `/api/active-operations` | Últimos itens RUNNING e eventos, antes obtidos do histórico | Snapshot completo; índice esparso RUNNING limitado a vinte por tipo; shadow/opt-in |
 | Avisos operacionais, `/api/operational-alerts` | Última tarefa por wave, leases e cópias sem progresso | Snapshot global opt-in; contribuição compensável por wave e relógios derivados, sem varrer histórico no GET |
 | Auditorias profundas, `/api/deep-audits` | Carregava todos os objetos de até 25 waves | Contadores compensáveis, extremos e eventos por identidade; shadow/opt-in, sem alterar autorização/execução |
@@ -36,6 +39,8 @@ ativo, SSE e preferência de atualização; não multiplicar cálculo por navega
 | Objetos e eventos paginados | Cursor já presente no inventário/source e eventos; wave ainda tem OFFSET; filtros podem aumentar custo | Páginas indexadas limitadas, sem contagem global obrigatória; revisar índices/cursores |
 | Inventários/manifestos/CSV de eventos/tarefas | Exportações podem materializar conjuntos inteiros em memória | Jobs explícitos, artefatos e retenção; **pendente** |
 | Saúde da VM | Snapshot do timer do host, somente leitura | Manter; não atribuir CPU do controller à console sem medir |
+| Catálogos de buckets OCI e secrets AWS | GET lê cache cadastrado; chamadas cloud são POST `/refresh` explícito | Preservar a separação já existente; revisar somente ordenação/paginação e ausência de efeitos colaterais |
+| Tarifas cadastradas `/cost-pricing`, lista global | GET de tarifa pode criar registro e commit; cálculo pode buscar preço público | Eliminar seed/escrita do GET e publicar insumos de preço versionados com os demais custos; **pendente** |
 | SSE/refresh | Eventos de domínio ainda atualizam séries/observabilidade legadas | Publicações direcionam família/escopo; operações promovidas atualizam cards sem a cadeia de saúde/fila, reconexão relê os visíveis; inicialização/manual e demais séries ainda pendentes |
 
 Os limites locais do piloto são 200 entidades/unidade, compartilhadas entre
@@ -68,6 +73,45 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
 
 ## Contratos e invariantes já implementados
 
+### Observabilidade e risco de expiração — schema 32
+
+- O DTO global completo de `/api/observability` usa contribuições compensáveis
+  de tarefas, atividade e eventos; não consulta `objects`, fila, eventos ou
+  tarefas originais no GET promovido. Acrescenta somente o disco local vivo.
+  Captura ALL é obrigatória; não publica um zero global a partir de piloto parcial.
+- O forecast conserva os predicados anteriores: expiração bruta mesmo sem
+  pedido de restore, checkpoints somados e limitados por wave (não por objeto),
+  taxa fresca de todas as sources ativas e prioridade por menor expiração.
+  A propriedade do objeto não é presumida igual à da wave. Uma referência
+  esparsa por objeto elegível fornece o mínimo por índice, sem novo MIN de inventário.
+- Um clock derivado por wave acorda a faixa de risco de uma hora e a expiração;
+  outro marca o deadline de submissão estritamente ultrapassado. O clock de
+  forecast é entregue uma vez à outbox, atomicamente; rollback conserva ambos.
+  Nenhum navegador ou consulta periódica por objeto é necessário. Tarefa de
+  submissão READY/RUNNING, mesmo não sendo a mais recente, suprime deadline.
+- O builder usa o adaptador derivado; preflight e demais chamadas operacionais
+  continuam lendo estado autoritativo. Não altera política de restore/admissão,
+  não inicia jobs nem cancela/reenvia solicitações aceitas pela AWS.
+- Mudanças de pertencimento e reaplicação de recuperação de eventos preservam
+  o último snapshot completo com motivo STALE. Mais de 512 waves candidatas
+  recusa o novo painel, preservando o anterior; paginação/saturação permanece
+  uma pendência transversal, não uma restrição nova à execução das waves.
+- UI tem leitor global independente: versão publicada atualiza só seus cards,
+  com recuo/aviso único; mantém detalhes e foco e não limpa seus números por
+  troca de projeto. Somente valores visíveis mudam o DOM; a referência temporal
+  e a versão continuam no aviso de disponibilidade do painel.
+- Upgrade 31→32 reinicia só checkpoints dos codecs de objetos/waves e semeadura
+  de painéis. Reaplicação controlada pelo orçamento ocorre depois, fora do startup;
+  sem varredura ou alteração de dados operacionais na migração. Continua OFF/opt-in.
+- Cadeia de saúde inicial/manual, detalhes de evidências, autenticação de
+  `/metrics`, séries, custos e artefatos grandes continuam no plano integral.
+- Validação local: **74/187,54s** para painéis/upgrade/forecast final (dois casos
+  PostgreSQL), **311/48,14s** para contratos operacionais existentes, e grupo
+  anterior de UI/forecast **37/50,39s** com Chromium. Grupos sobrepostos,
+  nenhum teste ignorado nessas execuções. Dois scopes antigos de teste foram
+  ajustados para a família global e repetidos; rodada com falha não é verde.
+  Sintaxe dos vinte scripts inline/assets válida; quatro avisos FastAPI antigos.
+
 ### Eventos recentes e recuperação — schema 31
 
 - A janela global de falhas/retries de 24h tem contribuição compensável por
@@ -94,8 +138,8 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
   nenhum job cloud é cancelado ou reenviado por esses cálculos.
 - Upgrade 30→31 cria só tabelas derivadas vazias e reinicia checkpoint do codec
   de eventos/semeadura. Não varre tarefas, eventos, inventário ou backlog no
-  startup. Captura continua OFF/opt-in. Esses são insumos internos: a troca de
-  `/api/observability` e dos riscos de expiração ainda está pendente.
+  startup. Captura continua OFF/opt-in. São os mesmos insumos consumidos pela
+  observabilidade do schema 32, sem criar outro consolidador.
 
 ### Operações e atividade — schema 30
 
@@ -126,9 +170,9 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
   preparação compartilha cancelamento/contexto; uma resposta antiga de host não
   reaparece em outro projeto. Idade do mesmo snapshot do host não reconstrói o
   DOM. Falha preserva os números com aviso único/recuo, sem toast recorrente.
-- Essa integração ainda não retira as leituras antigas de observabilidade,
-  séries diárias e inicialização/manual da cadeia de saúde; essas frentes
-  permanecem explícitas no escopo para substituir seus cálculos e renderização.
+- A integração do schema 32 acrescenta o consumidor independente de observabilidade.
+  O feed diário de tarefas/eventos e a cadeia de inicialização/manual continuam
+  explícitos no escopo para substituir seus cálculos e renderização.
 - Validação final focada: **331 aprovados, nenhum ignorado, 174,01s**, Chromium
   e PostgreSQL habilitados; quatro avisos FastAPI preexistentes. Antes houve
   duas expectativas novas incorretas (busca limitada de saúde e arredondamento
@@ -367,6 +411,9 @@ Famílias administrativas disponíveis:
 | `deep-audits` | 0 ou ID do projeto | Progresso, falhas e evidências de auditorias, sem reler o inventário |
 | `active-operations` | 0 ou ID do projeto | Até vinte pesquisas e vinte tarefas RUNNING com o último evento pertinente |
 | `transfer-queue` | 0 ou ID do projeto | Fila rica, controles por escopo, restores e workers; exige captura ALL, não um cohort de sources |
+| `operations` | 0 ou ID do projeto | Cards de saúde/atividade completos; exige captura ALL |
+| `observability` | 0 | Falhas, deadlines e riscos globais; exige captura ALL |
+| `operational-alerts` | 0 | Avisos acionáveis globais |
 | `source-summary` | ID da source | Inventário operacional, classes, estados, discovery e alterações |
 | `project-summary` | ID do projeto | Métricas e conclusão, **sem custos** |
 | `waves` | ID da source | Lista completa de waves, totais, timing, calibração e permissões de ação |
@@ -765,6 +812,10 @@ FastAPI preexistentes. Não representa a suíte completa do schema 29/30 posteri
 Operações/atividade, revisão congelada `5ef7cbc`: **1014 aprovados, nenhum
 ignorado, 821,09s**, PostgreSQL/Chromium/100 mil habilitados, quatro avisos
 FastAPI preexistentes. Evidência distinta dos eventos do schema 31 posterior.
+
+Eventos recentes, revisão congelada `6f1645b`: **1034 aprovados, nenhum ignorado,
+939,17s**, PostgreSQL/Chromium/100 mil habilitados e quatro avisos FastAPI
+preexistentes. Não é evidência da integração posterior de observabilidade/schema 32.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,

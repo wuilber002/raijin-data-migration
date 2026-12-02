@@ -4,7 +4,7 @@ Metadata DTOs can depend on fields outside their compact numeric ledger. Never
 deduce that a metadata update is irrelevant from an unchanged encoded payload.
 """
 
-TRANSFER_PROGRESS = frozenset({"p", "v", "e", "last_progress_at", "activity_values", "activity_expires_at"})
+TRANSFER_PROGRESS = frozenset({"p", "v", "e", "last_progress_at", "activity_values", "activity_expires_at", "forecast_progress_bytes"})
 AUDIT_PROGRESS = frozenset({"audit_started_at", "audit_bytes", "audit_mbps"})
 
 

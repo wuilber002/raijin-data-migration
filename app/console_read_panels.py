@@ -22,15 +22,15 @@ _active = ContextVar("console_panel_builder", default=None)
 _reference_time = ContextVar("console_panel_reference_time", default=None)
 _http_reads = ContextVar("console_projection_http_reads", default=None)
 _point_read = ContextVar("console_projection_point_read", default=None)
-FAMILIES = {"sources", "source-summary", "projects", "project-summary", "waves", "discovery-queue", "source-report", "deep-audits", "active-operations", "transfer-queue", "operational-alerts", "operations"}
-PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts", "operations"}), "audit": frozenset({"deep-audits"}),
-                     "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations"})}
+FAMILIES = {"sources", "source-summary", "projects", "project-summary", "waves", "discovery-queue", "source-report", "deep-audits", "active-operations", "transfer-queue", "operational-alerts", "operations", "observability"}
+PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts", "operations", "observability"}), "audit": frozenset({"deep-audits"}),
+                     "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations", "observability"})}
 
 
 def valid_scope(family, identity):
     if family not in FAMILIES or identity < 0:
         return False
-    if family == "operational-alerts":
+    if family in {"operational-alerts", "observability"}:
         return identity == 0
     if family in {"discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"}:
         return True  # zero is the global queue; positive is a project ID
@@ -317,7 +317,7 @@ def publish(connection, control, touched, version, *, families=None):
     if not source_ids and not any(scope in {"project", "global"} for scope, _ in touched):
         return
     pairs = {(family, identity) for identity in source_ids for family in ("source-summary", "waves", "source-report")}
-    pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0), ("transfer-queue", 0), ("operational-alerts", 0), ("operations", 0)})
+    pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0), ("transfer-queue", 0), ("operational-alerts", 0), ("operations", 0), ("observability", 0)})
     project_ids = {identity for scope, identity in touched if scope == "project"}
     if source_ids:
         project_ids.update(value for value in connection.execute(select(main.Source.migration_project_id).where(
@@ -385,7 +385,7 @@ def seed(connection, control, version, limit):
         row = dict(tenant_id=control["tenant_id"], source_cursor=0, project_cursor=0,
             sources_done=False, projects_done=False)
         connection.execute(facts.panel_bootstrap.insert().values(**row))
-        pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0), ("transfer-queue", 0), ("operational-alerts", 0), ("operations", 0)})
+        pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0), ("transfer-queue", 0), ("operational-alerts", 0), ("operations", 0), ("observability", 0)})
     if not row["sources_done"]:
         names = {column["name"] for column in inspect(connection).get_columns("sources")}
         predicate = text(models.scopes.enumeration_predicate(connection, "sources", names))
@@ -466,6 +466,8 @@ def build_payload(session, family, identity):
         return None
     if family == "operational-alerts":
         return main.operational_alerts(session=session)
+    if family == "observability":
+        return main.observability(session=session)
     if family == "operations":
         if identity and session.get(main.MigrationProject, identity) is None:
             return None
@@ -563,7 +565,7 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False):
         finally:
             event.remove(connection, "before_cursor_execute", read_only)
             session.close()
-        if family == "operations":
+        if family in {"operations", "observability"}:
             # These are independent live signals, not object/task aggregates.
             # The HTTP envelope adds them after reading the persisted domain
             # snapshot. Never weaken comparison of its counters or timestamps.
