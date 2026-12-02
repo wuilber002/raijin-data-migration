@@ -270,7 +270,7 @@ na VM são estados diferentes e devem constar no registro de execução.
 - [x] Definir migração aditiva, índices e estratégia online para dados existentes: schemas 20/21 aditivos, OFF por padrão, sem backfill na migração; ativação explícita com barreira breve e timeout. Janela real ainda R03.
 - [x] Implementar contratos de mudança, outbox, consumo idempotente e checkpoints: fundação local testada em SQLite e PostgreSQL; geração/reconstrução paralela ainda pendente na tarefa própria abaixo.
 - [ ] Capturar todos os caminhos que alteram contribuições, inclusive invalidações.
-- [ ] Persistir totais/tier/identidade e última transferência necessários ao contrato executivo, sem duplicar fonte de verdade: totais/identidade e high-water já aplicado implementados. Item reaberto: sucesso transitório seguido de exclusão antes da consolidação ainda pode perder o timestamp; capturar evidência na transação produtora. R01/D01 e pertencimento de geração continuam aprovados/implementados.
+- [x] Persistir totais/tier/identidade e última transferência necessários ao contrato executivo, sem duplicar fonte de verdade: totais/identidade e pertencimento de geração implementados; schema 35 registra evidência transitória de cópia na transação produtora e retém máximo histórico por source. Validação local abaixo; sem promoção ou aceite da VM implícitos.
 - [x] Implementar orçamento de execução, concorrência limitada e observabilidade: lote padrão 200, um consumidor, timeout SQL/lock, erro sanitizado e suspensão/retomada; medição de interferência real ainda F2/R03.
 - [x] Integrar o consolidador ao protocolo de manutenção já aceito, com reconhecimento de repouso/checkpoint e sem worker escritor fora da barreira: token console-consolidator e join antes de shutdown; validação local, aceite na VM pendente.
 - [ ] Implementar carga inicial/reconstrução em lotes com retomada e cancelamento seguro: geração gerencial de source/projeto implementada; reconstrução integral dos demais modelos ainda pendente.
@@ -1063,3 +1063,36 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   duplicata, timestamps UTC/subsegundo e escritores antigos. Preservar também
   máximos já conhecidos antes do novo journal, em bootstrap retomável/limitado;
   não varrer inventário no startup nem inventar histórico indisponível.
+
+### Continuação F1 — evidência de cópia retida (schema 35)
+
+- Implementado journal transacional compacto de recibos, sem contador de source
+  compartilhado no produtor. Preserva sucesso seguido de DELETE/limpeza da data,
+  inclusive antes da primeira enumeração; duplicata/ordem não alteram o máximo.
+  Captura a data anterior antes de substituição/reassociação, sem inventar data
+  por adoção. OFF permanece sem captura; escopo piloto não inclui outra source.
+- Consolidador ativo dobra máximos e apaga recibos com o ack na mesma transação.
+  Recibos consumidos não ocupam ledger/fatos. Histórico compacto por source é
+  evidência protegida e deve sobreviver ao GC/rebuild; sua mudança desperta a
+  source mesmo sem objeto atual. Candidato privado não o altera nem apaga recibos.
+- Migração cria só tabelas/checkpoints e atualiza captura. Importação de máximos
+  anteriores é limitada/retomável na lane existente; preserva baseline completo
+  com STALE explícito. Corrigido limite de uma entidade ao compartilhar importação
+  e outros trabalhos auxiliares. Nenhuma varredura no startup/GET.
+- Contratos, captura, contexto e migrações: **74 aprovados/78,28s**, PostgreSQL
+  habilitado, nenhum ignorado e quatro avisos FastAPI preexistentes. Inclui
+  rollback, ID de recibo com commit tardio, dois produtores REPEATABLE READ na
+  mesma source sem hotspot e escritor com snapshot anterior à criação da tabela.
+  A primeira rodada encontrou erro de adaptação de Result e duas fixtures;
+  corrigidos e repetidos, não contar a rodada inicial como aprovada.
+- Regressão integral congelada **anterior**, `147272a`/schema 34:
+  **1160 aprovados/1105,68s**, nenhum ignorado, PostgreSQL/Chromium/100 mil
+  habilitados. Não prova a integração posterior do schema 35. Rodada ampliada
+  dessa alteração: **170/275,01s** de modelos/painéis/inventário/fila;
+  **51/86,96s** de recibos/corridas PostgreSQL (um ensaio 100 mil não selecionado);
+  **8/11,52s** de asserções finais de limpeza/guard. Nenhum ignorado;
+  quatro avisos FastAPI preexistentes. Grupos sobrepostos não se somam.
+- Plano inteiro permanece em andamento: encaminhamento ao candidato antes do
+  ack, cópia/pins de inventário completo, cancelamento/GC/promoção atômica e
+  consumidores restantes continuam obrigatórios. Não houve VM/cloud, restore
+  real nem início da automação CSV/PAR.

@@ -39,6 +39,7 @@ from app import console_restore_risk as restore_risk
 from app import console_auth_statistics as auth_statistics
 from app import console_generation_context as generation_context
 from app import console_capture_namespace as capture_namespace
+from app import console_transfer_evidence as transfer_evidence
 
 
 LOCK_ID = 818001605
@@ -126,6 +127,7 @@ ENTITY_TABLES = (
     "transfer_dispatch_batches", "transfer_autoscale_states", "transfer_lane_measurements",
     "runtime_lane_control_states", "project_restore_admission_states",
     *auth_statistics.KINDS,
+    *transfer_evidence.KINDS,
 )
 PANEL_CAPTURE_TABLES = ("aws_connection_regions", "project_scheduler_states", "wave_recovery_snapshots")
 REPORT_CAPTURE_TABLES = ("transfer_lane_segments",)
@@ -133,7 +135,7 @@ AUDIT_CAPTURE_TABLES = ("events",)
 QUEUE_CAPTURE_TABLES = ("transfer_dispatch_batches", "transfer_autoscale_states", "transfer_lane_measurements",
                         "runtime_lane_control_states", "project_restore_admission_states")
 PK_NAMES = {"destination_validation_findings": "object_id", "project_scheduler_states": "project_id",
-            "wave_recovery_snapshots": "wave_id"}
+            "wave_recovery_snapshots": "wave_id", transfer_evidence.HISTORY: 'source_id'}
 OBJECT_FIELDS = {
     "source_id": "s", "wave_id": "w", "size_bytes": "b", "state": "t",
     "is_current_revision": "c", "storage_class": "k", "archive_status": "a",
@@ -225,6 +227,7 @@ def install(connection, *, entities=None):
     queue_index.metadata.create_all(connection)
     membership.metadata.create_all(connection)
     event_recovery.metadata.create_all(connection)
+    transfer_evidence.metadata.create_all(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
         "(id,tenant_id,capture_tenant_id,capture_enabled,baseline_complete,state,generation,version,updated_at,consecutive_failures) "
@@ -253,6 +256,7 @@ def install(connection, *, entities=None):
                     f"(TG_OP='UPDATE' AND ({old_scope.replace(old_source, 'old_owner')}))") if source_column else "true"
         if connection.dialect.name == "postgresql":
             membership_sql = membership.postgres_trigger(names) if name == "objects" else ""
+            receipt_sql = transfer_evidence.postgres_trigger(names, new_scope, old_scope) if name == 'objects' else ''
             # No payload is logged: keys/credentials/object names never enter
             # the outbox. ON CONFLICT serializes a producer with the consumer's
             # DELETE: a change blocked on that row is reinserted after commit.
@@ -285,6 +289,7 @@ def install(connection, *, entities=None):
                         DO UPDATE SET changed_at=excluded.changed_at;
                     END IF;
                     {membership_sql}
+                    {receipt_sql}
                   END IF;
                   RETURN NULL;
                 END $body$;
@@ -298,6 +303,7 @@ def install(connection, *, entities=None):
         elif connection.dialect.name == "sqlite":
             for operation, row in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")):
                 membership_sql = membership.sqlite_trigger(names, operation) if name == "objects" else ""
+                receipt_sql = transfer_evidence.sqlite_trigger(names, operation, new_scope, old_scope) if name == 'objects' else ''
                 scoped = f"({new_scope}) OR ({old_scope})" if operation == "UPDATE" else new_scope if row == "NEW" else old_scope
                 connection.execute(text(f"DROP TRIGGER IF EXISTS console_capture_{name}_{operation.lower()}"))
                 connection.execute(text(f"""
@@ -315,6 +321,7 @@ def install(connection, *, entities=None):
                           previous_source_id=COALESCE(console_read_changes.previous_source_id,
                             console_read_changes.source_id,excluded.previous_source_id);
                       {membership_sql}
+                      {receipt_sql}
                     END
                 """))
             connection.execute(text(f"DROP TRIGGER IF EXISTS console_capture_{name}_old_identity"))
@@ -333,6 +340,7 @@ def install(connection, *, entities=None):
             """))
     current = state(connection)
     if current["capture_enabled"]:
+        transfer_evidence.prepare(connection, current)
         membership.prepare(connection, current["tenant_id"])
         # An EXPAND migration only registers checkpoints. The admitted worker
         # enumerates the new table later, in bounded pages; startup does not
@@ -406,6 +414,7 @@ def start_bootstrap(engine, *, project_id=None, source_id=None):
         inventory.prepare_initial_capture(connection, current["tenant_id"])
         facts.prepare(connection, current["tenant_id"], fresh=True)
         membership.prepare(connection, current["tenant_id"])
+        transfer_evidence.prepare(connection, state(connection))
         return state(connection)
 
 
@@ -507,6 +516,8 @@ def _encode_payload(entity_type, row):
     fields = OBJECT_FIELDS if entity_type == "objects" else QUEUE_FIELDS if entity_type == "transfer_queue_items" else {}
     if not row:
         return None
+    if entity_type in transfer_evidence.KINDS:
+        return transfer_evidence.encode(entity_type, row)
     if entity_type in auth_statistics.KINDS:
         return auth_statistics.encode(entity_type, row, now(), row["projection_tenant"])
     if not fields:
@@ -600,6 +611,12 @@ def _payloads(connection, work):
         if kind not in ENTITY_TABLES:
             raise ValueError("Unknown projection entity")
         pk = PK_NAMES.get(kind, "id")
+        if kind in transfer_evidence.KINDS:
+            columns = ','.join(dict.fromkeys((pk, *transfer_evidence.FIELDS[kind])))
+            query = text(f'SELECT {columns} FROM {kind} WHERE {pk} IN :ids').bindparams(bindparam('ids', expanding=True))
+            for row in connection.execute(query, {'ids': identities}).mappings():
+                result[(kind, row[pk])] = transfer_evidence.encode(kind, row)
+            continue
         if kind in auth_statistics.KINDS:
             columns = ",".join((pk, *auth_statistics.FIELDS[kind]))
             query = text(f"SELECT {columns} FROM {kind} WHERE {pk} IN :ids").bindparams(bindparam("ids", expanding=True))
@@ -724,6 +741,18 @@ def _contributions(entity_type, payload):
 
 
 def _apply(connection, current, entity_type, identity, payload, batch=None):
+    if entity_type == transfer_evidence.RECEIPTS:
+        if not payload:
+            return set()
+        if batch is None:
+            unit = {'history': {}, 'transfer_receipts': {identity: payload}}
+            transfer_evidence.fold(connection, current, unit)
+        else:
+            batch.setdefault('transfer_receipts', {})[identity] = payload
+        touched = {('source', int(payload['s']))}
+        if batch is not None and 'panel_scopes' in batch:
+            batch['panel_scopes'].setdefault(None, set()).update(touched)
+        return touched  # Receipt identities never become retained ledger/fact rows.
     if entity_type in auth_statistics.KINDS and batch is None:
         # Keep the internal single-entity adapter equivalent to the normal
         # batched path, including identity-threshold rollups in the same TX.
@@ -873,6 +902,7 @@ def _flush(connection, current, batch):
         rows = [dict(tenant_id=tenant, source_id=identity, last_transfer_unix=max(value, previous.get(identity, value)))
                 for identity, value in batch["history"].items()]
         _upsert(connection, history, rows, ("tenant_id", "source_id"), ("last_transfer_unix",), bulk_parameters=True)
+    transfer_evidence.fold(connection, current, batch)
 
 
 def _publish(connection, current, scope, identity, version):
@@ -909,8 +939,7 @@ def _publish(connection, current, scope, identity, version):
                "storage_classes": classes, "object_states": states, "queue": queue,
                "all_totals": dict(all_totals), "all_object_states": all_states, "metadata_metrics": metadata_metrics}
     if scope == "source":
-        payload["last_transfer_unix"] = connection.execute(select(history.c.last_transfer_unix).where(
-            history.c.tenant_id == current["tenant_id"], history.c.source_id == identity)).scalar_one_or_none()
+        payload['last_transfer_unix'] = transfer_evidence.latest(connection, current, identity)
         source = connection.execute(text("SELECT * FROM sources WHERE id=:id"), {"id": identity}).mappings().first()
         if source:
             account = None
@@ -1070,11 +1099,11 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
         # when its final IDs have just been enumerated but not yet applied.
         # BUILDING+complete is the durable continuation of this metadata-only
         # upgrade; cohort expansion explicitly clears completeness separately.
-        retain_security_baseline = False
+        retain_metadata_baseline = False
         if current["baseline_complete"]:
             kinds = set(connection.scalars(select(bootstrap.c.entity_type).where(
                 bootstrap.c.tenant_id == current["tenant_id"], bootstrap.c.enumerated.is_(False))))
-            retain_security_baseline = kinds <= set(auth_statistics.KINDS) and (bool(kinds) or current["state"] == "BUILDING")
+            retain_metadata_baseline = kinds <= (set(auth_statistics.KINDS) | set(transfer_evidence.KINDS)) and (bool(kinds) or current["state"] == "BUILDING")
         _enumerate(connection, current, batch_size)
         # Reserve a share for a pending generation even under continuous
         # object traffic. Both lanes still share the same per-unit entity cap.
@@ -1083,6 +1112,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
                                              or not facts.ready(connection, current["tenant_id"])
                                              or panels.pending(connection, current["tenant_id"])
                                              or not membership.ready(connection, current["tenant_id"])
+                                             or not transfer_evidence.ready(connection, current)
                                              or event_recovery.pending(connection, current["tenant_id"])
                                              or queue_index.oldest_due(connection, current["tenant_id"], now()) is not None)) else 0
         selected = capture_namespace.fetch(connection, current, batch_size-reserve)
@@ -1129,7 +1159,10 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
         inventory_processed = 0
         remaining = batch_size - processed
         if remaining > 0 and time.monotonic() - started < budget_seconds:
-            if next_state == "SHADOW" and not membership.ready(connection, current["tenant_id"]):
+            imported = transfer_evidence.advance(connection, current, max(1, remaining//4))
+            inventory_processed += imported
+            remaining -= imported
+            if remaining > 0 and next_state == "SHADOW" and not membership.ready(connection, current["tenant_id"]):
                 enrolled = membership.advance(connection, current["tenant_id"], max(1, remaining // 2))
                 inventory_processed += enrolled
                 remaining -= enrolled
@@ -1187,13 +1220,14 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
             if panel_processed:
                 version = int(current["version"]) + 1
         connection.execute(update(control).where(control.c.id == generation_context.slot()).values(
-            state=next_state, baseline_complete=retain_security_baseline or not (enumerating or baseline_pending),
+            state=next_state, baseline_complete=retain_metadata_baseline or not (enumerating or baseline_pending),
             version=version, updated_at=now(), consecutive_failures=0))
         return {"state": next_state, "processed": processed, "inventory_processed": inventory_processed,
                 "inventory_pending": inventory.pending(connection, current["tenant_id"]),
                 "facts_pending": not facts.ready(connection, current["tenant_id"]),
                 "panels_pending": panels.pending(connection, current["tenant_id"]) or event_recovery.pending(connection, current["tenant_id"]),
                 "event_recovery_pending": event_recovery.pending(connection, current["tenant_id"]),
+                'transfer_history_pending': not transfer_evidence.ready(connection, current),
                 "published": len(touched), "version": version}
 
 
@@ -1286,6 +1320,9 @@ def projection_health(connection, current, oldest):
     if not membership.ready(connection, current["tenant_id"]):
         health["availability"] = "STALE"
         health["reason_codes"].append("MEMBERSHIP_UPGRADE_PENDING")
+    if not transfer_evidence.ready(connection, current):
+        health['availability'] = 'STALE'
+        health['reason_codes'].append('TRANSFER_HISTORY_UPGRADE_PENDING')
     return health
 
 

@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 34)
+# Console: leituras persistidas (schema 35)
 
 Estado em 02/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -73,6 +73,39 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
 
 ## Contratos e invariantes já implementados
 
+### Evidência transacional de última cópia — schema 35
+
+- Com captura ativa, o produtor registra recibos independentes na mesma
+  transação da cópia concluída. Guardam somente IDs da source/objeto e data
+  conhecida: nenhuma chave de objeto, credencial ou mensagem. Não atualiza
+  contador compartilhado por source, evitando um hotspot entre cópias.
+- A captura também preserva a data anterior antes de limpá-la, substituí-la,
+  reassociar ou excluir o objeto. Assim um sucesso transitório não depende de
+  a imagem TRANSFERRED ainda existir quando o consumidor chegar. Adoção sem
+  evidência de cópia não inventa data. OFF continua sem captura por objeto.
+- A lane ativa dobra os máximos por source e remove os recibos consumidos na
+  mesma transação do ack. Rollback conserva o recibo e o inbox; IDs tardios
+  abaixo de um ID já consumido não são descartados. Recibos não viram ledger
+  ou fatos permanentes por transferência. Progresso/heartbeat não os multiplica.
+- `console_transfer_history` retém um inteiro Unix UTC por source. É evidência
+  histórica protegida, não cache descartável na reconstrução de geração.
+  Alterá-la desperta a source mesmo se o objeto já desapareceu. Serializadores
+  não podem escrevê-la; o candidato privado não dobra nem apaga recibos comuns.
+- Upgrade registra checkpoints para importar máximos já conhecidos do modelo
+  anterior. A importação é por páginas retomáveis no orçamento existente,
+  nunca por scan do inventário no startup/GET. Durante o preparo, preserva o
+  inventário completo e sinaliza `TRANSFER_HISTORY_UPGRADE_PENDING`/STALE.
+  Não recupera datas apagadas antes da captura sem evidência remanescente.
+- O histórico é por PK global da source neste banco lógico único; não ativa
+  multi-tenancy. GC futuro deve excluir essas tabelas de evidência da lista de
+  projeções descartáveis. Continua sem comando online de rebuild/cutover.
+- Validação local: contratos/captura/contexto/migração **74/78,28s**;
+  modelos/painéis/inventário/fila **170/275,01s**; recibos e corridas PostgreSQL
+  **51/86,96s**, com um ensaio 100 mil não selecionado; asserções finais de
+  limpeza/guard **8/11,52s**. Nenhum ignorado, quatro avisos FastAPI existentes.
+  Grupos sobrepostos, não somar. Regressão integral desta revisão ainda é uma
+  evidência separada; nenhuma ativação/promoção na VM por estes testes.
+
 ### Outbox canônica e namespace substituível — schema 34
 
 - Produtores gravam sempre na identidade de captura original; a geração física
@@ -101,14 +134,12 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
   ignorado e um ensaio de 100 mil explicitamente não selecionado nessa repetição;
   **43/34,79s** de contratos, migração e concorrência e **346/95,57s** de API,
   operação/manutenção/tarifas. Grupos sobrepostos, não somar; quatro avisos
-  FastAPI preexistentes. A regressão integral dessa revisão ainda será executada.
-- Próxima correção obrigatória identificada: high-water atual conserva sucessos
-  já aplicados, mas ainda perde um sucesso transitório se o objeto for apagado
-  antes de a contribuição ser lida. Reprodução local de TRANSFERRED→DELETE na
-  mesma transação: timestamp esperado conhecido, persistido `null`. Preservar a
-  evidência na transação produtora e acordar o consumidor da source; não inventar
-  a data nem confiar em uma imagem de objeto que já desapareceu. Não liberar
-  exportação/promoção como completa antes dessa correção.
+  FastAPI preexistentes. A regressão integral congelada de `147272a` passou
+  depois em **1160/1105,68s**, PostgreSQL/Chromium/100 mil habilitados, nenhum
+  ignorado. Não cobre o schema 35 posterior.
+- A reprodução TRANSFERRED→DELETE antes do consumo revelou perda do timestamp
+  no schema 34. O journal transacional do schema 35 acima corrige esse caso;
+  não usar o max da imagem atual como substituto de evidência histórica.
 
 ### Preparação da reconstrução integral: contexto privado
 
@@ -1016,6 +1047,10 @@ separação de leitura de tarifas posterior.
 Notificações/tarifas, revisão congelada `27c3411`: **1134 aprovados, nenhum
 ignorado, 791,28s**, PostgreSQL/Chromium/100 mil habilitados; quatro avisos
 FastAPI preexistentes. Não inclui contexto privado de `b940708` nem schema 34.
+
+Captura canônica, revisão congelada `147272a`: **1160 aprovados, nenhum
+ignorado, 1105,68s**, PostgreSQL/Chromium/100 mil habilitados, quatro avisos
+FastAPI preexistentes. É anterior ao journal de cópias/schema 35.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,
