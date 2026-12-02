@@ -1,0 +1,305 @@
+"""Opt-in real PostgreSQL projection races, isolated to a loopback test DB."""
+
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+import os
+from threading import Event
+import time
+import uuid
+
+import pytest
+from sqlalchemy import create_engine, event, select, text
+from sqlalchemy.engine import make_url
+
+from app import console_read_models as rm, maintenance
+from test_console_read_models import obj, settle, snapshot
+
+
+@pytest.fixture
+def postgres(monkeypatch):
+    raw = os.getenv("RAIJIN_TEST_POSTGRES_URL")
+    if not raw:
+        pytest.skip("Set RAIJIN_TEST_POSTGRES_URL for isolated projection races")
+    url = make_url(raw)
+    assert url.host in {"127.0.0.1", "localhost"} and url.database == "maintenance_test"
+    schema = "read_models_test_" + uuid.uuid4().hex[:12]
+    # Advisory keys are database-wide, whereas these fixtures isolate schemas.
+    # Parallel local test processes must not contend with each other's pilot.
+    monkeypatch.setattr(rm, "LOCK_ID", uuid.uuid4().int % (2**63))
+    admin = create_engine(url)
+    with admin.begin() as connection:
+        connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+    engine = create_engine(url, connect_args={"options": f"-c search_path={schema}"})
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("""CREATE TABLE objects (
+              id BIGINT PRIMARY KEY, source_id BIGINT NOT NULL, wave_id BIGINT,
+              size_bytes BIGINT, state TEXT, is_current_revision BOOLEAN,
+              storage_class TEXT, archive_status TEXT, delivery_integrity_status TEXT,
+              transferred_at TIMESTAMPTZ, restored_at TIMESTAMPTZ, restore_requested_at TIMESTAMPTZ,
+              transfer_progress_bytes BIGINT, transfer_rate_mbps FLOAT, transfer_elapsed_seconds FLOAT)"""))
+            connection.execute(text("CREATE TABLE sources (id BIGINT PRIMARY KEY)"))
+            connection.execute(text("CREATE TABLE waves (id BIGINT PRIMARY KEY)"))
+            connection.execute(text("""CREATE TABLE transfer_queue_items (
+              id BIGINT PRIMARY KEY,source_id BIGINT,wave_id BIGINT,size_bytes BIGINT,state TEXT)"""))
+            maintenance.metadata.create_all(connection)
+            maintenance.locked_control(connection)
+            rm.install(connection)
+        yield engine
+    finally:
+        engine.dispose()
+        with admin.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        admin.dispose()
+
+
+def test_late_commit_below_bootstrap_cursor_is_not_lost(postgres):
+    rm.start_bootstrap(postgres)
+    delayed = postgres.connect()
+    transaction = delayed.begin()
+    try:
+        obj(delayed, identity=1)
+        with postgres.begin() as connection:
+            obj(connection, identity=2)
+        settle(postgres)
+        assert snapshot(postgres)["payload"]["totals"]["objects"] == 1
+        transaction.commit()
+    finally:
+        if transaction.is_active:
+            transaction.rollback()
+        delayed.close()
+    settle(postgres)
+    assert snapshot(postgres)["payload"]["totals"]["objects"] == 2
+
+
+def test_initial_activation_waits_for_old_writer_and_captures_its_committed_row(postgres):
+    delayed = postgres.connect()
+    transaction = delayed.begin()
+    starting = Event()
+    def activate():
+        starting.set()
+        return rm.start_bootstrap(postgres)
+    try:
+        obj(delayed)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(activate)
+            assert starting.wait(2)
+            with pytest.raises(FutureTimeoutError):
+                future.result(timeout=.1)
+            transaction.commit()
+            assert future.result(timeout=5)["capture_enabled"] is True
+    finally:
+        if transaction.is_active:
+            transaction.rollback()
+        delayed.close()
+    settle(postgres)
+    assert snapshot(postgres)["payload"]["totals"]["objects"] == 1
+
+
+def test_repeatable_read_writer_started_before_activation_cannot_bypass_capture(postgres):
+    delayed = postgres.connect().execution_options(isolation_level="REPEATABLE READ")
+    transaction = delayed.begin()
+    try:
+        assert rm.state(delayed)["capture_enabled"] is False
+        rm.start_bootstrap(postgres)
+        settle(postgres)
+        obj(delayed)
+        transaction.commit()
+    finally:
+        if transaction.is_active:
+            transaction.rollback()
+        delayed.close()
+    with postgres.connect() as connection:
+        assert connection.execute(select(rm.changes).where(rm.changes.c.entity_type == "objects")).first()
+    settle(postgres)
+    assert snapshot(postgres)["payload"]["totals"]["objects"] == 1
+
+
+def test_off_has_disabled_triggers_and_activation_timeout_is_atomic(postgres):
+    with postgres.connect() as connection:
+        assert connection.execute(text("SELECT tgenabled FROM pg_trigger WHERE tgrelid='objects'::regclass AND tgname='console_capture'")).scalar_one() == "D"
+    delayed = postgres.connect()
+    transaction = delayed.begin()
+    try:
+        obj(delayed)
+        with pytest.raises(Exception):
+            rm.start_bootstrap(postgres)
+        with postgres.connect() as connection:
+            assert rm.state(connection)["state"] == "OFF"
+            assert connection.execute(select(rm.bootstrap)).first() is None
+        transaction.commit()
+    finally:
+        if transaction.is_active:
+            transaction.rollback()
+        delayed.close()
+    rm.start_bootstrap(postgres)
+    settle(postgres)
+    assert snapshot(postgres)["payload"]["totals"]["objects"] == 1
+
+
+def test_producer_waiting_on_claim_is_requeued_after_consumer_delete(postgres, monkeypatch):
+    rm.start_bootstrap(postgres)
+    with postgres.begin() as connection:
+        obj(connection)
+    settle(postgres)
+    with postgres.begin() as connection:
+        connection.execute(text("UPDATE objects SET state='TRANSFERRED' WHERE id=1"))
+    captured, release = Event(), Event()
+    original = rm._apply
+
+    def pause(connection, current, kind, identity, payload, batch=None):
+        result = original(connection, current, kind, identity, payload, batch)
+        captured.set()
+        assert release.wait(5)
+        return result
+
+    def producer():
+        with postgres.begin() as connection:
+            connection.execute(text("UPDATE objects SET state='VERIFIED' WHERE id=1"))
+
+    monkeypatch.setattr(rm, "_apply", pause)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        consumer = pool.submit(rm.consume, postgres)
+        assert captured.wait(5)
+        writer = pool.submit(producer)
+        assert not writer.done()
+        release.set()
+        consumer.result(timeout=10)
+        writer.result(timeout=10)
+    monkeypatch.setattr(rm, "_apply", original)
+    settle(postgres)
+    totals = snapshot(postgres)["payload"]["totals"]
+    assert totals["objects"] == 1 and totals["verified_objects"] == 1
+
+
+def test_crash_rolls_back_ack_ledger_cells_and_published_version(postgres, monkeypatch):
+    rm.start_bootstrap(postgres)
+    with postgres.begin() as connection:
+        obj(connection)
+    settle(postgres)
+    original = snapshot(postgres)
+    with postgres.begin() as connection:
+        connection.execute(text("UPDATE objects SET size_bytes=2048 WHERE id=1"))
+    publish = rm._publish
+
+    def fail(*_args):
+        raise RuntimeError("synthetic publication failure")
+
+    monkeypatch.setattr(rm, "_publish", fail)
+    with pytest.raises(RuntimeError, match="synthetic"):
+        rm.consume(postgres)
+    assert snapshot(postgres)["payload"] == original["payload"]
+    with postgres.connect() as connection:
+        assert connection.execute(select(rm.changes)).first() is not None
+        assert connection.execute(select(maintenance.operations)).first() is None
+        assert rm.state(connection)["last_error_code"] == "RuntimeError"
+        assert rm.state(connection)["consecutive_failures"] == 1
+    monkeypatch.setattr(rm, "_publish", publish)
+    settle(postgres)
+    assert snapshot(postgres)["payload"]["totals"]["bytes"] == 2048
+
+
+def test_two_consolidators_do_not_apply_the_same_contribution(postgres):
+    rm.start_bootstrap(postgres)
+    with postgres.begin() as connection:
+        for identity in range(1, 31):
+            obj(connection, identity=identity)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda _: rm.consume(postgres, batch_size=10), range(4)))
+    settle(postgres)
+    assert snapshot(postgres)["payload"]["totals"]["objects"] == 30
+
+
+def test_maintenance_waits_for_consolidator_even_when_all_five_roles_are_held(postgres, monkeypatch):
+    with postgres.begin() as connection:
+        connection.execute(text("CREATE TABLE runtime_settings (id BIGINT PRIMARY KEY,continuous_transfer_drain_requested BOOLEAN,deep_audit_queue_paused BOOLEAN)"))
+        connection.execute(text("INSERT INTO runtime_settings VALUES(1,true,false)"))
+        connection.execute(text("CREATE TABLE tasks (id BIGINT PRIMARY KEY,state TEXT)"))
+        connection.execute(text("CREATE TABLE discovery_jobs (id BIGINT PRIMARY KEY,state TEXT)"))
+        rm.install(connection)
+    rm.start_bootstrap(postgres)
+    with postgres.begin() as connection:
+        obj(connection)
+    entered, release = Event(), Event()
+    original = rm._apply
+
+    def pause(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(rm, "_apply", pause)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(rm.consume, postgres)
+        try:
+            assert entered.wait(3)
+            maintenance.enter(postgres, actor="test", reason="consolidator race")
+            for component in maintenance.COMPONENTS:
+                assert maintenance.admit(postgres, component, worker=True) is None
+            status = maintenance.status(postgres, inspect_work=False)
+            assert status["quiescent"] is False
+            assert "Execução local: console-consolidator" in status["blockers"]
+        finally:
+            release.set()
+        future.result(timeout=5)
+    assert maintenance.status(postgres, inspect_work=False)["quiescent"] is True
+    assert rm.consume(postgres)["state"] == "PAUSED"
+
+
+def test_bootstrap_compensates_update_delete_and_adoption_during_enumeration(postgres):
+    with postgres.begin() as connection:
+        for identity in range(1, 36):
+            obj(connection, identity=identity)
+    rm.start_bootstrap(postgres)
+    rm.consume(postgres, batch_size=5)
+    with postgres.begin() as connection:
+        connection.execute(text("DELETE FROM objects WHERE id=2"))
+        connection.execute(text("UPDATE objects SET state='PRESENT_IN_DESTINATION' WHERE id BETWEEN 3 AND 7"))
+        connection.execute(text("UPDATE objects SET size_bytes=4096 WHERE id=31"))
+    settle(postgres)
+    totals = snapshot(postgres)["payload"]["totals"]
+    assert totals["objects"] == 34
+    assert totals["bytes"] == 34 * 1024 + 3072
+    assert totals["confirmed_objects"] == 5
+
+
+def test_100k_bootstrap_and_ten_readers_use_only_persisted_projection(postgres):
+    with postgres.begin() as connection:
+        connection.execute(text("INSERT INTO sources(id) VALUES(1)"))
+        connection.execute(text("""INSERT INTO objects
+          (id,source_id,wave_id,size_bytes,state,is_current_revision,storage_class)
+          SELECT value,1,10,1024,'DISCOVERED',true,'STANDARD'
+          FROM generate_series(1,100000) AS value"""))
+    rm.start_bootstrap(postgres)
+    started = time.monotonic()
+    for _ in range(2000):
+        result = rm.consume(postgres, batch_size=1000)
+        with postgres.connect() as connection:
+            pending = connection.execute(select(rm.changes.c.entity_id).limit(1)).first()
+        if result["state"] == "SHADOW" and not pending:
+            break
+    else:
+        pytest.fail("Bounded bootstrap did not complete")
+    elapsed = time.monotonic() - started
+    assert snapshot(postgres)["payload"]["totals"]["objects"] == 100000
+    observed = []
+
+    def capture(_connection, _cursor, sql, *_args):
+        observed.append(sql.lower())
+
+    def reader(_):
+        then = time.perf_counter()
+        with postgres.connect() as connection:
+            result = rm.read_snapshot(connection, "source", 1)
+        assert result["payload"]["totals"]["bytes"] == 102400000
+        return time.perf_counter() - then
+
+    event.listen(postgres, "before_cursor_execute", capture)
+    try:
+        single = reader(0)
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            timings = list(pool.map(reader, range(10)))
+    finally:
+        event.remove(postgres, "before_cursor_execute", capture)
+    assert not any("from objects" in sql or "from transfer_queue_items" in sql for sql in observed)
+    assert not any(sql.lstrip().startswith(("insert", "update", "delete")) for sql in observed)
+    print(f"100k bootstrap={elapsed:.3f}s, single_reader={single:.4f}s, ten_readers_max={max(timings):.4f}s")

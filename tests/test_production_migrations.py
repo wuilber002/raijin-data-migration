@@ -42,6 +42,18 @@ def test_release_manifest_declares_current_production_schema_revision():
     }
 
 
+def test_v20_projection_foundation_stays_off_without_inventory_backfill():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    statements = []
+    event.listen(engine, "before_cursor_execute", lambda _c, _cu, sql, *_: statements.append(sql.lower()))
+    assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT state,capture_enabled FROM console_read_control")).one() == ("OFF", 0)
+        for name in ("console_read_bootstrap", "console_read_changes", "console_read_snapshots", "console_read_routes"):
+            assert connection.execute(text(f"SELECT 1 FROM {name} LIMIT 1")).first() is None
+    assert not any("select" in sql and " from objects" in sql for sql in statements)
+
+
 def test_recovery_tables_are_present_after_upgrade():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION

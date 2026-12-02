@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 19
+PRODUCTION_SCHEMA_VERSION = 20
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -30,6 +30,7 @@ MIGRATION_DESCRIPTIONS = {
     17: "Cache completed source inventory counts and storage-class totals for bounded console reads",
     18: "Run legacy destination routing and transfer project backfills once before API startup",
     19: "Add persistent maintenance barrier, executor acknowledgements and operation registry",
+    20: "Add opt-in incremental console projections, coalesced transactional outbox and resumable bootstrap",
 }
 
 
@@ -426,6 +427,13 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (19, :description, :checksum)"
             ), {"description": MIGRATION_DESCRIPTIONS[19], "checksum": migration_checksum(19, MIGRATION_DESCRIPTIONS[19])})
             revision = 19
+        if revision < 20:
+            from app.console_read_models import install as install_console_read_models
+            install_console_read_models(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (20, :description, :checksum)"
+            ), {"description": MIGRATION_DESCRIPTIONS[20], "checksum": migration_checksum(20, MIGRATION_DESCRIPTIONS[20])})
+            revision = 20
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

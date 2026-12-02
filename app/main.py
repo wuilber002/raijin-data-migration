@@ -41,7 +41,7 @@ import qrcode
 from qrcode.image.svg import SvgPathImage
 from pathlib import Path
 from app.read_pressure import BoundedReadCache, ReadSaturated
-from app import maintenance
+from app import maintenance, console_read_models
 from app.maintenance_routes import MaintenanceRoute
 from app.aws_call_audit import audited_session
 from cryptography.fernet import Fernet, InvalidToken
@@ -333,6 +333,7 @@ class Base(DeclarativeBase):
 
 
 maintenance.register_tables(Base.metadata)
+console_read_models.register_tables(Base.metadata)
 
 
 class ObjectState(StrEnum):
@@ -11731,6 +11732,12 @@ def migration_project_executive_summary(project_id: int,
                                         response: Response = None) -> dict | None:
     """Compact per-source migration evidence for an executive status view."""
     project = migration_project_or_404(session, project_id)
+    if console_read_models.route_enabled(session.connection(), "executive", project_id):
+        try:
+            payload = console_read_models.published_payload(session.connection(), "executive", project_id)
+        except console_read_models.ProjectionUnavailable as error:
+            raise HTTPException(status_code=503, detail=str(error), headers={"Retry-After": "5"}) from error
+        return conditional_json_payload(payload, request, response)
     sources = list(session.scalars(select(Source).where(
         Source.migration_project_id == project.id
     ).order_by(Source.name, Source.id)))
@@ -11805,6 +11812,8 @@ def export_migration_project_executive_summary(project_id: int,
                                                session: Session = Depends(get_session)) -> Response:
     """Export the evidence shown in the executive summary as a portable CSV."""
     data = migration_project_executive_summary(project_id, session=session)
+    if data.get("inventory_available") is False:
+        raise HTTPException(status_code=409, detail="Inventário ainda indisponível; o CSV não apresentará ausência como zero.")
     content = io.StringIO(newline="")
     # UTF-8 BOM makes the CSV open with Portuguese accents correctly in Excel
     # on Windows while remaining valid UTF-8 for other consumers.

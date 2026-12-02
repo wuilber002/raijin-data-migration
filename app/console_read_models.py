@@ -1,0 +1,822 @@
+"""Versioned, incremental console projections; never rebuilt by an HTTP read.
+
+The outbox coalesces entity identities, not sequence-number watermarks. A
+consumer replaces a compact contribution from the entity's *committed current
+state*, subtracting its previously applied contribution in the same transaction.
+This also makes a keyset bootstrap safe with concurrent updates and deletes.
+Only the explicitly enabled local single-tenant adapter uses database triggers;
+the projection inputs/outputs remain serializable versioned contracts.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import datetime, timezone
+import json
+import time
+import uuid
+
+from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, Integer, MetaData,
+                        String, Table, Text, and_, delete, inspect, insert,
+                        select, text, tuple_, update)
+
+from app.console_read_contracts import CONTRACT_VERSION, source_contract, executive_contract
+
+
+LOCK_ID = 818001605
+metadata = MetaData()
+control = Table("console_read_control", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("tenant_id", String(64), nullable=False),
+    Column("capture_enabled", Boolean, nullable=False, default=False),
+    Column("baseline_complete", Boolean, nullable=False, server_default="false"),
+    Column("state", String(24), nullable=False, default="OFF"),
+    Column("generation", String(32), nullable=False),
+    Column("version", BigInteger, nullable=False, default=0),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("last_error_code", String(80), nullable=True),
+    Column("last_error_at", DateTime(timezone=True), nullable=True),
+    Column("consecutive_failures", Integer, nullable=False, server_default="0"),
+)
+changes = Table("console_read_changes", metadata,
+    Column("tenant_id", String(64), primary_key=True),
+    Column("entity_type", String(64), primary_key=True),
+    Column("entity_id", BigInteger, primary_key=True),
+    Column("bootstrap", Boolean, nullable=False, default=False, index=True),
+    Column("queued_at", DateTime(timezone=True), nullable=False, index=True),
+    Column("changed_at", DateTime(timezone=True), nullable=False),
+    Column("source_id", BigInteger, nullable=True),
+    Column("previous_source_id", BigInteger, nullable=True),
+    Index("ix_console_read_changes_tenant_age", "tenant_id", "queued_at"),
+    Index("ix_console_read_changes_tenant_bootstrap", "tenant_id", "bootstrap"),
+    Index("ix_console_read_changes_tenant_source", "tenant_id", "source_id"),
+    Index("ix_console_read_changes_tenant_previous_source", "tenant_id", "previous_source_id"),
+)
+ledger = Table("console_read_contributions", metadata,
+    Column("tenant_id", String(64), primary_key=True),
+    Column("entity_type", String(64), primary_key=True),
+    Column("entity_id", BigInteger, primary_key=True),
+    Column("payload_json", Text, nullable=False),
+)
+cells = Table("console_read_cells", metadata,
+    Column("tenant_id", String(64), primary_key=True),
+    Column("scope_type", String(16), primary_key=True),
+    Column("scope_id", BigInteger, primary_key=True),
+    Column("dimension", String(256), primary_key=True),
+    Column("metrics_json", Text, nullable=False),
+)
+snapshots = Table("console_read_snapshots", metadata,
+    Column("tenant_id", String(64), primary_key=True),
+    Column("scope_type", String(32), primary_key=True),
+    Column("scope_id", BigInteger, primary_key=True),
+    Column("contract_version", Integer, nullable=False),
+    Column("generation", String(32), nullable=False),
+    Column("version", BigInteger, nullable=False),
+    Column("payload_json", Text, nullable=False),
+    Column("computed_at", DateTime(timezone=True), nullable=False),
+)
+bootstrap = Table("console_read_bootstrap", metadata,
+    Column("tenant_id", String(64), primary_key=True),
+    Column("entity_type", String(64), primary_key=True),
+    Column("cursor_id", BigInteger, nullable=False, default=0),
+    Column("enumerated", Boolean, nullable=False, default=False),
+)
+history = Table("console_read_source_history", metadata,
+    Column("tenant_id", String(64), primary_key=True),
+    Column("source_id", BigInteger, primary_key=True),
+    Column("last_transfer_unix", BigInteger, nullable=False),
+)
+routes = Table("console_read_routes", metadata,
+    Column("tenant_id", String(64), primary_key=True),
+    Column("route", String(32), primary_key=True),
+    Column("scope_id", BigInteger, primary_key=True),
+    Column("enabled", Boolean, nullable=False),
+    Column("verified_version", BigInteger, nullable=False),
+    Column("verified_at", DateTime(timezone=True), nullable=False),
+)
+
+# Fixed allowlist: identifiers never come from an API/CLI parameter unchecked.
+ENTITY_TABLES = (
+    "sources", "source_prefixes", "waves", "migration_projects", "aws_connections",
+    "objects", "transfer_queue_items", "tasks", "discovery_jobs",
+    "discovery_changes", "dynamic_pipeline_runs", "restore_attempts",
+    "destination_validation_findings", "runtime_settings",
+)
+PK_NAMES = {"destination_validation_findings": "object_id"}
+OBJECT_FIELDS = {
+    "source_id": "s", "wave_id": "w", "size_bytes": "b", "state": "t",
+    "is_current_revision": "c", "storage_class": "k", "archive_status": "a",
+    "delivery_integrity_status": "d", "transferred_at": "x",
+    "restored_at": "r", "restore_requested_at": "q",
+    "transfer_progress_bytes": "p", "transfer_rate_mbps": "v",
+    "transfer_elapsed_seconds": "e",
+}
+QUEUE_FIELDS = {"source_id": "s", "wave_id": "w", "size_bytes": "b", "state": "t"}
+DONE = {"TRANSFERRED", "VERIFIED"}
+CONFIRMED = DONE | {"PRESENT_IN_DESTINATION"}
+RESTORED = DONE | {"RESTORED", "TRANSFERRING"}
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def dumps(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def register_tables(target):
+    for table in metadata.sorted_tables:
+        table.to_metadata(target)
+
+
+def _upsert(connection, table, values, keys, updates):
+    if connection.dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert as dialect_insert
+    elif connection.dialect.name == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert as dialect_insert
+    else:
+        raise ValueError("Unsupported projection database")
+    statement = dialect_insert(table).values(values)
+    connection.execute(statement.on_conflict_do_update(
+        index_elements=keys, set_={name: getattr(statement.excluded, name) for name in updates}))
+
+
+def install(connection):
+    """DDL only. Capture and bootstrap stay disabled until explicit approval."""
+    metadata.create_all(connection)
+    connection.execute(text(
+        "INSERT INTO console_read_control "
+        "(id,tenant_id,capture_enabled,state,generation,version,updated_at) "
+        "VALUES (1,:tenant,false,'OFF',:generation,0,CURRENT_TIMESTAMP) "
+        "ON CONFLICT (id) DO NOTHING"
+    ), {"tenant": "local-" + uuid.uuid4().hex, "generation": uuid.uuid4().hex})
+    present = set(inspect(connection).get_table_names())
+    for name in ENTITY_TABLES:
+        if name not in present:
+            continue
+        pk = PK_NAMES.get(name, "id")
+        names = {column["name"] for column in inspect(connection).get_columns(name)}
+        if pk not in names:
+            continue
+        source_column = pk if name == "sources" else "source_id" if "source_id" in names else None
+        new_source = f"NEW.{source_column}" if source_column else "NULL"
+        old_source = f"OLD.{source_column}" if source_column else "NULL"
+        if connection.dialect.name == "postgresql":
+            # No payload is logged: keys/credentials/object names never enter
+            # the outbox. ON CONFLICT serializes a producer with the consumer's
+            # DELETE: a change blocked on that row is reinserted after commit.
+            connection.execute(text(f"""
+                CREATE OR REPLACE FUNCTION console_capture_{name}() RETURNS trigger
+                LANGUAGE plpgsql AS $body$
+                DECLARE owner_tenant text; identity_id bigint; owner_source bigint; old_owner bigint;
+                BEGIN
+                  -- Physical trigger activation and bootstrap are atomic.
+                  -- Do not read capture_enabled here: an older REPEATABLE
+                  -- READ writer could otherwise see OFF after activation.
+                  SELECT tenant_id INTO owner_tenant FROM console_read_control WHERE id=1;
+                  IF owner_tenant IS NOT NULL THEN
+                    IF TG_OP='DELETE' THEN identity_id:=OLD.{pk}; owner_source:={old_source};
+                    ELSE identity_id:=NEW.{pk}; owner_source:={new_source}; END IF;
+                    IF TG_OP='UPDATE' THEN old_owner:={old_source}; END IF;
+                    INSERT INTO console_read_changes
+                      (tenant_id,entity_type,entity_id,bootstrap,queued_at,changed_at,source_id,previous_source_id)
+                      VALUES(owner_tenant,'{name}',identity_id,false,clock_timestamp(),clock_timestamp(),owner_source,old_owner)
+                      ON CONFLICT(tenant_id,entity_type,entity_id)
+                      DO UPDATE SET changed_at=excluded.changed_at,source_id=excluded.source_id,
+                        previous_source_id=COALESCE(console_read_changes.previous_source_id,
+                          console_read_changes.source_id,excluded.previous_source_id);
+                    IF TG_OP='UPDATE' AND OLD.{pk} IS DISTINCT FROM NEW.{pk} THEN
+                      INSERT INTO console_read_changes
+                        (tenant_id,entity_type,entity_id,bootstrap,queued_at,changed_at,source_id)
+                        VALUES(owner_tenant,'{name}',OLD.{pk},false,clock_timestamp(),clock_timestamp(),{old_source})
+                        ON CONFLICT(tenant_id,entity_type,entity_id)
+                        DO UPDATE SET changed_at=excluded.changed_at;
+                    END IF;
+                  END IF;
+                  RETURN NULL;
+                END $body$;
+            """))
+            connection.execute(text(f"DROP TRIGGER IF EXISTS console_capture ON {name}"))
+            connection.execute(text(f"CREATE TRIGGER console_capture AFTER INSERT OR UPDATE OR DELETE "
+                                    f"ON {name} FOR EACH ROW EXECUTE FUNCTION console_capture_{name}()"))
+            # OFF must impose no per-object SELECT cost on existing producers.
+            if not state(connection)["capture_enabled"]:
+                connection.execute(text(f"ALTER TABLE {name} DISABLE TRIGGER console_capture"))
+        elif connection.dialect.name == "sqlite":
+            for operation, row in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")):
+                connection.execute(text(f"""
+                    CREATE TRIGGER IF NOT EXISTS console_capture_{name}_{operation.lower()}
+                    AFTER {operation} ON {name}
+                    WHEN (SELECT capture_enabled FROM console_read_control WHERE id=1)=1
+                    BEGIN
+                      INSERT INTO console_read_changes
+                        (tenant_id,entity_type,entity_id,bootstrap,queued_at,changed_at,source_id,previous_source_id)
+                        SELECT tenant_id,'{name}',{row}.{pk},0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,
+                          {new_source if row == 'NEW' else old_source},{old_source if operation == 'UPDATE' else 'NULL'}
+                        FROM console_read_control WHERE id=1
+                        ON CONFLICT(tenant_id,entity_type,entity_id)
+                        DO UPDATE SET changed_at=excluded.changed_at,source_id=excluded.source_id,
+                          previous_source_id=COALESCE(console_read_changes.previous_source_id,
+                            console_read_changes.source_id,excluded.previous_source_id);
+                    END
+                """))
+            connection.execute(text(f"""
+                CREATE TRIGGER IF NOT EXISTS console_capture_{name}_old_identity
+                AFTER UPDATE ON {name}
+                WHEN OLD.{pk} != NEW.{pk} AND (SELECT capture_enabled FROM console_read_control WHERE id=1)=1
+                BEGIN
+                  INSERT INTO console_read_changes
+                    (tenant_id,entity_type,entity_id,bootstrap,queued_at,changed_at,source_id)
+                    SELECT tenant_id,'{name}',OLD.{pk},0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,{old_source}
+                    FROM console_read_control WHERE id=1
+                    ON CONFLICT(tenant_id,entity_type,entity_id) DO UPDATE SET changed_at=excluded.changed_at;
+                END
+            """))
+
+
+def state(connection):
+    return dict(connection.execute(select(control).where(control.c.id == 1)).mappings().one())
+
+
+def _lock(connection):
+    # Production permits one consolidator transaction, independently of the
+    # number of browsers/processes. No lease-expiry guess can release the lock.
+    if connection.dialect.name == "postgresql":
+        return bool(connection.execute(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": LOCK_ID}).scalar())
+    return True
+
+
+def start_bootstrap(engine):
+    """Explicit initial activation; never invoked by an HTTP read or startup."""
+    with engine.begin() as connection:
+        if not _lock(connection):
+            raise RuntimeError("Consolidator is already running")
+        current = state(connection)
+        if current["state"] != "OFF":
+            return current  # Idempotent; never erase a live projection.
+        present = set(inspect(connection).get_table_names())
+        tables = [name for name in ENTITY_TABLES if name in present]
+        if connection.dialect.name == "postgresql" and tables:
+            connection.execute(text("SET LOCAL lock_timeout='1s'"))
+            # A short, explicit activation barrier waits for earlier writers
+            # before enabling capture. It never waits through a busy workload
+            # indefinitely; timeout rolls back flags, triggers and checkpoints.
+            connection.execute(text("LOCK TABLE " + ",".join(sorted(tables)) + " IN SHARE ROW EXCLUSIVE MODE"))
+            for name in tables:
+                connection.execute(text(f"ALTER TABLE {name} ENABLE TRIGGER console_capture"))
+        connection.execute(update(control).where(control.c.id == 1).values(
+            capture_enabled=True, state="BUILDING", updated_at=now()))
+        for name in tables:
+            connection.execute(insert(bootstrap).values(
+                tenant_id=current["tenant_id"], entity_type=name, cursor_id=0, enumerated=False))
+        return state(connection)
+
+
+def enqueue(connection, current, entity_type, entity_id, *, initial=False):
+    if entity_type not in ENTITY_TABLES:
+        raise ValueError("Unknown projection entity")
+    keys = ("tenant_id", "entity_type", "entity_id")
+    # A normal change must not clear a still-unconsumed bootstrap marker.
+    values = dict(tenant_id=current["tenant_id"], entity_type=entity_type,
+                  entity_id=entity_id, bootstrap=initial, queued_at=now(), changed_at=now())
+    _upsert(connection, changes, values, keys, ("changed_at", "bootstrap") if initial else ("changed_at",))
+
+
+def _enumerate(connection, current, batch_size):
+    tenant = current["tenant_id"]
+    backlog = list(connection.execute(select(changes.c.entity_id).where(
+        changes.c.tenant_id == tenant).limit(batch_size * 2)))
+    if len(backlog) >= batch_size * 2:
+        return 0  # Do not let enumeration outpace its bounded consumer.
+    job = connection.execute(select(bootstrap).where(
+        bootstrap.c.tenant_id == tenant, bootstrap.c.enumerated.is_(False)
+    ).order_by(bootstrap.c.entity_type).limit(1)).mappings().first()
+    if not job:
+        return 0
+    name = job["entity_type"]
+    if name not in ENTITY_TABLES:
+        raise ValueError("Unknown bootstrap entity")
+    pk = PK_NAMES.get(name, "id")
+    ids = connection.execute(text(f"SELECT {pk} FROM {name} WHERE {pk}>:cursor "
+                                  f"ORDER BY {pk} LIMIT :limit"),
+                             {"cursor": job["cursor_id"], "limit": batch_size}).scalars().all()
+    if ids:
+        stamp = now()
+        rows = [dict(tenant_id=tenant, entity_type=name, entity_id=identity,
+                     bootstrap=True, queued_at=stamp, changed_at=stamp) for identity in ids]
+        _upsert(connection, changes, rows, ("tenant_id", "entity_type", "entity_id"), ("bootstrap", "changed_at"))
+    connection.execute(update(bootstrap).where(
+        bootstrap.c.tenant_id == tenant, bootstrap.c.entity_type == name
+    ).values(cursor_id=ids[-1] if ids else job["cursor_id"], enumerated=len(ids) < batch_size))
+    return len(ids)
+
+
+def _epoch(value):
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if isinstance(value, datetime):
+        return int(value.replace(tzinfo=value.tzinfo or timezone.utc).timestamp())
+    return int(value)
+
+
+def _encode_payload(entity_type, row):
+    fields = OBJECT_FIELDS if entity_type == "objects" else QUEUE_FIELDS if entity_type == "transfer_queue_items" else {}
+    if not row:
+        return None
+    if not fields:
+        # Ownership only, never settings/PAR/credential payloads. The remaining
+        # public metadata is read from small tables at publication time.
+        return {key: row[name] for name, key in (
+            ("source_id", "s"), ("wave_id", "w"), ("migration_project_id", "p")
+        ) if name in row}
+    result = {alias: row[name] for name, alias in fields.items()}
+    for name in ("x", "r", "q"):
+        if name in result:
+            result[name] = _epoch(result[name])
+    return result
+
+
+def _payloads(connection, work):
+    from sqlalchemy import bindparam
+    grouped = defaultdict(list)
+    for item in work:
+        grouped[item["entity_type"]].append(item["entity_id"])
+    result = {}
+    for kind, identities in grouped.items():
+        if kind not in ENTITY_TABLES:
+            raise ValueError("Unknown projection entity")
+        pk = PK_NAMES.get(kind, "id")
+        fields = OBJECT_FIELDS if kind == "objects" else QUEUE_FIELDS if kind == "transfer_queue_items" else {}
+        if fields:
+            columns = pk + "," + ",".join(fields)
+        else:
+            available = {column["name"] for column in inspect(connection).get_columns(kind)}
+            columns = ",".join([pk] + [name for name in (
+                "source_id", "wave_id", "migration_project_id") if name in available])
+        query = text(f"SELECT {columns} FROM {kind} WHERE {pk} IN :ids").bindparams(bindparam("ids", expanding=True))
+        for row in connection.execute(query, {"ids": identities}).mappings():
+            result[(kind, row[pk])] = _encode_payload(kind, row)
+    return result
+
+
+def _metrics(payload):
+    size, status = int(payload.get("b") or 0), payload.get("t")
+    result = {"objects": 1, "bytes": size}
+    for name, yes in (
+        ("transferred", status in DONE), ("confirmed", status in CONFIRMED),
+        ("adopted", status == "PRESENT_IN_DESTINATION"), ("verified", status == "VERIFIED"),
+        ("failed", status == "FAILED"), ("restored", status in RESTORED),
+        ("restore_requested", payload.get("q") is not None),
+        ("restore_available", payload.get("r") is not None and payload.get("q") is not None),
+        ("delivery_accepted", payload.get("d") == "OCI_ACCEPTED"),
+    ):
+        if yes:
+            result[name + "_objects"] = 1
+            result[name + "_bytes"] = size
+    if status == "TRANSFERRING":
+        result["in_flight_objects"] = 1
+        result["in_flight_bytes"] = int(payload.get("p") or 0)
+        result["rate_mbps"] = float(payload.get("v") or 0)
+    result["elapsed_seconds"] = float(payload.get("e") or 0)
+    return {name: value for name, value in result.items() if value}
+
+
+def _contributions(entity_type, payload):
+    if not payload or entity_type not in {"objects", "transfer_queue_items"}:
+        return {}
+    result = {}
+    for scope, identity in (("source", payload["s"]), ("wave", payload.get("w"))):
+        if identity is None:
+            continue
+        if entity_type == "transfer_queue_items":
+            result[(scope, identity, "queue:" + str(payload["t"]))] = {"objects": 1, "bytes": int(payload["b"] or 0)}
+        else:
+            dimension = ":".join((str(payload["t"]), str(payload.get("k") or "UNKNOWN")))
+            result[(scope, identity, "all:" + dimension)] = _metrics(payload)
+            if payload.get("c"):
+                result[(scope, identity, "current:" + dimension)] = _metrics(payload)
+    return result
+
+
+def _apply(connection, current, entity_type, identity, payload, batch=None):
+    tenant = current["tenant_id"]
+    predicate = and_(ledger.c.tenant_id == tenant, ledger.c.entity_type == entity_type, ledger.c.entity_id == identity)
+    old = (batch["previous"].get((entity_type, identity)) if batch is not None else
+           connection.execute(select(ledger.c.payload_json).where(predicate)).scalar_one_or_none())
+    previous = json.loads(old) if old is not None else None
+    before, after = _contributions(entity_type, previous), _contributions(entity_type, payload)
+    touched = set()
+    for scope, scope_id, dimension in before.keys() | after.keys():
+        key = dict(tenant_id=tenant, scope_type=scope, scope_id=scope_id, dimension=dimension)
+        old_values, new_values = before.get((scope, scope_id, dimension), {}), after.get((scope, scope_id, dimension), {})
+        if batch is not None:
+            delta = batch["deltas"].setdefault((scope, scope_id, dimension), defaultdict(int))
+            for name in old_values.keys() | new_values.keys():
+                delta[name] += new_values.get(name, 0) - old_values.get(name, 0)
+            touched.add((scope, int(scope_id)))
+            continue
+        condition = and_(*(cells.c[name] == value for name, value in key.items()))
+        raw = connection.execute(select(cells.c.metrics_json).where(condition)).scalar_one_or_none()
+        values = json.loads(raw) if raw else {}
+        for name in old_values.keys() | new_values.keys():
+            values[name] = values.get(name, 0) - old_values.get(name, 0) + new_values.get(name, 0)
+            if name != "rate_mbps" and values[name] < -1e-8:
+                raise RuntimeError("Projection contribution invariant violated")
+        # Delete empty dimensions; don't grow with historical combinations.
+        if not values.get("objects"):
+            connection.execute(delete(cells).where(condition))
+        else:
+            _upsert(connection, cells, {**key, "metrics_json": dumps(values)}, tuple(key), ("metrics_json",))
+        touched.add((scope, int(scope_id)))
+    if batch is not None:
+        batch["ledger"][(entity_type, identity)] = payload
+    elif payload is None or not payload:
+        connection.execute(delete(ledger).where(predicate))
+    else:
+        _upsert(connection, ledger, dict(tenant_id=tenant, entity_type=entity_type, entity_id=identity,
+                                       payload_json=dumps(payload)), ("tenant_id", "entity_type", "entity_id"), ("payload_json",))
+    if entity_type == "objects" and payload and payload.get("x") is not None:
+        # A historical success stays known after reprocessing/deleting an
+        # inventory revision. Adoption alone never invents a transfer time.
+        if batch is not None:
+            previous_time = batch["history"].get(payload["s"], int(payload["x"]))
+            batch["history"][payload["s"]] = max(previous_time, int(payload["x"]))
+        else:
+            condition = and_(history.c.tenant_id == tenant, history.c.source_id == payload["s"])
+            latest = connection.execute(select(history.c.last_transfer_unix).where(condition)).scalar_one_or_none()
+            _upsert(connection, history, dict(tenant_id=tenant, source_id=payload["s"],
+                                            last_transfer_unix=max(int(payload["x"]), int(latest) if latest is not None else int(payload["x"]))),
+                    ("tenant_id", "source_id"), ("last_transfer_unix",))
+    if entity_type == "sources":
+        touched.add(("source", int(identity)))
+    if entity_type == "waves":
+        touched.add(("wave", int(identity)))
+    if entity_type not in {"objects", "transfer_queue_items"}:
+        for data in (previous, payload):
+            if data:
+                touched.update((scope, int(data[key])) for scope, key in
+                               (("source", "s"), ("wave", "w"), ("project", "p"))
+                               if data.get(key) is not None)
+        if entity_type == "migration_projects":
+            touched.add(("project", int(identity)))
+        if entity_type == "aws_connections":
+            touched.update(("source", int(value)) for value in connection.execute(text(
+                "SELECT id FROM sources WHERE aws_connection_id=:id"), {"id": identity}).scalars())
+        for scope, wave_id in list(touched):
+            if scope == "wave":
+                # Some minimal test adapters do not have ownership metadata.
+                row = connection.execute(text("SELECT * FROM waves WHERE id=:id"), {"id": wave_id}).mappings().first()
+                if row and row.get("source_id") is not None:
+                    touched.add(("source", int(row["source_id"])))
+    return touched
+
+
+def _flush(connection, current, batch):
+    """Apply one delta per cell, not dozens of SQL writes per object."""
+    tenant = current["tenant_id"]
+    dimensions = list(batch["deltas"])
+    existing = {(scope, identity, dimension): json.loads(raw)
+                for scope, identity, dimension, raw in connection.execute(select(
+                    cells.c.scope_type, cells.c.scope_id, cells.c.dimension, cells.c.metrics_json
+                ).where(cells.c.tenant_id == tenant,
+                        tuple_(cells.c.scope_type, cells.c.scope_id, cells.c.dimension).in_(dimensions)))} if dimensions else {}
+    rows, empty = [], []
+    for key, delta in batch["deltas"].items():
+        values = existing.get(key, {})
+        for name, increment in delta.items():
+            values[name] = values.get(name, 0) + increment
+            if name != "rate_mbps" and values[name] < -1e-8:
+                raise RuntimeError("Projection contribution invariant violated")
+        if not values.get("objects"):
+            empty.append(key)
+        else:
+            rows.append(dict(tenant_id=tenant, scope_type=key[0], scope_id=key[1],
+                             dimension=key[2], metrics_json=dumps(values)))
+    if rows:
+        _upsert(connection, cells, rows, ("tenant_id", "scope_type", "scope_id", "dimension"), ("metrics_json",))
+    if empty:
+        connection.execute(delete(cells).where(cells.c.tenant_id == tenant,
+            tuple_(cells.c.scope_type, cells.c.scope_id, cells.c.dimension).in_(empty)))
+    rows, empty = [], []
+    for (kind, identity), payload in batch["ledger"].items():
+        if payload:
+            rows.append(dict(tenant_id=tenant, entity_type=kind, entity_id=identity, payload_json=dumps(payload)))
+        else:
+            empty.append((kind, identity))
+    if rows:
+        _upsert(connection, ledger, rows, ("tenant_id", "entity_type", "entity_id"), ("payload_json",))
+    if empty:
+        connection.execute(delete(ledger).where(ledger.c.tenant_id == tenant,
+            tuple_(ledger.c.entity_type, ledger.c.entity_id).in_(empty)))
+    if batch["history"]:
+        previous = dict(connection.execute(select(history.c.source_id, history.c.last_transfer_unix).where(
+            history.c.tenant_id == tenant, history.c.source_id.in_(batch["history"]))).all())
+        rows = [dict(tenant_id=tenant, source_id=identity, last_transfer_unix=max(value, previous.get(identity, value)))
+                for identity, value in batch["history"].items()]
+        _upsert(connection, history, rows, ("tenant_id", "source_id"), ("last_transfer_unix",))
+
+
+def _publish(connection, current, scope, identity, version):
+    totals = defaultdict(int)
+    classes, states, queue = {}, {}, {}
+    for dimension, raw in connection.execute(select(cells.c.dimension, cells.c.metrics_json).where(
+        cells.c.tenant_id == current["tenant_id"], cells.c.scope_type == scope, cells.c.scope_id == identity)):
+        values = json.loads(raw)
+        if dimension.startswith("queue:"):
+            queue[dimension.split(":", 1)[1]] = values
+        elif dimension.startswith("current:"):
+            _, status, storage_class = dimension.split(":", 2)
+            states[status] = states.get(status, 0) + int(values.get("objects", 0))
+            entry = classes.setdefault(storage_class, {"objects": 0, "bytes": 0})
+            entry["objects"] += int(values.get("objects", 0))
+            entry["bytes"] += int(values.get("bytes", 0))
+            for name, value in values.items():
+                totals[name] += value
+    # Counts/bytes remain integers, never sums through floating-point.
+    payload = {"totals": {name: int(value) if name != "rate_mbps" and name != "elapsed_seconds" else value
+                          for name, value in totals.items()},
+               "storage_classes": classes, "object_states": states, "queue": queue}
+    if scope == "source":
+        payload["last_transfer_unix"] = connection.execute(select(history.c.last_transfer_unix).where(
+            history.c.tenant_id == current["tenant_id"], history.c.source_id == identity)).scalar_one_or_none()
+        source = connection.execute(text("SELECT * FROM sources WHERE id=:id"), {"id": identity}).mappings().first()
+        if source:
+            account = None
+            if source.get("aws_connection_id") is not None:
+                account = connection.execute(text("SELECT aws_account_id FROM aws_connections WHERE id=:id"),
+                                             {"id": source["aws_connection_id"]}).scalar_one_or_none()
+            payload = source_contract(source, payload, aws_account_id=account)
+            pending = connection.execute(select(changes.c.entity_id).where(
+                changes.c.tenant_id == current["tenant_id"],
+                (changes.c.source_id == identity) | (changes.c.previous_source_id == identity)
+            ).limit(1)).first()
+            payload["pending_changes"] = bool(pending)
+            if pending:
+                payload["inventory_complete"] = False
+                if payload["inventory_observed"]:
+                    payload["inventory_status"] = "PARTIAL"
+    _store(connection, current, scope, identity, version, payload)
+
+
+def _store(connection, current, scope, identity, version, payload):
+    serialized = dumps(payload)
+    previous = connection.execute(select(snapshots.c.payload_json, snapshots.c.generation).where(
+        snapshots.c.tenant_id == current["tenant_id"], snapshots.c.scope_type == scope,
+        snapshots.c.scope_id == identity)).first()
+    if previous and previous[0] == serialized and previous[1] == current["generation"]:
+        return  # No timestamp/ETag churn when a duplicate changes nothing.
+    values = dict(tenant_id=current["tenant_id"], scope_type=scope, scope_id=identity,
+                  contract_version=CONTRACT_VERSION, generation=current["generation"], version=version,
+                  payload_json=serialized, computed_at=now())
+    _upsert(connection, snapshots, values, ("tenant_id", "scope_type", "scope_id"),
+            ("contract_version", "generation", "version", "payload_json", "computed_at"))
+
+
+def _publish_projects(connection, current, touched, version):
+    # Only small metadata and already-published source projections are read.
+    # No second source of truth, GROUP BY objects, or recomputation per browser.
+    if not touched or not connection.dialect.has_table(connection, "migration_projects"):
+        return
+    projects = list(connection.execute(text("SELECT id,name FROM migration_projects")).mappings())
+    members = dict(connection.execute(text("SELECT id,migration_project_id FROM sources")).all())
+    payloads = [json.loads(raw) for raw in connection.execute(select(snapshots.c.payload_json).where(
+        snapshots.c.tenant_id == current["tenant_id"], snapshots.c.scope_type == "source")).scalars()]
+    by_project = defaultdict(list)
+    for payload in payloads:
+        source = payload.get("source")
+        if source and members.get(source["id"]) is not None:
+            by_project[members[source["id"]]].append(payload)
+    for project in projects:
+        required = {identity for identity, project_id in members.items() if project_id == project["id"]}
+        available = {item["source"]["id"] for item in by_project[project["id"]]}
+        if not required <= available:
+            continue  # An absent member must not become a fabricated zero.
+        payload = executive_contract(project, by_project[project["id"]])
+        _store(connection, current, "executive", project["id"], version, payload)
+
+
+def consume(engine, *, batch_size=200, budget_seconds=2.0):
+    """One admitted, bounded unit in the existing controller process."""
+    from app import maintenance
+    token = maintenance.admit(engine, "console-consolidator")
+    if token is None:
+        return {"state": "PAUSED", "processed": 0}
+    try:
+        return _consume(engine, batch_size=batch_size, budget_seconds=budget_seconds)
+    except Exception as error:
+        # This diagnostic write is covered by the same maintenance token.
+        # Never persist SQL, bind parameters, credentials or provider details.
+        try:
+            with engine.begin() as connection:
+                if connection.dialect.name == "postgresql":
+                    connection.execute(text("SET LOCAL statement_timeout='3s'"))
+                    connection.execute(text("SET LOCAL lock_timeout='500ms'"))
+                connection.execute(update(control).where(control.c.id == 1).values(
+                    last_error_code=type(error).__name__[:80], last_error_at=now(),
+                    consecutive_failures=control.c.consecutive_failures + 1))
+        except Exception:
+            pass  # A failed diagnostic must not replace the original error.
+        raise
+    finally:
+        maintenance.finish(engine, token, "console-consolidator")
+
+
+def _consume(engine, *, batch_size=200, budget_seconds=2.0):
+    if not 1 <= batch_size <= 1000 or not 0 < budget_seconds <= 30:
+        raise ValueError("Invalid projection budget")
+    started = time.monotonic()
+    with engine.begin() as connection:
+        if not _lock(connection):
+            return {"state": "BUSY", "processed": 0}
+        current = state(connection)
+        if not current["capture_enabled"] or current["state"] == "SUSPENDED":
+            return {"state": current["state"], "processed": 0}
+        if connection.dialect.name == "postgresql":
+            connection.execute(text("SET LOCAL statement_timeout = '3000ms'"))
+            connection.execute(text("SET LOCAL lock_timeout = '500ms'"))
+        _enumerate(connection, current, batch_size)
+        statement = select(changes).where(changes.c.tenant_id == current["tenant_id"]).order_by(
+            changes.c.queued_at, changes.c.entity_type, changes.c.entity_id).limit(batch_size)
+        if connection.dialect.name == "postgresql":
+            statement = statement.with_for_update(skip_locked=True)
+        work = list(connection.execute(statement).mappings())
+        payloads = _payloads(connection, work)
+        identities = [(item["entity_type"], item["entity_id"]) for item in work]
+        previous = {(kind, identity): raw for kind, identity, raw in connection.execute(select(
+            ledger.c.entity_type, ledger.c.entity_id, ledger.c.payload_json
+        ).where(ledger.c.tenant_id == current["tenant_id"],
+                tuple_(ledger.c.entity_type, ledger.c.entity_id).in_(identities)))} if identities else {}
+        batch = {"previous": previous, "deltas": {}, "ledger": {}, "history": {}}
+        touched, processed = set(), 0
+        consumed = []
+        for item in work:
+            if processed and time.monotonic() - started >= budget_seconds:
+                break
+            payload = payloads.get((item["entity_type"], item["entity_id"]))
+            touched.update(_apply(connection, current, item["entity_type"], item["entity_id"], payload, batch))
+            consumed.append((item["entity_type"], item["entity_id"]))
+            processed += 1
+        _flush(connection, current, batch)
+        if consumed:
+            connection.execute(delete(changes).where(changes.c.tenant_id == current["tenant_id"],
+                tuple_(changes.c.entity_type, changes.c.entity_id).in_(consumed)))
+        version = int(current["version"]) + bool(processed)
+        for scope, identity in sorted(touched):
+            _publish(connection, current, scope, identity, version)
+        _publish_projects(connection, current, touched, version)
+        enumerating = connection.execute(select(bootstrap.c.entity_type).where(
+            bootstrap.c.tenant_id == current["tenant_id"], bootstrap.c.enumerated.is_(False)).limit(1)).first()
+        baseline_pending = connection.execute(select(changes.c.entity_id).where(
+            changes.c.tenant_id == current["tenant_id"], changes.c.bootstrap.is_(True)).limit(1)).first()
+        next_state = "BUILDING" if enumerating or baseline_pending else "SHADOW"
+        connection.execute(update(control).where(control.c.id == 1).values(
+            state=next_state, baseline_complete=not (enumerating or baseline_pending),
+            version=version, updated_at=now(), consecutive_failures=0))
+        return {"state": next_state, "processed": processed, "published": len(touched), "version": version}
+
+
+def read_snapshot(connection, scope, identity, *, allow_building=False):
+    """Read only. Missing/stale projections never enqueue or call a fallback."""
+    current = state(connection)
+    row = connection.execute(select(snapshots).where(
+        snapshots.c.tenant_id == current["tenant_id"], snapshots.c.scope_type == scope,
+        snapshots.c.scope_id == identity)).mappings().first()
+    if not row or (not current["baseline_complete"] and not allow_building):
+        return {"availability": "PREPARING", "payload": None,
+                "contract_version": CONTRACT_VERSION, "generation": current["generation"]}
+    age = max(0, (now() - row["computed_at"].replace(tzinfo=row["computed_at"].tzinfo or timezone.utc)).total_seconds())
+    oldest = connection.execute(select(changes.c.queued_at).where(
+        changes.c.tenant_id == current["tenant_id"]).order_by(changes.c.queued_at).limit(1)).scalar_one_or_none()
+    lag = max(0, (now() - oldest.replace(tzinfo=oldest.tzinfo or timezone.utc)).total_seconds()) if oldest else 0
+    heartbeat_age = max(0, (now() - current["updated_at"].replace(tzinfo=current["updated_at"].tzinfo or timezone.utc)).total_seconds())
+    healthy = lag <= 15 and heartbeat_age <= 60 and not current["consecutive_failures"] and current["state"] != "SUSPENDED"
+    return {"availability": "AVAILABLE" if healthy else "STALE", "payload": json.loads(row["payload_json"]),
+            "contract_version": row["contract_version"], "generation": row["generation"],
+            "version": row["version"], "computed_at": row["computed_at"], "age_seconds": age,
+            "lag_seconds": lag, "lag_scope": "tenant", "consolidator_seen_at": current["updated_at"],
+            "last_error_code": current["last_error_code"], "last_error_at": current["last_error_at"]}
+
+
+class ProjectionUnavailable(RuntimeError):
+    pass
+
+
+def route_enabled(connection, route, identity):
+    # A route is switched only by an explicit, validated administrative action.
+    # Missing payloads do not silently change the reader back to legacy SQL.
+    current = connection.execute(select(control).where(control.c.id == 1)).mappings().first()
+    if not current:
+        return False
+    return bool(connection.execute(select(routes.c.enabled).where(
+        routes.c.tenant_id == current["tenant_id"], routes.c.route == route,
+        routes.c.scope_id == identity)).scalar_one_or_none())
+
+
+def published_payload(connection, scope, identity):
+    snapshot = read_snapshot(connection, scope, identity)
+    if snapshot["payload"] is None:
+        raise ProjectionUnavailable("Preparando informações persistidas; nenhum cálculo foi iniciado por esta leitura.")
+    return {**snapshot["payload"], "read_model": {name: snapshot[name] for name in
+            ("availability", "contract_version", "generation", "version", "computed_at")}}
+
+
+def validate_executive(connection, project_id):
+    """Explicit comparison outside request paths; does not rebuild anything."""
+    candidate = published_payload(connection, "executive", project_id)
+    complete = candidate["inventory_available"] and all(
+        row["inventory_status"] == "COMPLETE" for row in candidate["sources"])
+    source_ids = [row["source_id"] for row in candidate["sources"]]
+    if not source_ids:
+        return {"matches": True, "complete": complete, "version": candidate["read_model"]["version"], "sources": 0}
+    # This inventory scan exists ONLY behind the explicit validation command,
+    # with a timeout and a controlled production window. It is never fallback.
+    from sqlalchemy import bindparam
+    query = text("""SELECT source_id, state, storage_class, count(*) AS files,
+                    coalesce(sum(size_bytes),0) AS bytes
+                  FROM objects WHERE source_id IN :ids AND is_current_revision=true
+                  GROUP BY source_id,state,storage_class""").bindparams(bindparam("ids", expanding=True))
+    expected = defaultdict(lambda: {"files": 0, "bytes": 0, "confirmed": 0, "confirmed_bytes": 0, "tiers": set()})
+    for source, status, tier, files, size in connection.execute(query, {"ids": source_ids}):
+        value = expected[source]
+        value["files"] += int(files)
+        value["bytes"] += int(size)
+        value["tiers"].add(str(tier or "UNKNOWN"))
+        if status in CONFIRMED:
+            value["confirmed"] += int(files)
+            value["confirmed_bytes"] += int(size)
+    mismatches = []
+    for row in candidate["sources"]:
+        value = expected[row["source_id"]]
+        actual = (row["aws"]["bucket_files"], row["aws"]["bucket_size_bytes"],
+                  row["oci"]["bucket_files"], row["oci"]["bucket_size_bytes"])
+        reference = (value["files"], value["bytes"], value["confirmed"], value["confirmed_bytes"])
+        if actual != reference and not (row["inventory_status"] == "UNKNOWN" and not value["files"]):
+            mismatches.append(row["source_id"])
+        if row["aws"]["bucket_tier"] != (" / ".join(sorted(value["tiers"])) or "—"):
+            mismatches.append(row["source_id"])
+    return {"matches": not mismatches, "complete": complete, "version": candidate["read_model"]["version"],
+            "sources": len(source_ids), "mismatched_source_ids": sorted(set(mismatches))}
+
+
+def promote_executive(engine, project_id):
+    """Validate and promote one project; no automatic/global rollout."""
+    if engine.dialect.name == "postgresql":
+        engine = engine.execution_options(isolation_level="REPEATABLE READ")
+    with engine.begin() as connection:
+        if not _lock(connection):
+            raise ProjectionUnavailable("Aguarde a transação atual do consolidador.")
+        current = state(connection)
+        if current["state"] != "SHADOW":
+            raise ProjectionUnavailable("A carga inicial ainda não foi concluída.")
+        if connection.execute(select(changes.c.entity_id).where(
+            changes.c.tenant_id == current["tenant_id"]).limit(1)).first():
+            raise ProjectionUnavailable("Existem mudanças pendentes; repetir a validação após consolidação.")
+        if connection.dialect.name == "postgresql":
+            connection.execute(text("SET LOCAL statement_timeout='30s'"))
+            connection.execute(text("SET LOCAL max_parallel_workers_per_gather=0"))
+        result = validate_executive(connection, project_id)
+        if not result["matches"]:
+            raise ProjectionUnavailable("Divergência entre projeção e referência; leitura não promovida.")
+        if not result["complete"]:
+            raise ProjectionUnavailable("Piloto exige inventários completos; não promover dados parciais/desconhecidos.")
+        values = dict(tenant_id=current["tenant_id"], route="executive", scope_id=project_id,
+                      enabled=True, verified_version=result["version"], verified_at=now())
+        _upsert(connection, routes, values, ("tenant_id", "route", "scope_id"),
+                ("enabled", "verified_version", "verified_at"))
+        return result
+
+
+def consume_if_enabled(engine):
+    with engine.connect() as connection:
+        current = state(connection)
+    return consume(engine) if current["capture_enabled"] and current["state"] != "SUSPENDED" else {"state": current["state"], "processed": 0}
+
+
+def suspend(engine, *, resume=False):
+    """Stop consolidation, not capture; preserve every unconsumed change."""
+    with engine.begin() as connection:
+        if not _lock(connection):
+            raise ProjectionUnavailable("Aguarde a transação atual do consolidador.")
+        current = state(connection)
+        if current["state"] == "OFF":
+            raise ProjectionUnavailable("Inicie a carga explicitamente antes de suspender/retomar.")
+        building = connection.execute(select(bootstrap.c.entity_type).where(
+            bootstrap.c.tenant_id == current["tenant_id"], bootstrap.c.enumerated.is_(False)).limit(1)).first()
+        pending = connection.execute(select(changes.c.entity_id).where(
+            changes.c.tenant_id == current["tenant_id"], changes.c.bootstrap.is_(True)).limit(1)).first()
+        connection.execute(update(control).where(control.c.id == 1).values(
+            state=("BUILDING" if building or pending else "SHADOW") if resume else "SUSPENDED", updated_at=now()))
+        return state(connection)
+
+
+def demote_executive(engine, project_id):
+    """Explicit operational rollback; never automatically triggered by reads."""
+    with engine.begin() as connection:
+        current = state(connection)
+        connection.execute(update(routes).where(
+            routes.c.tenant_id == current["tenant_id"], routes.c.route == "executive",
+            routes.c.scope_id == project_id).values(enabled=False))
+        return {"project_id": project_id, "enabled": False}

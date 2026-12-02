@@ -1,0 +1,261 @@
+"""Projection semantics and read-only contracts; PostgreSQL races are separate."""
+
+from datetime import datetime, timezone
+import json
+
+import pytest
+from sqlalchemy import create_engine, event, select, text, update
+
+from app import console_read_models as rm, maintenance
+
+
+@pytest.fixture
+def engine():
+    db = create_engine("sqlite+pysqlite:///:memory:")
+    with db.begin() as connection:
+        connection.execute(text("""CREATE TABLE objects (
+          id INTEGER PRIMARY KEY, source_id BIGINT NOT NULL, wave_id BIGINT,
+          size_bytes BIGINT, state TEXT, is_current_revision BOOLEAN,
+          storage_class TEXT, archive_status TEXT, delivery_integrity_status TEXT,
+          transferred_at TIMESTAMP, restored_at TIMESTAMP, restore_requested_at TIMESTAMP,
+          transfer_progress_bytes BIGINT, transfer_rate_mbps FLOAT, transfer_elapsed_seconds FLOAT)"""))
+        connection.execute(text("CREATE TABLE sources (id INTEGER PRIMARY KEY)"))
+        connection.execute(text("CREATE TABLE waves (id INTEGER PRIMARY KEY)"))
+        connection.execute(text("""CREATE TABLE transfer_queue_items (
+          id INTEGER PRIMARY KEY, source_id BIGINT, wave_id BIGINT, size_bytes BIGINT, state TEXT)"""))
+        maintenance.metadata.create_all(connection)
+        maintenance.locked_control(connection)
+        rm.install(connection)
+    yield db
+    db.dispose()
+
+
+def obj(connection, identity=1, source=1, size=1024, state="DISCOVERED", current=True, transferred=None):
+    connection.execute(text("""INSERT INTO objects
+      (id,source_id,wave_id,size_bytes,state,is_current_revision,storage_class,transferred_at)
+      VALUES(:id,:source,10,:size,:state,:current,'STANDARD',:transferred)"""),
+      dict(id=identity,source=source,size=size,state=state,current=current,transferred=transferred))
+
+
+def settle(db):
+    for _ in range(100):
+        result = rm.consume(db, batch_size=10)
+        with db.connect() as connection:
+            queued = connection.execute(select(rm.changes.c.entity_id).limit(1)).first()
+        if result["state"] == "SHADOW" and not queued:
+            return
+    pytest.fail("Projection did not settle")
+
+
+def snapshot(db, source=1):
+    with db.connect() as connection:
+        return rm.read_snapshot(connection, "source", source)
+
+
+def test_install_is_disabled_idempotent_and_does_not_scan_objects(engine):
+    queries = []
+    with engine.begin() as connection:
+        obj(connection)
+        assert connection.execute(select(rm.changes)).first() is None
+        tenant = rm.state(connection)["tenant_id"]
+    def capture(_connection, _cursor, sql, *_args):
+        queries.append(sql)
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        with engine.begin() as connection:
+            rm.install(connection)
+            assert rm.state(connection)["tenant_id"] == tenant
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert not any("select " in sql.lower() and " from objects" in sql.lower() for sql in queries)
+
+
+def test_bootstrap_is_explicit_resumable_and_not_restarted_by_repeating_start(engine):
+    with engine.begin() as connection:
+        for identity in range(1, 26):
+            obj(connection, identity=identity)
+    assert snapshot(engine)["availability"] == "PREPARING"
+    rm.start_bootstrap(engine)
+    rm.consume(engine, batch_size=3)
+    with engine.connect() as connection:
+        before = list(connection.execute(select(rm.bootstrap)).mappings())
+    rm.start_bootstrap(engine)
+    with engine.connect() as connection:
+        assert list(connection.execute(select(rm.bootstrap)).mappings()) == before
+    settle(engine)
+    assert snapshot(engine)["payload"]["totals"]["objects"] == 25
+
+
+def test_changes_are_transactional_coalesced_and_idempotent(engine):
+    rm.start_bootstrap(engine)
+    with engine.begin() as connection:
+        obj(connection)
+        connection.execute(text("UPDATE objects SET state='TRANSFERRED' WHERE id=1"))
+        connection.execute(text("UPDATE objects SET state='VERIFIED' WHERE id=1"))
+        assert len(connection.execute(select(rm.changes).where(rm.changes.c.entity_type == "objects")).all()) == 1
+    settle(engine)
+    assert snapshot(engine)["payload"]["totals"]["confirmed_objects"] == 1
+    with engine.begin() as connection:
+        rm.enqueue(connection, rm.state(connection), "objects", 1)
+    settle(engine)
+    assert snapshot(engine)["payload"]["totals"]["objects"] == 1
+    published = snapshot(engine)
+    with engine.begin() as connection:
+        rm.enqueue(connection, rm.state(connection), "objects", 1)
+    settle(engine)
+    assert snapshot(engine)["version"] == published["version"]
+    assert snapshot(engine)["computed_at"] == published["computed_at"]
+    connection = engine.connect()
+    transaction = connection.begin()
+    obj(connection, identity=2)
+    transaction.rollback()
+    connection.close()
+    settle(engine)
+    assert snapshot(engine)["payload"]["totals"]["objects"] == 1
+
+
+def test_primary_key_change_compensates_original_identity(engine):
+    rm.start_bootstrap(engine)
+    with engine.begin() as connection:
+        obj(connection)
+    settle(engine)
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE objects SET id=20 WHERE id=1"))
+    settle(engine)
+    assert snapshot(engine)["payload"]["totals"]["objects"] == 1
+    with engine.connect() as connection:
+        assert connection.execute(select(rm.ledger.c.entity_id).where(
+            rm.ledger.c.entity_type == "objects")).scalars().all() == [20]
+
+
+def test_suspend_preserves_changes_resume_does_not_hide_last_valid_snapshot(engine):
+    rm.start_bootstrap(engine)
+    with engine.begin() as connection:
+        obj(connection)
+    settle(engine)
+    rm.suspend(engine)
+    with engine.begin() as connection:
+        obj(connection, identity=2)
+    assert rm.consume(engine)["state"] == "SUSPENDED"
+    assert snapshot(engine)["availability"] == "STALE"
+    assert snapshot(engine)["payload"]["totals"]["objects"] == 1
+    assert rm.suspend(engine, resume=True)["state"] == "SHADOW"
+    assert snapshot(engine)["payload"]["totals"]["objects"] == 1
+    settle(engine)
+    assert snapshot(engine)["payload"]["totals"]["objects"] == 2
+
+
+def test_suspending_first_bootstrap_does_not_expose_an_incomplete_baseline(engine):
+    rm.start_bootstrap(engine)
+    with engine.begin() as connection:
+        obj(connection)
+    rm.consume(engine, batch_size=1)
+    rm.suspend(engine)
+    assert snapshot(engine)["availability"] == "PREPARING"
+    assert snapshot(engine)["payload"] is None
+    rm.suspend(engine, resume=True)
+    settle(engine)
+    assert snapshot(engine)["payload"]["totals"]["objects"] == 1
+
+
+def test_updates_deletes_membership_and_revision_invalidation_compensate(engine):
+    rm.start_bootstrap(engine)
+    with engine.begin() as connection:
+        obj(connection)
+    settle(engine)
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE objects SET source_id=2,wave_id=20,state='PRESENT_IN_DESTINATION' WHERE id=1"))
+    settle(engine)
+    assert not snapshot(engine)["payload"]["totals"].get("objects", 0)
+    assert snapshot(engine, 2)["payload"]["totals"]["confirmed_objects"] == 1
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE objects SET is_current_revision=false WHERE id=1"))
+    settle(engine)
+    assert not snapshot(engine, 2)["payload"]["totals"].get("objects", 0)
+    with engine.begin() as connection:
+        connection.execute(text("DELETE FROM objects WHERE id=1"))
+    settle(engine)
+    with engine.connect() as connection:
+        assert connection.execute(select(rm.ledger)).first() is None
+        assert connection.execute(select(rm.cells)).first() is None
+
+
+def test_exact_bytes_above_float_integer_precision_and_small_objects(engine):
+    huge = 2**53 + 1
+    rm.start_bootstrap(engine)
+    with engine.begin() as connection:
+        obj(connection, size=huge)
+        obj(connection, identity=2, size=1)
+    settle(engine)
+    assert snapshot(engine)["payload"]["totals"]["bytes"] == huge + 1
+
+
+def test_last_transfer_is_success_evidence_not_generation_or_adoption_time(engine):
+    rm.start_bootstrap(engine)
+    with engine.begin() as connection:
+        obj(connection, state="PRESENT_IN_DESTINATION")
+    settle(engine)
+    assert snapshot(engine)["payload"]["last_transfer_unix"] is None
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE objects SET state='TRANSFERRED',transferred_at='2026-12-02 03:05:00' WHERE id=1"))
+    settle(engine)
+    expected = int(datetime(2026, 12, 2, 3, 5, tzinfo=timezone.utc).timestamp())
+    assert snapshot(engine)["payload"]["last_transfer_unix"] == expected
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE objects SET state='DISCOVERED',transferred_at=NULL WHERE id=1"))
+        obj(connection, identity=2, transferred="2026-12-01 01:00:00", state="TRANSFERRED")
+    settle(engine)
+    assert snapshot(engine)["payload"]["last_transfer_unix"] == expected
+
+
+def test_read_never_touches_inventory_or_enqueues_and_keeps_quiet_snapshot_fresh(engine):
+    rm.start_bootstrap(engine)
+    with engine.begin() as connection:
+        obj(connection)
+    settle(engine)
+    with engine.begin() as connection:
+        connection.execute(update(rm.snapshots).values(computed_at=datetime(2020, 1, 1)))
+    queries = []
+    def capture(_connection, _cursor, sql, *_args):
+        queries.append(sql.lower())
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        assert snapshot(engine)["availability"] == "AVAILABLE"
+        assert snapshot(engine, 2)["payload"] is None
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert not any("from objects" in sql or "from transfer_queue_items" in sql for sql in queries)
+    assert not any(sql.lstrip().startswith(("insert", "update", "delete")) for sql in queries)
+
+
+def test_maintenance_blocks_consolidation_without_consuming_changes(engine):
+    rm.start_bootstrap(engine)
+    with engine.begin() as connection:
+        obj(connection)
+        connection.execute(update(maintenance.control).where(maintenance.control.c.id == 1).values(active=True))
+    assert rm.consume(engine)["state"] == "PAUSED"
+    with engine.begin() as connection:
+        assert connection.execute(select(rm.changes)).first() is not None
+        connection.execute(update(maintenance.control).where(maintenance.control.c.id == 1).values(active=False))
+    settle(engine)
+    assert snapshot(engine)["payload"]["totals"]["objects"] == 1
+
+
+def test_queue_state_changes_and_delete_are_incremental(engine):
+    rm.start_bootstrap(engine)
+    with engine.begin() as connection:
+        connection.execute(text("INSERT INTO transfer_queue_items VALUES(1,1,10,500,'READY')"))
+    settle(engine)
+    assert snapshot(engine)["payload"]["queue"]["READY"] == {"objects": 1, "bytes": 500}
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE transfer_queue_items SET state='LEASED' WHERE id=1"))
+    settle(engine)
+    assert snapshot(engine)["payload"]["queue"] == {"LEASED": {"objects": 1, "bytes": 500}}
+
+
+def test_tenant_filter_cannot_read_another_installations_snapshot(engine):
+    with engine.begin() as connection:
+        connection.execute(rm.snapshots.insert().values(
+            tenant_id="another-tenant", scope_type="source", scope_id=1,
+            contract_version=1, generation="x", version=1, payload_json=json.dumps({"private": True}), computed_at=rm.now()))
+    assert snapshot(engine)["payload"] is None

@@ -1,0 +1,146 @@
+"""Full-model shadow comparison and opt-in executive HTTP-reader contract."""
+
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+
+os.environ.setdefault("DATABASE_URL", "sqlite+pysqlite:///:memory:")
+os.environ.setdefault("POSTGRES_PASSWORD_FILE", "/tmp/raijin-test-password")
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import BigInteger, create_engine, delete, event, select, text
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import sessionmaker
+
+from app import main, maintenance, console_read_models as rm
+from test_console_read_models import settle
+
+
+@compiles(BigInteger, "sqlite")
+def integer_primary_key(_type, _compiler, **_kwargs):
+    return "INTEGER"
+
+
+@pytest.fixture
+def fixture():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    main.Base.metadata.create_all(engine)
+    with engine.begin() as connection:
+        maintenance.locked_control(connection)
+        rm.install(connection)
+    with factory() as session:
+        project = main.MigrationProject(name="Executive fixture")
+        session.add(project); session.flush()
+        source = main.Source(name="source", s3_bucket="aws-source", aws_region="sa-east-1",
+            destination_bucket="oci-dest", migration_project_id=project.id,
+            status="DISCOVERED", discovery_completed_at=datetime.now(timezone.utc))
+        session.add(source); session.flush()
+        session.add_all([
+            main.ObjectRecord(source_id=source.id,object_key="copied",size_bytes=1000,
+                storage_class="STANDARD",state="TRANSFERRED",transferred_at=datetime.now(timezone.utc)),
+            main.ObjectRecord(source_id=source.id,object_key="adopted",size_bytes=500,
+                storage_class="GLACIER",state="PRESENT_IN_DESTINATION"),
+            main.ObjectRecord(source_id=source.id,object_key="waiting",size_bytes=500,
+                storage_class="GLACIER",state="DISCOVERED"),
+        ])
+        session.commit()
+        project_id, source_id = project.id, source.id
+    rm.start_bootstrap(engine)
+    settle(engine)
+    yield engine, factory, project_id, source_id
+    engine.dispose()
+
+
+def test_executive_shadow_equals_legacy_and_tracks_confirmed_coverage(fixture):
+    engine, factory, project_id, source_id = fixture
+    with factory() as session:
+        original = main.migration_project_executive_summary(project_id, session=session)
+    with engine.connect() as connection:
+        projected = rm.published_payload(connection, "executive", project_id)
+    assert projected["total_files"] == original["total_files"] == 3
+    assert projected["total_oci_files"] == original["total_oci_files"] == 2
+    assert projected["total_copied_percentage"] == original["total_copied_percentage"] == 75
+    assert projected["sources"][0]["aws"] == {**original["sources"][0]["aws"], "account_id": None}
+    assert projected["sources"][0]["source_last_transfer_unix_timestamp"] > 0
+
+
+def test_promoted_reader_and_existing_csv_do_not_query_object_inventory(fixture):
+    engine, factory, project_id, source_id = fixture
+    assert rm.promote_executive(engine, project_id)["matches"]
+    queries = []
+    def capture(_connection, _cursor, sql, *_args):
+        queries.append(sql.lower())
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        with factory() as session:
+            payload = main.migration_project_executive_summary(project_id, session=session)
+            csv = main.export_migration_project_executive_summary(project_id, session=session)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert payload["read_model"]["availability"] == "AVAILABLE"
+    assert b"Bucket Size (GB)" in csv.body  # Preserve existing CSV layout in this plan.
+    assert not any("from objects" in sql or "join objects" in sql or "from transfer_queue_items" in sql for sql in queries)
+
+
+def test_promoted_missing_projection_fails_explicitly_without_fallback(fixture):
+    engine, factory, project_id, source_id = fixture
+    rm.promote_executive(engine, project_id)
+    with engine.begin() as connection:
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.scope_type == "executive"))
+    with factory() as session, pytest.raises(HTTPException) as failure:
+        main.migration_project_executive_summary(project_id, session=session)
+    assert failure.value.status_code == 503
+
+
+def test_demote_is_explicit_and_keeps_projection_and_capture(fixture):
+    engine, factory, project_id, source_id = fixture
+    rm.promote_executive(engine, project_id)
+    rm.demote_executive(engine, project_id)
+    with engine.connect() as connection:
+        assert rm.route_enabled(connection, "executive", project_id) is False
+        assert rm.state(connection)["capture_enabled"] is True
+        assert rm.published_payload(connection, "executive", project_id)["total_files"] == 3
+
+
+def test_project_reassociation_refreshes_both_owners_without_object_rescan(fixture):
+    engine, factory, old_project, source_id = fixture
+    with factory() as session:
+        project = main.MigrationProject(name="New owner")
+        session.add(project); session.flush()
+        session.get(main.Source, source_id).migration_project_id = project.id
+        session.commit()
+        new_project = project.id
+    settle(engine)
+    with engine.connect() as connection:
+        assert rm.published_payload(connection, "executive", old_project)["source_count"] == 0
+        assert rm.published_payload(connection, "executive", new_project)["total_files"] == 3
+
+
+def test_unknown_inventory_does_not_turn_into_confirmed_empty_source(fixture):
+    engine, factory, project_id, source_id = fixture
+    with factory() as session:
+        source = main.Source(name="not-discovered",s3_bucket="pending",aws_region="sa-east-1",
+            destination_bucket="oci-pending",migration_project_id=project_id,status="CONFIGURED")
+        session.add(source);session.commit()
+    settle(engine)
+    with engine.connect() as connection:
+        payload = rm.published_payload(connection, "executive", project_id)
+    assert payload["inventory_available"] is False
+    assert payload["total_files"] is None
+    assert payload["sources"][0]["aws"]["bucket_files"] is None
+    with pytest.raises(rm.ProjectionUnavailable, match="inventários completos"):
+        rm.promote_executive(engine, project_id)
+
+
+def test_source_rename_and_metadata_do_not_require_second_contribution_ledger(fixture):
+    engine, factory, project_id, source_id = fixture
+    with factory() as session:
+        session.get(main.Source, source_id).name="Renamed"
+        session.commit()
+    settle(engine)
+    with engine.connect() as connection:
+        payload = rm.published_payload(connection, "executive", project_id)
+    assert payload["sources"][0]["source_name"] == "Renamed"
+    assert payload["total_files"] == 3

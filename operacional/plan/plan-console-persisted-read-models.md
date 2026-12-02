@@ -2,9 +2,9 @@
 
 **Criado em:** 01/12/2026.
 
-**Status:** PLANEJAMENTO RETOMADO — implementação não iniciada por este plano.
+**Status:** EM IMPLEMENTAÇÃO — fundação incremental e piloto executivo opt-in em validação local; promoção na VM e plano integral ainda pendentes.
 
-**Rodada atual:** R01 — inventário das leituras e definição dos indicadores.
+**Rodada atual:** R01/R02 — decisões de geração gerencial e piloto solicitadas ao operador; fundação técnica F1 em andamento.
 
 **Sequenciamento planejado em 02/12/2026:** implementar e aceitar este plano
 antes da [automação do resumo executivo](plan-executive-summary-export-automation.md),
@@ -22,16 +22,19 @@ conectar outro navegador deve apenas consultar resultados previamente publicados
 metadados pequenos ou páginas indexadas e limitadas.
 
 Este arquivo é o registro central de escopo, decisões, tarefas e evidências.
-Sua criação não implementa novas tabelas, não altera o scheduler e não autoriza
-reconstruções nem intervenções na VM. A retomada do planejamento não comprova que
-a entrega gerencial e o teste de restore já terminaram; confirmar essa condição
-antes de promover mudanças que afetem a operação.
+Em 02/12/2026 o operador autorizou implementar este plano autonomamente até a
+conclusão ou necessidade de decisão material e, depois de seu aceite, implementar
+o plano de automação. Foi criada tarefa interna ativa para o primeiro plano.
+Essa autorização substitui a restrição anterior de somente planejamento, mas
+não autoriza intervir na VM nem submeter operações cloud reais. Confirmar a
+janela operacional e o estado do teste de restore antes de promoção na VM.
 
 Em 02/12/2026, o operador propôs executar os modelos de leitura antes da
 automação de relatórios. Essa ordem é a recomendação técnica registrada:
 fundação, implantação e aceite deste plano primeiro; CSV agendado/PAR depois.
-O planejamento do contrato futuro é permitido agora, mas não autoriza código,
-backfill ou mudança de produção em nenhum dos dois planos.
+O código do primeiro plano está autorizado agora. A automação terá nova tarefa
+interna depois do gate F5; não iniciar cron/PAR antes disso. Backfill e mudança
+de produção continuam dependendo da janela e dos gates registrados abaixo.
 
 ### 1.1. Entrega compartilhada e limites entre os planos
 
@@ -109,8 +112,9 @@ Discovery / Restore / Transferência / Auditoria / Configuração
 ```
 
 Um componente lógico será responsável pelas definições e consolidação dos
-indicadores, ainda que existam projeções distintas. O empacotamento em processo
-ou container próprio será decidido antes da implementação. Não colocar cálculos
+indicadores, ainda que existam projeções distintas. A fundação local usa uma
+lane em thread do controller existente, com conexão própria e operação admitida
+pela barreira de manutenção; não cria outro container. Não colocar cálculos
 pesados no startup da API nem em uma thread acionada por cada navegador.
 
 Proposta inicial: tabelas incrementais no PostgreSQL, com fila transacional de
@@ -122,7 +126,9 @@ a fonte de verdade nem a proteção principal contra cálculos caros.
 
 ### 4.1. Famílias de dados
 
-Nomes físicos das tabelas ainda não estão aprovados.
+Modelo físico da fundação e matriz inicial de leitores registrados em
+[desenho técnico e runbook](../../docs/console-persisted-read-models.md).
+Não confundir implantação OFF com aprovação de ativação/promoção.
 
 | Informação | Origem e manutenção propostas | Consulta pela console |
 | --- | --- | --- |
@@ -256,12 +262,12 @@ na VM são estados diferentes e devem constar no registro de execução.
 
 ### F1 — fundação durável, inicialmente sem trocar a console
 
-- [ ] Definir migração aditiva, índices e estratégia online para dados existentes.
-- [ ] Implementar contratos de mudança, outbox, consumo idempotente e checkpoints.
+- [x] Definir migração aditiva, índices e estratégia online para dados existentes: schema 20 aditivo, OFF, sem backfill no startup; ativação explícita com barreira breve e timeout. Janela real ainda R03.
+- [x] Implementar contratos de mudança, outbox, consumo idempotente e checkpoints: fundação local testada em SQLite e PostgreSQL; geração/reconstrução paralela ainda pendente na tarefa própria abaixo.
 - [ ] Capturar todos os caminhos que alteram contribuições, inclusive invalidações.
-- [ ] Persistir totais/tier/identidade e última transferência necessários ao contrato executivo, sem duplicar fonte de verdade.
-- [ ] Implementar orçamento de execução, concorrência limitada e observabilidade.
-- [ ] Integrar o consolidador ao protocolo de manutenção já aceito, com reconhecimento de repouso/checkpoint e sem worker escritor fora da barreira.
+- [x] Persistir totais/tier/identidade e última transferência necessários ao contrato executivo, sem duplicar fonte de verdade: contribuições, células, snapshots e high-water de cópia; semântica da geração completa ainda R01.
+- [x] Implementar orçamento de execução, concorrência limitada e observabilidade: lote padrão 200, um consumidor, timeout SQL/lock, erro sanitizado e suspensão/retomada; medição de interferência real ainda F2/R03.
+- [x] Integrar o consolidador ao protocolo de manutenção já aceito, com reconhecimento de repouso/checkpoint e sem worker escritor fora da barreira: token console-consolidator e join antes de shutdown; validação local, aceite na VM pendente.
 - [ ] Implementar carga inicial/reconstrução em lotes com retomada e cancelamento seguro.
 - [ ] Validar consistência com operações concorrentes e falha em cada fronteira.
 - [ ] Aprovar R03 antes de backfill em produção.
@@ -418,14 +424,18 @@ Questões restantes / próxima revisão:
 | --- | --- | --- | --- |
 | 01/12/2026 | R00 / planejamento | Plano criado a pedido do operador, a partir da discussão retomada | Sem código funcional novo, backfill ou alteração da VM |
 | 02/12/2026 | R01 / integração de planos | Operador aprovou GB + DISPLAY e propôs realizar os modelos de leitura antes da automação | Sequenciamento planejado e contrato consumidor registrados nos dois planos; sem implementação, alteração de VM ou envio OCI |
+| 02/12/2026 | Autorização / F1 | Operador autorizou implementar ambos os planos sequencialmente e criar tarefas internas; tarefa do primeiro plano criada e ativa | Não iniciar segundo plano antes do aceite F5; nenhuma operação na VM/cloud autorizada por esta entrega |
+| 02/12/2026 | F0/F1 / fundação e piloto | Outbox transacional coalescida, ledger compensável, células, bootstrap retomável e snapshots source/wave/projeto; leitor executivo/CSV opt-in e comparação explícita; processo sob manutenção | Schema 20 OFF, sem carga automática. Matriz e runbook em docs/console-persisted-read-models.md; demais leitores ainda legados |
+| 02/12/2026 | F1/F2 / ensaios locais | Testes de commit tardio, bloqueio produtor/consumidor, rollback, adoção, precisão e dez leitores; Chromium cobre seis cards/ausência/STALE | 100 mil objetos: bootstrap 132,543s; um leitor 10,4ms; máximo dez leitores 62,8ms. Ensaio sintético, não baseline da VM nem aceite F5 |
+| 02/12/2026 | F1/F2 / repetição e regressão | Suíte integrada final com PostgreSQL e Chromium habilitados: 775 aprovados/0 ignorados em 271,54s; quatro avisos FastAPI preexistentes; sintaxe de 20 scripts inline e assets válida | Repetição 100 mil: 110,680s/12,6ms/102,8ms; variação local, sem extrapolar para produção. Barreira aguarda console-consolidator mesmo com cinco executores HELD |
+| 02/12/2026 | R01/R03 / decisão solicitada | Confirmar último inventário completo versus parcial durante rediscovery; escolher primeiro projeto piloto e combinar janela antes de ativação | Recomendado último completo com parcial separado e piloto pequeno concluído. Não promover casos de rediscovery com a semântica ainda aberta |
 
 Para novas entregas registrar também: commit, testes, métricas, implantação
 pendente/concluída, validação na VM e divergências conhecidas. Não marcar como
 validado apenas porque o código foi enviado à `main`.
 
-**Próxima ação proposta:** fechar F0/R01 e R02 antes de implementar: matriz de
-leituras, dicionário restante, piloto e limites. A distinção de cobertura OCI
-versus cópia exclusiva já foi definida para o resumo/CSV; não reabri-la como
-pergunta inicial. Planejar carga inicial e aceite operacional deste plano antes
-de iniciar a automação consumidora, sem duplicar consolidação nesse segundo
-trabalho. Implementação e intervenção na VM continuam dependendo de autorização.
+**Próxima ação:** concluir validação/publicação da fundação OFF, fechar a decisão
+R01 sobre geração completa/parcial e selecionar piloto antes de migrar os demais
+leitores. Prosseguir F1–F5 preservando a fila rica; não ativar backfill/promoção na
+VM sem janela. O primeiro plano e sua tarefa continuam abertos. A automação está
+autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
