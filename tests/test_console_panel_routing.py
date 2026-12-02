@@ -83,12 +83,12 @@ def test_progress_invalidates_only_its_consumers_and_does_not_rewrite_inventory_
             with engine.connect() as connection:
                 waiting = set(connection.execute(select(facts.panel_jobs.c.family)).scalars())
             expected = "ui/deep-audits" if kind == "audit" else "ui/transfer-queue"
-            assert waiting <= {expected[3:]}
+            assert waiting <= ({expected[3:]} if kind == "audit" else {expected[3:], "operational-alerts"})
             settle(engine)
         finally:
             event.remove(engine, "before_cursor_execute", capture)
         changed = {scope for (scope, identity), version in versions().items() if before.get((scope, identity)) != version}
-        assert changed == {expected}
+        assert changed == ({expected, "ui/operational-alerts"} if kind == "transfer" else {expected})
         assert not any(sql.startswith(("insert", "update", "delete")) and table in sql
                        for sql in statements for table in ("console_inventory_live", "console_inventory_members", "console_read_source_history"))
     # An actual state/evidence change still updates navigation and coverage.

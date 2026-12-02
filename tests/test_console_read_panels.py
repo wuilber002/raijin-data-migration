@@ -31,6 +31,7 @@ def calls(session, project, source):
         ("active-operations", project): main.active_operations(project_id=project, session=session),
         ("transfer-queue", 0): main.transfer_queue(session=session),
         ("transfer-queue", project): main.transfer_queue(project_id=project, session=session),
+        ("operational-alerts", 0): main.operational_alerts(session=session),
     }
 
 
@@ -507,7 +508,7 @@ def test_v21_metadata_replays_in_bounded_pages_and_blocks_facts_readiness(fixtur
 @pytest.mark.parametrize("family", sorted(panels.FAMILIES))
 def test_explicit_reference_comparison_and_scoped_promotion(fixture, family):
     engine, factory, project, source = fixture
-    identity = 0 if family in {"sources", "projects"} else project if family in {"project-summary", "discovery-queue", "deep-audits", "active-operations"} else source
+    identity = 0 if family in {"sources", "projects", "operational-alerts"} else project if family in {"project-summary", "discovery-queue", "deep-audits", "active-operations", "transfer-queue"} else source
     report = panels.configure_reader(engine, family, identity)
     assert report["matches"] is True
     assert report["promoted"] is False
@@ -584,7 +585,7 @@ def test_existing_ledger_seeds_new_panels_without_a_domain_change(fixture):
     settle(engine)
     with engine.connect() as connection:
         for family in panels.FAMILIES:
-            identity = 0 if family in {"sources", "projects"} else project if family in {"project-summary", "discovery-queue", "deep-audits", "active-operations"} else source
+            identity = 0 if family in {"sources", "projects", "operational-alerts"} else project if family in {"project-summary", "discovery-queue", "deep-audits", "active-operations", "transfer-queue"} else source
             assert rm.read_snapshot(connection, "ui/"+family, identity)["payload"] is not None
 
 

@@ -31,6 +31,7 @@ from app import console_object_statistics as object_statistics
 from app import console_queue_index as queue_index
 from app import console_membership_barrier as membership
 from app import console_panel_routing as panel_routing
+from app import console_task_statistics as task_statistics
 
 
 LOCK_ID = 818001605
@@ -536,6 +537,8 @@ def _encode_payload(entity_type, row):
             value = None
         if value is not None:
             result["fact_" + alias] = facts.timestamp(value).isoformat()
+    if entity_type == "tasks":
+        result.update(task_statistics.encode(row, now()))
     expiry = facts.timestamp(result.get("fact_expires_at"))
     result["expiry_accounted"] = expiry is None or expiry <= now()
     result["expired"] = bool(expiry and expiry <= now() and result.get("t") not in DONE)
@@ -591,6 +594,8 @@ def _payloads(connection, work):
                 "change_type", "reprocessed_object_id", "scheduled_restores", "detected_at", "started_at", "completed_at",
                 "bytes_transferred", "created_at", "available_at", "observed_at", "aggregate_mbps"
                 ) if name in available and name != pk])
+            if kind == "tasks":
+                columns += "".join("," + name for name in ("failure_count", "error", "lease_expires_at") if name in available)
         query = text(f"SELECT {columns} FROM {kind} WHERE {pk} IN :ids").bindparams(bindparam("ids", expanding=True))
         for row in connection.execute(query, {"ids": identities}).mappings():
             result[(kind, row[pk])] = _encode_payload(kind, row)
@@ -636,6 +641,8 @@ def _metrics(payload):
 def _contributions(entity_type, payload):
     if not payload:
         return {}
+    if entity_type == "task_heads":
+        return task_statistics.head_contributions(payload)
     if entity_type not in {"objects", "transfer_queue_items"}:
         if payload.get("panel_version") != 1:
             return {}
@@ -643,6 +650,8 @@ def _contributions(entity_type, payload):
             return {}
         dimension = ":".join(("meta", entity_type, str(payload.get("t") or "UNKNOWN"), str(payload.get("kind") or "UNKNOWN")))
         values = {"objects": 1, "attempted": int(bool(payload.get("attempts"))), "pending": int(bool(payload.get("pending")))}
+        if entity_type == "tasks":
+            values.update(task_statistics.metrics(payload))
         return {(scope, identity, dimension): values for scope, identity in
                 (("source", payload.get("s")), ("wave", payload.get("w"))) if identity is not None}
     result = {}
@@ -725,7 +734,7 @@ def _apply(connection, current, entity_type, identity, payload, batch=None):
     if entity_type == "transfer_queue_items":
         touched.update(("project", int(data["project_id"])) for data in (previous, payload)
                        if data and data.get("project_id") is not None)
-    if entity_type not in {"objects", "transfer_queue_items"}:
+    if entity_type not in {"objects", "transfer_queue_items", "task_heads"}:
         for data in (previous, payload):
             if data:
                 touched.update((scope, int(data[key])) for scope, key in
@@ -905,7 +914,8 @@ def _notify_publication(connection, scope, identity, version):
         "source-summary": ["sources"], "project-summary": ["sources"],
         "waves": ["waves"], "discovery-queue": ["discovery"],
         "source-report": ["sources"], "executive": ["sources"], "deep-audits": ["queue"],
-        "active-operations": ["operations"], "transfer-queue": ["queue"]}.get(family, ["operations"])
+        "active-operations": ["operations"], "transfer-queue": ["queue"],
+        "operational-alerts": ["operations"]}.get(family, ["operations"])
     source_id = identity if family in {"source-summary", "source-report", "waves"} else None
     project_id = identity if family in {"project-summary", "executive", "discovery-queue", "deep-audits", "active-operations", "transfer-queue"} and identity else None
     if source_id and "migration_project_id" in {
@@ -1016,9 +1026,12 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
             processed += 1
         _flush(connection, current, batch)
         facts.sync(connection, current["tenant_id"], batch["ledger"])
+        head_touched = task_statistics.sync_heads(connection, current, batch["ledger"], previous)
+        touched.update(head_touched)
         queue_index.sync(connection, current["tenant_id"], batch["ledger"], now())
         membership.acknowledge(connection, current["tenant_id"], consumed)
         general_touched = set(batch["panel_scopes"].get(None, ()))
+        general_touched.update(head_touched)
         inventory_touched = {("source", identity) for identity in inventory.sync_objects(
             connection, current["tenant_id"], batch["inventory_changes"])}
         touched.update(inventory_touched)

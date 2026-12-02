@@ -23,6 +23,7 @@
     ['waves','source-summary'].includes(family) ? sourceId : family === 'sources' ? null : projectId)) === true;
   const actions = (change, {view, projectId, sourceId}) => {
     if (change.kind !== 'CONSOLE_PROJECTION_PUBLISHED') return [];
+    if (change.family === 'operational-alerts') return ['alerts'];
     const family = change.family, project = String(projectId || ''), source = String(sourceId || '');
     if (projectFamilies.has(family) && String(change.migration_project_id || '') !== project) return [];
     const projectMatches = !project || change.migration_project_id == null || String(change.migration_project_id) === project;
@@ -49,6 +50,7 @@
     sources: '/api/sources', projects: '/api/migration-projects', 'queue-projects': '/api/migration-projects',
     transfer: '/api/transfer-queue', audits: '/api/deep-audits', active: '/api/active-operations',
     discovery: '/api/discovery-queue',
+    alerts: '/api/operational-alerts',
   };
   const refresh = async (changes, context) => {
     for (const change of changes) recordMode(change.family,
@@ -66,6 +68,7 @@
       }
     }
     const loaders = {
+      alerts: () => refreshOperationalMessages(),
       transfer: () => loadTransferQueuePanel({background: true}), audits: () => loadDeepAuditPanel({background: true}),
       active: () => window.refreshActiveOperations?.({background: true}), discovery: () => loadDiscoveryQueue(),
       sources: () => loadSources(), projects: () => window.raijinRefreshProjectCatalog?.(),

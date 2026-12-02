@@ -83,7 +83,7 @@ def install_routing(page):
     page.evaluate("""() => {
       for(const name of ['loadTransferQueuePanel','loadDeepAuditPanel','refreshActiveOperations','loadDiscoveryQueue',
         'loadSources','raijinRefreshProjectCatalog','raijinRefreshQueueProjectCatalog','raijinRefreshProjectSummary',
-        'raijinRefreshProjectWaves','loadSummary','loadWaves','loadHealth','loadCoreHealth','loadDaily','loadTasks','loadEvents','loadFlightBoardAvailability'])
+        'raijinRefreshProjectWaves','loadSummary','loadWaves','loadHealth','loadCoreHealth','loadDaily','loadTasks','loadEvents','loadFlightBoardAvailability','refreshOperationalMessages'])
         window[name]=async()=>calls.push(name);
       window.invalidateCompletedApiReads=()=>calls.push('invalidate-all');
       window.EventSource=class {constructor(){window.stream=this;this.listeners={}}addEventListener(type,fn){this.listeners[type]=fn}close(){}emit(data){this.listeners.change({data:JSON.stringify(data)})}};
@@ -135,6 +135,14 @@ def test_published_mode_is_scoped_and_only_a_successful_legacy_read_reverts_it(p
       window.headDoesNotDemote=mode.published('waves',{sourceId:'64'});
     }""")
     assert page.evaluate("[projectTwo,projectThree,afterFailure,afterRollback,headDoesNotDemote]") == [True,False,True,False,True]
+
+
+def test_global_alert_publication_refreshes_the_ticker_without_fallback_poll_throttling(page):
+    install_routing(page)
+    page.evaluate("""() => RaijinPublicationRefresh.refresh([
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'operational-alerts',version:7,migration_project_id:null}
+    ],{view:'migrations',projectId:'2',sourceId:'64'})""")
+    assert page.evaluate("calls") == ["refreshOperationalMessages"]
 
 
 def test_actual_sse_coalesces_publications_without_refreshing_the_health_chain(page):

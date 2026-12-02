@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 27
+PRODUCTION_SCHEMA_VERSION = 28
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -38,6 +38,7 @@ MIGRATION_DESCRIPTIONS = {
     25: "Add incremental audit progress evidence and captured completion event identities",
     26: "Add derived console queue positions and bounded transfer panel inputs",
     27: "Track wave membership changes before publishing exact console denominators",
+    28: "Consolidate current task failures and lease deadlines for persisted operational alerts",
 }
 
 
@@ -503,6 +504,20 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (27, :description, :checksum)"
             ), {"description": MIGRATION_DESCRIPTIONS[27], "checksum": migration_checksum(27, MIGRATION_DESCRIPTIONS[27])})
             revision = 27
+        if revision < 28:
+            from app.console_read_models import state as console_state
+            current = console_state(connection)
+            if current["capture_enabled"]:
+                # Resume through the applied ledger/outbox only, not a startup
+                # scan of operational tasks or the object inventory.
+                connection.execute(text("UPDATE console_read_facts_bootstrap SET cursor_id=0, done=false "
+                    "WHERE entity_type='tasks' AND tenant_id=:tenant"), {"tenant": current["tenant_id"]})
+                connection.execute(text("DELETE FROM console_read_panel_bootstrap WHERE tenant_id=:tenant"),
+                    {"tenant": current["tenant_id"]})
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (28, :description, :checksum)"
+            ), {"description": MIGRATION_DESCRIPTIONS[28], "checksum": migration_checksum(28, MIGRATION_DESCRIPTIONS[28])})
+            revision = 28
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

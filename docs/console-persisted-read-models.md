@@ -1,6 +1,6 @@
-# Console: leituras persistidas (schema 27)
+# Console: leituras persistidas (schema 28)
 
-Estado em 02/12/2026: **fundação, executivo e nove famílias de navegação/atividade/relatório opt-in implementadas; plano integral
+Estado em 02/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
 somente ao executivo. Não equivale a promoção da console inteira nem a aceite
 na VM. O plano central é
@@ -27,6 +27,7 @@ ativo, SSE e preferência de atualização; não multiplicar cálculo por navega
 | Discovery, `/api/discovery-queue`, global/projeto/foco | Histórico crescente e escolha do último job por source | Snapshot de até cinco execuções; foco por PK e vinte entradas de histórico indexadas; shadow/opt-in |
 | Status/atividade, `/api/operations`, `/metrics` | Totais globais, janelas móveis, taxas e estados agregados de objetos/tarefas | Contadores e amostras temporais persistidos; **pendente** |
 | Operações em andamento, `/api/active-operations` | Últimos itens RUNNING e eventos, antes obtidos do histórico | Snapshot completo; índice esparso RUNNING limitado a vinte por tipo; shadow/opt-in |
+| Avisos operacionais, `/api/operational-alerts` | Última tarefa por wave, leases e cópias sem progresso | Snapshot global opt-in; contribuição compensável por wave e relógios derivados, sem varrer histórico no GET |
 | Auditorias profundas, `/api/deep-audits` | Carregava todos os objetos de até 25 waves | Contadores compensáveis, extremos e eventos por identidade; shadow/opt-in, sem alterar autorização/execução |
 | Relatório consolidado da source e seu CSV | Totais e extremos por wave | Mesmo snapshot publicado, extremos indexados de segmentos com payload; shadow/opt-in |
 | Relatório wave, final e encerramento | Totais, integridade, restores, histórico e validação; algumas leituras acionam atualização de caches | Projeções versionadas; comandos continuam validando domínio real; **pendente** |
@@ -65,6 +66,35 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
 é justo entre scopes; um scope com mudanças pendentes não bloqueia os demais.
 
 ## Contratos e invariantes já implementados
+
+### Alertas e tarefas atuais — schema 28
+
+- A tarefa de maior ID por wave, entre as contribuições aplicadas, determina a
+  falha atual. Alterar ou concluir um commit de tarefa mais antiga não substitui
+  essa identidade. Exclusão da tarefa mais nova recompõe a anterior por seek
+  indexado; waves concluídas/superseded não geram falha acionável.
+- Uma contribuição privada `task_heads` por wave mantém contadores de tarefas,
+  falhas atuais/repetidas, retries e leases vencidos. Não é tarefa operacional,
+  não entra na outbox e não armazena texto de erro. O proprietário vem da wave
+  aplicada; reassociá-la não exige reescrever todo o histórico de tarefas.
+- O ticker mantém o contrato anterior: sources arquivadas não contam; stall
+  conta leases associados ao objeto, não uma amostra limitada. `POLL_RESTORE`
+  continua sendo polling, não retry de falha pelo número de tentativas.
+- Prazos de lease e ausência de progresso agendam releitura limitada da
+  identidade original, mesmo sem navegador aberto. O predicado estrito de
+  vencimento não perde o despertar quando o relógio coincide com o prazo.
+  Aliases de lookup de tarefa não são donos de deadlines nem entidades de fila.
+- Upgrade 27→28 altera somente revisão e checkpoints pequenos, se a captura
+  estiver ativa. O codec das tarefas é reaplicado pelo ledger/outbox em lotes;
+  painéis são semeados novamente após essa preparação. Não há scan de tarefas,
+  inventário ou backlog no startup, nem ativação automática de leitores.
+- Publicação do ticker chama seu leitor diretamente, inclusive fora de Queue,
+  sem passar pelo throttle do fallback SSE nem recarregar saúde/seletores.
+  Esta entrega não encerra observabilidade, séries ou métricas de operações.
+- Evidência final focada: **109 aprovados, nenhum ignorado, 394,39s**, com
+  PostgreSQL efêmero, Chromium e cenário de 100 mil objetos; quatro avisos
+  FastAPI preexistentes. Contratos de interface/publicação também repetidos:
+  214 aprovados/12,05s (grupo sobreposto, não somar como casos únicos).
 
 ### Atualizações independentes dos painéis
 
@@ -625,6 +655,11 @@ de progresso: cópia/heartbeat de lease invalida fila; auditoria invalida audito
 campos desconhecidos e alterações de domínio continuam conservadores. Não
 regrava pertencimento nem high-water idêntico por atualização de bytes. Os 142
 testes focados passaram em 208,25s; roteamento SSE ainda é uma frente distinta.
+
+Roteamento independente e estabilidade de painéis, revisão congelada `4abe672`:
+**970 aprovados, nenhum ignorado, 823,80s**, PostgreSQL/Chromium/100 mil
+habilitados. Evidência separada da implementação de alertas do schema 28; não
+constitui aceite da VM ou conclusão das frentes restantes.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 import json
 
 from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, MetaData,
-                        String, Table, delete, inspect, select, update)
+                        String, Table, delete, inspect, or_, select, update)
 
 metadata = MetaData()
 TIMES = ("started_at", "completed_at", "requested_at", "restored_at", "expires_at", "verified_at", "observed_at", "available_requested_at")
@@ -93,17 +93,20 @@ def sync(connection, tenant, changes):
             deadline = (timestamp(payload["last_progress_at"])+timedelta(minutes=10)
                         if payload and payload.get("t") == "TRANSFERRING" and payload.get("last_progress_at") else None)
             expanded[("transfer_stall_clocks", identity)] = (dict(s=payload.get("s"), w=payload.get("w"),
-                t=payload.get("t"), fact_expires_at=deadline.isoformat(), expiry_accounted=deadline <= now())
+                t=payload.get("t"), fact_expires_at=deadline.isoformat(), expiry_accounted=deadline < now())
                 if deadline else None)
         elif kind == "tasks":
-            expanded[("verify_tasks", identity)] = payload if payload and payload.get("kind") == "VERIFY_WAVE" else None
-            expanded[("running_tasks", identity)] = payload if payload and payload.get("t") == "RUNNING" else None
+            # Only the original task owns its deadline. Sparse lookup aliases
+            # are not operational entity types and must never enter the outbox.
+            reference = {**payload, "fact_expires_at": None, "expiry_accounted": True} if payload else None
+            expanded[("verify_tasks", identity)] = reference if payload and payload.get("kind") == "VERIFY_WAVE" else None
+            expanded[("running_tasks", identity)] = reference if payload and payload.get("t") == "RUNNING" else None
             for suffix in ("running_transfer", "running", "ready"):
                 selected = bool(payload and payload.get("kind") in TRANSFER_KINDS and (
                     suffix == "running_transfer" and payload.get("t") == "RUNNING" and payload.get("kind") == "TRANSFER_CONTINUOUS"
                     or suffix == "running" and payload.get("t") == "RUNNING"
                     or suffix == "ready" and payload.get("t") == "READY"))
-                expanded[("queue_tasks_"+suffix, identity)] = payload if selected else None
+                expanded[("queue_tasks_"+suffix, identity)] = reference if selected else None
         elif kind == "discovery_jobs":
             expanded[("running_discovery_jobs", identity)] = payload if payload and payload.get("t") == "RUNNING" else None
         elif kind == "events":
@@ -211,7 +214,8 @@ def replay(connection, tenant, limit):
     rows = []
     for identity, raw in page:
         payload = json.loads(raw)
-        if (payload.get("panel_version") != 1 or (job["entity_type"] in {"objects", "tasks", "events", "discovery_jobs"}
+        if (payload.get("panel_version") != 1 or (job["entity_type"] == "tasks" and payload.get("task_version") != 1)
+                or (job["entity_type"] in {"objects", "tasks", "events", "discovery_jobs"}
                 and payload.get("detail_version") != 1) or (job["entity_type"] in {
                     "objects", "tasks", "events", "transfer_queue_items"} and payload.get("queue_version") != 1)):
             rows.append(dict(tenant_id=tenant, entity_type=job["entity_type"], entity_id=identity,
@@ -235,6 +239,7 @@ def expire_due(connection, tenant, at, limit):
     from app.console_read_models import changes, _upsert
     rows = list(connection.execute(select(facts.c.entity_type, facts.c.entity_id, facts.c.source_id).where(
         facts.c.tenant_id == tenant, facts.c.expiry_accounted.is_(False), facts.c.expires_at <= at)
+        .where(or_(facts.c.entity_type != "transfer_stall_clocks", facts.c.expires_at < at))
         .order_by(facts.c.expires_at, facts.c.entity_id).limit(limit)))
     if rows:
         # Multiple derived deadlines may point to the same operational entity

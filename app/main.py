@@ -8025,6 +8025,13 @@ def operational_alerts(session: Session = Depends(get_session)) -> dict:
     work, so it must never force repeated scans of millions of discovered
     rows while Raikou is committing a discovery batch.
     """
+    persisted = console_read_panels.read(session, "operational-alerts")
+    if persisted is not None:
+        return persisted
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        from app import console_task_statistics
+        return console_task_statistics.alerts(projection)
     now = utcnow()
     latest_task = aliased(Task)
     latest_task_id = (

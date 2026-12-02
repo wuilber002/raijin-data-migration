@@ -724,3 +724,25 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   novo ficou aguardando a própria Promise de teste, foi interrompida e corrigida;
   somente a repetição completa concluída conta como evidência. Nenhuma operação
   na VM/cloud nem ativação de modelos por esta alteração.
+
+### Continuidade — alertas operacionais e tarefas atuais (schema 28)
+
+- Regressão congelada anterior `4abe672`: **970 aprovados, nenhum ignorado,
+  823,80s**, PostgreSQL/Chromium/100 mil habilitados. Não somar aos grupos
+  focados sobrepostos; não constitui aceite operacional ou fechamento do plano.
+- Ticker global passa a consumir snapshot opt-in. Consolidação mantém a tarefa
+  atual por wave e contadores compensáveis de falhas, retries e leases; commits
+  antigos não substituem a tarefa mais nova. Arquivamento/reassociação respeitam
+  o proprietário atual da wave sem reescrever histórico.
+- Lease vencido e stall atualizam sem navegador; testes incluem igualdade exata
+  com o prazo, exclusão, retry, rollback antes do ack e commit fora de ordem.
+  Corrigido despertar que poderia ser consumido no instante exato do stall.
+- Migração 27→28 reinicia checkpoints derivados pequenos; replay passa pela
+  outbox com orçamento, sem scan de domínio no startup nem promoção automática.
+- Publicações globais de alertas atualizam somente o ticker, sem recarga da
+  saúde. Status/observabilidade/séries e demais frentes continuam pendentes.
+- Validação final: **109 aprovados, nenhum ignorado, 394,39s** com PostgreSQL,
+  Chromium e 100 mil objetos; quatro avisos FastAPI preexistentes. O grupo
+  frontend/publicação teve 214/12,05s, sobreposto aos testes acima. Sintaxe dos
+  vinte scripts inline/assets e `git diff --check` aprovados. Nenhuma alteração
+  na VM nem promoção automática dos leitores.
