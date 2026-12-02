@@ -99,7 +99,7 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
   cancelamento/GC, orçamento entre gerações e promoção validada/atômica.
 - Validação posterior à correção do lock: **66 aprovados/106,21s**, nenhum
   ignorado e um ensaio de 100 mil explicitamente não selecionado nessa repetição;
-  **43/34,79s** de contratos/migração/concor­rência e **346/95,57s** de API,
+  **43/34,79s** de contratos, migração e concorrência e **346/95,57s** de API,
   operação/manutenção/tarifas. Grupos sobrepostos, não somar; quatro avisos
   FastAPI preexistentes. A regressão integral dessa revisão ainda será executada.
 - Próxima correção obrigatória identificada: high-water atual conserva sucessos
