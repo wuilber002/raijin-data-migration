@@ -4988,6 +4988,18 @@ def public_rate_unit(field: str) -> str:
     return "USD/unit"
 
 
+def pricing_for_read(session: Session, connection_id: int) -> CostPricing:
+    """Read configured rates, or return unpersisted API defaults.
+
+    A visit to the cost screen is not a pricing change. In particular, do not
+    invent an updated_at timestamp or enlist a default row in this transaction.
+    The same validated defaults are used by PUT and by the pricing form.
+    """
+    pricing = session.scalar(select(CostPricing).where(CostPricing.aws_connection_id == connection_id))
+    return pricing if pricing is not None else CostPricing(
+        aws_connection_id=connection_id, **CostPricingUpdate().model_dump())
+
+
 def pricing_or_create(session: Session, connection_id: int) -> CostPricing:
     pricing = session.scalar(select(CostPricing).where(CostPricing.aws_connection_id == connection_id))
     if not pricing:
@@ -5181,7 +5193,7 @@ def wave_cost_estimate(session: Session, wave: Wave) -> dict:
     # Observed timeline sources intentionally have no Secret-backed AWS connection.
     # They still use the same public catalog and billable-unit model, but do
     # not offer per-account contractual overrides or OCI price overrides.
-    pricing = pricing_or_create(session, source.aws_connection_id) if source.aws_connection_id else None
+    pricing = pricing_for_read(session, source.aws_connection_id) if source.aws_connection_id else None
     public = global_pricing_summary(session, source.aws_region)
     public_rates = public["rates"]
     settings = runtime_settings(session)
@@ -10719,9 +10731,7 @@ def get_aws_connection_configuration(connection_id: int, session: Session = Depe
 @app.get("/api/aws-connections/{connection_id}/cost-pricing")
 def get_cost_pricing(connection_id: int, session: Session = Depends(get_session)) -> dict:
     connection_or_404(session, connection_id)
-    pricing = pricing_or_create(session, connection_id)
-    session.commit()
-    return pricing_dict(pricing)
+    return pricing_dict(pricing_for_read(session, connection_id))
 
 
 @app.put("/api/aws-connections/{connection_id}/cost-pricing")

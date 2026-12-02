@@ -944,8 +944,9 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
 - Publicado `0574aa4` em main: inicialização/health/discovery independentes,
   estado desconhecido do host distinto de zero, renderização estável, confirmação
   de backup por amostras reais e 569 testes focados aprovados. Regressão integral
-  em execução em cópia congelada; não usar o resultado de `82a0794` como prova
-  desse commit mais novo.
+  congelada concluída: **1113 aprovados, nenhum ignorado, 825,22s**, PostgreSQL,
+  Chromium e 100 mil habilitados, quatro avisos FastAPI preexistentes. Não cobre
+  as notificações de `8de0125` nem a alteração de tarifas posterior.
 - Central de notificações passa a preservar artigos/foco/rolagem durante refresh
   e falhas, com coalescência, cancelamento por contexto, descarte de resposta
   tardia, backoff, retry manual e aviso único. Histórico aberto manualmente não
@@ -959,3 +960,18 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   Integração final: **582 aprovados, nenhum ignorado, 97,23s**, incluindo doze
   testes Chromium da central; quatro avisos FastAPI preexistentes. Sintaxe dos
   vinte scripts inline e assets válida. Sem VM/cloud/restore real nesta entrega.
+
+### Continuação F4 — separar consulta e persistência de tarifas
+
+- Removida criação/flush/commit implícitos do GET de tarifas e da obtenção de
+  preços dentro da estimativa. Sem configuração salva, retornar defaults
+  validados, taxas `null` e data de alteração desconhecida, não um registro
+  artificialmente criado pela visita. PUT preserva persistência/auditoria/unidades.
+- **536 testes/52,25s** de contratos/custos/probe e **8/3,18s** de SQLite e
+  PostgreSQL (grupos sobrepostos). Dez leitores concorrentes, configurado e
+  não configurado, executam dois SELECTs cada em transações `READ ONLY`, sem
+  commit nem seed. Quatro avisos FastAPI preexistentes; sem operação cloud.
+- A estimativa legada ainda enumera objetos. Permanecem pendentes o produtor
+  persistido de custos, versionamento/invalidação de seus insumos e retirada
+  dessas agregações do HTTP. Esta etapa não conclui F4 nem autoriza atualização
+  da VM ou promoção.

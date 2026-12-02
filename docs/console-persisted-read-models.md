@@ -35,12 +35,12 @@ ativo, SSE e preferência de atualização; não multiplicar cálculo por navega
 | Auditorias profundas, `/api/deep-audits` | Carregava todos os objetos de até 25 waves | Contadores compensáveis, extremos e eventos por identidade; shadow/opt-in, sem alterar autorização/execução |
 | Relatório consolidado da source e seu CSV | Totais e extremos por wave | Mesmo snapshot publicado, extremos indexados de segmentos com payload; shadow/opt-in |
 | Relatório wave, final e encerramento | Totais, integridade, restores, histórico e validação; algumas leituras acionam atualização de caches | Projeções versionadas; comandos continuam validando domínio real; **pendente** |
-| Custos, previews e previsões | `wave_cost_estimate`, medições, objetos e preços; potencial leitura cloud de tarifas em caminho de cálculo | Cálculo por mudança de insumos, publicado fora da requisição; **pendente** |
+| Custos, previews e previsões | `wave_cost_estimate`, medições, objetos e preços; ainda lê inventário no cálculo, mas preços são lidos do cache local | Cálculo por mudança de insumos, publicado fora da requisição; **pendente**. Leitura de preços não cria mais configuração |
 | Objetos e eventos paginados | Cursor já presente no inventário/source e eventos; wave ainda tem OFFSET; filtros podem aumentar custo | Páginas indexadas limitadas, sem contagem global obrigatória; revisar índices/cursores |
 | Inventários/manifestos/CSV de eventos/tarefas | Exportações podem materializar conjuntos inteiros em memória | Jobs explícitos, artefatos e retenção; **pendente** |
 | Saúde da VM | Snapshot do timer do host, somente leitura | Manter; não atribuir CPU do controller à console sem medir |
 | Catálogos de buckets OCI e secrets AWS | GET lê cache cadastrado; chamadas cloud são POST `/refresh` explícito | Preservar a separação já existente; revisar somente ordenação/paginação e ausência de efeitos colaterais |
-| Tarifas cadastradas `/cost-pricing`, lista global | GET de tarifa pode criar registro e commit; cálculo pode buscar preço público | Eliminar seed/escrita do GET e publicar insumos de preço versionados com os demais custos; **pendente** |
+| Tarifas cadastradas `/cost-pricing`, lista global | Metadados pequenos por conexão/região; GET não faz refresh cloud | Seed/commit removidos do GET e da seleção de tarifa na estimativa; PUT continua explícito. Versionamento dos insumos com os demais custos ainda **pendente** |
 | SSE/refresh | Eventos de domínio ainda atualizam séries/observabilidade legadas | Publicações direcionam família/escopo; inicialização/manual e saúde usam leitores independentes, reconexão relê os visíveis; históricos, notificações e demais séries ainda pendentes |
 
 Os limites locais do piloto são 200 entidades/unidade, compartilhadas entre
@@ -136,6 +136,25 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
   PostgreSQL/Chromium habilitados e quatro avisos FastAPI preexistentes.
   Inclui doze cenários reais da central e smoke do HTML completo; sintaxe dos
   vinte scripts inline e assets aprovada. Não é aceite de produção.
+
+### Configuração de tarifas: GET sem escrita
+
+- `pricing_for_read` consulta a configuração por conexão. Se ainda não existe,
+  devolve os mesmos defaults validados do formulário/PUT em objeto transitório:
+  taxas desconhecidas continuam `null`, sem inserir linha, fazer flush/commit
+  ou inventar uma data `updated_at`. O GET desconhecido mantém 404.
+- A estimativa existente usa esse leitor para obter preços, evitando criar
+  configuração como efeito colateral. PUT conserva persistência, evento de
+  auditoria, referência, data real de alteração e conversão de unidades anterior.
+- Não confundir essa separação com a migração completa de custos: a estimativa
+  legada ainda enumera objetos, e seu produtor persistido/versionado permanece
+  pendente. Consulta de tarifas públicas já usa o cache local; os refreshes cloud
+  são comandos/processo interno, não trabalho introduzido por esse GET.
+- Validação local: **536 aprovados/52,25s** nos contratos operacionais, frontend,
+  tarifas e probe; **8/3,18s** de SQLite/PostgreSQL, com dois cenários de dez
+  leitores concorrentes em transações PostgreSQL `READ ONLY` (defaults e salvo).
+  Exatamente dois SELECTs por leitor, nenhum commit e nenhuma configuração
+  criada pelos GETs. Grupos sobrepostos; não somar. Quatro avisos FastAPI já existentes.
 
 ### Indicadores privados de segurança — schema 33
 
@@ -930,6 +949,11 @@ preexistentes. Essa execução não inclui os indicadores de segurança do schem
 Segurança, revisão congelada `82a0794`: **1090 aprovados, nenhum ignorado,
 758,22s**, PostgreSQL/Chromium/100 mil habilitados, quatro avisos FastAPI
 preexistentes. Execução distinta da refatoração posterior da inicialização/UI.
+
+Inicialização/saúde, revisão congelada `0574aa4`: **1113 aprovados, nenhum
+ignorado, 825,22s**, PostgreSQL/Chromium/100 mil habilitados e quatro avisos
+FastAPI preexistentes. Não cobre a central de notificações de `8de0125` nem a
+separação de leitura de tarifas posterior.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,
