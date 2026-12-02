@@ -3,7 +3,7 @@
 Protocolo 1, schema 19. O rollout na VM exige janela e acompanhamento do operador;
 testes locais não substituem essa validação. Não executar novos restores para
 testar a atualização. O plano e as evidências estão em
-[operacional/plan](../operacional/plan/plan-maintenance-mode-and-safe-updates.md).
+[plano concluído](../operacional/plan/ok/plan-ok-maintenance-mode-and-safe-updates.md).
 
 ## Operação pela console (após a primeira instalação)
 

@@ -1,10 +1,10 @@
-# Plano — modo de manutenção e atualização segura do Raijin
+# OK — Plano de manutenção e atualização segura do Raijin
 
 **Criado em:** 01/12/2026.
 
-**Status:** IMPLEMENTAÇÃO INSTALADA E RETOMADA VALIDADA NA VM — aguarda confirmação final da retenção em manutenção após reboot para aceite operacional.
+**Status:** CONCLUÍDO — implementação publicada, instalada e aceita operacionalmente na VM.
 
-**Rodada atual:** R04 — revisão `8a015bf` e progresso após liberação comprovados; operador relatou conclusão do ensaio de reboot, faltando confirmar explicitamente o estado antes da liberação manual.
+**Rodada final:** R04 — encerrada em 02/12/2026; operador confirmou que a VM voltou pausada após reboot e só houve retomada após liberação manual. Revisão funcional aceita: `8a015bf`.
 
 **Responsáveis:** operador/proprietário do produto nas decisões; desenvolvimento na implementação e validação técnica.
 
@@ -21,7 +21,7 @@ autorização cobre código, documentação e ensaios isolados locais; não cobr
 serviços na VM, alterar suas filas, fazer rollout nem submeter restores reais.
 Implantação e aceite operacional continuam separados da implementação local.
 
-Este trabalho é independente do [plano de resumos persistidos da console](plan-console-persisted-read-models.md).
+Este trabalho é independente do [plano de resumos persistidos da console](../plan-console-persisted-read-models.md).
 A manutenção deve validar estado operacional real, nunca um resumo eventualmente atrasado.
 
 ## 2. Caso que motivou o plano
@@ -291,11 +291,11 @@ implantação e validação na VM separadamente.
 - [x] Ensaiar migração v18→v19, workers retidos e contenção de protocolo antigo localmente; host exercitado com adaptadores inertes, não com systemd/OCI reais.
 - [x] Validar cenário equivalente à #64 e backlog retido em PostgreSQL isolado.
 - [x] Aprovar janela e executar implantação supervisionada; operador confirmou revisão `9d8d24d` instalada por CLI, sem submissão de restore neste procedimento.
-- [x] Publicar [runbook CLI de recuperação](../../docs/maintenance-and-safe-update-runbook.md) e limites conhecidos.
+- [x] Publicar [runbook CLI de recuperação](../../../docs/maintenance-and-safe-update-runbook.md) e limites conhecidos.
 - [x] Validar na VM o bootstrap, serviço ativo e liberação manual; revisão `8a015bf`, manutenção NORMAL, drenagem `f` e conclusões avançando em duas amostras, com Job ID da #64 preservado.
-- [ ] Confirmar com o operador que, após o reboot relatado, a VM voltou em manutenção e só retomou após liberação manual. O anexo final mostra o estado depois da liberação, não o intervalo anterior.
+- [x] Confirmar com o operador que, após reboot, a VM voltou em manutenção e só retomou após liberação manual. Em 02/12/2026 o operador confirmou explicitamente: "sim, voltou pausada"; os logs anexados comprovam a retomada posterior.
 - [x] Atualizar arquitetura com a implementação e distinção de aceite pendente.
-- [ ] Aceitar o plano operacionalmente antes de mover para `ok/`.
+- [x] Aceitar o plano operacionalmente e arquivar em `ok/` após confirmação do último critério pelo operador em 02/12/2026.
 
 ## 8. Testes e critérios de aceite
 
@@ -333,7 +333,7 @@ equivale a aprovação; registrar responsável, data, consequências e evidênci
 | R01 — produto e segurança | Decisão técnica registrada | Confirmação antes da entrada, cancelamento cooperativo, banner e sobreposição que não sobrescreve pausas |
 | R02 — contrato e rollout | Decisão técnica registrada | Protocolo 1, schema 19, barreira por lock, primeira instalação CLI e contenção de rollback antigo |
 | R03 — aceite técnico | Validada localmente em 01/12/2026 | 735 testes aprovados, incluindo PostgreSQL real e Chromium; não equivale ao aceite na VM |
-| R04 — implantação e aceite | Aberta | Janela, ensaio da VM, runbook de recuperação e liberação do fluxo |
+| R04 — implantação e aceite | Concluída em 02/12/2026 | Instalação CLI, update pela console, retorno pausado após reboot confirmado pelo operador e retomada de cópias comprovada por SQL |
 
 ### Registro inicial — R00
 
@@ -410,6 +410,7 @@ Pendências e próxima revisão:
 | 01/12/2026 (BRT) | R04 — regressão da rolagem | 5 testes Chromium aprovados com roda do mouse, conteúdo longo, navegação e encerramento; 248 testes de regressão aprovados | Resoluções 1920, 1024, 390 e 320 px; posição do banner invariável, conteúdo acessível acima do rodapé e modal sem sobreposição; sintaxe JavaScript aprovada |
 | 02/12/2026 (BRT) | R04 — retomada operacional | Operador respondeu "feito" ao ensaio de atualização/reboot/retomada e enviou duas amostras SQL posteriores à liberação | Serviço ativo, sete containers Up, cinco executores em `8a015bf`, manutenção `f`/NORMAL e drenagem `f`; conclusões da wave #67 avançam de 03:05:13 para 03:07:03 UTC; leases ativos nas waves #57/#67 |
 | 02/12/2026 (BRT) | R04 — evidência externa preservada e limite | Mesmo Job ID `d96b9e75-dfe2-4fba-9d98-1a55525ee805`, wave #64 RESTORING e tarefa #407 POLL_RESTORE READY, prevista para 08:15:20 UTC (05:15:20 BRT) | Não exige terminar o restore para aceitar manutenção; a mensagem de indisponibilidade é do polling anterior. Falta somente confirmação explícita do operador sobre a retenção antes de encerrar manutenção após reboot |
+| 02/12/2026 (BRT) | R04 — aceite final | Em resposta à pergunta sobre retenção após reboot até o encerramento manual, o operador confirmou: "sim, voltou pausada" | Último critério operacional atendido por confirmação do operador; retomada comprovada pelos logs anteriores. Plano concluído e arquivado; fechamento apenas documental, sem nova intervenção na VM |
 
 ### Evidências da R03
 
@@ -432,17 +433,19 @@ no PATH e executou `python3 -m pytest -q --tb=short --disable-warnings`.
 
 **Limite das provas:** o operador executou build/restart e comprovou bootstrap,
 saída da manutenção e cópias retomadas na revisão `8a015bf`; desenvolvimento
-apenas analisou as saídas recebidas. O operador relatou concluir o ensaio de
-reboot, mas os logs anexados mostram somente o estado depois da liberação:
-aguarda-se confirmação explícita da retenção em manutenção antes desse passo.
+apenas analisou as saídas recebidas. A retenção em manutenção depois do reboot
+foi observada e confirmada explicitamente pelo operador em 02/12/2026; os logs
+SQL anexados comprovam o estado e progresso depois da liberação, não o intervalo
+anterior. Essas duas fontes compõem o aceite, sem atribuir aos logs uma prova
+que não contêm.
 Rollback em produção não foi provocado; os ensaios de falha/rollback são locais.
 Não foram submetidas chamadas AWS/OCI reais por desenvolvimento.
 Não foi implantado o modelo de resumos persistidos, que segue no plano separado.
 
-**Próxima ação:** obter do operador a confirmação de que a VM voltou pausada após
-o reboot, antes de clicar em Encerrar manutenção. Não solicitar outro reboot
-ou interromper novamente as cópias se o comportamento já foi observado.
-Com essa confirmação e aceite, registrar conclusão, arquivar em `ok/` e encerrar
-a tarefa interna. O último estado validado é NORMAL com drenagem `f`;
-não reativar manutenção nem alterar flags apenas para produzir evidência.
-Não mover este plano para `ok/` nem declarar aceite de produção sem essa evidência.
+**Encerramento:** todos os itens F0–F4 concluídos; não há pendência neste plano.
+O último estado validado é NORMAL com drenagem `f` e cópias avançando.
+Não é necessário outro reboot, manutenção ou atualização da VM para este
+fechamento documental. O restore da wave #64 segue seu fluxo operacional e não
+bloqueia a conclusão; não submeter outro restore para validar a entrega.
+A evolução de resumos persistidos permanece em plano separado e não foi
+iniciada por este encerramento.

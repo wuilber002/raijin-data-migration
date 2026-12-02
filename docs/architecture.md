@@ -121,8 +121,8 @@ restore, antes de ampliar o uso de atualizações automáticas da console.
 
 ## Manutenção persistente e atualização segura (protocolo 1)
 
-O [plano de modo de manutenção e atualização segura](../operacional/plan/plan-maintenance-mode-and-safe-updates.md)
-acompanha a implementação e o aceite operacional. O schema 19 adiciona uma
+O [plano concluído de manutenção e atualização segura](../operacional/plan/ok/plan-ok-maintenance-mode-and-safe-updates.md)
+registra a implementação e o aceite operacional em 02/12/2026. O schema 19 adiciona uma
 barreira separada dos estados de domínio: `maintenance_control`, `maintenance_runs`,
 `maintenance_participants` e `maintenance_operations`. Admissão e entrada em
 manutenção usam a mesma linha bloqueada transacionalmente. Cada operação permanece
@@ -138,8 +138,10 @@ de existência e amostras limitadas, não totalizações de milhões de objetos.
 O [runbook de manutenção](maintenance-and-safe-update-runbook.md) distingue a
 primeira instalação supervisionada dos updates subsequentes. Um preflight
 persistente no host contém rollback para executores antigos sem protocolo.
-A implementação/testes locais não autorizam intervenção nem representam aceite
-na VM; essa etapa permanece registrada separadamente na R04 do plano.
+O aceite da VM foi registrado separadamente na R04: atualização pela console,
+retenção da manutenção após reboot confirmada pelo operador e retomada de cópias
+comprovada por SQL na revisão `8a015bf`. Ensaios locais não autorizam novas
+intervenções na VM; rollback em produção não foi provocado para esse aceite.
 
 ## Recuperação
 
