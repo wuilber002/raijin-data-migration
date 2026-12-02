@@ -44,6 +44,48 @@ def test_navigation_projection_age_is_inline_scoped_and_does_not_flood():
         browser.close()
 
 
+def test_project_waves_keep_table_on_refresh_and_failure_and_show_unknown_totals():
+    playwright = pytest.importorskip("playwright.sync_api")
+    shell = Path("app/static/index.html").read_text()
+    start = shell.index("async function loadProjectWaves(){")
+    function = shell[start:shell.index("\n", start)]
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content('<div id="project-waves"></div>')
+        page.evaluate('''() => {
+          window.projectWaves=document.querySelector('#project-waves');window.projectWavesReadController=null;
+          window.selected=()=> '1';window.fmt=String;window.bytes=v=>`${v} B`;
+          window.escape=v=>{const e=document.createElement('span');e.textContent=String(v??'');return e.innerHTML};
+          window.data={waves:[{id:64,name:'known',source_name:'source',status:'RESTORED',objects:5,bytes:1000},
+            {id:65,name:'new',source_name:'source',status:'RESTORE_SCHEDULED',objects:null,bytes:null}],
+            sources:[{id:1,name:'source'}],statistics_preparing_sources:[1],transfer_drain:{}};
+          window.api=async()=>data;window.ask=async()=>false;window.say=()=>{};
+        }''')
+        page.add_script_tag(content=function)
+        page.evaluate("loadProjectWaves()")
+        rows = page.locator("tbody tr")
+        assert rows.count() == 2
+        assert rows.nth(0).locator("td").nth(3).inner_text() == "5"
+        assert rows.nth(1).locator("td").nth(3).inner_text() == "—"
+        assert rows.nth(1).locator("td").nth(4).inner_text() == "—"
+        page.evaluate('''() => {
+          document.querySelector('tbody tr').dataset.sentinel='kept';
+          window.api=()=>new Promise(resolve=>window.resolveRefresh=resolve);
+          window.refresh=loadProjectWaves();
+        }''')
+        assert page.locator("tbody tr[data-sentinel=kept]").count() == 1
+        page.evaluate("resolveRefresh(data);refresh")
+        assert page.locator("tbody tr[data-sentinel=kept]").count() == 1
+        page.evaluate("api=async()=>{throw Error('temporary timeout')};loadProjectWaves()")
+        page.evaluate("loadProjectWaves()")
+        assert page.locator("tbody tr[data-sentinel=kept]").count() == 1
+        assert page.locator(".project-waves-read-error").count() == 1
+        page.evaluate("api=async()=>data;loadProjectWaves()")
+        assert page.locator(".project-waves-read-error").count() == 0
+        browser.close()
+
+
 @pytest.mark.parametrize("published,partial", [(False, False), (True, False), (True, True)])
 def test_large_wave_lists_use_full_totals_only_when_the_reader_is_published(published, partial):
     playwright = pytest.importorskip("playwright.sync_api")

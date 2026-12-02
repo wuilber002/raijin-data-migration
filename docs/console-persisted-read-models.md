@@ -414,6 +414,20 @@ controle persistido só invalida a projeção; o GET continua sem iniciar trabal
 
 ## Evidências locais e limites
 
+Commit `56e0e4e` (schema 26), testado em worktree temporária congelada:
+**940 aprovados, nenhum ignorado, em 496,91s**. PostgreSQL, Chromium e ensaio de
+100 mil habilitados; quatro avisos FastAPI preexistentes. Cobre a fila rica
+entregue até essa revisão, não custos/séries/artefatos ainda pendentes.
+
+Continuação da navegação por projeto: a variante operacional reutiliza os
+snapshots de waves promovidos, mantém heads novos sem totais como desconhecidos
+e identifica sources ainda em preparação. Não reintroduz agregações nas sources
+sem flag. A tabela não some durante refresh/timeouts, resposta idêntica não
+reconstrói o DOM e erro repetido ocupa um único aviso inline. Validação conjunta:
+**257 testes/59,62s** com Chromium; contratos operacionais adicionais 5/2,90s.
+A primeira rodada teve uma asserção estática antiga sobre a posição do guard;
+foi corrigida e a suíte repetida integralmente. Não é aceite da VM.
+
 Regressão iniciada no checkpoint schema 25: **924 aprovados e um teste estático
 desatualizado falhou**, em 612,52s, PostgreSQL/Chromium/100 mil habilitados. O
 teste exigia fallback zero para métricas desconhecidas das waves; foi corrigido

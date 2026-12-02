@@ -17662,12 +17662,25 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
     if source_id is not None and not sources:
         raise HTTPException(status_code=404, detail="Source does not belong to this migration project")
     waves = []
+    statistics_preparing_sources = []
     for source in sources:
         if operational:
-            for head in list_wave_heads(source.id, session):
+            heads = list_wave_heads(source.id, session)
+            try:
+                persisted = console_read_panels.read(session, "waves", source.id)
+            except HTTPException as error:
+                if error.status_code != 503:
+                    raise
+                persisted = None
+                statistics_preparing_sources.append(source.id)
+            published = {row["id"]: row for row in persisted["items"]} if persisted is not None else {}
+            if persisted is not None and any(head["id"] not in published for head in heads):
+                statistics_preparing_sources.append(source.id)
+            for head in heads:
                 waves.append({"source_id": source.id, "source_name": source.name,
-                              **head, "objects": None, "bytes": None,
-                              "is_transferring": head["status"] == "TRANSFERRING"})
+                              "objects": None, "bytes": None, "transferred_objects": None,
+                              "transferred_bytes": None, "is_transferring": head["status"] == "TRANSFERRING",
+                              **head, **published.get(head["id"], {}), "id": head["id"], "name": head["name"]})
         else:
             for wave in list_waves(source.id, session):
                 waves.append({"source_id": source.id, "source_name": source.name, **wave})
@@ -17679,6 +17692,7 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
         "project_id": project.id, "project_name": project.name,
         "sources": [{"id": source.id, "name": source.name} for source in sources_with_waves],
         "waves": waves,
+        "statistics_preparing_sources": statistics_preparing_sources,
         "transfer_drain": {
             "requested": bool(project.continuous_transfer_drain_requested),
             "requested_at": project.continuous_transfer_drain_requested_at,

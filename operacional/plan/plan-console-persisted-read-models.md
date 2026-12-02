@@ -613,6 +613,22 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   e 234 de frontend/fila/migração/30,08s, com sobreposição entre grupos. Projeto
   inválido não pode acessar a fila global. EXPLAIN da consulta exata e prazos
   coalescidos: 2 casos PostgreSQL/5,13s. Falta regressão congelada da revisão.
+- Regressão congelada do commit `56e0e4e`, schema 26: **940 aprovados, nenhum
+  ignorado, 496,91s**, PostgreSQL/Chromium/100 mil habilitados. Quatro avisos
+  FastAPI preexistentes. Não representa conclusão dos leitores ainda pendentes.
+
+### Continuidade — waves agregadas e estabilidade visual
+
+- Variante operacional do projeto usa estatísticas já publicadas por source;
+  sem flag conserva heads sem disparar a agregação antiga. Heads novos ainda
+  sem estatísticas aparecem com `—` e sources em preparação ficam identificadas.
+- Refresh mantém a tabela; resposta igual não reconstrói o DOM. Timeout preserva
+  dados e controles com um único aviso inline; guard de projeto/filtro continua
+  descartando respostas obsoletas. Estado/progresso publicado permanecem da mesma
+  versão; nome e identidade atuais vêm dos metadados.
+- Evidência: 257 casos conjuntos/59,62s com Chromium e 5 contratos operacionais
+  adicionais/2,90s. Uma asserção estática antiga foi ajustada e a suíte repetida.
+  A barreira para denominadores de waves em materialização continua pendente.
 
 ### Próxima frente técnica — fechamento da fila e métricas compartilhadas
 
@@ -631,5 +647,5 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   exato. O executivo continua protegido pela última geração completa.
 - Reduzir invalidações de navegação quando só bytes/taxa/elapsed do mesmo objeto
   mudarem; atividade, auditoria e fila devem receber apenas seus insumos relevantes.
-- Integrar a lista agregada de waves do projeto aos snapshots também na variante
-  operacional. Não deixar a proteção antiga de heads esconder progresso pronto.
+- Integração agregada com snapshots concluída localmente; continuar paginação,
+  barreira de completude, controle de invalidação e validação no conjunto da UI.

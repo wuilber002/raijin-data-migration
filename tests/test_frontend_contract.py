@@ -2490,7 +2490,8 @@ def test_project_panels_discard_obsolete_reads_after_project_or_filter_change():
     assert "projectSummaryReadController?.abort()" in page
     assert "projectWavesReadController?.abort()" in page
     assert "projectListReadController?.abort()" in page
-    assert "if(controller.signal.aborted||projectId!==selected())return;const drain=" in page
+    assert "if(controller.signal.aborted||projectId!==selected())return;const signature=" in page
+    assert "projectWaves.dataset.renderSignature===signature&&projectWaves.querySelector('.project-waves-table-wrap')" in page
     assert "if(controller.signal.aborted||projectId!==selected())return;window.raijinSelectedProjectName=" in page
     assert "if(projectId!==selected())return;try{const result=await api(" in page
 

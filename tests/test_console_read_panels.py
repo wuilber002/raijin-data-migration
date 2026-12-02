@@ -92,6 +92,44 @@ def test_project_selector_includes_new_metadata_before_catalog_publication(fixtu
         "from objects", "from transfer_queue_items", "count(", "sum("))
 
 
+def test_operational_project_waves_use_ready_source_snapshots_and_unknown_new_heads(fixture):
+    engine, factory, project, source = fixture
+    with factory() as session:
+        wave = main.Wave(source_id=source, name="published", max_bytes=10000,
+            restore_days=3, restore_tier="BULK", status="TRANSFERRING")
+        session.add(wave); session.flush(); wave_id = wave.id
+        for obj in session.scalars(select(main.ObjectRecord).where(main.ObjectRecord.source_id == source)):
+            obj.wave_id = wave.id
+        session.commit()
+    settle(engine)
+    panels.configure_reader(engine, "waves", source, promote=True)
+    with factory() as session:
+        wave = main.Wave(source_id=source, name="not published yet", max_bytes=10000,
+            restore_days=3, restore_tier="BULK", status="RESTORE_SCHEDULED")
+        session.add(wave); session.commit(); new_id = wave.id
+    statements = []
+    def capture(_c, _cur, sql, *_args):
+        statements.append(sql.lower())
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        with factory() as session:
+            result = main.list_project_waves(project, operational=True, session=session)
+        rows = {row["id"]: row for row in result["waves"]}
+        assert rows[wave_id]["objects"] == 3 and rows[wave_id]["bytes"] == 2000
+        assert rows[new_id]["objects"] is None and rows[new_id]["bytes"] is None
+        assert result["statistics_preparing_sources"] == [source]
+        with engine.begin() as connection:
+            connection.execute(delete(rm.snapshots).where(rm.snapshots.c.scope_type == "ui/waves"))
+        with factory() as session:
+            result = main.list_project_waves(project, operational=True, session=session)
+        assert len(result["waves"]) == 2 and all(row["objects"] is None for row in result["waves"])
+        assert result["statistics_preparing_sources"] == [source]
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert not any(marker in sql for sql in statements for marker in (
+        "from objects", "from transfer_queue_items", "count(", "sum("))
+
+
 def test_discovery_queue_preserves_checkpoints_focus_and_bounded_history(fixture, monkeypatch):
     engine, factory, project, source = fixture
     fixed = rm.now()
