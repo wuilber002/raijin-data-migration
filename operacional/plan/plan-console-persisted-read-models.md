@@ -457,13 +457,15 @@ Questões restantes / próxima revisão:
   frente atual e bloqueios. Separar implementação local, publicação e aceite
   operacional; não apresentar conclusão parcial como prontidão da VM.
 - Percentual é estimativa técnica do escopo inteiro, não razão de testes verdes
-  nem contagem bruta de checkboxes. Última faixa comunicada: **40–50%** do primeiro
+  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 50%** do primeiro
   plano; automação CSV/PAR ainda não iniciada. Sem prazo confiável, informar a
   incerteza explicitamente em vez de inventar um horário.
 - Conferir o tempo acumulado da tarefa interna durante a execução e ao retomar
-  contexto. Referência do último informe/solicitação: `timeUsedSeconds=11340`,
-  observado em `2026-12-02T18:15:20Z`; próximo checkpoint em aproximadamente
-  `16740` segundos acumulados. Atualizar a referência após enviar cada resumo.
+  contexto. Referência do último informe: `timeUsedSeconds=16803`, observado
+  em `2026-12-02T19:48:44Z`; próximo checkpoint em aproximadamente `22203`
+  segundos acumulados. Tempo restante comunicado: várias horas, sem faixa
+  confiável ainda, principalmente por relatórios/custos/exportações grandes.
+  Atualizar a referência após enviar cada resumo.
 - Nenhum agendamento externo foi criado: a sessão não oferece a ferramenta
   nativa de automações. A cadência vale enquanto a tarefa estiver executando,
   sem garantia de notificação com sessão interrompida. Não criar cron no host,
@@ -807,3 +809,27 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   cadeia de saúde inicial/manual. `loadDaily` é um feed limitado de tarefas e
   eventos, não uma série de bytes; revisar seeks por projeto vazio/arquivado,
   não presumir que `LIMIT 8` sozinho impede varrer histórico.
+
+### Continuidade — insumos globais de eventos recentes (schema 31)
+
+- Codec numérico de falhas/retries em 24h, inclusive sem proprietário. Prefixo
+  de categoria fechado é buscado por PK; mensagem inteira não entra no ledger.
+  Eventos irrelevantes não duplicam datas/flags de janela sem utilidade.
+- Corte de recuperação vem da última tarefa aplicada. Jobs/marcas duráveis
+  reinscrevem somente IDs recentes em lotes, alternam waves e compartilham
+  orçamento/ack com a outbox. Mudança de corte, exclusão, commit atrasado,
+  rollback, igualdade do prazo e origem nula têm testes locais.
+- Consumidor dependente preserva o último snapshot até aplicar a tarefa e todos
+  os eventos afetados; preparação usa `EVENT_RECOVERY_PENDING`, sem tratá-la
+  como falha. Último ack desperta a publicação sem esperar o relógio avançar.
+- Upgrade usa tabelas vazias/checkpoints pequenos, sem scan de domínio no
+  startup. Diagnóstico tem amostras, não contagens globais. Endpoint de
+  observabilidade/riscos ainda não foi trocado; não representa conclusão dele.
+- Regressão congelada **anterior**, `5ef7cbc`: 1014 aprovados, nenhum ignorado,
+  821,09s, PostgreSQL/Chromium/100 mil habilitados. Não atribuir ao schema 31.
+- Protocolo focado passou em 35/97,39s; rodada ampliada anterior teve
+  137/251,09s e a rodada final com corte conhecido ainda não aplicado teve
+  **138 aprovados, nenhum ignorado, 261,36s**, PostgreSQL habilitado e quatro
+  avisos FastAPI preexistentes. Grupos sobrepostos; não somar como casos únicos.
+  Uma asserção de migração antiga foi corrigida: migrar até a revisão atual pode
+  exigir replay adicional; continua comprovada a ausência de scan no startup.

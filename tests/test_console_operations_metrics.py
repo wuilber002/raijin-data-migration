@@ -254,7 +254,7 @@ def test_excess_live_wave_identities_preserve_the_complete_snapshot_instead_of_t
     assert "PANEL_BUILD_ERROR" in after["read_model"]["reason_codes"]
 
 
-def test_schema29_upgrade_seeds_operations_without_replaying_objects_or_scanning_domain(fixture):
+def test_schema29_upgrade_seeds_operations_without_scanning_domain(fixture):
     from app import production_migrations as migrations, console_read_facts as facts
     from sqlalchemy import text
     engine, _factory, project, _source = fixture
@@ -276,7 +276,8 @@ def test_schema29_upgrade_seeds_operations_without_replaying_objects_or_scanning
     assert not any(marker in statement for statement in statements for marker in (
         "from objects", "from tasks", "from transfer_queue_items", "update objects", "update tasks", "update transfer_queue_items"))
     with engine.connect() as connection:
-        assert facts.ready(connection, rm.state(connection)["tenant_id"])
+        # Later additive migrations may require their own codec replay. The
+        # invariant here is no startup scan/enqueue of operational history.
         assert connection.execute(select(rm.changes.c.entity_id)).first() is None
     settle(engine)
     with engine.connect() as connection:

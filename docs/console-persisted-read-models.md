@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 30)
+# Console: leituras persistidas (schema 31)
 
 Estado em 02/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -67,6 +67,35 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
 é justo entre scopes; um scope com mudanças pendentes não bloqueia os demais.
 
 ## Contratos e invariantes já implementados
+
+### Eventos recentes e recuperação — schema 31
+
+- A janela global de falhas/retries de 24h tem contribuição compensável por
+  evento, inclusive eventos sem source/wave. Categoria é enum fechado; o
+  coletor busca somente o prefixo necessário da mensagem por PK. O corpo não
+  vai para o ledger. Eventos irrelevantes recebem só o marcador de codec.
+- Recuperação segue a data da última tarefa aplicada por wave, com comparação
+  estrita posterior ao evento. READY/RUNNING/SUCCEEDED do mesmo polling não
+  reinscrevem o histórico. Commit de tarefa mais antiga não substitui a atual.
+- Mudança do corte cria `console_event_recovery_jobs`; inscrição de IDs recentes
+  e marcas `console_event_recovery_pending` compartilham transação/orçamento
+  com contribuições e ack. `EXISTS` indexado por wave, em páginas de até 256
+  candidatos, evita percorrer todos os seus eventos apenas para criar um job.
+- Reaplicação é por cursor e alterna waves pelo último atendimento, inclusive
+  com relógio congelado. Novo corte reinicia o cursor; exclusão, mudança e ack
+  compensam os valores anteriores. Expiração de 24h acorda a identidade original
+  do evento, não aliases de lookup nem tarefas operacionais.
+- O consumidor dependente não recebe totais intermediários: aguarda tarefas
+  conhecidas ainda não aplicadas, inscrições e acks. O protocolo de publicação
+  mantém o último snapshot com `EVENT_RECOVERY_PENDING`, sem backoff de erro;
+  último ack desperta só preparações concluídas e conserva recuo de erros reais.
+- Diagnóstico ADMIN/CLI contém amostras de até vinte jobs/eventos/cortes e uma
+  sentinela, não `COUNT` de histórico. Maintenance usa a mesma lane já cercada;
+  nenhum job cloud é cancelado ou reenviado por esses cálculos.
+- Upgrade 30→31 cria só tabelas derivadas vazias e reinicia checkpoint do codec
+  de eventos/semeadura. Não varre tarefas, eventos, inventário ou backlog no
+  startup. Captura continua OFF/opt-in. Esses são insumos internos: a troca de
+  `/api/observability` e dos riscos de expiração ainda está pendente.
 
 ### Operações e atividade — schema 30
 
@@ -732,6 +761,10 @@ constitui aceite da VM ou conclusão das frentes restantes.
 Alertas operacionais, revisão congelada `2ff35aa`: **980 aprovados, nenhum
 ignorado, 885,78s**, PostgreSQL/Chromium/100 mil habilitados e quatro avisos
 FastAPI preexistentes. Não representa a suíte completa do schema 29/30 posterior.
+
+Operações/atividade, revisão congelada `5ef7cbc`: **1014 aprovados, nenhum
+ignorado, 821,09s**, PostgreSQL/Chromium/100 mil habilitados, quatro avisos
+FastAPI preexistentes. Evidência distinta dos eventos do schema 31 posterior.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,

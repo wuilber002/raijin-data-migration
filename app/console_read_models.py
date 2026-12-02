@@ -33,6 +33,8 @@ from app import console_membership_barrier as membership
 from app import console_panel_routing as panel_routing
 from app import console_task_statistics as task_statistics
 from app import console_activity_statistics as activity_statistics
+from app import console_event_statistics as event_statistics
+from app import console_event_recovery as event_recovery
 
 
 LOCK_ID = 818001605
@@ -214,6 +216,7 @@ def install(connection, *, entities=None):
     scopes.metadata.create_all(connection)
     queue_index.metadata.create_all(connection)
     membership.metadata.create_all(connection)
+    event_recovery.metadata.create_all(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
         "(id,tenant_id,capture_enabled,baseline_complete,state,generation,version,updated_at) "
@@ -540,6 +543,8 @@ def _encode_payload(entity_type, row):
             result["fact_" + alias] = facts.timestamp(value).isoformat()
     if entity_type == "tasks":
         result.update(task_statistics.encode(row, now()))
+    if entity_type == "events":
+        result.update(event_statistics.encode(row, now()))
     expiry = facts.timestamp(result.get("fact_expires_at"))
     result["expiry_accounted"] = expiry is None or expiry <= now()
     result["expired"] = bool(expiry and expiry <= now() and result.get("t") not in DONE)
@@ -598,6 +603,8 @@ def _payloads(connection, work):
                 ) if name in available and name != pk])
             if kind == "tasks":
                 columns += "".join("," + name for name in ("failure_count", "error", "lease_expires_at") if name in available)
+            if kind == "events" and "message" in available:
+                columns += f",substr(message,1,{event_statistics.CATEGORY_PREFIX_LENGTH}) AS message"
         query = text(f"SELECT {columns} FROM {kind} WHERE {pk} IN :ids").bindparams(bindparam("ids", expanding=True))
         for row in connection.execute(query, {"ids": identities}).mappings():
             result[(kind, row[pk])] = _encode_payload(kind, row)
@@ -613,6 +620,8 @@ def _payloads(connection, work):
                 value["s"] = owners[value["w"]]
             if kind == "transfer_queue_items" and value.get("w") in owners and value.get("s") != owners[value["w"]]:
                 value["queue_owner_mismatch"] = True
+    if "events" in grouped:
+        event_recovery.refresh_payloads(connection, state(connection)["tenant_id"], result, now())
     return {key: value for key, value in result.items() if scopes.payload_allowed(connection, key[0], key[1], value)}
 
 
@@ -645,6 +654,8 @@ def _contributions(entity_type, payload):
         return {}
     if entity_type == "task_heads":
         return task_statistics.head_contributions(payload)
+    if entity_type == "events":
+        return event_statistics.contributions(payload)
     if entity_type not in {"objects", "transfer_queue_items"}:
         if payload.get("panel_version") != 1:
             return {}
@@ -818,6 +829,8 @@ def _flush(connection, current, batch):
 
 
 def _publish(connection, current, scope, identity, version):
+    if scope == "global":
+        return  # Private global counters are consumed by their panel builders.
     if scope == "source" and not scopes.source_allowed(connection, identity):
         return
     totals = defaultdict(int)
@@ -1010,6 +1023,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
                                              or not facts.ready(connection, current["tenant_id"])
                                              or panels.pending(connection, current["tenant_id"])
                                              or not membership.ready(connection, current["tenant_id"])
+                                             or event_recovery.pending(connection, current["tenant_id"])
                                              or queue_index.oldest_due(connection, current["tenant_id"], now()) is not None)) else 0
         statement = select(changes).where(changes.c.tenant_id == current["tenant_id"]).order_by(
             changes.c.queued_at, changes.c.entity_type, changes.c.entity_id).limit(batch_size - reserve)
@@ -1038,6 +1052,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
         touched.update(head_touched)
         queue_index.sync(connection, current["tenant_id"], batch["ledger"], now())
         membership.acknowledge(connection, current["tenant_id"], consumed)
+        event_recovery.acknowledge(connection, current["tenant_id"], consumed)
         general_touched = set(batch["panel_scopes"].get(None, ()))
         general_touched.update(head_touched)
         inventory_touched = {("source", identity) for identity in inventory.sync_objects(
@@ -1066,6 +1081,10 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
                 replayed = facts.replay(connection, current["tenant_id"], max(1, remaining // 2)) if remaining > 0 else 0
                 inventory_processed += replayed
                 remaining -= replayed
+            if remaining > 0 and next_state == "SHADOW":
+                recovered = event_recovery.advance(connection, current["tenant_id"], now(), max(1, remaining // 2))
+                inventory_processed += recovered
+                remaining -= recovered
             initial = (inventory.bootstrap_live(connection, current["tenant_id"], remaining) if remaining > 0
                        else {"processed": 0, "ready": False, "touched": set()})
             touched.update(("source", identity) for identity in initial["touched"])
@@ -1117,7 +1136,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
         return {"state": next_state, "processed": processed, "inventory_processed": inventory_processed,
                 "inventory_pending": inventory.pending(connection, current["tenant_id"]),
                 "facts_pending": not facts.ready(connection, current["tenant_id"]),
-                "panels_pending": panels.pending(connection, current["tenant_id"]),
+                "panels_pending": panels.pending(connection, current["tenant_id"]) or event_recovery.pending(connection, current["tenant_id"]),
+                "event_recovery_pending": event_recovery.pending(connection, current["tenant_id"]),
                 "published": len(touched), "version": version}
 
 
@@ -1154,6 +1174,9 @@ def read_snapshot(connection, scope, identity, *, allow_building=False):
     oldest = connection.execute(select(changes.c.queued_at).where(
         changes.c.tenant_id == current["tenant_id"]).order_by(changes.c.queued_at).limit(1)).scalar_one_or_none()
     health = projection_health(connection, current, oldest)
+    if scope == "ui/observability" and event_recovery.pending(connection, current["tenant_id"]):
+        health["availability"] = "STALE"
+        health["reason_codes"].append("EVENT_RECOVERY_PENDING")
     if retained:
         health["availability"] = "STALE"
     return {**health, "payload": payload,
@@ -1247,6 +1270,7 @@ def status_report(connection):
             "inventory_bootstrap": dict(inventory_checkpoint) if inventory_checkpoint else None,
             "panel_families": sorted(panels.FAMILIES),
             "membership_bootstrap": dict(membership_checkpoint) if membership_checkpoint else None,
+            "event_recovery": event_recovery.diagnostics(connection, tenant),
             "structural_objects_pending": {"count_lower_bound": len(structural_pending), "more": len(structural_pending) > 20,
                 "items": [dict(row) for row in structural_pending[:20]]},
             "panel_work": {"count_lower_bound": len(panel_work), "more": len(panel_work) > 20,

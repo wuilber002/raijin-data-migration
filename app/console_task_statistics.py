@@ -104,6 +104,8 @@ def sync_heads(connection, current, changes, previous):
     for identity in wave_ids:
         touched.update(models._apply(connection, current, "task_heads", identity, after.get(identity), batch))
     models._flush(connection, current, batch)
+    from app import console_event_recovery
+    console_event_recovery.schedule(connection, tenant, old, after, models.now())
     return touched
 
 

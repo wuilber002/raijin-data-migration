@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 30
+PRODUCTION_SCHEMA_VERSION = 31
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -41,6 +41,7 @@ MIGRATION_DESCRIPTIONS = {
     28: "Consolidate current task failures and lease deadlines for persisted operational alerts",
     29: "Maintain compensated object activity windows and sparse expiry clocks for console metrics",
     30: "Publish operational dashboard counters from persisted activity windows and task rollups",
+    31: "Consolidate recent failure events with bounded durable task-recovery re-evaluation",
 }
 
 
@@ -542,6 +543,20 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (30, :description, :checksum)"
             ), {"description": MIGRATION_DESCRIPTIONS[30], "checksum": migration_checksum(30, MIGRATION_DESCRIPTIONS[30])})
             revision = 30
+        if revision < 31:
+            from app.console_event_recovery import metadata as event_recovery_metadata
+            event_recovery_metadata.create_all(connection)
+            from app.console_read_models import state as console_state
+            current = console_state(connection)
+            if current["capture_enabled"]:
+                connection.execute(text("UPDATE console_read_facts_bootstrap SET cursor_id=0, done=false "
+                    "WHERE entity_type='events' AND tenant_id=:tenant"), {"tenant": current["tenant_id"]})
+                connection.execute(text("DELETE FROM console_read_panel_bootstrap WHERE tenant_id=:tenant"),
+                    {"tenant": current["tenant_id"]})
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (31, :description, :checksum)"
+            ), {"description": MIGRATION_DESCRIPTIONS[31], "checksum": migration_checksum(31, MIGRATION_DESCRIPTIONS[31])})
+            revision = 31
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

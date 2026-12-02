@@ -295,6 +295,7 @@ def read(session, family, identity=0):
             payload["read_model"]["availability"] = "STALE"
             payload["read_model"]["reason_codes"] = list(payload["read_model"]["reason_codes"]) + [
                 "MEMBERSHIP_CHANGES_PENDING" if job["error_code"] == "MEMBERSHIP_PENDING" else
+                "EVENT_RECOVERY_PENDING" if job["error_code"] == "EVENT_RECOVERY_PENDING" else
                 "PANEL_BUILD_ERROR" if job["error_code"] else "PANEL_LAG"]
         payload["read_model"]["reason_codes"] = list(dict.fromkeys(payload["read_model"]["reason_codes"]))
         note_http_read(payload["read_model"])
@@ -313,7 +314,7 @@ def publish(connection, control, touched, version, *, families=None):
         return
     # Nothing runs per browser. Only dirty sources and metadata scopes publish.
     source_ids = {identity for scope, identity in touched if scope == "source" and models.scopes.source_allowed(connection, identity)}
-    if not source_ids and not any(scope == "project" for scope, _ in touched):
+    if not source_ids and not any(scope in {"project", "global"} for scope, _ in touched):
         return
     pairs = {(family, identity) for identity in source_ids for family in ("source-summary", "waves", "source-report")}
     pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0), ("transfer-queue", 0), ("operational-alerts", 0), ("operations", 0)})
@@ -331,22 +332,25 @@ def publish(connection, control, touched, version, *, families=None):
         queued_at=stamp, due_at=stamp, attempts=0, error_code=None, requested_version=version) for family, identity in pairs]
     # Preserve original age and error backoff when more changes coalesce.
     models._upsert(connection, facts.panel_jobs, rows, ("tenant_id", "family", "scope_id"), ("requested_version",))
-    # Membership preparation is not a failed calculation. Wake only scopes
-    # whose final structural ack has actually arrived; leave other sources
+    # Dependency preparation is not a failed calculation. Wake only scopes
+    # whose final structural/event ack has actually arrived; leave other sources
     # and real-error backoffs alone. Group PK predicates by family, not one
     # PostgreSQL OR branch per source/panel pair.
     grouped = defaultdict(list)
     for family, identity in pairs:
         grouped[family].append(identity)
-    waiting = list(connection.execute(select(facts.panel_jobs.c.family, facts.panel_jobs.c.scope_id).where(
-        facts.panel_jobs.c.tenant_id == control["tenant_id"], facts.panel_jobs.c.error_code == "MEMBERSHIP_PENDING",
+    waiting = list(connection.execute(select(facts.panel_jobs.c.family, facts.panel_jobs.c.scope_id, facts.panel_jobs.c.error_code).where(
+        facts.panel_jobs.c.tenant_id == control["tenant_id"], facts.panel_jobs.c.error_code.in_(["MEMBERSHIP_PENDING", "EVENT_RECOVERY_PENDING"]),
         or_(*(and_(facts.panel_jobs.c.family == family, facts.panel_jobs.c.scope_id.in_(ids))
               for family, ids in grouped.items())))))
     blocked = {}
-    for family, identity in waiting:
-        key = ("source" if family in {"waves", "source-report"} else "project", identity)
+    for family, identity, reason in waiting:
+        key = (("events", 0) if reason == "EVENT_RECOVERY_PENDING" else
+            ("source" if family in {"waves", "source-report"} else "project", identity))
         if key not in blocked:
-            blocked[key] = models.membership.panel_blocked(connection, control["tenant_id"], family, identity)
+            blocked[key] = (models.event_recovery.pending(connection, control["tenant_id"])
+                if reason == "EVENT_RECOVERY_PENDING" else
+                models.membership.panel_blocked(connection, control["tenant_id"], family, identity))
         if not blocked[key]:
             connection.execute(update(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id == control["tenant_id"],
                 facts.panel_jobs.c.family == family, facts.panel_jobs.c.scope_id == identity)
@@ -445,6 +449,9 @@ def tick(connection, control, version):
         # materialization must become publishable soon after its final ack.
         connection.execute(update(facts.panel_jobs).where(condition).values(attempts=0,
             error_code="MEMBERSHIP_PENDING", due_at=models.now()+timedelta(seconds=1)))
+    except models.event_recovery.RecoveryPending:
+        connection.execute(update(facts.panel_jobs).where(condition).values(attempts=0,
+            error_code="EVENT_RECOVERY_PENDING", due_at=models.now()+timedelta(seconds=1)))
     except Exception as error:
         attempts = row["attempts"] + 1
         connection.execute(update(facts.panel_jobs).where(condition).values(attempts=attempts,
