@@ -450,6 +450,26 @@ Questões restantes / próxima revisão:
 
 ## 10. Diário de execução e próxima ação
 
+### Cadência de acompanhamento solicitada em 02/12/2026
+
+- Enviar nesta conversa um resumo curto a cada **1h30 de trabalho ativo**:
+  percentual aproximado do primeiro plano, estimativa de tempo restante,
+  frente atual e bloqueios. Separar implementação local, publicação e aceite
+  operacional; não apresentar conclusão parcial como prontidão da VM.
+- Percentual é estimativa técnica do escopo inteiro, não razão de testes verdes
+  nem contagem bruta de checkboxes. Última faixa comunicada: **40–50%** do primeiro
+  plano; automação CSV/PAR ainda não iniciada. Sem prazo confiável, informar a
+  incerteza explicitamente em vez de inventar um horário.
+- Conferir o tempo acumulado da tarefa interna durante a execução e ao retomar
+  contexto. Referência do último informe/solicitação: `timeUsedSeconds=11340`,
+  observado em `2026-12-02T18:15:20Z`; próximo checkpoint em aproximadamente
+  `16740` segundos acumulados. Atualizar a referência após enviar cada resumo.
+- Nenhum agendamento externo foi criado: a sessão não oferece a ferramenta
+  nativa de automações. A cadência vale enquanto a tarefa estiver executando,
+  sem garantia de notificação com sessão interrompida. Não criar cron no host,
+  mensagens em outros aplicativos nem outra tarefa implementadora para simular
+  esse acompanhamento.
+
 | Data | Rodada/fase | Registro | Evidência e pendências |
 | --- | --- | --- | --- |
 | 01/12/2026 | R00 / planejamento | Plano criado a pedido do operador, a partir da discussão retomada | Sem código funcional novo, backfill ou alteração da VM |
@@ -686,3 +706,21 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   realmente modificadas, ausência de DML no pertencimento/high-water e retomada
   da atualização gerencial após conclusão real. Não substituem a regressão
   congelada anterior nem encerram o roteamento SSE no navegador.
+
+### Continuidade — atualização independente dos painéis na interface
+
+- Publicações atualizam só sua família/escopo; hints de projetos/sources distintos
+  não têm seus filtros misturados. Eventos de domínio aguardam a publicação de
+  painéis já promovidos. Rollback por leitura legada remove essa supressão;
+  reconexão força releitura dos visíveis e conserva o fallback de conectividade.
+- Fila, auditorias e operações têm leitores independentes, serializados por
+  projeto, cancelamento de contexto, recuo de erro e aviso único inline. Último
+  conteúdo válido permanece durante falha; troca de projeto mostra preparação.
+  No-op preserva DOM/foco/detalhes, e relógios de operações avançam localmente.
+- Saúde core não executa a cadeia inteira de recarga da fila. Seus próprios
+  cálculos legados continuam pendentes, assim como as demais frentes F4/F5.
+- **226 testes aprovados, nenhum ignorado, 21,28s**, Chromium/contratos da fila e
+  interface; sintaxe dos 20 scripts inline/assets aprovada. Uma execução do teste
+  novo ficou aguardando a própria Promise de teste, foi interrompida e corrigida;
+  somente a repetição completa concluída conta como evidência. Nenhuma operação
+  na VM/cloud nem ativação de modelos por esta alteração.

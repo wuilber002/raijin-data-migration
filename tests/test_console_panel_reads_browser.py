@@ -1,0 +1,207 @@
+"""Real browser coverage for independent reads and publication routing."""
+
+import os
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.skipif(os.getenv("RAIJIN_TEST_BROWSER") != "1", reason="Opt-in Chromium tests")
+
+
+@pytest.fixture
+def page():
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as runner:
+        browser = runner.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content('''<div class="banner-clocks"></div><div id="source-modal" class="hidden"></div>
+          <div id="view-queue" class="view active"><section><div id="test-panel">Initial</div></section></div>''')
+        page.evaluate("""() => {
+          window.$=s=>document.querySelector(s);window.selectedSource='64';window.raijinSelectedProjectId='2';
+          window.raijinLocale=()=> 'pt-BR';window.apiReadCache=new Map();window.calls=[];
+          window.say=()=>{throw Error('Unexpected toast')};
+        }""")
+        yield page
+        browser.close()
+
+
+def script(page, name):
+    page.add_script_tag(content=Path("app/static", name).read_text())
+
+
+def test_panel_serializes_reads_and_preserves_dom_details_and_data_on_error(page):
+    script(page, "console-panel-reads.js")
+    page.evaluate("""() => {
+      window.value={objects:5};window.api=async()=>{calls.push(1);return value};
+      window.reader=RaijinPanelReads.create({path:'/api/test',target:'#test-panel',render:data=>{
+        $('#test-panel').innerHTML=`<details data-task-id="42"><summary>Task</summary><button>${data.objects}</button></details>`;
+      }});
+      return reader.load();
+    }""")
+    page.evaluate("""() => {
+      $('#test-panel button').dataset.sentinel='keep';$('#test-panel details').open=true;
+      $('#test-panel button').focus();return reader.load();
+    }""")
+    assert page.locator("button[data-sentinel=keep]").count() == 1
+    assert page.locator("button:focus").count() == 1
+    page.evaluate("value={objects:6};reader.load()")
+    assert page.locator("details").evaluate("node=>node.open")
+    page.evaluate("api=async()=>{calls.push(1);throw Error('timeout')};reader.load()")
+    page.evaluate("reader.load({background:true})")
+    page.evaluate("reader.load({background:true})")
+    assert page.locator("[data-panel-read-error]").count() == 1
+    assert page.locator("#test-panel button").inner_text() == "6"
+    assert page.evaluate("calls.length") == 4
+    page.evaluate("() => {const age=document.createElement('p');age.textContent='Persisted version';$('#test-panel').before(age)}")
+    page.evaluate("() => {api=()=>new Promise(resolve=>window.finish=resolve);window.first=reader.load();window.second=reader.load()}")
+    assert page.evaluate("first===second")
+    page.evaluate("finish({objects:7});first")
+    assert page.locator("[data-panel-read-error]").count() == 0
+    assert page.locator("#test-panel button").inner_text() == "7"
+
+
+def test_panel_aborts_previous_project_and_does_not_present_it_as_the_new_one(page):
+    script(page, "console-panel-reads.js")
+    page.evaluate("""() => {
+      window.api=async()=>({project:'two'});
+      window.reader=RaijinPanelReads.create({path:'/api/test',target:'#test-panel',render:data=>$('#test-panel').textContent=data.project});
+      return reader.load();
+    }""")
+    page.evaluate("""() => {
+      window.resolves=[];window.signals=[];window.api=(_path,options)=>new Promise(resolve=>{resolves.push(resolve);signals.push(options.signal)});
+      window.oldRead=reader.load();raijinSelectedProjectId='3';document.dispatchEvent(new CustomEvent('raijin:project-changed'));
+      window.newRead=reader.load();
+    }""")
+    assert page.locator("#test-panel").inner_text() == "Preparando informações…"
+    assert page.evaluate("signals[0].aborted")
+    page.evaluate("resolves[1]({project:'three'});newRead")
+    page.evaluate("resolves[0]({project:'late two'});oldRead")
+    assert page.locator("#test-panel").inner_text() == "three"
+
+
+def install_routing(page):
+    page.evaluate("""() => {
+      for(const name of ['loadTransferQueuePanel','loadDeepAuditPanel','refreshActiveOperations','loadDiscoveryQueue',
+        'loadSources','raijinRefreshProjectCatalog','raijinRefreshQueueProjectCatalog','raijinRefreshProjectSummary',
+        'raijinRefreshProjectWaves','loadSummary','loadWaves','loadHealth','loadCoreHealth','loadDaily','loadTasks','loadEvents','loadFlightBoardAvailability'])
+        window[name]=async()=>calls.push(name);
+      window.invalidateCompletedApiReads=()=>calls.push('invalidate-all');
+      window.EventSource=class {constructor(){window.stream=this;this.listeners={}}addEventListener(type,fn){this.listeners[type]=fn}close(){}emit(data){this.listeners.change({data:JSON.stringify(data)})}};
+    }""")
+    script(page, "console-publication-refresh.js")
+
+
+def test_publications_filter_individual_scopes_and_only_invalidate_their_own_api_cache(page):
+    install_routing(page)
+    page.evaluate("""() => {
+      apiReadCache.set('/api/transfer-queue?project_id=2',{pending:false});
+      apiReadCache.set('/api/deep-audits?project_id=2',{pending:false});
+      apiReadCache.set('/api/transfer-queue?project_id=3',{pending:true});
+      const publication=(family,project,source)=>({kind:'CONSOLE_PROJECTION_PUBLISHED',family,migration_project_id:project,source_id:source});
+      return RaijinPublicationRefresh.refresh([
+        publication('transfer-queue',2),publication('transfer-queue',2),publication('deep-audits',3),
+        publication('executive',2),publication('source-report',2,64),publication('active-operations',null)
+      ],{view:'queue',projectId:'2',sourceId:'64'});
+    }""")
+    assert page.evaluate("calls") == ["loadTransferQueuePanel"]
+    assert page.evaluate("[...apiReadCache.keys()]") == ["/api/deep-audits?project_id=2", "/api/transfer-queue?project_id=3"]
+    page.evaluate("""() => {
+      calls.length=0;
+      const hints=[{kind:'CONSOLE_PROJECTION_PUBLISHED',family:'source-summary',migration_project_id:2,source_id:65},
+        {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'source-summary',migration_project_id:3,source_id:64}];
+      return RaijinPublicationRefresh.refresh(hints,{view:'migrations',projectId:'2',sourceId:'64'});
+    }""")
+    assert page.evaluate("calls") == []  # do not combine project from one hint with source from another
+    page.evaluate("""() => RaijinPublicationRefresh.refresh([
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'waves',migration_project_id:2,source_id:65}
+    ],{view:'migrations',projectId:'2',sourceId:'64'})""")
+    assert page.evaluate("calls") == ["raijinRefreshProjectWaves"]
+
+
+def test_published_mode_is_scoped_and_only_a_successful_legacy_read_reverts_it(page):
+    install_routing(page)
+    page.evaluate("""() => {
+      const read=state=>({ok:true,headers:new Headers(state?{'X-Raijin-Read-State':state}:{})});
+      const mode=RaijinPublicationRefresh;
+      mode.observe('/api/transfer-queue?project_id=2',read('STALE'));
+      window.projectTwo=mode.published('transfer-queue',{projectId:'2'});
+      window.projectThree=mode.published('transfer-queue',{projectId:'3'});
+      mode.observe('/api/transfer-queue?project_id=2',{ok:false,headers:new Headers()});
+      window.afterFailure=mode.published('transfer-queue',{projectId:'2'});
+      mode.observe('/api/transfer-queue?project_id=2',read(null));
+      window.afterRollback=mode.published('transfer-queue',{projectId:'2'});
+      mode.observe('/api/sources/64/waves',read('AVAILABLE'));
+      mode.observe('/api/sources/64/waves/heads',read(null));
+      window.headDoesNotDemote=mode.published('waves',{sourceId:'64'});
+    }""")
+    assert page.evaluate("[projectTwo,projectThree,afterFailure,afterRollback,headDoesNotDemote]") == [True,False,True,False,True]
+
+
+def test_actual_sse_coalesces_publications_without_refreshing_the_health_chain(page):
+    install_routing(page)
+    shell = Path("app/static/index.html").read_text()
+    start = shell.index("  /* Server-Sent Events carry only small invalidation hints.")
+    page.add_script_tag(content=shell[start:shell.index("</script>", start)])
+    page.evaluate("""() => {
+      for(let version=1;version<=40;version++)stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'transfer-queue',
+        version,migration_project_id:2,topics:['queue']});
+      stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'deep-audits',version:5,migration_project_id:3,topics:['queue']});
+    }""")
+    page.wait_for_timeout(500)
+    assert page.evaluate("calls") == ["loadTransferQueuePanel"]
+    page.evaluate("""() => stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'deep-audits',version:6,
+      migration_project_id:2,topics:['queue']})""")
+    page.wait_for_timeout(500)
+    assert page.evaluate("calls") == ["loadTransferQueuePanel", "loadDeepAuditPanel"]
+    # Domain hints retain their legacy fallback until each remaining family is migrated.
+    page.evaluate("stream.emit({kind:'TASK_CHANGED',migration_project_id:2,topics:['tasks']})")
+    page.wait_for_timeout(500)
+    assert page.evaluate("calls.slice(2)") == ["invalidate-all", "loadCoreHealth", "loadDaily", "refreshActiveOperations"]
+    # Promoted transfer/audit panels wait for their publication, not raw events.
+    page.evaluate("calls.length=0;stream.emit({kind:'TRANSFER_PROGRESS',migration_project_id:2,topics:['queue']})")
+    page.wait_for_timeout(500)
+    assert page.evaluate("calls") == ["invalidate-all", "loadCoreHealth", "loadDaily", "refreshActiveOperations"]
+    page.evaluate("calls.length=0;stream.listeners.ready()")
+    page.wait_for_timeout(500)
+    assert page.evaluate("calls.includes('loadTransferQueuePanel')&&calls.includes('loadDeepAuditPanel')&&calls.includes('loadDiscoveryQueue')")
+    assert page.evaluate("calls.includes('loadHealth')") is False
+
+
+def test_steady_publications_do_not_postpone_the_refresh_indefinitely(page):
+    install_routing(page)
+    shell = Path("app/static/index.html").read_text()
+    start = shell.index("  /* Server-Sent Events carry only small invalidation hints.")
+    page.add_script_tag(content=shell[start:shell.index("</script>", start)])
+    page.evaluate("""() => {
+      let version=0;window.burst=setInterval(()=>stream.emit({kind:'CONSOLE_PROJECTION_PUBLISHED',
+        family:'transfer-queue',version:++version,migration_project_id:2,topics:['queue']}),30);
+    }""")
+    page.wait_for_timeout(550)
+    assert page.evaluate("calls") == ["loadTransferQueuePanel"]
+    page.evaluate("clearInterval(burst)")
+    page.wait_for_timeout(500)
+    assert page.evaluate("calls") == ["loadTransferQueuePanel", "loadTransferQueuePanel"]
+
+
+def test_active_operation_timer_runs_locally_without_destroying_an_open_task_detail(page):
+    page.evaluate("""() => {
+      $('#test-panel').id='active-operations';window.testNow=Date.now();Date.now=()=>testNow;
+      window.duration=n=>`${n}s`;window.fmt=n=>String(n);window.escape=n=>String(n??'');
+      window.loadHealth=async()=>{};
+      const started=new Date(testNow-60000).toISOString();
+      window.data={items:[{id:407,kind:'TASK',stage:'Restore',owner:'Raikou',source_name:'source',
+        wave_id:64,wave_name:'wave',elapsed_seconds:60,started_at:started,next_action:'Poll'}]};
+      window.api=async path=>{calls.push(path);return path==='/api/active-operations'?data:
+        {id:407,state:'READY',kind:'POLL_RESTORE',source_name:'source',wave_name:'wave',wave_id:64}};
+    }""")
+    script(page, "console-panel-reads.js")
+    script(page, "active-operations.js")
+    page.evaluate("refreshActiveOperations()")
+    page.locator("[data-active-task]").click()
+    page.wait_for_function("document.querySelector('#active-operation-detail').textContent.includes('POLL_RESTORE')")
+    page.evaluate("refreshActiveOperations()")
+    assert "POLL_RESTORE" in page.locator("#active-operation-detail").inner_text()
+    page.evaluate("testNow+=10000")
+    page.wait_for_timeout(1150)
+    assert page.locator("[data-active-clock-start]").inner_text() == "70s"
+    assert page.evaluate("calls") == ["/api/active-operations", "/api/task-details/407", "/api/active-operations"]

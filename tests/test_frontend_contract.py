@@ -1679,7 +1679,7 @@ def test_realtime_migration_refresh_and_timeout_notices_are_coalesced():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "if(view==='migrations'&&migrationRefreshInFlight)return" in page
     assert "migrationRefreshInFlight=true;Promise.all(work)" in page
-    assert "migrationRefreshInFlight=false;if(pending.topics.size||pending.fullRefresh)" in page
+    assert "migrationRefreshInFlight=false;if(pending.topics.size||pending.fullRefresh||pending.publications.size)" in page
     assert "if(pipelineHistoryRead&&pipelineHistoryReadSource===source)return pipelineHistoryRead" in page
     assert "if(!selectedSource||$('#pipeline-history-card').classList.contains('hidden'))return" in page
     assert "if(timeout&&now-(transientNoticeTimes.get(noticeKey)||0)<120000)return" in page
@@ -1703,7 +1703,7 @@ def test_console_shows_realtime_state_and_filters_project_scoped_changes():
     assert "!window.raijinSelectedProjectId||!pending.projectIds.size||pending.projectIds.has(String(window.raijinSelectedProjectId))" in page
     assert "if(view==='queue'){if(!projectRelevant)return;" in page
     assert "if(view==='dashboard'){if(projectRelevant)" in page
-    assert "sourcesChanged&&projectRelevant?loadSources()" in page
+    assert "sourcesChanged&&projectRelevant&&!published('sources')?loadSources()" in page
 
 
 def test_console_phase_two_releases_hidden_realtime_work_and_bounds_api_reads():

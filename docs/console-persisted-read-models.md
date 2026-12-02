@@ -34,7 +34,7 @@ ativo, SSE e preferência de atualização; não multiplicar cálculo por navega
 | Objetos e eventos paginados | Cursor já presente no inventário/source e eventos; wave ainda tem OFFSET; filtros podem aumentar custo | Páginas indexadas limitadas, sem contagem global obrigatória; revisar índices/cursores |
 | Inventários/manifestos/CSV de eventos/tarefas | Exportações podem materializar conjuntos inteiros em memória | Jobs explícitos, artefatos e retenção; **pendente** |
 | Saúde da VM | Snapshot do timer do host, somente leitura | Manter; não atribuir CPU do controller à console sem medir |
-| SSE/refresh | Invalida tópicos e pode iniciar leituras caras nos consumidores antigos | Publicação promovida avisa após commit, com versão/escopo e sem duplicação; consumidores antigos ainda pendentes |
+| SSE/refresh | Eventos de domínio ainda atualizam saúde/métricas legadas | Publicações direcionam somente a família/escopo afetados; painéis promovidos aguardam publicação, reconexão relê os visíveis; saúde/métricas antigas continuam pendentes |
 
 Os limites locais do piloto são 200 entidades/unidade, compartilhadas entre
 outbox e pertencimento de inventário, teto administrativo
@@ -65,6 +65,35 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
 é justo entre scopes; um scope com mudanças pendentes não bloqueia os demais.
 
 ## Contratos e invariantes já implementados
+
+### Atualizações independentes dos painéis
+
+- Publicação da fila não recarrega saúde, auditorias, seletores ou detalhes da
+  source. Cada hint mantém seu projeto/source: a coalescência não combina o
+  projeto de um evento com a source de outro. Até 256 hints distintos aguardam
+  flush; excesso pede ressincronização. Tráfego contínuo não adia o flush
+  indefinidamente.
+- Um leitor independente por painel/projeto evita requisições simultâneas,
+  cancela contexto anterior e descarta respostas atrasadas. Resposta idêntica
+  preserva DOM/foco/detalhes; mudanças mantêm auditorias abertas. Erros conservam
+  os dados, com um aviso inline e recuo entre 5s e 5min para tentativas de fundo.
+  Troca de projeto mostra preparação, não os números do projeto anterior.
+- Headers/publicações identificam leitores promovidos; eventos brutos não os
+  fazem ler antes de a consolidação publicar. Uma resposta legada bem-sucedida
+  retira essa supressão em rollback. Falha/304 e leitura de heads não simulam
+  rollback. Reconexão/retorno à aba relê mesmo os leitores promovidos, pois SSE
+  não reproduz hints perdidos.
+- A atualização core de saúde não invoca a cadeia inteira da fila. Status e
+  observabilidade ainda precisam migrar os seus cálculos; esta separação não
+  deve ser confundida com conclusão desses modelos. Inicialização/ações manuais
+  continuam carregando os painéis completos.
+- Contadores de operações em andamento avançam no navegador, sem requests por
+  segundo. CSV da source e modal executivo não provocam recarga do seletor em
+  resposta à publicação; o executivo mantém a versão explicitamente aberta.
+- Evidência local da revisão: **226 testes aprovados, nenhum ignorado, 21,28s**,
+  Chromium e contratos da interface/fila. Inclui reconexão, escopo, rollback,
+  fluxo contínuo, aviso único, preservação do detalhe e relógio sem fetch.
+  Sintaxe de 20 scripts inline/assets validada; regressão congelada ainda distinta.
 
 - `console_read_control`: tenant local estável, schema do contrato, geração,
   versão, estado/heartbeat e erro sanitizado. Isto **não implementa multi-tenancy**
