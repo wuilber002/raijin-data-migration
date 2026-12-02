@@ -1041,3 +1041,25 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
 - Ainda não existe comando online de reconstrução/cutover. Encaminhamento ao
   candidato antes de ack, evidência histórica, pins/cópia/GC e promoção atômica
   permanecem obrigatórios. Nenhuma ação na VM/cloud foi executada.
+
+### Próxima unidade — registrar sucesso antes de ele desaparecer
+
+- Implementar recibo compacto por sucesso de cópia, na mesma transação do
+  produtor: source/objeto/timestamp, sem chave de objeto, credencial ou payload.
+  Somente estados de cópia concluída com data conhecida; adoção não cria data.
+- Evitar atualização de uma linha compartilhada por source no produtor. Um
+  journal de recibos independentes evita novo hotspot/serialização entre cópias
+  e escritores REPEATABLE READ. Estado/arquivo pode desaparecer depois do commit;
+  a evidência pendente não pode desaparecer junto.
+- Consolidar máximos em lote no consumidor único, com ack e retirada de recibos
+  atômicos. Histórico compacto por source é evidência retida, não cache a apagar
+  numa reconstrução. Mudança nesse histórico deve invalidar a source mesmo
+  quando a imagem atual do objeto já não existir.
+- Candidato privado não dobra/apaga recibos compartilhados nem muda esse
+  histórico. Reaproveitar o encaminhamento durável de identidade da fonte de
+  histórico para manter seu resumo atualizado. Não guardar ledger ilimitado de
+  recibos já consumidos nem adicionar worker/processo cloud.
+- Cobrir rollback, exclusão/reprocessamento antes do consumo, ordem invertida,
+  duplicata, timestamps UTC/subsegundo e escritores antigos. Preservar também
+  máximos já conhecidos antes do novo journal, em bootstrap retomável/limitado;
+  não varrer inventário no startup nem inventar histórico indisponível.
