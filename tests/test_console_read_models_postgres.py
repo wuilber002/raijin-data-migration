@@ -312,7 +312,7 @@ def test_100k_bootstrap_and_ten_readers_use_only_persisted_projection(postgres):
         result = rm.consume(postgres, batch_size=1000)
         with postgres.connect() as connection:
             pending = connection.execute(select(rm.changes.c.entity_id).limit(1)).first()
-        if result["state"] == "SHADOW" and not pending:
+        if result["state"] == "SHADOW" and not pending and not result.get("inventory_pending"):
             break
     else:
         pytest.fail("Bounded bootstrap did not complete")

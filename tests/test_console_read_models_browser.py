@@ -9,8 +9,9 @@ import pytest
 pytestmark = pytest.mark.skipif(os.getenv("RAIJIN_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium UI tests")
 
 
-@pytest.mark.parametrize("unknown,stale", [(True, False), (False, True), (False, False)])
-def test_summary_keeps_six_cards_and_never_displays_unknown_as_zero(unknown, stale):
+@pytest.mark.parametrize("unknown,stale,partial", [(True, False, False), (False, True, False),
+                                                  (False, False, False), (False, False, True)])
+def test_summary_keeps_six_cards_and_never_displays_unknown_as_zero(unknown, stale, partial):
     playwright = pytest.importorskip("playwright.sync_api")
     shell = Path("app/static/index.html").read_text()
     functions = shell[shell.index("  async function openProjectExecutiveSummaryModal()"):
@@ -42,6 +43,8 @@ def test_summary_keeps_six_cards_and_never_displays_unknown_as_zero(unknown, sta
                            "computed_at": "2026-12-02T12:00:00Z"},
             "sources": [{"source_name": "<img src=x onerror=alert(1)>",
                          "inventory_status": "UNKNOWN" if unknown else "COMPLETE",
+                         "partial_inventory": {"is_rediscovery": partial, "last_complete_available": not unknown,
+                             "source_status": "DISCOVERING", "totals": {"objects": 17, "bytes": 1000}},
                          "aws": {"bucket_files": value, "bucket_size_bytes": value},
                          "oci": {"bucket_files": value, "bucket_size_bytes": value},
                          "percentage": {"size": value}}],
@@ -64,5 +67,10 @@ def test_summary_keeps_six_cards_and_never_displays_unknown_as_zero(unknown, sta
             assert cards.nth(2).locator("b").inner_text() == "0"
         if stale:
             assert "Dados desatualizados — última versão preservada." in content.inner_text()
+        if partial:
+            notice = content.locator("[data-partial-inventory]")
+            assert "17 arquivo(s)" in notice.inner_text()
+            assert "Último inventário completo preservado." in notice.inner_text()
+            assert cards.nth(2).locator("b").inner_text() == "0"
         assert page.evaluate("calls.length") == 1
         browser.close()

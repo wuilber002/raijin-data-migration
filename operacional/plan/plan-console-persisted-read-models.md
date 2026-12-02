@@ -4,7 +4,7 @@
 
 **Status:** EM IMPLEMENTAÇÃO — fundação incremental e piloto executivo opt-in em validação local; promoção na VM e plano integral ainda pendentes.
 
-**Rodada atual:** R01/R02 — decisões de geração gerencial e piloto solicitadas ao operador; fundação técnica F1 em andamento.
+**Rodada atual:** R01/D01 aprovada — último inventário completo e parcial separado; piloto em projeto pequeno concluído. F1 em andamento, sem janela de produção autorizada.
 
 **Sequenciamento planejado em 02/12/2026:** implementar e aceitar este plano
 antes da [automação do resumo executivo](plan-executive-summary-export-automation.md),
@@ -262,19 +262,19 @@ na VM são estados diferentes e devem constar no registro de execução.
 
 ### F1 — fundação durável, inicialmente sem trocar a console
 
-- [x] Definir migração aditiva, índices e estratégia online para dados existentes: schema 20 aditivo, OFF, sem backfill no startup; ativação explícita com barreira breve e timeout. Janela real ainda R03.
+- [x] Definir migração aditiva, índices e estratégia online para dados existentes: schemas 20/21 aditivos, OFF por padrão, sem backfill na migração; ativação explícita com barreira breve e timeout. Janela real ainda R03.
 - [x] Implementar contratos de mudança, outbox, consumo idempotente e checkpoints: fundação local testada em SQLite e PostgreSQL; geração/reconstrução paralela ainda pendente na tarefa própria abaixo.
 - [ ] Capturar todos os caminhos que alteram contribuições, inclusive invalidações.
-- [x] Persistir totais/tier/identidade e última transferência necessários ao contrato executivo, sem duplicar fonte de verdade: contribuições, células, snapshots e high-water de cópia; semântica da geração completa ainda R01.
+- [x] Persistir totais/tier/identidade e última transferência necessários ao contrato executivo, sem duplicar fonte de verdade: contribuições, células, snapshots e high-water de cópia; R01/D01 aprovada e pertencimento de geração implementado no schema 21.
 - [x] Implementar orçamento de execução, concorrência limitada e observabilidade: lote padrão 200, um consumidor, timeout SQL/lock, erro sanitizado e suspensão/retomada; medição de interferência real ainda F2/R03.
 - [x] Integrar o consolidador ao protocolo de manutenção já aceito, com reconhecimento de repouso/checkpoint e sem worker escritor fora da barreira: token console-consolidator e join antes de shutdown; validação local, aceite na VM pendente.
-- [ ] Implementar carga inicial/reconstrução em lotes com retomada e cancelamento seguro.
-- [ ] Validar consistência com operações concorrentes e falha em cada fronteira.
+- [ ] Implementar carga inicial/reconstrução em lotes com retomada e cancelamento seguro: geração gerencial de source/projeto implementada; reconstrução integral dos demais modelos ainda pendente.
+- [ ] Validar consistência com operações concorrentes e falha em cada fronteira: pertencimento/publicação gerencial com testes locais; expandir aos demais consumidores e à carga representativa.
 - [ ] Aprovar R03 antes de backfill em produção.
 
 ### F2 — piloto e comparação em paralelo
 
-- [ ] Consolidar uma source/projeto piloto sem substituir suas informações atuais.
+- [ ] Consolidar uma source/projeto piloto sem substituir suas informações atuais: delimitar bootstrap/captura ao escopo pequeno aprovado antes da VM; `start-bootstrap` atual ainda é tenant-wide e a promoção por projeto não limita a carga inicial.
 - [ ] Comparar resultados por escopo e versão com referência calculada fora da requisição.
 - [ ] Cobrir cópia, adoção OCI, reprocessamento, falha, redescoberta e restore em andamento.
 - [ ] Medir custo da própria consolidação e interferência nos workers.
@@ -372,7 +372,7 @@ quem decidiu, data, alternativa escolhida, consequências e evidências.
 | Rodada | Estado inicial | Decisões a fechar | Saída esperada |
 | --- | --- | --- | --- |
 | R00 — retomada | Decidida em 01/12/2026 | Registrar o plano e acompanhar implementação/decisões | Este documento; nenhuma implantação autorizada |
-| R01 — semântica e escopo | Aberta | Indicadores OCI/copiado, inventário parcial, telas e piloto; confirmar término das prioridades operacionais | Dicionário e matriz de leituras aprovados |
+| R01 — semântica e escopo | Parcialmente decidida | Último completo + parcial separado e piloto pequeno concluído aprovados; concluir matriz de painéis/aceite operacional | Dicionário e matriz de leituras aprovados |
 | R02 — arquitetura e orçamento | Aberta | Modelo físico, contratos, processo/container, hierarquia, latência e limites de recursos | Desenho técnico e metas aprovados |
 | R03 — carga inicial | Aberta | Snapshot/fronteira de mudanças, convivência com escrita, janela, retenção e rollback | Runbook e testes de backfill aprovados |
 | R04 — troca das leituras | Aberta | Resultado do piloto, diferenças toleráveis de idade, ordem das telas e preservação funcional | Liberação explícita por painel/escopo |
@@ -403,14 +403,14 @@ quem decidiu, data, alternativa escolhida, consequências e evidências.
   nem a iniciar a mudança do modelo em produção.
 - **Situação do plano:** estrutura criada; F0–F5 ainda pendentes.
 
-### R01/D01 — geração publicada durante rediscovery (aguardando decisão)
+### R01/D01 — geração publicada durante rediscovery (aprovada em 02/12/2026)
 
 - **Evidência técnica:** `ObjectRecord` mantém `is_current_revision`,
   `previous_object_id` e evidência histórica, mas não uma associação completa
-  de cada objeto a cada geração publicada. A projeção inicial acompanha revisões
+  de cada objeto a cada geração publicada. A fundação schema 20 acompanha revisões
   atuais e identifica parciais; isso ainda não implementa um inventário gerencial
   congelado por geração completa.
-- **Opção recomendada:** manter o último inventário completo no resumo gerencial
+- **Decisão aprovada:** manter o último inventário completo no resumo gerencial
   e apresentar progresso parcial em separado. Exige fronteira e pertencimento
   de geração na projeção para que a cobertura OCI use o mesmo conjunto do
   denominador AWS. Copiar somente o total antigo e somar entregas da revisão
@@ -418,9 +418,12 @@ quem decidiu, data, alternativa escolhida, consequências e evidências.
 - **Alternativa:** trocar os totais pelo inventário parcial explicitamente
   identificado enquanto o discovery avança. É mais simples, mas denominadores
   e percentuais gerenciais podem oscilar durante a execução.
-- **Decisão do operador:** ainda não recebida. O pedido anterior de execução
-  autônoma autoriza trabalho técnico, mas não foi tratado como resposta a esta
-  mudança material de semântica. Não promover o piloto com essa definição aberta.
+- **Confirmação do operador:** “Manter o último completo; parcial separado”.
+  Sem geração completa conhecida, apresentar indisponível/preparando, não promover
+  o parcial a um inventário completo nem inventar histórico anterior à ativação.
+- **Primeiro piloto:** projeto pequeno concluído, conforme escolha do operador.
+  ID do projeto e janela de ativação na VM serão combinados antes da carga e
+  promoção; a escolha não autoriza operação em produção nesta rodada.
 - **Consequência:** a escolha orienta reconstrução paralela por geração e os
   contratos dos consumidores seguintes. A escolha do projeto piloto é um gate
   operacional distinto e não impede trabalho local independente desta decisão.
@@ -453,13 +456,17 @@ Questões restantes / próxima revisão:
 | 02/12/2026 | R01/R03 / decisão solicitada | Confirmar último inventário completo versus parcial durante rediscovery; escolher primeiro projeto piloto e combinar janela antes de ativação | Recomendado último completo com parcial separado e piloto pequeno concluído. Não promover casos de rediscovery com a semântica ainda aberta |
 | 02/12/2026 | F1 / continuidade independente de R01 | Diagnóstico ADMIN/CLI limitado por amostras, atraso e checkpoints sem COUNT global; limites de lote/cadência configuráveis no controller e no tick; leitor recusa contrato/geração/JSON incompatível sem fallback | Não muda totais, geração de discovery ou promoção. Defaults mantidos, schema 20 preservado; ajuste do booleano inicial do adaptador SQLite, sem alteração semântica do PostgreSQL. Testes locais e publicação acompanhados nesta rodada |
 | 02/12/2026 | F1 / evidência da continuidade | Suíte integrada local: 807 aprovados, nenhum ignorado, 274,63s; PostgreSQL/Chromium habilitados; quatro avisos FastAPI já existentes | ADMIN/401/403, ausência de queries de inventário no diagnóstico, lote/cadência, compatibilidade e ETag estável verificados. Bash, YAML de Compose e JavaScript também validados; nenhuma intervenção na VM |
+| 02/12/2026 | R01/D01 e piloto / decisão recebida | Operador escolheu “Manter o último completo; parcial separado” e “Projeto pequeno concluído” | Decisão de semântica fechada. ID/janela reais ainda serão combinados; não autoriza carga, promoção ou operações cloud nesta rodada |
+| 02/12/2026 | F1 / pertencimento de geração | Schema 21 aditivo e contrato 2: índice live derivado, pertencimento congelado, OCI pela mesma revisão/hash, parcial separado, candidato retomável e troca atômica; reconstrução/cancelamento por source, GC em lotes e orçamento compartilhado | Permanece OFF/opt-in. Sem geração completa conhecida, UNKNOWN; sem backfill no startup, sem query de inventário no GET. Aceite em escala/VM e migração dos demais painéis continuam pendentes |
+| 02/12/2026 | F1 / validação da geração | Suíte final: 842 aprovados, 0 ignorados, 497,56s, PostgreSQL/Chromium habilitados; quatro avisos FastAPI preexistentes. Teste de geração completa com 10.004 objetos verifica publicação indivisível e teto compartilhado de 400 por unidade; teste total 32,211s | Falha/retomada/cancelamento, commit tardio abaixo do cursor, hash/UTC, precisão >2^53 e CLI explícita validados. JavaScript válido. Nenhuma VM/cloud acessada; banco local descartável encerrado |
+| 02/12/2026 | F1/F2 / custo local e gate do piloto | Fundação + índice live de 100 mil objetos: 212,774s; leitor 8,7ms, máximo de dez leitores 73,7ms. Este ensaio não possui geração gerencial completa; o ensaio de 10 mil cobre esse pertencimento | Construção maior que o ensaio anterior schema 20 (110,680s), com mais estado derivado; não isola custo nem é baseline/p95 de produção. `start-bootstrap` continua global: implementar limite por projeto antes do piloto pequeno aprovado |
 
 Para novas entregas registrar também: commit, testes, métricas, implantação
 pendente/concluída, validação na VM e divergências conhecidas. Não marcar como
 validado apenas porque o código foi enviado à `main`.
 
-**Próxima ação:** concluir validação/publicação da fundação OFF, fechar a decisão
-R01 sobre geração completa/parcial e selecionar piloto antes de migrar os demais
-leitores. Prosseguir F1–F5 preservando a fila rica; não ativar backfill/promoção na
+**Próxima ação:** delimitar a carga/captura ao projeto pequeno antes do piloto e prosseguir
+com os demais contratos/leitores da matriz F1–F5,
+preservando a fila rica; não ativar backfill/promoção na
 VM sem janela. O primeiro plano e sua tarefa continuam abertos. A automação está
 autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.

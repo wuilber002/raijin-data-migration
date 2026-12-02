@@ -15,12 +15,14 @@ from datetime import datetime, timezone
 import json
 import time
 import uuid
+import hashlib
 
 from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, Integer, MetaData,
                         String, Table, Text, and_, delete, inspect, insert,
                         select, text, tuple_, update)
 
 from app.console_read_contracts import CONTRACT_VERSION, source_contract, executive_contract
+from app import console_inventory_generations as inventory
 
 
 LOCK_ID = 818001605
@@ -128,6 +130,8 @@ def dumps(value):
 def register_tables(target):
     for table in metadata.sorted_tables:
         table.to_metadata(target)
+    for table in inventory.metadata.sorted_tables:
+        table.to_metadata(target)
 
 
 def _upsert(connection, table, values, keys, updates):
@@ -145,6 +149,7 @@ def _upsert(connection, table, values, keys, updates):
 def install(connection):
     """DDL only. Capture and bootstrap stay disabled until explicit approval."""
     metadata.create_all(connection)
+    inventory.metadata.create_all(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
         "(id,tenant_id,capture_enabled,baseline_complete,state,generation,version,updated_at) "
@@ -270,6 +275,7 @@ def start_bootstrap(engine):
         for name in tables:
             connection.execute(insert(bootstrap).values(
                 tenant_id=current["tenant_id"], entity_type=name, cursor_id=0, enumerated=False))
+        inventory.prepare_initial_capture(connection, current["tenant_id"])
         return state(connection)
 
 
@@ -333,6 +339,17 @@ def _encode_payload(entity_type, row):
             ("source_id", "s"), ("wave_id", "w"), ("migration_project_id", "p")
         ) if name in row}
     result = {alias: row[name] for name, alias in fields.items()}
+    if entity_type == "objects":
+        # Hash revision evidence; never duplicate object names, ETags or routes
+        # into projection membership. Object ID alone cannot detect an in-place
+        # rediscovery update of a not-yet-assigned revision.
+        modified = row.get("last_modified")
+        if modified is not None:
+            if isinstance(modified, str):
+                modified = datetime.fromisoformat(modified.replace("Z", "+00:00"))
+            modified = modified.replace(tzinfo=modified.tzinfo or timezone.utc).astimezone(timezone.utc).isoformat()
+        result["i"] = hashlib.sha256(dumps([row.get("size_bytes"), row.get("etag"), row.get("version_id"),
+            modified, row.get("object_key"), row.get("destination_object_key")]).encode()).hexdigest()
     for name in ("x", "r", "q"):
         if name in result:
             result[name] = _epoch(result[name])
@@ -352,6 +369,10 @@ def _payloads(connection, work):
         fields = OBJECT_FIELDS if kind == "objects" else QUEUE_FIELDS if kind == "transfer_queue_items" else {}
         if fields:
             columns = pk + "," + ",".join(fields)
+            if kind == "objects":
+                available = {column["name"] for column in inspect(connection).get_columns(kind)}
+                columns += "".join("," + name for name in (
+                    "etag", "version_id", "last_modified", "object_key", "destination_object_key") if name in available)
         else:
             available = {column["name"] for column in inspect(connection).get_columns(kind)}
             columns = ",".join([pk] + [name for name in (
@@ -558,15 +579,33 @@ def _publish(connection, current, scope, identity, version):
                 payload["inventory_complete"] = False
                 if payload["inventory_observed"]:
                     payload["inventory_status"] = "PARTIAL"
+            inventory.observe_source(connection, current["tenant_id"], source)
+            payload["managerial"] = inventory.published(connection, current["tenant_id"], identity)
+            payload["partial_inventory"] = {
+                "status": payload["inventory_status"], "totals": payload["totals"],
+                "discovery_generation": payload["discovery_generation"],
+                "pages_completed": source.get("discovery_pages_completed"),
+                "objects_observed": source.get("discovery_objects_inserted"),
+                "source_status": source.get("status"),
+                "last_complete_available": payload["managerial"]["inventory_observed"],
+                "consolidation_paused": payload["managerial"].get("consolidation_paused", False),
+                "awaiting_publication": bool(payload["managerial"].get("rebuilding") or (
+                    inventory.completion(source) and inventory.completion(source) !=
+                    payload["managerial"].get("completion_token"))),
+                "is_rediscovery": payload["managerial"]["inventory_observed"] and source.get("status") in {
+                    "DISCOVERY_QUEUED", "DISCOVERING", "DISCOVERY_FAILED"},
+            }
+        else:
+            inventory.remove_source(connection, current["tenant_id"], identity)
     _store(connection, current, scope, identity, version, payload)
 
 
 def _store(connection, current, scope, identity, version, payload):
     serialized = dumps(payload)
-    previous = connection.execute(select(snapshots.c.payload_json, snapshots.c.generation).where(
+    previous = connection.execute(select(snapshots.c.payload_json, snapshots.c.generation, snapshots.c.contract_version).where(
         snapshots.c.tenant_id == current["tenant_id"], snapshots.c.scope_type == scope,
         snapshots.c.scope_id == identity)).first()
-    if previous and previous[0] == serialized and previous[1] == current["generation"]:
+    if previous and previous[0] == serialized and previous[1] == current["generation"] and previous[2] == CONTRACT_VERSION:
         return  # No timestamp/ETag churn when a duplicate changes nothing.
     values = dict(tenant_id=current["tenant_id"], scope_type=scope, scope_id=identity,
                   contract_version=CONTRACT_VERSION, generation=current["generation"], version=version,
@@ -575,15 +614,17 @@ def _store(connection, current, scope, identity, version, payload):
             ("contract_version", "generation", "version", "payload_json", "computed_at"))
 
 
-def _publish_projects(connection, current, touched, version):
+def _publish_projects(connection, current, touched, version, *, force=False):
     # Only small metadata and already-published source projections are read.
     # No second source of truth, GROUP BY objects, or recomputation per browser.
-    if not touched or not connection.dialect.has_table(connection, "migration_projects"):
+    if not (touched or force) or not connection.dialect.has_table(connection, "migration_projects"):
         return
     projects = list(connection.execute(text("SELECT id,name FROM migration_projects")).mappings())
     members = dict(connection.execute(text("SELECT id,migration_project_id FROM sources")).all())
     payloads = [json.loads(raw) for raw in connection.execute(select(snapshots.c.payload_json).where(
-        snapshots.c.tenant_id == current["tenant_id"], snapshots.c.scope_type == "source")).scalars()]
+        snapshots.c.tenant_id == current["tenant_id"], snapshots.c.scope_type == "source",
+        snapshots.c.contract_version == CONTRACT_VERSION,
+        snapshots.c.generation == current["generation"])).scalars()]
     by_project = defaultdict(list)
     for payload in payloads:
         source = payload.get("source")
@@ -638,8 +679,12 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
             connection.execute(text("SET LOCAL statement_timeout = '3000ms'"))
             connection.execute(text("SET LOCAL lock_timeout = '500ms'"))
         _enumerate(connection, current, batch_size)
+        # Reserve a share for a pending generation even under continuous
+        # object traffic. Both lanes still share the same per-unit entity cap.
+        reserve = min(max(1, batch_size // 4), batch_size - 1) if (
+            current["baseline_complete"] and inventory.pending(connection, current["tenant_id"])) else 0
         statement = select(changes).where(changes.c.tenant_id == current["tenant_id"]).order_by(
-            changes.c.queued_at, changes.c.entity_type, changes.c.entity_id).limit(batch_size)
+            changes.c.queued_at, changes.c.entity_type, changes.c.entity_id).limit(batch_size - reserve)
         if connection.dialect.name == "postgresql":
             statement = statement.with_for_update(skip_locked=True)
         work = list(connection.execute(statement).mappings())
@@ -660,22 +705,44 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
             consumed.append((item["entity_type"], item["entity_id"]))
             processed += 1
         _flush(connection, current, batch)
+        touched.update(("source", identity) for identity in inventory.sync_objects(
+            connection, current["tenant_id"], {identity: payload for (kind, identity), payload in batch["ledger"].items()
+                                             if kind == "objects"}))
         if consumed:
             connection.execute(delete(changes).where(changes.c.tenant_id == current["tenant_id"],
                 tuple_(changes.c.entity_type, changes.c.entity_id).in_(consumed)))
-        version = int(current["version"]) + bool(processed)
-        for scope, identity in sorted(touched):
-            _publish(connection, current, scope, identity, version)
-        _publish_projects(connection, current, touched, version)
         enumerating = connection.execute(select(bootstrap.c.entity_type).where(
             bootstrap.c.tenant_id == current["tenant_id"], bootstrap.c.enumerated.is_(False)).limit(1)).first()
         baseline_pending = connection.execute(select(changes.c.entity_id).where(
             changes.c.tenant_id == current["tenant_id"], changes.c.bootstrap.is_(True)).limit(1)).first()
         next_state = "BUILDING" if enumerating or baseline_pending else "SHADOW"
+        # Auxiliary membership shares the unit's object budget. It advances
+        # only after the outbox's initial ledger is complete; no HTTP initiates
+        # or assists this work, and no original inventory is scanned here.
+        inventory_processed = 0
+        remaining = batch_size - processed
+        if remaining > 0 and time.monotonic() - started < budget_seconds:
+            initial = inventory.bootstrap_live(connection, current["tenant_id"], remaining)
+            touched.update(("source", identity) for identity in initial["touched"])
+            inventory_processed += initial["processed"]
+            remaining -= initial["processed"]
+            if initial["ready"] and next_state == "SHADOW" and remaining > 0:
+                advanced = inventory.advance(connection, current["tenant_id"], remaining)
+                inventory_processed += advanced["processed"]
+                remaining -= advanced["processed"]
+                touched.update(("source", identity) for identity in advanced["touched"])
+            if remaining > 0:
+                inventory_processed += inventory.collect(connection, current["tenant_id"], remaining)
+        version = int(current["version"]) + bool(processed or inventory_processed)
+        for scope, identity in sorted(touched):
+            _publish(connection, current, scope, identity, version)
+        _publish_projects(connection, current, touched, version, force=bool(inventory_processed))
         connection.execute(update(control).where(control.c.id == 1).values(
             state=next_state, baseline_complete=not (enumerating or baseline_pending),
             version=version, updated_at=now(), consecutive_failures=0))
-        return {"state": next_state, "processed": processed, "published": len(touched), "version": version}
+        return {"state": next_state, "processed": processed, "inventory_processed": inventory_processed,
+                "inventory_pending": inventory.pending(connection, current["tenant_id"]),
+                "published": len(touched), "version": version}
 
 
 def read_snapshot(connection, scope, identity, *, allow_building=False):
@@ -753,12 +820,18 @@ def status_report(connection):
         bootstrap.c.tenant_id == tenant).order_by(bootstrap.c.entity_type).limit(65)).mappings())
     readers = list(connection.execute(select(routes).where(
         routes.c.tenant_id == tenant).order_by(routes.c.route, routes.c.scope_id).limit(51)).mappings())
+    inventories = list(connection.execute(select(inventory.heads).where(
+        inventory.heads.c.tenant_id == tenant).order_by(inventory.heads.c.source_id).limit(21)).mappings())
+    inventory_checkpoint = connection.execute(select(inventory.checkpoint).where(
+        inventory.checkpoint.c.tenant_id == tenant)).mappings().first()
     return {**dict(current), **_health(current, queued[0]["queued_at"] if queued else None),
             "contract_version": CONTRACT_VERSION,
             "pending": {"count_lower_bound": len(queued), "more": len(queued) > 20,
                         "items": [dict(row) for row in queued[:20]]},
             "bootstrap": [dict(row) for row in jobs[:64]], "bootstrap_more": len(jobs) > 64,
-            "readers": [dict(row) for row in readers[:50]], "readers_more": len(readers) > 50}
+            "readers": [dict(row) for row in readers[:50]], "readers_more": len(readers) > 50,
+            "inventories": [dict(row) for row in inventories[:20]], "inventories_more": len(inventories) > 20,
+            "inventory_bootstrap": dict(inventory_checkpoint) if inventory_checkpoint else None}
 
 
 class ProjectionUnavailable(RuntimeError):
@@ -790,7 +863,8 @@ def validate_executive(connection, project_id):
     """Explicit comparison outside request paths; does not rebuild anything."""
     candidate = published_payload(connection, "executive", project_id)
     complete = candidate["inventory_available"] and all(
-        row["inventory_status"] == "COMPLETE" for row in candidate["sources"])
+        row["inventory_status"] == "COMPLETE" and not row.get("partial_inventory", {}).get("is_rediscovery")
+        and not row.get("partial_inventory", {}).get("awaiting_publication") for row in candidate["sources"])
     source_ids = [row["source_id"] for row in candidate["sources"]]
     if not source_ids:
         return {"matches": True, "complete": complete, "version": candidate["read_model"]["version"], "sources": 0}

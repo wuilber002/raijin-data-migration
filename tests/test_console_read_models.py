@@ -42,7 +42,7 @@ def settle(db):
         result = rm.consume(db, batch_size=10)
         with db.connect() as connection:
             queued = connection.execute(select(rm.changes.c.entity_id).limit(1)).first()
-        if result["state"] == "SHADOW" and not queued:
+        if result["state"] == "SHADOW" and not queued and not result.get("inventory_pending"):
             return
     pytest.fail("Projection did not settle")
 
@@ -241,7 +241,7 @@ def test_read_never_touches_inventory_or_enqueues_and_keeps_quiet_snapshot_fresh
 
 
 @pytest.mark.parametrize("alter,reason", [
-    ({"contract_version": 2}, "UNSUPPORTED_CONTRACT"),
+    ({"contract_version": 999}, "UNSUPPORTED_CONTRACT"),
     ({"generation": "different-generation"}, "GENERATION_MISMATCH"),
     ({"version": 2**40}, "INVALID_REVISION"),
     ({"version": -1}, "INVALID_REVISION"),
@@ -345,3 +345,12 @@ def test_tenant_filter_cannot_read_another_installations_snapshot(engine):
             tenant_id="another-tenant", scope_type="source", scope_id=1,
             contract_version=1, generation="x", version=1, payload_json=json.dumps({"private": True}), computed_at=rm.now()))
     assert snapshot(engine)["payload"] is None
+
+
+def test_same_payload_must_be_republished_when_contract_version_changes(engine):
+    with engine.begin() as connection:
+        current = rm.state(connection)
+        rm._store(connection, current, "executive", 1, 0, {"total_files": 0})
+        connection.execute(update(rm.snapshots).values(contract_version=1))
+        rm._store(connection, current, "executive", 1, 0, {"total_files": 0})
+        assert connection.execute(select(rm.snapshots.c.contract_version)).scalar_one() == rm.CONTRACT_VERSION

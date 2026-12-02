@@ -44,7 +44,7 @@ def start(engine, *, budget=None):
             try:
                 result = console_read_models.consume_if_enabled(
                     engine, batch_size=budget.batch_size, budget_seconds=budget.budget_seconds)
-                delay = .25 if result.get("processed") else budget.idle_seconds
+                delay = .25 if result.get("processed") or result.get("inventory_processed") else budget.idle_seconds
             except Exception as error:
                 # SQL/URL/credentials must not appear in controller logs.
                 print(f"console consolidator transaction failed: {type(error).__name__}", flush=True)

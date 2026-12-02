@@ -6,7 +6,7 @@ providers. Exact bytes are kept as integers and presentation belongs to readers.
 
 from __future__ import annotations
 
-CONTRACT_VERSION = 1
+CONTRACT_VERSION = 2
 INTEGER_TOTALS = (
     "objects", "bytes", "transferred_objects", "transferred_bytes",
     "confirmed_objects", "confirmed_bytes", "adopted_objects", "adopted_bytes",
@@ -44,23 +44,29 @@ def executive_contract(project, sources):
     rows = []
     known = True
     for payload in sorted(sources, key=lambda item: (item["source"].get("name") or "", item["source"]["id"])):
-        source, totals = payload["source"], payload["totals"]
-        observed = payload["inventory_observed"]
+        source = payload["source"]
+        managerial = payload["managerial"]
+        totals = managerial.get("totals", {})
+        observed = managerial["inventory_observed"]
         known = known and observed
-        count, size = totals["objects"], totals["bytes"]
-        confirmed, confirmed_size = totals["confirmed_objects"], totals["confirmed_bytes"]
+        count, size = totals.get("objects", 0), totals.get("bytes", 0)
+        confirmed, confirmed_size = totals.get("confirmed_objects", 0), totals.get("confirmed_bytes", 0)
         rows.append({
             "source_id": source["id"], "source_name": source.get("name"),
             "aws": {"account_id": payload.get("aws_account_id"), "region": source.get("aws_region"),
                     "bucket_name": source.get("s3_bucket"),
-                    "bucket_tier": " / ".join(sorted(payload.get("storage_classes", {}))) or "—",
+                    "bucket_tier": " / ".join(sorted(managerial.get("storage_classes", {}))) or "—",
                     "bucket_files": count if observed else None, "bucket_size_bytes": size if observed else None},
             "oci": {"region": "—", "bucket_name": source.get("destination_bucket"), "bucket_tier": "STANDARD",
                     "bucket_files": confirmed if observed else None, "bucket_size_bytes": confirmed_size if observed else None},
             "percentage": {"files": confirmed * 100 / count if count else 0 if observed else None,
                            "size": confirmed_size * 100 / size if size else 0 if observed else None},
             "source_last_transfer_unix_timestamp": payload.get("last_transfer_unix"),
-            "inventory_status": payload["inventory_status"],
+            "inventory_status": managerial["inventory_status"],
+            "inventory_generation": managerial.get("inventory_generation"),
+            "discovery_generation": managerial.get("discovery_generation"),
+            "inventory_completed_at": managerial.get("completed_at"),
+            "partial_inventory": payload.get("partial_inventory"),
         })
     total = lambda cloud, field: sum(int(row[cloud][field] or 0) for row in rows) if known else None
     files, size = total("aws", "bucket_files"), total("aws", "bucket_size_bytes")

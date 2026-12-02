@@ -199,3 +199,28 @@ def test_source_rename_and_metadata_do_not_require_second_contribution_ledger(fi
         payload = rm.published_payload(connection, "executive", project_id)
     assert payload["sources"][0]["source_name"] == "Renamed"
     assert payload["total_files"] == 3
+
+
+@pytest.mark.parametrize("action,cancel", [("rebuild-source", False), ("cancel-source-rebuild", True)])
+def test_cli_rebuild_configuration_is_explicit_and_never_runs_the_builder(monkeypatch, capsys, action, cancel):
+    cli = runpy.run_path("scripts/console-read-models.py")["main"]
+    observed = []
+    def configure(_engine, source, **options):
+        observed.append((source, options))
+        return {"source_id": source, "inventory_scanned": False}
+    monkeypatch.setattr(rm.inventory, "configure_rebuild", configure)
+    monkeypatch.setattr("sys.argv", ["console-read-models.py", action, "--source-id", "34", "--confirm"])
+    assert cli() == 0
+    assert observed == [(34, {"cancel": cancel})]
+    assert '"inventory_scanned": false' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("arguments", [[], ["--source-id", "0", "--confirm"],
+                                       ["--source-id", "34"], ["--confirm"]])
+def test_cli_rebuild_requires_confirmation_and_positive_source(monkeypatch, arguments):
+    cli = runpy.run_path("scripts/console-read-models.py")["main"]
+    monkeypatch.setattr(rm.inventory, "configure_rebuild", lambda *_a, **_kw: pytest.fail("Unsafe request reached database"))
+    monkeypatch.setattr("sys.argv", ["console-read-models.py", "rebuild-source", *arguments])
+    with pytest.raises(SystemExit) as failure:
+        cli()
+    assert failure.value.code == 2

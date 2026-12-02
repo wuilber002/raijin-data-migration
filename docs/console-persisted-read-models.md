@@ -1,6 +1,6 @@
-# Console: fundação de leituras persistidas (schema 20)
+# Console: fundação de leituras persistidas (schema 21)
 
-Estado em 02/12/2026: **fundação e piloto opt-in implementados; plano integral
+Estado em 02/12/2026: **fundação e leitor executivo opt-in implementados; plano integral
 ainda em andamento**. Não equivale a promoção da console inteira nem a aceite
 na VM. O plano central é
 [plan-console-persisted-read-models.md](../operacional/plan/plan-console-persisted-read-models.md).
@@ -32,7 +32,8 @@ ativo, SSE e preferência de atualização; não multiplicar cálculo por navega
 | Saúde da VM | Snapshot do timer do host, somente leitura | Manter; não atribuir CPU do controller à console sem medir |
 | SSE/refresh | Invalida tópicos e pode iniciar leituras caras nos consumidores antigos | Publicar após commit de projeção e invalidar escopos; **pendente** |
 
-Os limites locais do piloto são 200 entidades/unidade, teto administrativo
+Os limites locais do piloto são 200 entidades/unidade, compartilhadas entre
+outbox e pertencimento de inventário, teto administrativo
 1000, orçamento de preparação 2s (máximo 30s), uma transação consolidadora via
 advisory lock, `statement_timeout=3s` e `lock_timeout=500ms`. O orçamento de 2s
 **não é um deadline da transação inteira**: publicação/flush ainda precisam
@@ -54,6 +55,10 @@ Exportar uma variável no terminal não muda um container já em execução.
 Valores inválidos impedem o início da thread/controller, sem repetir o conteúdo
 inválido na mensagem de erro. Validar antes de instalar uma configuração.
 Isso **não ativa captura nem bootstrap**: a fundação continua OFF por padrão.
+Com baseline concluído e trabalho de geração pendente, cerca de 25% do lote fica
+reservado à geração, evitando fome sob tráfego contínuo. Lote de uma entidade
+prioriza a outbox; a geração avança quando há espaço. O checkpoint de fontes
+é justo entre scopes; um scope com mudanças pendentes não bloqueia os demais.
 
 ## Contratos e invariantes já implementados
 
@@ -90,8 +95,9 @@ Isso **não ativa captura nem bootstrap**: a fundação continua OFF por padrão
 - `console_read_routes`: troca de leitor explícita por painel/projeto. Apenas
   resumo executivo implementado por enquanto. Um snapshot ausente após promoção
   responde 503/Retry-After; não volta silenciosamente à consulta pesada antiga.
-- Cobertura OCI = TRANSFERRED + VERIFIED + PRESENT_IN_DESTINATION da revisão
-  atual, sem dupla soma de cópia e adoção. Percentual ponderado por bytes.
+- Cobertura OCI gerencial = TRANSFERRED + VERIFIED + PRESENT_IN_DESTINATION
+  dos membros da última geração completa, sem dupla soma de cópia e adoção.
+  A visão operacional atual continua separada. Percentual ponderado por bytes.
   Objeto de 1 byte e totais acima de 2^53 permanecem exatos no servidor.
 - Disponibilidade separada da idade: heartbeat saudável e nenhuma mudança antiga
   permitem manter AVAILABLE em snapshot sem mudanças há horas. Atraso global do
@@ -100,8 +106,51 @@ Isso **não ativa captura nem bootstrap**: a fundação continua OFF por padrão
   não medição de atraso individual da source.
 - Ausência de inventário é UNKNOWN/null, não zero. Zero conhecido é preservado.
   Enquanto houver mudanças pendentes da source o snapshot marca PARTIAL.
-  **Semântica gerencial de redescoberta/última geração completa ainda depende
-  da decisão R01; não promover esses casos antes dela.**
+  **Decisão R01 aprovada em 02/12/2026:** preservar o último inventário completo
+  no gerencial e expor o parcial separadamente. O schema 21 adiciona esse
+  pertencimento; contrato de projeção 2, ainda opt-in e sem promoção na VM.
+
+## Último inventário completo e parcial separado
+
+`console_inventory_live` é um índice derivado por tenant/source/ID com payload
+compacto das revisões atuais. Não é uma nova fonte de verdade. O consolidador
+o mantém com a mesma outbox/ack do ledger. `console_inventory_bootstrap` permite
+preenchê-lo em lotes a partir de uma instalação schema 20 já habilitada. Ledgers
+antigos sem hash de identidade são atualizados por IDs pela outbox; não há uma
+varredura de objetos nem carga de dados na migração/startup.
+
+`console_inventory_heads` aponta para a geração ativa e para a candidata;
+`console_inventory_generations` persiste cursor e totais; `console_inventory_members`
+persiste pertencimento, bytes, tier, estado e hash de evidência da revisão.
+Nenhum nome de objeto, ETag, credencial ou PAR é copiado para esse pertencimento.
+O custo passa a incluir O(inventário atual + membros da geração ativa + candidata),
+além do ledger. **Medir armazenamento e interferência antes de ativar na VM.**
+
+Somente conclusão persistida (`DISCOVERED` com data de conclusão) e baseline
+escoado habilitam a publicação. Ela aguarda também as mudanças pendentes da
+source na outbox — não o esvaziamento do backlog de transferências. O candidato é enumerado por índice/cursor com
+limite de lote, sem `COUNT/SUM` de inventário. Alterações abaixo do cursor entram
+pela outbox. Na transação final, um share lock da source impede o início de outro
+discovery de cruzar a publicação; ponteiro, resumo da source e resumo do projeto
+mudam juntos. Cancelamento, falha e reinício nunca expõem metade do candidato.
+Um novo discovery invalida o candidato anterior, não o último inventário ativo.
+
+Durante rediscovery, bytes/tiers/pertencimento gerenciais permanecem congelados.
+Confirmações OCI continuam evoluindo **somente para a mesma identidade/hash**;
+uma nova revisão, mesmo com o mesmo tamanho, não confirma a anterior. Invalidação
+explícita do mesmo objeto/revisão remove sua cobertura. Exclusão/supersessão
+mantém a evidência previamente registrada do inventário congelado até a próxima
+conclusão; não é uma nova verificação cloud de existência no destino.
+Se a captura começar no meio de um discovery, sem geração completa previamente
+publicada, o gerencial será UNKNOWN/null até uma conclusão observada; não se
+reconstrói histórico inexistente a partir do parcial.
+
+O contrato da source preserva a visão operacional atual e acrescenta `managerial`
+e `partial_inventory`. O executivo usa apenas `managerial`; o parcial aparece
+separadamente na linha da source, sem alterar denominador/percentual. O CSV atual
+mantém seu formato, mas consome os mesmos valores gerenciais publicados.
+Gerações retiradas são limpas por IDs em lotes, sem DELETE/cascade do inventário
+inteiro. A retenção histórica de snapshots completos ainda pertence ao plano.
 
 ## Processo e manutenção
 
@@ -117,9 +166,16 @@ da exceção, nunca SQL com parâmetros ou mensagem contendo segredos.
 ## Runbook do piloto — executar somente em janela aprovada
 
 Nada abaixo foi executado na VM. Não substituir o procedimento de manutenção,
-backup, instalação e saúde do runtime. A migração 20 é aditiva e instala a
+backup, instalação e saúde do runtime. As migrações 20/21 são aditivas e instalam a
 fundação OFF; não inicia backfill no startup. Schema aditivo não implica custo
 de DDL nulo: programar janela sem escritores para instalar triggers.
+
+**Gate antes da VM:** `start-bootstrap` ainda enumera o tenant inteiro, não apenas
+o projeto informado na promoção. Escolher projeto pequeno na promoção **não**
+limita essa carga inicial. A escolha aprovada de piloto pequeno exige delimitar
+o bootstrap/pertencimento por escopo antes de executar a ativação em produção.
+Os comandos abaixo documentam a fundação local; não são autorização nem receita
+para iniciar uma carga global na VM.
 
 Dentro do container o diretório de trabalho deve ser o diretório da aplicação
 (Dockerfile: `/app`). Usar `PYTHONPATH=/app` para o script em `scripts/`.
@@ -140,9 +196,19 @@ sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-model
 # Suspende apenas consolidação; captura continua e backlog é preservado.
 sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py suspend --confirm
 sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py resume --confirm
+
+# Reconstrução específica: solicita trabalho, sem copiar/contar objetos no comando.
+# Somente inventário completo e baseline pronto. Preserva a geração ativa.
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py rebuild-source --source-id 123 --confirm
+
+# Cancela o candidato e pausa SÓ a construção gerencial dessa source.
+# Captura, transferências e cobertura dos membros ativos continuam independentes.
+# rebuild-source retira essa pausa e solicita outro candidato.
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py cancel-source-rebuild --source-id 123 --confirm
 ```
 
-Escolher ID real do projeto piloto, estável e com inventário concluído. Após
+Escolher ID real de **projeto pequeno concluído**, conforme decisão do operador.
+ID/janela ainda não definidos; não executar os exemplos como receita automática. Após
 concluir BUILDING e escoar mudanças, a promoção faz comparação explícita com
 inventário em snapshot REPEATABLE READ (timeout 30s, sem paralelismo de gather).
 O comando recusa inventários parciais/desconhecidos, além de qualquer divergência.
@@ -180,10 +246,24 @@ reconstruir. Não fazer downgrade de contrato alterando números diretamente no 
 
 Ack confirmado remove a entrada coalescida na mesma transação dos contadores e
 snapshots; não existe GC que apague pendências por idade. O ledger é a fronteira
-idempotente, não um journal imutável de eventos. Reconstrução paralela por nova
-geração/reconciliação e retenção adicional ainda pertencem à continuação F1–F4.
+idempotente, não um journal imutável de eventos. A reconstrução gerencial por
+source preserva a geração ativa. Reconstrução integral dos demais modelos,
+reconciliação abrangente e retenção adicional ainda pertencem à continuação F1–F4.
 
 ## Evidências locais e limites
+
+Entrega schema 21/contrato 2: **842 testes aprovados, nenhum ignorado**, em
+497,56s, PostgreSQL/Chromium habilitados; quatro avisos FastAPI preexistentes.
+O ensaio de geração completa com 10.004 objetos preserva os quatro anteriores
+até publicar o conjunto inteiro, com limite compartilhado de 400 entidades por
+unidade (32,211s para o teste, incluindo fixture; não é p95).
+O ensaio de 100 mil objetos da fundação/índice live mediu 212,774s de bootstrap,
+8,7ms para um leitor e máximo de 73,7ms entre dez leitores. Esse ensaio **não**
+possui inventário gerencial completo, portanto não mede pertencimento congelado
+de 100 mil objetos. A construção ficou maior que o ensaio schema 20 abaixo
+(110,680s), com mais estado derivado; não é medição isolada de overhead.
+Nenhuma dessas medidas substitui baseline da VM/transferências ou libera R03.
+O PostgreSQL de teste foi descartado ao final, sem acessar produção.
 
 - Continuação da fundação (diagnóstico/orçamento/compatibilidade): **807
   aprovados**, nenhum ignorado, 274,63s, PostgreSQL/Chromium habilitados; quatro
@@ -210,8 +290,8 @@ geração/reconciliação e retenção adicional ainda pertencem à continuaçã
   distintos de zero, data/versão/STALE, download desabilitado sem totais e nomes
   escapados contra injeção HTML. Fila rica/layout dos demais painéis não alterados.
 
-Pendências para encerrar o plano: decisão da geração gerencial, inventário completo
-de índices/frequências, baseline representativo, reconstrução por geração,
+Pendências para encerrar o plano: inventário completo de índices/frequências,
+baseline representativo e aceite real da reconstrução por geração,
 restantes dos leitores da matriz, séries/custos/artefatos, publicação SSE após
 commit, regressão da fila completa e aceite R03–R05 na VM. A automação cron/PAR
 não começou; consome este produtor somente depois do gate do plano predecessor.

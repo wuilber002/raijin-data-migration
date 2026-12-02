@@ -117,9 +117,11 @@ Após essas duas atividades, retomar a implementação dos resumos persistidos:
 - os comandos operacionais continuam validando o estado real no servidor.
 
 Em 02/12/2026 o operador autorizou a implementação sequencial dos modelos e,
-depois do aceite, da automação de CSV. A fundação schema 20 está em validação:
+depois do aceite, da automação de CSV. A fundação schema 20/21 está em validação:
 outbox transacional, contribuições incrementais, bootstrap explícito e snapshots
-versionados, **OFF por padrão**. O piloto executivo/CSV exige promoção explícita
+versionados, **OFF por padrão**. A decisão aprovada mantém a última geração
+completa no gerencial e o parcial separado; pertencimento, hash de revisão,
+reconstrução e troca atômica estão no contrato de projeção 2. O piloto executivo/CSV exige promoção explícita
 por projeto; os demais leitores ainda não foram migrados. Não considerar o plano
 concluído nem ativar carga na VM automaticamente. Ver
 [matriz, desenho e runbook](console-persisted-read-models.md).
