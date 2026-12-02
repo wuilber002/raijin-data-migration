@@ -1,0 +1,440 @@
+"""Shared panel builders consume incremental cells, never an object scan.
+
+The context exists only in the admitted consolidator transaction. HTTP readers
+receive a published response, not a second calculation. Existing serializers
+remain authoritative for labels, permissions and the public field layout.
+"""
+
+from contextlib import contextmanager
+from contextvars import ContextVar
+from collections import defaultdict
+from datetime import timedelta
+import json
+import re
+
+from sqlalchemy import and_, delete, event, inspect, select, text, update
+from sqlalchemy.orm import Session
+from fastapi.encoders import jsonable_encoder
+
+from app import console_read_facts as facts
+
+_active = ContextVar("console_panel_builder", default=None)
+_reference_time = ContextVar("console_panel_reference_time", default=None)
+FAMILIES = {"sources", "source-summary", "projects", "project-summary", "waves", "discovery-queue"}
+
+
+def valid_scope(family, identity):
+    if family not in FAMILIES or identity < 0:
+        return False
+    if family == "discovery-queue":
+        return True  # zero is the global queue; positive is a project ID
+    return (family in {"sources", "projects"}) == (identity == 0)
+
+
+def reference_time():
+    return _reference_time.get()
+
+
+@contextmanager
+def at_time(stamp):
+    token = _reference_time.set(facts.timestamp(stamp))
+    try:
+        yield
+    finally:
+        _reference_time.reset(token)
+
+
+def current(session):
+    value = _active.get()
+    return value if value is not None and value.session is session else None
+
+
+class View:
+    def __init__(self, connection, tenant, session):
+        self.connection, self.tenant, self.session = connection, tenant, session
+        self.cache = {}
+
+    def groups(self, scope, identity):
+        from app.console_read_models import cells
+        key = (scope, identity)
+        if key not in self.cache:
+            self.cache[key] = {dim: json.loads(raw) for dim, raw in self.connection.execute(
+                select(cells.c.dimension, cells.c.metrics_json).where(cells.c.tenant_id == self.tenant,
+                    cells.c.scope_type == scope, cells.c.scope_id == identity))}
+        return self.cache[key]
+
+    def totals(self, scope, identity, *, all_revisions=False):
+        result = defaultdict(int)
+        prefix = "all:" if all_revisions else "current:"
+        for name, values in self.groups(scope, identity).items():
+            if name.startswith(prefix):
+                for field, value in values.items():
+                    result[field] += value
+        return result
+
+    def source_rows(self, identity):
+        groups = self.groups("source", identity)
+        rows = []
+        for dimension, values in groups.items():
+            if not dimension.startswith("all:"):
+                continue
+            _, state, tier = dimension.split(":", 2)
+            current_values = groups.get("current:" + state + ":" + tier, {})
+            for is_current, entry in ((True, current_values), (False, {
+                key: values.get(key, 0) - current_values.get(key, 0) for key in values})):
+                if entry.get("objects"):
+                    rows.append((None if tier == "UNKNOWN" else tier, state, is_current,
+                        entry["objects"], entry.get("bytes", 0), entry.get("delivery_accepted_objects", 0)))
+        return rows
+
+    def metadata(self, source_id, kind):
+        result = []
+        prefix = "meta:" + kind + ":"
+        for dimension, values in self.groups("source", source_id).items():
+            if dimension.startswith(prefix):
+                state, subtype = dimension[len(prefix):].split(":", 1)
+                result.append((state, subtype, values))
+        return result
+
+    def change_counts(self, source_id):
+        result = defaultdict(int)
+        pending = 0
+        for state, _kind, values in self.metadata(source_id, "discovery_changes"):
+            result[state] += values["objects"]
+            pending += values.get("pending", 0)
+        return dict(result), int(pending)
+
+    def latest(self, model, kind, source_id, **filters):
+        if kind == "dynamic_pipeline_runs" and filters.get("scheduled") is True and set(
+                filters.get("exclude_states", ())) == {"COMPLETED", "HISTORICAL"}:
+            # A sparse active-membership index avoids reading a growing tail
+            # of completed history just to prove that no active run exists.
+            filters = {"pending": True}
+        key = (kind, source_id, tuple(sorted((name, str(value)) for name, value in filters.items())))
+        if key not in self.cache:
+            ids = facts.recent(self.connection, self.tenant, kind, "source", source_id, **filters)
+            self.cache[key] = self.session.get(model, ids[0]) if ids else None
+        return self.cache[key]
+
+    def newest_change(self, source_id):
+        return facts.edge(self.connection, self.tenant, "discovery_changes", "source", source_id,
+                          "observed_at", last=True, pending=True)
+
+    def timing(self, wave_id):
+        get = lambda field, last=False: facts.edge(self.connection, self.tenant, "objects", "wave", wave_id, field, last=last)
+        requested, first, last = get("requested_at"), get("restored_at"), get("restored_at", True)
+        totals = self.totals("wave", wave_id, all_revisions=True)
+        requested_count, available = totals["restore_requested_objects"], totals["restore_available_objects"]
+        span = max(0, int((last - first).total_seconds())) if last and first else None
+        return {"requested_at": requested, "first_available_at": first, "last_available_at": last,
+            "earliest_expiry_at": get("expires_at"), "latest_expiry_at": get("expires_at", True),
+            "expired_objects": totals["expired_objects"], "requested_objects": requested_count,
+            "available_objects": available, "pending_objects": max(0, requested_count - available),
+            "restore_elapsed_seconds": max(0, int((last-requested).total_seconds())) if last and requested else None,
+            "average_availability_interval_seconds": round(span / (available-1), 2) if span is not None and available > 1 else None}
+
+    def project_inventory(self, identities):
+        grouped = defaultdict(lambda: defaultdict(int))
+        for identity in identities:
+            for dim, values in self.groups("source", identity).items():
+                if dim.startswith("current:"):
+                    tier = dim.split(":", 2)[2]
+                    for field, value in values.items():
+                        grouped[tier][field] += value
+        return [(None if tier == "UNKNOWN" else tier, values["objects"], values["bytes"],
+                 values["transferred_objects"], values["transferred_bytes"], values["verified_objects"], values["failed_objects"])
+                for tier, values in grouped.items()]
+
+    def wave_inputs(self, source_id):
+        from app import main
+        waves = list(self.session.scalars(select(main.Wave).where(main.Wave.source_id == source_id).order_by(main.Wave.id)))
+        executed, progressed, transferring, ready, verifying = set(), set(), set(), set(), set()
+        rows, timings = [], {}
+        for wave in waves:
+            groups = self.groups("wave", wave.id)
+            totals = self.totals("wave", wave.id, all_revisions=True)
+            for dimension, values in groups.items():
+                if dimension.startswith("meta:tasks:"):
+                    _, _, state, kind = dimension.split(":", 3)
+                    if values.get("attempted"):
+                        executed.add(wave.id)
+                    if state in {"READY", "RUNNING"} and kind == "VERIFY_WAVE" and values.get("objects"):
+                        verifying.add(wave.id)
+                elif dimension.startswith("all:") and dimension.split(":", 2)[1] != "WAVE_ASSIGNED" and values.get("objects"):
+                    progressed.add(wave.id)
+                elif dimension.startswith("queue:") and values.get("objects"):
+                    state = dimension.split(":", 1)[1]
+                    if state == "LEASED":
+                        transferring.add(wave.id)
+                    elif state in {"AVAILABLE", "READY", "MULTIPART_RESUME", "RETRY_WAIT"}:
+                        ready.add(wave.id)
+            started = facts.edge(self.connection, self.tenant, "objects", "wave", wave.id, "started_at")
+            completed = facts.edge(self.connection, self.tenant, "objects", "wave", wave.id, "completed_at", last=True)
+            rows.append((wave, totals["objects"], totals["bytes"], started, completed,
+                         totals["transferred_objects"], totals["transferred_bytes"]))
+            timing = self.timing(wave.id)
+            if timing["requested_at"] is not None:
+                timings[wave.id] = {key: timing[key] for key in ("requested_at", "first_available_at",
+                    "last_available_at", "earliest_expiry_at", "restore_elapsed_seconds")}
+        return executed, progressed, transferring, ready, verifying, rows, timings
+
+
+@contextmanager
+def building(connection, tenant):
+    # Binding to the caller's transaction keeps cells, metadata, response and
+    # acknowledgement atomic. Serializers may NOT commit or flush domain state.
+    session = Session(bind=connection, autoflush=False, expire_on_commit=False, join_transaction_mode="rollback_only")
+    def forbid_write(*_args, **_kwargs):
+        raise RuntimeError("A console panel builder attempted a domain write")
+    session.commit = forbid_write
+    session.flush = forbid_write
+    view = View(connection, tenant, session)
+    token = _active.set(view)
+    def guard(_connection, _cursor, statement, *_args):
+        normalized = " ".join(statement.lower().split())
+        # A missed branch must fail the transaction, not quietly restore an
+        # inventory scan inside a background serializer.
+        if re.search(r'\b(?:from|join)\s+(?:["`]?\w+["`]?\.)?["`]?(?:objects|transfer_queue_items)\b', normalized):
+            raise RuntimeError("Panel builder attempted an inventory/backlog query")
+        mutation = re.search(r'\b(?:insert into|update|delete from|alter table|drop table|create table) ["`]?([a-z_]+)', normalized)
+        if mutation and not mutation.group(1).startswith("console_"):
+            raise RuntimeError("A console panel builder attempted a domain write")
+    event.listen(connection, "before_cursor_execute", guard)
+    try:
+        yield view
+    finally:
+        event.remove(connection, "before_cursor_execute", guard)
+        _active.reset(token)
+        session.close()
+
+
+def read(session, family, identity=0):
+    from app import console_read_models as models
+    from fastapi import HTTPException
+    if current(session) is not None or session.info.get("console_projection_validation"):
+        return None
+    if not models.route_enabled(session.connection(), family, identity, fallback_global=True):
+        return None
+    if family in {"source-summary", "waves"} and session.connection().execute(
+            text("SELECT id FROM sources WHERE id=:id"), {"id": identity}).first() is None:
+        # A delayed deletion job must not make an orphan snapshot look like a
+        # source that still exists. This is a metadata PK seek, not a rebuild.
+        raise HTTPException(status_code=404, detail="Source not found")
+    try:
+        payload = models.published_payload(session.connection(), "ui/" + family, identity)
+        job = session.connection().execute(select(facts.panel_jobs).where(
+            facts.panel_jobs.c.tenant_id == models.state(session.connection())["tenant_id"],
+            facts.panel_jobs.c.family == family, facts.panel_jobs.c.scope_id == identity)).mappings().first()
+        if job and (job["error_code"] or models._age(job["queued_at"]) > 15):
+            payload["read_model"]["availability"] = "STALE"
+            payload["read_model"]["reason_codes"] = list(payload["read_model"]["reason_codes"]) + [
+                "PANEL_BUILD_ERROR" if job["error_code"] else "PANEL_LAG"]
+        return payload
+    except models.ProjectionUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error), headers={"Retry-After": "5"}) from error
+
+
+def publish(connection, control, touched, version):
+    """Schedule durable coalesced panel work; never calculate it on a GET."""
+    from app import main, console_read_models as models
+    if (not facts.ready(connection, control["tenant_id"]) or
+        "s3_bucket" not in {column["name"] for column in inspect(connection).get_columns("sources")}):
+        return
+    # Nothing runs per browser. Only dirty sources and metadata scopes publish.
+    source_ids = {identity for scope, identity in touched if scope == "source"}
+    if not source_ids and not any(scope == "project" for scope, _ in touched):
+        return
+    pairs = {(family, identity) for identity in source_ids for family in ("source-summary", "waves")}
+    pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0)})
+    project_ids = {identity for scope, identity in touched if scope == "project"}
+    if source_ids:
+        project_ids.update(value for value in connection.execute(select(main.Source.migration_project_id).where(
+            main.Source.id.in_(source_ids))).scalars() if value is not None)
+    pairs.update((family, identity) for identity in project_ids for family in ("project-summary", "discovery-queue"))
+    stamp = models.now()
+    rows = [dict(tenant_id=control["tenant_id"], family=family, scope_id=identity,
+        queued_at=stamp, due_at=stamp, attempts=0, error_code=None, requested_version=version) for family, identity in pairs]
+    # Preserve original age and error backoff when more changes coalesce.
+    models._upsert(connection, facts.panel_jobs, rows, ("tenant_id", "family", "scope_id"), ("requested_version",))
+
+
+def _full_adapter(connection):
+    return "s3_bucket" in {column["name"] for column in inspect(connection).get_columns("sources")}
+
+
+def seed_pending(connection, tenant):
+    if not _full_adapter(connection):
+        return False
+    row = connection.execute(select(facts.panel_bootstrap).where(
+        facts.panel_bootstrap.c.tenant_id == tenant)).mappings().first()
+    return row is None or not (row["sources_done"] and row["projects_done"])
+
+
+def seed(connection, control, version, limit):
+    """Upgrade navigation even if every raw entity already had its ledger.
+
+    This enumerates only small metadata in bounded pages, not inventories. It
+    also creates empty catalogs when the installation has no sources yet.
+    """
+    from app import main, console_read_models as models
+    if limit <= 0 or not facts.ready(connection, control["tenant_id"]) or not _full_adapter(connection):
+        return 0
+    row = connection.execute(select(facts.panel_bootstrap).where(
+        facts.panel_bootstrap.c.tenant_id == control["tenant_id"])).mappings().first()
+    pairs = set()
+    if row is None:
+        row = dict(tenant_id=control["tenant_id"], source_cursor=0, project_cursor=0,
+            sources_done=False, projects_done=False)
+        connection.execute(facts.panel_bootstrap.insert().values(**row))
+        pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0)})
+    if not row["sources_done"]:
+        ids = list(connection.execute(select(main.Source.id).where(main.Source.id > row["source_cursor"])
+            .order_by(main.Source.id).limit(limit)).scalars())
+        pairs.update((family, identity) for identity in ids for family in ("source-summary", "waves"))
+        values = dict(source_cursor=ids[-1] if ids else row["source_cursor"], sources_done=len(ids) < limit)
+    elif not row["projects_done"]:
+        ids = list(connection.execute(select(main.MigrationProject.id).where(main.MigrationProject.id > row["project_cursor"])
+            .order_by(main.MigrationProject.id).limit(limit)).scalars())
+        pairs.update((family, identity) for identity in ids for family in ("project-summary", "discovery-queue"))
+        values = dict(project_cursor=ids[-1] if ids else row["project_cursor"], projects_done=len(ids) < limit)
+    else:
+        return 0
+    stamp = models.now()
+    if pairs:
+        models._upsert(connection, facts.panel_jobs, [dict(tenant_id=control["tenant_id"], family=family,
+            scope_id=identity, queued_at=stamp, due_at=stamp, attempts=0, error_code=None,
+            requested_version=version) for family, identity in pairs],
+            ("tenant_id", "family", "scope_id"), ("requested_version",))
+    connection.execute(update(facts.panel_bootstrap).where(
+        facts.panel_bootstrap.c.tenant_id == control["tenant_id"]).values(**values))
+    return max(1, len(ids))
+
+
+def pending(connection, tenant):
+    from app.console_read_models import now
+    return seed_pending(connection, tenant) or connection.execute(select(facts.panel_jobs.c.family).where(
+        facts.panel_jobs.c.tenant_id == tenant,
+        (facts.panel_jobs.c.attempts == 0) | (facts.panel_jobs.c.due_at <= now())).limit(1)).first() is not None
+
+
+def tick(connection, control, version):
+    from app import console_read_models as models
+    if not facts.ready(connection, control["tenant_id"]):
+        return 0
+    row = connection.execute(select(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id == control["tenant_id"],
+        facts.panel_jobs.c.due_at <= models.now()).order_by(facts.panel_jobs.c.queued_at, facts.panel_jobs.c.family,
+            facts.panel_jobs.c.scope_id).limit(1)).mappings().first()
+    if row is None:
+        return 0
+    family, identity = row["family"], row["scope_id"]
+    condition = and_(facts.panel_jobs.c.tenant_id == control["tenant_id"],
+        facts.panel_jobs.c.family == family, facts.panel_jobs.c.scope_id == identity)
+    try:
+        with connection.begin_nested():
+            stamp = models.now()
+            with building(connection, control["tenant_id"]) as view, at_time(stamp):
+                payload = build_payload(view.session, family, identity)
+                if payload is not None:
+                    models._store(connection, control, "ui/" + family, identity, version,
+                                  jsonable_encoder(payload), computed_at=stamp)
+                else:
+                    connection.execute(delete(models.snapshots).where(models.snapshots.c.tenant_id == control["tenant_id"],
+                        models.snapshots.c.scope_type == "ui/" + family, models.snapshots.c.scope_id == identity))
+                connection.execute(delete(facts.panel_jobs).where(condition))
+    except Exception as error:
+        attempts = row["attempts"] + 1
+        connection.execute(update(facts.panel_jobs).where(condition).values(attempts=attempts,
+            error_code=type(error).__name__[:80], due_at=models.now() + timedelta(seconds=min(300, 5 * 2**min(attempts-1, 6)))))
+    return 1
+
+
+def build_payload(session, family, identity):
+    from app import main
+    if family == "source-summary":
+        return main._calculate_source_summary(identity, session) if session.get(main.Source, identity) else None
+    if family == "waves":
+        return {"items": main.list_waves(identity, session)} if session.get(main.Source, identity) else None
+    if family == "sources":
+        return {"items": main.list_sources(session, compact=False)}
+    if family == "projects":
+        return {"items": main.list_migration_projects(False, session)}
+    if family == "project-summary":
+        project = session.get(main.MigrationProject, identity)
+        return main.migration_project_metrics(session, project, include_costs=False) if project else None
+    if family == "discovery-queue":
+        if identity and session.get(main.MigrationProject, identity) is None:
+            return None
+        return {"items": main.discovery_queue(project_id=identity or None, session=session)}
+    raise ValueError("Unsupported panel")
+
+
+def _canonical(value):
+    if isinstance(value, dict):
+        return {key: _canonical(entry) for key, entry in value.items()}
+    if isinstance(value, list):
+        return [_canonical(entry) for entry in value]
+    if isinstance(value, str) and re.match(r"^\d{4}-\d\d-\d\d[T ]\d\d:", value):
+        try:
+            return facts.timestamp(value).isoformat()
+        except ValueError:
+            pass
+    return value
+
+
+def configure_reader(engine, family, identity, *, promote=False, demote=False):
+    """Explicit reference comparison, NEVER called by an HTTP reader.
+
+    The legacy scan is deliberate and statement-bounded. Production requires
+    its own approved window. All fields compare at the snapshot's as-of time,
+    not at a different clock instant. Reference reads cannot mutate domain.
+    """
+    from app import console_read_models as models
+    if not valid_scope(family, identity):
+        raise ValueError("Invalid panel scope")
+    if engine.dialect.name == "postgresql":
+        engine = engine.execution_options(isolation_level="REPEATABLE READ")
+    with engine.begin() as connection:
+        if not models._lock(connection):
+            raise models.ProjectionUnavailable("Aguarde a transação atual do consolidador.")
+        control = models.state(connection)
+        predicate = and_(models.routes.c.tenant_id == control["tenant_id"],
+            models.routes.c.route == family, models.routes.c.scope_id == identity)
+        if demote:
+            connection.execute(update(models.routes).where(predicate).values(enabled=False))
+            return {"family": family, "scope_id": identity, "enabled": False}
+        if control["state"] != "SHADOW" or not facts.ready(connection, control["tenant_id"]):
+            raise models.ProjectionUnavailable("Baseline/fatos ainda em preparação; leitura não promovida.")
+        if connection.execute(select(models.changes.c.entity_id).where(
+                models.changes.c.tenant_id == control["tenant_id"]).limit(1)).first():
+            raise models.ProjectionUnavailable("Existem mudanças pendentes; aguarde a consolidação.")
+        if connection.execute(select(facts.panel_jobs.c.family).where(facts.panel_jobs.c.tenant_id == control["tenant_id"],
+                facts.panel_jobs.c.family == family, facts.panel_jobs.c.scope_id == identity).limit(1)).first():
+            raise models.ProjectionUnavailable("Painel pendente ou com erro; leitura não promovida.")
+        candidate = models.published_payload(connection, "ui/" + family, identity)
+        info = candidate.pop("read_model")
+        if info["availability"] != "AVAILABLE":
+            raise models.ProjectionUnavailable("Projeção desatualizada; leitura não promovida.")
+        if connection.dialect.name == "postgresql":
+            connection.execute(text("SET LOCAL statement_timeout='30s'"))
+            connection.execute(text("SET LOCAL max_parallel_workers_per_gather=0"))
+        def read_only(_c, _cursor, sql, *_args):
+            if re.match(r"\s*(?:insert|update|delete|alter|drop|create)\b", sql, re.I):
+                raise RuntimeError("Reference validation attempted a write")
+        session = Session(bind=connection, autoflush=False, join_transaction_mode="rollback_only")
+        session.info["console_projection_validation"] = True
+        event.listen(connection, "before_cursor_execute", read_only)
+        try:
+            with at_time(info["computed_at"]):
+                expected = jsonable_encoder(build_payload(session, family, identity))
+        finally:
+            event.remove(connection, "before_cursor_execute", read_only)
+            session.close()
+        matches = _canonical(candidate) == _canonical(expected)
+        if promote:
+            if not matches:
+                raise models.ProjectionUnavailable("Divergência de contrato; leitura não promovida.")
+            models._upsert(connection, models.routes, dict(tenant_id=control["tenant_id"], route=family,
+                scope_id=identity, enabled=True, verified_version=info["version"], verified_at=models.now()),
+                ("tenant_id", "route", "scope_id"), ("enabled", "verified_version", "verified_at"))
+        return {"family": family, "scope_id": identity, "matches": matches,
+                "version": info["version"], "promoted": promote}

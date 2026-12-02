@@ -42,7 +42,8 @@ def settle(db):
         result = rm.consume(db, batch_size=10)
         with db.connect() as connection:
             queued = connection.execute(select(rm.changes.c.entity_id).limit(1)).first()
-        if result["state"] == "SHADOW" and not queued and not result.get("inventory_pending"):
+        if result["state"] == "SHADOW" and not queued and not any(result.get(name) for name in (
+                "inventory_pending", "facts_pending", "panels_pending")):
             return
     pytest.fail("Projection did not settle")
 

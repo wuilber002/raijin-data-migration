@@ -13,7 +13,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("status", "start-bootstrap", "tick", "suspend", "resume",
                                            "promote-executive", "demote-executive",
-                                           "rebuild-source", "cancel-source-rebuild"))
+                                           "rebuild-source", "cancel-source-rebuild",
+                                           "validate-panel", "promote-panel", "demote-panel"))
+    parser.add_argument("--panel", choices=sorted(models.panels.FAMILIES))
+    parser.add_argument("--scope-id", type=int)
     parser.add_argument("--project-id", type=int)
     parser.add_argument("--source-id", type=int)
     parser.add_argument("--batch-size", type=int, default=200)
@@ -21,7 +24,12 @@ def main():
     parser.add_argument("--confirm", action="store_true")
     options = parser.parse_args()
     if options.action != "status" and not options.confirm:
-        parser.error("A mutating action requires --confirm")
+        parser.error("An administrative action requires --confirm (reference validation may scan inventory)")
+    if options.action in {"validate-panel", "promote-panel", "demote-panel"}:
+        if options.panel is None or options.scope_id is None or options.scope_id < 0:
+            parser.error("--panel and non-negative --scope-id are required")
+        if not models.panels.valid_scope(options.panel, options.scope_id):
+            parser.error("Catalogs require scope-id 0; source/project panels require a positive ID")
     if options.action in {"promote-executive", "demote-executive"} and (not options.project_id or options.project_id <= 0):
         parser.error("A positive --project-id is required")
     if options.action in {"rebuild-source", "cancel-source-rebuild"} and (not options.source_id or options.source_id <= 0):
@@ -42,6 +50,9 @@ def main():
         elif options.action in {"rebuild-source", "cancel-source-rebuild"}:
             result = models.inventory.configure_rebuild(engine, options.source_id,
                 cancel=options.action == "cancel-source-rebuild")
+        elif options.action in {"validate-panel", "promote-panel", "demote-panel"}:
+            result = models.panels.configure_reader(engine, options.panel, options.scope_id,
+                promote=options.action == "promote-panel", demote=options.action == "demote-panel")
         else:
             with engine.connect() as connection:
                 result = models.status_report(connection)

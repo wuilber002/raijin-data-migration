@@ -1926,7 +1926,9 @@ def test_project_selector_lists_metadata_without_scanning_objects():
             event.remove(engine, "before_cursor_execute", record)
     assert [(row["name"], row["status"]) for row in rows] == [
         ("active", "CONFIGURED"), ("archived", "ARCHIVED")]
-    assert len(statements) == 1
+    # One bounded feature-flag lookup, then the metadata list when disabled.
+    assert len(statements) == 2
+    assert "console_read_control" in statements[0]
     assert all("objects" not in statement for statement in statements)
 
 

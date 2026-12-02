@@ -51,7 +51,8 @@ def test_v20_projection_foundation_stays_off_without_inventory_backfill():
         assert connection.execute(text("SELECT state,capture_enabled FROM console_read_control")).one() == ("OFF", 0)
         for name in ("console_read_bootstrap", "console_read_changes", "console_read_snapshots", "console_read_routes",
                      "console_inventory_heads", "console_inventory_members", "console_inventory_live",
-                     "console_inventory_bootstrap", "console_inventory_generations"):
+                     "console_inventory_bootstrap", "console_inventory_generations", "console_read_facts",
+                     "console_read_facts_bootstrap", "console_read_panel_jobs", "console_read_panel_bootstrap"):
             assert connection.execute(text(f"SELECT 1 FROM {name} LIMIT 1")).first() is None
     assert not any("select" in sql and " from objects" in sql for sql in statements)
 

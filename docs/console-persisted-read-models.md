@@ -1,7 +1,8 @@
-# Console: fundação de leituras persistidas (schema 21)
+# Console: leituras persistidas (schema 22)
 
-Estado em 02/12/2026: **fundação e leitor executivo opt-in implementados; plano integral
-ainda em andamento**. Não equivale a promoção da console inteira nem a aceite
+Estado em 02/12/2026: **fundação, executivo e seis famílias de navegação/discovery opt-in implementadas; plano integral
+ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
+somente ao executivo. Não equivale a promoção da console inteira nem a aceite
 na VM. O plano central é
 [plan-console-persisted-read-models.md](../operacional/plan/plan-console-persisted-read-models.md).
 
@@ -14,13 +15,13 @@ ativo, SSE e preferência de atualização; não multiplicar cálculo por navega
 | Painel / entrada | Leitura atual / risco | Destino / situação desta entrega |
 | --- | --- | --- |
 | Projetos, `/api/migration-projects?selector=true` | Metadados pequenos, sem inventário | Já independente de totais; manter leitura indexada pequena |
-| Projetos, lista completa, `/summary` e métricas | `migration_project_completion_evidence`, `objects` e tarefas; custos opcionais por wave | Projeção de projeto e estados derivados; **pendente** |
-| Sources, `/api/sources`, inclusive compacto | `EXISTS` de inventário/tarefas, histórico de pipelines; modo completo agrega objetos | Catálogo persistido com totais/flags; **pendente** |
+| Projetos, lista completa, `/summary` e métricas | `migration_project_completion_evidence`, `objects` e tarefas; custos opcionais por wave | Catálogo e resumo sem custos em shadow/opt-in; custos continuam pendentes |
+| Sources, `/api/sources`, inclusive compacto | `EXISTS` de inventário/tarefas, histórico de pipelines; modo completo agrega objetos | Catálogo completo persistido, com totais/flags; shadow/opt-in |
 | Resumo executivo e CSV atual | `GROUP BY` de objetos atuais; ETag só evita envio, não primeiro cálculo | Snapshot coerente de source/projeto; **piloto opt-in**, formato CSV antigo preservado |
-| Source, `/summary` normal | Agregação por estado/classe/revisão; cache 5s pode repetir varredura | Células incrementais e metadados; **pendente** |
-| Source, `/summary?operational=true` | Checkpoints pequenos, mas `MAX` de discovery_changes e última execução | Projeção de geração/discovery, sem recalcular no GET; **pendente** |
+| Source, `/summary` normal | Agregação por estado/classe/revisão; cache 5s pode repetir varredura | Resposta completa calculada das células/fatos; shadow/opt-in |
+| Source, `/summary?operational=true` | Checkpoints pequenos, mas `MAX` de discovery_changes e última execução | Sob flag da source recebe o resumo completo persistido; sem flag mantém comportamento anterior |
 | Waves, `/waves/heads` | Lista pequena de metadados, sem totais | Preservar navegação/ações; futura paginação indexada |
-| Waves, `/waves`, inclusive agregadas por projeto | `DISTINCT`, `COUNT/SUM/MIN/MAX` sobre objetos/fila e calibração histórica | Projeções por wave/timing, sem remover métricas/ações; **pendente** |
+| Waves, `/waves`, inclusive agregadas por projeto | `DISTINCT`, `COUNT/SUM/MIN/MAX` sobre objetos/fila e calibração histórica | Resposta completa por source, timing/calibração de fatos; shadow/opt-in, agregador de projeto reutiliza esse leitor |
 | Queue, `/api/transfer-queue` detalhado | Fila agrupada, totais/tempos por wave, workers e histórico | Projeção rica e detalhes limitados indexados; **pendente**, não substituir por tabela reduzida |
 | Queue, variante operacional | Conta leases por wave; informações incompletas | Não usar como substituto funcional da fila detalhada |
 | Status/atividade, `/api/operations`, `/metrics` | Totais globais, janelas móveis, taxas e estados agregados de objetos/tarefas | Contadores e amostras temporais persistidos; **pendente** |
@@ -92,8 +93,8 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
   JSON incompatível: retorna indisponibilidade explícita, sem interpretar a
   versão desconhecida nem cair no cálculo legado. Metadados públicos não incluem
   uma idade variável a cada segundo, preservando a estabilidade do ETag.
-- `console_read_routes`: troca de leitor explícita por painel/projeto. Apenas
-  resumo executivo implementado por enquanto. Um snapshot ausente após promoção
+- `console_read_routes`: troca de leitor explícita por painel/escopo. Executivo,
+  catálogos, source-summary, project-summary sem custos e waves disponíveis opt-in. Um snapshot ausente após promoção
   responde 503/Retry-After; não volta silenciosamente à consulta pesada antiga.
 - Cobertura OCI gerencial = TRANSFERRED + VERIFIED + PRESENT_IN_DESTINATION
   dos membros da última geração completa, sem dupla soma de cópia e adoção.
@@ -152,6 +153,83 @@ mantém seu formato, mas consome os mesmos valores gerenciais publicados.
 Gerações retiradas são limpas por IDs em lotes, sem DELETE/cascade do inventário
 inteiro. A retenção histórica de snapshots completos ainda pertence ao plano.
 
+## Navegação compartilhada — schema 22
+
+A migração instala também captura nos metadados de regiões AWS, scheduler de
+projeto e snapshots de recuperação de wave. Assim, mudanças nesses campos não
+dependem de outra alteração no inventário para invalidar o catálogo. Mantém OFF
+em instalação OFF e preserva captura ativa em instalação já habilitada. Esses
+triggers novos exigem a janela de DDL, mas não varrem nem alteram o inventário.
+
+As respostas públicas são serializadas no consolidador e publicadas em
+`console_read_snapshots` com scope `ui/<família>`. Os serializadores atuais
+continuam definindo campos/status/ações. A sessão de construção substitui suas
+consultas de inventário por células e fatos incrementais; uma guarda faz falhar
+qualquer ramo esquecido que tente ler `objects`/`transfer_queue_items` ou escrever
+domínio. Os comandos não entram nessa sessão: continuam validando o estado real.
+
+`console_read_facts` mantém ownership, estado e marcos UTC por entidade pertinente, com
+índices derivados para extremos e registros recentes. `console_read_facts_bootstrap`
+atualiza ledgers anteriores por páginas/IDs e pela mesma outbox; aguarda o ack
+da página antes de declarar a atualização concluída. Nenhuma dessas tabelas é
+preenchida na migração/startup. O custo é O(entidades capturadas), com índices
+adicionais: medir bytes/entidade, WAL e interferência no piloto antes da expansão.
+O índice temporal é esparso: objetos descobertos sem nenhum marco conhecido e
+fora de transferência não geram uma linha vazia; seus totais permanecem nas
+células. Upsert de fatos usa parâmetros em lote, sem recompilar milhares de
+binds individuais em cada unidade.
+Os índices parciais de timestamps só recebem entidades com o marco conhecido.
+
+`console_read_panel_jobs` coalesce invalidações, preservando a idade original e
+o recuo em erro. Uma unidade processa no máximo um painel elegível, além da
+outbox/geração dentro do teto compartilhado. A publicação fica em savepoint:
+uma falha preserva o snapshot anterior e aplica recuo de 5–300s, sem impedir o
+ack de outras mudanças. Persiste apenas classe do erro, nunca SQL, PAR ou texto
+da exceção. O diagnóstico ADMIN/CLI expõe amostras limitadas desses trabalhos.
+O teto de entidades não é um limite de quantidade de queries: um catálogo lê
+os metadados das sources/projetos. Ainda medir fan-out/tempo do catálogo antes
+de promover todo o tenant; o orçamento temporal continua suave.
+
+Extremos de restore/transferência vêm de seeks indexados, não de `MIN/MAX` no
+inventário. Expiração é revisitada em lotes, mesmo sem nova escrita do domínio.
+O leitor sinaliza `TIMING_LAG` se essa revisão estiver atrasada; `PANEL_LAG` ou
+`PANEL_BUILD_ERROR` preservam e identificam a resposta anterior. Relógio de
+referência é local ao contexto da construção/validação, sem mudar o relógio dos
+workers nem o prazo real de restore.
+
+Famílias administrativas disponíveis:
+
+| Família | `--scope-id` | Conteúdo |
+| --- | --- | --- |
+| `sources` | 0 | Catálogo completo, inclusive flags de rota/execução e pipelines |
+| `projects` | 0 | Catálogo completo, conclusão e scheduler |
+| `source-summary` | ID da source | Inventário operacional, classes, estados, discovery e alterações |
+| `project-summary` | ID do projeto | Métricas e conclusão, **sem custos** |
+| `waves` | ID da source | Lista completa de waves, totais, timing, calibração e permissões de ação |
+
+Nenhuma flag é habilitada na instalação. Para as três famílias por entidade,
+a promoção é isolada pelo ID; catálogos são globais e exigem validação de toda
+sua abrangência. Falta no snapshot habilitado é 503, nunca fallback pesado.
+Os cálculos de custo e a variante `include_costs=true` **não estão prontos**:
+sob flag `project-summary`, essa variante responde indisponibilidade explícita,
+não executa o cálculo antigo. Não promover esse painel em produção antes da
+conclusão da cobertura de variantes e da indicação visual de idade nos painéis.
+
+Somente em janela aprovada, exemplos de administração **não executados na VM**:
+
+```sh
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py validate-panel --panel waves --scope-id 123 --confirm
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py promote-panel --panel waves --scope-id 123 --confirm
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py demote-panel --panel waves --scope-id 123 --confirm
+```
+
+`validate-panel` compara com o serializador legado em snapshot consistente e na
+mesma referência temporal. É uma varredura administrativa deliberada (timeout
+por instrução 30s e sem paralelismo), nunca chamada por um GET. Não modifica o
+domínio nem recalcula a projeção. `promote-panel` exige comparação sem divergência,
+baseline/fatos prontos, nenhuma mudança pendente e painel sem trabalho/erro.
+`demote-panel` retira a flag, sem apagar snapshots/captura/backlog.
+
 ## Processo e manutenção
 
 Uma lane em thread do `raikou-shin` usa conexão própria; não depende de sessão
@@ -166,7 +244,7 @@ da exceção, nunca SQL com parâmetros ou mensagem contendo segredos.
 ## Runbook do piloto — executar somente em janela aprovada
 
 Nada abaixo foi executado na VM. Não substituir o procedimento de manutenção,
-backup, instalação e saúde do runtime. As migrações 20/21 são aditivas e instalam a
+backup, instalação e saúde do runtime. As migrações 20/21/22 são aditivas e instalam a
 fundação OFF; não inicia backfill no startup. Schema aditivo não implica custo
 de DDL nulo: programar janela sem escritores para instalar triggers.
 
@@ -251,6 +329,29 @@ source preserva a geração ativa. Reconstrução integral dos demais modelos,
 reconciliação abrangente e retenção adicional ainda pertencem à continuação F1–F4.
 
 ## Evidências locais e limites
+
+Schema 22, continuação da navegação: comparação integral de campos com o legado
+nos contratos de navegação, incluindo revisão histórica, restore, tarefas, alterações
+de discovery e rollback por escopo. Leitores habilitados não fazem escrita nem
+consultam inventário/backlog/histórico; ausência/incompatibilidade não retorna
+zero nem fallback. Verificadas também falha isolada, recuo, expiração sem nova
+escrita, remoção de marcos e atualização de ledgers/painéis anteriores em lotes.
+Regressão integrada dessa etapa: **866 aprovados, um teste de escala executado
+separadamente**, em 1196,28s, PostgreSQL/Chromium habilitados; quatro avisos
+FastAPI preexistentes. A proteção adicional de source removida passou nos dois
+casos focados. Na continuação, discovery mantém o contrato completo, checkpoint,
+ETA, isolamento de projeto e foco em job histórico; lê no máximo vinte entradas
+por source, sem carregar todo o histórico. A suíte dos painéis passou com
+**30 testes em 69,26s**, incluindo esses casos novos; não é outra execução da
+regressão completa. A fila de discovery usa snapshot global ou por projeto;
+um foco fora da janela é detalhe por PK com histórico indexado e limitado.
+O ensaio separado de 100 mil objetos passou em **154,51s para o teste inteiro**
+(fixture, construção e leitores), com dez leitores sem consulta ao inventário.
+Não mede uma geração gerencial completa de 100 mil objetos nem é baseline da VM.
+Na investigação de custo foram mantidos os timeouts: leitura/ack por IDs agrupados
+por tipo evita grande expressão de pares; upserts reutilizam SQL preparado e o
+índice temporal é esparso. Não comparar esse tempo total diretamente ao tempo
+isolado de bootstrap dos ensaios anteriores.
 
 Entrega schema 21/contrato 2: **842 testes aprovados, nenhum ignorado**, em
 497,56s, PostgreSQL/Chromium habilitados; quatro avisos FastAPI preexistentes.

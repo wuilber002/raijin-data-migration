@@ -2,9 +2,14 @@
 
 **Criado em:** 01/12/2026.
 
-**Status:** EM IMPLEMENTAÇÃO — fundação incremental e piloto executivo opt-in em validação local; promoção na VM e plano integral ainda pendentes.
+**Status:** EM IMPLEMENTAÇÃO — fundação incremental, executivo e navegação opt-in em validação local; demais painéis e promoção na VM ainda pendentes.
 
 **Rodada atual:** R01/D01 aprovada — último inventário completo e parcial separado; piloto em projeto pequeno concluído. F1 em andamento, sem janela de produção autorizada.
+
+**Abrangência confirmada em 02/12/2026:** aplicar à ferramenta inteira. O executivo
+é o primeiro consumidor, não o limite da entrega. Catálogos, fila rica, status,
+métricas, gráficos, relatórios, custos/previsões e exportações permanecem no escopo.
+Isso não transforma autorização de implementação local em promoção global da VM.
 
 **Sequenciamento planejado em 02/12/2026:** implementar e aceitar este plano
 antes da [automação do resumo executivo](plan-executive-summary-export-automation.md),
@@ -465,7 +470,47 @@ Para novas entregas registrar também: commit, testes, métricas, implantação
 pendente/concluída, validação na VM e divergências conhecidas. Não marcar como
 validado apenas porque o código foi enviado à `main`.
 
-**Próxima ação:** delimitar a carga/captura ao projeto pequeno antes do piloto e prosseguir
+### Continuidade — abrangência integral e navegação (schema 22)
+
+- Pedido recebido: “vamos aplicar o plano a ferramenta toda”. Preservado o
+  sequenciamento: primeiro este plano integral; automação/PAR só depois de F5.
+- Acrescentados fatos indexados derivados e fila persistida/coalescida de painéis.
+  Catálogos de projetos/sources, resumo operacional da source, resumo sem custos
+  do projeto e lista completa de waves passam a ter leitores opt-in de snapshots.
+  Agregação por projeto reutiliza o leitor de waves por source.
+- Reutilizados os serializadores, substituindo as consultas de inventário pelos
+  mesmos contadores incrementais. Não removidos controles, flags/permissões,
+  timing ou métricas para obter resposta mais rápida. Comandos continuam reais.
+- Builders rejeitam acesso ao inventário/backlog e escrita de domínio. Trabalho
+  em erro preserva o snapshot anterior, faz recuo e não impede o ack da outbox.
+  Fatos antigos são atualizados via páginas/IDs e a mesma captura, fora do GET.
+  Expiração é revisitada com orçamento; atraso/erro fica explícito no contrato.
+- CLI permite comparação administrativa e promoção/reversão por painel/escopo.
+  Comparação pode ler inventário legado de propósito, somente na janela aprovada;
+  não é fallback da tela, não corrige/reseta domínio nem ativa automaticamente.
+- Permanecem **pendentes**: fila rica, status/métricas e séries, relatórios finais,
+  custos e suas variantes, jobs de exportação grande, indicação visual de idade
+  nos novos leitores e carga limitada ao piloto. Não considerar F1–F5 concluídas
+  nem promover a ferramenta inteira com esta fatia. Nenhuma VM/cloud acessada.
+- Ensaio local separado de 100 mil objetos aprovado: 154,51s para o teste todo,
+  incluindo fixture/construção e dez leitores sem consultar inventário/backlog.
+  Não é tempo isolado do bootstrap, p95 da VM ou geração completa de 100 mil.
+  Mantidos timeouts; reduzidos binds repetidos nas leituras/acks e upserts e
+  evitadas linhas temporais vazias para inventário intocado. Evidência da
+  regressão integrada: 866 aprovados/1 ensaio de escala separado, 1196,28s,
+  PostgreSQL/Chromium habilitados; quatro avisos FastAPI preexistentes. A guarda
+  adicional contra source removida teve dois casos focados aprovados.
+- Continuação: fila de discovery global/por projeto com snapshots, checkpoints e
+  ETA preservados; foco em job histórico por PK, histórico limitado a vinte
+  entradas por source. Não varre mais todo o histórico para depois cortá-lo.
+  Suíte de painéis: 30 aprovados/69,26s; regressão legada selecionada anterior:
+  32 aprovados/88,86s. A próxima regressão integrada deve incluir a continuação.
+- Instrução operacional recebida: concluir toda a implementação antes de
+  recomendar atualizar o Raijin. Validação visual de UX e análise de logs serão
+  feitas depois da atualização combinada. Publicar código intermediário na
+  main não significa que a ferramenta inteira esteja pronta para atualização.
+
+**Próxima ação:** concluir os consumidores restantes e delimitar a carga/captura ao projeto pequeno antes do piloto; prosseguir
 com os demais contratos/leitores da matriz F1–F5,
 preservando a fila rica; não ativar backfill/promoção na
 VM sem janela. O primeiro plano e sua tarefa continuam abertos. A automação está

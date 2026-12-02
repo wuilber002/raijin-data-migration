@@ -41,7 +41,7 @@ import qrcode
 from qrcode.image.svg import SvgPathImage
 from pathlib import Path
 from app.read_pressure import BoundedReadCache, ReadSaturated
-from app import maintenance, console_read_models
+from app import maintenance, console_read_models, console_read_panels
 from app.maintenance_routes import MaintenanceRoute
 from app.aws_call_audit import audited_session
 from cryptography.fernet import Fernet, InvalidToken
@@ -120,7 +120,7 @@ CONSOLE_LOGIN_ATTEMPT_RETENTION_DAYS = 30
 
 
 def utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return console_read_panels.reference_time() or datetime.now(timezone.utc)
 
 
 def utc_timestamp(value: datetime) -> datetime:
@@ -1892,6 +1892,10 @@ def identity_destination_bucket_conflicts(session: Session, destination_bucket: 
 
 def source_route_is_locked(session: Session, source_id: int) -> bool:
     """A project route is immutable once inventory or any wave exists."""
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        return bool(projection.totals("source", source_id, all_revisions=True)["objects"] or
+                    session.scalar(select(Wave.id).where(Wave.source_id == source_id).limit(1)))
     return bool(
         session.scalar(select(Wave.id).where(Wave.source_id == source_id).limit(1))
         or session.scalar(select(ObjectRecord.id).where(ObjectRecord.source_id == source_id).limit(1))
@@ -8040,6 +8044,9 @@ def operational_alerts(session: Session = Depends(get_session)) -> dict:
 
 def restore_timing(session: Session, wave_id: int) -> dict:
     """Summarize durable per-object S3 restore timestamps and availability."""
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        return projection.timing(wave_id)
     (requested_at, first_available_at, last_available_at, earliest_expiry_at,
      latest_expiry_at, expired_objects, requested_objects, available_objects) = session.execute(
         select(
@@ -10710,35 +10717,47 @@ def migration_project_completion_evidence(session: Session, project: MigrationPr
     normal OCI delivery-integrity path.  This remains a read model: no source,
     wave, object or audit record is mutated while reporting it.
     """
+    projection = console_read_panels.current(session)
     sources = sources if sources is not None else list(session.scalars(select(Source).where(
         Source.migration_project_id == project.id
     ).order_by(Source.id)))
     source_ids = [source.id for source in sources]
     totals: dict[int, tuple[int, int, int, int, int]] = {}
     successful_discovery_source_ids: set[int] = set()
-    if source_ids:
-        successful_discovery_source_ids = set(session.scalars(select(DiscoveryJob.source_id).where(
-            DiscoveryJob.source_id.in_(source_ids),
-            DiscoveryJob.state == TaskState.SUCCEEDED,
-        ).distinct()))
-        for source_id, count, transferred, verified, accepted, failed in session.execute(select(
-            ObjectRecord.source_id,
-            func.count(ObjectRecord.id),
-            func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.VERIFIED, 1), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.delivery_integrity_status == "OCI_ACCEPTED", 1), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, 1), else_=0)), 0),
-        ).where(
-            ObjectRecord.source_id.in_(source_ids), ObjectRecord.is_current_revision.is_(True)
-        ).group_by(ObjectRecord.source_id)):
-            totals[int(source_id)] = tuple(int(value or 0) for value in (
-                count, transferred, verified, accepted, failed
-            ))
-    pending_audits = set(session.scalars(select(Wave.source_id).join(Task).where(
-        Wave.source_id.in_(source_ids) if source_ids else False,
-        Task.kind == "VERIFY_INTEGRITY",
-        Task.state.in_([TaskState.READY, TaskState.RUNNING]),
-    ))) if source_ids else set()
+    if projection is not None:
+        for identity in source_ids:
+            values = projection.totals("source", identity)
+            totals[identity] = tuple(values[key] for key in (
+                "objects", "transferred_objects", "verified_objects", "delivery_accepted_objects", "failed_objects"))
+            if any(state == "SUCCEEDED" and counts.get("objects") for state, _kind, counts in projection.metadata(identity, "discovery_jobs")):
+                successful_discovery_source_ids.add(identity)
+        pending_audits = {identity for identity in source_ids if any(
+            state in {"READY", "RUNNING"} and kind == "VERIFY_INTEGRITY" and counts.get("objects")
+            for state, kind, counts in projection.metadata(identity, "tasks"))}
+    else:
+        if source_ids:
+            successful_discovery_source_ids = set(session.scalars(select(DiscoveryJob.source_id).where(
+                DiscoveryJob.source_id.in_(source_ids),
+                DiscoveryJob.state == TaskState.SUCCEEDED,
+            ).distinct()))
+            for source_id, count, transferred, verified, accepted, failed in session.execute(select(
+                ObjectRecord.source_id,
+                func.count(ObjectRecord.id),
+                func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.VERIFIED, 1), else_=0)), 0),
+                func.coalesce(func.sum(case((ObjectRecord.delivery_integrity_status == "OCI_ACCEPTED", 1), else_=0)), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, 1), else_=0)), 0),
+            ).where(
+                ObjectRecord.source_id.in_(source_ids), ObjectRecord.is_current_revision.is_(True)
+            ).group_by(ObjectRecord.source_id)):
+                totals[int(source_id)] = tuple(int(value or 0) for value in (
+                    count, transferred, verified, accepted, failed
+                ))
+        pending_audits = set(session.scalars(select(Wave.source_id).join(Task).where(
+            Wave.source_id.in_(source_ids) if source_ids else False,
+            Task.kind == "VERIFY_INTEGRITY",
+            Task.state.in_([TaskState.READY, TaskState.RUNNING]),
+        ))) if source_ids else set()
     entries: list[dict] = []
     for source in sources:
         count, transferred, verified, accepted, failed = totals.get(source.id, (0, 0, 0, 0, 0))
@@ -10839,6 +10858,7 @@ def migration_project_summary(session: Session, project: MigrationProject) -> di
 def migration_project_metrics(session: Session, project: MigrationProject,
                               *, include_costs: bool = False) -> dict:
     """Aggregate project evidence without changing source/wave ownership."""
+    projection = console_read_panels.current(session)
     sources = list(session.scalars(select(Source).where(
         Source.migration_project_id == project.id
     ).order_by(Source.id)))
@@ -10848,16 +10868,19 @@ def migration_project_metrics(session: Session, project: MigrationProject,
                      "failed_objects": 0}
     classes: dict[str, dict[str, int]] = {}
     if source_ids:
-        rows = session.execute(select(
-            ObjectRecord.storage_class,
-            func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), ObjectRecord.size_bytes), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.VERIFIED, 1), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, 1), else_=0)), 0),
-        ).where(
-            ObjectRecord.source_id.in_(source_ids), ObjectRecord.is_current_revision.is_(True)
-        ).group_by(ObjectRecord.storage_class)).all()
+        if projection is not None:
+            rows = projection.project_inventory(source_ids)
+        else:
+            rows = session.execute(select(
+                ObjectRecord.storage_class,
+                func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), ObjectRecord.size_bytes), else_=0)), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.VERIFIED, 1), else_=0)), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, 1), else_=0)), 0),
+            ).where(
+                ObjectRecord.source_id.in_(source_ids), ObjectRecord.is_current_revision.is_(True)
+            ).group_by(ObjectRecord.storage_class)).all()
         for storage_class, count, size, transferred, transferred_bytes, verified, failed in rows:
             label = str(storage_class or "UNKNOWN")
             classes[label] = {"objects": int(count or 0), "bytes": int(size or 0)}
@@ -10967,6 +10990,10 @@ def source_cached_inventory_count(source: Source) -> int | None:
 @app.get("/api/migration-projects")
 def list_migration_projects(selector: bool = False,
                             session: Session = Depends(get_session)) -> list[dict]:
+    persisted = console_read_panels.read(session, "projects")
+    if persisted is not None:
+        items = persisted["items"]
+        return [{key: item[key] for key in ("id", "name", "status", "archived_at")} for item in items] if selector else items
     projects = list(session.scalars(select(MigrationProject).order_by(MigrationProject.id)))
     if selector:
         # The picker must not scan every current ObjectRecord just to list a
@@ -10981,6 +11008,11 @@ def list_migration_projects(selector: bool = False,
 def migration_project_report(project_id: int, include_costs: bool = False, operational: bool = False,
                              session: Session = Depends(get_session)) -> dict:
     project = migration_project_or_404(session, project_id)
+    persisted = console_read_panels.read(session, "project-summary", project_id)
+    if persisted is not None:
+        if include_costs and "cost" not in persisted:
+            raise HTTPException(status_code=503, detail="Custos persistidos ainda em preparação.", headers={"Retry-After": "5"})
+        return persisted
     if operational:
         return migration_project_operational_summary(session, project)
     bound_operational_read(session)
@@ -12590,6 +12622,10 @@ def remove_source_from_migration_project(project_id: int, source_id: int,
 @app.get("/api/sources")
 def list_sources(session: Session = Depends(get_session),
                  compact: bool = Query(default=False)) -> list[dict]:
+    persisted = console_read_panels.read(session, "sources")
+    if persisted is not None:
+        return persisted["items"]
+    projection = console_read_panels.current(session)
     # Deactivated sources remain selectable so their inventory, waves and
     # audit trail can still be consulted.  Execution paths continue to use
     # ``archived_at IS NULL`` as the backward-compatible active predicate.
@@ -12633,47 +12669,75 @@ def list_sources(session: Session = Depends(get_session),
         ObjectState.DISCOVERED, ObjectState.PRESENT_IN_DESTINATION,
         ObjectState.WAVE_ASSIGNED,
     }]
-    source_flags = {source_id: (bool(has_objects), bool(claimed_task),
-                                bool(submitted_batch), bool(progressed_object))
-                    for source_id, has_objects, claimed_task, submitted_batch, progressed_object
-                    in session.execute(select(
-                        Source.id,
-                        select(ObjectRecord.id).where(ObjectRecord.source_id == Source.id).limit(1).exists(),
-                        select(Task.id).join(Wave).where(
-                            Wave.source_id == Source.id, Task.attempts > 0).limit(1).exists(),
-                        select(Wave.id).where(
-                            Wave.source_id == Source.id, Wave.batch_job_id.is_not(None)).limit(1).exists(),
-                        select(ObjectRecord.id).where(
-                            ObjectRecord.source_id == Source.id,
-                            ObjectRecord.state.in_(progressed_states)).limit(1).exists(),
-                    ).where(Source.id.in_(source_ids)))} if source_ids else {}
+    if projection is not None:
+        source_flags = {}
+        for source in sources:
+            totals = projection.totals("source", source.id, all_revisions=True)
+            attempted = any(values.get("attempted", 0) for _state, _kind, values in projection.metadata(source.id, "tasks"))
+            progressed = any(state not in {"DISCOVERED", "PRESENT_IN_DESTINATION", "WAVE_ASSIGNED"}
+                             for _tier, state, _current, count, _bytes, _accepted in projection.source_rows(source.id) if count)
+            source_flags[source.id] = (bool(totals["objects"]), attempted,
+                bool(session.scalar(select(Wave.id).where(Wave.source_id==source.id, Wave.batch_job_id.is_not(None)).limit(1))), progressed)
+    else:
+        source_flags = {source_id: (bool(has_objects), bool(claimed_task),
+                                    bool(submitted_batch), bool(progressed_object))
+                        for source_id, has_objects, claimed_task, submitted_batch, progressed_object
+                        in session.execute(select(
+                            Source.id,
+                            select(ObjectRecord.id).where(ObjectRecord.source_id == Source.id).limit(1).exists(),
+                            select(Task.id).join(Wave).where(
+                                Wave.source_id == Source.id, Task.attempts > 0).limit(1).exists(),
+                            select(Wave.id).where(
+                                Wave.source_id == Source.id, Wave.batch_job_id.is_not(None)).limit(1).exists(),
+                            select(ObjectRecord.id).where(
+                                ObjectRecord.source_id == Source.id,
+                                ObjectRecord.state.in_(progressed_states)).limit(1).exists(),
+                        ).where(Source.id.in_(source_ids)))} if source_ids else {}
     latest_pipeline_by_source: dict[int, DynamicPipelineRun] = {}
     active_continuous_pipeline_by_source: dict[int, DynamicPipelineRun] = {}
-    if source_ids:
-        for run in session.scalars(
-            select(DynamicPipelineRun)
-            .where(DynamicPipelineRun.source_id.in_(source_ids))
-            .order_by(DynamicPipelineRun.source_id, DynamicPipelineRun.id.desc())
-        ):
-            latest_pipeline_by_source.setdefault(run.source_id, run)
-            if run.scheduled_restores and run.status not in {"COMPLETED", "HISTORICAL"}:
-                active_continuous_pipeline_by_source.setdefault(run.source_id, run)
+    if projection is not None:
+        for source in sources:
+            latest = projection.latest(DynamicPipelineRun, "dynamic_pipeline_runs", source.id)
+            if latest:
+                latest_pipeline_by_source[source.id] = latest
+            active = projection.latest(DynamicPipelineRun, "dynamic_pipeline_runs", source.id,
+                scheduled=True, exclude_states=("COMPLETED", "HISTORICAL"))
+            if active:
+                active_continuous_pipeline_by_source[source.id] = active
+    else:
+        if source_ids:
+            for run in session.scalars(
+                select(DynamicPipelineRun)
+                .where(DynamicPipelineRun.source_id.in_(source_ids))
+                .order_by(DynamicPipelineRun.source_id, DynamicPipelineRun.id.desc())
+            ):
+                latest_pipeline_by_source.setdefault(run.source_id, run)
+                if run.scheduled_restores and run.status not in {"COMPLETED", "HISTORICAL"}:
+                    active_continuous_pipeline_by_source.setdefault(run.source_id, run)
     # The source combobox is refreshed often. On a multi-million-object
     # discovery, aggregating every ObjectRecord here can monopolize Postgres
     # and make navigation itself time out. The compact view relies on
     # source/wave state; the selected source still gets exact totals from
     # /summary.
-    total_rows = [] if compact_mode else (session.execute(
-        select(ObjectRecord.source_id, func.count(ObjectRecord.id),
-               func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.VERIFIED, 1), else_=0)), 0),
-               func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
-               func.coalesce(func.sum(case((ObjectRecord.delivery_integrity_status == "OCI_ACCEPTED", 1), else_=0)), 0),
-               # Rediscovery retains historical revisions.  The selector must
-               # show the same current-inventory size shown in the source
-               # summary, without issuing one summary request per source.
-               func.coalesce(func.sum(case((ObjectRecord.is_current_revision.is_(True), ObjectRecord.size_bytes), else_=0)), 0))
-        .where(ObjectRecord.source_id.in_([s.id for s in sources])).group_by(ObjectRecord.source_id)
-    ).all() if sources else [])
+    if projection is not None:
+        total_rows = []
+        for source in sources:
+            all_values = projection.totals("source", source.id, all_revisions=True)
+            current_values = projection.totals("source", source.id)
+            total_rows.append((source.id, all_values["objects"], all_values["verified_objects"],
+                all_values["transferred_objects"], all_values["delivery_accepted_objects"], current_values["bytes"]))
+    else:
+        total_rows = [] if compact_mode else (session.execute(
+            select(ObjectRecord.source_id, func.count(ObjectRecord.id),
+                   func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.VERIFIED, 1), else_=0)), 0),
+                   func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
+                   func.coalesce(func.sum(case((ObjectRecord.delivery_integrity_status == "OCI_ACCEPTED", 1), else_=0)), 0),
+                   # Rediscovery retains historical revisions.  The selector must
+                   # show the same current-inventory size shown in the source
+                   # summary, without issuing one summary request per source.
+                   func.coalesce(func.sum(case((ObjectRecord.is_current_revision.is_(True), ObjectRecord.size_bytes), else_=0)), 0))
+            .where(ObjectRecord.source_id.in_([s.id for s in sources])).group_by(ObjectRecord.source_id)
+        ).all() if sources else [])
     totals = {source_id: (int(total), int(verified), int(transferred), int(delivery_verified), int(inventory_bytes))
               for source_id, total, verified, transferred, delivery_verified, inventory_bytes in total_rows}
 
@@ -12753,7 +12817,7 @@ def list_sources(session: Session = Depends(get_session),
              "aws_bucket_region": s.aws_bucket_region,
              "aws_connection_id": s.aws_connection_id,
              "aws_connection_region_id": s.aws_connection_region_id,
-             "s3_transfer_endpoint_mode": source_s3_transfer_endpoint_mode(s),
+             "s3_transfer_endpoint_mode": source_s3_transfer_endpoint_mode(s) if s.aws_connection_id is not None else "UNCONFIGURED",
              "business_priority": int(s.business_priority or 999),
              "aws_connection_label": (s.aws_connection.label if s.aws_connection else
                                       ("Observed timeline backend" if False else "Unassigned AWS connection")),
@@ -13514,6 +13578,9 @@ _source_summary_reads = BoundedReadCache[dict](ttl_seconds=5, max_concurrent=1)
 @app.get("/api/sources/{source_id}/summary")
 def source_summary(source_id: int, session: Session = Depends(get_session),
                    operational: bool = False) -> dict:
+    persisted = console_read_panels.read(session, "source-summary", source_id)
+    if persisted is not None:
+        return persisted
     if operational:
         source = source_or_404(session, source_id)
         storage_class_sizes = json.loads(source.discovery_storage_classes_json or "[]")
@@ -13545,7 +13612,7 @@ def source_summary(source_id: int, session: Session = Depends(get_session),
                 "found_bytes": source.destination_found_bytes,
                 "current_for_modified_changes": bool(
                     newest_pending_change and source.destination_validation_at
-                    and source.destination_validation_at >= newest_pending_change
+                    and utc_timestamp(source.destination_validation_at) >= utc_timestamp(newest_pending_change)
                 ),
             },
             "pipeline": {"status": pipeline.status if pipeline else "NOT_STARTED",
@@ -13575,21 +13642,25 @@ def source_summary(source_id: int, session: Session = Depends(get_session),
 
 def _calculate_source_summary(source_id: int, session: Session) -> dict:
     source = source_or_404(session, source_id)
+    projection = console_read_panels.current(session)
     # One source-scoped aggregate replaces four independent multi-million-row
     # scans. Historical revisions still contribute to delivery_verified, as
     # they did before, while inventory totals include only current revisions.
-    rows = session.execute(select(
-        ObjectRecord.storage_class,
-        ObjectRecord.state,
-        ObjectRecord.is_current_revision,
-        func.count(ObjectRecord.id),
-        func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
-        func.coalesce(func.sum(case(
-            (ObjectRecord.delivery_integrity_status == "OCI_ACCEPTED", 1), else_=0
-        )), 0),
-    ).where(ObjectRecord.source_id == source_id).group_by(
-        ObjectRecord.storage_class, ObjectRecord.state, ObjectRecord.is_current_revision
-    )).all()
+    if projection is not None:
+        rows = projection.source_rows(source_id)
+    else:
+        rows = session.execute(select(
+            ObjectRecord.storage_class,
+            ObjectRecord.state,
+            ObjectRecord.is_current_revision,
+            func.count(ObjectRecord.id),
+            func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
+            func.coalesce(func.sum(case(
+                (ObjectRecord.delivery_integrity_status == "OCI_ACCEPTED", 1), else_=0
+            )), 0),
+        ).where(ObjectRecord.source_id == source_id).group_by(
+            ObjectRecord.storage_class, ObjectRecord.state, ObjectRecord.is_current_revision
+        )).all()
     count = bytes_total = delivery_verified = 0
     class_totals: dict[str, list[int]] = {}
     states: dict[str, int] = {}
@@ -13614,7 +13685,7 @@ def _calculate_source_summary(source_id: int, session: Session) -> dict:
     # Older discoveries predate the compact-list cache. This request already
     # calculated the exact total for the selected source, so persist it here
     # without adding any background/global inventory aggregation.
-    if source.status == "DISCOVERED" and (
+    if projection is None and not session.info.get("console_projection_validation") and source.status == "DISCOVERED" and (
         source.discovery_size_bytes is None
         or source.discovery_inventory_objects is None
         or source.discovery_storage_classes_json is None
@@ -13623,18 +13694,22 @@ def _calculate_source_summary(source_id: int, session: Session) -> dict:
         source.discovery_size_bytes = int(bytes_total or 0)
         source.discovery_storage_classes_json = json.dumps(storage_class_sizes, sort_keys=True)
         session.commit()
-    change_counts = dict(session.execute(
-        select(DiscoveryChange.change_type, func.count(DiscoveryChange.id))
-        .where(DiscoveryChange.source_id == source_id).group_by(DiscoveryChange.change_type)
-    ).all())
-    newest_pending_change = session.scalar(select(func.max(DiscoveryChange.detected_at)).where(
-        DiscoveryChange.source_id == source_id, DiscoveryChange.change_type == "MODIFIED",
-        DiscoveryChange.reprocessed_object_id.is_(None)
-    ))
-    pending_modified_changes = session.scalar(select(func.count(DiscoveryChange.id)).where(
-        DiscoveryChange.source_id == source_id, DiscoveryChange.change_type == "MODIFIED",
-        DiscoveryChange.reprocessed_object_id.is_(None)
-    )) or 0
+    if projection is not None:
+        change_counts, pending_modified_changes = projection.change_counts(source_id)
+        newest_pending_change = projection.newest_change(source_id)
+    else:
+        change_counts = dict(session.execute(
+            select(DiscoveryChange.change_type, func.count(DiscoveryChange.id))
+            .where(DiscoveryChange.source_id == source_id).group_by(DiscoveryChange.change_type)
+        ).all())
+        newest_pending_change = session.scalar(select(func.max(DiscoveryChange.detected_at)).where(
+            DiscoveryChange.source_id == source_id, DiscoveryChange.change_type == "MODIFIED",
+            DiscoveryChange.reprocessed_object_id.is_(None)
+        ))
+        pending_modified_changes = session.scalar(select(func.count(DiscoveryChange.id)).where(
+            DiscoveryChange.source_id == source_id, DiscoveryChange.change_type == "MODIFIED",
+            DiscoveryChange.reprocessed_object_id.is_(None)
+        )) or 0
     # This deliberately excludes time spent waiting in the durable queue.  If a
     # discovery is currently being processed, include only its active slice.
     discovery_duration_seconds = float(source.discovery_elapsed_seconds or 0)
@@ -13643,10 +13718,13 @@ def _calculate_source_summary(source_id: int, session: Session) -> dict:
     all_transferred = (states.get(ObjectState.TRANSFERRED, 0) + states.get(ObjectState.VERIFIED, 0)) == count
     adopted = states.get(ObjectState.PRESENT_IN_DESTINATION, 0)
     migration_status = "DESTINATION_DIVERGENT" if source.destination_validation_status == "DIFFERENT" else "COMPLETED" if source.status == "DISCOVERED" and count and (source.destination_validation_status == "VALID" or states.get(ObjectState.VERIFIED, 0) == count or (all_transferred and delivery_verified == count)) else "AWAITING_INTEGRITY_VERIFICATION" if source.status == "DISCOVERED" and count and all_transferred else "IN_PROGRESS" if count else "NOT_STARTED"
-    pipeline = session.scalar(
-        select(DynamicPipelineRun).where(DynamicPipelineRun.source_id == source_id)
-        .order_by(DynamicPipelineRun.id.desc()).limit(1)
-    )
+    if projection is not None:
+        pipeline = projection.latest(DynamicPipelineRun, "dynamic_pipeline_runs", source_id)
+    else:
+        pipeline = session.scalar(
+            select(DynamicPipelineRun).where(DynamicPipelineRun.source_id == source_id)
+            .order_by(DynamicPipelineRun.id.desc()).limit(1)
+        )
     return {"source_id": source_id, "objects": count, "bytes": bytes_total,
             "storage_classes": storage_classes, "storage_class_sizes": storage_class_sizes,
             "object_states": states, "adopted_objects": adopted, "migration_status": migration_status,
@@ -13664,7 +13742,7 @@ def _calculate_source_summary(source_id: int, session: Session) -> dict:
                                        "found_objects": source.destination_found_count, "found_bytes": source.destination_found_bytes,
                                        "missing_bytes": source.destination_missing_bytes,
                                        "size_mismatch_bytes": source.destination_size_mismatch_bytes,
-                                       "current_for_modified_changes": bool(newest_pending_change and source.destination_validation_at and source.destination_validation_at >= newest_pending_change)},
+                                       "current_for_modified_changes": bool(newest_pending_change and source.destination_validation_at and utc_timestamp(source.destination_validation_at) >= utc_timestamp(newest_pending_change))},
             "discovery": {"status": source.status, "requested_at": source.discovery_requested_at,
                           "completed_at": source.discovery_completed_at, "error": source.discovery_error,
                           "inventory_health": discovery_inventory_health(source),
@@ -13988,22 +14066,47 @@ def discovery_queue(limit: int = 5, project_id: int | None = None,
     limit = min(max(limit, 1), 5)
     project = migration_project_or_404(session, project_id) if project_id is not None else None
     source_scope = Source.migration_project_id == project.id if project else True
-    latest_ids = (
-        select(DiscoveryJob.source_id.label("source_id"), func.max(DiscoveryJob.id).label("job_id"))
-        .join(Source, DiscoveryJob.source_id == Source.id)
-        .where(source_scope)
-        .group_by(DiscoveryJob.source_id)
-        .subquery()
-    )
-    rows = list(session.execute(
-        select(DiscoveryJob, Source)
-        .join(Source, DiscoveryJob.source_id == Source.id)
-        .join(latest_ids, DiscoveryJob.id == latest_ids.c.job_id)
-        .order_by(
-            case((DiscoveryJob.state == TaskState.RUNNING, 0), (DiscoveryJob.state == TaskState.READY, 1), else_=2),
-            DiscoveryJob.available_at, DiscoveryJob.id,
-        ).limit(limit)
-    ))
+    projection = console_read_panels.current(session)
+    persisted = console_read_panels.read(session, "discovery-queue", project_id or 0)
+    if persisted is not None:
+        items = persisted["items"][:limit]
+        if focus_job_id is None or any(item["id"] == focus_job_id for item in items):
+            return items
+        focused = session.execute(select(DiscoveryJob, Source)
+            .join(Source, DiscoveryJob.source_id == Source.id)
+            .where(DiscoveryJob.id == focus_job_id, source_scope)).first()
+        if focused is None:
+            return items
+        # A durable job link is a bounded metadata detail lookup, not a
+        # rebuild of the queue or a scan of the discovery history.
+        detail = discovery_queue_rows([focused], session, persisted_history=True)
+        return detail + items[:max(0, limit - 1)]
+    if projection is not None:
+        latest = []
+        for source in session.scalars(select(Source).where(source_scope)):
+            job = projection.latest(DiscoveryJob, "discovery_jobs", source.id)
+            if job is not None:
+                latest.append((job, source))
+        rank = {TaskState.RUNNING: 0, TaskState.READY: 1}
+        rows = sorted(latest, key=lambda pair: (rank.get(pair[0].state, 2),
+            utc_timestamp(pair[0].available_at), pair[0].id))[:limit]
+    else:
+        latest_ids = (
+            select(DiscoveryJob.source_id.label("source_id"), func.max(DiscoveryJob.id).label("job_id"))
+            .join(Source, DiscoveryJob.source_id == Source.id)
+            .where(source_scope)
+            .group_by(DiscoveryJob.source_id)
+            .subquery()
+        )
+        rows = list(session.execute(
+            select(DiscoveryJob, Source)
+            .join(Source, DiscoveryJob.source_id == Source.id)
+            .join(latest_ids, DiscoveryJob.id == latest_ids.c.job_id)
+            .order_by(
+                case((DiscoveryJob.state == TaskState.RUNNING, 0), (DiscoveryJob.state == TaskState.READY, 1), else_=2),
+                DiscoveryJob.available_at, DiscoveryJob.id,
+            ).limit(limit)
+        ))
     if focus_job_id is not None and not any(job.id == focus_job_id for job, _ in rows):
         focused = session.execute(
             select(DiscoveryJob, Source)
@@ -14014,16 +14117,26 @@ def discovery_queue(limit: int = 5, project_id: int | None = None,
             # Preserve the compact queue while guaranteeing that a link from
             # the permission report always lands on its own durable job.
             rows = [focused, *rows[:max(0, limit - 1)]]
+    return discovery_queue_rows(rows, session)
+
+
+def discovery_queue_rows(rows, session: Session, *, persisted_history=False) -> list[dict]:
+    """Serialize explicit job identities with at most twenty history rows each."""
     now = utcnow()
     source_ids = [source.id for _, source in rows]
     history_by_source: dict[int, list[DiscoveryJob]] = {}
-    if source_ids:
-        for historical in session.scalars(select(DiscoveryJob).where(
-            DiscoveryJob.source_id.in_(source_ids)
-        ).order_by(DiscoveryJob.source_id, DiscoveryJob.id.desc())):
-            entries = history_by_source.setdefault(int(historical.source_id), [])
-            if len(entries) < 20:
-                entries.append(historical)
+    projection = console_read_panels.current(session)
+    for source_id in set(source_ids):
+        if projection is not None or persisted_history:
+            from app import console_read_facts
+            connection = projection.connection if projection is not None else session.connection()
+            tenant = projection.tenant if projection is not None else console_read_models.state(connection)["tenant_id"]
+            identities = console_read_facts.recent(connection, tenant,
+                "discovery_jobs", "source", source_id, limit=20)
+            query = select(DiscoveryJob).where(DiscoveryJob.id.in_(identities))
+        else:
+            query = select(DiscoveryJob).where(DiscoveryJob.source_id == source_id)
+        history_by_source[source_id] = list(session.scalars(query.order_by(DiscoveryJob.id.desc()).limit(20)))
 
     def elapsed(job: DiscoveryJob, start: datetime | None = None) -> int:
         end = (now if job.state == TaskState.RUNNING or
@@ -15905,21 +16018,33 @@ def observed_restore_forecast_seconds(session: Session, source_id: int,
                                       tier: str | None) -> tuple[int, int, int]:
     """Return observed P75 milestones while retaining the service ceiling."""
     service_window = restore_service_window_seconds(tier)
-    rows = list(session.execute(select(
-        ObjectRecord.wave_id,
-        func.min(ObjectRecord.restore_requested_at),
-        func.min(ObjectRecord.restored_at),
-        func.max(ObjectRecord.restored_at),
-    ).join(Wave, Wave.id == ObjectRecord.wave_id).where(
-        ObjectRecord.source_id == source_id,
-        Wave.restore_tier == str(tier or "STANDARD").upper(),
-        Wave.status.in_([
-            "RESTORED", "TRANSFERRING", "RESTORE_DRAINING",
-            "TRANSFER_DRAINING", "COMPLETED", "VERIFIED",
-        ]),
-        ObjectRecord.restore_requested_at.is_not(None),
-        ObjectRecord.restored_at.is_not(None),
-    ).group_by(ObjectRecord.wave_id)))
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        rows = []
+        for wave in session.scalars(select(Wave).where(Wave.source_id == source_id,
+            Wave.restore_tier == str(tier or "STANDARD").upper(), Wave.status.in_([
+                "RESTORED", "TRANSFERRING", "RESTORE_DRAINING", "TRANSFER_DRAINING", "COMPLETED", "VERIFIED"]))):
+            edge = lambda name, last=False: console_read_models.facts.edge(
+                projection.connection, projection.tenant, "objects", "wave", wave.id, name, last=last)
+            requested, first, complete = edge("available_requested_at"), edge("restored_at"), edge("restored_at", True)
+            if requested and first and complete:
+                rows.append((wave.id, requested, first, complete))
+    else:
+        rows = list(session.execute(select(
+            ObjectRecord.wave_id,
+            func.min(ObjectRecord.restore_requested_at),
+            func.min(ObjectRecord.restored_at),
+            func.max(ObjectRecord.restored_at),
+        ).join(Wave, Wave.id == ObjectRecord.wave_id).where(
+            ObjectRecord.source_id == source_id,
+            Wave.restore_tier == str(tier or "STANDARD").upper(),
+            Wave.status.in_([
+                "RESTORED", "TRANSFERRING", "RESTORE_DRAINING",
+                "TRANSFER_DRAINING", "COMPLETED", "VERIFIED",
+            ]),
+            ObjectRecord.restore_requested_at.is_not(None),
+            ObjectRecord.restored_at.is_not(None),
+        ).group_by(ObjectRecord.wave_id)))
     first_samples: list[float] = []
     complete_samples: list[float] = []
     for _wave_id, requested, first, complete in rows:
@@ -17313,69 +17438,81 @@ def list_wave_heads(source_id: int, session: Session = Depends(get_session)) -> 
 @app.get("/api/sources/{source_id}/waves")
 def list_waves(source_id: int, session: Session = Depends(get_session),
                request: FastAPIRequest = None, response: Response = None) -> list[dict] | None:
+    persisted = console_read_panels.read(session, "waves", source_id)
+    if persisted is not None:
+        if response is not None:
+            response.headers["X-Raijin-Read-Version"] = str(persisted["read_model"]["version"])
+            response.headers["X-Raijin-Read-State"] = persisted["read_model"]["availability"]
+        return conditional_json_payload(persisted["items"], request, response)
+    projection = console_read_panels.current(session)
     bound_operational_read(session)
     source_or_404(session, source_id)
-    executed_wave_ids = set(session.scalars(
-        select(Task.wave_id).join(Wave).where(Wave.source_id == source_id, Task.attempts > 0)
-    ))
-    progressed_wave_ids = set(session.scalars(
-        select(ObjectRecord.wave_id).distinct().where(ObjectRecord.source_id == source_id, ObjectRecord.wave_id.is_not(None),
-                                            ObjectRecord.state != ObjectState.WAVE_ASSIGNED)
-    ))
-    # A continuous dispatcher is source-scoped; queue ownership identifies
-    # the wave whose bytes are actually being transferred.
-    transferring_wave_ids = set(session.scalars(
-        select(TransferQueueItem.wave_id).distinct().where(
-            TransferQueueItem.source_id == source_id,
-            TransferQueueItem.state == TransferQueueState.LEASED,
-        )
-    ))
-    ready_transfer_wave_ids = set(session.scalars(
-        select(TransferQueueItem.wave_id).distinct().where(
-            TransferQueueItem.source_id == source_id,
-            TransferQueueItem.state.in_([
-                TransferQueueState.AVAILABLE, TransferQueueState.READY,
-                TransferQueueState.MULTIPART_RESUME, TransferQueueState.RETRY_WAIT,
-            ]),
-        )
-    ))
-    verification_wave_ids = set(session.scalars(select(Task.wave_id).join(Wave).where(
-        Wave.source_id == source_id,
-        Task.kind == "VERIFY_WAVE",
-        Task.state.in_([TaskState.READY, TaskState.RUNNING]),
-    )))
-    rows = list(session.execute(
-        select(Wave, func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
-               func.min(ObjectRecord.transfer_started_at), func.max(ObjectRecord.transferred_at),
-               func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
-               func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), ObjectRecord.size_bytes), else_=0)), 0))
-        .outerjoin(ObjectRecord, ObjectRecord.wave_id == Wave.id)
-        .where(Wave.source_id == source_id)
-        .group_by(Wave.id)
-        .order_by(Wave.id)
-    ))
-    wave_ids = [wave.id for wave, *_ in rows]
-    timing_by_wave = {
-        wave_id: {
-            "requested_at": requested_at,
-            "first_available_at": first_available_at,
-            "last_available_at": last_available_at,
-            "earliest_expiry_at": earliest_expiry_at,
-            "restore_elapsed_seconds": max(0, int((last_available_at - requested_at).total_seconds()))
-            if requested_at and last_available_at else None,
-        }
-        for wave_id, requested_at, first_available_at, last_available_at, earliest_expiry_at in session.execute(
-            select(
-                ObjectRecord.wave_id,
-                func.min(ObjectRecord.restore_requested_at),
-                func.min(ObjectRecord.restored_at),
-                func.max(ObjectRecord.restored_at),
-                func.min(ObjectRecord.restore_expires_at),
+    if projection is not None:
+        (executed_wave_ids, progressed_wave_ids, transferring_wave_ids, ready_transfer_wave_ids,
+         verification_wave_ids, rows, timing_by_wave) = projection.wave_inputs(source_id)
+        wave_ids = [wave.id for wave, *_ in rows]
+    else:
+        executed_wave_ids = set(session.scalars(
+            select(Task.wave_id).join(Wave).where(Wave.source_id == source_id, Task.attempts > 0)
+        ))
+        progressed_wave_ids = set(session.scalars(
+            select(ObjectRecord.wave_id).distinct().where(ObjectRecord.source_id == source_id, ObjectRecord.wave_id.is_not(None),
+                                                ObjectRecord.state != ObjectState.WAVE_ASSIGNED)
+        ))
+        # A continuous dispatcher is source-scoped; queue ownership identifies
+        # the wave whose bytes are actually being transferred.
+        transferring_wave_ids = set(session.scalars(
+            select(TransferQueueItem.wave_id).distinct().where(
+                TransferQueueItem.source_id == source_id,
+                TransferQueueItem.state == TransferQueueState.LEASED,
             )
-            .where(ObjectRecord.wave_id.in_(wave_ids), ObjectRecord.restore_requested_at.is_not(None))
-            .group_by(ObjectRecord.wave_id)
-        )
-    } if wave_ids else {}
+        ))
+        ready_transfer_wave_ids = set(session.scalars(
+            select(TransferQueueItem.wave_id).distinct().where(
+                TransferQueueItem.source_id == source_id,
+                TransferQueueItem.state.in_([
+                    TransferQueueState.AVAILABLE, TransferQueueState.READY,
+                    TransferQueueState.MULTIPART_RESUME, TransferQueueState.RETRY_WAIT,
+                ]),
+            )
+        ))
+        verification_wave_ids = set(session.scalars(select(Task.wave_id).join(Wave).where(
+            Wave.source_id == source_id,
+            Task.kind == "VERIFY_WAVE",
+            Task.state.in_([TaskState.READY, TaskState.RUNNING]),
+        )))
+        rows = list(session.execute(
+            select(Wave, func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
+                   func.min(ObjectRecord.transfer_started_at), func.max(ObjectRecord.transferred_at),
+                   func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
+                   func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), ObjectRecord.size_bytes), else_=0)), 0))
+            .outerjoin(ObjectRecord, ObjectRecord.wave_id == Wave.id)
+            .where(Wave.source_id == source_id)
+            .group_by(Wave.id)
+            .order_by(Wave.id)
+        ))
+        wave_ids = [wave.id for wave, *_ in rows]
+        timing_by_wave = {
+            wave_id: {
+                "requested_at": requested_at,
+                "first_available_at": first_available_at,
+                "last_available_at": last_available_at,
+                "earliest_expiry_at": earliest_expiry_at,
+                "restore_elapsed_seconds": max(0, int((last_available_at - requested_at).total_seconds()))
+                if requested_at and last_available_at else None,
+            }
+            for wave_id, requested_at, first_available_at, last_available_at, earliest_expiry_at in session.execute(
+                select(
+                    ObjectRecord.wave_id,
+                    func.min(ObjectRecord.restore_requested_at),
+                    func.min(ObjectRecord.restored_at),
+                    func.max(ObjectRecord.restored_at),
+                    func.min(ObjectRecord.restore_expires_at),
+                )
+                .where(ObjectRecord.wave_id.in_(wave_ids), ObjectRecord.restore_requested_at.is_not(None))
+                .group_by(ObjectRecord.wave_id)
+            )
+        } if wave_ids else {}
     restore_calibration_samples = {
         tier: observed_restore_forecast_seconds(session, source_id, tier)[2]
         for tier in {str(wave.restore_tier or "STANDARD").upper() for wave, *_rest in rows}
