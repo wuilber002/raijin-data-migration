@@ -96,7 +96,7 @@ def covers_reader(connection, family, identity):
     cohort = configuration(connection)["source_ids"]
     if cohort is None:
         return True
-    if family in {"transfer-queue", "operations", "observability"}:
+    if family in {"transfer-queue", "operations", "observability", "console-security"}:
         # Drain controls count the queue's durable project_id, which may
         # deliberately differ from the source's current project. A frozen
         # source-only pilot does not capture every such cross-owner row.

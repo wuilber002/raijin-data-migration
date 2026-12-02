@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 32)
+# Console: leituras persistidas (schema 33)
 
 Estado em 02/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -27,8 +27,8 @@ ativo, SSE e preferência de atualização; não multiplicar cálculo por navega
 | Discovery, `/api/discovery-queue`, global/projeto/foco | Histórico crescente e escolha do último job por source | Snapshot de até cinco execuções; foco por PK e vinte entradas de histórico indexadas; shadow/opt-in |
 | Status/atividade, `/api/operations` | Totais globais/projeto, janelas móveis, taxas e tarefas | DTO persistido opt-in; contadores compartilhados de atividade/tarefas e índice esparso de leases, sem scan de inventário no HTTP |
 | Observabilidade, `/api/observability` | Falhas recentes, risco, janelas e taxas; antes agregava inventário/histórico | DTO completo global opt-in dos insumos compartilhados e clocks de forecast; HTTP só snapshot + disco local |
-| Prometheus, `/metrics` | Reutiliza observabilidade, mas ainda agrega histórico de autenticação | Domínio segue a promoção de observabilidade; sinais de autenticação de 15 min ainda **pendentes** |
-| Segurança ADMIN, `/api/admin/auth-security-summary` | Agrega auditoria por janela e tentativas por identidade; GROUP BY/HAVING de lockouts | Consolidar janelas/limiares anônimos sem levar identidades, tokens ou mensagens ao snapshot; **pendente** |
+| Prometheus, `/metrics` | Reutiliza observabilidade e indicadores de autenticação | Com ambas as famílias promovidas, somente snapshots + sinais locais baratos; disponibilidade/idade por família, sem agregar histórico |
+| Segurança ADMIN, `/api/admin/auth-security-summary` | Antes agregava auditoria e tentativas por identidade | Publicação privada global `console-security`, com janelas/limiares anônimos compensáveis; não muda enforcement de login/sessão/permissões |
 | Sessões ADMIN, `/api/admin/sessions/history`, `/active-sessions` | COUNT/ordenação sobre sessões históricas; expiração e revogação têm semântica própria | Contadores persistidos e páginas indexadas; autorização continua autoritativa e independente da projeção; **pendente** |
 | Operações em andamento, `/api/active-operations` | Últimos itens RUNNING e eventos, antes obtidos do histórico | Snapshot completo; índice esparso RUNNING limitado a vinte por tipo; shadow/opt-in |
 | Avisos operacionais, `/api/operational-alerts` | Última tarefa por wave, leases e cópias sem progresso | Snapshot global opt-in; contribuição compensável por wave e relógios derivados, sem varrer histórico no GET |
@@ -72,6 +72,48 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
 é justo entre scopes; um scope com mudanças pendentes não bloqueia os demais.
 
 ## Contratos e invariantes já implementados
+
+### Indicadores privados de segurança — schema 33
+
+- Captura transacional por identidade de usuário, sessão, tentativa de login e
+  evento de auditoria. Coletor lê só colunas numéricas/temporais/enum necessárias
+  por PK. Token/hash de sessão, senha, username, origem e mensagem não entram
+  na contribuição. Chave de agrupamento de tentativas é novamente derivada
+  com tenant; não reutiliza o hash original no snapshot nem em labels.
+- Contadores de janelas inclusivas de 15 min e 60s saem por relógio próprio no
+  primeiro microssegundo posterior à igualdade; sessão expira na igualdade do
+  menor prazo idle/absoluto, como a autorização original. Revogação, exclusão,
+  mudança de identidade e alterações de usuário compensam o estado anterior.
+- Lockouts usam cruzamentos de limiar por grupo, não GROUP BY/HAVING em cada
+  acesso. Publicação mantém `max(hard_lockouts,soft_lockouts)` do contrato anterior,
+  não altera para soma/união. Builder lê somente duas células agregadas por PK,
+  sem enumerar todas as identidades. Grupos vazios e relógios vencidos são retirados.
+- O mesmo snapshot alimenta alertas ADMIN e os três indicadores de autenticação
+  do Prometheus. `/metrics` também expõe disponibilidade, referência Unix e idade
+  de cada família promovida; dados retidos não se apresentam como coleta atual.
+  Família não promovida não é descrita como modelo publicado nessas séries.
+- `bootstrap_required` combina o número persistido de administradores prontos
+  com configuração local barata da API. Não congela o ambiente do controller.
+  Middleware, throttling, CSRF, revogação e permissões continuam consultando o
+  estado autoritativo; telemetria antiga não concede acesso a sessão revogada.
+- Publicação privada não envia sequer sua cadência ao stream operacional comum.
+  O refresh ADMIN já existente relê o snapshot leve, com referência de versão/data
+  inline. Ausência é 503; não há recálculo por navegador nem fallback automático.
+- Instalação OFF/opt-in, com captura ALL exigida para promoção. Upgrade 32→33
+  instala apenas captura/checkpoints e mantém lock/statement timeout de 1s/3s;
+  não lê histórico de autenticação no startup. O backfill compartilha orçamento
+  da lane, é retomável e preserva cards já completos durante a expansão só de
+  segurança, sinalizando `CAPTURE_UPGRADE_PENDING` até concluir.
+- Guard do builder permite escrita só nas tabelas realmente derivadas, não em
+  qualquer nome iniciado por `console_`. Também proíbe ler histórico de autenticação
+  no serializer, para que uma dependência esquecida não restaure a varredura.
+- Histórico/detalhes de sessões e auditoria ADMIN ainda exigem revisão de
+  paginação/índices; esta entrega cobre indicadores, não esses leitores crescentes.
+- Validação: **396 aprovados/76,19s** de integração/contratos, **72/110,95s**
+  de leitores/HTTP/Chromium (inclui rollback e commit tardio PostgreSQL) e
+  **39/41,38s** de autenticação/configuração/shell. Nenhum ignorado; grupos
+  sobrepostos, não somar como contagem única. Quatro avisos FastAPI preexistentes.
+  Sintaxe dos vinte scripts inline/assets aprovada. Não é aceite de produção.
 
 ### Observabilidade e risco de expiração — schema 32
 
@@ -413,6 +455,7 @@ Famílias administrativas disponíveis:
 | `transfer-queue` | 0 ou ID do projeto | Fila rica, controles por escopo, restores e workers; exige captura ALL, não um cohort de sources |
 | `operations` | 0 ou ID do projeto | Cards de saúde/atividade completos; exige captura ALL |
 | `observability` | 0 | Falhas, deadlines e riscos globais; exige captura ALL |
+| `console-security` | 0 | Indicadores privados ADMIN/Prometheus; exige captura ALL, sem hints públicos |
 | `operational-alerts` | 0 | Avisos acionáveis globais |
 | `source-summary` | ID da source | Inventário operacional, classes, estados, discovery e alterações |
 | `project-summary` | ID do projeto | Métricas e conclusão, **sem custos** |
@@ -816,6 +859,10 @@ FastAPI preexistentes. Evidência distinta dos eventos do schema 31 posterior.
 Eventos recentes, revisão congelada `6f1645b`: **1034 aprovados, nenhum ignorado,
 939,17s**, PostgreSQL/Chromium/100 mil habilitados e quatro avisos FastAPI
 preexistentes. Não é evidência da integração posterior de observabilidade/schema 32.
+
+Observabilidade, revisão congelada `75cbd0a`: **1066 aprovados, nenhum ignorado,
+809,20s**, PostgreSQL/Chromium/100 mil habilitados e quatro avisos FastAPI
+preexistentes. Essa execução não inclui os indicadores de segurança do schema 33.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,

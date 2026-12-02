@@ -771,7 +771,7 @@ function projectionInfoTarget(path){
   if(source){if(String(selectedSource||'')!==source[1])return null;return[source[2]==='waves'?'waves':'source-summary',source[2]==='waves'?'#waves':'#source-summary']}
   if(project){if(String(window.raijinSelectedProjectId||'')!==project[1])return null;return[`project-${project[2]}`,project[2]==='waves'?'#migration-project-waves':'#migration-project-summary']}
   const scoped=url.searchParams.get('project_id');if(scoped&&scoped!==String(window.raijinSelectedProjectId||''))return null;
-  return({'/api/sources':['source-catalog','#source-summary'],'/api/migration-projects':['project-catalog','#migration-project-summary'],'/api/discovery-queue':['discovery-queue','#discovery-queue'],'/api/deep-audits':['deep-audits','#deep-audits'],'/api/active-operations':['active-operations','#active-operations'],'/api/transfer-queue':['transfer-queue','#transfer-queue'],'/api/operations':['operations','#health'],'/api/observability':['observability','#observability']})[route]||null;
+  return({'/api/sources':['source-catalog','#source-summary'],'/api/migration-projects':['project-catalog','#migration-project-summary'],'/api/discovery-queue':['discovery-queue','#discovery-queue'],'/api/deep-audits':['deep-audits','#deep-audits'],'/api/active-operations':['active-operations','#active-operations'],'/api/transfer-queue':['transfer-queue','#transfer-queue'],'/api/operations':['operations','#health'],'/api/observability':['observability','#observability'],'/api/admin/auth-security-summary':['console-security','#alerts']})[route]||null;
 }
 function renderProjectionInfo(node){
   const english=raijinLocale()==='en-US',stamp=new Date(node.dataset.computedAt),age=Math.max(0,Math.floor((Date.now()-stamp.getTime())/1000));

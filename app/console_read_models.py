@@ -36,6 +36,7 @@ from app import console_activity_statistics as activity_statistics
 from app import console_event_statistics as event_statistics
 from app import console_event_recovery as event_recovery
 from app import console_restore_risk as restore_risk
+from app import console_auth_statistics as auth_statistics
 
 
 LOCK_ID = 818001605
@@ -121,6 +122,7 @@ ENTITY_TABLES = (
     "events",
     "transfer_dispatch_batches", "transfer_autoscale_states", "transfer_lane_measurements",
     "runtime_lane_control_states", "project_restore_admission_states",
+    *auth_statistics.KINDS,
 )
 PANEL_CAPTURE_TABLES = ("aws_connection_regions", "project_scheduler_states", "wave_recovery_snapshots")
 REPORT_CAPTURE_TABLES = ("transfer_lane_segments",)
@@ -494,6 +496,8 @@ def _encode_payload(entity_type, row):
     fields = OBJECT_FIELDS if entity_type == "objects" else QUEUE_FIELDS if entity_type == "transfer_queue_items" else {}
     if not row:
         return None
+    if entity_type in auth_statistics.KINDS:
+        return auth_statistics.encode(entity_type, row, now(), row["projection_tenant"])
     if not fields:
         # Ownership only, never settings/PAR/credential payloads. The remaining
         # public metadata is read from small tables at publication time.
@@ -585,6 +589,13 @@ def _payloads(connection, work):
         if kind not in ENTITY_TABLES:
             raise ValueError("Unknown projection entity")
         pk = PK_NAMES.get(kind, "id")
+        if kind in auth_statistics.KINDS:
+            columns = ",".join((pk, *auth_statistics.FIELDS[kind]))
+            query = text(f"SELECT {columns} FROM {kind} WHERE {pk} IN :ids").bindparams(bindparam("ids", expanding=True))
+            tenant = state(connection)["tenant_id"]
+            for row in connection.execute(query, {"ids": identities}).mappings():
+                result[(kind, row[pk])] = _encode_payload(kind, {**row, "projection_tenant": tenant})
+            continue
         fields = OBJECT_FIELDS if kind == "objects" else QUEUE_FIELDS if kind == "transfer_queue_items" else {}
         if fields:
             columns = pk + "," + ",".join(fields)
@@ -658,6 +669,8 @@ def _metrics(payload):
 def _contributions(entity_type, payload):
     if not payload:
         return {}
+    if entity_type in auth_statistics.KINDS:
+        return auth_statistics.contributions(payload)
     if entity_type == "task_heads":
         return task_statistics.head_contributions(payload)
     if entity_type == "events":
@@ -700,6 +713,15 @@ def _contributions(entity_type, payload):
 
 
 def _apply(connection, current, entity_type, identity, payload, batch=None):
+    if entity_type in auth_statistics.KINDS and batch is None:
+        # Keep the internal single-entity adapter equivalent to the normal
+        # batched path, including identity-threshold rollups in the same TX.
+        raw = connection.scalar(select(ledger.c.payload_json).where(ledger.c.tenant_id == current["tenant_id"],
+            ledger.c.entity_type == entity_type, ledger.c.entity_id == identity))
+        unit = {"previous": {(entity_type, identity): raw}, "deltas": {}, "ledger": {}, "history": {}}
+        touched = _apply(connection, current, entity_type, identity, payload, unit)
+        _flush(connection, current, unit)
+        return touched
     tenant = current["tenant_id"]
     predicate = and_(ledger.c.tenant_id == tenant, ledger.c.entity_type == entity_type, ledger.c.entity_id == identity)
     old = (batch["previous"].get((entity_type, identity)) if batch is not None else
@@ -793,6 +815,9 @@ def _apply(connection, current, entity_type, identity, payload, batch=None):
 def _flush(connection, current, batch):
     """Apply one delta per cell, not dozens of SQL writes per object."""
     tenant = current["tenant_id"]
+    threshold_key = ("global", 0, "auth-thresholds")
+    if any(key[0] == "global" and key[1] == 0 and key[2].startswith("auth-attempt:") for key in batch["deltas"]):
+        batch["deltas"].setdefault(threshold_key, defaultdict(int))
     dimensions = list(batch["deltas"])
     existing = {(scope, identity, dimension): json.loads(raw)
                 for scope, identity, dimension, raw in connection.execute(select(
@@ -802,10 +827,14 @@ def _flush(connection, current, batch):
     rows, empty = [], []
     for key, delta in batch["deltas"].items():
         values = existing.get(key, {})
+        previous_auth = dict(values) if key[0] == "global" and key[1] == 0 and key[2].startswith("auth-attempt:") else None
         for name, increment in delta.items():
             values[name] = values.get(name, 0) + increment
             if name != "rate_mbps" and values[name] < -1e-8:
                 raise RuntimeError("Projection contribution invariant violated")
+        if previous_auth is not None:
+            for name, increment in auth_statistics.threshold_delta(previous_auth, values).items():
+                batch["deltas"][threshold_key][name] += increment
         if not values.get("objects"):
             empty.append(key)
         else:
@@ -913,7 +942,7 @@ def _store(connection, current, scope, identity, version, payload, *, computed_a
     previous = connection.execute(select(snapshots.c.payload_json, snapshots.c.generation, snapshots.c.contract_version).where(
         snapshots.c.tenant_id == current["tenant_id"], snapshots.c.scope_type == scope,
         snapshots.c.scope_id == identity)).first()
-    if previous and scope in {"ui/operations", "ui/observability"} and previous[1] == current["generation"] and previous[2] == CONTRACT_VERSION:
+    if previous and scope in {"ui/operations", "ui/observability", "ui/console-security"} and previous[1] == current["generation"] and previous[2] == CONTRACT_VERSION:
         old = json.loads(previous[0])
         clock = "time" if scope == "ui/operations" else "generated_at"
         if {key: value for key, value in old.items() if key != clock} == {key: value for key, value in payload.items() if key != clock}:
@@ -937,6 +966,10 @@ def _notify_publication(connection, scope, identity, version):
     if connection.dialect.name != "postgresql":
         return
     family = scope[3:] if scope.startswith("ui/") else "executive" if scope == "executive" else None
+    if family == "console-security":
+        # ADMIN telemetry, including its publication cadence, is not a public
+        # operational hint. Its existing ADMIN-only timer reads this snapshot.
+        return
     if family is None or not route_enabled(connection, family, identity, fallback_global=True):
         return
     topics = {"sources": ["sources"], "projects": ["sources"],
@@ -1023,6 +1056,17 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
         if connection.dialect.name == "postgresql":
             connection.execute(text("SET LOCAL statement_timeout = '3000ms'"))
             connection.execute(text("SET LOCAL lock_timeout = '500ms'"))
+        # Adding security history cannot invalidate already complete inventory
+        # denominators. Inspect only the small checkpoint catalog *before*
+        # enumeration: an original-domain page must lower completeness even
+        # when its final IDs have just been enumerated but not yet applied.
+        # BUILDING+complete is the durable continuation of this metadata-only
+        # upgrade; cohort expansion explicitly clears completeness separately.
+        retain_security_baseline = False
+        if current["baseline_complete"]:
+            kinds = set(connection.scalars(select(bootstrap.c.entity_type).where(
+                bootstrap.c.tenant_id == current["tenant_id"], bootstrap.c.enumerated.is_(False))))
+            retain_security_baseline = kinds <= set(auth_statistics.KINDS) and (bool(kinds) or current["state"] == "BUILDING")
         _enumerate(connection, current, batch_size)
         # Reserve a share for a pending generation even under continuous
         # object traffic. Both lanes still share the same per-unit entity cap.
@@ -1139,7 +1183,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
             if panel_processed:
                 version = int(current["version"]) + 1
         connection.execute(update(control).where(control.c.id == 1).values(
-            state=next_state, baseline_complete=not (enumerating or baseline_pending),
+            state=next_state, baseline_complete=retain_security_baseline or not (enumerating or baseline_pending),
             version=version, updated_at=now(), consecutive_failures=0))
         return {"state": next_state, "processed": processed, "inventory_processed": inventory_processed,
                 "inventory_pending": inventory.pending(connection, current["tenant_id"]),
@@ -1201,6 +1245,8 @@ def _health(current, oldest):
     lag = _age(oldest) if oldest else 0
     heartbeat_age = _age(current["updated_at"])
     reasons = []
+    if current["baseline_complete"] and current["state"] == "BUILDING":
+        reasons.append("CAPTURE_UPGRADE_PENDING")
     if not current["capture_enabled"]:
         reasons.append("CAPTURE_DISABLED")
     if not current["baseline_complete"]:

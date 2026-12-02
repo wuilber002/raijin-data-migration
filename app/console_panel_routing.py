@@ -4,11 +4,15 @@ Metadata DTOs can depend on fields outside their compact numeric ledger. Never
 deduce that a metadata update is irrelevant from an unchanged encoded payload.
 """
 
+from app.console_auth_statistics import KINDS as AUTH_KINDS
+
 TRANSFER_PROGRESS = frozenset({"p", "v", "e", "last_progress_at", "activity_values", "activity_expires_at", "forecast_progress_bytes"})
 AUDIT_PROGRESS = frozenset({"audit_started_at", "audit_bytes", "audit_mbps"})
 
 
 def progress_mode(kind, before, after):
+    if kind in AUTH_KINDS:
+        return "security"  # Private global signals cannot affect inventory/queue cards.
     if not before or not after:
         return None
     changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}

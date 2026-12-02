@@ -85,11 +85,18 @@ def sync(connection, tenant, changes):
     from app.console_activity_statistics import clock as activity_clock
     from app import console_event_statistics as event_statistics
     from app import console_restore_risk as restore_risk
+    from app import console_auth_statistics as auth_statistics
     from app.console_transfer_read_model import TRANSFER_KINDS, WAVE_EVENT_STATES
     rows, removed = [], []
     expanded = dict(changes)
     for (kind, identity), payload in changes.items():
-        if kind == "objects":
+        if kind in auth_statistics.KINDS:
+            if kind in auth_statistics.CLOCKS:
+                expanded[(auth_statistics.CLOCKS[kind], identity)] = auth_statistics.clock(payload)
+            # These entities need only a sparse due clock, not a second copy
+            # of every login/session/audit identity with null timestamps.
+            expanded[(kind, identity)] = None
+        elif kind == "objects":
             expanded[("audit_objects", identity)] = audit_fact(payload)
             expanded[("activity_clocks", identity)] = activity_clock(payload)
             expanded[("restore_risk_objects", identity)] = restore_risk.fact(payload)
@@ -251,6 +258,8 @@ def ready(connection, tenant):
 def expire_due(connection, tenant, at, limit):
     from app.console_read_models import changes, _upsert
     from app.console_restore_risk import RISK_CLOCK, DEADLINE_CLOCK
+    from app.console_auth_statistics import CLOCKS
+    auth_owners = {alias: kind for kind, alias in CLOCKS.items()}
     rows = list(connection.execute(select(facts.c.entity_type, facts.c.entity_id, facts.c.source_id).where(
         facts.c.tenant_id == tenant, facts.c.expiry_accounted.is_(False), facts.c.expires_at <= at)
         .where(or_(facts.c.entity_type != "transfer_stall_clocks", facts.c.expires_at < at))
@@ -259,7 +268,7 @@ def expire_due(connection, tenant, at, limit):
         # Multiple derived deadlines may point to the same operational entity
         # in this batch. PostgreSQL ON CONFLICT cannot update a row twice.
         identities = {("objects" if kind in {"transfer_stall_clocks", "activity_clocks"} else "events" if kind == "event_clocks"
-                      else "waves" if kind in {RISK_CLOCK, DEADLINE_CLOCK} else kind, identity): source
+                      else "waves" if kind in {RISK_CLOCK, DEADLINE_CLOCK} else auth_owners.get(kind, kind), identity): source
                       for kind, identity, source in rows}
         _upsert(connection, changes, [dict(tenant_id=tenant, entity_type=kind, entity_id=identity, source_id=source,
             bootstrap=False, queued_at=at, changed_at=at) for (kind, identity), source in identities.items()],

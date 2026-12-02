@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 32
+PRODUCTION_SCHEMA_VERSION = 33
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -43,6 +43,7 @@ MIGRATION_DESCRIPTIONS = {
     30: "Publish operational dashboard counters from persisted activity windows and task rollups",
     31: "Consolidate recent failure events with bounded durable task-recovery re-evaluation",
     32: "Publish observability and restore expiry risks from persisted forecast inputs and due clocks",
+    33: "Capture anonymous console security windows, active sessions and compensated lockout thresholds",
 }
 
 
@@ -570,6 +571,19 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (32, :description, :checksum)"
             ), {"description": MIGRATION_DESCRIPTIONS[32], "checksum": migration_checksum(32, MIGRATION_DESCRIPTIONS[32])})
             revision = 32
+        if revision < 33:
+            from app.console_read_models import install as install_console_read_models
+            from app.console_auth_statistics import KINDS as auth_tables
+            if connection.dialect.name == "postgresql":
+                connection.execute(text("SET LOCAL lock_timeout='1s'"))
+                connection.execute(text("SET LOCAL statement_timeout='3s'"))
+            # Only install identity capture and resumable table checkpoints.
+            # No session/audit/login-attempt history is read at startup.
+            install_console_read_models(connection, entities=auth_tables)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (33, :description, :checksum)"
+            ), {"description": MIGRATION_DESCRIPTIONS[33], "checksum": migration_checksum(33, MIGRATION_DESCRIPTIONS[33])})
+            revision = 33
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

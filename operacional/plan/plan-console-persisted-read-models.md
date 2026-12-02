@@ -886,3 +886,40 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   operacionais existentes: **311 aprovados, 48,14s** em grupo separado. Sintaxe
   dos vinte scripts inline/assets aprovada. Os grupos anteriores se sobrepõem;
   não somar contagens como prova da suíte completa desta revisão.
+
+### Continuidade — indicadores de autenticação (schema 33)
+
+- DTO privado compartilhado por segurança ADMIN e Prometheus; contadores de
+  sessões válidas, auditoria em 15 min e limiares por identidade em 15 min/60s.
+  Contribuições compensáveis e clocks saem da mesma lane. GET promovido não
+  conta histórico nem agrupa tentativas; builder lê duas células por PK.
+- Preservado `max(hard,soft)` dos lockouts. Nenhum token/hash de sessão, senha,
+  username, origem ou mensagem é replicado. Agrupamento derivado não é exposto
+  em API/labels; publicação/cadência de segurança não vai ao SSE compartilhado.
+- Configuração local de bootstrap fica em envelope barato da API, independente
+  do ambiente do controller. Login, throttling, CSRF e autorização permanecem
+  autoritativos. Caso HTTP prova revogação imediata com telemetria ainda antiga.
+- Prometheus ganha séries de disponibilidade/idade/referência por família, sem
+  apresentar valores retidos como coleta atual. Aviso inline de segurança usa
+  o leitor comum; nenhuma atualização de schema é ativada na VM nesta etapa.
+- Migração instala só triggers/checkpoints pequenos, sem leitura de histórico.
+  Bootstrap apenas de segurança preserva cards completos de inventário com
+  STALE explícito; expansão de cohort/inventário conserva sua barreira própria.
+  Guard de escrita agora reconhece tabelas derivadas, não só prefixo `console_`.
+- Primeira rodada teve duas expectativas incorretas (relógio de teste que não
+  respeitava a referência de promoção e classificação de DELETE pelo guard),
+  depois uma string antiga de métrica no teste. Repetição: **21 aprovados,
+  21,90s**, incluindo rollback PostgreSQL e RBAC HTTP. Não contar rodadas com
+  falha como verdes. A rodada integrada posterior passou em **396/76,19s**,
+  sem ignorados e com quatro avisos FastAPI preexistentes; leitores/navegador e
+  caso adicional de threshold PostgreSQL estão em validação separada.
+- Leitores/HTTP/Chromium e caso adicional de threshold/commit tardio PostgreSQL:
+  **72 aprovados, nenhum ignorado, 110,95s**. Regressão de autenticação,
+  configuração e shell: **39/41,38s**. Sintaxe dos vinte scripts inline/assets
+  aprovada; quatro avisos FastAPI preexistentes. Grupos sobrepostos, não somar.
+- Regressão congelada **anterior**, `75cbd0a`/schema 32: **1066 aprovados, nenhum
+  ignorado, 809,20s**, PostgreSQL/Chromium/100 mil habilitados. Não atribuir esta
+  execução à segurança do schema 33 nem ao aceite completo da ferramenta.
+- Frentes seguintes ainda em aberto: cadeia de saúde inicial/manual e sinais
+  desconhecidos de host, detalhes/cursores (inclusive segurança), relatórios,
+  séries/custos/artefatos, reconstrução integral e gates da VM. Cron/PAR não iniciado.

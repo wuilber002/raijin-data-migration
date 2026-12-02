@@ -5462,6 +5462,14 @@ def console_auth_security_summary(session: Session, *, now: datetime | None = No
     thresholds only: usernames, origin fingerprints, credentials and session
     tokens never leave the audit tables through this endpoint.
     """
+    persisted = console_read_panels.read(session, "console-security", 0)
+    if persisted is not None:
+        from app.console_auth_statistics import summary
+        return summary(persisted)
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        from app.console_auth_statistics import build, summary
+        return summary(build(projection))
     now = now or utcnow()
     alert_cutoff = now - timedelta(seconds=CONSOLE_AUTH_ALERT_WINDOW_SECONDS)
     soft_cutoff = now - timedelta(seconds=CONSOLE_LOGIN_SOFT_WINDOW_SECONDS)
@@ -5508,6 +5516,36 @@ def console_auth_security_summary(session: Session, *, now: datetime | None = No
         "authorization_denied": denied_events,
         "denied_alert_threshold": CONSOLE_AUTH_DENIED_ALERT_THRESHOLD,
     }
+
+
+def console_auth_monitoring_metrics(session: Session, *, now: datetime | None = None, with_metadata: bool = False) -> dict:
+    """Display counters only; never a source for authorization or throttling."""
+    persisted = console_read_panels.read(session, "console-security", 0)
+    if persisted is not None:
+        return {**persisted["metrics"], **({"read_model": persisted["read_model"]} if with_metadata else {})}
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        from app.console_auth_statistics import build
+        return build(projection)["metrics"]
+    now = now or utcnow()
+    return {"active_console_sessions": int(session.scalar(select(func.count(ConsoleSession.id)).where(
+        ConsoleSession.revoked_at.is_(None), ConsoleSession.idle_expires_at > now, ConsoleSession.expires_at > now)) or 0),
+        "denied_console_events": int(session.scalar(select(func.count(ConsoleAuthAuditEvent.id)).where(
+            ConsoleAuthAuditEvent.result == "DENIED", ConsoleAuthAuditEvent.created_at >= now-timedelta(minutes=15))) or 0),
+        "csrf_rejections": int(session.scalar(select(func.count(ConsoleAuthAuditEvent.id)).where(
+            ConsoleAuthAuditEvent.event_type == "CSRF_REJECTED", ConsoleAuthAuditEvent.created_at >= now-timedelta(minutes=15))) or 0)}
+
+
+def console_security_overview(session: Session) -> dict:
+    """One internal publication shared by ADMIN alerts and Prometheus."""
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        from app.console_auth_statistics import build
+        return build(projection)
+    security = console_auth_security_summary(session)
+    return {"generated_at": security["generated_at"],
+        "security": {key: value for key, value in security.items() if key not in {"generated_at", "read_model", "bootstrap_required"}},
+        "metrics": console_auth_monitoring_metrics(session)}
 
 
 def console_password_reused(session: Session, user: ConsoleUser, candidate: str,
@@ -7458,20 +7496,12 @@ def prometheus_metrics(session: Session = Depends(get_session)) -> Response:
     stream_stats = console_change_broadcaster.snapshot()
     now = utcnow()
     if hasattr(session, "scalar"):
-        active_console_sessions = session.scalar(select(func.count(ConsoleSession.id)).where(
-            ConsoleSession.revoked_at.is_(None), ConsoleSession.idle_expires_at > now,
-            ConsoleSession.expires_at > now,
-        )) or 0
-        denied_console_events = session.scalar(select(func.count(ConsoleAuthAuditEvent.id)).where(
-            ConsoleAuthAuditEvent.result == "DENIED",
-            ConsoleAuthAuditEvent.created_at >= now - timedelta(minutes=15),
-        )) or 0
-        csrf_rejections = session.scalar(select(func.count(ConsoleAuthAuditEvent.id)).where(
-            ConsoleAuthAuditEvent.event_type == "CSRF_REJECTED",
-            ConsoleAuthAuditEvent.created_at >= now - timedelta(minutes=15),
-        )) or 0
+        auth = console_auth_monitoring_metrics(session, now=now, with_metadata=True)
+        active_console_sessions, denied_console_events, csrf_rejections = (
+            auth["active_console_sessions"], auth["denied_console_events"], auth["csrf_rejections"])
     else:  # Lightweight contract probes do not provide an authentication store.
         active_console_sessions = denied_console_events = csrf_rejections = 0
+        auth = {}
     lines = [
         "# HELP raijin_failed_tasks Number of failed durable tasks.",
         "# TYPE raijin_failed_tasks gauge",
@@ -7537,6 +7567,26 @@ def prometheus_metrics(session: Session = Depends(get_session)) -> Response:
         "# TYPE raijin_console_csrf_rejections_15m gauge",
         f"raijin_console_csrf_rejections_15m {csrf_rejections}",
     ]
+    projections = {"observability": data.get("read_model") if isinstance(data, dict) else None,
+                   "console-security": auth.get("read_model")}
+    if any(projections.values()):
+        lines.extend([
+            "# HELP raijin_console_read_model_available Published model is current (1) or retained/stale (0).",
+            "# TYPE raijin_console_read_model_available gauge",
+            "# HELP raijin_console_read_model_computed_unixtime Publication reference time in Unix seconds.",
+            "# TYPE raijin_console_read_model_computed_unixtime gauge",
+            "# HELP raijin_console_read_model_age_seconds Age of the published domain evidence, not this scrape.",
+            "# TYPE raijin_console_read_model_age_seconds gauge",
+        ])
+        for family, info in projections.items():
+            if info is None:
+                continue  # Unpromoted legacy counters are not a published model.
+            computed = console_read_models.facts.timestamp(info["computed_at"])
+            lines.extend([
+                f'raijin_console_read_model_available{{family="{family}"}} {int(info["availability"] == "AVAILABLE")}',
+                f'raijin_console_read_model_computed_unixtime{{family="{family}"}} {computed.timestamp():.6f}',
+                f'raijin_console_read_model_age_seconds{{family="{family}"}} {max(0, (utc_timestamp(now)-computed).total_seconds()):.3f}',
+            ])
     return Response("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
 

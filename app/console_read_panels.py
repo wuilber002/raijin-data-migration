@@ -22,15 +22,16 @@ _active = ContextVar("console_panel_builder", default=None)
 _reference_time = ContextVar("console_panel_reference_time", default=None)
 _http_reads = ContextVar("console_projection_http_reads", default=None)
 _point_read = ContextVar("console_projection_point_read", default=None)
-FAMILIES = {"sources", "source-summary", "projects", "project-summary", "waves", "discovery-queue", "source-report", "deep-audits", "active-operations", "transfer-queue", "operational-alerts", "operations", "observability"}
+FAMILIES = {"sources", "source-summary", "projects", "project-summary", "waves", "discovery-queue", "source-report", "deep-audits", "active-operations", "transfer-queue", "operational-alerts", "operations", "observability", "console-security"}
 PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts", "operations", "observability"}), "audit": frozenset({"deep-audits"}),
-                     "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations", "observability"})}
+                     "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations", "observability"}),
+                     "security": frozenset({"console-security"})}
 
 
 def valid_scope(family, identity):
     if family not in FAMILIES or identity < 0:
         return False
-    if family in {"operational-alerts", "observability"}:
+    if family in {"operational-alerts", "observability", "console-security"}:
         return identity == 0
     if family in {"discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"}:
         return True  # zero is the global queue; positive is a project ID
@@ -251,17 +252,21 @@ def building(connection, tenant):
     session.commit = forbid_write
     session.flush = forbid_write
     view = View(connection, tenant, session)
+    from app import console_read_models as models
+    derived_names = set().union(*(set(item.tables) for item in (models.metadata, models.inventory.metadata,
+        facts.metadata, models.scopes.metadata, models.queue_index.metadata, models.membership.metadata,
+        models.event_recovery.metadata)))
     token = _active.set(view)
     def guard(_connection, _cursor, statement, *_args):
         normalized = " ".join(statement.lower().split())
+        mutation = re.search(r'\b(?:insert into|update|delete from|alter table|drop table|create table) ["`]?([a-z_]+)', normalized)
+        if mutation and mutation.group(1) not in derived_names:
+            raise RuntimeError("A console panel builder attempted a domain write")
         # A missed branch must fail the transaction, not quietly restore an
         # inventory scan inside a background serializer.
-        match = re.search(r'\b(?:from|join)\s+(?:["`]?\w+["`]?\.)?["`]?(objects|transfer_queue_items)\b', normalized)
+        match = re.search(r'\b(?:from|join)\s+(?:["`]?\w+["`]?\.)?["`]?(objects|transfer_queue_items|console_auth_audit_events|console_login_attempts|console_sessions|console_users)\b', normalized)
         if match and _point_read.get() != (connection, match.group(1)):
             raise RuntimeError("Panel builder attempted an inventory/backlog query")
-        mutation = re.search(r'\b(?:insert into|update|delete from|alter table|drop table|create table) ["`]?([a-z_]+)', normalized)
-        if mutation and not mutation.group(1).startswith("console_"):
-            raise RuntimeError("A console panel builder attempted a domain write")
     event.listen(connection, "before_cursor_execute", guard)
     try:
         yield view
@@ -318,6 +323,7 @@ def publish(connection, control, touched, version, *, families=None):
         return
     pairs = {(family, identity) for identity in source_ids for family in ("source-summary", "waves", "source-report")}
     pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0), ("transfer-queue", 0), ("operational-alerts", 0), ("operations", 0), ("observability", 0)})
+    pairs.add(("console-security", 0))
     project_ids = {identity for scope, identity in touched if scope == "project"}
     if source_ids:
         project_ids.update(value for value in connection.execute(select(main.Source.migration_project_id).where(
@@ -386,6 +392,7 @@ def seed(connection, control, version, limit):
             sources_done=False, projects_done=False)
         connection.execute(facts.panel_bootstrap.insert().values(**row))
         pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0), ("transfer-queue", 0), ("operational-alerts", 0), ("operations", 0), ("observability", 0)})
+        pairs.add(("console-security", 0))
     if not row["sources_done"]:
         names = {column["name"] for column in inspect(connection).get_columns("sources")}
         predicate = text(models.scopes.enumeration_predicate(connection, "sources", names))
@@ -468,6 +475,8 @@ def build_payload(session, family, identity):
         return main.operational_alerts(session=session)
     if family == "observability":
         return main.observability(session=session)
+    if family == "console-security":
+        return main.console_security_overview(session)
     if family == "operations":
         if identity and session.get(main.MigrationProject, identity) is None:
             return None
