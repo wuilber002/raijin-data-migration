@@ -17,6 +17,7 @@ import time
 import uuid
 import hashlib
 import math
+from contextlib import nullcontext
 
 from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, Integer, MetaData,
                         String, Table, Text, and_, delete, inspect, insert,
@@ -40,6 +41,7 @@ from app import console_auth_statistics as auth_statistics
 from app import console_generation_context as generation_context
 from app import console_capture_namespace as capture_namespace
 from app import console_transfer_evidence as transfer_evidence
+from app import console_generation_rebuild as generation_rebuild
 
 
 LOCK_ID = 818001605
@@ -228,6 +230,7 @@ def install(connection, *, entities=None):
     membership.metadata.create_all(connection)
     event_recovery.metadata.create_all(connection)
     transfer_evidence.metadata.create_all(connection)
+    generation_rebuild.metadata.create_all(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
         "(id,tenant_id,capture_tenant_id,capture_enabled,baseline_complete,state,generation,version,updated_at,consecutive_failures) "
@@ -430,6 +433,7 @@ def expand_bootstrap(engine):
         if not _lock(connection):
             raise ProjectionUnavailable("Consolidação ocupada; tente novamente.")
         current = state(connection)
+        generation_rebuild.require_idle(connection)
         if current["state"] in {"OFF", "SUSPENDED"}:
             raise ProjectionUnavailable("Expansão exige captura ativa, não suspensa.")
         if scopes.configuration(connection)["kind"] == "ALL":
@@ -1080,12 +1084,12 @@ def consume(engine, *, batch_size=200, budget_seconds=2.0):
         maintenance.finish(engine, token, "console-consolidator")
 
 
-def _consume(engine, *, batch_size=200, budget_seconds=2.0):
+def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _started=None, _scheduled=False):
     if not 1 <= batch_size <= 1000 or not 0 < budget_seconds <= 30:
         raise ValueError("Invalid projection budget")
-    started = time.monotonic()
-    with engine.begin() as connection:
-        if not _lock(connection):
+    started = time.monotonic() if _started is None else _started
+    with (engine.begin() if _connection is None else nullcontext(_connection)) as connection:
+        if _connection is None and not _lock(connection):
             return {"state": "BUSY", "processed": 0}
         current = state(connection)
         if not current["capture_enabled"] or current["state"] == "SUSPENDED":
@@ -1093,6 +1097,12 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
         if connection.dialect.name == "postgresql":
             connection.execute(text("SET LOCAL statement_timeout = '3000ms'"))
             connection.execute(text("SET LOCAL lock_timeout = '500ms'"))
+        if not _scheduled and generation_context.slot() == 1:
+            scheduled = generation_rebuild.consume_lanes(connection, current, batch_size, budget_seconds, started,
+                lambda size: _consume(engine, batch_size=size, budget_seconds=budget_seconds,
+                    _connection=connection, _started=started, _scheduled=True))
+            if scheduled is not None:
+                return scheduled
         # Adding security history cannot invalidate already complete inventory
         # denominators. Inspect only the small checkpoint catalog *before*
         # enumeration: an original-domain page must lower completeness even
@@ -1113,6 +1123,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
                                              or panels.pending(connection, current["tenant_id"])
                                              or not membership.ready(connection, current["tenant_id"])
                                              or not transfer_evidence.ready(connection, current)
+                                             or generation_rebuild.preparing(connection, current)
                                              or event_recovery.pending(connection, current["tenant_id"])
                                              or queue_index.oldest_due(connection, current["tenant_id"], now()) is not None)) else 0
         selected = capture_namespace.fetch(connection, current, batch_size-reserve)
@@ -1162,6 +1173,10 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
             imported = transfer_evidence.advance(connection, current, max(1, remaining//4))
             inventory_processed += imported
             remaining -= imported
+            if remaining > 0:
+                prepared = generation_rebuild.advance_preparation(connection, current, max(1, remaining//4)) if generation_context.slot() == 1 else 0
+                inventory_processed += prepared
+                remaining -= prepared
             if remaining > 0 and next_state == "SHADOW" and not membership.ready(connection, current["tenant_id"]):
                 enrolled = membership.advance(connection, current["tenant_id"], max(1, remaining // 2))
                 inventory_processed += enrolled

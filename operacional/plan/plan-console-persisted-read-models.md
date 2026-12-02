@@ -273,7 +273,7 @@ na VM são estados diferentes e devem constar no registro de execução.
 - [x] Persistir totais/tier/identidade e última transferência necessários ao contrato executivo, sem duplicar fonte de verdade: totais/identidade e pertencimento de geração implementados; schema 35 registra evidência transitória de cópia na transação produtora e retém máximo histórico por source. Validação local abaixo; sem promoção ou aceite da VM implícitos.
 - [x] Implementar orçamento de execução, concorrência limitada e observabilidade: lote padrão 200, um consumidor, timeout SQL/lock, erro sanitizado e suspensão/retomada; medição de interferência real ainda F2/R03.
 - [x] Integrar o consolidador ao protocolo de manutenção já aceito, com reconhecimento de repouso/checkpoint e sem worker escritor fora da barreira: token console-consolidator e join antes de shutdown; validação local, aceite na VM pendente.
-- [ ] Implementar carga inicial/reconstrução em lotes com retomada e cancelamento seguro: geração gerencial de source/projeto implementada; reconstrução integral dos demais modelos ainda pendente.
+- [ ] Implementar carga inicial/reconstrução em lotes com retomada e cancelamento seguro: geração gerencial de source/projeto e preparação/espelhamento da candidata implementados localmente; cancelamento/GC completo, validação e troca integral ainda pendentes.
 - [ ] Validar consistência com operações concorrentes e falha em cada fronteira: pertencimento/publicação gerencial com testes locais; expandir aos demais consumidores e à carga representativa.
 - [ ] Aprovar R03 antes de backfill em produção.
 
@@ -1096,3 +1096,33 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   ack, cópia/pins de inventário completo, cancelamento/GC/promoção atômica e
   consumidores restantes continuam obrigatórios. Não houve VM/cloud, restore
   real nem início da automação CSV/PAR.
+
+### Continuação F1 — preparo e acompanhamento da candidata (schema 36)
+
+- Regressão congelada da revisão anterior `9b80714`, schema 35:
+  **1193 aprovados/944,06s**, nenhum ignorado, PostgreSQL/Chromium/100 mil
+  habilitados, quatro avisos FastAPI existentes. Não atribuir à candidata posterior.
+- Preparação interna sem start público: solicitação/checkpoints não leem
+  inventário/backlog; coorte e último completo são copiados por páginas. Pins
+  bloqueiam GC antes da enumeração e durante a cópia. Totais recalculados de
+  membros preservados, inclusive quando o original já desapareceu ou há parcial.
+- Identidades aplicadas no ativo são espelhadas antes do ack, atomicamente.
+  Rollback conserva ambos os lados; duplicatas coalescem. Candidata acompanha
+  mudanças e commits tardios, sem publicar suas leituras para o usuário.
+- Um lock/token/transação e orçamento compartilhado; atendimento rotativo da
+  preparação/candidata evita fome por backlog ou publicação ativa cara. Falha
+  privada, inclusive no preparo, volta ao savepoint e recebe recuo sem descartar o commit ativo.
+  Manutenção congela as duas lanes. Nenhum segundo worker ou ação cloud.
+- A primeira rodada de preparo passou em **18/34,53s**; integração inicial do
+  agendamento/contexto passou em **35/57,48s**. A rodada seguinte identificou
+  fixture mínima sem `runtime_settings`, corrigida e repetida. Não contar aquela
+  rodada com falhas como verde. Commit tardio/barreira/lote unitário corrigidos:
+  **5/8,57s**. Rodada corrigida de contratos: **113/144,24s**, nenhum ignorado.
+  Isolamento final adicional do preparo: **35/68,89s**, erros SQL reais em
+  savepoints PostgreSQL **2/5,69s**; modelos/painéis/inventário/fila
+  **170/310,47s**. Quatro avisos FastAPI preexistentes. Grupos/revisões
+  sucessivos e sobrepostos, não somar como regressão integral.
+- Ainda pendentes cancelamento/limpeza em lotes dos namespaces, preservação das
+  flags administrativas e validação completa/promoção atômica monotônica. Não
+  há CLI/API de start/cutover e F1 não está fechado. Consumidores restantes,
+  F2–F5 e aceite operacional permanecem no escopo integral; automação não iniciou.

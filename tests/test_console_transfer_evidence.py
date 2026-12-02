@@ -233,7 +233,7 @@ def test_serializers_cannot_mutate_retained_completion_evidence(db):
 
 
 def test_schema35_upgrade_preserves_baseline_and_only_registers_metadata_jobs(db):
-    from app.production_migrations import MIGRATION_DESCRIPTIONS, migration_checksum, migrate
+    from app.production_migrations import MIGRATION_DESCRIPTIONS, PRODUCTION_SCHEMA_VERSION, migration_checksum, migrate
     start(db)
     with db.begin() as connection:
         before = rm.state(connection)
@@ -250,7 +250,7 @@ def test_schema35_upgrade_preserves_baseline_and_only_registers_metadata_jobs(db
         statements.append(sql.lower())
     event.listen(db, 'before_cursor_execute', record)
     try:
-        assert migrate(db, MetaData()) == 35
+        assert migrate(db, MetaData()) == PRODUCTION_SCHEMA_VERSION
     finally:
         event.remove(db, 'before_cursor_execute', record)
     assert not any(' from objects' in sql or ' from console_read_source_history' in sql for sql in statements)

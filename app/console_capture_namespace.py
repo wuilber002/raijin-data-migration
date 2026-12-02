@@ -128,6 +128,8 @@ def compact(rows):
 def acknowledge(connection, current, selected, consumed):
     """Never delete an unselected row in the other namespace, even for same ID."""
     from app import console_read_models as models, console_membership_barrier as membership
+    from app import console_generation_rebuild as rebuild
+    rebuild.mirror(connection, current, selected, consumed)
     applied = set(consumed)
     owners = defaultdict(list)
     for row in selected:

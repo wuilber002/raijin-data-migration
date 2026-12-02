@@ -331,8 +331,10 @@ def advance(connection, tenant, limit):
 
 def collect(connection, tenant, limit):
     """No cascades or inventory-size DELETE in a consolidation transaction."""
+    from app import console_generation_rebuild as rebuild
     row = connection.execute(select(generations.c.generation).where(generations.c.tenant_id == tenant,
-        generations.c.state == "RETIRED").order_by(generations.c.generation).limit(1)).scalar_one_or_none()
+        generations.c.state == "RETIRED", rebuild.collectible(connection, tenant, generations.c.generation))
+        .order_by(generations.c.generation).limit(1)).scalar_one_or_none()
     if row is None:
         return 0
     ids = list(connection.execute(select(members.c.object_id).where(
@@ -375,8 +377,10 @@ def pending(connection, tenant):
         or_(heads.c.building_generation.is_not(None), and_(heads.c.complete.is_(True),
             or_(heads.c.rebuild_requested.is_(True), heads.c.active_token.is_(None), heads.c.active_token != heads.c.requested_token))))
         .limit(1)).first() is not None
+    from app import console_generation_rebuild as rebuild
     return work or connection.execute(select(generations.c.generation).where(
-        generations.c.tenant_id == tenant, generations.c.state == "RETIRED").limit(1)).first() is not None
+        generations.c.tenant_id == tenant, generations.c.state == "RETIRED",
+        rebuild.collectible(connection, tenant, generations.c.generation)).limit(1)).first() is not None
 
 
 def configure_rebuild(engine, source_id, *, cancel=False):
@@ -387,6 +391,8 @@ def configure_rebuild(engine, source_id, *, cancel=False):
     and its matching delivery updates remain available throughout.
     """
     from app.console_read_models import state, _lock, enqueue, ProjectionUnavailable, scopes
+    from app import console_generation_rebuild as rebuild, console_generation_context as context
+    context.require_active()
     with engine.begin() as connection:
         if not _lock(connection):
             raise ProjectionUnavailable("Consolidação ocupada; tente novamente.")
@@ -394,6 +400,7 @@ def configure_rebuild(engine, source_id, *, cancel=False):
             connection.execute(text("SET LOCAL lock_timeout='500ms'"))
             connection.execute(text("SET LOCAL statement_timeout='3s'"))
         current = state(connection)
+        rebuild.require_idle(connection)
         if not scopes.source_allowed(connection, source_id):
             raise ProjectionUnavailable("Source fora da cobertura do piloto; reconstrução não iniciada.")
         if not current["capture_enabled"] or not current["baseline_complete"]:

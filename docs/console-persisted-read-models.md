@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 35)
+# Console: leituras persistidas (schema 36)
 
 Estado em 02/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -73,6 +73,40 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
 
 ## Contratos e invariantes já implementados
 
+### Preparação durável da geração substituta — schema 36
+
+- Primitiva interna em implementação; **sem comando público de reconstrução
+  ou troca de geração**. A migração só cria controle/checkpoints vazios. Nem
+  abrir a console nem iniciar a API/worker solicita uma reconstrução.
+- A solicitação interna cria o controle privado e checkpoints sem ler objetos
+  ou backlog. Coorte congelado e membros do último inventário completo são
+  copiados por cursor, mesmo com discovery parcial ou objetos já removidos.
+  Totais são recalculados dos membros preservados, não de caches anteriores.
+- GC segura gerações aposentadas antes de enumerar as sources; depois mantém
+  apenas os pins necessários. Assim a limpeza não passa à frente da cópia.
+  Expansão do coorte/rebuild da source não atravessa uma substituição integral.
+- Antes do ack ativo, identidades aplicadas são espelhadas transacionalmente no
+  inbox da candidata. Duplicatas coalescem; falha/rollback não deixa só um lado
+  confirmado. Recibos transitórios não são duplicados: a evidência histórica
+  protegida do schema 35 desperta as sources correspondentes.
+- Ativa, preparação e candidata compartilham transação, advisory lock, token
+  de manutenção, lote e relógio de preparação. Atendimento reservado e ordem
+  rotativa evitam fome, inclusive com lote unitário e backlog contínuo. Não é
+  um segundo worker. SQL/flush ainda têm os limites atômicos documentados.
+- Falha da candidata ou de sua preparação volta ao savepoint privado e aplica recuo; trabalho ativo
+  já confirmado na unidade pode prosseguir. Diagnóstico contém só tipo/código,
+  nunca SQL, nomes de objetos ou credenciais. Mudança incompatível do schema
+  abandona a candidata, sem interromper o processamento ativo.
+- Ainda implementar cancelamento/GC completo dos namespaces, validação de
+  todos os leitores promovidos e troca atômica com flags preservadas/versão
+  monotônica e resync. Concluir esses passos antes de expor start/cutover.
+- Validação: **113/144,24s** de preparo/contexto/captura/evidência/migrações/
+  manutenção; depois **35/68,89s** com isolamento adicional de falhas no preparo,
+  **2/5,69s** com erros SQL reais recuperados por savepoint no PostgreSQL, e
+  **170/310,47s** de modelos/painéis/inventário/fila. Grupos sobrepostos e
+  revisões sucessivas; não somar. Nenhum ignorado, quatro avisos existentes.
+  A regressão integral da revisão atual é separada e não equivale ao aceite F5.
+
 ### Evidência transacional de última cópia — schema 35
 
 - Com captura ativa, o produtor registra recibos independentes na mesma
@@ -103,8 +137,9 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
   modelos/painéis/inventário/fila **170/275,01s**; recibos e corridas PostgreSQL
   **51/86,96s**, com um ensaio 100 mil não selecionado; asserções finais de
   limpeza/guard **8/11,52s**. Nenhum ignorado, quatro avisos FastAPI existentes.
-  Grupos sobrepostos, não somar. Regressão integral desta revisão ainda é uma
-  evidência separada; nenhuma ativação/promoção na VM por estes testes.
+  Grupos sobrepostos, não somar. Regressão integral congelada de `9b80714`:
+  **1193/944,06s**, PostgreSQL/Chromium/100 mil habilitados, nenhum ignorado.
+  Não cobre a preparação do schema 36 posterior; nenhuma ativação na VM.
 
 ### Outbox canônica e namespace substituível — schema 34
 
@@ -127,9 +162,9 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
   sem índice novo sobre tabelas grandes, com timeouts de lock/SQL. Guard não é
   recriado em instalações repetidas: DROP TRIGGER no controle bloquearia um
   leitor antigo e inviabilizaria a atualização online.
-- Essa é a rota de captura/ack, não uma API pronta de reconstrução: falta o
-  encaminhamento durável ao candidato antes do ack, retenção/cópia histórica,
-  cancelamento/GC, orçamento entre gerações e promoção validada/atômica.
+- Essa rota de captura/ack foi complementada no schema 36 acima com
+  encaminhamento antes do ack, pins/cópia e orçamento compartilhado. Ainda não
+  é uma API pronta: cancelamento/GC e promoção validada/atômica estão pendentes.
 - Validação posterior à correção do lock: **66 aprovados/106,21s**, nenhum
   ignorado e um ensaio de 100 mil explicitamente não selecionado nessa repetição;
   **43/34,79s** de contratos, migração e concorrência e **346/95,57s** de API,
@@ -158,9 +193,10 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
 - **122 testes/127,72s** de modelos/escopo/painéis/integração e **9/6,79s** de
   contexto, incluindo PostgreSQL; nenhum ignorado, grupos sobrepostos, quatro
   avisos FastAPI preexistentes. Não é evidência do protocolo ainda pendente.
-- Captura canônica/encaminhamento de deltas antes do ack, orçamento compartilhado,
-  histórico retido, cancelamento/GC, retomada e promoção atômica permanecem
-  pendentes. Não executar uma troca manual de tenant para simular reconstrução.
+- Schemas 34–36 acima acrescentam captura canônica, deltas antes do ack,
+  histórico retido e preparação retomável no orçamento compartilhado. Falta
+  cancelamento/GC e promoção atômica; não trocar tenant manualmente para simular
+  uma reconstrução concluída.
 
 ### Inicialização progressiva e estabilidade da saúde
 
@@ -1051,6 +1087,10 @@ FastAPI preexistentes. Não inclui contexto privado de `b940708` nem schema 34.
 Captura canônica, revisão congelada `147272a`: **1160 aprovados, nenhum
 ignorado, 1105,68s**, PostgreSQL/Chromium/100 mil habilitados, quatro avisos
 FastAPI preexistentes. É anterior ao journal de cópias/schema 35.
+
+Evidência de cópias, revisão congelada `9b80714`: **1193 aprovados, nenhum
+ignorado, 944,06s**, PostgreSQL/Chromium/100 mil habilitados, quatro avisos
+FastAPI preexistentes. Não inclui a preparação da candidata/schema 36.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,

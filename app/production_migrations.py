@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 35
+PRODUCTION_SCHEMA_VERSION = 36
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -46,6 +46,7 @@ MIGRATION_DESCRIPTIONS = {
     33: "Capture anonymous console security windows, active sessions and compensated lockout thresholds",
     34: "Separate stable producer inbox ownership from replaceable console generation namespaces",
     35: "Retain transactional copy receipts and bounded per-source transfer completion evidence",
+    36: "Prepare durable replacement generation mirroring and retained inventory membership pins",
 }
 
 
@@ -611,6 +612,14 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (35, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[35], 'checksum': migration_checksum(35, MIGRATION_DESCRIPTIONS[35])})
             revision = 35
+        if revision < 36:
+            from app.console_generation_rebuild import metadata as rebuild_metadata
+            # Empty control/checkpoint tables only; no rebuild is requested.
+            rebuild_metadata.create_all(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (36, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[36], 'checksum': migration_checksum(36, MIGRATION_DESCRIPTIONS[36])})
+            revision = 36
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:
