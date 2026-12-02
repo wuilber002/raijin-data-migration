@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 33)
+# Console: leituras persistidas (schema 34)
 
 Estado em 02/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -73,12 +73,50 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
 
 ## Contratos e invariantes já implementados
 
+### Outbox canônica e namespace substituível — schema 34
+
+- Produtores gravam sempre na identidade de captura original; a geração física
+  publicada pode ser outra. `capture_tenant_id` é inicializado uma vez e protegido
+  no próprio banco contra mudança/NULL acidental. Uma transação REPEATABLE READ
+  anterior à adição/preenchimento usa o tenant antigo como fallback, isto é,
+  o mesmo inbox estável. Não depende de o escritor enxergar o novo controle.
+- O consumidor ativo drena tanto o inbox canônico quanto sua fila interna;
+  candidato privado consome somente sua própria fila. Página limita linhas
+  travadas e reserva atendimento interno, inclusive quando cabe só uma entidade
+  por unidade. Identidade duplicada é compensada uma vez; ack apaga somente
+  entradas efetivamente selecionadas, nunca uma entrada homônima não travada.
+- Barreiras de pertencimento/inventário, recuperação de eventos, promoção,
+  diagnóstico e atraso enxergam ambos os namespaces. São seeks separados de
+  prefixo fixo; diagnóstico continua limitado, sem COUNT de histórico. Nenhuma
+  nova consulta ao inventário é introduzida no HTTP.
+- Upgrade acrescenta só um campo na tabela pequena de controle e reinstala
+  captura; preserva flags, versões e snapshots. Sem replay de objetos no startup,
+  sem índice novo sobre tabelas grandes, com timeouts de lock/SQL. Guard não é
+  recriado em instalações repetidas: DROP TRIGGER no controle bloquearia um
+  leitor antigo e inviabilizaria a atualização online.
+- Essa é a rota de captura/ack, não uma API pronta de reconstrução: falta o
+  encaminhamento durável ao candidato antes do ack, retenção/cópia histórica,
+  cancelamento/GC, orçamento entre gerações e promoção validada/atômica.
+- Validação posterior à correção do lock: **66 aprovados/106,21s**, nenhum
+  ignorado e um ensaio de 100 mil explicitamente não selecionado nessa repetição;
+  **43/34,79s** de contratos/migração/concor­rência e **346/95,57s** de API,
+  operação/manutenção/tarifas. Grupos sobrepostos, não somar; quatro avisos
+  FastAPI preexistentes. A regressão integral dessa revisão ainda será executada.
+- Próxima correção obrigatória identificada: high-water atual conserva sucessos
+  já aplicados, mas ainda perde um sucesso transitório se o objeto for apagado
+  antes de a contribuição ser lida. Reprodução local de TRANSFERRED→DELETE na
+  mesma transação: timestamp esperado conhecido, persistido `null`. Preservar a
+  evidência na transação produtora e acordar o consumidor da source; não inventar
+  a data nem confiar em uma imagem de objeto que já desapareceu. Não liberar
+  exportação/promoção como completa antes dessa correção.
+
 ### Preparação da reconstrução integral: contexto privado
 
 - Primitiva de isolamento, **não um comando de reconstrução pronto**: contexto
   padrão continua no controle ativo 1; contexto privado fixa controle 2, sem
   valor vindo de requisição. Não cria segundo worker, candidato ou carga no
-  startup. Schema permanece 33.
+  startup. A primitiva de contexto foi entregue sem migração no schema 33;
+  a separação da captura descrita acima é uma ampliação posterior/schema 34.
 - Candidato testado separadamente não altera controle/snapshot ativos, inclusive
   em rollback. Seu erro é sanitizado e pertence ao próprio controle. Cohort em
   cache é ligado à transação e ao contexto. Contexto não vaza por exceção/nesting,
@@ -974,6 +1012,10 @@ Inicialização/saúde, revisão congelada `0574aa4`: **1113 aprovados, nenhum
 ignorado, 825,22s**, PostgreSQL/Chromium/100 mil habilitados e quatro avisos
 FastAPI preexistentes. Não cobre a central de notificações de `8de0125` nem a
 separação de leitura de tarifas posterior.
+
+Notificações/tarifas, revisão congelada `27c3411`: **1134 aprovados, nenhum
+ignorado, 791,28s**, PostgreSQL/Chromium/100 mil habilitados; quatro avisos
+FastAPI preexistentes. Não inclui contexto privado de `b940708` nem schema 34.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,

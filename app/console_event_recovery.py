@@ -73,11 +73,10 @@ def schedule(connection, tenant, before, after, at):
 
 
 def pending(connection, tenant):
-    from app.console_read_models import changes
+    from app import console_capture_namespace
     return (connection.execute(select(jobs.c.wave_id).where(jobs.c.tenant_id == tenant).limit(1)).first() is not None
             or connection.execute(select(marks.c.event_id).where(marks.c.tenant_id == tenant).limit(1)).first() is not None
-            or connection.execute(select(changes.c.entity_id).where(changes.c.tenant_id == tenant,
-                changes.c.entity_type == "tasks").limit(1)).first() is not None)
+            or console_capture_namespace.pending(connection, tenant, entity_type='tasks'))
 
 
 def require_ready(connection, tenant):
@@ -119,13 +118,15 @@ def acknowledge(connection, tenant, consumed):
 
 def diagnostics(connection, tenant):
     from app.console_read_models import changes
+    from app import console_capture_namespace
     work = [dict(row) for row in connection.execute(select(jobs).where(jobs.c.tenant_id == tenant)
                 .order_by(jobs.c.queued_at, jobs.c.wave_id).limit(21)).mappings()]
     enrolled = [dict(row) for row in connection.execute(select(marks).where(marks.c.tenant_id == tenant)
                 .order_by(marks.c.event_id).limit(21)).mappings()]
-    cutoffs = [dict(row) for row in connection.execute(select(changes.c.entity_id, changes.c.source_id, changes.c.queued_at)
-        .where(changes.c.tenant_id == tenant, changes.c.entity_type == "tasks")
-        .order_by(changes.c.entity_id).limit(21)).mappings()]
+    cutoffs = sorted([dict(row) for owner in console_capture_namespace.for_tenant(connection, tenant)
+        for row in connection.execute(select(changes.c.entity_id, changes.c.source_id, changes.c.queued_at)
+        .where(changes.c.tenant_id == owner, changes.c.entity_type == "tasks")
+        .order_by(changes.c.entity_id).limit(21)).mappings()], key=lambda row: row['entity_id'])[:21]
     # Keep diagnostics sampled, never count a growing event history.
     return {key: {"count_lower_bound": len(rows), "more": len(rows) > 20, "items": rows[:20]}
             for key, rows in (("jobs", work), ("pending_events", enrolled), ("task_cutoffs", cutoffs))}

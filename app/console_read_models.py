@@ -38,6 +38,7 @@ from app import console_event_recovery as event_recovery
 from app import console_restore_risk as restore_risk
 from app import console_auth_statistics as auth_statistics
 from app import console_generation_context as generation_context
+from app import console_capture_namespace as capture_namespace
 
 
 LOCK_ID = 818001605
@@ -45,6 +46,7 @@ metadata = MetaData()
 control = Table("console_read_control", metadata,
     Column("id", Integer, primary_key=True),
     Column("tenant_id", String(64), nullable=False),
+    Column("capture_tenant_id", String(64)),
     Column("capture_enabled", Boolean, nullable=False, default=False),
     Column("baseline_complete", Boolean, nullable=False, server_default=text("false")),
     Column("state", String(24), nullable=False, default="OFF"),
@@ -216,6 +218,7 @@ def install(connection, *, entities=None):
     """DDL only. Capture and bootstrap stay disabled until explicit approval."""
     generation_context.require_active()
     metadata.create_all(connection)
+    capture_namespace.ensure_column(connection)
     inventory.metadata.create_all(connection)
     facts.metadata.create_all(connection)
     scopes.metadata.create_all(connection)
@@ -224,10 +227,11 @@ def install(connection, *, entities=None):
     event_recovery.metadata.create_all(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
-        "(id,tenant_id,capture_enabled,baseline_complete,state,generation,version,updated_at) "
-        "VALUES (1,:tenant,false,false,'OFF',:generation,0,CURRENT_TIMESTAMP) "
+        "(id,tenant_id,capture_tenant_id,capture_enabled,baseline_complete,state,generation,version,updated_at,consecutive_failures) "
+        "VALUES (1,:tenant,:tenant,false,false,'OFF',:generation,0,CURRENT_TIMESTAMP,0) "
         "ON CONFLICT (id) DO NOTHING"
     ), {"tenant": "local-" + uuid.uuid4().hex, "generation": uuid.uuid4().hex})
+    capture_namespace.install_guard(connection)
     present = set(inspect(connection).get_table_names())
     if entities is not None and not set(entities) <= set(ENTITY_TABLES):
         raise ValueError("Unknown capture table")
@@ -260,7 +264,7 @@ def install(connection, *, entities=None):
                   -- Physical trigger activation and bootstrap are atomic.
                   -- Do not read capture_enabled here: an older REPEATABLE
                   -- READ writer could otherwise see OFF after activation.
-                  SELECT tenant_id INTO owner_tenant FROM console_read_control WHERE id=1;
+                  SELECT COALESCE(capture_tenant_id,tenant_id) INTO owner_tenant FROM console_read_control WHERE id=1;
                   IF owner_tenant IS NOT NULL THEN
                     IF TG_OP='DELETE' THEN identity_id:=OLD.{pk}; owner_source:={old_source};
                     ELSE identity_id:=NEW.{pk}; owner_source:={new_source}; END IF;
@@ -303,7 +307,7 @@ def install(connection, *, entities=None):
                     BEGIN
                       INSERT INTO console_read_changes
                         (tenant_id,entity_type,entity_id,bootstrap,queued_at,changed_at,source_id,previous_source_id)
-                        SELECT tenant_id,'{name}',{row}.{pk},0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,
+                        SELECT COALESCE(capture_tenant_id,tenant_id),'{name}',{row}.{pk},0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,
                           {new_source if row == 'NEW' else old_source},{old_source if operation == 'UPDATE' else 'NULL'}
                         FROM console_read_control WHERE id=1
                         ON CONFLICT(tenant_id,entity_type,entity_id)
@@ -322,7 +326,7 @@ def install(connection, *, entities=None):
                 BEGIN
                   INSERT INTO console_read_changes
                     (tenant_id,entity_type,entity_id,bootstrap,queued_at,changed_at,source_id)
-                    SELECT tenant_id,'{name}',OLD.{pk},0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,{old_source}
+                    SELECT COALESCE(capture_tenant_id,tenant_id),'{name}',OLD.{pk},0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,{old_source}
                     FROM console_read_control WHERE id=1
                     ON CONFLICT(tenant_id,entity_type,entity_id) DO UPDATE SET changed_at=excluded.changed_at;
                 END
@@ -347,7 +351,10 @@ def install(connection, *, entities=None):
 
 
 def state(connection):
-    return dict(connection.execute(select(control).where(control.c.id == generation_context.slot())).mappings().one())
+    slot = generation_context.slot()
+    current = dict(connection.execute(select(control).where(control.c.id == slot)).mappings().one())
+    connection.info['console_generation_control'] = (connection.get_transaction(), slot, current)
+    return current
 
 
 def _lock(connection):
@@ -911,10 +918,7 @@ def _publish(connection, current, scope, identity, version):
                 account = connection.execute(text("SELECT aws_account_id FROM aws_connections WHERE id=:id"),
                                              {"id": source["aws_connection_id"]}).scalar_one_or_none()
             payload = source_contract(source, payload, aws_account_id=account)
-            pending = connection.execute(select(changes.c.entity_id).where(
-                changes.c.tenant_id == current["tenant_id"],
-                (changes.c.source_id == identity) | (changes.c.previous_source_id == identity)
-            ).limit(1)).first()
+            pending = capture_namespace.pending(connection, current['tenant_id'], source_id=identity)
             payload["pending_changes"] = bool(pending)
             if pending:
                 payload["inventory_complete"] = False
@@ -1081,11 +1085,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
                                              or not membership.ready(connection, current["tenant_id"])
                                              or event_recovery.pending(connection, current["tenant_id"])
                                              or queue_index.oldest_due(connection, current["tenant_id"], now()) is not None)) else 0
-        statement = select(changes).where(changes.c.tenant_id == current["tenant_id"]).order_by(
-            changes.c.queued_at, changes.c.entity_type, changes.c.entity_id).limit(batch_size - reserve)
-        if connection.dialect.name == "postgresql":
-            statement = statement.with_for_update(skip_locked=True)
-        work = list(connection.execute(statement).mappings())
+        selected = capture_namespace.fetch(connection, current, batch_size-reserve)
+        work = capture_namespace.compact(selected)
         payloads = _payloads(connection, work)
         identities = [(item["entity_type"], item["entity_id"]) for item in work]
         previous = {(kind, identity): raw for kind, identity, raw in connection.execute(select(
@@ -1116,8 +1117,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
         touched.update(inventory_touched)
         general_touched.update(inventory_touched)
         if consumed:
-            connection.execute(delete(changes).where(changes.c.tenant_id == current["tenant_id"],
-                entity_predicate(changes, consumed)))
+            capture_namespace.acknowledge(connection, current, selected, consumed)
         enumerating = connection.execute(select(bootstrap.c.entity_type).where(
             bootstrap.c.tenant_id == current["tenant_id"], bootstrap.c.enumerated.is_(False)).limit(1)).first()
         baseline_pending = connection.execute(select(changes.c.entity_id).where(
@@ -1227,8 +1227,7 @@ def read_snapshot(connection, scope, identity, *, allow_building=False):
     if incompatible:
         return {"availability": "ERROR", "payload": None, "reason_codes": incompatible,
                 "contract_version": CONTRACT_VERSION, "generation": current["generation"]}
-    oldest = connection.execute(select(changes.c.queued_at).where(
-        changes.c.tenant_id == current["tenant_id"]).order_by(changes.c.queued_at).limit(1)).scalar_one_or_none()
+    oldest = capture_namespace.oldest(connection, current)
     health = projection_health(connection, current, oldest)
     if scope == "ui/observability" and event_recovery.pending(connection, current["tenant_id"]):
         health["availability"] = "STALE"
@@ -1297,8 +1296,7 @@ def status_report(connection):
         return {"state": "UNINITIALIZED", "availability": "PREPARING",
                 "reason_codes": ["CONTROL_MISSING"], "contract_version": CONTRACT_VERSION}
     tenant = current["tenant_id"]
-    queued = list(connection.execute(select(changes.c.entity_type, changes.c.entity_id, changes.c.queued_at,
-        changes.c.bootstrap).where(changes.c.tenant_id == tenant).order_by(changes.c.queued_at).limit(21)).mappings())
+    queued = capture_namespace.sample(connection, current)
     jobs = list(connection.execute(select(bootstrap).where(
         bootstrap.c.tenant_id == tenant).order_by(bootstrap.c.entity_type).limit(65)).mappings())
     readers = list(connection.execute(select(routes).where(
@@ -1418,8 +1416,7 @@ def promote_executive(engine, project_id):
         current = state(connection)
         if current["state"] != "SHADOW":
             raise ProjectionUnavailable("A carga inicial ainda não foi concluída.")
-        if connection.execute(select(changes.c.entity_id).where(
-            changes.c.tenant_id == current["tenant_id"]).limit(1)).first():
+        if capture_namespace.pending(connection, current['tenant_id']):
             raise ProjectionUnavailable("Existem mudanças pendentes; repetir a validação após consolidação.")
         if connection.dialect.name == "postgresql":
             connection.execute(text("SET LOCAL statement_timeout='30s'"))

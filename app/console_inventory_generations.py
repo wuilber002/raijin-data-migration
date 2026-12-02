@@ -262,10 +262,8 @@ def _retire(connection, tenant, generation):
 
 
 def _pending(connection, tenant, source_id):
-    from app.console_read_models import changes
-    return connection.execute(select(changes.c.entity_id).where(changes.c.tenant_id == tenant,
-        or_(changes.c.source_id == source_id, changes.c.previous_source_id == source_id,
-            and_(changes.c.entity_type == "objects", changes.c.source_id.is_(None)))).limit(1)).first() is not None
+    from app import console_capture_namespace
+    return console_capture_namespace.pending(connection, tenant, source_id=source_id, unknown_objects=True)
 
 
 def advance(connection, tenant, limit):

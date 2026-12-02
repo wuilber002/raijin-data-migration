@@ -91,19 +91,23 @@ def acknowledge(connection, tenant, identities):
 def blocked(connection, tenant, source_ids):
     if not ready(connection, tenant):
         return True
-    if connection.execute(select(pending.c.entity_id).where(pending.c.tenant_id == tenant).limit(1)).first() is None:
-        return False
+    from app import console_capture_namespace
     # Separate seeks fix every index prefix. An OR/IN over a busy source can
     # make the planner materialize an enormous bitmap just to answer LIMIT 1.
-    for identity in set(source_ids):
-        for column in (pending.c.source_id, pending.c.previous_source_id):
-            if connection.execute(select(pending.c.entity_id).where(pending.c.tenant_id == tenant,
-                column == identity).order_by(pending.c.entity_id).limit(1)).first() is not None:
-                return True
+    for owner in console_capture_namespace.for_tenant(connection, tenant):
+        if connection.execute(select(pending.c.entity_id).where(pending.c.tenant_id == owner).limit(1)).first() is None:
+            continue
+        for identity in set(source_ids):
+            for column in (pending.c.source_id, pending.c.previous_source_id):
+                if connection.execute(select(pending.c.entity_id).where(pending.c.tenant_id == owner,
+                    column == identity).order_by(pending.c.entity_id).limit(1)).first() is not None:
+                    return True
+        if connection.execute(select(pending.c.entity_id).where(pending.c.tenant_id == owner,
+            pending.c.source_id.is_(None)).order_by(pending.c.entity_id).limit(1)).first() is not None:
+            return True
     # Historical outbox rows without a captured source must be applied before
     # any scope can claim it has an exact wave denominator.
-    return connection.execute(select(pending.c.entity_id).where(pending.c.tenant_id == tenant,
-        pending.c.source_id.is_(None)).order_by(pending.c.entity_id).limit(1)).first() is not None
+    return False
 
 
 def postgres_trigger(names):
@@ -137,7 +141,7 @@ def sqlite_trigger(names, operation):
                  if operation == "UPDATE" else ("OLD" if operation == "DELETE" else "NEW")+".wave_id IS NOT NULL")
     def mark(row, previous, condition):
         return f"""INSERT INTO console_membership_pending (tenant_id,entity_id,source_id,previous_source_id,queued_at)
-          SELECT tenant_id,{row}.id,{row}.source_id,{previous},CURRENT_TIMESTAMP
+          SELECT COALESCE(capture_tenant_id,tenant_id),{row}.id,{row}.source_id,{previous},CURRENT_TIMESTAMP
           FROM console_read_control WHERE id=1 AND ({condition})
           ON CONFLICT(tenant_id,entity_id) DO UPDATE SET source_id=excluded.source_id,
             previous_source_id=COALESCE(console_membership_pending.previous_source_id,

@@ -270,7 +270,7 @@ na VM são estados diferentes e devem constar no registro de execução.
 - [x] Definir migração aditiva, índices e estratégia online para dados existentes: schemas 20/21 aditivos, OFF por padrão, sem backfill na migração; ativação explícita com barreira breve e timeout. Janela real ainda R03.
 - [x] Implementar contratos de mudança, outbox, consumo idempotente e checkpoints: fundação local testada em SQLite e PostgreSQL; geração/reconstrução paralela ainda pendente na tarefa própria abaixo.
 - [ ] Capturar todos os caminhos que alteram contribuições, inclusive invalidações.
-- [x] Persistir totais/tier/identidade e última transferência necessários ao contrato executivo, sem duplicar fonte de verdade: contribuições, células, snapshots e high-water de cópia; R01/D01 aprovada e pertencimento de geração implementado no schema 21.
+- [ ] Persistir totais/tier/identidade e última transferência necessários ao contrato executivo, sem duplicar fonte de verdade: totais/identidade e high-water já aplicado implementados. Item reaberto: sucesso transitório seguido de exclusão antes da consolidação ainda pode perder o timestamp; capturar evidência na transação produtora. R01/D01 e pertencimento de geração continuam aprovados/implementados.
 - [x] Implementar orçamento de execução, concorrência limitada e observabilidade: lote padrão 200, um consumidor, timeout SQL/lock, erro sanitizado e suspensão/retomada; medição de interferência real ainda F2/R03.
 - [x] Integrar o consolidador ao protocolo de manutenção já aceito, com reconhecimento de repouso/checkpoint e sem worker escritor fora da barreira: token console-consolidator e join antes de shutdown; validação local, aceite na VM pendente.
 - [ ] Implementar carga inicial/reconstrução em lotes com retomada e cancelamento seguro: geração gerencial de source/projeto implementada; reconstrução integral dos demais modelos ainda pendente.
@@ -394,7 +394,7 @@ quem decidiu, data, alternativa escolhida, consequências e evidências.
   para ambas as clouds, com cabeçalhos normalizados em inglês/UPPERCASE.
 - **Campo obrigatório:** Unix timestamp da última transferência concluída da
   source em segundos UTC, sem fabricar valor quando não houve cópia conhecida.
-- **Ainda em aberto:** dicionário restante, inventário parcial/revisões,
+- **Ainda em aberto:** dicionário restante,
   referência temporal, bootstrap, processo/container, orçamentos e piloto.
   A aprovação dessas definições pontuais não fecha automaticamente a R01/R02.
 
@@ -1005,3 +1005,37 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   cópia histórica e limpeza em lotes, validação de completude e troca atômica
   da geração ativa. Nenhuma entrada de reconstrução/virada está liberada na API,
   CLI, worker ou VM por esta primitiva. F1 permanece aberto.
+
+### Continuação F1 — inbox estável, schema 34 e evidência transitória
+
+- Produtor usa `capture_tenant_id` imutável; consumidor ativo pode trocar de
+  namespace físico sem perder commits de escritores antigos. Captura de objetos
+  e barreiras usam a identidade estável, protegida contra retarget/NULL no banco.
+  Consumidor privado não drena o inbox do ativo nem publica SSE.
+- Consumo ativo combina duas filas por páginas limitadas, com atendimento justo
+  de trabalho interno. Duplicatas são aplicadas uma vez; ack exclui só linhas
+  selecionadas. Falha após exclusão faz rollback de filas, células e publicação.
+  Guardas de inventário/eventos, atraso, promoção e diagnóstico incluem a fila
+  canônica. Controle permanece aditivo; nenhuma varredura do inventário no upgrade.
+- Validação encontrou DROP TRIGGER desnecessário no controle: esperava pelo lock
+  de um leitor antigo. Corrigido para instalação única/idempotente do guard;
+  repetição dos dois cenários antigos passou em **5,80s**. A rodada anterior de
+  PostgreSQL com 100 mil terminou com 64 aprovados/2 falhas desse lock; não contar
+  como suíte verde. Novos contratos/concorrência/migração: **43/34,79s**, nenhum
+  ignorado; integração anterior da base: **247/420,01s**. Grupos sobrepostos e
+  revisões distintas; validação posterior do conjunto acompanha esta entrega.
+- Reaberto o item de evidência da última cópia após reprodução local:
+  TRANSFERRED com timestamp seguido de DELETE antes do consumo retornou `null`
+  (esperado `1796250987`). O max já aplicado continua preservado; falta registrar
+  o sucesso transitório de maneira durável na transação produtora. Não trocar
+  por horário da geração/discovery/adoção. Resolver antes de liberar esse contrato.
+- Regressores congelados anteriores: `27c3411` passou **1134/791,28s**, nenhum
+  ignorado, PostgreSQL/Chromium/100 mil habilitados. Não cobre schema 34.
+- Repetição PostgreSQL após correção do guard passou **66/106,21s**, nenhum
+  ignorado e um ensaio 100 mil explicitamente não selecionado. API/operação/
+  manutenção/tarifas: **346/95,57s**. Contratos finais (incluem snapshot anterior
+  à adição da coluna): **43/34,79s**. Grupos sobrepostos, não somar; quatro
+  avisos FastAPI já existentes. Regressão integral da nova revisão segue distinta.
+- Ainda não existe comando online de reconstrução/cutover. Encaminhamento ao
+  candidato antes de ack, evidência histórica, pins/cópia/GC e promoção atômica
+  permanecem obrigatórios. Nenhuma ação na VM/cloud foi executada.

@@ -2,7 +2,8 @@ import json
 from pathlib import Path
 
 import pytest
-from sqlalchemy import Column, Integer, MetaData, Table, create_engine, event, text
+from sqlalchemy import BigInteger, Column, Integer, MetaData, Table, create_engine, event, text
+from sqlalchemy.ext.compiler import compiles
 
 from app.main import Base
 from app.production_migrations import (
@@ -13,6 +14,48 @@ from app.production_migrations import (
     migration_checksum,
     migrate,
 )
+
+
+@compiles(BigInteger, 'sqlite')
+def sqlite_bigint(_type, _compiler, **_kwargs):
+    # This module must work independently of another test module registering
+    # SQLite's INTEGER autoincrement representation for production BIGINTs.
+    return 'INTEGER'
+
+
+def test_v34_keeps_capture_identity_and_snapshots_without_reading_domain_inventory():
+    from app import console_read_models as models
+    engine = create_engine('sqlite+pysqlite:///:memory:')
+    with engine.begin() as connection:
+        connection.execute(text('CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY, '
+            'applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, description TEXT NOT NULL, checksum VARCHAR(64))'))
+        for version in range(1, 34):
+            connection.execute(text('INSERT INTO raijin_schema_revisions(version,description,checksum) VALUES(:v,:d,:c)'),
+                {'v': version, 'd': MIGRATION_DESCRIPTIONS[version], 'c': migration_checksum(version, MIGRATION_DESCRIPTIONS[version])})
+        connection.execute(text('CREATE TABLE console_read_control (id INTEGER PRIMARY KEY, tenant_id VARCHAR(64) NOT NULL, '
+            'capture_enabled BOOLEAN NOT NULL, baseline_complete BOOLEAN NOT NULL, state VARCHAR(24) NOT NULL, '
+            'generation VARCHAR(32) NOT NULL, version BIGINT NOT NULL, updated_at TIMESTAMP NOT NULL, '
+            'last_error_code VARCHAR(80), last_error_at TIMESTAMP, consecutive_failures INTEGER NOT NULL)'))
+        connection.execute(text("INSERT INTO console_read_control VALUES(1,'original-inbox',1,1,'SHADOW','old-generation',7,CURRENT_TIMESTAMP,NULL,NULL,0)"))
+        connection.execute(text('CREATE TABLE objects(id INTEGER PRIMARY KEY,source_id INTEGER,wave_id INTEGER,size_bytes BIGINT)'))
+        connection.execute(text('INSERT INTO objects VALUES(1,1,10,1024)'))
+        models.snapshots.create(connection)
+        models.bootstrap.create(connection)
+        connection.execute(models.snapshots.insert().values(tenant_id='original-inbox',scope_type='source',scope_id=1,
+            contract_version=2,generation='old-generation',version=7,payload_json='{"retained":true}',computed_at=models.now()))
+        connection.execute(models.bootstrap.insert().values(tenant_id='original-inbox',entity_type='objects',cursor_id=1,enumerated=True))
+    statements = []
+    event.listen(engine, 'before_cursor_execute', lambda _c, _cu, sql, *_: statements.append(sql.lower()))
+    assert migrate(engine, MetaData()) == PRODUCTION_SCHEMA_VERSION
+    assert not any(' from objects' in sql or sql.lstrip().startswith('update objects') for sql in statements)
+    with engine.connect() as connection:
+        row = models.state(connection)
+        assert row['capture_tenant_id'] == row['tenant_id'] == 'original-inbox'
+        assert row['baseline_complete'] and row['capture_enabled'] and row['version'] == 7
+        assert row['generation'] == 'old-generation'
+        assert connection.execute(text('SELECT payload_json FROM console_read_snapshots')).scalar_one() == '{"retained":true}'
+        assert connection.execute(text('SELECT size_bytes FROM objects WHERE id=1')).scalar_one() == 1024
+    assert migrate(engine, MetaData()) == PRODUCTION_SCHEMA_VERSION
 
 
 def test_production_baseline_is_explicit_and_idempotent():

@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 33
+PRODUCTION_SCHEMA_VERSION = 34
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -44,6 +44,7 @@ MIGRATION_DESCRIPTIONS = {
     31: "Consolidate recent failure events with bounded durable task-recovery re-evaluation",
     32: "Publish observability and restore expiry risks from persisted forecast inputs and due clocks",
     33: "Capture anonymous console security windows, active sessions and compensated lockout thresholds",
+    34: "Separate stable producer inbox ownership from replaceable console generation namespaces",
 }
 
 
@@ -109,6 +110,11 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             raise ProductionMigrationError(
                 f"Database revision {revision} is newer than supported revision {PRODUCTION_SCHEMA_VERSION}"
             )
+        # Older migration steps import the current control-table model. Add
+        # this one small nullable field before they select that model; no
+        # original table is scanned and the enclosing migration is atomic.
+        from app.console_capture_namespace import ensure_column as ensure_capture_namespace
+        ensure_capture_namespace(connection)
         if revision == 0:
             metadata.create_all(connection)
             connection.execute(text(
@@ -584,6 +590,13 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (33, :description, :checksum)"
             ), {"description": MIGRATION_DESCRIPTIONS[33], "checksum": migration_checksum(33, MIGRATION_DESCRIPTIONS[33])})
             revision = 33
+        if revision < 34:
+            from app.console_read_models import install as install_console_read_models
+            install_console_read_models(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (34, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[34], 'checksum': migration_checksum(34, MIGRATION_DESCRIPTIONS[34])})
+            revision = 34
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

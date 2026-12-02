@@ -550,8 +550,7 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False):
             return {"family": family, "scope_id": identity, "enabled": False}
         if control["state"] != "SHADOW" or not facts.ready(connection, control["tenant_id"]):
             raise models.ProjectionUnavailable("Baseline/fatos ainda em preparação; leitura não promovida.")
-        if connection.execute(select(models.changes.c.entity_id).where(
-                models.changes.c.tenant_id == control["tenant_id"]).limit(1)).first():
+        if models.capture_namespace.pending(connection, control['tenant_id']):
             raise models.ProjectionUnavailable("Existem mudanças pendentes; aguarde a consolidação.")
         if connection.execute(select(facts.panel_jobs.c.family).where(facts.panel_jobs.c.tenant_id == control["tenant_id"],
                 facts.panel_jobs.c.family == family, facts.panel_jobs.c.scope_id == identity).limit(1)).first():
