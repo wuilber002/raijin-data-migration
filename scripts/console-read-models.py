@@ -11,7 +11,7 @@ from app.main import engine
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("status", "start-bootstrap", "tick", "suspend", "resume",
+    parser.add_argument("action", choices=("status", "start-bootstrap", "expand-bootstrap", "tick", "suspend", "resume",
                                            "promote-executive", "demote-executive",
                                            "rebuild-source", "cancel-source-rebuild",
                                            "validate-panel", "promote-panel", "demote-panel"))
@@ -22,9 +22,20 @@ def main():
     parser.add_argument("--batch-size", type=int, default=200)
     parser.add_argument("--budget-seconds", type=float, default=2.0)
     parser.add_argument("--confirm", action="store_true")
+    parser.add_argument("--all", action="store_true", dest="all_sources")
     options = parser.parse_args()
     if options.action != "status" and not options.confirm:
         parser.error("An administrative action requires --confirm (reference validation may scan inventory)")
+    if options.all_sources and (options.action not in {"start-bootstrap", "expand-bootstrap"}
+                               or options.project_id is not None or options.source_id is not None):
+        parser.error("--all cannot be combined with a project/source or another action")
+    if options.action == "start-bootstrap":
+        if options.project_id is not None and options.source_id is not None:
+            parser.error("Choose --project-id OR --source-id, never both")
+        if any(value is not None and value <= 0 for value in (options.project_id, options.source_id)):
+            parser.error("Bootstrap scope IDs must be positive")
+    if options.action == "expand-bootstrap" and (not options.all_sources or options.project_id is not None or options.source_id is not None):
+        parser.error("Expansion requires --all and cannot select another project/source")
     if options.action in {"validate-panel", "promote-panel", "demote-panel"}:
         if options.panel is None or options.scope_id is None or options.scope_id < 0:
             parser.error("--panel and non-negative --scope-id are required")
@@ -38,7 +49,9 @@ def main():
         parser.error("Budget requires batch-size 1..1000 and budget-seconds .01..30")
     try:
         if options.action == "start-bootstrap":
-            result = models.start_bootstrap(engine)
+            result = models.start_bootstrap(engine, project_id=options.project_id, source_id=options.source_id)
+        elif options.action == "expand-bootstrap":
+            result = models.expand_bootstrap(engine)
         elif options.action == "tick":
             result = models.consume(engine, batch_size=options.batch_size, budget_seconds=options.budget_seconds)
         elif options.action == "promote-executive":

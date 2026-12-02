@@ -279,7 +279,7 @@ na VM são estados diferentes e devem constar no registro de execução.
 
 ### F2 — piloto e comparação em paralelo
 
-- [ ] Consolidar uma source/projeto piloto sem substituir suas informações atuais: delimitar bootstrap/captura ao escopo pequeno aprovado antes da VM; `start-bootstrap` atual ainda é tenant-wide e a promoção por projeto não limita a carga inicial.
+- [ ] Consolidar uma source/projeto piloto sem substituir suas informações atuais: delimitação de bootstrap/captura implementada no schema 24 e testada localmente; falta escolher ID/janela e executar/aceitar na VM. Promoção por projeto não substitui essa carga delimitada.
 - [ ] Comparar resultados por escopo e versão com referência calculada fora da requisição.
 - [ ] Cobrir cópia, adoção OCI, reprocessamento, falha, redescoberta e restore em andamento.
 - [ ] Medir custo da própria consolidação e interferência nos workers.
@@ -287,12 +287,12 @@ na VM são estados diferentes e devem constar no registro de execução.
 
 ### F3 — migrar leituras mais frequentes
 
-- [ ] Seletores de projetos e sources, com carregamento independente dos detalhes.
-- [ ] Cards, dashboard, resumo executivo e listas de waves.
+- [ ] Seletores de projetos e sources, com carregamento independente dos detalhes: catálogos completos opt-in e leitores metadata-only disponíveis/testados; integração final da navegação e promoção ainda pendentes.
+- [ ] Cards, dashboard, resumo executivo e listas de waves: executivo e waves implementados/testados; dashboard/atividade ainda pendentes.
 - [ ] Fila detalhada: preservar todos os dados e ações existentes, usando projeções
   e páginas pequenas para detalhes, sem varreduras implícitas.
-- [ ] Exibir versão, data, preparação e desatualização; manter último resultado válido.
-- [ ] SSE publicado após commit da nova versão; invalidar apenas os painéis afetados.
+- [ ] Exibir versão, data, preparação e desatualização; manter último resultado válido: executivo e leitores migrados cobertos em Chromium; ampliar a todos os painéis.
+- [ ] SSE publicado após commit da nova versão; invalidar apenas os painéis afetados: protocolo implementado/testado para leitores promovidos; completar roteamento por família e retirar invalidações caras restantes.
 - [ ] Debounce, cancelamento de requisições obsoletas e polling de contingência limitado.
 - [ ] Contadores temporais no navegador, sem consultas extras por segundo.
 - [ ] Nenhum fallback silencioso para consulta pesada quando faltar um resumo.
@@ -301,8 +301,8 @@ na VM são estados diferentes e devem constar no registro de execução.
 
 - [ ] Séries temporais amostradas, custos e previsões acionados por mudanças relevantes.
 - [ ] Relatórios resumidos versionados; detalhes e históricos com paginação indexada.
-- [ ] Migrar resumo executivo e leitura do CSV atual para snapshots coerentes, preservando formato público até o plano de automação.
-- [ ] Publicar contrato e testes para o futuro exportador: ausência, atraso, versão, cobertura, tiers, conta e timestamp em segundos.
+- [x] Migrar resumo executivo e leitura do CSV atual para snapshots coerentes, preservando formato público até o plano de automação: opt-in, último completo/OCI pela mesma revisão, testes locais; promoção/aceite na VM continuam em F5.
+- [x] Publicar contrato e testes para o futuro exportador: ausência, atraso, versão, cobertura, tiers, conta e timestamp em segundos; produtor compartilhado, sem iniciar cron/PAR.
 - [ ] Exportações grandes como jobs assíncronos, com artefatos e retenção definida.
 - [ ] Remover agregações antigas das requisições migradas e testar sua ausência.
 - [ ] Revisar reconciliações do controller em entrega separável, sem mudar a política
@@ -535,3 +535,21 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   um ensaio de escala excluído desse conjunto e registrado separadamente. CSV
   manual preservado, rollback/idempotência do SSE e observador por request
   verificados. Sintaxe JavaScript válida; sem acesso à VM/cloud.
+
+### Continuidade — piloto delimitado (schema 24, em validação)
+
+- Ativação explícita por projeto ou source, com coorte congelado e captura física
+  restrita ao inventário correspondente. Novas sources não entram silenciosamente.
+  Agregados sem cobertura integral são recusados, sem zero inventado/fallback.
+- Paginação inicial de objetos/fila usa os índices de chave existentes, com
+  checkpoints retomáveis; ausência do índice recusa a ativação, sem criar índice
+  de inventário no startup. Configuração global pequena continua compartilhada.
+- Escritores REPEATABLE READ anteriores à ativação não dependem de enxergar a
+  configuração nova para serem capturados. Entrada/saída de ownership compensa
+  contribuições anteriores. Caso PostgreSQL focado aprovado (4,60s), com plano
+  indexado viável e sem Sort no cursor de objetos.
+- `expand-bootstrap --all --confirm` é separado, explícito e exige outra janela
+  operacional. Preserva ledger e evidências, reaplica em lotes sem duplicar e
+  mantém dados já cobertos como STALE enquanto prepara os scopes novos.
+- Testes SQLite focados do piloto: 11 aprovados/13,25s; regressão integrada com
+  PostgreSQL, Chromium e escala em andamento. Não marcar como liberação da VM.

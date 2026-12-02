@@ -25,6 +25,7 @@ from app.console_read_contracts import CONTRACT_VERSION, source_contract, execut
 from app import console_inventory_generations as inventory
 from app import console_read_facts as facts
 from app import console_read_panels as panels
+from app import console_read_scope as scopes
 
 
 LOCK_ID = 818001605
@@ -141,6 +142,8 @@ def register_tables(target):
         table.to_metadata(target)
     for table in facts.metadata.sorted_tables:
         table.to_metadata(target)
+    for table in scopes.metadata.sorted_tables:
+        table.to_metadata(target)
 
 
 def _upsert(connection, table, values, keys, updates, *, bulk_parameters=False):
@@ -180,6 +183,7 @@ def install(connection, *, entities=None):
     metadata.create_all(connection)
     inventory.metadata.create_all(connection)
     facts.metadata.create_all(connection)
+    scopes.metadata.create_all(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
         "(id,tenant_id,capture_enabled,baseline_complete,state,generation,version,updated_at) "
@@ -199,6 +203,10 @@ def install(connection, *, entities=None):
         source_column = pk if name == "sources" else "source_id" if "source_id" in names else None
         new_source = f"NEW.{source_column}" if source_column else "NULL"
         old_source = f"OLD.{source_column}" if source_column else "NULL"
+        new_scope = scopes.capture_predicate(connection, source_column, "NEW")
+        old_scope = scopes.capture_predicate(connection, source_column, "OLD")
+        pg_scope = (f"({new_scope.replace(new_source, 'owner_source')}) OR "
+                    f"({old_scope.replace(old_source, 'old_owner')})") if source_column else "true"
         if connection.dialect.name == "postgresql":
             # No payload is logged: keys/credentials/object names never enter
             # the outbox. ON CONFLICT serializes a producer with the consumer's
@@ -216,6 +224,7 @@ def install(connection, *, entities=None):
                     IF TG_OP='DELETE' THEN identity_id:=OLD.{pk}; owner_source:={old_source};
                     ELSE identity_id:=NEW.{pk}; owner_source:={new_source}; END IF;
                     IF TG_OP='UPDATE' THEN old_owner:={old_source}; END IF;
+                    IF NOT COALESCE(({pg_scope}), false) THEN RETURN NULL; END IF;
                     INSERT INTO console_read_changes
                       (tenant_id,entity_type,entity_id,bootstrap,queued_at,changed_at,source_id,previous_source_id)
                       VALUES(owner_tenant,'{name}',identity_id,false,clock_timestamp(),clock_timestamp(),owner_source,old_owner)
@@ -242,10 +251,12 @@ def install(connection, *, entities=None):
                 connection.execute(text(f"ALTER TABLE {name} DISABLE TRIGGER console_capture"))
         elif connection.dialect.name == "sqlite":
             for operation, row in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")):
+                scoped = f"({new_scope}) OR ({old_scope})" if operation == "UPDATE" else new_scope if row == "NEW" else old_scope
+                connection.execute(text(f"DROP TRIGGER IF EXISTS console_capture_{name}_{operation.lower()}"))
                 connection.execute(text(f"""
                     CREATE TRIGGER IF NOT EXISTS console_capture_{name}_{operation.lower()}
                     AFTER {operation} ON {name}
-                    WHEN (SELECT capture_enabled FROM console_read_control WHERE id=1)=1
+                    WHEN (SELECT capture_enabled FROM console_read_control WHERE id=1)=1 AND ({scoped})
                     BEGIN
                       INSERT INTO console_read_changes
                         (tenant_id,entity_type,entity_id,bootstrap,queued_at,changed_at,source_id,previous_source_id)
@@ -258,10 +269,12 @@ def install(connection, *, entities=None):
                             console_read_changes.source_id,excluded.previous_source_id);
                     END
                 """))
+            connection.execute(text(f"DROP TRIGGER IF EXISTS console_capture_{name}_old_identity"))
             connection.execute(text(f"""
                 CREATE TRIGGER IF NOT EXISTS console_capture_{name}_old_identity
                 AFTER UPDATE ON {name}
                 WHEN OLD.{pk} != NEW.{pk} AND (SELECT capture_enabled FROM console_read_control WHERE id=1)=1
+                  AND (({new_scope}) OR ({old_scope}))
                 BEGIN
                   INSERT INTO console_read_changes
                     (tenant_id,entity_type,entity_id,bootstrap,queued_at,changed_at,source_id)
@@ -300,13 +313,21 @@ def _lock(connection):
     return True
 
 
-def start_bootstrap(engine):
+def start_bootstrap(engine, *, project_id=None, source_id=None):
     """Explicit initial activation; never invoked by an HTTP read or startup."""
+    if project_id is not None and source_id is not None:
+        raise ValueError("Choose one bootstrap scope")
+    if any(value is not None and value <= 0 for value in (project_id, source_id)):
+        raise ValueError("Scope IDs must be positive")
     with engine.begin() as connection:
         if not _lock(connection):
             raise RuntimeError("Consolidator is already running")
         current = state(connection)
         if current["state"] != "OFF":
+            configured = scopes.configuration(connection)
+            kind, identity = ("PROJECT", project_id) if project_id is not None else ("SOURCE", source_id) if source_id is not None else ("ALL", None)
+            if (configured["kind"], configured["identity"]) != (kind, identity):
+                raise ValueError("A different bootstrap cohort is already active; use explicit expansion")
             return current  # Idempotent; never erase a live projection.
         present = set(inspect(connection).get_table_names())
         tables = [name for name in ENTITY_TABLES if name in present]
@@ -316,6 +337,12 @@ def start_bootstrap(engine):
             # before enabling capture. It never waits through a busy workload
             # indefinitely; timeout rolls back flags, triggers and checkpoints.
             connection.execute(text("LOCK TABLE " + ",".join(sorted(tables)) + " IN SHARE ROW EXCLUSIVE MODE"))
+        scopes.configure(connection, current["tenant_id"], project_id=project_id, source_id=source_id)
+        if scopes.configuration(connection)["source_ids"] is not None:
+            # Install constant cohort predicates under the activation barrier,
+            # before enabling the triggers. No old writer can observe a gap.
+            install(connection)
+        if connection.dialect.name == "postgresql":
             for name in tables:
                 connection.execute(text(f"ALTER TABLE {name} ENABLE TRIGGER console_capture"))
         connection.execute(update(control).where(control.c.id == 1).values(
@@ -325,6 +352,43 @@ def start_bootstrap(engine):
                 tenant_id=current["tenant_id"], entity_type=name, cursor_id=0, enumerated=False))
         inventory.prepare_initial_capture(connection, current["tenant_id"])
         facts.prepare(connection, current["tenant_id"], fresh=True)
+        return state(connection)
+
+
+def expand_bootstrap(engine):
+    """Explicitly widen a pilot to the tenant, preserving applied evidence.
+
+    The worker re-enumerates keys in bounded pages; existing contributions are
+    replaced idempotently. Readers preserve the old published data as stale
+    until the expanded baseline is available. No inventory is scanned here.
+    """
+    with engine.begin() as connection:
+        if not _lock(connection):
+            raise ProjectionUnavailable("Consolidação ocupada; tente novamente.")
+        current = state(connection)
+        if current["state"] in {"OFF", "SUSPENDED"}:
+            raise ProjectionUnavailable("Expansão exige captura ativa, não suspensa.")
+        if scopes.configuration(connection)["kind"] == "ALL":
+            return current
+        tables = [name for name in ENTITY_TABLES if connection.dialect.has_table(connection, name)]
+        if connection.dialect.name == "postgresql":
+            connection.execute(text("SET LOCAL lock_timeout='1s'"))
+            connection.execute(text("LOCK TABLE " + ",".join(sorted(tables)) + " IN SHARE ROW EXCLUSIVE MODE"))
+        connection.execute(update(scopes.activation).where(scopes.activation.c.tenant_id == current["tenant_id"])
+            .values(kind="ALL", identity=None))
+        # Retain the former cohort as a coverage witness while widening. Only
+        # previously covered scopes may serve their old data during BUILDING.
+        connection.execute(delete(scopes.cursors).where(scopes.cursors.c.tenant_id == current["tenant_id"]))
+        connection.info.pop("console_activation_scope", None)
+        _upsert(connection, bootstrap, [dict(tenant_id=current["tenant_id"], entity_type=name,
+            cursor_id=0, enumerated=False) for name in tables],
+            ("tenant_id", "entity_type"), ("cursor_id", "enumerated"))
+        connection.execute(delete(facts.panel_bootstrap).where(facts.panel_bootstrap.c.tenant_id == current["tenant_id"]))
+        connection.execute(update(inventory.checkpoint).where(inventory.checkpoint.c.tenant_id == current["tenant_id"])
+            .values(source_cursor=0, sources_done=False))
+        install(connection)
+        connection.execute(update(control).where(control.c.id == 1).values(
+            baseline_complete=False, state="BUILDING", updated_at=now()))
         return state(connection)
 
 
@@ -353,9 +417,16 @@ def _enumerate(connection, current, batch_size):
     if name not in ENTITY_TABLES:
         raise ValueError("Unknown bootstrap entity")
     pk = PK_NAMES.get(name, "id")
-    ids = connection.execute(text(f"SELECT {pk} FROM {name} WHERE {pk}>:cursor "
-                                  f"ORDER BY {pk} LIMIT :limit"),
-                             {"cursor": job["cursor_id"], "limit": batch_size}).scalars().all()
+    scoped = scopes.configuration(connection)["source_ids"] is not None
+    if scoped and name in {"objects", "transfer_queue_items"}:
+        ids, complete = scopes.enumerate_inventory(connection, current, name, batch_size)
+    else:
+        names = {column["name"] for column in inspect(connection).get_columns(name)}
+        predicate = scopes.enumeration_predicate(connection, name, names)
+        ids = connection.execute(text(f"SELECT {pk} FROM {name} WHERE {pk}>:cursor AND ({predicate}) "
+                                      f"ORDER BY {pk} LIMIT :limit"),
+                                 {"cursor": job["cursor_id"], "limit": batch_size}).scalars().all()
+        complete = len(ids) < batch_size
     if ids:
         stamp = now()
         rows = [dict(tenant_id=tenant, entity_type=name, entity_id=identity,
@@ -363,7 +434,7 @@ def _enumerate(connection, current, batch_size):
         _upsert(connection, changes, rows, ("tenant_id", "entity_type", "entity_id"), ("bootstrap", "changed_at"), bulk_parameters=True)
     connection.execute(update(bootstrap).where(
         bootstrap.c.tenant_id == tenant, bootstrap.c.entity_type == name
-    ).values(cursor_id=ids[-1] if ids else job["cursor_id"], enumerated=len(ids) < batch_size))
+    ).values(cursor_id=ids[-1] if ids else job["cursor_id"], enumerated=complete))
     return len(ids)
 
 
@@ -473,7 +544,7 @@ def _payloads(connection, work):
         for value in result.values():
             if value.get("w") in owners and value.get("s") is None:
                 value["s"] = owners[value["w"]]
-    return result
+    return {key: value for key, value in result.items() if scopes.payload_allowed(connection, key[0], key[1], value)}
 
 
 def _metrics(payload):
@@ -653,6 +724,8 @@ def _flush(connection, current, batch):
 
 
 def _publish(connection, current, scope, identity, version):
+    if scope == "source" and not scopes.source_allowed(connection, identity):
+        return
     totals = defaultdict(int)
     classes, states, queue = {}, {}, {}
     all_totals, all_states, metadata_metrics = defaultdict(int), {}, {}
@@ -780,6 +853,8 @@ def _publish_projects(connection, current, touched, version, *, force=False):
         if source and members.get(source["id"]) is not None:
             by_project[members[source["id"]]].append(payload)
     for project in projects:
+        if not scopes.covers_project(connection, project["id"]):
+            continue
         required = {identity for identity, project_id in members.items() if project_id == project["id"]}
         available = {item["source"]["id"] for item in by_project[project["id"]]}
         if not required <= available:
@@ -928,7 +1003,8 @@ def read_snapshot(connection, scope, identity, *, allow_building=False):
     row = connection.execute(select(snapshots).where(
         snapshots.c.tenant_id == current["tenant_id"], snapshots.c.scope_type == scope,
         snapshots.c.scope_id == identity)).mappings().first()
-    if not row or (not current["baseline_complete"] and not allow_building):
+    retained = not current["baseline_complete"] and scopes.retain_during_expansion(connection, scope, identity)
+    if not row or (not current["baseline_complete"] and not allow_building and not retained):
         return {"availability": "PREPARING", "payload": None,
                 "contract_version": CONTRACT_VERSION, "generation": current["generation"],
                 "reason_codes": ["SNAPSHOT_MISSING" if not row else "BASELINE_NOT_COMPLETE"]}
@@ -953,6 +1029,8 @@ def read_snapshot(connection, scope, identity, *, allow_building=False):
     oldest = connection.execute(select(changes.c.queued_at).where(
         changes.c.tenant_id == current["tenant_id"]).order_by(changes.c.queued_at).limit(1)).scalar_one_or_none()
     health = projection_health(connection, current, oldest)
+    if retained:
+        health["availability"] = "STALE"
     return {**health, "payload": payload,
             "contract_version": row["contract_version"], "generation": row["generation"],
             "version": row["version"], "computed_at": row["computed_at"],
@@ -1020,7 +1098,10 @@ def status_report(connection):
         .order_by(facts.panel_jobs.c.queued_at, facts.panel_jobs.c.family, facts.panel_jobs.c.scope_id).limit(21)).mappings())
     fact_checkpoints = list(connection.execute(select(facts.checkpoint).where(facts.checkpoint.c.tenant_id == tenant)
         .order_by(facts.checkpoint.c.entity_type).limit(65)).mappings())
+    cohort = scopes.configuration(connection)
     return {**dict(current), **projection_health(connection, current, queued[0]["queued_at"] if queued else None),
+            "activation_scope": {"kind": cohort["kind"], "identity": cohort["identity"],
+                "source_count": len(cohort["source_ids"]) if cohort["source_ids"] is not None else None},
             "contract_version": CONTRACT_VERSION,
             "pending": {"count_lower_bound": len(queued), "more": len(queued) > 20,
                         "items": [dict(row) for row in queued[:20]]},
@@ -1054,6 +1135,9 @@ def route_enabled(connection, route, identity, *, fallback_global=False):
 
 
 def published_payload(connection, scope, identity):
+    family = scope[3:] if scope.startswith("ui/") else scope
+    if not scopes.covers_reader(connection, family, identity):
+        raise ProjectionUnavailable("Escopo fora da cobertura do piloto; leitura não promovida nem recalculada.")
     snapshot = read_snapshot(connection, scope, identity)
     if snapshot["payload"] is None:
         if snapshot["availability"] == "ERROR":

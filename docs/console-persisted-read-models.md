@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 23)
+# Console: leituras persistidas (schema 24)
 
 Estado em 02/12/2026: **fundação, executivo e sete famílias de navegação/discovery/relatório opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -24,14 +24,16 @@ ativo, SSE e preferência de atualização; não multiplicar cálculo por navega
 | Waves, `/waves`, inclusive agregadas por projeto | `DISTINCT`, `COUNT/SUM/MIN/MAX` sobre objetos/fila e calibração histórica | Resposta completa por source, timing/calibração de fatos; shadow/opt-in, agregador de projeto reutiliza esse leitor |
 | Queue, `/api/transfer-queue` detalhado | Fila agrupada, totais/tempos por wave, workers e histórico | Projeção rica e detalhes limitados indexados; **pendente**, não substituir por tabela reduzida |
 | Queue, variante operacional | Conta leases por wave; informações incompletas | Não usar como substituto funcional da fila detalhada |
+| Discovery, `/api/discovery-queue`, global/projeto/foco | Histórico crescente e escolha do último job por source | Snapshot de até cinco execuções; foco por PK e vinte entradas de histórico indexadas; shadow/opt-in |
 | Status/atividade, `/api/operations`, `/metrics` | Totais globais, janelas móveis, taxas e estados agregados de objetos/tarefas | Contadores e amostras temporais persistidos; **pendente** |
 | Operações em andamento, `/api/active-operations` | Operações/tarefas/discovery/auditorias com limites por tipo | Revisar subconsultas e consumir projeções; **pendente** |
-| Relatórios wave/source, final e encerramento | Totais, integridade, restores, histórico e validação; algumas leituras acionam atualização de caches | Projeções versionadas; comandos continuam validando domínio real; **pendente** |
+| Relatório consolidado da source e seu CSV | Totais e extremos por wave | Mesmo snapshot publicado, extremos indexados de segmentos com payload; shadow/opt-in |
+| Relatório wave, final e encerramento | Totais, integridade, restores, histórico e validação; algumas leituras acionam atualização de caches | Projeções versionadas; comandos continuam validando domínio real; **pendente** |
 | Custos, previews e previsões | `wave_cost_estimate`, medições, objetos e preços; potencial leitura cloud de tarifas em caminho de cálculo | Cálculo por mudança de insumos, publicado fora da requisição; **pendente** |
 | Objetos e eventos paginados | Cursor já presente no inventário/source e eventos; wave ainda tem OFFSET; filtros podem aumentar custo | Páginas indexadas limitadas, sem contagem global obrigatória; revisar índices/cursores |
 | Inventários/manifestos/CSV de eventos/tarefas | Exportações podem materializar conjuntos inteiros em memória | Jobs explícitos, artefatos e retenção; **pendente** |
 | Saúde da VM | Snapshot do timer do host, somente leitura | Manter; não atribuir CPU do controller à console sem medir |
-| SSE/refresh | Invalida tópicos e pode iniciar leituras caras nos consumidores antigos | Publicar após commit de projeção e invalidar escopos; **pendente** |
+| SSE/refresh | Invalida tópicos e pode iniciar leituras caras nos consumidores antigos | Publicação promovida avisa após commit, com versão/escopo e sem duplicação; consumidores antigos ainda pendentes |
 
 Os limites locais do piloto são 200 entidades/unidade, compartilhadas entre
 outbox e pertencimento de inventário, teto administrativo
@@ -264,8 +266,9 @@ Dentro do container o diretório de trabalho deve ser o diretório da aplicaçã
 # Diagnóstico leve; não aciona bootstrap.
 sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py status
 
-# Somente depois de R03: ativa captura e enumeração, sem promover painel.
-sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py start-bootstrap --confirm
+# Somente depois de R03: substituir 123 pelo PROJETO PEQUENO aprovado.
+# Ativa captura e enumeração desse coorte, sem promover painel.
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py start-bootstrap --project-id 123 --confirm
 
 # O controller consome automaticamente. tick é somente diagnóstico opcional.
 sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py tick --confirm
@@ -286,6 +289,43 @@ sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-model
 # rebuild-source retira essa pausa e solicita outro candidato.
 sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py cancel-source-rebuild --source-id 123 --confirm
 ```
+
+### Coorte do piloto — schema 24
+
+`start-bootstrap` aceita **um** `--project-id` ou `--source-id`. Congela os IDs
+das sources existentes desse escopo, até 1000, e não inscreve novas sources
+automaticamente. Sem filtro (ou com `--all`) continua sendo ativação global;
+**não usar esse modo no piloto pequeno**. O diagnóstico mostra `activation_scope`.
+Repetir a mesma ativação é idempotente; pedir outro coorte não redefine a carga.
+
+Os triggers usam IDs inteiros constantes na função ativada sob a barreira de
+escrita, não uma leitura de configuração que um escritor REPEATABLE READ antigo
+poderia não enxergar. Mudanças de ownership saindo/entrando do coorte são capturadas
+para compensar a contribuição anterior. Objetos e fila de outras sources não
+entram numa enumeração global filtrada: percorrem índices já existentes por
+`(source_id, object_key, id)` e `(wave_id, state, id)`, com checkpoints de chave/ID.
+Sem esses índices o comando recusa a ativação; não cria índice grande no startup.
+Metadados globais pequenos continuam compartilhados; isso não ativa outro tenant.
+O checkpoint guarda apenas a última chave/ID por coorte e tabela no mesmo banco
+protegido do inventário, não uma cópia de todas as chaves. Esse cursor não aparece
+no diagnóstico HTTP, nos avisos SSE ou nos erros sanitizados.
+
+Catálogos/filas globais e projetos sem cobertura integral não podem ser
+promovidos. Se uma source nova entrar num projeto já promovido e fora do coorte,
+o leitor recusa o agregado em vez de apresentá-la como zero ou cair no legado.
+Nenhum desses filtros muda a admissão ou os comandos reais de transferência.
+
+Expandir depois do aceite do piloto requer uma **nova janela/decisão operacional**:
+
+```sh
+# Não executar agora: apenas após aprovação explícita da expansão global.
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py expand-bootstrap --all --confirm
+```
+
+A expansão retoma enumeração em lotes, sem apagar ledger, geração gerencial ou
+evidências já aplicadas. Dados dos scopes previamente cobertos permanecem STALE
+durante BUILDING; scopes novos ficam indisponíveis até a carga estar completa.
+O código não autoriza executar carga/promoção na VM nem encerra os gates do plano.
 
 Escolher ID real de **projeto pequeno concluído**, conforme decisão do operador.
 ID/janela ainda não definidos; não executar os exemplos como receita automática. Após

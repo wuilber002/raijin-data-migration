@@ -261,7 +261,7 @@ def publish(connection, control, touched, version):
         "s3_bucket" not in {column["name"] for column in inspect(connection).get_columns("sources")}):
         return
     # Nothing runs per browser. Only dirty sources and metadata scopes publish.
-    source_ids = {identity for scope, identity in touched if scope == "source"}
+    source_ids = {identity for scope, identity in touched if scope == "source" and models.scopes.source_allowed(connection, identity)}
     if not source_ids and not any(scope == "project" for scope, _ in touched):
         return
     pairs = {(family, identity) for identity in source_ids for family in ("source-summary", "waves", "source-report")}
@@ -308,7 +308,9 @@ def seed(connection, control, version, limit):
         connection.execute(facts.panel_bootstrap.insert().values(**row))
         pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0)})
     if not row["sources_done"]:
-        ids = list(connection.execute(select(main.Source.id).where(main.Source.id > row["source_cursor"])
+        names = {column["name"] for column in inspect(connection).get_columns("sources")}
+        predicate = text(models.scopes.enumeration_predicate(connection, "sources", names))
+        ids = list(connection.execute(select(main.Source.id).where(main.Source.id > row["source_cursor"], predicate)
             .order_by(main.Source.id).limit(limit)).scalars())
         pairs.update((family, identity) for identity in ids for family in ("source-summary", "waves", "source-report"))
         values = dict(source_cursor=ids[-1] if ids else row["source_cursor"], sources_done=len(ids) < limit)
@@ -370,6 +372,9 @@ def tick(connection, control, version):
 
 def build_payload(session, family, identity):
     from app import main
+    from app.console_read_models import scopes
+    if not scopes.covers_reader(session.connection(), family, identity):
+        return None
     if family == "source-summary":
         return main._calculate_source_summary(identity, session) if session.get(main.Source, identity) else None
     if family == "source-report":

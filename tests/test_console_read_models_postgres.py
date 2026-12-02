@@ -139,6 +139,46 @@ def test_publication_sse_is_promoted_commit_only_and_idempotent(postgres):
         assert receive() == []  # An unchanged payload does not churn notifications.
 
 
+def test_scoped_capture_handles_an_old_repeatable_read_writer_without_foreign_inventory(postgres):
+    with postgres.begin() as connection:
+        connection.execute(text("ALTER TABLE sources ADD COLUMN migration_project_id BIGINT"))
+        connection.execute(text("ALTER TABLE waves ADD COLUMN source_id BIGINT"))
+        connection.execute(text("ALTER TABLE objects ADD COLUMN object_key TEXT NOT NULL DEFAULT ''"))
+        connection.execute(text("CREATE INDEX scoped_object_cursor ON objects(source_id,object_key,id)"))
+        connection.execute(text("CREATE INDEX scoped_queue_cursor ON transfer_queue_items(wave_id,state,id)"))
+        connection.execute(text("INSERT INTO sources VALUES (1,11),(2,22)"))
+        connection.execute(text("INSERT INTO waves VALUES (10,1),(20,2)"))
+        obj(connection, identity=10, source=1)
+        connection.execute(text("UPDATE objects SET object_key='last' WHERE id=10"))
+    delayed = postgres.connect().execution_options(isolation_level="REPEATABLE READ")
+    transaction = delayed.begin()
+    try:
+        delayed.execute(text("SELECT capture_enabled FROM console_read_control WHERE id=1"))
+        rm.start_bootstrap(postgres, source_id=1)
+        settle(postgres)
+        obj(delayed, identity=1, source=1)
+        obj(delayed, identity=2, source=2)
+        transaction.commit()
+    finally:
+        if transaction.is_active:
+            transaction.rollback()
+        delayed.close()
+    with postgres.connect() as connection:
+        assert connection.execute(select(rm.changes.c.entity_id).where(rm.changes.c.entity_type == "objects")).scalars().all() == [1]
+        function = connection.execute(text("SELECT pg_get_functiondef('console_capture_objects()'::regprocedure)")).scalar_one()
+        assert "owner_source IN (1)" in function
+        assert "console_read_activation" not in function
+        connection.execute(text("SET LOCAL enable_seqscan=off"))
+        plan = " ".join(connection.execute(text("EXPLAIN (COSTS OFF) SELECT id,object_key FROM objects "
+            "WHERE source_id=1 AND (object_key,id)>('',0) ORDER BY object_key,id LIMIT 10")).scalars())
+        assert "scoped_object_cursor" in plan and "Sort" not in plan
+    settle(postgres)
+    with postgres.connect() as connection:
+        assert rm.published_payload(connection, "source", 1)["totals"]["objects"] == 2
+        assert connection.execute(select(rm.ledger.c.entity_id).where(
+            rm.ledger.c.entity_type == "objects", rm.ledger.c.entity_id == 2)).first() is None
+
+
 def test_initial_activation_waits_for_old_writer_and_captures_its_committed_row(postgres):
     delayed = postgres.connect()
     transaction = delayed.begin()

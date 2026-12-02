@@ -125,7 +125,9 @@ def bootstrap_live(connection, tenant, limit):
         row = dict(tenant_id=tenant, object_cursor=0, source_cursor=0, objects_done=False, sources_done=False)
         connection.execute(checkpoint.insert().values(**row))
     if not row["sources_done"]:
-        page = list(connection.execute(text("SELECT * FROM sources WHERE id>:cursor ORDER BY id LIMIT :limit"),
+        from app import console_read_scope
+        predicate = console_read_scope.enumeration_predicate(connection, "sources", {"id"})
+        page = list(connection.execute(text(f"SELECT * FROM sources WHERE id>:cursor AND ({predicate}) ORDER BY id LIMIT :limit"),
             {"cursor": row["source_cursor"], "limit": limit}).mappings())
         for source in page:
             observe_source(connection, tenant, source)
@@ -386,7 +388,7 @@ def configure_rebuild(engine, source_id, *, cancel=False):
     capture. Re-requesting resumes it with a new candidate; active generation
     and its matching delivery updates remain available throughout.
     """
-    from app.console_read_models import state, _lock, enqueue, ProjectionUnavailable
+    from app.console_read_models import state, _lock, enqueue, ProjectionUnavailable, scopes
     with engine.begin() as connection:
         if not _lock(connection):
             raise ProjectionUnavailable("Consolidação ocupada; tente novamente.")
@@ -394,6 +396,8 @@ def configure_rebuild(engine, source_id, *, cancel=False):
             connection.execute(text("SET LOCAL lock_timeout='500ms'"))
             connection.execute(text("SET LOCAL statement_timeout='3s'"))
         current = state(connection)
+        if not scopes.source_allowed(connection, source_id):
+            raise ProjectionUnavailable("Source fora da cobertura do piloto; reconstrução não iniciada.")
         if not current["capture_enabled"] or not current["baseline_complete"]:
             raise ProjectionUnavailable("Reconstrução exige captura ativa e baseline concluído.")
         suffix = " FOR SHARE" if connection.dialect.name == "postgresql" else ""
