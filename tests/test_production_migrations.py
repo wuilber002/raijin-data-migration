@@ -54,7 +54,7 @@ def test_v20_projection_foundation_stays_off_without_inventory_backfill():
                      "console_inventory_bootstrap", "console_inventory_generations", "console_read_facts",
                      "console_read_facts_bootstrap", "console_read_panel_jobs", "console_read_panel_bootstrap",
                      "console_read_activation", "console_read_activation_sources", "console_read_scope_cursors",
-                     "console_queue_positions"):
+                     "console_queue_positions", "console_membership_pending", "console_membership_bootstrap"):
             assert connection.execute(text(f"SELECT 1 FROM {name} LIMIT 1")).first() is None
     assert not any("select" in sql and " from objects" in sql for sql in statements)
 

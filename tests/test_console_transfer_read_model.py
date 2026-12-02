@@ -263,7 +263,7 @@ def test_v25_upgrade_replays_queue_inputs_without_startup_backlog_queries(fixtur
         statements.append(sql.lower())
     event.listen(engine, "before_cursor_execute", capture)
     try:
-        assert migrations.migrate(engine, main.Base.metadata) == 26
+        assert migrations.migrate(engine, main.Base.metadata) == migrations.PRODUCTION_SCHEMA_VERSION
     finally:
         event.remove(engine, "before_cursor_execute", capture)
     assert not any(sql.startswith("select") and marker in sql for sql in statements

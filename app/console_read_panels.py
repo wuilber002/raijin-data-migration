@@ -12,7 +12,7 @@ from datetime import timedelta
 import json
 import re
 
-from sqlalchemy import and_, delete, event, inspect, select, text, update
+from sqlalchemy import and_, delete, event, inspect, or_, select, text, update
 from sqlalchemy.orm import Session
 from fastapi.encoders import jsonable_encoder
 
@@ -271,10 +271,15 @@ def read(session, family, identity=0):
         job = session.connection().execute(select(facts.panel_jobs).where(
             facts.panel_jobs.c.tenant_id == models.state(session.connection())["tenant_id"],
             facts.panel_jobs.c.family == family, facts.panel_jobs.c.scope_id == identity)).mappings().first()
+        if models.membership.panel_blocked(session.connection(), models.state(session.connection())["tenant_id"], family, identity):
+            payload["read_model"]["availability"] = "STALE"
+            payload["read_model"]["reason_codes"] = list(payload["read_model"]["reason_codes"]) + ["MEMBERSHIP_CHANGES_PENDING"]
         if job and (job["error_code"] or models._age(job["queued_at"]) > 15):
             payload["read_model"]["availability"] = "STALE"
             payload["read_model"]["reason_codes"] = list(payload["read_model"]["reason_codes"]) + [
+                "MEMBERSHIP_CHANGES_PENDING" if job["error_code"] == "MEMBERSHIP_PENDING" else
                 "PANEL_BUILD_ERROR" if job["error_code"] else "PANEL_LAG"]
+        payload["read_model"]["reason_codes"] = list(dict.fromkeys(payload["read_model"]["reason_codes"]))
         note_http_read(payload["read_model"])
         return payload
     except models.ProjectionUnavailable as error:
@@ -303,6 +308,26 @@ def publish(connection, control, touched, version):
         queued_at=stamp, due_at=stamp, attempts=0, error_code=None, requested_version=version) for family, identity in pairs]
     # Preserve original age and error backoff when more changes coalesce.
     models._upsert(connection, facts.panel_jobs, rows, ("tenant_id", "family", "scope_id"), ("requested_version",))
+    # Membership preparation is not a failed calculation. Wake only scopes
+    # whose final structural ack has actually arrived; leave other sources
+    # and real-error backoffs alone. Group PK predicates by family, not one
+    # PostgreSQL OR branch per source/panel pair.
+    grouped = defaultdict(list)
+    for family, identity in pairs:
+        grouped[family].append(identity)
+    waiting = list(connection.execute(select(facts.panel_jobs.c.family, facts.panel_jobs.c.scope_id).where(
+        facts.panel_jobs.c.tenant_id == control["tenant_id"], facts.panel_jobs.c.error_code == "MEMBERSHIP_PENDING",
+        or_(*(and_(facts.panel_jobs.c.family == family, facts.panel_jobs.c.scope_id.in_(ids))
+              for family, ids in grouped.items())))))
+    blocked = {}
+    for family, identity in waiting:
+        key = ("source" if family in {"waves", "source-report"} else "project", identity)
+        if key not in blocked:
+            blocked[key] = models.membership.panel_blocked(connection, control["tenant_id"], family, identity)
+        if not blocked[key]:
+            connection.execute(update(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id == control["tenant_id"],
+                facts.panel_jobs.c.family == family, facts.panel_jobs.c.scope_id == identity)
+                .values(due_at=stamp, error_code=None, attempts=0))
 
 
 def _full_adapter(connection):
@@ -360,15 +385,15 @@ def seed(connection, control, version, limit):
 
 
 def pending(connection, tenant):
-    from app.console_read_models import now
-    return seed_pending(connection, tenant) or connection.execute(select(facts.panel_jobs.c.family).where(
+    from app.console_read_models import now, membership
+    return not membership.ready(connection, tenant) or seed_pending(connection, tenant) or connection.execute(select(facts.panel_jobs.c.family).where(
         facts.panel_jobs.c.tenant_id == tenant,
         (facts.panel_jobs.c.attempts == 0) | (facts.panel_jobs.c.due_at <= now())).limit(1)).first() is not None
 
 
 def tick(connection, control, version):
     from app import console_read_models as models
-    if not facts.ready(connection, control["tenant_id"]):
+    if not facts.ready(connection, control["tenant_id"]) or not models.membership.ready(connection, control["tenant_id"]):
         return 0
     row = connection.execute(select(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id == control["tenant_id"],
         facts.panel_jobs.c.due_at <= models.now()).order_by(facts.panel_jobs.c.queued_at, facts.panel_jobs.c.family,
@@ -382,6 +407,8 @@ def tick(connection, control, version):
         with connection.begin_nested():
             stamp = models.now()
             with building(connection, control["tenant_id"]) as view, at_time(stamp):
+                if models.membership.panel_blocked(connection, control["tenant_id"], family, identity):
+                    raise models.membership.MembershipPending()
                 payload = build_payload(view.session, family, identity)
                 if payload is not None:
                     models._store(connection, control, "ui/" + family, identity, version,
@@ -390,6 +417,11 @@ def tick(connection, control, version):
                     connection.execute(delete(models.snapshots).where(models.snapshots.c.tenant_id == control["tenant_id"],
                         models.snapshots.c.scope_type == "ui/" + family, models.snapshots.c.scope_id == identity))
                 connection.execute(delete(facts.panel_jobs).where(condition))
+    except models.membership.MembershipPending:
+        # Expected preparation, not an exponential error/backoff. A long
+        # materialization must become publishable soon after its final ack.
+        connection.execute(update(facts.panel_jobs).where(condition).values(attempts=0,
+            error_code="MEMBERSHIP_PENDING", due_at=models.now()+timedelta(seconds=1)))
     except Exception as error:
         attempts = row["attempts"] + 1
         connection.execute(update(facts.panel_jobs).where(condition).values(attempts=attempts,

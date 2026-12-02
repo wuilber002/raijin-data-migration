@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 26)
+# Console: leituras persistidas (schema 27)
 
 Estado em 02/12/2026: **fundação, executivo e nove famílias de navegação/atividade/relatório opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -411,6 +411,44 @@ inconsistente preserva o último painel com erro, sem inventar totais por projet
 Bootstrap/replay dos novos insumos é retomável após startup; a migração 26 não
 consulta objetos ou backlog para fazer backfill. Captura de decisões/amostras e
 controle persistido só invalida a projeção; o GET continua sem iniciar trabalho.
+
+## Completude dos denominadores — continuidade schema 27
+
+Uma wave recém-materializada não pode publicar seu total depois de aplicar
+somente a primeira página de objetos. `console_membership_pending` guarda
+identidades/source atual e anterior de mudanças de tamanho ou pertencimento a
+wave. Estado e bytes/taxa de progresso, isoladamente, não criam esse bloqueio;
+objetos ainda sem wave também não bloqueiam os painéis das waves existentes.
+
+O produtor grava a marca depois da outbox, na mesma transação. O consumidor
+remove a marca na transação de compensação/ack. Enquanto a source tiver marcas,
+os painéis de waves, relatório, auditoria e fila pertinentes mantêm o último
+snapshot. O leitor identifica STALE com `MEMBERSHIP_CHANGES_PENDING`; ausência
+continua sendo preparação, sem fallback nem totais artificiais. A source não
+congela por tempo indeterminado devido a atualizações simples de progresso.
+
+Preparação de membership não é erro de cálculo: recheck curto, sem backoff
+exponencial; o último ack acorda somente publicações que realmente ficaram
+liberadas. Backoff de erros reais é mantido. O status ADMIN/CLI acrescenta
+`membership_bootstrap` e amostra `structural_objects_pending`, limitada a vinte
+itens mais sentinela; não conta todo o backlog nem consulta objetos.
+
+Upgrade 26→27 cria somente tabelas/índices derivados vazios e atualiza o trigger
+de objetos com timeout de lock/SQL. Outbox anterior é enrolada por PK em páginas
+no consolidador; não há varredura de inventário no startup. Até essa fronteira
+estar preparada, o leitor registra `MEMBERSHIP_UPGRADE_PENDING`. Commits tardios
+e escritores REPEATABLE READ anteriores à instalação também deixam suas marcas.
+
+Validação focada atual: 144 casos/175,96s, depois 94 de leitores/migrações/130,29s;
+grupos sobrepostos, não somar. Upgrade/barreira/migrações: 22/17,08s. Diagnóstico
+limitado: 4/6,93s. PostgreSQL: 16 corridas/31,61s, duas provas adicionais de
+membership/commit tardio/6,11s e escritor antigo após instalação/4,04s. Uma
+primeira prova de publicação detectou que um recheck aguardava o relógio mesmo
+após o último ack; corrigido com o despertar seletivo, e três casos de preparação
+e backoff real passaram/11,08s. Ainda falta regressão congelada desta continuação.
+Rodada posterior conjunta: **255 aprovados/63,55s**, PostgreSQL/Chromium,
+com o ensaio de 100 mil separado dessa execução. Inclui a captura nova e o
+contrato visual existente; não somar aos grupos focados anteriores.
 
 ## Evidências locais e limites
 

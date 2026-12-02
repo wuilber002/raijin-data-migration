@@ -29,6 +29,7 @@ from app import console_read_panels as panels
 from app import console_read_scope as scopes
 from app import console_object_statistics as object_statistics
 from app import console_queue_index as queue_index
+from app import console_membership_barrier as membership
 
 
 LOCK_ID = 818001605
@@ -166,6 +167,8 @@ def register_tables(target):
         table.to_metadata(target)
     for table in queue_index.metadata.sorted_tables:
         table.to_metadata(target)
+    for table in membership.metadata.sorted_tables:
+        table.to_metadata(target)
 
 
 def _upsert(connection, table, values, keys, updates, *, bulk_parameters=False):
@@ -207,6 +210,7 @@ def install(connection, *, entities=None):
     facts.metadata.create_all(connection)
     scopes.metadata.create_all(connection)
     queue_index.metadata.create_all(connection)
+    membership.metadata.create_all(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
         "(id,tenant_id,capture_enabled,baseline_complete,state,generation,version,updated_at) "
@@ -233,6 +237,7 @@ def install(connection, *, entities=None):
         pg_scope = (f"({new_scope.replace(new_source, 'owner_source')}) OR "
                     f"(TG_OP='UPDATE' AND ({old_scope.replace(old_source, 'old_owner')}))") if source_column else "true"
         if connection.dialect.name == "postgresql":
+            membership_sql = membership.postgres_trigger(names) if name == "objects" else ""
             # No payload is logged: keys/credentials/object names never enter
             # the outbox. ON CONFLICT serializes a producer with the consumer's
             # DELETE: a change blocked on that row is reinserted after commit.
@@ -264,6 +269,7 @@ def install(connection, *, entities=None):
                         ON CONFLICT(tenant_id,entity_type,entity_id)
                         DO UPDATE SET changed_at=excluded.changed_at;
                     END IF;
+                    {membership_sql}
                   END IF;
                   RETURN NULL;
                 END $body$;
@@ -276,6 +282,7 @@ def install(connection, *, entities=None):
                 connection.execute(text(f"ALTER TABLE {name} DISABLE TRIGGER console_capture"))
         elif connection.dialect.name == "sqlite":
             for operation, row in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")):
+                membership_sql = membership.sqlite_trigger(names, operation) if name == "objects" else ""
                 scoped = f"({new_scope}) OR ({old_scope})" if operation == "UPDATE" else new_scope if row == "NEW" else old_scope
                 connection.execute(text(f"DROP TRIGGER IF EXISTS console_capture_{name}_{operation.lower()}"))
                 connection.execute(text(f"""
@@ -292,6 +299,7 @@ def install(connection, *, entities=None):
                         DO UPDATE SET changed_at=excluded.changed_at,source_id=excluded.source_id,
                           previous_source_id=COALESCE(console_read_changes.previous_source_id,
                             console_read_changes.source_id,excluded.previous_source_id);
+                      {membership_sql}
                     END
                 """))
             connection.execute(text(f"DROP TRIGGER IF EXISTS console_capture_{name}_old_identity"))
@@ -310,6 +318,7 @@ def install(connection, *, entities=None):
             """))
     current = state(connection)
     if current["capture_enabled"]:
+        membership.prepare(connection, current["tenant_id"])
         # An EXPAND migration only registers checkpoints. The admitted worker
         # enumerates the new table later, in bounded pages; startup does not
         # backfill it. Existing checkpoints/progress are never reset.
@@ -377,6 +386,7 @@ def start_bootstrap(engine, *, project_id=None, source_id=None):
                 tenant_id=current["tenant_id"], entity_type=name, cursor_id=0, enumerated=False))
         inventory.prepare_initial_capture(connection, current["tenant_id"])
         facts.prepare(connection, current["tenant_id"], fresh=True)
+        membership.prepare(connection, current["tenant_id"])
         return state(connection)
 
 
@@ -974,6 +984,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
             current["baseline_complete"] and (inventory.pending(connection, current["tenant_id"])
                                              or not facts.ready(connection, current["tenant_id"])
                                              or panels.pending(connection, current["tenant_id"])
+                                             or not membership.ready(connection, current["tenant_id"])
                                              or queue_index.oldest_due(connection, current["tenant_id"], now()) is not None)) else 0
         statement = select(changes).where(changes.c.tenant_id == current["tenant_id"]).order_by(
             changes.c.queued_at, changes.c.entity_type, changes.c.entity_id).limit(batch_size - reserve)
@@ -999,6 +1010,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
         _flush(connection, current, batch)
         facts.sync(connection, current["tenant_id"], batch["ledger"])
         queue_index.sync(connection, current["tenant_id"], batch["ledger"], now())
+        membership.acknowledge(connection, current["tenant_id"], consumed)
         touched.update(("source", identity) for identity in inventory.sync_objects(
             connection, current["tenant_id"], {identity: payload for (kind, identity), payload in batch["ledger"].items()
                                              if kind == "objects"}))
@@ -1016,8 +1028,12 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
         inventory_processed = 0
         remaining = batch_size - processed
         if remaining > 0 and time.monotonic() - started < budget_seconds:
+            if next_state == "SHADOW" and not membership.ready(connection, current["tenant_id"]):
+                enrolled = membership.advance(connection, current["tenant_id"], max(1, remaining // 2))
+                inventory_processed += enrolled
+                remaining -= enrolled
             if not facts.ready(connection, current["tenant_id"]):
-                replayed = facts.replay(connection, current["tenant_id"], max(1, remaining // 2))
+                replayed = facts.replay(connection, current["tenant_id"], max(1, remaining // 2)) if remaining > 0 else 0
                 inventory_processed += replayed
                 remaining -= replayed
             initial = (inventory.bootstrap_live(connection, current["tenant_id"], remaining) if remaining > 0
@@ -1151,6 +1167,9 @@ def projection_health(connection, current, oldest):
     if not facts.ready(connection, current["tenant_id"]):
         health["availability"] = "STALE"
         health["reason_codes"].append("FACTS_UPGRADE_PENDING")
+    if not membership.ready(connection, current["tenant_id"]):
+        health["availability"] = "STALE"
+        health["reason_codes"].append("MEMBERSHIP_UPGRADE_PENDING")
     return health
 
 
@@ -1175,6 +1194,10 @@ def status_report(connection):
         .order_by(facts.panel_jobs.c.queued_at, facts.panel_jobs.c.family, facts.panel_jobs.c.scope_id).limit(21)).mappings())
     fact_checkpoints = list(connection.execute(select(facts.checkpoint).where(facts.checkpoint.c.tenant_id == tenant)
         .order_by(facts.checkpoint.c.entity_type).limit(65)).mappings())
+    structural_pending = list(connection.execute(select(membership.pending).where(membership.pending.c.tenant_id == tenant)
+        .order_by(membership.pending.c.entity_id).limit(21)).mappings())
+    membership_checkpoint = connection.execute(select(membership.checkpoint).where(
+        membership.checkpoint.c.tenant_id == tenant)).mappings().first()
     cohort = scopes.configuration(connection)
     return {**dict(current), **projection_health(connection, current, queued[0]["queued_at"] if queued else None),
             "activation_scope": {"kind": cohort["kind"], "identity": cohort["identity"],
@@ -1187,6 +1210,9 @@ def status_report(connection):
             "inventories": [dict(row) for row in inventories[:20]], "inventories_more": len(inventories) > 20,
             "inventory_bootstrap": dict(inventory_checkpoint) if inventory_checkpoint else None,
             "panel_families": sorted(panels.FAMILIES),
+            "membership_bootstrap": dict(membership_checkpoint) if membership_checkpoint else None,
+            "structural_objects_pending": {"count_lower_bound": len(structural_pending), "more": len(structural_pending) > 20,
+                "items": [dict(row) for row in structural_pending[:20]]},
             "panel_work": {"count_lower_bound": len(panel_work), "more": len(panel_work) > 20,
                            "items": [dict(row) for row in panel_work[:20]]},
             "facts_bootstrap": [dict(row) for row in fact_checkpoints[:64]],

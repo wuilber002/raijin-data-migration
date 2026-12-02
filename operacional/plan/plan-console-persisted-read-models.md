@@ -288,7 +288,7 @@ na VM são estados diferentes e devem constar no registro de execução.
 ### F3 — migrar leituras mais frequentes
 
 - [ ] Seletores de projetos e sources, com carregamento independente dos detalhes: catálogos completos opt-in e leitores metadata-only disponíveis/testados; integração final da navegação e promoção ainda pendentes.
-- [ ] Cards, dashboard, resumo executivo e listas de waves: executivo e waves implementados/testados; dashboard/atividade ainda pendentes.
+- [ ] Cards, dashboard, resumo executivo e listas de waves: executivo, waves e atividade implementados/testados; dashboard/métricas ainda pendentes.
 - [ ] Fila detalhada: preservar todos os dados e ações existentes, usando projeções
   e páginas pequenas para detalhes, sem varreduras implícitas.
 - [ ] Exibir versão, data, preparação e desatualização; manter último resultado válido: executivo e leitores migrados cobertos em Chromium; ampliar a todos os painéis.
@@ -630,6 +630,29 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   adicionais/2,90s. Uma asserção estática antiga foi ajustada e a suíte repetida.
   A barreira para denominadores de waves em materialização continua pendente.
 
+### Continuidade — denominadores de waves em materialização (schema 27)
+
+- Marca durável por identidade na mesma transação da outbox, somente para
+  pertencimento/tamanho que afete waves. Ack e compensação removem-na juntos;
+  progresso/estado simples não mantêm o bloqueio. Source atual/anterior têm
+  buscas indexadas, sem varrer inventário ou criar índice pesado no original.
+- Waves, relatório, auditoria e fila preservam seu último snapshot durante
+  aplicação parcial. Leitor indica STALE/MEMBERSHIP_CHANGES_PENDING; painel
+  ausente continua em preparação. Recheck normal não usa backoff exponencial;
+  último ack desperta apenas scopes liberados, preservando recuo de erros reais.
+- Upgrade enrola outbox anterior por PK/lotes depois de startup; checkpoint e
+  marca desconhecida impedem confiar em totais intermediários. Migração cria só
+  tabelas derivadas vazias e atualiza captura com lock/SQL timeout. Diagnóstico
+  ADMIN/CLI tem checkpoint e amostra de até vinte marcas mais sentinela.
+- Provas locais: 144 casos/175,96s e 94/130,29s (grupos sobrepostos);
+  upgrade/barreira/migrações 22/17,08s; diagnóstico 4/6,93s. PostgreSQL: 16
+  corridas/31,61s, membership/commit tardio 2/6,11s e escritor REPEATABLE READ
+  anterior à instalação 1/4,04s. Despertar seletivo foi corrigido após teste que
+  aguardava relógio congelado; três casos de preparo/backoff real passaram.
+- Ainda executar regressão congelada, medir interferência e aceitar na VM.
+- Rodada conjunta posterior: 255 aprovados/63,55s com PostgreSQL/Chromium,
+  escala fora da execução. Não somar aos grupos sobrepostos anteriores.
+
 ### Próxima frente técnica — fechamento da fila e métricas compartilhadas
 
 - Persistir posição/eligibilidade e metadados numéricos da fila em índice derivado;
@@ -642,9 +665,8 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   históricas do progresso Batch, sem EXISTS no inventário a cada painel.
 - Preservar a fila detalhada e distinguir admissões globais/projeto/source; a
   leitura não muda prioridades, expiração, restores ou política de liberação.
-- Delimitar publicação de totais de waves ainda em materialização/outbox e
-  sinalizar incompletude; um contador parcialmente aplicado não é denominador
-  exato. O executivo continua protegido pela última geração completa.
+- Barreira de materialização implementada localmente; fechar ensaios de
+  escala/falha e reconstrução dos demais modelos. Executivo mantém último completo.
 - Reduzir invalidações de navegação quando só bytes/taxa/elapsed do mesmo objeto
   mudarem; atividade, auditoria e fila devem receber apenas seus insumos relevantes.
 - Integração agregada com snapshots concluída localmente; continuar paginação,

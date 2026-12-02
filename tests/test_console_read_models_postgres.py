@@ -63,10 +63,68 @@ def test_late_commit_below_bootstrap_cursor_is_not_lost(postgres):
         settle(postgres)
         assert snapshot(postgres)["payload"]["totals"]["objects"] == 1
         transaction.commit()
+        with postgres.connect() as connection:
+            assert rm.membership.blocked(connection, rm.state(connection)["tenant_id"], [1])
     finally:
         if transaction.is_active:
             transaction.rollback()
         delayed.close()
+    settle(postgres)
+    assert snapshot(postgres)["payload"]["totals"]["objects"] == 2
+    with postgres.connect() as connection:
+        assert not rm.membership.blocked(connection, rm.state(connection)["tenant_id"], [1])
+
+
+def test_postgres_membership_tracks_structural_changes_but_not_plain_progress(postgres):
+    rm.start_bootstrap(postgres)
+    with postgres.begin() as connection:
+        obj(connection)
+    settle(postgres)
+    with postgres.begin() as connection:
+        tenant = rm.state(connection)["tenant_id"]
+        connection.execute(text("UPDATE objects SET transfer_progress_bytes=5 WHERE id=1"))
+        assert not rm.membership.blocked(connection, tenant, [1])
+        connection.execute(text("UPDATE objects SET source_id=2 WHERE id=1"))
+        connection.execute(text("UPDATE objects SET source_id=3,transfer_progress_bytes=6 WHERE id=1"))
+        assert rm.membership.blocked(connection, tenant, [1])
+        assert rm.membership.blocked(connection, tenant, [3])
+        assert not rm.membership.blocked(connection, tenant, [2])
+    settle(postgres)
+    with postgres.connect() as connection:
+        assert connection.execute(select(rm.membership.pending)).first() is None
+        assert snapshot(postgres, source=3)["payload"]["totals"]["objects"] == 1
+
+
+def test_old_repeatable_read_writer_uses_membership_capture_installed_after_its_snapshot(postgres, monkeypatch):
+    # Model the v26 trigger, then install the new empty tables and trigger
+    # while an older transaction already has a database snapshot.
+    original = rm.membership.postgres_trigger
+    monkeypatch.setattr(rm.membership, "postgres_trigger", lambda _names: "")
+    with postgres.begin() as connection:
+        rm.install(connection, entities=("objects",))
+    rm.start_bootstrap(postgres)
+    with postgres.begin() as connection:
+        obj(connection, identity=2)
+    settle(postgres)
+    with postgres.begin() as connection:
+        rm.membership.metadata.drop_all(connection)
+    writer = postgres.connect().execution_options(isolation_level="REPEATABLE READ")
+    transaction = writer.begin()
+    try:
+        writer.execute(text("SELECT state FROM console_read_control WHERE id=1")).scalar_one()
+        monkeypatch.setattr(rm.membership, "postgres_trigger", original)
+        with postgres.begin() as connection:
+            connection.execute(text("SET LOCAL lock_timeout='1s'"))
+            rm.install(connection, entities=("objects",))
+        obj(writer, identity=1)
+        transaction.commit()
+        with postgres.connect() as connection:
+            assert connection.execute(select(rm.membership.pending.c.source_id).where(
+                rm.membership.pending.c.entity_id == 1)).scalar_one() == 1
+    finally:
+        if transaction.is_active:
+            transaction.rollback()
+        writer.close()
     settle(postgres)
     assert snapshot(postgres)["payload"]["totals"]["objects"] == 2
 
