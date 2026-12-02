@@ -2,9 +2,9 @@
 
 **Criado em:** 02/12/2026, America/Sao_Paulo.
 
-**Status:** PLANEJAMENTO — implementação não iniciada.
+**Status:** PLANEJAMENTO — implementação não iniciada; execução prevista após aceite dos modelos de leitura persistidos.
 
-**Rodada atual:** R01 — contrato CSV, geração manual independente e arquitetura de execução.
+**Rodada atual:** R01 — tamanhos numéricos em GB e apresentação legível aprovados; sequenciamento dos planos e contrato consumidor registrados em 02/12/2026.
 
 **Responsáveis:** operador/proprietário do produto nas decisões; desenvolvimento no desenho, implementação autorizada e testes.
 
@@ -20,9 +20,12 @@ A solicitação atual autoriza criar e publicar o plano; não iniciar código,
 migração, agendamentos reais, upload, alteração de IAM ou intervenção na VM.
 Não criar tarefas de restore/discovery para produzir relatórios.
 
-Relacionado ao [plano de resumos persistidos da console](plan-console-persisted-read-models.md).
-Reutilizar seus princípios e contratos para os indicadores deste relatório, sem
-declarar concluída ou iniciar implicitamente a migração de toda a console.
+Dependência do [plano de resumos persistidos da console](plan-console-persisted-read-models.md).
+A ordem de planejamento recomendada, a partir da proposta do operador em
+02/12/2026, é implementar, validar e aceitar os modelos de leitura primeiro;
+somente depois implementar esta automação. Este plano consome os resumos
+versionados já prontos, sem criar outro consolidador, outbox ou cálculo paralelo.
+A preparação do contrato consumidor agora não autoriza implementar nenhum dos planos.
 Respeitar o [modo de manutenção e atualização segura já aceito](ok/plan-ok-maintenance-mode-and-safe-updates.md).
 
 ## 2. Requisitos confirmados pelo operador
@@ -40,6 +43,8 @@ Respeitar o [modo de manutenção e atualização segura já aceito](ok/plan-ok-
 - Cabeçalhos do CSV em inglês, UPPERCASE, normalizados em `SNAKE_CASE`.
 - Coluna obrigatória com Unix timestamp da última transferência concluída com
   sucesso da source, persistida no resumo e exportada em segundos UTC.
+- Duas representações obrigatórias de tamanho para AWS e OCI: número em GB
+  decimal para cálculos e campo DISPLAY com unidade adequada para leitura humana.
 - Evitar novas consultas pesadas ao abrir telas ou solicitar download.
 
 ## 3. Geração manual sem agendamento ou PAR
@@ -48,9 +53,11 @@ Respeitar o [modo de manutenção e atualização segura já aceito](ok/plan-ok-
 da execução agendada e não depende de OCI para funcionar.
 
 1. **Exportar CSV** solicita um job manual somente para o projeto selecionado.
-2. O job obtém uma versão coerente dos resumos persistidos e chama o gerador
-   comum. Se ainda não houver resumo, prepara-o em segundo plano com orçamento
-   controlado; a interface informa "Preparando relatório", nunca zeros inventados.
+2. O job obtém uma versão coerente dos modelos de leitura compartilhados e chama
+   o gerador comum. Se ainda não houver resumo disponível, aguarda a preparação
+   pelo consolidador existente e informa "Preparando relatório". Não agrega
+   inventário nem inicia backfill implícito: uma reconstrução administrativa
+   necessária segue a autorização e o fluxo do plano predecessor.
 3. Persiste o CSV completo e sua versão; então oferece o download autenticado.
 4. Se a mesma versão dos dados já tiver artefato válido, pode reutilizá-lo,
    informando a data de referência. Relatório antigo não é anunciado como atual.
@@ -61,10 +68,13 @@ da execução agendada e não depende de OCI para funcionar.
    novos jobs manuais e agendados conforme a barreira existente.
 
 Se não houver configuração de automação, agenda habilitada ou qualquer CSV
-anterior, esse fluxo ainda deve produzir o primeiro relatório sob demanda.
-Não devolver 404 silencioso, arquivo vazio ou falha por ausência de PAR.
+anterior, esse fluxo ainda deve produzir o primeiro relatório sob demanda a
+partir dos resumos disponíveis. Independência de cron/PAR não significa
+independência da disponibilidade dos modelos de leitura. Não devolver 404
+silencioso, arquivo vazio ou falha por ausência de PAR; ausência de dados é um
+estado explícito, nunca motivo para cair no cálculo pesado antigo.
 
-Manual e agendado compartilham consolidação/serialização/artefato. A mesma
+Manual e agendado compartilham leitura do snapshot/serialização/artefato. A mesma
 versão deve resultar nos mesmos bytes para download e upload. Execuções em
 momentos diferentes podem ter dados diferentes; cada arquivo informa sua
 referência pela interface/metadados e, se aprovada, por coluna no CSV.
@@ -112,34 +122,45 @@ Campo obrigatório: `SOURCE_LAST_TRANSFER_UNIX_TIMESTAMP`.
 - É evidência de última cópia, não prova isolada de que a source está completa.
   Uma eventual data de certificação/conclusão lógica seria outro indicador.
 
-### 4.2. Unidade de tamanho — recomendação ainda sujeita a confirmação
+### 4.2. Unidades e duas representações — aprovadas em 02/12/2026
 
-Manter inteiros exatos em bytes internamente. Recomenda-se **GB decimal** no
-CSV gerencial (`1 GB = 1.000.000.000 bytes`), para números legíveis e unidade
-uniforme. Exemplo: 5 TB decimais = 5000 GB. Não alternar GB/TB/PB na mesma coluna,
-não misturar unidade com número e não confundir GB com GiB.
+Decisão do operador: "ok fechado", após a proposta de manter número calculável
+e apresentação legível para sources de KB a TB/PB.
+
+Manter inteiros exatos em bytes internamente e exportar duas colunas por cloud:
+
+- `AWS_BUCKET_TOTAL_SIZE_GB` e `OCI_BUCKET_TOTAL_SIZE_GB`: **GB decimal**, com
+  unidade fixa (`1 GB = 1.000.000.000 bytes`), ponto decimal, sem notação
+  científica e até 9 casas decimais para não zerar arquivos pequenos.
+- `AWS_BUCKET_TOTAL_SIZE_DISPLAY` e `OCI_BUCKET_TOTAL_SIZE_DISPLAY`: texto de
+  apresentação com unidade apropriada, por exemplo `6.4 KB`, `379.7 MB` ou
+  `14.4 TB`. Formatação decimal SI consistente (base 1000), não GiB rotulado GB.
+
+Não alternar unidades na coluna numérica. Não usar DISPLAY para cálculos,
+percentuais, ordenação numérica ou fonte de verdade; a apresentação é
+arredondada. Exemplo de conversão exata da coluna numérica: 5 TB = 5000 GB.
 
 Bytes não são um problema do formato CSV, que é textual. Planilhas podem
 converter números longos e perder precisão: Excel trabalha com 15 dígitos
 significativos. A conversão para GB é apresentação, não substituição do total
 exato armazenado. Referência: [Microsoft — números longos e zeros à esquerda](https://support.microsoft.com/en-us/excel/keeping-leading-zeros-and-large-numbers).
 
-Propor representação decimal com precisão suficiente para pequenos arquivos
-(até 9 casas em GB, sem notação científica), usando aritmética decimal, sem
-introduzir perda por `float`. Percentuais devem preservar valores pequenos;
-propor até 6 casas, com arredondamento documentado. Precisão e unidade serão
-fechadas na R01 antes de alterar o contrato público.
+Usar aritmética decimal sem introduzir perda por `float`. A precisão da coluna
+numérica fica estabelecida acima; definir na R01 a precisão de apresentação e
+de percentuais. Para estes, propor até 6 casas e arredondamento documentado,
+preservando valores pequenos. Percentuais sempre usam os bytes exatos originais.
 
 ### 4.3. Cabeçalho proposto, na ordem solicitada
 
 ```csv
-OCI_CONFIRMED_SIZE_PERCENT,AWS_ACCOUNT_ID,AWS_REGION,AWS_BUCKET_NAME,AWS_TIER_LIST,AWS_BUCKET_TOTAL_FILES,AWS_BUCKET_TOTAL_SIZE_GB,OCI_BUCKET_TOTAL_FILES,OCI_BUCKET_TOTAL_SIZE_GB,SOURCE_LAST_TRANSFER_UNIX_TIMESTAMP
+OCI_CONFIRMED_SIZE_PERCENT,AWS_ACCOUNT_ID,AWS_REGION,AWS_BUCKET_NAME,AWS_TIER_LIST,AWS_BUCKET_TOTAL_FILES,AWS_BUCKET_TOTAL_SIZE_GB,AWS_BUCKET_TOTAL_SIZE_DISPLAY,OCI_BUCKET_TOTAL_FILES,OCI_BUCKET_TOTAL_SIZE_GB,OCI_BUCKET_TOTAL_SIZE_DISPLAY,SOURCE_LAST_TRANSFER_UNIX_TIMESTAMP
 ```
 
-Os sufixos `_GB` dependem do aceite da unidade recomendada acima. Se bytes forem
-preferidos, usar `_BYTES`, sem nomes ambíguos como `SIZE` sem unidade.
-As dez colunas obrigatórias incluem os nove indicadores iniciais e o timestamp
-adicionado pelo operador. Não confundir esse campo com `GENERATED_AT_UTC`.
+As doze colunas obrigatórias incluem os nove indicadores iniciais, o timestamp
+e as duas colunas DISPLAY aprovadas. Os sufixos `_GB` e `_DISPLAY` distinguem
+cálculo de apresentação. Não confundir o timestamp de transferência com
+`GENERATED_AT_UTC`. A ordem e os demais detalhes propostos de serialização
+permanecem sujeitos ao fechamento integral da R01.
 
 Sugestões adicionais, **não aprovadas como colunas obrigatórias**:
 `SOURCE_NAME`, `SOURCE_ID` e `GENERATED_AT_UTC`. A identificação da source ajuda
@@ -161,9 +182,9 @@ escaping CSV e proteção contra CSV/formula injection em campos textuais.
   revisão da configuração; migração apenas após autorização de implementação.
 - **Agendador persistente:** calcula próximo vencimento, registra execução e
   enfileira projetos sem depender de navegador conectado.
-- **Consolidador:** responsável pelas definições dos indicadores e versões por
-  source/projeto. Atualização incremental preferencial; bootstrap/reconciliação
-  em lotes, sem varredura global periódica disfarçada de cache.
+- **Leitor de resumos compartilhados:** usa as definições e versões por
+  source/projeto entregues pelo plano predecessor. Não mantém outro consolidador
+  nem outro total; usa seus estados de preparação/atraso/erro e contratos.
 - **Gerador CSV único:** recebe snapshot coerente e emite o artefato versionado.
 - **Publicador PAR:** envia o artefato aprovado e registra resultado sem segredo.
 - **API/UI:** comandos administrativos, estados e download do artefato pronto.
@@ -171,8 +192,23 @@ escaping CSV e proteção contra CSV/formula injection em campos textuais.
 O endpoint CSV atual agrega `objects` por source/storage class e é chamado pelo
 download. Não colocar essa mesma agregação em cada requisição ou repetir a
 varredura de todos os projetos a cada minuto. API e startup não fazem backfills.
+O plano predecessor migra essa leitura para resumos persistidos sem antecipar
+o novo layout público de CSV ou implantar cron/PAR. Esta automação acrescentará
+o contrato CSV acordado, artefatos, agenda, publicação e interface Automation.
 Definir separadamente o acoplamento do modal visual de resumo ao snapshot, para
 não exibir números de gerações incompatíveis com o arquivo baixado.
+
+### 5.1.1. Gate de entrada e contrato do plano predecessor
+
+Antes de iniciar a implementação da automação, comprovar aceite operacional
+do plano de modelos de leitura (F5), incluindo resumo executivo por projeto e
+source, totais AWS, cobertura OCI sem dupla contagem, tiers, identidade AWS,
+última transferência UTC/epoch, geração/versão e data de referência.
+
+O relatório lê um snapshot coerente desse contrato; não junta novamente
+`objects`/backlog para preencher campo faltante. Novos campos necessários
+devem ser evoluídos no contrato compartilhado, com migração/versionamento e
+testes no produtor, em vez de corrigidos por cálculo isolado no exportador.
 
 ### 5.2. Execução e durabilidade
 
@@ -195,7 +231,7 @@ não exibir números de gerações incompatíveis com o arquivo baixado.
 - Salvar geração validada por inteiro antes de publicar. Falha não substitui
   CSV anterior por arquivo truncado, vazio por erro ou zeros artificiais.
 - Limitar retenção de histórico/metadados; impedir crescimento ilimitado.
-- Entrar na barreira global antes de consolidar/publicar; reconhecer pausa apenas
+- Entrar na barreira global antes de gerar/publicar; reconhecer pausa apenas
   após terminar a unidade em curso ou checkpoint retomável. Upload em curso
   bloqueia atualização até desfecho comprovado. Download pronto não inicia cálculo.
 - Integrar o executor escolhido ao protocolo de manutenção, inclusive capability,
@@ -269,16 +305,19 @@ CSV atual de dois cabeçalhos para um cabeçalho normalizado exige nota de relea
 
 - [x] Criar plano persistido, sem iniciar implementação.
 - [x] Registrar nome do indicador, total files, UPPERCASE, remoção local da PAR e Unix timestamp da última transferência por source.
-- [ ] Fechar unidade/precisão, colunas opcionais e comportamento manual proposto.
+- [x] Registrar aceite de GB numérico e DISPLAY para ambas as clouds, preservando bytes exatos internamente.
+- [x] Registrar sequência planejada: modelos de leitura aceitos primeiro, automação consumidora depois, sem duplicação de consolidador.
+- [ ] Fechar precisão de apresentação/percentual, colunas opcionais e comportamento manual proposto.
 - [ ] Fechar política de agenda sem PAR, nomes/colisões/renomeação e mínimo de frequência.
+- [ ] Comprovar gate do plano predecessor: modelos de leitura implementados, validados e aceitos operacionalmente.
 - [ ] Obter autorização para implementar; não inferir da criação deste documento.
 
 ### F1 — dados e artefato comum
 
-- [ ] Mapear fontes de totais/tier/conta e integração com resumos persistidos.
-- [ ] Persistir última transferência bem-sucedida por source e backfill controlado, sem recalcular no download.
-- [ ] Definir persistência de configuração, runs, snapshots e artefatos.
-- [ ] Implementar bootstrap/consolidação com limites e sem queries pesadas na UI.
+- [ ] Integrar o contrato aceito de resumos por projeto/source: totais, tiers, conta, cobertura OCI e último timestamp.
+- [ ] Validar a referência da última transferência persistida pelo produtor, sem manter outro contador/backfill neste plano.
+- [ ] Definir persistência de configuração, runs, referências aos snapshots e artefatos.
+- [ ] Testar ausência/atraso/erro do snapshot sem fallback para agregação de inventário.
 - [ ] Implementar serializador único e testes de contrato, precisão e segurança CSV.
 - [ ] Substituir export manual por fluxo assíncrono independente de cron/PAR.
 
@@ -304,7 +343,7 @@ CSV atual de dois cabeçalhos para um cabeçalho normalizado exige nota de relea
 - [ ] Testar timestamp Unix em segundos: source sem cópia, parcial, finalizada, adoção sem cópia, reprocessamento, eventos fora de ordem e fuso do navegador.
 - [ ] Testar falhas parciais por projeto, upload/retry e versão velha concorrente.
 - [ ] Testar manutenção, reboot, deduplicação, alteração de cron e remoção em voo.
-- [ ] Validar SQL/planos e custo de bootstrap/consolidação com inventário grande.
+- [ ] Validar SQL/planos das leituras dos modelos e custo de geração/publicação por projeto, sem repetir bootstrap/consolidação do predecessor.
 - [ ] Publicar em main conforme orientação permanente do operador.
 - [ ] Implantação/ensaio OCI somente com autorização operacional específica.
 - [ ] Registrar aceite e arquivar em `ok/` somente após conclusão comprovada.
@@ -314,7 +353,8 @@ CSV atual de dois cabeçalhos para um cabeçalho normalizado exige nota de relea
 | Rodada | Estado | Registro |
 | --- | --- | --- |
 | R00 — escopo | Confirmada em 02/12/2026 | Um CSV por projeto, agenda, PAR local, Automation e download comum |
-| R01 — contrato e independência | Em revisão | Manual sem agenda/PAR; GB recomendado, cabeçalhos propostos, colunas opcionais, política sem PAR e nomes |
+| R01 — contrato e independência | Parcialmente decidida em 02/12/2026 | GB numérico + DISPLAY aprovados; manual sem agenda/PAR proposto; demais opções de formato, nomes e política sem PAR em revisão |
+| R01-D02 — sequência | Planejada em 02/12/2026 | Proposta do operador e recomendação técnica: aceitar modelos de leitura antes da automação, que será apenas consumidora dos indicadores |
 | R02 — implementação | Não autorizada nesta solicitação | Consolidar decisões antes de DDL, worker e alteração do CSV público |
 | R03 — aceite técnico/operacional | Pendente | Registrar testes, publicação e validação da VM/OCI separadamente |
 
@@ -324,7 +364,10 @@ CSV atual de dois cabeçalhos para um cabeçalho normalizado exige nota de relea
 | --- | --- | --- |
 | 02/12/2026 | Operador pediu plano após revisão do modelo e esclareceu remoção local da PAR, indicador e cabeçalhos | Apenas planejamento e publicação documental; nenhuma alteração do runtime |
 | 02/12/2026 | Operador acrescentou Unix timestamp da conclusão/última transferência da source | Incluído como coluna obrigatória SOURCE_LAST_TRANSFER_UNIX_TIMESTAMP, persistida por sucesso e vazia quando não há evidência |
+| 02/12/2026 | Operador aprovou colunas GB + DISPLAY para ambas as clouds e propôs implementar os modelos de leitura primeiro | Contrato atualizado para 12 colunas obrigatórias; dependência e gate de aceite registrados, sem início de implementação |
 
-**Próxima ação:** revisar a R01 com o operador, sobretudo GB no CSV e fluxo manual
-sob demanda, e obter autorização explícita de implementação. Não ativar cron,
-alterar a exportação existente ou enviar arquivo ao OCI nesta etapa.
+**Próxima ação:** priorizar o planejamento/execução autorizada do plano de modelos
+de leitura; completar as decisões de contrato consumidor sem implementar esta
+automação antes do aceite do predecessor. GB + DISPLAY já estão aprovados;
+não reabrir essa decisão como pendência de unidade. Não ativar cron, alterar
+a exportação existente ou enviar arquivo ao OCI nesta etapa.

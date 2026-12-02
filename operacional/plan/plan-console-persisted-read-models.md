@@ -6,6 +6,10 @@
 
 **Rodada atual:** R01 — inventário das leituras e definição dos indicadores.
 
+**Sequenciamento planejado em 02/12/2026:** implementar e aceitar este plano
+antes da [automação do resumo executivo](plan-executive-summary-export-automation.md),
+que consumirá os mesmos modelos de leitura, sem outro consolidador.
+
 **Responsáveis:** operador/proprietário do produto nas decisões; implementação e validação técnica pelo desenvolvimento.
 
 **Referência inicial:** conversa sobre calcular fora da requisição e servir dados persistidos, retomada em 01/12/2026.
@@ -22,6 +26,32 @@ Sua criação não implementa novas tabelas, não altera o scheduler e não auto
 reconstruções nem intervenções na VM. A retomada do planejamento não comprova que
 a entrega gerencial e o teste de restore já terminaram; confirmar essa condição
 antes de promover mudanças que afetem a operação.
+
+Em 02/12/2026, o operador propôs executar os modelos de leitura antes da
+automação de relatórios. Essa ordem é a recomendação técnica registrada:
+fundação, implantação e aceite deste plano primeiro; CSV agendado/PAR depois.
+O planejamento do contrato futuro é permitido agora, mas não autoriza código,
+backfill ou mudança de produção em nenhum dos dois planos.
+
+### 1.1. Entrega compartilhada e limites entre os planos
+
+Este plano é o único produtor/consolidador dos indicadores de source/projeto.
+Seu contrato deve atender à console e à futura exportação: totais AWS por
+source, cobertura OCI confirmada sem dupla contagem, classes, identidade AWS,
+última transferência, coerência de geração e referência temporal.
+
+A automação acrescentará serialização CSV, artefatos, cron, PAR e o modal
+Automation. Ela não implementará outra outbox, backfill, atualização de totais
+ou reconciliação do inventário. Uma falha ou ausência de campo no contrato deve
+ser corrigida no produtor compartilhado, não por uma query pesada no exportador.
+
+Priorizar o resumo executivo de source/projeto entre os consumidores piloto,
+sem retirar do escopo seletores, fila rica e demais painéis deste plano. A
+ordem dos painéis ainda exige os gates R01–R05. O gate para começar a automação
+é o aceite operacional deste plano (F5), não apenas a existência de tabelas.
+Não antecipar cron/PAR ou mudar o layout público do CSV nesta fundação: migrar
+as leituras do resumo/CSV atual para dados persistidos preservando seus contratos
+até a implementação autorizada do plano consumidor.
 
 ## 2. Contexto e restrições já estabelecidas
 
@@ -99,6 +129,7 @@ Nomes físicos das tabelas ainda não estão aprovados.
 | Projetos e sources dos seletores | Metadados e estado resumido persistido | Lista pequena ou paginação indexada, sem juntar inventário |
 | Inventário AWS: objetos, bytes, classes | Checkpoints e conclusão da geração de discovery | Última geração completa; parcial identificado separadamente |
 | Presença confirmada no OCI | Cópias concluídas e adoções/validações persistidas | Contadores separados e cobertura consolidada sem dupla contagem |
+| Última transferência da source | Último sucesso de cópia persistido por evento, com backfill histórico controlado | Timestamp UTC/Unix em segundos, nulo sem evidência; não consultar MAX do inventário ao ler |
 | Waves e progresso | Mudanças de pertencimento, restore e entrega | Projeção por wave, incluindo timestamps dos contadores |
 | Sources e projeto | Mudanças consolidadas das projeções-filhas | Totais versionados, com geração/coerência identificáveis |
 | Batch, disponibilidade e expiração | Evidência já persistida pelo worker | Resumo da tentativa atual e referências para os detalhes |
@@ -120,6 +151,29 @@ Nomes físicos das tabelas ainda não estão aprovados.
   numerador e denominador, sem armazenar arredondamentos como fonte de verdade.
 - Checkpoint/versão de origem para rastrear a evidência e permitir reconciliação.
 - Último erro sanitizado e identificação da reconstrução, quando houver.
+
+### 4.2.1. Contrato consumidor do resumo executivo
+
+Garantir campos versionados por source e snapshot coerente por projeto para:
+
+- Identidade da source/projeto, conta AWS aplicável, região e bucket AWS.
+- Lista ordenada/deduplicada de tiers presentes no inventário da source.
+- Objetos e bytes exatos do inventário AWS, com estado de completude explícito.
+- Objetos e bytes confirmados em OCI, separando cópia Raijin e presença
+  preexistente na proveniência, sem dupla contagem na cobertura.
+- Última transferência concluída com sucesso por source em UTC, exportável como
+  `SOURCE_LAST_TRANSFER_UNIX_TIMESTAMP`, inteiro epoch em segundos. Ausência de
+  cópia conhecida é `null`; adoção, auditoria, geração do CSV e heartbeat não
+  criam esse marco. Preservar máximo conhecido diante de eventos atrasados e
+  reprocessamentos, sem transformá-lo em prova isolada de source completa.
+- Geração/versão, data observada, `computed_at`, atraso e disponibilidade, para
+  consumidor não misturar versões nem apresentar ausência como zero.
+
+Armazenar bytes inteiros como fonte de verdade. A aprovação de apresentação no
+CSV é **GB decimal numérico + DISPLAY com unidade legível para AWS e OCI**.
+Essa formatação será do serializador comum do plano consumidor, não outro total
+persistido sujeito a divergência. Calcular percentuais a partir dos bytes antes
+de arredondar apresentação. Respeitar a definição aprovada abaixo.
 
 ### 4.3. Consistência, correções e idempotência
 
@@ -154,8 +208,10 @@ Registrar e aprovar na R01, antes de codificar:
   para `PRESENT_IN_DESTINATION`, revisão, proveniência e invalidação.
 - Total OCI: união das entregas e presenças confirmadas, sem duplicidade; não
   significa inventário em tempo real de todo o bucket de destino.
-- Total copiado (%): explicitar se o nome significa cobertura no OCI ou somente
-  cópia feita pelo Raijin; a tela, o tooltip e o CSV devem usar o mesmo contrato.
+- Decisão do operador em 02/12/2026 para o resumo executivo/CSV: **Entregue/confirmado
+  no OCI (%)** mede cobertura por bytes, incluindo presença preexistente confirmada.
+  Não chamá-la de volume exclusivamente copiado pelo Raijin; preservar este
+  último como indicador separado. Tela, tooltip e CSV devem usar o mesmo contrato.
 - Percentual por bytes e percentual por objetos serão indicadores distintos.
   Denominador zero/ausente não comprova conclusão; definir apresentação específica.
 - Restore aceito pela AWS, objeto restaurado disponível e objeto entregue no OCI
@@ -195,6 +251,7 @@ na VM são estados diferentes e devem constar no registro de execução.
 - [ ] Inventariar todas as leituras e atualizações automáticas da console.
 - [ ] Registrar baseline: latência, consultas, CPU, I/O e impacto de 1 e 10 consoles.
 - [ ] Aprovar dicionário dos indicadores, estados de disponibilidade e coerência.
+- [x] Registrar definição de cobertura OCI, última transferência e contrato para o consumidor de exportação; GB + DISPLAY aprovados pelo operador em 02/12/2026.
 - [ ] Aprovar R01 e R02, incluindo escopo do primeiro piloto.
 
 ### F1 — fundação durável, inicialmente sem trocar a console
@@ -202,7 +259,9 @@ na VM são estados diferentes e devem constar no registro de execução.
 - [ ] Definir migração aditiva, índices e estratégia online para dados existentes.
 - [ ] Implementar contratos de mudança, outbox, consumo idempotente e checkpoints.
 - [ ] Capturar todos os caminhos que alteram contribuições, inclusive invalidações.
+- [ ] Persistir totais/tier/identidade e última transferência necessários ao contrato executivo, sem duplicar fonte de verdade.
 - [ ] Implementar orçamento de execução, concorrência limitada e observabilidade.
+- [ ] Integrar o consolidador ao protocolo de manutenção já aceito, com reconhecimento de repouso/checkpoint e sem worker escritor fora da barreira.
 - [ ] Implementar carga inicial/reconstrução em lotes com retomada e cancelamento seguro.
 - [ ] Validar consistência com operações concorrentes e falha em cada fronteira.
 - [ ] Aprovar R03 antes de backfill em produção.
@@ -231,6 +290,8 @@ na VM são estados diferentes e devem constar no registro de execução.
 
 - [ ] Séries temporais amostradas, custos e previsões acionados por mudanças relevantes.
 - [ ] Relatórios resumidos versionados; detalhes e históricos com paginação indexada.
+- [ ] Migrar resumo executivo e leitura do CSV atual para snapshots coerentes, preservando formato público até o plano de automação.
+- [ ] Publicar contrato e testes para o futuro exportador: ausência, atraso, versão, cobertura, tiers, conta e timestamp em segundos.
 - [ ] Exportações grandes como jobs assíncronos, com artefatos e retenção definida.
 - [ ] Remover agregações antigas das requisições migradas e testar sua ausência.
 - [ ] Revisar reconciliações do controller em entrega separável, sem mudar a política
@@ -243,6 +304,7 @@ na VM são estados diferentes e devem constar no registro de execução.
 - [ ] Validar na VM e registrar revisão, schema, duração, métricas e limitações.
 - [ ] Documentar runbook de atraso, erro, reconstrução e retenção da outbox.
 - [ ] Atualizar arquitetura e este plano; mover para `ok/` somente após aceite final.
+- [ ] Registrar gate de liberação do plano de automação somente após este aceite, sem acionar cron ou configurar PAR como parte desta entrega.
 
 ## 7. Metas propostas e provas de aceite
 
@@ -265,6 +327,10 @@ Testes obrigatórios: evento duplicado e fora de ordem; commit tardio; falha ent
 mudança e consumo; rollback transacional; reinício no meio de lote; troca de geração
 durante backfill; exclusão/invalidação; tentativas históricas; rediscovery; adoção OCI;
 restore parcial; isolamento por projeto; resumo ausente/antigo; reconexão SSE.
+Cobrir ainda timestamp de última transferência nulo/fora de ordem/reprocessado,
+tiers e conta AWS por source, snapshot exportável consistente e proibição de
+queries de inventário nos futuros consumidores de resumo. A apresentação em
+GB/DISPLAY não altera os totais exatos de referência desses testes.
 
 Adicionar testes de contrato de consultas para impedir que rotas de resumo voltem
 a acessar as tabelas grandes. Validar planos e carga em PostgreSQL com dados
@@ -306,6 +372,21 @@ quem decidiu, data, alternativa escolhida, consequências e evidências.
 | R04 — troca das leituras | Aberta | Resultado do piloto, diferenças toleráveis de idade, ordem das telas e preservação funcional | Liberação explícita por painel/escopo |
 | R05 — aceite operacional | Aberta | Evidências de escala, falha e VM; pendências e operação contínua | Aceite ou plano de correção |
 
+### Sequenciamento entre planos e decisões já fechadas — 02/12/2026
+
+- **Proposta do operador/recomendação técnica:** este plano primeiro, automação
+  de exportação depois do aceite. Nenhuma implementação foi iniciada por esta
+  decisão de planejamento.
+- **Definição aprovada:** cobertura no OCI por tamanho inclui cópia e presença
+  preexistente confirmada, sem duplicar evidência; rótulo "Entregue/confirmado no OCI (%)".
+- **Apresentação aprovada para o CSV futuro:** GB decimal numérico e DISPLAY
+  para ambas as clouds, com cabeçalhos normalizados em inglês/UPPERCASE.
+- **Campo obrigatório:** Unix timestamp da última transferência concluída da
+  source em segundos UTC, sem fabricar valor quando não houve cópia conhecida.
+- **Ainda em aberto:** dicionário restante, inventário parcial/revisões,
+  referência temporal, bootstrap, processo/container, orçamentos e piloto.
+  A aprovação dessas definições pontuais não fecha automaticamente a R01/R02.
+
 ### Registro inicial — R00
 
 - **Data:** 01/12/2026.
@@ -336,13 +417,15 @@ Questões restantes / próxima revisão:
 | Data | Rodada/fase | Registro | Evidência e pendências |
 | --- | --- | --- | --- |
 | 01/12/2026 | R00 / planejamento | Plano criado a pedido do operador, a partir da discussão retomada | Sem código funcional novo, backfill ou alteração da VM |
+| 02/12/2026 | R01 / integração de planos | Operador aprovou GB + DISPLAY e propôs realizar os modelos de leitura antes da automação | Sequenciamento planejado e contrato consumidor registrados nos dois planos; sem implementação, alteração de VM ou envio OCI |
 
 Para novas entregas registrar também: commit, testes, métricas, implantação
 pendente/concluída, validação na VM e divergências conhecidas. Não marcar como
 validado apenas porque o código foi enviado à `main`.
 
-**Próxima ação proposta:** executar F0/R01 como levantamento técnico sem mutação
-da produção e trazer a matriz de leituras e o dicionário de indicadores para
-decisão. A primeira pergunta de produto é distinguir formalmente **cobertura
-confirmada no OCI** de **volume efetivamente copiado pelo Raijin**, preservando
-as duas informações na console e nos relatórios.
+**Próxima ação proposta:** fechar F0/R01 e R02 antes de implementar: matriz de
+leituras, dicionário restante, piloto e limites. A distinção de cobertura OCI
+versus cópia exclusiva já foi definida para o resumo/CSV; não reabri-la como
+pergunta inicial. Planejar carga inicial e aceite operacional deste plano antes
+de iniciar a automação consumidora, sem duplicar consolidação nesse segundo
+trabalho. Implementação e intervenção na VM continuam dependendo de autorização.
