@@ -262,6 +262,11 @@ install -m 0750 "$install_root/scripts/console-admin.sh" /usr/local/sbin/raijin-
 install -m 0750 "$install_root/scripts/console-auth-preflight.sh" /usr/local/sbin/raijin-console-auth-preflight
 install -m 0750 "$install_root/scripts/process-web-bind-request.sh" /usr/local/sbin/raijin-process-web-bind-request
 install -m 0750 "$install_root/scripts/process-update-request.sh" /usr/local/sbin/raijin-process-update-request
+install -m 0750 "$install_root/scripts/maintenance-preflight.sh" /usr/local/sbin/raijin-maintenance-preflight
+install -d -m 0750 /var/lib/raijin-data-migration/update-control
+printf '%s\n' 1 >/var/lib/raijin-data-migration/update-control/maintenance-protocol-required
+chmod 0600 /var/lib/raijin-data-migration/update-control/maintenance-protocol-required
+/usr/local/sbin/raijin-maintenance-preflight
 install -m 0750 "$install_root/scripts/process-application-log-request.sh" /usr/local/sbin/raijin-process-application-log-request
 RAIJIN_IMAGE="$release_image" /usr/local/sbin/raijin-start-runtime
 
@@ -274,6 +279,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+ExecStartPre=/usr/local/sbin/raijin-maintenance-preflight
 ExecStart=/opt/raijin-data-migration/release/scripts/bootstrap.sh
 ExecStop=/usr/local/sbin/raijin-stop-runtime
 

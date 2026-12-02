@@ -940,4 +940,7 @@
   ,"Cópia 1:1": "1:1 copy"
   ,"Diretório OCI do projeto": "Project OCI directory"
   ,"Rota exclusiva desta source dentro do bucket OCI. Em cópia 1:1, usa a raiz do bucket e reserva todo o bucket para esta origem.": "An exclusive route for this source inside the OCI bucket. In 1:1 copy mode, it uses the bucket root and reserves the entire bucket for this source."
+  ,"Novas admissões bloqueadas. Aguardando checkpoints seguros; backlog e restores externos serão preservados.": "New admissions are blocked. Waiting for safe checkpoints; backlog and external restores will be preserved."
+  ,"Validar revisão e manutenção": "Validate revision and maintenance"
+  ,"Reter executores em checkpoint seguro": "Hold executors at a safe checkpoint"
 }

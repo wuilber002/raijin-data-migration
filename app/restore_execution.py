@@ -7,6 +7,7 @@ compatible; changes to those shared primitives still require a full rollout.
 
 from __future__ import annotations
 
+from app import maintenance
 from app.real_worker import (
     DeepAuditQueuePaused,
     GracefulWorkerShutdown,
@@ -30,6 +31,7 @@ ROLE = "raikou-sei"
 ROLLOUT_PROBE = "phase2-restore-1"
 
 
+@maintenance.guarded_worker
 def run_once(role: str = ROLE) -> None:
     """Claim and execute one restore task at a durable task boundary."""
     if role != ROLE:
@@ -58,7 +60,6 @@ def run_once(role: str = ROLE) -> None:
                     session,
                     task,
                     summary,
-                    seconds=1 if isinstance(error, SimulatedNetworkRecoveryPending) else None,
                 )
             else:
                 fail_permanently(session, task, summary)

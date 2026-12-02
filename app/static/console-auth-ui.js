@@ -190,6 +190,7 @@
     const webAuthenticationEnabled = Boolean(identity.enabled);
     const consoleRole = webAuthenticationEnabled ? identity.user.role : "ADMIN";
     window.raijinConsoleRole = consoleRole;
+    document.dispatchEvent(new CustomEvent('raijin:auth-ready'));
     applyNavigationRoleVisibility();
     markMigrationMutationControls(document);
     applyRoleControls(consoleRole);
@@ -460,7 +461,7 @@
       <p class="hint" id="console-web-bind-status"></p>
       </section>
       <section class="card" id="console-update-section"><h2 data-console-i18n="Atualizações da plataforma"></h2>
-      <p class="hint" data-console-i18n="Consulta uma revisão aprovada no GitHub. A instalação exige fila completamente drenada, backup e validação local de saúde."></p>
+      <p class="hint">Consulta uma revisão aprovada no GitHub. A instalação entra em manutenção, aguarda checkpoints seguros, preserva o backlog e volta aguardando liberação manual.</p>
       <div class="console-update-layout">
         <div class="console-update-summary">
           <div id="console-update-status"></div>
@@ -697,15 +698,15 @@
     updateCommitsModal.querySelector("[data-close-update-commits]").addEventListener("click", () => window.closeModal?.("#console-update-commits-modal"));
     const updateWorkflowSteps = state => {
       const phases = [
-        ["VALIDATING", "Validar revisão e fila"], ["BACKING_UP", "Criar backup do PostgreSQL"],
+        ["VALIDATING", "Validar revisão e manutenção"], ["DRAINING", "Reter executores em checkpoint seguro"], ["BACKING_UP", "Criar backup do PostgreSQL"],
         ["DEPLOYING", "Instalar nova revisão"], ["VERIFYING", "Reiniciar e validar plataforma"],
       ];
-      const order = {VALIDATING:0, BACKING_UP:1, DEPLOYING:2, RESTARTING:3, RECONNECTING:3, VERIFYING:3, SUCCEEDED:4, ROLLED_BACK:4, FAILED:4, REJECTED:0};
+      const order = {VALIDATING:0, DRAINING:1, BACKING_UP:2, DEPLOYING:3, RESTARTING:4, RECONNECTING:4, VERIFYING:4, SUCCEEDED:5, ROLLED_BACK:5, FAILED:5, REJECTED:0};
       const current = order[state.state] ?? 0;
       return `<ol class="console-update-workflow-steps">${phases.map(([phase, label], index) => `<li class="${index < current || state.state === "SUCCEEDED" ? "complete" : index === current ? "active" : ""}"><span class="console-update-workflow-step-mark">${index < current || state.state === "SUCCEEDED" ? "✓" : index === current ? "•" : ""}</span>${escapeHtml(uiText(label))}</li>`).join("")}</ol>`;
     };
     const updateWorkflowProgress = state => {
-      const fallback = {VALIDATING:10, BACKING_UP:35, DEPLOYING:65, RESTARTING:80, RECONNECTING:90, VERIFYING:90, SUCCEEDED:100, ROLLED_BACK:100, FAILED:100, REJECTED:0};
+      const fallback = {VALIDATING:10, DRAINING:15, BACKING_UP:35, DEPLOYING:65, RESTARTING:80, RECONNECTING:90, VERIFYING:90, SUCCEEDED:100, ROLLED_BACK:100, FAILED:100, REJECTED:0};
       return Math.max(0, Math.min(100, Number.isFinite(Number(state.progress)) ? Number(state.progress) : (fallback[state.state] || 0)));
     };
     const updateImpactMarkup = impact => {
@@ -767,6 +768,7 @@
       const reconnecting = state.state === "RECONNECTING";
       const message = reconnecting ? (state.message || uiText("Reconectando à plataforma…")) : ({
         VALIDATING: uiText("Validando a revisão aprovada e a fila drenada."),
+        DRAINING: state.message || uiText("Novas admissões bloqueadas. Aguardando checkpoints seguros; backlog e restores externos serão preservados."),
         BACKING_UP: uiText("Criando backup do PostgreSQL antes da atualização."),
         DEPLOYING: uiText("Instalando a revisão aprovada."),
         RESTARTING: uiText("Aguardando a plataforma voltar. Sua sessão será encerrada durante o reinício."),
@@ -782,7 +784,22 @@
         : finalFailure
           ? `<p class="error"><strong>${escapeHtml(uiText("Atualização não foi concluída."))}</strong> ${escapeHtml(state.message || uiText("A revisão anterior foi preservada. Verifique Settings antes de tentar novamente."))}</p><button type="button" class="secondary" id="console-update-workflow-close" data-console-i18n="Fechar"></button>`
           : "";
-      updateWorkflowContent.innerHTML = `<p class="hint">${escapeHtml(message)}</p>${updateWorkflowSteps(state)}<div class="console-update-workflow-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-label="${escapeHtml(uiText("Progresso"))}"><span style="width:${progress}%"></span></div><p class="console-update-workflow-percent">${progress}%</p>${action}`;
+      updateWorkflowContent.innerHTML = `<p class="hint">${escapeHtml(message)}</p>${updateWorkflowSteps(state)}<div class="console-update-workflow-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-label="${escapeHtml(uiText("Progresso"))}"><span style="width:${progress}%"></span></div><p class="console-update-workflow-percent">${progress}%</p>${action}${finalSuccess||finalFailure?'<p class="warning">A manutenção permanece ativa. Entre em Configurações → Manutenção para revisar e encerrar a trava manualmente. Pausas e drenagens anteriores serão mantidas.</p>':''}`;
+      if(['VALIDATING','DRAINING','BACKING_UP'].includes(state.state)&&updateWorkflowRequestId){
+        const cancel=document.createElement('button'); cancel.type='button';cancel.className='secondary';
+        cancel.textContent=state.cancel_requested?'Cancelamento solicitado — aguardando o host':'Cancelar atualização e manter manutenção';
+        cancel.disabled=Boolean(state.cancel_requested);
+        cancel.addEventListener('click',async()=>{
+          if(!await window.ask('Solicitar cancelamento no próximo ponto seguro? Backup em curso não será interrompido. A manutenção continuará ativa.'))return;
+          cancel.disabled=true;
+          try{
+            await apiCall('/api/admin/updates/cancel',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({request_id:updateWorkflowRequestId})});
+            cancel.textContent='Cancelamento solicitado — aguardando o host';
+          }catch(error){window.say?.(error.message,true);}
+        });
+        updateWorkflowContent.append(cancel);
+      }
+      if(finalSuccess||finalFailure)void window.raijinMaintenance?.refresh();
       applyAuthTranslations(updateModal);
       updateModal.querySelector("#console-update-workflow-close")?.addEventListener("click", () => {
         updateWorkflowActive = false; updateWorkflowLocked = false; clearTimeout(updateWorkflowPollTimer);
@@ -902,9 +919,12 @@
         if (updateWorkflowActive) updateStreamRetryTimer = window.setTimeout(connectUpdateWorkflow, 10000);
       };
     };
-    const openUpdateConfirmation = () => {
+    const openUpdateConfirmation = async () => {
+      let maintenancePreview;
+      try { maintenancePreview=await apiCall('/api/admin/maintenance/preview'); }
+      catch(error) { window.say?.(`Não foi possível inspecionar a manutenção: ${error.message}`,true); return; }
       updateWorkflowActive = true; updateWorkflowLocked = false;
-      updateWorkflowContent.innerHTML = `<p data-console-i18n="Uma atualização criará um backup, reiniciará a plataforma e encerrará sua sessão atual. Será necessário entrar novamente. Continuar?"></p><p><strong>${uiText("Revisão disponível")}:</strong> <code>${escapeHtml(latestUpdateState?.available_revision || "—")}</code></p>${updateImpactMarkup(latestUpdateState?.impact, false)}<div class="modal-actions"><button type="button" class="secondary" id="console-update-workflow-cancel" data-console-i18n="Cancelar"></button><button type="button" id="console-update-workflow-confirm" data-console-i18n="Instalar atualização"></button></div>`;
+      updateWorkflowContent.innerHTML = `<p>A atualização bloqueará novas operações, aguardará checkpoints seguros, criará um backup e reiniciará a plataforma. O backlog será preservado e a retomada será manual em Configurações → Manutenção. Sua sessão será encerrada.</p><p>Estratégia desta confirmação: manutenção global e reinício controlado, mesmo se os arquivos forem elegíveis para rollout seletivo.</p><p><strong>${uiText("Revisão disponível")}:</strong> <code>${escapeHtml(latestUpdateState?.available_revision || "—")}</code></p>${updateImpactMarkup(latestUpdateState?.impact, false)}${window.raijinMaintenance?.previewMarkup(maintenancePreview)||''}<div class="modal-actions"><button type="button" class="secondary" id="console-update-workflow-cancel" data-console-i18n="Cancelar"></button><button type="button" id="console-update-workflow-confirm" ${maintenancePreview.capability_ready?'':'disabled'}>Entrar em manutenção e atualizar</button></div>`;
       updateModal.querySelector("h2").dataset.consoleI18n = "Confirme a instalação da atualização";
       applyAuthTranslations(updateModal);
       if (window.openModal) window.openModal("#console-update-workflow-modal"); else updateModal.classList.remove("hidden");
@@ -912,14 +932,16 @@
         updateWorkflowActive = false; window.closeModal?.("#console-update-workflow-modal");
       });
       updateModal.querySelector("#console-update-workflow-confirm").addEventListener("click", async event => {
-        updateWorkflowSelective = ["WEB_ONLY_ROLLING", "CONTROLLER_ONLY_ROLLING", "RESTORE_WORKER_ROLLING", "DISCOVERY_WORKER_ROLLING", "AUDIT_WORKER_ROLLING", "TRANSFER_WORKER_ROLLING"].includes(latestUpdateState?.impact?.installation_strategy);
+        // Explicit global maintenance always takes the controlled restart path.
+        updateWorkflowSelective = false;
         const button = event.currentTarget; button.disabled = true;
         updateWorkflowLocked = true;
         updateModal.querySelector("h2").dataset.consoleI18n = "Atualização da plataforma em andamento";
         updateModal.querySelector("h2").textContent = uiText("Atualização da plataforma em andamento");
         showUpdateWorkflow({state:"VALIDATING", progress:10, message:uiText("Validando a revisão aprovada e a fila drenada.")});
         try {
-          const accepted = await apiCall("/api/admin/updates/apply", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({revision:latestUpdateState.available_revision})});
+          const accepted = await apiCall("/api/admin/updates/apply", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({revision:latestUpdateState.available_revision,enter_maintenance:true})});
+          void window.raijinMaintenance?.refresh();
           updateWorkflowRequestId = accepted.request_id;
           updateRestartObserved = false;
           updateReadyProbes = 0;

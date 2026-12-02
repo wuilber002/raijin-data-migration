@@ -35,6 +35,7 @@ from botocore.credentials import RefreshableCredentials
 from botocore.exceptions import ClientError, ParamValidationError
 from botocore.session import get_session as get_botocore_session
 from app.aws_call_audit import audited_session, redact_aws_message
+from app import maintenance
 from sqlalchemy import and_, case, delete, func, or_, select, update
 
 from app.duration_format import format_duration
@@ -242,6 +243,21 @@ def request_worker_shutdown(_signal_number=None, _frame=None) -> None:
 
 def worker_shutdown_requested() -> bool:
     return _worker_shutdown_requested.is_set()
+
+
+_maintenance_pause_cache = (0.0, False)
+
+
+def worker_pause_requested() -> bool:
+    """Cooperative boundary only; maintenance must not terminate the worker loop."""
+    global _maintenance_pause_cache
+    if worker_shutdown_requested():
+        return True
+    observed, active = _maintenance_pause_cache
+    if time.monotonic() - observed >= 1:
+        active = maintenance.is_active(SessionLocal.kw["bind"])
+        _maintenance_pause_cache = (time.monotonic(), active)
+    return active
 
 
 class ContinuousBandwidthPlan:
@@ -1009,10 +1025,17 @@ def task_lease_heartbeat(task_id: int, lease_seconds: int):
         yield
     finally:
         stop.set()
-        thread.join(timeout=max(1, min(5, interval)))
+        # An outstanding DB heartbeat is still local work. Do not acknowledge
+        # a maintenance boundary while that thread can write after we return.
+        # If it stalls, the outer operation remains registered and the host
+        # drain timeout diagnoses it instead of pretending the worker is idle.
+        thread.join()
 
 
 def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None = None) -> Task | None:
+    if maintenance.locked_control(session.connection())["active"]:
+        session.rollback()
+        return None
     now = utcnow()
     # The worker id is stable for this single-VM architecture.  After a
     # controlled service/VM restart, the replacement process can therefore
@@ -1087,6 +1110,9 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
 
 def claim_discovery_job(session, lease_seconds: int) -> DiscoveryJob | None:
     """Claim one source discovery from its own durable queue."""
+    if maintenance.locked_control(session.connection())["active"]:
+        session.rollback()
+        return None
     now = utcnow()
     available = (DiscoveryJob.state == TaskState.READY) | (
         (DiscoveryJob.state == TaskState.RUNNING) & (
@@ -1120,6 +1146,26 @@ class DiscoveryJobCancelled(Exception):
     """The operator stopped this discovery in a separate transaction."""
 
 
+class DiscoveryMaintenancePause(GracefulWorkerShutdown):
+    """A discovery was returned to its last durable checkpoint, not cancelled."""
+
+
+def release_discovery_for_maintenance(session, job):
+    session.rollback()
+    source = session.get(Source, job.source_id)
+    if source and source.discovery_started_at:
+        started = source.discovery_started_at
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)
+        source.discovery_elapsed_seconds = float(source.discovery_elapsed_seconds or 0) + max(0, (utcnow() - started).total_seconds())
+        source.discovery_started_at = None
+        source.status = "DISCOVERY_QUEUED"
+    job.state, job.worker_id, job.lease_expires_at = TaskState.READY, None, None
+    job.attempts = max(0, int(job.attempts or 0) - 1)
+    event(session, "DISCOVERY_MAINTENANCE_CHECKPOINT", "Discovery held at its last durable checkpoint; no progress was discarded from committed pages.", source_id=job.source_id)
+    session.commit()
+
+
 def ensure_discovery_job_active(session, job: DiscoveryJob, *, lock: bool = False) -> None:
     """Read durable state without flushing stale ORM fields over cancellation.
 
@@ -1134,6 +1180,9 @@ def ensure_discovery_job_active(session, job: DiscoveryJob, *, lock: bool = Fals
     if state != TaskState.RUNNING:
         session.rollback()
         raise DiscoveryJobCancelled(f"Discovery job #{job.id} is {state}")
+    if maintenance.is_active(session.get_bind()):
+        release_discovery_for_maintenance(session, job)
+        raise DiscoveryMaintenancePause("Discovery held for maintenance")
 
 
 def succeed(session, task: Task, next_kind: str | None = None) -> None:
@@ -2593,7 +2642,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
     worker to keep its HTTP state isolated too.
     """
     with SessionLocal() as worker_session:
-        if worker_shutdown_requested():
+        if worker_pause_requested():
             raise GracefulWorkerShutdown("Raiju shutdown requested before object transfer")
         obj = worker_session.get(ObjectRecord, object_id)
         if not obj or obj.state not in {ObjectState.RESTORED, ObjectState.TRANSFERRING}:
@@ -2690,7 +2739,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
                     delay = (consumed / effective_rate) - (time.monotonic() - started)
                     if delay > 0:
                         _worker_shutdown_requested.wait(delay)
-                if worker_shutdown_requested():
+                if worker_pause_requested():
                     raise GracefulWorkerShutdown(
                         "Raiju shutdown requested after paced source-read checkpoint"
                     )
@@ -2775,7 +2824,7 @@ def transfer_object(s3, namespace: str, source_bucket: str, destination_bucket: 
             # contiguous verified prefix is eligible for reuse.
             resumed_bytes = 0
             for part_number in range(1, total_parts + 1):
-                if worker_shutdown_requested():
+                if worker_pause_requested():
                     raise GracefulWorkerShutdown(
                         "Raiju shutdown requested before next multipart part"
                     )
@@ -3582,7 +3631,7 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     in the lane it is a valid one-object batch; waiting to fill a 100-object
     or 1-GiB batch could let a temporary restored copy expire.
     """
-    if continuous_transfer_drain_requested(session, source.id):
+    if maintenance.locked_control(session.connection())["active"] or continuous_transfer_drain_requested(session, source.id):
         return []
     # Priority/expiry belongs to the source timeline; task retries and leases
     # are deliberately real-time so a virtual date can never make an item
@@ -3720,6 +3769,18 @@ def _return_unstarted_queue_items(session, items: list[TransferQueueItem], reaso
         obj = session.get(ObjectRecord, item.object_id)
         if obj and obj.state == ObjectState.TRANSFERRING:
             obj.state = ObjectState.RESTORED
+
+
+def release_transfer_at_checkpoint(item, obj) -> None:
+    """A cooperative hold is not a transfer failure or a consumed retry."""
+    item.state = TransferQueueState.MULTIPART_RESUME if obj and obj.multipart_upload_id else TransferQueueState.READY
+    item.lease_token = item.lease_owner = item.lease_expires_at = None
+    item.retry_at = None
+    item.attempts = max(0, int(item.attempts or 0) - 1)
+    item.decision_reason = "Cooperative maintenance/shutdown checkpoint; delivery evidence preserved"
+    if obj and obj.state == ObjectState.TRANSFERRING:
+        obj.state = ObjectState.RESTORED
+        obj.transfer_progress_at, obj.transfer_rate_mbps = utcnow(), 0
 
 
 def choose_cooperative_preemption_target(session, source_id: int,
@@ -4250,6 +4311,10 @@ def transfer_continuous(session, task: Task, settings) -> None:
             item.decision_reason = "OCI delivery accepted with cryptographic evidence"
             if segment:
                 segment.exit_reason = "OCI delivery accepted with cryptographic evidence"
+        elif isinstance(error, GracefulWorkerShutdown):
+            release_transfer_at_checkpoint(item, obj)
+            if segment:
+                segment.exit_reason = "Cooperative hold at a durable object/part checkpoint"
         elif error and restored_object_is_unavailable(error):
             wave = session.get(Wave, item.wave_id)
             reason = f"restored copy unavailable: {safe_worker_error_summary(error)}"
@@ -4372,9 +4437,10 @@ def transfer_continuous(session, task: Task, settings) -> None:
         return True
 
     with ThreadPoolExecutor(max_workers=RAIJU_MAX_WORKERS, thread_name_prefix="raiju-lane") as executor:
-        if worker_shutdown_requested():
+        if worker_pause_requested():
             _return_unstarted_queue_items(session, active, "Raiju graceful shutdown before object execution")
-            task.state, task.lease_expires_at = TaskState.READY, None
+            task.state, task.worker_id, task.lease_expires_at = TaskState.READY, None, None
+            task.attempts = max(0, int(task.attempts or 0) - 1)
             task.available_at = utcnow()
             task.error = "Raiju graceful shutdown before object execution"
             event(session, "CONTINUOUS_TRANSFER_GRACEFUL_SHUTDOWN",
@@ -4394,7 +4460,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
             # unrelated transfer to finish.
             done, _ = wait(tuple(futures), timeout=5, return_when=FIRST_COMPLETED)
             if not done:
-                if worker_shutdown_requested():
+                if worker_pause_requested():
                     renew_lane_leases()
                     session.commit()
                     continue
@@ -4501,18 +4567,20 @@ def transfer_continuous(session, task: Task, settings) -> None:
             # safe object/part checkpoint.  Until they settle, retain
             # their leases; afterwards return this dispatch task to the
             # durable queue without admitting replacement work.
-            if worker_shutdown_requested():
-                if futures:
-                    continue
+            if worker_pause_requested():
                 _return_unstarted_queue_items(
                     session,
                     [session.get(TransferQueueItem, successor_id)
-                     for successor_id, _slot in pending_handoffs.values()
+                     for successor_id, _slot in handoff_starts + list(pending_handoffs.values())
                      if session.get(TransferQueueItem, successor_id)],
                     "Raiju graceful shutdown before reserved handoff",
                 )
                 pending_handoffs.clear()
-                task.state, task.lease_expires_at = TaskState.READY, None
+                session.commit()
+                if futures:
+                    continue
+                task.state, task.worker_id, task.lease_expires_at = TaskState.READY, None, None
+                task.attempts = max(0, int(task.attempts or 0) - 1)
                 task.available_at = utcnow()
                 task.error = "Raiju graceful shutdown; durable checkpoints preserved"
                 event(
@@ -4618,7 +4686,7 @@ def verify_wave(session, task: Task) -> None:
     for obj in objects:
         if deep_audit_pause_requested(task.id):
             raise DeepAuditQueuePaused("Deep audit queue paused by operator")
-        if worker_shutdown_requested():
+        if worker_pause_requested():
             raise GracefulWorkerShutdown(
                 "Raikou shutdown requested before the next Deep Audit object"
             )
@@ -4648,7 +4716,7 @@ def verify_wave(session, task: Task) -> None:
                 while remaining:
                     if deep_audit_pause_requested(task.id):
                         raise DeepAuditQueuePaused("Deep audit queue paused by operator")
-                    if worker_shutdown_requested():
+                    if worker_pause_requested():
                         raise GracefulWorkerShutdown(
                             "Raikou shutdown requested at a Deep Audit read boundary"
                         )
@@ -4724,6 +4792,7 @@ def worker_loop_sleep_seconds(role: str = WORKER_ROLE) -> float:
     return 5.0
 
 
+@maintenance.guarded_worker
 def run_once(role: str = WORKER_ROLE) -> None:
     with SessionLocal() as session:
         settings = runtime_settings(session)
@@ -4863,6 +4932,9 @@ def run_once(role: str = WORKER_ROLE) -> None:
                     enrich_intelligent_tiering_archive_status(session, source, settings, discovery_job)
                 else:
                     raise RuntimeError(f"Unsupported discovery job mode {discovery_job.mode}")
+            except DiscoveryMaintenancePause:
+                session.rollback()
+                return
             except DiscoveryJobCancelled:
                 # The API owns the durable CANCELLED state; never overwrite it
                 # with a stale RUNNING ORM object or a false FAILED result.

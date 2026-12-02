@@ -13,6 +13,7 @@ result="$control_root/result.json"
 config=/etc/raijin-data-migration/update.env
 service=raijin-data-migration.service
 backup=/usr/local/sbin/raijin-backup-postgres
+request_maintenance_id=""
 
 mkdir -p "$control_root"
 chmod 0750 "$control_root"
@@ -75,7 +76,7 @@ discovery = lambda path: path == "app/discovery_execution.py"
 audit = lambda path: path == "app/audit_execution.py"
 transfer = lambda path: path == "app/transfer_execution.py"
 validation = lambda path: path.startswith("tests/")
-docs = lambda path: path.startswith("docs/") or path in {"README.md", "LICENSE"}
+docs = lambda path: path.startswith("docs/") or (path.startswith("operacional/plan/") and path.endswith(".md")) or path in {"README.md", "LICENSE"}
 host = lambda path: path.startswith(("scripts/", "docker/", "terraform/")) or path in {"Dockerfile", "docker-compose.yml", "requirements.txt", "requirements-dev.txt"}
 worker = lambda path: path in {"app/real_worker.py", "app/cloud_backends.py", "app/aws_restore_semantics.py"}
 database = lambda path: path.startswith("app/") and any(token in path for token in ("migration", "schema", "main.py"))
@@ -229,7 +230,7 @@ write_result() {
   [[ "$database_revision" =~ ^[0-9]+$ ]] || database_revision=""
   local impact
   impact="$(update_impact "$current" "$available")" || impact='{}'
-  python3 - "$state" "$message" "$current" "$available" "$previous" "$progress" "$impact" "$database_revision" "${request_id:-}" >"$result.tmp" <<'PY'
+  python3 - "$state" "$message" "$current" "$available" "$previous" "$progress" "$impact" "$database_revision" "${request_id:-}" "${request_maintenance_id:-}" >"$result.tmp" <<'PY'
 import datetime
 import json
 import sys
@@ -246,11 +247,20 @@ print(json.dumps({
     "impact": impact,
     "database_schema_revision": int(sys.argv[8]) if len(sys.argv) > 8 and sys.argv[8].isdigit() else None,
     "request_id": sys.argv[9] if len(sys.argv) > 9 and len(sys.argv[9]) == 32 else None,
+    "maintenance_id": sys.argv[10] if len(sys.argv) > 10 and len(sys.argv[10]) == 32 else None,
     "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
 }, separators=(",", ":")))
 PY
   chmod 0640 "$result.tmp"
   mv "$result.tmp" "$result"
+  # Terminal update status never releases processing. If the API is down,
+  # the persisted barrier remains active and the host result explains why.
+  if [[ -n "$request_maintenance_id" ]]; then
+    case "$state" in
+      SUCCEEDED) maintenance_command complete >/dev/null 2>&1 || true ;;
+      FAILED|ROLLED_BACK|REJECTED) maintenance_command failed >/dev/null 2>&1 || true ;;
+    esac
+  fi
 }
 
 revision() { git -C "$install_root" rev-parse --verify "$1^{commit}"; }
@@ -324,10 +334,60 @@ runtime_drain_status() {
 }
 
 runtime_is_drained() {
+  if [[ -n "$request_maintenance_id" ]]; then
+    runtime_is_quiescent_for_update
+    return $?
+  fi
   runtime_drain_status
 }
 
+maintenance_command() {
+  local action="$1"
+  podman exec raijin-app env PYTHONPATH=/app python3 scripts/maintenance-control.py \
+    "$action" --execution-id "$request_maintenance_id" --revision "$requested_revision"
+}
+
+update_cancel_requested() {
+  [[ -n "$request_maintenance_id" && -s "$control_root/cancel.json" ]] || return 1
+  python3 - "$control_root/cancel.json" "$request_id" <<'PY'
+import json
+import sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+    raise SystemExit(0 if data.get("request_id") == sys.argv[2] else 1)
+except (OSError, ValueError, AttributeError):
+    raise SystemExit(1)
+PY
+}
+
+cancel_update_at_safe_boundary() {
+  update_cancel_requested || return 1
+  write_result REJECTED "Atualização cancelada antes da migração/reinício. A manutenção permanece ativa; encerre-a manualmente quando for seguro." "$(revision HEAD)" "$requested_revision"
+  return 0
+}
+
+wait_for_maintenance() {
+  local timeout="${RAIJIN_UPDATE_DRAIN_TIMEOUT_SECONDS:-900}" started="$SECONDS"
+  [[ "$timeout" =~ ^[0-9]+$ ]] && (( timeout >= 5 && timeout <= 86400 )) || timeout=900
+  while ! runtime_is_quiescent_for_update; do
+    if update_cancel_requested; then
+      RUNTIME_DRAIN_DETAIL="Cancelamento solicitado pelo administrador"
+      return 1
+    fi
+    if (( SECONDS - started >= timeout )); then
+      return 1
+    fi
+    sleep 5
+  done
+  update_cancel_requested && return 1
+  maintenance_command updating >/dev/null
+}
+
 runtime_is_quiescent_for_update() {
+  if [[ -n "$request_maintenance_id" ]]; then
+    RUNTIME_DRAIN_DETAIL="$(maintenance_command check 2>&1)" && return 0
+    return 1
+  fi
   # A requested global drain stops new transfer admissions. Queued work and
   # TRANSFER_DRAINING waves remain durable for resumption, so neither implies
   # an in-flight operation. Require every executor to be idle before restart.
@@ -514,6 +574,20 @@ apply_update() {
     return 0
   fi
   strategy="$(update_strategy "$current" "$available")"
+  if [[ -n "$request_maintenance_id" ]]; then
+    # The operator requested a global maintenance window, even if the diff
+    # would otherwise qualify for a selective component rollout.
+    strategy=FULL_CONTROLLED_RESTART
+    write_result DRAINING "Manutenção ativada: aguardando checkpoints e confirmação de repouso dos executores; o backlog será preservado." "$current" "$available" "" 15
+    if ! wait_for_maintenance; then
+      cancel_update_at_safe_boundary && return 0
+      write_result REJECTED "A manutenção permanece ativa. Não foi possível comprovar repouso no prazo: ${RUNTIME_DRAIN_DETAIL:-evidência indisponível}." "$current" "$available"
+      return 0
+    fi
+  elif [[ "$strategy" == FULL_CONTROLLED_RESTART ]]; then
+    write_result REJECTED "Esta atualização exige confirmação do modo de manutenção. Na primeira instalação do protocolo, use o procedimento CLI supervisionado." "$current" "$available"
+    return 0
+  fi
   if [[ "$strategy" != WEB_ONLY_ROLLING && "$strategy" != CONTROLLER_ONLY_ROLLING && "$strategy" != RESTORE_WORKER_ROLLING && "$strategy" != DISCOVERY_WORKER_ROLLING && "$strategy" != AUDIT_WORKER_ROLLING && "$strategy" != TRANSFER_WORKER_ROLLING ]] && ! runtime_is_quiescent_for_update && ! runtime_is_drained; then
     write_result REJECTED "Atualização rejeitada: a fila não está drenada — ${RUNTIME_DRAIN_DETAIL:-estado da fila indisponível}." "$current" "$available"
     return 0
@@ -548,11 +622,13 @@ apply_update() {
       return $?
       ;;
   esac
+  cancel_update_at_safe_boundary && return 0
   write_result BACKING_UP "Creating a PostgreSQL backup before update." "$current" "$available" "" 35
   if ! "$backup" --reason update; then
     write_result FAILED "PostgreSQL backup failed; no update was applied." "$current" "$available"
     return 1
   fi
+  cancel_update_at_safe_boundary && return 0
   previous="$current"
   write_result DEPLOYING "Building the approved source revision before the controlled restart." "$current" "$available" "$previous" 55
   if ! git -C "$install_root" checkout --detach --quiet "$available"; then
@@ -568,6 +644,11 @@ apply_update() {
   if ! runtime_is_quiescent_for_update && ! runtime_is_drained; then
     git -C "$install_root" checkout --detach --quiet "$previous" || true
     write_result REJECTED "Atualização rejeitada: a fila deixou de estar em repouso — ${RUNTIME_DRAIN_DETAIL:-estado da fila indisponível}." "$current" "$available" "$previous"
+    return 0
+  fi
+  if update_cancel_requested; then
+    git -C "$install_root" checkout --detach --quiet "$previous" || true
+    cancel_update_at_safe_boundary
     return 0
   fi
   if ! apply_database_migration "$available"; then
@@ -614,15 +695,18 @@ try:
     action=str(data.get("action") or "")
     revision=str(data.get("revision") or "")
     request_id=str(data.get("request_id") or "")
+    maintenance_id=str(data.get("maintenance_id") or "")
     if action not in {"check", "apply"}: raise ValueError("invalid action")
     if action == "apply" and not re.fullmatch(r"[0-9a-f]{40}", revision): raise ValueError("invalid revision")
     if request_id and not re.fullmatch(r"[0-9a-f]{32}", request_id): raise ValueError("invalid request ID")
-    print(action); print(revision); print(request_id)
+    if maintenance_id and not re.fullmatch(r"[0-9a-f]{32}", maintenance_id): raise ValueError("invalid maintenance ID")
+    print(action); print(revision); print(request_id); print(maintenance_id)
 except Exception:
     raise SystemExit(2)
 PY
 )
 action="${values[0]:-}"; requested_revision="${values[1]:-}"; request_id="${values[2]:-}"
+request_maintenance_id="${values[3]:-}"
 if [[ "$action" == check ]]; then
   check_update >/dev/null || true
 else

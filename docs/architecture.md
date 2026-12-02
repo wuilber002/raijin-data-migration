@@ -119,15 +119,27 @@ Após essas duas atividades, retomar a implementação dos resumos persistidos:
 Este é o próximo trabalho de desempenho após a entrega gerencial e o teste de
 restore, antes de ampliar o uso de atualizações automáticas da console.
 
-## Evolução planejada: manutenção e atualização segura
+## Manutenção persistente e atualização segura (protocolo 1)
 
 O [plano de modo de manutenção e atualização segura](../operacional/plan/plan-maintenance-mode-and-safe-updates.md)
-registra o fluxo proposto para inspecionar trabalhos, bloquear novas admissões,
-aguardar checkpoints seguros e atualizar com backlog e restores externos preservados.
-A plataforma deverá voltar em manutenção até liberação manual, mantendo as pausas
-e drenagens anteriores. O plano não representa funcionalidade já implementada nem
-autoriza intervenção na VM; inclui as decisões de compatibilidade, primeira
-instalação e rollback necessárias para não liberar workers antigos inadvertidamente.
+acompanha a implementação e o aceite operacional. O schema 19 adiciona uma
+barreira separada dos estados de domínio: `maintenance_control`, `maintenance_runs`,
+`maintenance_participants` e `maintenance_operations`. Admissão e entrada em
+manutenção usam a mesma linha bloqueada transacionalmente. Cada operação permanece
+registrada inclusive entre commits e chamadas cloud; desconhecimento não expira
+por heartbeat. Os cinco executores reconhecem a geração em repouso.
+
+O atualizador aguarda checkpoints e revalida a barreira, preservando backlog,
+polling e jobs AWS já aceitos. Sucesso/falha/rollback não liberam processamento.
+Banner fixo e Configurações → Manutenção oferecem encerramento manual ADMIN+CSRF,
+sem sobrescrever pausas/drenagens anteriores. Consultas de segurança são verificações
+de existência e amostras limitadas, não totalizações de milhões de objetos.
+
+O [runbook de manutenção](maintenance-and-safe-update-runbook.md) distingue a
+primeira instalação supervisionada dos updates subsequentes. Um preflight
+persistente no host contém rollback para executores antigos sem protocolo.
+A implementação/testes locais não autorizam intervenção nem representam aceite
+na VM; essa etapa permanece registrada separadamente na R04 do plano.
 
 ## Recuperação
 

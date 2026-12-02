@@ -7990,13 +7990,19 @@ def test_multi_source_project_reuses_connection_across_regions_and_isolates_same
             )
 
 
-def test_postgres_claims_lock_only_non_nullable_task_and_discovery_tables():
+def test_postgres_claims_lock_only_non_nullable_task_and_discovery_tables(monkeypatch):
     """PostgreSQL rejects an unqualified FOR UPDATE on an OUTER JOIN."""
     from sqlalchemy.dialects import postgresql
 
     statements = []
+    # This test captures only the generated task SQL. The real row-lock
+    # barrier is covered separately by PostgreSQL concurrency integration.
+    monkeypatch.setattr(real_worker.maintenance, "locked_control", lambda _connection: {"active": False})
 
     class CaptureSession:
+        def connection(self):
+            return None
+
         def scalars(self, statement):
             statements.append(str(statement.compile(
                 dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}

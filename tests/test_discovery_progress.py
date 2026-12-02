@@ -44,7 +44,9 @@ def test_dedicated_discovery_worker_redacts_untrusted_failure_text(monkeypatch):
         RuntimeError("secret_access_key=private-value patient=123")))
     monkeypatch.setattr(discovery_execution, "event", lambda _session, kind, message, **_kwargs: events.append((kind, message)))
 
-    discovery_execution.run_once()
+    # This isolated redaction test supplies a session double, not a database;
+    # admission/barrier behavior is exercised by maintenance integration tests.
+    discovery_execution.run_once.__wrapped__()
 
     assert source.status == "DISCOVERY_FAILED"
     assert source.discovery_error == "RuntimeError"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from app import maintenance
 import oci
 
 from app.oci_runtime import resolve_object_storage_namespace
@@ -62,6 +63,7 @@ def recover_legacy_namespace_blocked_transfers(session) -> int:
     return len(tasks)
 
 
+@maintenance.guarded_worker
 def run_once(role: str = ROLE) -> None:
     """Reconcile durable transfer leases then execute one transfer task."""
     if role not in {ROLE, "transfer"}:

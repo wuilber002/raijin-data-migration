@@ -2,9 +2,9 @@
 
 **Criado em:** 01/12/2026.
 
-**Status:** PLANEJAMENTO REGISTRADO — implementação não iniciada por este documento.
+**Status:** IMPLEMENTAÇÃO LOCAL CONCLUÍDA E VALIDADA — rollout/aceite na VM ainda não realizados.
 
-**Rodada atual:** R01 — contrato de manutenção, fronteiras seguras e experiência do operador.
+**Rodada atual:** R04 — aguarda decisão de janela e acompanhamento do operador para implantação CLI.
 
 **Responsáveis:** operador/proprietário do produto nas decisões; desenvolvimento na implementação e validação técnica.
 
@@ -14,10 +14,12 @@ Permitir que uma atualização apresente o trabalho existente, solicite autoriza
 para entrar em manutenção, bloqueie novas admissões, aguarde checkpoints seguros,
 instale a revisão aprovada e volte com o processamento suspenso até liberação manual.
 
-Este é o registro de implementação, decisões e evidências. A solicitação atual
-autoriza criar o plano, não alterar filas, executar migrações, parar serviços,
-submeter restores ou atualizar a VM. Os detalhes técnicos propostos abaixo ainda
-precisam das rodadas de decisão e validação indicadas.
+Este é o registro de implementação, decisões e evidências. Após o registro
+inicial, o operador autorizou implementar este plano autonomamente até a conclusão
+ou necessidade de decisão material, incluindo publicação em `main`. Essa
+autorização cobre código, documentação e ensaios isolados locais; não cobre parar
+serviços na VM, alterar suas filas, fazer rollout nem submeter restores reais.
+Implantação e aceite operacional continuam separados da implementação local.
 
 Este trabalho é independente do [plano de resumos persistidos da console](plan-console-persisted-read-models.md).
 A manutenção deve validar estado operacional real, nunca um resumo eventualmente atrasado.
@@ -116,7 +118,8 @@ sendo uma ação operacional distinta e explícita.
 
 Criar uma execução de manutenção com ID, geração/epoch, autor, motivo, timestamps,
 revisão aprovada, política anterior e vínculo com a solicitação do atualizador.
-Nomes de tabelas e estados físicos serão definidos na R02.
+A R02 adotou `maintenance_control`, `maintenance_runs`,
+`maintenance_participants` e `maintenance_operations`, na migração aditiva 19.
 
 Manter uma trava de admissão separada dos estados de waves/tasks. Registrar as
 políticas anteriores para auditoria, mas preferir uma sobreposição de manutenção:
@@ -137,7 +140,7 @@ Sem acesso à evidência necessária, falhar de modo fechado: não admitir traba
 | UPDATING | Backup/instalação/reinício/validação sob a mesma trava |
 | PAUSED_AFTER_UPDATE | Plataforma disponível, ainda aguardando liberação manual |
 | ERROR_PAUSED | Falha ou rollback; manutenção preservada para análise |
-| RESUMING | Saída manual e reconciliação controlada antes de remover a trava |
+| RESUMING (lógico) | Validação da saída manual; implementada como checagem seguida de transação atômica para NORMAL, sem estado intermediário recuperável |
 
 Estado terminal da atualização e estado da manutenção são distintos. Atualização
 `SUCCEEDED` não equivale a processamento liberado; `NORMAL` não equivale a todas
@@ -248,48 +251,50 @@ implantação e validação na VM separadamente.
 
 ### F0 — desenho e baseline
 
-- [ ] Inventariar todos os pontos de admissão e execução, incluindo tarefas auxiliares.
-- [ ] Mapear os checkpoints existentes e lacunas por tipo de trabalho.
-- [ ] Definir estados, papéis autorizados, cancelamento e retomada com políticas anteriores.
-- [ ] Definir consultas leves para distinguir execução local, espera externa e backlog.
-- [ ] Aprovar R01/R02 e o procedimento da primeira instalação.
+- [x] Inventariar todos os pontos de admissão e execução, incluindo tarefas auxiliares.
+- [x] Mapear os checkpoints existentes e lacunas por tipo de trabalho.
+- [x] Definir estados, papéis autorizados, cancelamento e retomada com políticas anteriores.
+- [x] Definir consultas leves para distinguir execução local, espera externa e backlog.
+- [x] Registrar decisões técnicas R01/R02 e procedimento supervisionado da primeira instalação; autorização da janela real continua em R04.
 
 ### F1 — fundação de manutenção e executores
 
-- [ ] Criar migração aditiva, execução durável, geração da barreira e auditoria.
-- [ ] Integrar claims, controller e comandos da API à mesma regra de admissão.
-- [ ] Implementar reconhecimento de repouso, checkpoints e tratamento de execução desconhecida.
-- [ ] Proteger startup, recuperação de leases, reboot e rollback.
-- [ ] Expor entrada/status/saída idempotentes e impedir manutenção concorrente.
-- [ ] Manter o novo fluxo de atualização desativado até comprovar suporte dos componentes.
+- [x] Criar migração aditiva, execução durável, geração da barreira e auditoria.
+- [x] Integrar claims, controller e comandos da API à mesma regra de admissão.
+- [x] Implementar reconhecimento de repouso, checkpoints e tratamento de execução desconhecida.
+- [x] Proteger startup, recuperação de leases, reboot e rollback no código; comprovação na VM em F4.
+- [x] Expor entrada/status/saída idempotentes e impedir manutenção concorrente.
+- [x] Manter o novo fluxo de atualização desativado até comprovar suporte dos componentes.
 
 ### F2 — fluxo administrativo de atualização
 
-- [ ] Implementar prévia e modal por categoria, sem contagens globais caras.
-- [ ] Integrar drenagem → repouso → backup → instalação → validação.
-- [ ] Substituir gates baseados apenas em estados por evidência de execução/barreira.
-- [ ] Implementar revalidações, erros por estágio e permanência em manutenção.
-- [ ] Preservar resultado administrativo no host e correlação por execução/revisão.
-- [ ] Revisar a classificação de planos versionados em `operacional/plan`: apenas
+- [x] Implementar prévia e modal por categoria, sem contagens globais caras.
+- [x] Integrar drenagem → repouso → backup → instalação → validação.
+- [x] Substituir gates baseados apenas em estados por evidência de execução/barreira no fluxo de manutenção; rollouts legados não são bypass desse fluxo.
+- [x] Implementar revalidações, erros por estágio e permanência em manutenção.
+- [x] Preservar resultado administrativo no host e correlação por execução/revisão.
+- [x] Revisar a classificação de planos versionados em `operacional/plan`: apenas
   documentação não deve exigir restart funcional por si só, sem relaxar a
   classificação de código ou scripts desconhecidos.
 
 ### F3 — retorno pausado e retomada manual
 
-- [ ] Banner fixo em todas as telas, inclusive depois de login/reboot.
-- [ ] Configurações → Manutenção: estado, bloqueios, resultado e prévia da saída.
-- [ ] Encerramento manual com confirmação e preservação das políticas anteriores.
-- [ ] Reconciliação de tarefas, agendamentos e evidências cloud sem restore duplicado.
-- [ ] Distinguir sucesso da atualização de liberação do processamento na UI.
+- [x] Banner fixo em todas as telas; estado relido após login/reconexão, persistido no banco.
+- [x] Configurações → Manutenção: estado, bloqueios, resultado e prévia da saída.
+- [x] Encerramento manual com confirmação e preservação das políticas anteriores.
+- [x] Preservar/reconciliar tarefas, agendamentos e evidências cloud sem criar outro restore na saída; não executar novo restore real para validar.
+- [x] Distinguir sucesso da atualização de liberação do processamento na UI.
 
 ### F4 — validação, rollout e operação
 
-- [ ] Executar matriz de testes e ensaio PostgreSQL com concorrência real.
-- [ ] Ensaiar primeira instalação, rollback compatível e contenção de versão antiga.
-- [ ] Validar cenário equivalente à #64 e backlog retido, preferencialmente em ambiente isolado.
+- [x] Concluir matriz local final: 735 testes aprovados, sem skips; ensaio PostgreSQL real e Chromium incluídos.
+- [x] Ensaiar migração v18→v19, workers retidos e contenção de protocolo antigo localmente; host exercitado com adaptadores inertes, não com systemd/OCI reais.
+- [x] Validar cenário equivalente à #64 e backlog retido em PostgreSQL isolado.
 - [ ] Aprovar janela e executar implantação supervisionada; nenhum novo restore real sem autorização.
-- [ ] Validar na VM, publicar runbook CLI de recuperação e registrar limites conhecidos.
-- [ ] Atualizar arquitetura e aceitar o plano antes de mover para `ok/`.
+- [x] Publicar [runbook CLI de recuperação](../../docs/maintenance-and-safe-update-runbook.md) e limites conhecidos.
+- [ ] Validar na VM o bootstrap, saúde, retenção após reboot e liberação manual, sem novo restore pago.
+- [x] Atualizar arquitetura com a implementação e distinção de aceite pendente.
+- [ ] Aceitar o plano operacionalmente antes de mover para `ok/`.
 
 ## 8. Testes e critérios de aceite
 
@@ -324,9 +329,9 @@ equivale a aprovação; registrar responsável, data, consequências e evidênci
 | Rodada | Estado | Decisão / entrega esperada |
 | --- | --- | --- |
 | R00 — registro | Decidida em 01/12/2026 | Criar plano persistido para controle, sem iniciar implementação |
-| R01 — produto e segurança | Aberta | Categorias do modal, fronteiras por trabalho, cancelamento, banner e preservação das pausas |
-| R02 — contrato e rollout | Aberta | Estado persistido, barreira transacional, compatibilidade, primeira instalação e rollback |
-| R03 — aceite técnico | Aberta | Provas de concorrência, checkpoints, falhas, carga e preservação de evidências |
+| R01 — produto e segurança | Decisão técnica registrada | Confirmação antes da entrada, cancelamento cooperativo, banner e sobreposição que não sobrescreve pausas |
+| R02 — contrato e rollout | Decisão técnica registrada | Protocolo 1, schema 19, barreira por lock, primeira instalação CLI e contenção de rollback antigo |
+| R03 — aceite técnico | Validada localmente em 01/12/2026 | 735 testes aprovados, incluindo PostgreSQL real e Chromium; não equivale ao aceite na VM |
 | R04 — implantação e aceite | Aberta | Janela, ensaio da VM, runbook de recuperação e liberação do fluxo |
 
 ### Registro inicial — R00
@@ -350,13 +355,77 @@ Evidências / commit / implantação:
 Pendências e próxima revisão:
 ```
 
+### R01/R02 — decisões da implementação autorizada
+
+- **Data/responsável:** 01/12/2026, desenvolvimento sob autorização de execução
+  autônoma do operador. Não é aprovação da janela de produção.
+- **Admissão:** lock curto na linha singleton + registro da operação até seu
+  desfecho, inclusive commits intermediários e respostas de streaming. Controller,
+  workers dedicados/legados, claims e mutações da API usam a mesma barreira.
+- **Exceções explícitas:** autenticação/presença, leitura diagnóstica, comandos
+  administrativos de manutenção/update e liquidação de tarefas pelo dono do lease.
+  Claims e recuperação de leases não são exceções. Exports e GETs auxiliares com
+  chamadas cloud/custos são registrados/rejeitados como trabalho.
+- **Repouso:** cinco componentes `HELD` na geração atual, nenhum RUNNING/LEASED,
+  nenhum registro de operação sem confirmação. Operações de processo perdido não
+  vencem automaticamente; exigir reconciliação, sem botão de force.
+- **Checkpoints:** cópia retorna READY/MULTIPART_RESUME preservando partes; discovery
+  descarta apenas página não commitada e preserva cursor/checkpoint; auditoria
+  mantém objetos concluídos e relê objeto incompleto; submissão/polling concluem
+  a unidade local e persistem resultado antes do reconhecimento.
+- **Consulta:** verificações de existência indexadas e amostras de 21 (20 exibidas
+  + indicador de mais), sem somar/contar inventário ou backlog no modal.
+- **Retomada:** sobreposição independente; não escrever flags de pausa/drenagem
+  na entrada/saída. A saída valida repouso, é atômica e não submete restore.
+- **Cancelamento:** sem efeito antes da confirmação; depois, solicitação
+  correlacionada ao request ID, atendida pelo host antes da migração/reinício.
+  Backup em curso não é morto. Cancelamento tardio não promete interromper migração.
+- **Compatibilidade:** protocolo 1 deve ser reconhecido por todos antes do update
+  pela console. Janela global sempre usa restart completo, mesmo com diff elegível
+  a rollout seletivo. Target da manutenção não muda implicitamente; uma manutenção
+  manual sem alvo pode receber uma única revisão mediante confirmação do update.
+- **Primeira instalação:** launcher entra retido antes dos executores quando a
+  baseline é anterior a 19/desconhecida (inclui instalação nova). Marker/preflight
+  root-owned fora do checkout impede rollback automático para código sem protocolo.
+- **Riscos/limites:** systemd/Podman reais da VM e chamadas cloud não foram alterados
+  por estes ensaios. Repositório pronto não significa implantação/aceite concluídos.
+
 ## 10. Diário de execução e próxima ação
 
 | Data | Rodada/fase | Registro | Evidência / situação |
 | --- | --- | --- | --- |
 | 01/12/2026 | R00 | Plano criado a pedido do operador | Somente documentação; F0–F4 pendentes |
+| 01/12/2026 | R01/R02 | Operador autorizou implementação autônoma e publicação | Execução local; não inclui intervenção na VM |
+| 01/12/2026 | F0–F3 | Barreira, executores, update, cancelamento, banner, menu Configurações e CLI implementados | Arquivos/testes no commit de implementação; validação final R03 em andamento |
+| 01/12/2026 | R03 | Testes de corrida reais, migração v18→v19 e polling/backlog preservados | `tests/test_maintenance_postgres.py`; PostgreSQL local isolado |
+| 01/12/2026 | R03 | Fluxo do host com falhas e rollback contido | `tests/test_maintenance_host.py`; adaptadores inertes, sem systemd real |
+| 01/12/2026 | R03 | Rodada final integrada concluída | `735 passed, 4 warnings in 251.12s`; nenhum skip; warnings de depreciação FastAPI/on_event existentes |
 
-**Próxima ação proposta:** F0/R01 — levantar admissões/checkpoints e apresentar
-a matriz de segurança por componente para decisão. Prioridade do desenho:
-permitir atualizar com backlog e restore externo preservados, sem confundir
-ausência de lease de transferência com repouso de todos os executores.
+### Evidências da R03
+
+| Critério | Evidência executada |
+| --- | --- |
+| Corrida admissão/entrada, chamada anterior e processo sem desfecho | Três testes concorrentes em `tests/test_maintenance_postgres.py`, com transações/locks PostgreSQL reais |
+| Upgrade, reconexão e wave equivalente à #64 | Migração v18→v19 com modelos reais; cinco entrypoints retidos; polling futuro, Job ID, 30 itens de backlog e drenagem `t` preservados |
+| Consulta leve | `EXPLAIN (ANALYZE, BUFFERS)` com 100.000 itens READY: checagem de ausência de LEASED usa índice de estado, sem filtrar o backlog inteiro |
+| Checkpoints e políticas | `tests/test_maintenance.py`: rollback da página não commitada, multipart preservado, tentativa não consumida, espera pelo heartbeat, drain `t/f` e alteração posterior de política preservada |
+| Autorização e concorrência administrativa | `tests/test_maintenance_http.py`: middleware real ADMIN/CSRF, stream rastreado, cancelamento correlacionado, duas sessões/pedido atômico, lock do host e resultado terminal preservado |
+| Falhas e rollback | `tests/test_maintenance_host.py`: backup/build/migração/startup, trabalho desconhecido, revalidação, cancelamento e preflight de protocolo incompatível; comandos de host substituídos por adaptadores inertes |
+| Navegador | `tests/test_maintenance_browser.py`: Chromium, funções reais do modal de Configurações, menu visível após autenticação, confirmação cancelada/aceita, proteção contra HTML injetado e retenção após recriar documento |
+| Sintaxe e regressão | 735 testes na suíte completa; `scripts/check_javascript_syntax.py` aprovou 20 scripts inline e assets; `bash -n`, compilação Python e `git diff --check` sem erro |
+
+Ambiente local: PostgreSQL 16 isolado em loopback (banco `maintenance_test`, schemas
+temporários), Python 3.10.12, Node v26.13.1 e Chromium 159. Ferramentas de navegador
+instaladas temporariamente, sem novas dependências no runtime. A rodada integrada
+habilitou `RAIJIN_TEST_POSTGRES_URL` e `RAIJIN_TEST_BROWSER=1`, disponibilizou Node
+no PATH e executou `python3 -m pytest -q --tb=short --disable-warnings`.
+
+**Limite das provas:** não foram executados build/restart/rollback no systemd da
+VM nem chamadas AWS/OCI reais. Duração de drenagem/carga na VM, primeiro bootstrap
+e aceite operacional permanecem em R04. Não foi implantado o modelo de resumos
+persistidos, que segue no plano separado.
+
+**Próxima ação:** publicar em `main` e solicitar janela/acompanhamento para a
+primeira implantação CLI (R04), usando o runbook. O operador precisa confirmar
+quando pode começar e acompanhar os comandos na VM.
+Não mover este plano para `ok/` nem declarar aceite de produção sem essa evidência.

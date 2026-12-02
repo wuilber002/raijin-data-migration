@@ -6,6 +6,11 @@ ondas, fila, checkpoints multipart, eventos, duração acumulada do discovery e 
 
 ## Recuperação após reboot ou parada acidental
 
+Para releases com protocolo de manutenção (schema 19), consultar também o
+[runbook de manutenção e atualização segura](maintenance-and-safe-update-runbook.md).
+Reboot não remove uma manutenção ativa; serviço saudável pode estar corretamente
+retido até encerramento manual. Não confundir saúde com autorização para transferir.
+
 1. Conecte-se à VM por SSH e confirme que a porta web continua local.
 2. Execute `sudo systemctl start raijin-data-migration.service`.
 3. Confirme saúde com `curl -fsS http://127.0.0.1:1604/healthz`.

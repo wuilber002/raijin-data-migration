@@ -1,0 +1,285 @@
+"""Durable host maintenance barrier, independent of domain pause/drain state.
+
+Admission and entering maintenance serialize on one short database row lock.
+Operations remain registered across their own commits and external calls. An
+unacknowledged/crashed operation is deliberately NOT expired by a heartbeat.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from functools import wraps
+import json
+import os
+import re
+import uuid
+
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, Integer, MetaData, String, Table, Text, delete, insert, select, text, update
+
+
+PROTOCOL_VERSION = 1
+COMPONENTS = ("raikou-shin", "raikou-sei", "raikou-ko", "raikou-kai", "raiju")
+metadata = MetaData()
+control = Table("maintenance_control", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("active", Boolean, nullable=False, default=False),
+    Column("generation", BigInteger, nullable=False, default=0),
+    Column("execution_id", String(32)),
+    Column("state", String(32), nullable=False, default="NORMAL"),
+    Column("target_revision", String(40)),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+runs = Table("maintenance_runs", metadata,
+    Column("id", String(32), primary_key=True),
+    Column("generation", BigInteger, nullable=False),
+    Column("actor", String(128), nullable=False),
+    Column("reason", String(512), nullable=False),
+    Column("target_revision", String(40)),
+    Column("state", String(32), nullable=False),
+    Column("previous_policy_json", Text, nullable=False),
+    Column("update_result_json", Text),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("ended_at", DateTime(timezone=True)),
+)
+participants = Table("maintenance_participants", metadata,
+    Column("component", String(64), primary_key=True),
+    Column("protocol", Integer, nullable=False),
+    Column("revision", String(64), nullable=False),
+    Column("process_id", String(32), nullable=False),
+    Column("generation", BigInteger, nullable=False),
+    Column("state", String(16), nullable=False),
+    Column("last_seen_at", DateTime(timezone=True), nullable=False),
+)
+operations = Table("maintenance_operations", metadata,
+    Column("id", String(32), primary_key=True),
+    Column("component", String(128), nullable=False),
+    Column("process_id", String(32), nullable=False),
+    Column("generation", BigInteger, nullable=False),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+)
+PROCESS_ID = uuid.uuid4().hex
+
+
+class MaintenanceActive(RuntimeError):
+    pass
+
+
+def register_tables(target):
+    for table in metadata.sorted_tables:
+        table.to_metadata(target)
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def locked_control(connection):
+    # Seed only a brand-new schema/test adapter. Losing the singleton after a
+    # maintenance run is missing evidence, never permission to resume work.
+    connection.execute(text(
+        "INSERT INTO maintenance_control (id, active, generation, state, updated_at) "
+        "SELECT 1, false, 0, 'NORMAL', CURRENT_TIMESTAMP "
+        "WHERE NOT EXISTS (SELECT 1 FROM maintenance_runs) ON CONFLICT (id) DO NOTHING"
+    ))
+    return dict(connection.execute(select(control).where(control.c.id == 1).with_for_update()).mappings().one())
+
+
+def is_active(engine) -> bool:
+    # Missing table/unavailable DB is an error, never permission to work.
+    with engine.connect() as connection:
+        value = connection.execute(select(control.c.active).where(control.c.id == 1)).scalar()
+        if value is None:
+            raise MaintenanceActive("Estado de manutenção ausente; admissão recusada.")
+        return bool(value)
+
+
+def _participant(connection, component, current, *, held=False):
+    values = dict(protocol=PROTOCOL_VERSION, revision=os.getenv("RAIJIN_BUILD_REVISION", "development"),
+                  process_id=PROCESS_ID, generation=current["generation"],
+                  state="HELD" if held else "BUSY", last_seen_at=now())
+    for name in COMPONENTS if component == "all" else (component,):
+        if name not in COMPONENTS:
+            continue
+        changed = connection.execute(update(participants).where(participants.c.component == name).values(**values))
+        if not changed.rowcount:
+            connection.execute(insert(participants).values(component=name, **values))
+
+
+def admit(engine, component: str, *, worker=False) -> str | None:
+    with engine.begin() as connection:
+        current = locked_control(connection)
+        if current["active"]:
+            if worker:
+                _participant(connection, component, current, held=True)
+            return None
+        token = uuid.uuid4().hex
+        connection.execute(insert(operations).values(id=token, component=component[:128],
+            process_id=PROCESS_ID, generation=current["generation"], started_at=now()))
+        if worker:
+            _participant(connection, component, current)
+        return token
+
+
+def finish(engine, token: str, component: str, *, worker=False):
+    with engine.begin() as connection:
+        current = locked_control(connection)
+        connection.execute(delete(operations).where(operations.c.id == token, operations.c.process_id == PROCESS_ID))
+        if worker:
+            _participant(connection, component, current, held=bool(current["active"]))
+            if not current["active"]:
+                names = COMPONENTS if component == "all" else (component,)
+                connection.execute(update(participants).where(participants.c.component.in_(names)).values(state="IDLE"))
+
+
+def guarded_worker(function):
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        factory = function.__globals__["SessionLocal"]
+        engine = factory.kw["bind"]
+        component = kwargs.get("role", args[0] if args else function.__defaults__[0])
+        if component == "transfer":
+            component = "raiju"
+        token = admit(engine, component, worker=True)
+        if token is None:
+            return None
+        try:
+            return function(*args, **kwargs)
+        finally:
+            # If final acknowledgement fails, keep the operation registered.
+            # Unknown work is not silently reclaimed just to permit an update.
+            finish(engine, token, component, worker=True)
+    return wrapped
+
+
+def enter(engine, *, actor: str, reason: str, revision: str | None = None) -> dict:
+    with engine.begin() as connection:
+        current = locked_control(connection)
+        if current["active"]:
+            # Applying an approved update from a manual maintenance window is
+            # an explicit target authorization, not an implicit target change.
+            if current["target_revision"] is None and revision and current["state"] in {"DRAINING", "QUIESCENT", "ERROR_PAUSED"}:
+                connection.execute(update(control).where(control.c.id == 1).values(target_revision=revision, updated_at=now()))
+                connection.execute(update(runs).where(runs.c.id == current["execution_id"]).values(target_revision=revision))
+                return {**current, "target_revision": revision}
+            if current["target_revision"] != revision:
+                raise MaintenanceActive("Outra manutenção já está ativa; encerre-a explicitamente antes de mudar a revisão alvo.")
+            return current
+        execution_id = uuid.uuid4().hex
+        policy = connection.execute(text(
+            "SELECT continuous_transfer_drain_requested, deep_audit_queue_paused FROM runtime_settings WHERE id=1"
+        )).mappings().first()
+        values = dict(generation=current["generation"] + 1, execution_id=execution_id,
+                      state="DRAINING", target_revision=revision, updated_at=now(), active=True)
+        connection.execute(update(control).where(control.c.id == 1).values(**values))
+        connection.execute(insert(runs).values(id=execution_id, generation=values["generation"],
+            actor=actor[:128], reason=reason[:512], target_revision=revision, state="DRAINING",
+            previous_policy_json=json.dumps(dict(policy or {})), created_at=now()))
+        return {"id": 1, **values}
+
+
+def _samples(connection, sql):
+    rows = [dict(row) for row in connection.execute(text(sql)).mappings()]
+    return {"items": rows[:20], "more": len(rows) > 20, "count_lower_bound": len(rows)}
+
+
+def status(engine, *, inspect_work=True) -> dict:
+    with engine.begin() as connection:
+        current = locked_control(connection)
+        worker_rows = [dict(row) for row in connection.execute(select(participants)).mappings()]
+        active = [dict(row) for row in connection.execute(select(operations).order_by(operations.c.started_at).limit(21)).mappings()]
+        result = {**current, "protocol": PROTOCOL_VERSION, "workers": worker_rows,
+                  "operations": active[:20], "operations_more": len(active) > 20}
+        result["capability_ready"] = all(any(row["component"] == component and row["protocol"] == PROTOCOL_VERSION
+                                              for row in worker_rows) for component in COMPONENTS)
+        if current["execution_id"]:
+            run = connection.execute(select(runs).where(runs.c.id == current["execution_id"])).mappings().first()
+            result["previous_policy"] = json.loads(run["previous_policy_json"]) if run else {}
+            result["execution"] = {key: run[key] for key in ("actor", "reason", "created_at", "ended_at")} if run else {}
+            result["update_result"] = json.loads(run["update_result_json"]) if run and run["update_result_json"] else None
+        blockers = [f"Execução local: {row['component']}" for row in active]
+        if current["active"]:
+            for component in COMPONENTS:
+                worker = next((row for row in worker_rows if row["component"] == component), None)
+                if not worker or worker["protocol"] != PROTOCOL_VERSION or worker["generation"] != current["generation"] or worker["state"] != "HELD":
+                    blockers.append(f"Aguardando confirmação de repouso: {component}")
+        # Safety uses existence checks, not sampled lists or full counts.
+        # A RUNNING row must not hide behind a page of older READY jobs.
+        for table, predicate, label in (
+            ("tasks", "state='RUNNING'", "Tarefa local ainda em execução"),
+            ("transfer_queue_items", "state='LEASED'", "Transferência atribuída ainda não liberada"),
+            ("discovery_jobs", "state='RUNNING'", "Discovery ainda em execução"),
+        ):
+            if connection.execute(text(f"SELECT 1 FROM {table} WHERE {predicate} LIMIT 1")).scalar():
+                blockers.append(label)
+        if inspect_work:
+            result["categories"] = {
+                "running_tasks": _samples(connection, "SELECT id, wave_id, kind, state, worker_id, lease_expires_at FROM tasks WHERE state='RUNNING' ORDER BY id LIMIT 21"),
+                "pending_tasks": _samples(connection, "SELECT id, wave_id, kind, state, available_at FROM tasks WHERE state='READY' ORDER BY id LIMIT 21"),
+                "discovery": _samples(connection, "SELECT id, source_id, state, mode, checkpoint_pages_completed, checkpoint_objects_observed, checkpoint_recorded_at FROM discovery_jobs WHERE state IN ('READY','RUNNING') ORDER BY id LIMIT 21"),
+                "running_discovery": _samples(connection, "SELECT id, source_id, state, mode FROM discovery_jobs WHERE state='RUNNING' ORDER BY id LIMIT 21"),
+                "transfer_leases": _samples(connection, "SELECT id, source_id, wave_id, state, lease_owner, lease_expires_at FROM transfer_queue_items WHERE state='LEASED' LIMIT 21"),
+                "external_restores": _samples(connection, "SELECT id, source_id, status, batch_job_id FROM waves WHERE status IN ('RESTORE_REQUESTED','RESTORE_REQUEST_ACCEPTED','RESTORING','RESTORE_DRAINING') ORDER BY id LIMIT 21"),
+                "transfer_backlog": _samples(connection, "SELECT id, source_id, wave_id, state FROM transfer_queue_items WHERE state IN ('AVAILABLE','READY','MULTIPART_RESUME','RETRY_WAIT') LIMIT 21"),
+            }
+        result["blockers"] = blockers
+        result["quiescent"] = bool(current["active"] and not blockers)
+        if result["quiescent"] and current["state"] == "DRAINING":
+            connection.execute(update(control).where(control.c.id == 1).values(state="QUIESCENT", updated_at=now()))
+            connection.execute(update(runs).where(runs.c.id == current["execution_id"]).values(state="QUIESCENT"))
+            result["state"] = "QUIESCENT"
+        return result
+
+
+def mark(engine, state: str, *, execution_id: str, update_result: dict | None = None):
+    if state not in {"UPDATING", "PAUSED_AFTER_UPDATE", "ERROR_PAUSED"}:
+        raise ValueError("Invalid maintenance state")
+    with engine.begin() as connection:
+        current = locked_control(connection)
+        if not current["active"] or current["execution_id"] != execution_id:
+            raise MaintenanceActive("Execução de manutenção não corresponde à solicitação.")
+        connection.execute(update(control).where(control.c.id == 1).values(state=state, updated_at=now()))
+        run_values = {"state": state}
+        if update_result and update_result.get("maintenance_id") == execution_id and update_result.get("state") in {"SUCCEEDED", "FAILED", "ROLLED_BACK", "REJECTED"}:
+            # Preserve terminal evidence when a later 'check updates' replaces
+            # the host's current result.json. Never accept arbitrary payloads.
+            evidence = {key: str(update_result.get(key) or "")[:2048] for key in
+                        ("state", "message", "request_id", "current_revision", "available_revision", "previous_revision", "updated_at")}
+            run_values["update_result_json"] = json.dumps(evidence)
+        connection.execute(update(runs).where(runs.c.id == execution_id).values(**run_values))
+
+
+def resume(engine, *, execution_id: str) -> dict:
+    snapshot = status(engine)
+    if not snapshot["active"]:
+        if snapshot["execution_id"] == execution_id:
+            return snapshot
+        raise MaintenanceActive("Execução de manutenção não corresponde à solicitação.")
+    if snapshot["state"] == "UPDATING" or not snapshot["quiescent"]:
+        raise MaintenanceActive("Aguarde o repouso dos executores e o término da atualização antes de encerrar a manutenção.")
+    with engine.begin() as connection:
+        current = locked_control(connection)
+        if current["execution_id"] != execution_id or current["state"] == "UPDATING":
+            raise MaintenanceActive("O estado da manutenção mudou; atualize a prévia.")
+        connection.execute(update(control).where(control.c.id == 1).values(active=False, state="NORMAL", updated_at=now()))
+        connection.execute(update(runs).where(runs.c.id == execution_id).values(state="NORMAL", ended_at=now()))
+    # No task, wave, source or runtime setting is rewritten on release.
+    return status(engine)
+
+
+SAFE_MUTATIONS = {"/api/admin/maintenance/enter", "/api/admin/maintenance/resume", "/api/admin/updates/check", "/api/admin/updates/apply", "/api/admin/updates/cancel", "/api/console-presence/heartbeat"}
+
+
+def request_requires_admission(path, method):
+    if not path.startswith("/api/") or path.startswith("/api/auth/") or path in SAFE_MUTATIONS:
+        return False
+    # Existing lease owners must still acknowledge completion/retry. These
+    # handlers validate RUNNING + owner; neither claims nor lease recovery is
+    # exempt. RUNNING continues to block quiescence until settlement commits.
+    if method == "POST" and re.fullmatch(r"/api/tasks/[0-9]+/(heartbeat|succeed|fail)", path):
+        return False
+    if method not in {"GET", "HEAD", "OPTIONS"}:
+        return True
+    return (path.endswith((".csv", ".pdf", "/pdf", "/package", "/cost-estimate"))
+            or path == "/api/readiness"
+            or path.startswith(("/api/aws-secrets", "/api/oci/"))
+            or (path.startswith("/api/aws-connections/") and path.endswith(("/configuration", "/cost-pricing"))))

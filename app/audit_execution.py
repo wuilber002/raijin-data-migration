@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from app import maintenance
 from app.real_worker import (
     DeepAuditQueuePaused, GracefulWorkerShutdown, RAIKOU_AUDIT_TASK_KINDS,
     SessionLocal, classify_task_error,
@@ -17,6 +18,7 @@ ROLE = "raikou-kai"
 ROLLOUT_PROBE = "phase2-audit-rollback-recovered-1"
 
 
+@maintenance.guarded_worker
 def run_once(role: str = ROLE) -> None:
     """Claim and verify one wave while maintaining its durable lease."""
     if role != ROLE:

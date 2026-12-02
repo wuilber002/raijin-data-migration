@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from app import maintenance
 from app.real_worker import (
+    DiscoveryMaintenancePause,
     DiscoveryJob, MigrationProject, SessionLocal, Source, TaskState,
     actionable_aws_error_summary, claim_discovery_job, cloud_backend, discover,
     enrich_intelligent_tiering_archive_status, event,
@@ -18,6 +20,7 @@ ROLE = "raikou-ko"
 ROLLOUT_PROBE = "phase2-discovery-1"
 
 
+@maintenance.guarded_worker
 def run_once(role: str = ROLE) -> None:
     """Recover, claim and execute one durable discovery job."""
     if role != ROLE:
@@ -63,6 +66,9 @@ def run_once(role: str = ROLE) -> None:
                 enrich_intelligent_tiering_archive_status(session, source, settings, discovery_job)
             else:
                 raise RuntimeError(f"Unsupported discovery job mode {discovery_job.mode}")
+        except DiscoveryMaintenancePause:
+            session.rollback()
+            return
         except Exception as error:
             if is_tiering_enrichment:
                 discovery_job.state, discovery_job.error = TaskState.FAILED, actionable_aws_error_summary(error)

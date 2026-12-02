@@ -129,6 +129,7 @@ fi
 # Raijin has one production runtime. separado is a separate provider project and
 # is never started by this launcher.
     echo "Applying database migrations before API startup; legacy data repairs may take several minutes."
+    previous_schema="$(podman exec raijin-postgres psql -U migration -d migration -Atc 'SELECT coalesce(max(version),0) FROM raijin_schema_revisions' 2>/dev/null || true)"
     podman run --rm --network "$network" \
  \
       -e DATABASE_URL=postgresql+psycopg://migration@postgres:5432/migration \
@@ -136,6 +137,17 @@ fi
       -v "$secret_root/postgres_password:/run/secrets/postgres_password:ro,z" \
       "$image" env PYTHONPATH=/app python3 scripts/migrate-production.py
     echo "Database migrations completed; starting requested runtime components."
+    # Bootstrap of the barrier itself: older executors cannot acknowledge it.
+    # The supervised CLI runbook stops those executors before this launcher.
+    # A pre-protocol, new or unidentifiable database comes up HELD. An unknown
+    # baseline must never silently authorize processing after migration.
+    if [[ ! "$previous_schema" =~ ^[0-9]+$ ]] || (( previous_schema < 19 )); then
+      podman run --rm --network "$network" \
+        -e DATABASE_URL=postgresql+psycopg://migration@postgres:5432/migration \
+        -e POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password \
+        -v "$secret_root/postgres_password:/run/secrets/postgres_password:ro,z" \
+        "$image" env PYTHONPATH=/app python3 scripts/maintenance-control.py enter --confirm
+    fi
     if [[ "$runtime_component" == full || "$runtime_component" == web ]]; then
       podman run -d --name raijin-app --replace --restart unless-stopped \
       --network "$network" -p "$RAIJIN_WEB_BIND_PUBLISH" \
