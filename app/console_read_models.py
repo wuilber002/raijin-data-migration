@@ -37,6 +37,7 @@ from app import console_event_statistics as event_statistics
 from app import console_event_recovery as event_recovery
 from app import console_restore_risk as restore_risk
 from app import console_auth_statistics as auth_statistics
+from app import console_generation_context as generation_context
 
 
 LOCK_ID = 818001605
@@ -213,6 +214,7 @@ def entity_predicate(table, identities):
 
 def install(connection, *, entities=None):
     """DDL only. Capture and bootstrap stay disabled until explicit approval."""
+    generation_context.require_active()
     metadata.create_all(connection)
     inventory.metadata.create_all(connection)
     facts.metadata.create_all(connection)
@@ -345,7 +347,7 @@ def install(connection, *, entities=None):
 
 
 def state(connection):
-    return dict(connection.execute(select(control).where(control.c.id == 1)).mappings().one())
+    return dict(connection.execute(select(control).where(control.c.id == generation_context.slot())).mappings().one())
 
 
 def _lock(connection):
@@ -358,6 +360,7 @@ def _lock(connection):
 
 def start_bootstrap(engine, *, project_id=None, source_id=None):
     """Explicit initial activation; never invoked by an HTTP read or startup."""
+    generation_context.require_active()
     if project_id is not None and source_id is not None:
         raise ValueError("Choose one bootstrap scope")
     if any(value is not None and value <= 0 for value in (project_id, source_id)):
@@ -406,6 +409,7 @@ def expand_bootstrap(engine):
     replaced idempotently. Readers preserve the old published data as stale
     until the expanded baseline is available. No inventory is scanned here.
     """
+    generation_context.require_active()
     with engine.begin() as connection:
         if not _lock(connection):
             raise ProjectionUnavailable("Consolidação ocupada; tente novamente.")
@@ -963,7 +967,7 @@ def _notify_publication(connection, scope, identity, version):
     A rollback emits nothing (PostgreSQL's transactional NOTIFY semantics).
     No object keys, evidence, SQL, PAR, or serialized snapshot goes to SSE.
     """
-    if connection.dialect.name != "postgresql":
+    if generation_context.slot() != 1 or connection.dialect.name != "postgresql":
         return
     family = scope[3:] if scope.startswith("ui/") else "executive" if scope == "executive" else None
     if family == "console-security":
@@ -1033,7 +1037,7 @@ def consume(engine, *, batch_size=200, budget_seconds=2.0):
                 if connection.dialect.name == "postgresql":
                     connection.execute(text("SET LOCAL statement_timeout='3s'"))
                     connection.execute(text("SET LOCAL lock_timeout='500ms'"))
-                connection.execute(update(control).where(control.c.id == 1).values(
+                connection.execute(update(control).where(control.c.id == generation_context.slot()).values(
                     last_error_code=type(error).__name__[:80], last_error_at=now(),
                     consecutive_failures=control.c.consecutive_failures + 1))
         except Exception:
@@ -1182,7 +1186,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0):
             inventory_processed += panel_processed
             if panel_processed:
                 version = int(current["version"]) + 1
-        connection.execute(update(control).where(control.c.id == 1).values(
+        connection.execute(update(control).where(control.c.id == generation_context.slot()).values(
             state=next_state, baseline_complete=retain_security_baseline or not (enumerating or baseline_pending),
             version=version, updated_at=now(), consecutive_failures=0))
         return {"state": next_state, "processed": processed, "inventory_processed": inventory_processed,
@@ -1405,6 +1409,7 @@ def validate_executive(connection, project_id):
 
 def promote_executive(engine, project_id):
     """Validate and promote one project; no automatic/global rollout."""
+    generation_context.require_active()
     if engine.dialect.name == "postgresql":
         engine = engine.execution_options(isolation_level="REPEATABLE READ")
     with engine.begin() as connection:
@@ -1439,6 +1444,7 @@ def consume_if_enabled(engine, *, batch_size=200, budget_seconds=2.0):
 
 def suspend(engine, *, resume=False):
     """Stop consolidation, not capture; preserve every unconsumed change."""
+    generation_context.require_active()
     with engine.begin() as connection:
         if not _lock(connection):
             raise ProjectionUnavailable("Aguarde a transação atual do consolidador.")
@@ -1456,6 +1462,7 @@ def suspend(engine, *, resume=False):
 
 def demote_executive(engine, project_id):
     """Explicit operational rollback; never automatically triggered by reads."""
+    generation_context.require_active()
     with engine.begin() as connection:
         current = state(connection)
         connection.execute(update(routes).where(

@@ -73,6 +73,26 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
 
 ## Contratos e invariantes já implementados
 
+### Preparação da reconstrução integral: contexto privado
+
+- Primitiva de isolamento, **não um comando de reconstrução pronto**: contexto
+  padrão continua no controle ativo 1; contexto privado fixa controle 2, sem
+  valor vindo de requisição. Não cria segundo worker, candidato ou carga no
+  startup. Schema permanece 33.
+- Candidato testado separadamente não altera controle/snapshot ativos, inclusive
+  em rollback. Seu erro é sanitizado e pertence ao próprio controle. Cohort em
+  cache é ligado à transação e ao contexto. Contexto não vaza por exceção/nesting,
+  thread ou tarefa assíncrona. Ambos os controles usam o mesmo lock global.
+- Publicação privada não chega a NOTIFY/SSE; alterações administrativas de
+  captura/promoção/suspensão são recusadas dentro desse contexto. Leitores
+  públicos não ganham seletor de tenant/slot.
+- **122 testes/127,72s** de modelos/escopo/painéis/integração e **9/6,79s** de
+  contexto, incluindo PostgreSQL; nenhum ignorado, grupos sobrepostos, quatro
+  avisos FastAPI preexistentes. Não é evidência do protocolo ainda pendente.
+- Captura canônica/encaminhamento de deltas antes do ack, orçamento compartilhado,
+  histórico retido, cancelamento/GC, retomada e promoção atômica permanecem
+  pendentes. Não executar uma troca manual de tenant para simular reconstrução.
+
 ### Inicialização progressiva e estabilidade da saúde
 
 - Removida a cadeia de wrappers de `loadHealth`: um coordenador dispara operações,

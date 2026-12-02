@@ -7,6 +7,7 @@ No source is silently enrolled because it later moves into the pilot project.
 
 from sqlalchemy import (BigInteger, Boolean, Column, MetaData, String, Table,
                         Text, inspect, select, text, update)
+from app import console_generation_context as generation_context
 
 metadata = MetaData()
 activation = Table("console_read_activation", metadata,
@@ -32,17 +33,18 @@ def configuration(connection):
     # SQLAlchemy's pooled connection.info survives checkout. Bind the cache to
     # the actual transaction, never to the process or the pooled connection.
     transaction = connection.get_transaction()
+    slot = generation_context.slot()
     previous = connection.info.get("console_activation_scope")
-    if previous is not None and previous[0] is transaction:
+    if previous is not None and previous[0] is transaction and (previous[2] if len(previous) > 2 else 1) == slot:
         return previous[1]
     row = connection.execute(select(activation).where(activation.c.tenant_id ==
-        text("(SELECT tenant_id FROM console_read_control WHERE id=1)"))).mappings().first()
+        text(f"(SELECT tenant_id FROM console_read_control WHERE id={slot})"))).mappings().first()
     result = dict(row) if row else {"kind": "ALL", "identity": None}
     known_sources = (set(connection.execute(select(members.c.source_id).where(
         members.c.tenant_id == row["tenant_id"])).scalars()) if row else set())
     result["source_ids"] = known_sources if row and row["kind"] != "ALL" else None
     result["retained_source_ids"] = known_sources if row and row["kind"] == "ALL" else set()
-    connection.info["console_activation_scope"] = (transaction, result)
+    connection.info["console_activation_scope"] = (transaction, result, slot)
     return result
 
 

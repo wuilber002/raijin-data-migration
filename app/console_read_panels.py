@@ -534,6 +534,7 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False):
     not at a different clock instant. Reference reads cannot mutate domain.
     """
     from app import console_read_models as models
+    models.generation_context.require_active()
     if not valid_scope(family, identity):
         raise ValueError("Invalid panel scope")
     if engine.dialect.name == "postgresql":

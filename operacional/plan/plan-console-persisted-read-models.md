@@ -975,3 +975,33 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   persistido de custos, versionamento/invalidação de seus insumos e retirada
   dessas agregações do HTTP. Esta etapa não conclui F4 nem autoriza atualização
   da VM ou promoção.
+
+### Continuação F1 — reconstrução integral, isolamento privado em preparação
+
+- Primitiva interna separa o controle ativo (slot fixo 1) do candidato (slot
+  fixo 2), com contexto local à execução. Não há tenant/slot selecionável por
+  HTTP nem criação automática de candidato no startup. Sem alteração de schema
+  nesta primitiva; isso ainda **não** é o protocolo completo de reconstrução.
+- Consumo, relógios e diagnóstico privados não alteram o controle/snapshot
+  ativo; falha registra somente o tipo no candidato. Cache de cohort inclui
+  contexto e transação. Candidato não emite SSE e não pode instalar captura,
+  promover leitores, suspender ou alterar flags administrativas públicas.
+- **9 testes aprovados/6,79s**, nenhum ignorado, incluindo SQLite/PostgreSQL,
+  exceção/rollback, isolamento de tarefas/threads e o mesmo lock global entre
+  ativo e candidato. Regressão de modelos/escopo/painéis/integração:
+  **122 aprovados, nenhum ignorado, 127,72s**. Grupos sobrepostos, não somar;
+  quatro avisos FastAPI preexistentes. Não cobrem protocolo online/cutover.
+- Próximo passo obrigatório: protocolo durável de captura/encaminhamento para
+  ambas as gerações antes do ack, mantendo estável a identidade da outbox de
+  produtores inclusive para escritores REPEATABLE READ antigos. Trocar apenas
+  `tenant_id` do controle e deixar produtores antigos vendo o anterior perderia
+  mudanças; não usar esse atalho.
+- Reconstruir contribuições/células/fatos, não apenas repetir serializers sobre
+  células possivelmente incorretas. Preservar explicitamente evidência histórica
+  retida (último sucesso de cópia e pertencimento do último discovery completo),
+  inclusive quando não puder ser inferida do inventário corrente. Sem inventar
+  dados históricos ausentes ou promover inventário parcial.
+- Ainda implementar compartilhamento justo do orçamento, retomada/cancelamento,
+  cópia histórica e limpeza em lotes, validação de completude e troca atômica
+  da geração ativa. Nenhuma entrada de reconstrução/virada está liberada na API,
+  CLI, worker ou VM por esta primitiva. F1 permanece aberto.
