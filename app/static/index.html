@@ -880,8 +880,8 @@ function updateOperationalMessages(operations,platform,observability){
   const backupRisk=backupHeadroomAlert(platform);
   if(backupRisk)messages.push(backupRisk.message);
   else if(free&&free<10*1024**3)messages.push(en?`Persistent disk has less than 10 GB free: ${bytes(free)}.`:`Disco persistente com menos de 10 GB livres: ${bytes(free)}.`);
-  if(!platform?.available)messages.push(en?'Communication with the VM service status is unavailable.':'Comunicação com o estado dos serviços da VM indisponível.');
-  else{const inactive=Object.entries(platform.services||{}).filter(([,state])=>state!=='active'&&state!=='running');if(inactive.length)messages.push(en?`Stopped or unhealthy service(s): ${inactive.map(([name])=>serviceLabel(name)).join(', ')}.`:`Serviço(s) parado(s) ou com problema: ${inactive.map(([name])=>serviceLabel(name)).join(', ')}.`)}
+  if(platform?.available===false)messages.push(en?'Communication with the VM service status is unavailable.':'Comunicação com o estado dos serviços da VM indisponível.');
+  else if(platform?.available){const inactive=Object.entries(platform.services||{}).filter(([name])=>RaijinHostSignals.service(platform,name)===false);if(inactive.length)messages.push(en?`Stopped or unhealthy service(s): ${inactive.map(([name])=>serviceLabel(name)).join(', ')}.`:`Serviço(s) parado(s) ou com problema: ${inactive.map(([name])=>serviceLabel(name)).join(', ')}.`)}
   setOperationalMessages(messages);
 }
 async function refreshOperationalMessages(){try{const [alerts,platform]=await Promise.all([api('/api/operational-alerts'),api('/api/platform/status')]);updateOperationalMessages({tasks:{ACTIONABLE_FAILED:alerts.tasks?.failed||0}},platform,{tasks:{stale_leases:alerts.tasks?.stale_leases||0},transfers:{stalled:alerts.transfers?.stalled||0}})}catch(error){setOperationalMessages([window.raijinLocale?.()==='en-US'?'Raijin cannot refresh operational status; verify communication with the local API.':'O Raijin não consegue atualizar o estado operacional; verifique a comunicação com a API local.'])}}

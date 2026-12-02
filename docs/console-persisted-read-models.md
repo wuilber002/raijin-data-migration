@@ -109,6 +109,34 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
   módulos externos; comportamento de cancelamento/isolamento é testado no browser.
   Não representa aceite da VM nem conclusão dos demais leitores.
 
+### Central de notificações: histórico estável
+
+- O refresh não esvazia a lista: conserva conteúdo, foco no evento/ação e rolagem
+  enquanto lê a primeira página. Payload idêntico não recria os artigos. Evento
+  removido não transfere foco para outro evento na mesma posição.
+- Paginação manual de vinte eventos mantém as páginas anteriores, cursor e
+  capacidade de tentar novamente após falha. Background não volta à primeira
+  página quando o operador abriu mais histórico. Cursor repetido não duplica
+  eventos nem deixa o botão avançar indefinidamente.
+- Projeto, idioma, gravidade e período compõem o contexto. Troca de contexto
+  limpa os dados antigos e aborta a requisição anterior; resposta tardia é
+  descartada mesmo se ignorar o abort. Aba/painel oculto não consulta histórico;
+  ocultar a aba cancela a leitura em curso.
+- Requisições iguais são coalescidas; falha gera aviso inline único, conserva
+  dados e cursor, com backoff em background. Retry manual ignora esse backoff.
+  Resposta inválida não vira histórico vazio. Links de source/relatório e filtros
+  existentes permanecem. Mensagens e identidade de evento são escapadas.
+- Essa alteração é de ciclo de leitura/UX. O backend `/api/events` ainda exige
+  a revisão de índices/cursores da matriz; não afirmar que filtros crescentes
+  ficaram baratos somente por paginar vinte resultados.
+- Rodapé usa os sinais conhecidos sem aguardar o host; ausência inicial e
+  serviço em transição não viram comunicação perdida/serviço parado. Mantém
+  avisos reais de indisponibilidade e parada explicitamente observadas.
+- Validação final integrada: **582 aprovados, nenhum ignorado, 97,23s**,
+  PostgreSQL/Chromium habilitados e quatro avisos FastAPI preexistentes.
+  Inclui doze cenários reais da central e smoke do HTML completo; sintaxe dos
+  vinte scripts inline e assets aprovada. Não é aceite de produção.
+
 ### Indicadores privados de segurança — schema 33
 
 - Captura transacional por identidade de usuário, sessão, tentativa de login e

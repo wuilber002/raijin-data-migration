@@ -77,7 +77,7 @@
     }
     const signature = [selected(), rows];
     paint('#alerts', signature, () => window.renderTopAlerts(rows));
-    if (platform) window.updateOperationalMessages?.(data, platform, observation);
+    window.updateOperationalMessages?.(data, platform, observation);
   };
   const refreshDerived = () => { activity(); workers(); alerts(); };
   const acceptOperations = data => {
@@ -141,7 +141,7 @@
     const work = [() => refreshCore(options)];
     if (!document.hidden && document.querySelector('#view-queue.active')) work.push(
       () => loadTransferQueuePanel(options), () => loadDeepAuditPanel(options), () => window.refreshActiveOperations(options), () => loadDiscoveryQueue(null, options));
-    if (!document.hidden && document.querySelector('#view-dashboard.active')) work.push(() => window.raijinRefreshNotificationCenter?.());
+    if (!document.hidden && document.querySelector('#view-dashboard.active')) work.push(() => window.raijinRefreshNotificationCenter?.(options));
     return settle(work);
   };
   document.addEventListener('raijin:project-changed', () => {

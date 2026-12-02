@@ -87,6 +87,24 @@ def test_backup_alert_counts_host_samples_and_footer_is_kept_current(health):
     assert health.locator('[data-alert-key="missing-backup"]').count() == 0
 
 
+def test_footer_reports_known_failures_without_waiting_for_host_or_faking_a_stopped_service(health):
+    shell = Path('app/static/index.html').read_text()
+    function = 'function updateOperationalMessages('+shell.split('function updateOperationalMessages(', 1)[1].split('\nasync function refreshOperationalMessages', 1)[0]
+    health.evaluate('window.setOperationalMessages=messages=>{window.footerMessages=messages}')
+    health.add_script_tag(content=function)
+    health.evaluate('ops.tasks.ACTIONABLE_FAILED=2;RaijinHealthPanels.acceptOperations(ops)')
+    assert len(health.evaluate('footerMessages')) == 1
+    assert '2 tarefa(s)' in health.evaluate('footerMessages[0]')
+    health.evaluate("ops.tasks.ACTIONABLE_FAILED=0;host.services.transfer_worker='activating';updateOperationalMessages(ops,host,obs)")
+    assert health.evaluate('footerMessages') == []
+    health.evaluate("host.services.postgres_container='inactive';updateOperationalMessages(ops,host,obs)")
+    assert len(health.evaluate('footerMessages')) == 1
+    assert 'postgres_container' in health.evaluate('footerMessages[0]')
+    assert 'transfer_worker' not in health.evaluate('footerMessages[0]')
+    health.evaluate('updateOperationalMessages(ops,{available:false},obs)')
+    assert 'indisponível' in health.evaluate('footerMessages[0]')
+
+
 @pytest.fixture
 def health(page):
     page.evaluate("""() => {
@@ -98,7 +116,7 @@ def health(page):
       window.duration=value=>`${value}s`;window.escape=value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
       window.serviceLabel=name=>name;window.serviceHelp=name=>`Help ${name}`;window.serviceClass=state=>state==='active'?'good':'bad';
       window.raikouServiceTag=name=>`<span class="service-role-tag">${name}</span>`;
-      window.backupHeadroomAlert=platform=>platform.risk||null;
+      window.backupHeadroomAlert=platform=>platform?.risk||null;
       window.renderTopAlerts=rows=>$('#alerts').innerHTML=rows.map(([key,tone,message])=>`<p data-alert-key="${key}">${message}</p>`).join('');
       window.renderConsolePresence=()=>{};
       window.renderPlatformHealthMetrics=data=>$('#health').innerHTML=`<button id="health-value">${data.objects}</button>`;

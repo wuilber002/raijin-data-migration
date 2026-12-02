@@ -288,7 +288,7 @@ na VM são estados diferentes e devem constar no registro de execução.
 ### F3 — migrar leituras mais frequentes
 
 - [ ] Seletores de projetos e sources, com carregamento independente dos detalhes: catálogos completos opt-in e leitores metadata-only disponíveis/testados; integração final da navegação e promoção ainda pendentes.
-- [ ] Cards, dashboard, resumo executivo e listas de waves: executivo, waves e atividade implementados/testados; dashboard/métricas ainda pendentes.
+- [ ] Cards, dashboard, resumo executivo e listas de waves: DTOs completos opt-in de executivo/waves/operações/observabilidade e indicadores de segurança implementados/testados; inicialização progressiva e integração dos cards publicadas, aceite integral/promoção ainda pendentes.
 - [ ] Fila detalhada: preservar todos os dados e ações existentes, usando projeções
   e páginas pequenas para detalhes, sem varreduras implícitas.
 - [ ] Exibir versão, data, preparação e desatualização; manter último resultado válido: executivo e leitores migrados cobertos em Chromium; ampliar a todos os painéis.
@@ -938,3 +938,24 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
 - Frentes seguintes ainda em aberto: feeds/detalhes/cursores (inclusive segurança)
   e central de notificações, relatórios, séries/custos/artefatos, reconstrução
   integral e gates da VM. Cron/PAR não iniciado.
+
+### Continuação F3 — notificações e primeira regressão congelada da UI
+
+- Publicado `0574aa4` em main: inicialização/health/discovery independentes,
+  estado desconhecido do host distinto de zero, renderização estável, confirmação
+  de backup por amostras reais e 569 testes focados aprovados. Regressão integral
+  em execução em cópia congelada; não usar o resultado de `82a0794` como prova
+  desse commit mais novo.
+- Central de notificações passa a preservar artigos/foco/rolagem durante refresh
+  e falhas, com coalescência, cancelamento por contexto, descarte de resposta
+  tardia, backoff, retry manual e aviso único. Histórico aberto manualmente não
+  é apagado pelo polling. Oculto não lê histórico; cursor repetido não duplica
+  eventos. Links/filtros continuam disponíveis.
+- Sem migração de schema nem alteração da captura neste passo. Revisão dos
+  filtros/índices de eventos/tarefas no backend continua pendente; estabilidade
+  da interface não é prova de custo limitado da consulta.
+- Rodapé recebe falhas conhecidas mesmo antes de a amostra do host chegar;
+  estados desconhecidos/em transição não são tratados como serviços parados.
+  Integração final: **582 aprovados, nenhum ignorado, 97,23s**, incluindo doze
+  testes Chromium da central; quatro avisos FastAPI preexistentes. Sintaxe dos
+  vinte scripts inline e assets válida. Sem VM/cloud/restore real nesta entrega.
