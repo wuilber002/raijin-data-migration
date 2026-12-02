@@ -552,4 +552,54 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   operacional. Preserva ledger e evidências, reaplica em lotes sem duplicar e
   mantém dados já cobertos como STALE enquanto prepara os scopes novos.
 - Testes SQLite focados do piloto: 11 aprovados/13,25s; regressão integrada com
-  PostgreSQL, Chromium e escala em andamento. Não marcar como liberação da VM.
+  PostgreSQL, Chromium e escala concluída: **900 aprovados, nenhum ignorado,
+  1233,41s**; quatro avisos FastAPI preexistentes. Escopo/CLI/migrações: 36
+  aprovados/23,79s; guarda de namespace adicional: 1 aprovado/7,54s em separado.
+  Não marcar como conclusão de todos os leitores ou liberação da VM.
+
+### Continuidade — auditorias e atividade (schema 25, validação focada concluída)
+
+- Auditorias profundas: totais, progresso, erros, taxa e extremos incrementais,
+  preservando o contrato completo e o limite de 25 últimas auditorias por wave.
+  Falhas/reprocessamento compensam as métricas; erro de auditoria não inventa uma
+  cópia nem apaga evidência de entrega por mero cálculo de apresentação.
+- Atividade: snapshot completo de até vinte tarefas e vinte pesquisas RUNNING;
+  índices esparsos somente de itens RUNNING mantêm esse teto sem percorrer histórico. Últimos
+  eventos de pesquisa excluem eventos com wave, como no contrato anterior.
+- Captura de eventos com source nula resolve ownership pela wave; detalhes novos
+  têm versão própria e replay retomável. Não há contagem/backfill no startup.
+- Configuração operacional inexistente/não normalizada não é corrigida no
+  builder: snapshot anterior fica preservado com diagnóstico, sem escrita oculta.
+- UI passa a usar totais publicados também em sources grandes, sem alternar a
+  tabela já carregada para placeholders a cada refresh. Heads novos ainda sem
+  estatísticas permanecem visíveis com `—`, nunca um total zero inventado.
+- Seletor de projetos consulta somente metadados, sem perder projeto criado
+  antes da próxima publicação. JSON NaN/Infinity é recusado no produtor/leitor.
+- Evidências atuais: **155 testes focados/165,36s** com PostgreSQL/Chromium;
+  inclui a integração das waves grandes. Escala fora dessa rodada. Ainda executar
+  regressão integrada da continuação completa; não representa entrega total.
+- Repetição local após renovação do ambiente: 133 SQLite/129,95s e 22
+  PostgreSQL/Chromium/38,30s, sem o ensaio de 100 mil. Seletor isolado: 1/4,63s.
+  Sintaxe de 20 scripts inline/assets aprovada. Execução presa em espera
+  assíncrona no sandbox foi interrompida e repetida integralmente fora dessa
+  restrição, sem ser contada como aprovada.
+
+### Próxima frente técnica — fila rica e métricas compartilhadas
+
+- Persistir posição/eligibilidade e metadados numéricos da fila em índice derivado;
+  próximo item e extremos devem usar seeks por wave/estado, não revarrer backlog.
+- Manter índice esparso de leases com estado/progresso conhecido do objeto para
+  workers, reconciliação e stalled, compartilhado entre Queue, Status e alertas.
+  Não assumir lease como prova de bytes em cópia. Detalhe textual só por PK/lote
+  limitado; saturação deve ser explícita, sem truncar um total como se fosse exato.
+- Reutilizar pertencimento por tentativa já capturado para excluir tentativas
+  históricas do progresso Batch, sem EXISTS no inventário a cada painel.
+- Preservar a fila detalhada e distinguir admissões globais/projeto/source; a
+  leitura não muda prioridades, expiração, restores ou política de liberação.
+- Delimitar publicação de totais de waves ainda em materialização/outbox e
+  sinalizar incompletude; um contador parcialmente aplicado não é denominador
+  exato. O executivo continua protegido pela última geração completa.
+- Reduzir invalidações de navegação quando só bytes/taxa/elapsed do mesmo objeto
+  mudarem; atividade, auditoria e fila devem receber apenas seus insumos relevantes.
+- Integrar a lista agregada de waves do projeto aos snapshots também na variante
+  operacional. Não deixar a proteção antiga de heads esconder progresso pronto.

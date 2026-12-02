@@ -32,6 +32,7 @@ def fixture():
         maintenance.locked_control(connection)
         rm.install(connection)
     with factory() as session:
+        session.add(main.RuntimeSettings(id=1))
         project = main.MigrationProject(name="Executive fixture")
         session.add(project); session.flush()
         source = main.Source(name="source", s3_bucket="aws-source", aws_region="sa-east-1",

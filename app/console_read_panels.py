@@ -21,13 +21,13 @@ from app import console_read_facts as facts
 _active = ContextVar("console_panel_builder", default=None)
 _reference_time = ContextVar("console_panel_reference_time", default=None)
 _http_reads = ContextVar("console_projection_http_reads", default=None)
-FAMILIES = {"sources", "source-summary", "projects", "project-summary", "waves", "discovery-queue", "source-report"}
+FAMILIES = {"sources", "source-summary", "projects", "project-summary", "waves", "discovery-queue", "source-report", "deep-audits", "active-operations"}
 
 
 def valid_scope(family, identity):
     if family not in FAMILIES or identity < 0:
         return False
-    if family == "discovery-queue":
+    if family in {"discovery-queue", "deep-audits", "active-operations"}:
         return True  # zero is the global queue; positive is a project ID
     return (family in {"sources", "projects"}) == (identity == 0)
 
@@ -265,12 +265,12 @@ def publish(connection, control, touched, version):
     if not source_ids and not any(scope == "project" for scope, _ in touched):
         return
     pairs = {(family, identity) for identity in source_ids for family in ("source-summary", "waves", "source-report")}
-    pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0)})
+    pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0)})
     project_ids = {identity for scope, identity in touched if scope == "project"}
     if source_ids:
         project_ids.update(value for value in connection.execute(select(main.Source.migration_project_id).where(
             main.Source.id.in_(source_ids))).scalars() if value is not None)
-    pairs.update((family, identity) for identity in project_ids for family in ("project-summary", "discovery-queue"))
+    pairs.update((family, identity) for identity in project_ids for family in ("project-summary", "discovery-queue", "deep-audits", "active-operations"))
     stamp = models.now()
     rows = [dict(tenant_id=control["tenant_id"], family=family, scope_id=identity,
         queued_at=stamp, due_at=stamp, attempts=0, error_code=None, requested_version=version) for family, identity in pairs]
@@ -306,7 +306,7 @@ def seed(connection, control, version, limit):
         row = dict(tenant_id=control["tenant_id"], source_cursor=0, project_cursor=0,
             sources_done=False, projects_done=False)
         connection.execute(facts.panel_bootstrap.insert().values(**row))
-        pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0)})
+        pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0)})
     if not row["sources_done"]:
         names = {column["name"] for column in inspect(connection).get_columns("sources")}
         predicate = text(models.scopes.enumeration_predicate(connection, "sources", names))
@@ -317,7 +317,7 @@ def seed(connection, control, version, limit):
     elif not row["projects_done"]:
         ids = list(connection.execute(select(main.MigrationProject.id).where(main.MigrationProject.id > row["project_cursor"])
             .order_by(main.MigrationProject.id).limit(limit)).scalars())
-        pairs.update((family, identity) for identity in ids for family in ("project-summary", "discovery-queue"))
+        pairs.update((family, identity) for identity in ids for family in ("project-summary", "discovery-queue", "deep-audits", "active-operations"))
         values = dict(project_cursor=ids[-1] if ids else row["project_cursor"], projects_done=len(ids) < limit)
     else:
         return 0
@@ -392,6 +392,14 @@ def build_payload(session, family, identity):
         if identity and session.get(main.MigrationProject, identity) is None:
             return None
         return {"items": main.discovery_queue(project_id=identity or None, session=session)}
+    if family == "deep-audits":
+        if identity and session.get(main.MigrationProject, identity) is None:
+            return None
+        return main.deep_audits(project_id=identity or None, session=session)
+    if family == "active-operations":
+        if identity and session.get(main.MigrationProject, identity) is None:
+            return None
+        return main.active_operations(project_id=identity or None, session=session)
     raise ValueError("Unsupported panel")
 
 

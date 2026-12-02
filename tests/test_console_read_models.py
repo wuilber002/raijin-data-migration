@@ -9,6 +9,12 @@ from sqlalchemy import create_engine, event, select, text, update
 from app import console_read_models as rm, maintenance
 
 
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), -float("inf")])
+def test_projection_serializer_rejects_non_finite_numbers(invalid):
+    with pytest.raises(ValueError):
+        rm.dumps({"rate": invalid})
+
+
 @pytest.fixture
 def engine():
     db = create_engine("sqlite+pysqlite:///:memory:")
@@ -248,6 +254,9 @@ def test_read_never_touches_inventory_or_enqueues_and_keeps_quiet_snapshot_fresh
     ({"version": -1}, "INVALID_REVISION"),
     ({"payload_json": '{"PRIVATE_TOKEN":'}, "INVALID_PAYLOAD"),
     ({"payload_json": "[]"}, "INVALID_PAYLOAD"),
+    ({"payload_json": '{"rate":NaN}'}, "INVALID_PAYLOAD"),
+    ({"payload_json": '{"rate":Infinity}'}, "INVALID_PAYLOAD"),
+    ({"payload_json": '{"rate":1e400}'}, "INVALID_PAYLOAD"),
 ])
 def test_incompatible_snapshot_is_explicit_error_without_fallback_or_data_leak(engine, alter, reason):
     rm.start_bootstrap(engine)

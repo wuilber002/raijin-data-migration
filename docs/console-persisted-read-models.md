@@ -1,6 +1,6 @@
-# Console: leituras persistidas (schema 24)
+# Console: leituras persistidas (schema 25)
 
-Estado em 02/12/2026: **fundação, executivo e sete famílias de navegação/discovery/relatório opt-in implementadas; plano integral
+Estado em 02/12/2026: **fundação, executivo e nove famílias de navegação/atividade/relatório opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
 somente ao executivo. Não equivale a promoção da console inteira nem a aceite
 na VM. O plano central é
@@ -26,7 +26,8 @@ ativo, SSE e preferência de atualização; não multiplicar cálculo por navega
 | Queue, variante operacional | Conta leases por wave; informações incompletas | Não usar como substituto funcional da fila detalhada |
 | Discovery, `/api/discovery-queue`, global/projeto/foco | Histórico crescente e escolha do último job por source | Snapshot de até cinco execuções; foco por PK e vinte entradas de histórico indexadas; shadow/opt-in |
 | Status/atividade, `/api/operations`, `/metrics` | Totais globais, janelas móveis, taxas e estados agregados de objetos/tarefas | Contadores e amostras temporais persistidos; **pendente** |
-| Operações em andamento, `/api/active-operations` | Operações/tarefas/discovery/auditorias com limites por tipo | Revisar subconsultas e consumir projeções; **pendente** |
+| Operações em andamento, `/api/active-operations` | Últimos itens RUNNING e eventos, antes obtidos do histórico | Snapshot completo; índice esparso RUNNING limitado a vinte por tipo; shadow/opt-in |
+| Auditorias profundas, `/api/deep-audits` | Carregava todos os objetos de até 25 waves | Contadores compensáveis, extremos e eventos por identidade; shadow/opt-in, sem alterar autorização/execução |
 | Relatório consolidado da source e seu CSV | Totais e extremos por wave | Mesmo snapshot publicado, extremos indexados de segmentos com payload; shadow/opt-in |
 | Relatório wave, final e encerramento | Totais, integridade, restores, histórico e validação; algumas leituras acionam atualização de caches | Projeções versionadas; comandos continuam validando domínio real; **pendente** |
 | Custos, previews e previsões | `wave_cost_estimate`, medições, objetos e preços; potencial leitura cloud de tarifas em caminho de cálculo | Cálculo por mudança de insumos, publicado fora da requisição; **pendente** |
@@ -207,6 +208,8 @@ Famílias administrativas disponíveis:
 | `projects` | 0 | Catálogo completo, conclusão e scheduler |
 | `discovery-queue` | 0 ou ID do projeto | Fila completa compacta, checkpoints e histórico limitado |
 | `source-report` | ID da source | Relatório consolidado e o mesmo CSV manual, sem recontagem |
+| `deep-audits` | 0 ou ID do projeto | Progresso, falhas e evidências de auditorias, sem reler o inventário |
+| `active-operations` | 0 ou ID do projeto | Até vinte pesquisas e vinte tarefas RUNNING com o último evento pertinente |
 | `source-summary` | ID da source | Inventário operacional, classes, estados, discovery e alterações |
 | `project-summary` | ID do projeto | Métricas e conclusão, **sem custos** |
 | `waves` | ID da source | Lista completa de waves, totais, timing, calibração e permissões de ação |
@@ -371,6 +374,37 @@ source preserva a geração ativa. Reconstrução integral dos demais modelos,
 reconciliação abrangente e retenção adicional ainda pertencem à continuação F1–F4.
 
 ## Evidências locais e limites
+
+Continuação schema 25: auditorias e operações usam o mesmo consolidador. Métricas
+de auditoria são versionadas para não subtrair de ledgers antigos contadores que
+nunca existiram. Fatos tipados separam tarefas VERIFY e eventos sem wave; marcos
+de conclusão vêm de seeks, não de MAX sobre histórico. Evento sem source é
+resolvido pela wave na consolidação, sem perder a captura de escritor antigo.
+Migração ativa apenas agenda replay por identidades/lotes; configuração ausente
+não é criada por um builder e preserva o painel anterior com erro explícito.
+Testes focados conjuntos: **155 aprovados/165,36s**, PostgreSQL/Chromium,
+um teste de escala separado dessa execução. Repetição no ambiente local atual:
+**133 SQLite/129,95s + 22 PostgreSQL/Chromium/38,30s**, sem escala nessa rodada;
+quatro avisos FastAPI preexistentes. Seletor de projetos: 1 caso isolado/4,63s.
+A primeira execução SQLite ficou em espera assíncrona no sandbox, foi
+interrompida e repetida integralmente fora dessa restrição; não conta como aprovada.
+Sintaxe dos 20 scripts inline e assets próprios aprovada.
+Habilitar o leitor publicado libera os totais das waves grandes, sem
+voltar a uma agregação legada; refresh preserva a tabela existente, e heads novos
+ainda sem snapshot aparecem com métricas desconhecidas, não zero. Casos focados
+de navegador/contrato dessa integração também estão nessa rodada. O seletor de
+projetos lê somente metadados, incluindo projetos recém-criados antes da próxima
+publicação. JSON não finito é recusado, nunca publicado como valor válido.
+A próxima regressão integrada deve incluir essas continuações. Ainda não é
+liberação da VM.
+
+Schema 24: **900 testes aprovados, nenhum ignorado, em 1233,41s**, com
+PostgreSQL/Chromium e o ensaio de 100 mil objetos habilitados. Quatro avisos
+FastAPI preexistentes. A guarda adicional de namespace do tenant passou em
+teste focado separado (1 aprovado/7,54s); não representa multi-tenancy ativada.
+A suíte focada de escopo/CLI/migrações teve 36 aprovados/23,79s antes dessa guarda.
+Esta evidência cobre o piloto delimitado e consumidores entregues até schema 24,
+não os painéis ainda em implementação, nem baseline/aceite da VM.
 
 Schema 23: captura de segmentos para extremos de payload e relatório consolidado
 da source/CSV opt-in, com compensação de correções e reservas vazias excluídas.

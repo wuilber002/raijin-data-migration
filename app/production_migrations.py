@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 24
+PRODUCTION_SCHEMA_VERSION = 25
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -35,6 +35,7 @@ MIGRATION_DESCRIPTIONS = {
     22: "Add indexed console facts, bounded timing refresh and shared navigation read panels",
     23: "Capture transfer lane interval changes for incremental source reports",
     24: "Add explicit console pilot cohorts and indexed scoped bootstrap checkpoints",
+    25: "Add incremental audit progress evidence and captured completion event identities",
 }
 
 
@@ -466,6 +467,19 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (24, :description, :checksum)"
             ), {"description": MIGRATION_DESCRIPTIONS[24], "checksum": migration_checksum(24, MIGRATION_DESCRIPTIONS[24])})
             revision = 24
+        if revision < 25:
+            from app.console_read_models import install as install_console_read_models, AUDIT_CAPTURE_TABLES, state as console_state
+            install_console_read_models(connection, entities=AUDIT_CAPTURE_TABLES)
+            if console_state(connection)["capture_enabled"]:
+                # Register a resumable ledger upgrade only; the consolidator
+                # refreshes identities in budgeted pages after startup.
+                connection.execute(text("UPDATE console_read_facts_bootstrap SET cursor_id=0, done=false "
+                    "WHERE entity_type IN ('objects','tasks','discovery_jobs') AND tenant_id=:tenant"),
+                    {"tenant": console_state(connection)["tenant_id"]})
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (25, :description, :checksum)"
+            ), {"description": MIGRATION_DESCRIPTIONS[25], "checksum": migration_checksum(25, MIGRATION_DESCRIPTIONS[25])})
+            revision = 25
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

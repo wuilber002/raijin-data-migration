@@ -44,6 +44,50 @@ def test_navigation_projection_age_is_inline_scoped_and_does_not_flood():
         browser.close()
 
 
+@pytest.mark.parametrize("published,partial", [(False, False), (True, False), (True, True)])
+def test_large_wave_lists_use_full_totals_only_when_the_reader_is_published(published, partial):
+    playwright = pytest.importorskip("playwright.sync_api")
+    shell = Path("app/static/index.html").read_text()
+    function = shell[shell.index("async function loadWaves(){"):shell.index("async function verifyWave(")]
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content('<section id="view-migrations" class="active"><div id="waves"></div></section>')
+        page.evaluate('''({published,partial}) => {
+          window.$=s=>document.querySelector(s);window.selectedSource='1';window.raijinSelectedProjectId='2';
+          window.sources=[{id:1,discovery_objects_inserted:20000000}];window.calls=[];window.headRenders=0;
+          window.RaijinWaveReadModes=new Map([['1',published]]);window.waveListRequestController=null;
+          window.waveRenderedKey='';window.waveRenderedRows=null;window.apiReadCache=new Map();
+          window.cancelWaveListRead=()=>{};window.projectScopedPath=p=>p;window.raijinDecorateWaveTable=()=>{};
+          window.fmt=n=>String(n);window.bytes=n=>`${n} B`;window.duration=n=>`${n}s`;
+          window.escape=v=>{const e=document.createElement('span');e.textContent=String(v??'');return e.innerHTML};
+          window.waveActionButtons=()=>'<button>Relatório</button>';
+          window.fullRows=partial?[]:[{id:64,name:'source-wave',status:'RESTORED',objects:10,bytes:1000,
+            transferred_objects:3,transferred_bytes:300,restore_tier:'BULK',restore_days:3}];
+          window.headRows=[{id:64,name:'source-wave',status:'RESTORED',restore_tier:'BULK',restore_days:3}];
+          window.renderWaveHeads=()=>{headRenders++;$('#waves').innerHTML='<button>Relatório</button> Apenas metadados'};
+          window.api=async path=>{calls.push(path);return path.endsWith('/heads')?headRows:fullRows};
+        }''', {"published": published, "partial": partial})
+        page.add_script_tag(content=function)
+        page.evaluate("loadWaves()")
+        assert page.evaluate("calls") == (["/api/sources/1/waves/heads", "/api/sources/1/waves"] if published else ["/api/sources/1/waves/heads"])
+        if published:
+            if partial:
+                assert page.locator("#waves .wave-progress-cell").inner_text() == "—"
+                assert "0 B" not in page.locator("#waves").inner_text()
+                assert "#64" in page.locator("#waves").inner_text()
+            else:
+                assert "30%" in page.locator("#waves").inner_text()
+            page.evaluate("loadWaves()")
+            assert page.evaluate("headRenders") == 1  # no placeholder rebuild on refresh
+            page.evaluate("RaijinWaveReadModes.set('1',false);loadWaves()")
+            assert page.evaluate("calls.slice(-1)[0]") == "/api/sources/1/waves/heads"
+            assert "Apenas metadados" in page.locator("#waves").inner_text()
+        else:
+            assert "Apenas metadados" in page.locator("#waves").inner_text()
+        browser.close()
+
+
 @pytest.mark.parametrize("unknown,stale,partial", [(True, False, False), (False, True, False),
                                                   (False, False, False), (False, False, True)])
 def test_summary_keeps_six_cards_and_never_displays_unknown_as_zero(unknown, stale, partial):

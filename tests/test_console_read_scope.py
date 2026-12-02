@@ -22,6 +22,7 @@ def pilot():
         maintenance.locked_control(connection)
         rm.install(connection)
     with factory() as session:
+        session.add(main.RuntimeSettings(id=1))
         projects, sources, waves = [], [], []
         for index in range(2):
             project = main.MigrationProject(name=f"project-{index}")

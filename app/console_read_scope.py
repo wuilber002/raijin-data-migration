@@ -101,7 +101,7 @@ def covers_reader(connection, family, identity):
     if family == "wave":
         source = connection.execute(text("SELECT source_id FROM waves WHERE id=:id"), {"id": identity}).scalar_one_or_none()
         return source in cohort
-    if family in {"project", "project-summary", "executive", "discovery-queue", "transfer-queue", "operations"} and identity:
+    if family in {"project", "project-summary", "executive", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"} and identity:
         return covers_project(connection, identity)
     # Global catalogs and queues must not manufacture zeros for other sources.
     return set(connection.execute(text("SELECT id FROM sources")).scalars()) <= cohort
@@ -117,13 +117,13 @@ def retain_during_expansion(connection, scope, identity):
     if family == "wave":
         source = connection.execute(text("SELECT source_id FROM waves WHERE id=:id"), {"id": identity}).scalar_one_or_none()
         return source in cohort
-    if family in {"project", "project-summary", "executive", "discovery-queue", "transfer-queue", "operations"} and identity:
+    if family in {"project", "project-summary", "executive", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"} and identity:
         current = set(connection.execute(text("SELECT id FROM sources WHERE migration_project_id=:id"), {"id": identity}).scalars())
         return bool(current) and current <= cohort
     return set(connection.execute(text("SELECT id FROM sources")).scalars()) <= cohort
 
 
-def capture_predicate(connection, source_column, row):
+def capture_predicate(connection, source_column, row, *, allow_unknown=False):
     cohort = configuration(connection)["source_ids"]
     if source_column is None or cohort is None:
         return "true"
@@ -131,7 +131,11 @@ def capture_predicate(connection, source_column, row):
     # REPEATABLE READ writer begun before activation cannot see a new scope
     # table, but must still capture its later changes below a bootstrap cursor.
     values = ",".join(str(int(identity)) for identity in sorted(cohort))
-    return f"{row}.{source_column} IN ({values})" if values else "false"
+    predicate = f"{row}.{source_column} IN ({values})" if values else "false"
+    # A nullable source with a wave reference (for example an Event) is
+    # resolved by the consumer's committed wave PK. Capture unknown owners
+    # conservatively; an old snapshot must not discard that evidence.
+    return f"({predicate}) OR {row}.{source_column} IS NULL" if allow_unknown else predicate
 
 
 def payload_allowed(connection, kind, identity, payload):
@@ -150,7 +154,10 @@ def enumeration_predicate(connection, name, names):
     if name == "sources":
         return f"id IN ({values})"
     if "source_id" in names:
-        return f"source_id IN ({values})"
+        owned = f"source_id IN ({values})"
+        if "wave_id" in names:
+            owned += f" OR (source_id IS NULL AND wave_id IN (SELECT id FROM waves WHERE source_id IN ({values})))"
+        return owned
     if "wave_id" in names:
         return f"wave_id IN (SELECT id FROM waves WHERE source_id IN ({values}))"
     return "true"  # Small global configuration/identity metadata.

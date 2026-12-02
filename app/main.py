@@ -3537,6 +3537,10 @@ def dynamic_pipeline_replan_event_due(session: Session, source_id: int,
 
 def runtime_settings(session: Session) -> RuntimeSettings:
     settings = session.get(RuntimeSettings, 1)
+    if console_read_panels.current(session) is not None or session.info.get("console_projection_validation"):
+        if settings is None or settings.activity_refresh_seconds < 30:
+            raise console_read_models.ProjectionUnavailable("Configuração operacional ainda não inicializada/normalizada; painel anterior preservado.")
+        return settings
     if not settings:
         settings = RuntimeSettings(id=1)
         session.add(settings)
@@ -7911,21 +7915,29 @@ def active_operations(session: Session = Depends(get_session),
                       project_id: int | None = None) -> dict:
     """Bounded, local snapshot of work in progress for the operator panel."""
     project = migration_project_or_404(session, project_id) if project_id is not None else None
+    persisted = console_read_panels.read(session, "active-operations", project_id or 0)
+    if persisted is not None:
+        return persisted
+    projection = console_read_panels.current(session)
+    from app import console_operation_read_model
     source_scope = Source.migration_project_id == project.id if project else True
     now = utcnow()
-    discoveries = session.execute(
-        select(DiscoveryJob, Source)
-        .join(Source, Source.id == DiscoveryJob.source_id)
-        .where(DiscoveryJob.state == TaskState.RUNNING, Source.archived_at.is_(None), source_scope)
-        .order_by(DiscoveryJob.id.desc()).limit(20)
-    ).all()
-    tasks = session.execute(
-        select(Task, Wave, Source)
-        .join(Wave, Wave.id == Task.wave_id)
-        .join(Source, Source.id == Wave.source_id)
-        .where(Task.state == TaskState.RUNNING, Source.archived_at.is_(None), source_scope)
-        .order_by(Task.id.desc()).limit(20)
-    ).all()
+    if projection is not None:
+        discoveries, tasks = console_operation_read_model.active_inputs(projection, project_id)
+    else:
+        discoveries = session.execute(
+            select(DiscoveryJob, Source)
+            .join(Source, Source.id == DiscoveryJob.source_id)
+            .where(DiscoveryJob.state == TaskState.RUNNING, Source.archived_at.is_(None), source_scope)
+            .order_by(DiscoveryJob.id.desc()).limit(20)
+        ).all()
+        tasks = session.execute(
+            select(Task, Wave, Source)
+            .join(Wave, Wave.id == Task.wave_id)
+            .join(Source, Source.id == Wave.source_id)
+            .where(Task.state == TaskState.RUNNING, Source.archived_at.is_(None), source_scope)
+            .order_by(Task.id.desc()).limit(20)
+        ).all()
 
     def elapsed(start: datetime | None) -> int:
         return max(0, int((now - utc_timestamp(start)).total_seconds())) if start else 0
@@ -7976,10 +7988,13 @@ def active_operations(session: Session = Depends(get_session),
         ).group_by(Event.source_id)
     )
     event_ids = []
-    if wave_ids:
-        event_ids.extend(session.scalars(latest_wave_event_ids).all())
-    if source_ids:
-        event_ids.extend(session.scalars(latest_source_event_ids).all())
+    if projection is not None:
+        event_ids = console_operation_read_model.latest_event_ids(projection, wave_ids, source_ids)
+    else:
+        if wave_ids:
+            event_ids.extend(session.scalars(latest_wave_event_ids).all())
+        if source_ids:
+            event_ids.extend(session.scalars(latest_source_event_ids).all())
     events_by_wave = {}
     events_by_source = {}
     if event_ids:
@@ -9846,47 +9861,63 @@ def deep_audits(project_id: int | None = None,
                 session: Session = Depends(get_session)) -> dict:
     """Active progress and the latest durable result for each audited wave."""
     project = migration_project_or_404(session, project_id) if project_id is not None else None
+    persisted = console_read_panels.read(session, "deep-audits", project_id or 0)
+    if persisted is not None:
+        return persisted
+    projection = console_read_panels.current(session)
+    from app import console_audit_read_model
     source_scope = Source.migration_project_id == project.id if project else True
-    latest_task_ids = (
-        select(func.max(Task.id)).join(Wave).join(Source).where(
-            Task.kind == "VERIFY_WAVE", source_scope,
-        ).group_by(Task.wave_id)
-    )
-    tasks = list(session.scalars(
-        select(Task).where(Task.id.in_(latest_task_ids)).order_by(
-            case((Task.state == TaskState.RUNNING, 0),
-                 (Task.state == TaskState.READY, 1),
-                 (Task.state == TaskState.PAUSED, 2), else_=3),
-            case((Task.state.in_([TaskState.READY, TaskState.PAUSED]), Task.id), else_=None),
-            Task.id.desc(),
-        ).limit(25)
-    ))
+    if projection is not None:
+        tasks = console_audit_read_model.tasks(projection, project_id)
+    else:
+        latest_task_ids = (
+            select(func.max(Task.id)).join(Wave).join(Source).where(
+                Task.kind == "VERIFY_WAVE", source_scope,
+            ).group_by(Task.wave_id)
+        )
+        tasks = list(session.scalars(
+            select(Task).where(Task.id.in_(latest_task_ids)).order_by(
+                case((Task.state == TaskState.RUNNING, 0),
+                     (Task.state == TaskState.READY, 1),
+                     (Task.state == TaskState.PAUSED, 2), else_=3),
+                case((Task.state.in_([TaskState.READY, TaskState.PAUSED]), Task.id), else_=None),
+                Task.id.desc(),
+            ).limit(25)
+        ))
     audits = []
     for task in tasks:
         wave = task.wave
-        objects = list(session.scalars(select(ObjectRecord).where(ObjectRecord.wave_id == wave.id)))
-        total_bytes = sum(obj.size_bytes for obj in objects)
-        checked = [obj for obj in objects if obj.integrity_verified_at or obj.integrity_error]
-        checked_bytes = sum(min(obj.size_bytes, int(obj.audit_progress_bytes or 0)) for obj in objects)
-        live_rate = sum(float(obj.audit_rate_mbps or 0) for obj in objects if obj.audit_started_at and not obj.integrity_verified_at and not obj.integrity_error)
-        started_at = min((obj.audit_started_at for obj in objects if obj.audit_started_at), default=None)
-        completion_event = session.scalar(select(Event).where(
-            Event.wave_id == wave.id,
-            Event.created_at >= task.created_at,
-            Event.kind.in_(["INTEGRITY_VERIFICATION_COMPLETED", ""]),
-        ).order_by(Event.created_at.desc(), Event.id.desc()).limit(1))
-        completed_at = completion_event.created_at if completion_event else None
-        if completed_at is None and task.state == TaskState.SUCCEEDED:
-            completed_at = max((obj.integrity_verified_at for obj in objects if obj.integrity_verified_at), default=None)
-        elapsed_seconds = max(0, int((completed_at - started_at).total_seconds())) if started_at and completed_at else None
+        if projection is not None:
+            evidence = console_audit_read_model.evidence(projection, wave, task)
+            total_bytes, checked_bytes = evidence["bytes_total"], evidence["bytes_checked"]
+            total_objects, checked_objects, failed_objects = evidence["objects_total"], evidence["objects_checked"], evidence["failed"]
+            live_rate, started_at, completed_at = evidence["rate_mbps"], evidence["started_at"], evidence["completed_at"]
+        else:
+            objects = list(session.scalars(select(ObjectRecord).where(ObjectRecord.wave_id == wave.id)))
+            total_bytes = sum(obj.size_bytes for obj in objects)
+            checked = [obj for obj in objects if obj.integrity_verified_at or obj.integrity_error]
+            checked_bytes = sum(min(obj.size_bytes, int(obj.audit_progress_bytes or 0)) for obj in objects)
+            live_rate = sum(float(obj.audit_rate_mbps or 0) for obj in objects if obj.audit_started_at and not obj.integrity_verified_at and not obj.integrity_error)
+            started_at = min((obj.audit_started_at for obj in objects if obj.audit_started_at), default=None)
+            completion_event = session.scalar(select(Event).where(
+                Event.wave_id == wave.id,
+                Event.created_at >= task.created_at,
+                Event.kind.in_(["INTEGRITY_VERIFICATION_COMPLETED", ""]),
+            ).order_by(Event.created_at.desc(), Event.id.desc()).limit(1))
+            completed_at = completion_event.created_at if completion_event else None
+            if completed_at is None and task.state == TaskState.SUCCEEDED:
+                completed_at = max((obj.integrity_verified_at for obj in objects if obj.integrity_verified_at), default=None)
+            total_objects, checked_objects = len(objects), len(checked)
+            failed_objects = sum(1 for obj in objects if obj.integrity_error)
+        elapsed_seconds = max(0, int((utc_timestamp(completed_at) - utc_timestamp(started_at)).total_seconds())) if started_at and completed_at else None
         audits.append({
             "task_id": task.id, "task_state": task.state, "wave_id": wave.id,
             "wave_name": wave.name, "source_name": wave.source.name,
             "project_name": (wave.source.migration_project.name
                              if wave.source.migration_project else wave.source.name),
-            "objects_checked": len(checked), "objects_total": len(objects),
+            "objects_checked": checked_objects, "objects_total": total_objects,
             "bytes_checked": checked_bytes, "bytes_total": total_bytes,
-            "failed": sum(1 for obj in objects if obj.integrity_error),
+            "failed": failed_objects,
             "rate_mbps": round(live_rate, 2), "started_at": started_at,
             "completed_at": completed_at, "elapsed_seconds": elapsed_seconds,
             "error": task.error,
@@ -10997,17 +11028,19 @@ def source_cached_inventory_count(source: Source) -> int | None:
 @app.get("/api/migration-projects")
 def list_migration_projects(selector: bool = False,
                             session: Session = Depends(get_session)) -> list[dict]:
-    persisted = console_read_panels.read(session, "projects")
-    if persisted is not None:
-        items = persisted["items"]
-        return [{key: item[key] for key in ("id", "name", "status", "archived_at")} for item in items] if selector else items
-    projects = list(session.scalars(select(MigrationProject).order_by(MigrationProject.id)))
     if selector:
         # The picker must not scan every current ObjectRecord just to list a
-        # handful of project names. Exact derived status remains in /summary.
+        # handful of project names. Read metadata directly so a newly created
+        # project remains selected before the next projection publication.
+        # Exact derived status remains in /summary.
+        projects = session.scalars(select(MigrationProject).order_by(MigrationProject.id))
         return [{"id": project.id, "name": project.name,
                  "status": "ARCHIVED" if project.archived_at else project.status,
                  "archived_at": project.archived_at} for project in projects]
+    persisted = console_read_panels.read(session, "projects")
+    if persisted is not None:
+        return persisted["items"]
+    projects = list(session.scalars(select(MigrationProject).order_by(MigrationProject.id)))
     return [migration_project_summary(session, project) for project in projects]
 
 
@@ -17448,9 +17481,12 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
 
 
 @app.get("/api/sources/{source_id}/waves/heads")
-def list_wave_heads(source_id: int, session: Session = Depends(get_session)) -> list[dict]:
+def list_wave_heads(source_id: int, session: Session = Depends(get_session), response: Response = None) -> list[dict]:
     """Return durable wave identities before expensive object aggregates finish."""
     source_or_404(session, source_id)
+    if response is not None:
+        response.headers["X-Raijin-Waves-Read-Mode"] = (
+            "published" if console_read_models.route_enabled(session.connection(), "waves", source_id, fallback_global=True) else "legacy")
     return [
         {"id": wave_id, "name": name, "status": status,
          "restore_tier": restore_tier, "restore_days": restore_days}

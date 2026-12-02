@@ -179,6 +179,30 @@ def test_scoped_capture_handles_an_old_repeatable_read_writer_without_foreign_in
             rm.ledger.c.entity_type == "objects", rm.ledger.c.entity_id == 2)).first() is None
 
 
+def test_nullable_event_owner_is_resolved_without_capturing_foreign_explicit_sources(postgres):
+    with postgres.begin() as connection:
+        connection.execute(text("ALTER TABLE sources ADD COLUMN migration_project_id BIGINT"))
+        connection.execute(text("ALTER TABLE waves ADD COLUMN source_id BIGINT"))
+        connection.execute(text("ALTER TABLE objects ADD COLUMN object_key TEXT NOT NULL DEFAULT ''"))
+        connection.execute(text("CREATE INDEX event_pilot_object_cursor ON objects(source_id,object_key,id)"))
+        connection.execute(text("CREATE INDEX event_pilot_queue_cursor ON transfer_queue_items(wave_id,state,id)"))
+        connection.execute(text("INSERT INTO sources VALUES (1,11),(2,22)"))
+        connection.execute(text("INSERT INTO waves VALUES (10,1),(20,2)"))
+        connection.execute(text("CREATE TABLE events (id BIGINT PRIMARY KEY,source_id BIGINT,wave_id BIGINT,kind TEXT,created_at TIMESTAMPTZ)"))
+        connection.execute(text("INSERT INTO events VALUES (1,NULL,10,'INTEGRITY_VERIFICATION_COMPLETED',now()),"
+            "(2,2,20,'INTEGRITY_VERIFICATION_COMPLETED',now()),(3,NULL,20,'INTEGRITY_VERIFICATION_COMPLETED',now())"))
+        rm.install(connection, entities=("events",))
+    rm.start_bootstrap(postgres, source_id=1); settle(postgres)
+    with postgres.begin() as connection:
+        assert connection.execute(select(rm.ledger.c.entity_id).where(rm.ledger.c.entity_type == "events")).scalars().all() == [1]
+        connection.execute(text("INSERT INTO events VALUES (4,NULL,10,'INTEGRITY_VERIFICATION_COMPLETED',now()),"
+            "(5,2,20,'INTEGRITY_VERIFICATION_COMPLETED',now()),(6,NULL,20,'INTEGRITY_VERIFICATION_COMPLETED',now())"))
+        assert set(connection.execute(select(rm.changes.c.entity_id).where(rm.changes.c.entity_type == "events")).scalars()) == {4, 6}
+    settle(postgres)
+    with postgres.connect() as connection:
+        assert set(connection.execute(select(rm.ledger.c.entity_id).where(rm.ledger.c.entity_type == "events")).scalars()) == {1, 4}
+
+
 def test_initial_activation_waits_for_old_writer_and_captures_its_committed_row(postgres):
     delayed = postgres.connect()
     transaction = delayed.begin()

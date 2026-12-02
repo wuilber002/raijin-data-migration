@@ -16,6 +16,7 @@ import json
 import time
 import uuid
 import hashlib
+import math
 
 from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, Integer, MetaData,
                         String, Table, Text, and_, delete, inspect, insert,
@@ -26,6 +27,7 @@ from app import console_inventory_generations as inventory
 from app import console_read_facts as facts
 from app import console_read_panels as panels
 from app import console_read_scope as scopes
+from app import console_object_statistics as object_statistics
 
 
 LOCK_ID = 818001605
@@ -108,9 +110,11 @@ ENTITY_TABLES = (
     "destination_validation_findings", "runtime_settings",
     "aws_connection_regions", "project_scheduler_states", "wave_recovery_snapshots",
     "transfer_lane_segments",
+    "events",
 )
 PANEL_CAPTURE_TABLES = ("aws_connection_regions", "project_scheduler_states", "wave_recovery_snapshots")
 REPORT_CAPTURE_TABLES = ("transfer_lane_segments",)
+AUDIT_CAPTURE_TABLES = ("events",)
 PK_NAMES = {"destination_validation_findings": "object_id", "project_scheduler_states": "project_id",
             "wave_recovery_snapshots": "wave_id"}
 OBJECT_FIELDS = {
@@ -132,7 +136,18 @@ def now():
 
 
 def dumps(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str, allow_nan=False)
+
+
+def _finite_json_float(value):
+    result = float(value)
+    if not math.isfinite(result):
+        raise ValueError("Invalid non-finite projection number")
+    return result
+
+
+def _reject_json_constant(_value):
+    raise ValueError("Invalid non-finite projection number")
 
 
 def register_tables(target):
@@ -203,10 +218,12 @@ def install(connection, *, entities=None):
         source_column = pk if name == "sources" else "source_id" if "source_id" in names else None
         new_source = f"NEW.{source_column}" if source_column else "NULL"
         old_source = f"OLD.{source_column}" if source_column else "NULL"
-        new_scope = scopes.capture_predicate(connection, source_column, "NEW")
-        old_scope = scopes.capture_predicate(connection, source_column, "OLD")
+        unknown_owner = source_column is not None and "wave_id" in names and next(
+            (column["nullable"] for column in inspect(connection).get_columns(name) if column["name"] == source_column), False)
+        new_scope = scopes.capture_predicate(connection, source_column, "NEW", allow_unknown=unknown_owner)
+        old_scope = scopes.capture_predicate(connection, source_column, "OLD", allow_unknown=unknown_owner)
         pg_scope = (f"({new_scope.replace(new_source, 'owner_source')}) OR "
-                    f"({old_scope.replace(old_source, 'old_owner')})") if source_column else "true"
+                    f"(TG_OP='UPDATE' AND ({old_scope.replace(old_source, 'old_owner')}))") if source_column else "true"
         if connection.dialect.name == "postgresql":
             # No payload is logged: keys/credentials/object names never enter
             # the outbox. ON CONFLICT serializes a producer with the consumer's
@@ -467,6 +484,7 @@ def _encode_payload(entity_type, row):
     else:
         result = {alias: row[name] for name, alias in fields.items()}
     result["panel_version"] = 1
+    result["detail_version"] = object_statistics.DETAIL_VERSION
     for original, alias in (("transfer_started_at", "started_at"), ("transferred_at", "completed_at"),
         ("restore_requested_at", "requested_at"), ("restored_at", "restored_at"),
         ("restore_expires_at", "expires_at"), ("integrity_verified_at", "verified_at"), ("detected_at", "observed_at")):
@@ -475,6 +493,8 @@ def _encode_payload(entity_type, row):
             value = row.get("started_at")
         if alias == "completed_at" and value is None:
             value = row.get("completed_at")
+        if entity_type == "events" and alias == "observed_at":
+            value = row.get("created_at")
         # Restore availability extrema exclude records without a restore
         # request, exactly like the public restore_timing contract.
         if entity_type == "objects" and alias in {"restored_at", "expires_at"} and row.get("restore_requested_at") is None:
@@ -491,6 +511,7 @@ def _encode_payload(entity_type, row):
     if result.get("fact_restored_at") is not None and result.get("fact_requested_at") is not None:
         result["fact_available_requested_at"] = result["fact_requested_at"]
     if entity_type == "objects":
+        result.update(object_statistics.encode(row))
         # Hash revision evidence; never duplicate object names, ETags or routes
         # into projection membership. Object ID alone cannot detect an in-place
         # rediscovery update of a not-yet-assigned revision.
@@ -525,12 +546,14 @@ def _payloads(connection, work):
                 columns += "".join("," + name for name in (
                     "etag", "version_id", "last_modified", "object_key", "destination_object_key",
                     "transfer_started_at", "restore_expires_at", "integrity_verified_at") if name in available)
+                columns += "".join("," + name for name in ("audit_started_at", "audit_progress_bytes", "audit_rate_mbps",
+                    "integrity_error", "transfer_progress_at", "restore_attempt_id") if name in available)
         else:
             available = {column["name"] for column in inspect(connection).get_columns(kind)}
             columns = ",".join([pk] + [name for name in (
                 "source_id", "wave_id", "migration_project_id", "state", "status", "kind", "attempts",
                 "change_type", "reprocessed_object_id", "scheduled_restores", "detected_at", "started_at", "completed_at",
-                "bytes_transferred"
+                "bytes_transferred", "created_at"
                 ) if name in available and name != pk])
         query = text(f"SELECT {columns} FROM {kind} WHERE {pk} IN :ids").bindparams(bindparam("ids", expanding=True))
         for row in connection.execute(query, {"ids": identities}).mappings():
@@ -567,6 +590,7 @@ def _metrics(payload):
         result["in_flight_bytes"] = int(payload.get("p") or 0)
         result["rate_mbps"] = float(payload.get("v") or 0)
     result["elapsed_seconds"] = float(payload.get("e") or 0)
+    result.update(object_statistics.metrics(payload))
     return {name: value for name, value in result.items() if value}
 
 
@@ -593,6 +617,8 @@ def _contributions(entity_type, payload):
             result[(scope, identity, "all:" + dimension)] = _metrics(payload)
             if payload.get("c"):
                 result[(scope, identity, "current:" + dimension)] = _metrics(payload)
+            if scope == "wave" and payload.get("restore_attempt_id") is not None:
+                result[(scope, identity, "attempt:" + str(payload["restore_attempt_id"]))] = {"objects": 1}
     return result
 
 
@@ -750,7 +776,7 @@ def _publish(connection, current, scope, identity, version):
             for name, value in values.items():
                 totals[name] += value
     # Counts/bytes remain integers, never sums through floating-point.
-    payload = {"totals": {name: int(value) if name != "rate_mbps" and name != "elapsed_seconds" else value
+    payload = {"totals": {name: int(value) if name not in {"rate_mbps", "elapsed_seconds", "audit_live_mbps"} else value
                           for name, value in totals.items()},
                "storage_classes": classes, "object_states": states, "queue": queue,
                "all_totals": dict(all_totals), "all_object_states": all_states, "metadata_metrics": metadata_metrics}
@@ -823,9 +849,9 @@ def _notify_publication(connection, scope, identity, version):
     topics = {"sources": ["sources"], "projects": ["sources"],
         "source-summary": ["sources"], "project-summary": ["sources"],
         "waves": ["waves"], "discovery-queue": ["discovery"],
-        "source-report": ["sources"], "executive": ["sources"]}.get(family, ["operations"])
+        "source-report": ["sources"], "executive": ["sources"], "deep-audits": ["queue"], "active-operations": ["operations"]}.get(family, ["operations"])
     source_id = identity if family in {"source-summary", "source-report", "waves"} else None
-    project_id = identity if family in {"project-summary", "executive", "discovery-queue"} and identity else None
+    project_id = identity if family in {"project-summary", "executive", "discovery-queue", "deep-audits", "active-operations"} and identity else None
     if source_id and "migration_project_id" in {
             column["name"] for column in inspect(connection).get_columns("sources")}:
         project_id = connection.execute(text("SELECT migration_project_id FROM sources WHERE id=:id"),
@@ -1018,7 +1044,8 @@ def read_snapshot(connection, scope, identity, *, allow_building=False):
     payload = None
     if not incompatible:
         try:
-            payload = json.loads(row["payload_json"])
+            payload = json.loads(row["payload_json"], parse_float=_finite_json_float,
+                                 parse_constant=_reject_json_constant)
             if not isinstance(payload, dict):
                 incompatible.append("INVALID_PAYLOAD")
         except (ValueError, TypeError):

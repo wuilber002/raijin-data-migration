@@ -25,6 +25,10 @@ def calls(session, project, source):
         ("waves", source): {"items": main.list_waves(source, session)},
         ("discovery-queue", 0): {"items": main.discovery_queue(session=session)},
         ("discovery-queue", project): {"items": main.discovery_queue(project_id=project, session=session)},
+        ("deep-audits", 0): main.deep_audits(session=session),
+        ("deep-audits", project): main.deep_audits(project_id=project, session=session),
+        ("active-operations", 0): main.active_operations(session=session),
+        ("active-operations", project): main.active_operations(project_id=project, session=session),
     }
 
 
@@ -63,6 +67,27 @@ def test_navigation_panels_equal_legacy_full_contracts(fixture, monkeypatch):
             actual = rm.published_payload(connection, "ui/" + family, identity)
             actual.pop("read_model")
             assert_contract(actual, payload, family)
+
+
+def test_project_selector_includes_new_metadata_before_catalog_publication(fixture):
+    engine, factory, _, _ = fixture
+    panels.configure_reader(engine, "projects", 0, promote=True)
+    with factory() as session:
+        project = main.MigrationProject(name="Just created")
+        session.add(project); session.commit(); identity = project.id
+    statements = []
+    def capture(_c, _cur, sql, *_args):
+        statements.append(sql.lower())
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        with factory() as session:
+            assert identity in [row["id"] for row in main.list_migration_projects(True, session)]
+            # Only the full summary waits for a background publication.
+            assert identity not in [row["id"] for row in main.list_migration_projects(False, session)]
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert not any(marker in sql for sql in statements for marker in (
+        "from objects", "from transfer_queue_items", "count(", "sum("))
 
 
 def test_discovery_queue_preserves_checkpoints_focus_and_bounded_history(fixture, monkeypatch):
@@ -231,6 +256,28 @@ def test_http_metadata_headers_survive_worker_thread_and_do_not_leak():
     async def legacy(_request):
         return Response()
     assert "X-Raijin-Read-State" not in asyncio.run(main.console_cache_guard(request, legacy)).headers
+
+
+def test_wave_heads_advertise_published_mode_without_counting_the_inventory(fixture):
+    from starlette.responses import Response
+    engine, factory, _, source = fixture
+    with factory() as session:
+        response = Response()
+        assert main.list_wave_heads(source, session, response=response) == []
+        assert response.headers["X-Raijin-Waves-Read-Mode"] == "legacy"
+    panels.configure_reader(engine, "waves", source, promote=True)
+    queries = []
+    def capture(_c, _cur, sql, *_args):
+        queries.append(sql.lower())
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        with factory() as session:
+            response = Response()
+            assert main.list_wave_heads(source, session, response=response) == []
+            assert response.headers["X-Raijin-Waves-Read-Mode"] == "published"
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert not any(marker in sql for sql in queries for marker in ("from objects", "from transfer_queue_items", "count(", "sum("))
 
 
 def test_wave_and_navigation_preserve_restore_history_tasks_and_revisions(fixture, monkeypatch):
@@ -420,7 +467,7 @@ def test_v21_metadata_replays_in_bounded_pages_and_blocks_facts_readiness(fixtur
 @pytest.mark.parametrize("family", sorted(panels.FAMILIES))
 def test_explicit_reference_comparison_and_scoped_promotion(fixture, family):
     engine, factory, project, source = fixture
-    identity = 0 if family in {"sources", "projects"} else project if family in {"project-summary", "discovery-queue"} else source
+    identity = 0 if family in {"sources", "projects"} else project if family in {"project-summary", "discovery-queue", "deep-audits", "active-operations"} else source
     report = panels.configure_reader(engine, family, identity)
     assert report["matches"] is True
     assert report["promoted"] is False
@@ -497,7 +544,7 @@ def test_existing_ledger_seeds_new_panels_without_a_domain_change(fixture):
     settle(engine)
     with engine.connect() as connection:
         for family in panels.FAMILIES:
-            identity = 0 if family in {"sources", "projects"} else project if family in {"project-summary", "discovery-queue"} else source
+            identity = 0 if family in {"sources", "projects"} else project if family in {"project-summary", "discovery-queue", "deep-audits", "active-operations"} else source
             assert rm.read_snapshot(connection, "ui/"+family, identity)["payload"] is not None
 
 

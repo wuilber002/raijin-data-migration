@@ -81,8 +81,22 @@ def timestamp(value):
 
 def sync(connection, tenant, changes):
     from app.console_read_models import _upsert, entity_predicate
+    from app.console_object_statistics import audit_fact
     rows, removed = [], []
+    expanded = dict(changes)
     for (kind, identity), payload in changes.items():
+        if kind == "objects":
+            expanded[("audit_objects", identity)] = audit_fact(payload)
+        elif kind == "tasks":
+            expanded[("verify_tasks", identity)] = payload if payload and payload.get("kind") == "VERIFY_WAVE" else None
+            expanded[("running_tasks", identity)] = payload if payload and payload.get("t") == "RUNNING" else None
+        elif kind == "discovery_jobs":
+            expanded[("running_discovery_jobs", identity)] = payload if payload and payload.get("t") == "RUNNING" else None
+        elif kind == "events":
+            expanded[("audit_completion_events", identity)] = (payload if payload and payload.get("kind") in
+                {"INTEGRITY_VERIFICATION_COMPLETED", ""} else None)
+            expanded[("source_events", identity)] = payload if payload and payload.get("w") is None else None
+    for (kind, identity), payload in expanded.items():
         # Totals/state membership already live in cells. The timestamp index
         # need not duplicate millions of untouched discovered objects with no
         # timestamp. Metadata recent lookups and active object detail remain.
@@ -133,6 +147,17 @@ def edge(connection, tenant, kind, scope, identity, field, *, last=False, pendin
     return timestamp(value)
 
 
+def latest_timed_id(connection, tenant, kind, scope, identity, field, *, since=None):
+    if field not in TIMES or scope not in {"source", "wave"}:
+        raise ValueError("Invalid projection time lookup")
+    column = facts.c[field]
+    query = select(facts.c.entity_id).where(facts.c.tenant_id == tenant, facts.c.entity_type == kind,
+        facts.c[scope + "_id"] == identity, column.is_not(None))
+    if since is not None:
+        query = query.where(column >= timestamp(since))
+    return connection.execute(query.order_by(column.desc(), facts.c.entity_id.desc()).limit(1)).scalar_one_or_none()
+
+
 def oldest_due(connection, tenant, at):
     return timestamp(connection.execute(select(facts.c.expires_at).where(facts.c.tenant_id == tenant,
         facts.c.expiry_accounted.is_(False), facts.c.expires_at <= at)
@@ -169,7 +194,8 @@ def replay(connection, tenant, limit):
     rows = []
     for identity, raw in page:
         payload = json.loads(raw)
-        if payload.get("panel_version") != 1:
+        if payload.get("panel_version") != 1 or (job["entity_type"] in {"objects", "tasks", "events", "discovery_jobs"}
+                and payload.get("detail_version") != 1):
             rows.append(dict(tenant_id=tenant, entity_type=job["entity_type"], entity_id=identity,
                 bootstrap=False, queued_at=stamp, changed_at=stamp, source_id=payload.get("s")))
     if rows:
