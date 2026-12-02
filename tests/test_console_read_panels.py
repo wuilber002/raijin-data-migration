@@ -1,6 +1,7 @@
 """Navigation contracts are preserved; promoted readers only fetch snapshots."""
 
 from datetime import timedelta
+import asyncio
 import json
 
 import pytest
@@ -17,6 +18,7 @@ def calls(session, project, source):
     return {
         ("sources", 0): {"items": main.list_sources(session, compact=False)},
         ("source-summary", source): main._calculate_source_summary(source, session),
+        ("source-report", source): main.source_report(source, session),
         ("projects", 0): {"items": main.list_migration_projects(False, session)},
         ("project-summary", project): main.migration_project_metrics(
             session, session.get(main.MigrationProject, project), include_costs=False),
@@ -116,6 +118,119 @@ def test_discovery_queue_focus_cannot_escape_project(fixture):
     panels.configure_reader(engine, "discovery-queue", project, promote=True)
     with factory() as session:
         assert main.discovery_queue(project_id=project, focus_job_id=job_id, session=session) == []
+
+
+def test_source_report_uses_payload_intervals_and_compensates_changes(fixture, monkeypatch):
+    engine, factory, project, source = fixture
+    fixed = rm.now()
+    monkeypatch.setattr(main, "utcnow", lambda: fixed)
+    at = fixed - timedelta(hours=2)
+    with factory() as session:
+        wave = main.Wave(source_id=source, name="report-wave", max_bytes=10000,
+            restore_days=3, restore_tier="BULK", status="TRANSFERRING")
+        session.add(wave); session.flush(); wave_id = wave.id
+        obj = session.scalar(select(main.ObjectRecord).where(main.ObjectRecord.object_key == "copied"))
+        obj.wave_id = wave.id
+        obj.restore_requested_at = at
+        obj.restored_at = at + timedelta(seconds=5)
+        obj.restore_expires_at = fixed + timedelta(days=2)
+        item = main.TransferQueueItem(source_id=source, wave_id=wave.id, object_id=obj.id,
+            size_bytes=obj.size_bytes, state="SUCCEEDED")
+        session.add(item); session.flush()
+        segment = main.TransferLaneSegment(source_id=source, wave_id=wave.id, queue_item_id=item.id,
+            started_at=at, completed_at=at+timedelta(seconds=20), bytes_transferred=1000)
+        empty = main.TransferLaneSegment(source_id=source, wave_id=wave.id, queue_item_id=item.id,
+            started_at=at-timedelta(days=1), completed_at=at+timedelta(days=1), bytes_transferred=0)
+        session.add_all([segment, empty]); session.commit(); segment_id = segment.id
+        expected = jsonable_encoder(main.source_report(source, session))
+        async def csv_content(response):
+            return "".join([chunk.decode() if isinstance(chunk, bytes) else chunk async for chunk in response.body_iterator])
+        expected_csv = asyncio.run(csv_content(main.source_report_csv(source, session)))
+    settle(engine)
+    with engine.connect() as connection:
+        payload = rm.published_payload(connection, "ui/source-report", source)
+    payload.pop("read_model")
+    assert_contract(payload, expected)
+    assert payload["waves"][0]["transfer_calendar_elapsed_seconds"] == 20
+    panels.configure_reader(engine, "source-report", source, promote=True)
+    queries = []
+    def capture(_c, _cur, sql, *_args):
+        queries.append(sql.lower())
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        with factory() as session:
+            assert main.source_report(source, session)["waves"][0]["objects"] == 1
+            download = main.source_report_csv(source, session)
+            assert download.media_type == "text/csv"
+            assert asyncio.run(csv_content(download)) == expected_csv
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert not any(marker in sql for sql in queries for marker in (
+        "from objects", "from transfer_queue_items", "from transfer_lane_segments", "count(", "sum("))
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE transfer_lane_segments SET bytes_transferred=0 WHERE id=:id"), {"id": segment_id})
+    settle(engine)
+    with engine.connect() as connection:
+        assert rm.published_payload(connection, "ui/source-report", source)["waves"][0]["transfer_calendar_elapsed_seconds"] is None
+
+
+def test_expanding_capture_registers_resume_checkpoints_without_backfill(fixture):
+    engine, _, _, _ = fixture
+    with engine.begin() as connection:
+        tenant = rm.state(connection)["tenant_id"]
+        connection.execute(delete(rm.bootstrap).where(rm.bootstrap.c.entity_type == "transfer_lane_segments"))
+        connection.execute(delete(facts.checkpoint).where(facts.checkpoint.c.entity_type == "transfer_lane_segments"))
+        assert connection.execute(select(facts.panel_bootstrap)).first() is not None
+        rm.install(connection, entities=rm.REPORT_CAPTURE_TABLES)
+        checkpoint = connection.execute(select(rm.bootstrap).where(
+            rm.bootstrap.c.entity_type == "transfer_lane_segments")).mappings().one()
+        assert checkpoint["cursor_id"] == 0 and checkpoint["enumerated"] is False
+        assert not facts.ready(connection, tenant)
+        assert connection.execute(select(rm.changes)).first() is None
+        assert connection.execute(select(facts.panel_bootstrap)).first() is None
+        # Re-running DDL must not reset an advanced checkpoint.
+        connection.execute(update(rm.bootstrap).where(rm.bootstrap.c.entity_type == "transfer_lane_segments").values(cursor_id=77))
+        rm.install(connection, entities=rm.REPORT_CAPTURE_TABLES)
+        assert connection.execute(select(rm.bootstrap.c.cursor_id).where(
+            rm.bootstrap.c.entity_type == "transfer_lane_segments")).scalar_one() == 77
+    settle(engine)
+
+
+def test_http_read_observer_is_request_local_and_inherits_sync_thread_context(fixture):
+    from contextvars import copy_context
+    from concurrent.futures import ThreadPoolExecutor
+    engine, factory, _, source = fixture
+    panels.configure_reader(engine, "source-summary", source, promote=True)
+    def capture_sync():
+        panels.note_http_read({"version": 1, "availability": "AVAILABLE"})
+    with panels.observe_http_reads() as outer:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(copy_context().run, capture_sync).result()
+        assert outer == [{"version": 1, "availability": "AVAILABLE"}]
+        with panels.observe_http_reads() as inner:
+            capture_sync()
+        assert len(inner) == 1 and len(outer) == 1
+    capture_sync()
+    assert len(outer) == 1
+
+
+def test_http_metadata_headers_survive_worker_thread_and_do_not_leak():
+    from types import SimpleNamespace
+    from starlette.responses import Response
+    request = SimpleNamespace(url=SimpleNamespace(path="/api/sources"))
+    async def published(_request):
+        await asyncio.to_thread(panels.note_http_read, {"version": 7, "availability": "AVAILABLE",
+            "computed_at": "2026-12-02T10:00:00+00:00"})
+        await asyncio.to_thread(panels.note_http_read, {"version": 8, "availability": "STALE",
+            "computed_at": "2026-12-02T10:01:00+00:00"})
+        return Response()
+    response = asyncio.run(main.console_cache_guard(request, published))
+    assert response.headers["X-Raijin-Read-State"] == "STALE"
+    assert response.headers["X-Raijin-Read-Version"] == "7"
+    assert response.headers["X-Raijin-Read-Computed-At"] == "2026-12-02T10:00:00+00:00"
+    async def legacy(_request):
+        return Response()
+    assert "X-Raijin-Read-State" not in asyncio.run(main.console_cache_guard(request, legacy)).headers
 
 
 def test_wave_and_navigation_preserve_restore_history_tasks_and_revisions(fixture, monkeypatch):
@@ -354,7 +469,7 @@ def test_scoped_demotion_overrides_a_global_flag(fixture):
         assert panels.read(session, "source-summary", source) is None
 
 
-@pytest.mark.parametrize("family", ["source-summary", "waves"])
+@pytest.mark.parametrize("family", ["source-summary", "waves", "source-report"])
 def test_orphan_snapshot_does_not_resurrect_a_deleted_source(fixture, family):
     engine, factory, _, source = fixture
     panels.configure_reader(engine, family, source, promote=True)

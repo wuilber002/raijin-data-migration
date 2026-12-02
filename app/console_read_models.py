@@ -106,8 +106,10 @@ ENTITY_TABLES = (
     "discovery_changes", "dynamic_pipeline_runs", "restore_attempts",
     "destination_validation_findings", "runtime_settings",
     "aws_connection_regions", "project_scheduler_states", "wave_recovery_snapshots",
+    "transfer_lane_segments",
 )
 PANEL_CAPTURE_TABLES = ("aws_connection_regions", "project_scheduler_states", "wave_recovery_snapshots")
+REPORT_CAPTURE_TABLES = ("transfer_lane_segments",)
 PK_NAMES = {"destination_validation_findings": "object_id", "project_scheduler_states": "project_id",
             "wave_recovery_snapshots": "wave_id"}
 OBJECT_FIELDS = {
@@ -268,6 +270,22 @@ def install(connection, *, entities=None):
                     ON CONFLICT(tenant_id,entity_type,entity_id) DO UPDATE SET changed_at=excluded.changed_at;
                 END
             """))
+    current = state(connection)
+    if current["capture_enabled"]:
+        # An EXPAND migration only registers checkpoints. The admitted worker
+        # enumerates the new table later, in bounded pages; startup does not
+        # backfill it. Existing checkpoints/progress are never reset.
+        captured = set(connection.execute(select(bootstrap.c.entity_type).where(
+            bootstrap.c.tenant_id == current["tenant_id"])).scalars())
+        added = [name for name in (ENTITY_TABLES if entities is None else entities)
+                 if name in present and name not in captured]
+        for name in added:
+            connection.execute(insert(bootstrap).values(tenant_id=current["tenant_id"],
+                entity_type=name, cursor_id=0, enumerated=False))
+        if added:
+            facts.prepare(connection, current["tenant_id"])
+            connection.execute(delete(facts.panel_bootstrap).where(
+                facts.panel_bootstrap.c.tenant_id == current["tenant_id"]))
 
 
 def state(connection):
@@ -390,6 +408,10 @@ def _encode_payload(entity_type, row):
         # request, exactly like the public restore_timing contract.
         if entity_type == "objects" and alias in {"restored_at", "expires_at"} and row.get("restore_requested_at") is None:
             value = None
+        if entity_type == "transfer_lane_segments" and not (row.get("bytes_transferred") or 0) > 0:
+            # Source reports use the payload-bearing interval, not empty
+            # reservations. Null extrema keep seeks sparse and index-bounded.
+            value = None
         if value is not None:
             result["fact_" + alias] = facts.timestamp(value).isoformat()
     expiry = facts.timestamp(result.get("fact_expires_at"))
@@ -436,7 +458,8 @@ def _payloads(connection, work):
             available = {column["name"] for column in inspect(connection).get_columns(kind)}
             columns = ",".join([pk] + [name for name in (
                 "source_id", "wave_id", "migration_project_id", "state", "status", "kind", "attempts",
-                "change_type", "reprocessed_object_id", "scheduled_restores", "detected_at", "started_at", "completed_at"
+                "change_type", "reprocessed_object_id", "scheduled_restores", "detected_at", "started_at", "completed_at",
+                "bytes_transferred"
                 ) if name in available and name != pk])
         query = text(f"SELECT {columns} FROM {kind} WHERE {pk} IN :ids").bindparams(bindparam("ids", expanding=True))
         for row in connection.execute(query, {"ids": identities}).mappings():
@@ -710,6 +733,34 @@ def _store(connection, current, scope, identity, version, payload, *, computed_a
                   payload_json=serialized, computed_at=computed_at or now())
     _upsert(connection, snapshots, values, ("tenant_id", "scope_type", "scope_id"),
             ("contract_version", "generation", "version", "payload_json", "computed_at"))
+    _notify_publication(connection, scope, identity, version)
+
+
+def _notify_publication(connection, scope, identity, version):
+    """The existing listener sees only committed, promoted publications.
+
+    A rollback emits nothing (PostgreSQL's transactional NOTIFY semantics).
+    No object keys, evidence, SQL, PAR, or serialized snapshot goes to SSE.
+    """
+    if connection.dialect.name != "postgresql":
+        return
+    family = scope[3:] if scope.startswith("ui/") else "executive" if scope == "executive" else None
+    if family is None or not route_enabled(connection, family, identity, fallback_global=True):
+        return
+    topics = {"sources": ["sources"], "projects": ["sources"],
+        "source-summary": ["sources"], "project-summary": ["sources"],
+        "waves": ["waves"], "discovery-queue": ["discovery"],
+        "source-report": ["sources"], "executive": ["sources"]}.get(family, ["operations"])
+    source_id = identity if family in {"source-summary", "source-report", "waves"} else None
+    project_id = identity if family in {"project-summary", "executive", "discovery-queue"} and identity else None
+    if source_id and "migration_project_id" in {
+            column["name"] for column in inspect(connection).get_columns("sources")}:
+        project_id = connection.execute(text("SELECT migration_project_id FROM sources WHERE id=:id"),
+                                        {"id": source_id}).scalar_one_or_none()
+    payload = dumps(dict(kind="CONSOLE_PROJECTION_PUBLISHED", family=family, version=version,
+        source_id=source_id, wave_id=None, migration_project_id=project_id, topics=topics))
+    connection.execute(text("SELECT pg_notify(:channel,:payload)"),
+                       {"channel": "raijin_console_change", "payload": payload})
 
 
 def _publish_projects(connection, current, touched, version, *, force=False):

@@ -20,7 +20,8 @@ from app import console_read_facts as facts
 
 _active = ContextVar("console_panel_builder", default=None)
 _reference_time = ContextVar("console_panel_reference_time", default=None)
-FAMILIES = {"sources", "source-summary", "projects", "project-summary", "waves", "discovery-queue"}
+_http_reads = ContextVar("console_projection_http_reads", default=None)
+FAMILIES = {"sources", "source-summary", "projects", "project-summary", "waves", "discovery-queue", "source-report"}
 
 
 def valid_scope(family, identity):
@@ -33,6 +34,24 @@ def valid_scope(family, identity):
 
 def reference_time():
     return _reference_time.get()
+
+
+@contextmanager
+def observe_http_reads():
+    # The mutable per-request holder is inherited by FastAPI's sync worker
+    # thread, but never shared with another request or background builder.
+    reads = []
+    token = _http_reads.set(reads)
+    try:
+        yield reads
+    finally:
+        _http_reads.reset(token)
+
+
+def note_http_read(info):
+    reads = _http_reads.get()
+    if reads is not None:
+        reads.append(dict(info))
 
 
 @contextmanager
@@ -215,7 +234,7 @@ def read(session, family, identity=0):
         return None
     if not models.route_enabled(session.connection(), family, identity, fallback_global=True):
         return None
-    if family in {"source-summary", "waves"} and session.connection().execute(
+    if family in {"source-summary", "waves", "source-report"} and session.connection().execute(
             text("SELECT id FROM sources WHERE id=:id"), {"id": identity}).first() is None:
         # A delayed deletion job must not make an orphan snapshot look like a
         # source that still exists. This is a metadata PK seek, not a rebuild.
@@ -229,6 +248,7 @@ def read(session, family, identity=0):
             payload["read_model"]["availability"] = "STALE"
             payload["read_model"]["reason_codes"] = list(payload["read_model"]["reason_codes"]) + [
                 "PANEL_BUILD_ERROR" if job["error_code"] else "PANEL_LAG"]
+        note_http_read(payload["read_model"])
         return payload
     except models.ProjectionUnavailable as error:
         raise HTTPException(status_code=503, detail=str(error), headers={"Retry-After": "5"}) from error
@@ -244,7 +264,7 @@ def publish(connection, control, touched, version):
     source_ids = {identity for scope, identity in touched if scope == "source"}
     if not source_ids and not any(scope == "project" for scope, _ in touched):
         return
-    pairs = {(family, identity) for identity in source_ids for family in ("source-summary", "waves")}
+    pairs = {(family, identity) for identity in source_ids for family in ("source-summary", "waves", "source-report")}
     pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0)})
     project_ids = {identity for scope, identity in touched if scope == "project"}
     if source_ids:
@@ -290,7 +310,7 @@ def seed(connection, control, version, limit):
     if not row["sources_done"]:
         ids = list(connection.execute(select(main.Source.id).where(main.Source.id > row["source_cursor"])
             .order_by(main.Source.id).limit(limit)).scalars())
-        pairs.update((family, identity) for identity in ids for family in ("source-summary", "waves"))
+        pairs.update((family, identity) for identity in ids for family in ("source-summary", "waves", "source-report"))
         values = dict(source_cursor=ids[-1] if ids else row["source_cursor"], sources_done=len(ids) < limit)
     elif not row["projects_done"]:
         ids = list(connection.execute(select(main.MigrationProject.id).where(main.MigrationProject.id > row["project_cursor"])
@@ -352,6 +372,8 @@ def build_payload(session, family, identity):
     from app import main
     if family == "source-summary":
         return main._calculate_source_summary(identity, session) if session.get(main.Source, identity) else None
+    if family == "source-report":
+        return main.source_report(identity, session) if session.get(main.Source, identity) else None
     if family == "waves":
         return {"items": main.list_waves(identity, session)} if session.get(main.Source, identity) else None
     if family == "sources":

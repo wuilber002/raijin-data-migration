@@ -108,6 +108,37 @@ def test_postgres_rejects_snapshot_from_another_contract_generation(postgres):
     assert result["reason_codes"] == ["UNSUPPORTED_CONTRACT", "GENERATION_MISMATCH"]
 
 
+def test_publication_sse_is_promoted_commit_only_and_idempotent(postgres):
+    import json
+    import psycopg
+    url = make_url(os.environ["RAIJIN_TEST_POSTGRES_URL"]).set(drivername="postgresql")
+    with psycopg.connect(url.render_as_string(hide_password=False), autocommit=True) as listener:
+        listener.execute("LISTEN raijin_console_change")
+        def receive():
+            return [json.loads(item.payload) for item in listener.notifies(timeout=.15, stop_after=1)]
+        with postgres.begin() as connection:
+            control = rm.state(connection)
+            rm._store(connection, control, "ui/waves", 1, 1, {"items": []})
+        assert receive() == []  # Shadow publication cannot amplify legacy reads.
+        with postgres.begin() as connection:
+            connection.execute(rm.routes.insert().values(tenant_id=control["tenant_id"], route="waves",
+                scope_id=1, enabled=True, verified_version=1, verified_at=rm.now()))
+        with postgres.connect() as connection:
+            transaction = connection.begin()
+            rm._store(connection, control, "ui/waves", 1, 2, {"items": [{"id": 64}]})
+            assert receive() == []
+            transaction.rollback()
+        assert receive() == []
+        with postgres.begin() as connection:
+            rm._store(connection, control, "ui/waves", 1, 3, {"items": [{"id": 64}]})
+            assert receive() == []
+        assert receive() == [{"kind": "CONSOLE_PROJECTION_PUBLISHED", "family": "waves", "version": 3,
+            "source_id": 1, "wave_id": None, "migration_project_id": None, "topics": ["waves"]}]
+        with postgres.begin() as connection:
+            rm._store(connection, control, "ui/waves", 1, 4, {"items": [{"id": 64}]})
+        assert receive() == []  # An unchanged payload does not churn notifications.
+
+
 def test_initial_activation_waits_for_old_writer_and_captures_its_committed_row(postgres):
     delayed = postgres.connect()
     transaction = delayed.begin()

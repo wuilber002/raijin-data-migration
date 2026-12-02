@@ -2521,7 +2521,14 @@ async def api_timing_capture(request: FastAPIRequest, call_next):
 
 @app.middleware("http")
 async def console_cache_guard(request: FastAPIRequest, call_next):
-    response = await call_next(request)
+    with console_read_panels.observe_http_reads() as reads:
+        response = await call_next(request)
+    if reads and response.status_code < 400:
+        oldest = min(reads, key=lambda item: item["computed_at"])
+        response.headers["X-Raijin-Read-Computed-At"] = str(oldest["computed_at"])
+        response.headers["X-Raijin-Read-Version"] = str(min(item["version"] for item in reads))
+        response.headers["X-Raijin-Read-State"] = (
+            "STALE" if any(item["availability"] != "AVAILABLE" for item in reads) else "AVAILABLE")
     # Sources, waves and tasks are operational state.  A browser must never
     # reuse an earlier /api/sources response after a scenario/source is
     # created, archived or otherwise changed.
@@ -11775,6 +11782,7 @@ def migration_project_executive_summary(project_id: int,
             payload = console_read_models.published_payload(session.connection(), "executive", project_id)
         except console_read_models.ProjectionUnavailable as error:
             raise HTTPException(status_code=503, detail=str(error), headers={"Retry-After": "5"}) from error
+        console_read_panels.note_http_read(payload["read_model"])
         return conditional_json_payload(payload, request, response)
     sources = list(session.scalars(select(Source).where(
         Source.migration_project_id == project.id
@@ -14003,23 +14011,39 @@ def reprocess_modified_discovery_objects(source_id: int, session: Session = Depe
 def source_report(source_id: int, session: Session = Depends(get_session)) -> dict:
     """Consolidated local report; never contacts AWS or OCI."""
     source = source_or_404(session, source_id)
+    persisted = console_read_panels.read(session, "source-report", source_id)
+    if persisted is not None:
+        return persisted
+    projection = console_read_panels.current(session)
     waves = list(session.scalars(select(Wave).where(Wave.source_id == source.id).order_by(Wave.id)))
     items = []
     for wave in waves:
-        total, bytes_total, transferred, transferred_bytes, failed = session.execute(select(
-            func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), ObjectRecord.size_bytes), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, 1), else_=0)), 0),
-        ).where(ObjectRecord.wave_id == wave.id)).one()
+        if projection is not None:
+            totals = projection.totals("wave", wave.id, all_revisions=True)
+            total, bytes_total = totals["objects"], totals["bytes"]
+            transferred, transferred_bytes, failed = totals["transferred_objects"], totals["transferred_bytes"], totals["failed_objects"]
+        else:
+            total, bytes_total, transferred, transferred_bytes, failed = session.execute(select(
+                func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), ObjectRecord.size_bytes), else_=0)), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, 1), else_=0)), 0),
+            ).where(ObjectRecord.wave_id == wave.id)).one()
         timing = restore_timing(session, wave.id)
-        transfer_started_at, transfer_completed_at = session.execute(select(
-            func.min(TransferLaneSegment.started_at),
-            func.max(TransferLaneSegment.completed_at),
-        ).where(
-            TransferLaneSegment.wave_id == wave.id,
-            TransferLaneSegment.bytes_transferred > 0,
-        )).one()
+        if projection is not None:
+            from app import console_read_facts
+            transfer_started_at = console_read_facts.edge(projection.connection, projection.tenant,
+                "transfer_lane_segments", "wave", wave.id, "started_at")
+            transfer_completed_at = console_read_facts.edge(projection.connection, projection.tenant,
+                "transfer_lane_segments", "wave", wave.id, "completed_at", last=True)
+        else:
+            transfer_started_at, transfer_completed_at = session.execute(select(
+                func.min(TransferLaneSegment.started_at),
+                func.max(TransferLaneSegment.completed_at),
+            ).where(
+                TransferLaneSegment.wave_id == wave.id,
+                TransferLaneSegment.bytes_transferred > 0,
+            )).one()
         transfer_calendar_elapsed_seconds = (
             max(0, int((utc_timestamp(transfer_completed_at) - utc_timestamp(
                 transfer_started_at
@@ -14049,7 +14073,9 @@ def source_report_csv(source_id: int, session: Session = Depends(get_session)) -
     writer.writerow(["source", "wave_id", "wave_name", "status", "objects", "bytes", "transferred_objects", "transferred_bytes", "failed_objects", "restore_requested_at", "first_available_at", "all_available_at", "restore_elapsed_seconds", "predicted_transfer_service_seconds", "transfer_calendar_elapsed_seconds", "transfer_forecast_basis"])
     for wave in report["waves"]:
         timing = wave["restore"]
-        writer.writerow([report["source"]["name"], wave["wave_id"], wave["wave_name"], wave["status"], wave["objects"], wave["bytes"], wave["transferred_objects"], wave["transferred_bytes"], wave["failed_objects"], timing["requested_at"], timing["first_available_at"], timing["last_available_at"], timing["restore_elapsed_seconds"], wave["predicted_transfer_service_seconds"], wave["transfer_calendar_elapsed_seconds"], wave["transfer_forecast_basis"]])
+        timestamps = [str(console_read_panels.facts.timestamp(timing[key])) if timing[key] else ""
+                      for key in ("requested_at", "first_available_at", "last_available_at")]
+        writer.writerow([report["source"]["name"], wave["wave_id"], wave["wave_name"], wave["status"], wave["objects"], wave["bytes"], wave["transferred_objects"], wave["transferred_bytes"], wave["failed_objects"], *timestamps, timing["restore_elapsed_seconds"], wave["predicted_transfer_service_seconds"], wave["transfer_calendar_elapsed_seconds"], wave["transfer_forecast_basis"]])
     return StreamingResponse(iter([content.getvalue()]), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="source-{source_id}-report.csv"'})
 
 

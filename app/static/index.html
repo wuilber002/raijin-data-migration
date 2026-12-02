@@ -764,6 +764,31 @@ function consoleRoleDenied(error){return error?.code==='AUTH_FORBIDDEN'||String(
 const apiReadCache=new Map();
 const apiConditionalCache=new Map();
 const operationalInventoryKnown=new Map();
+function projectionInfoTarget(path){
+  const url=new URL(path,location.origin),route=url.pathname,source=route.match(/^\/api\/sources\/(\d+)\/(summary|waves)$/),project=route.match(/^\/api\/migration-projects\/(\d+)\/(summary|waves)$/);
+  if(source){if(String(selectedSource||'')!==source[1])return null;return[source[2]==='waves'?'waves':'source-summary',source[2]==='waves'?'#waves':'#source-summary']}
+  if(project){if(String(window.raijinSelectedProjectId||'')!==project[1])return null;return[`project-${project[2]}`,project[2]==='waves'?'#migration-project-waves':'#migration-project-summary']}
+  const scoped=url.searchParams.get('project_id');if(scoped&&scoped!==String(window.raijinSelectedProjectId||''))return null;
+  return({'/api/sources':['source-catalog','#source-summary'],'/api/migration-projects':['project-catalog','#migration-project-summary'],'/api/discovery-queue':['discovery-queue','#discovery-queue'],'/api/transfer-queue':['transfer-queue','#transfer-queue'],'/api/operations':['operations','#health']})[route]||null;
+}
+function renderProjectionInfo(node){
+  const english=raijinLocale()==='en-US',stamp=new Date(node.dataset.computedAt),age=Math.max(0,Math.floor((Date.now()-stamp.getTime())/1000));
+  const stale=node.dataset.state==='STALE',failed=node.dataset.state==='UNAVAILABLE';
+  const label=failed?(english?'Update unavailable; previous data retained.':'Atualização indisponível; dados anteriores preservados.'):stale?(english?'Outdated data; previous version retained.':'Dados desatualizados; última versão preservada.'):(english?'Persisted data.':'Dados persistidos.');
+  node.className=`projection-read-info ${stale||failed?'warning':'hint'}`;
+  node.textContent=`${label} ${english?'Version':'Versão'} ${node.dataset.version} · ${stamp.toLocaleString(raijinLocale())} · ${duration(age)} ${english?'ago':'atrás'}.`;
+}
+function showProjectionReadInfo(path,response){
+  const mapping=projectionInfoTarget(path);if(!mapping)return;const[key,selector]=mapping,target=$(selector);if(!target)return;
+  let node=document.getElementById(`projection-info-${key}`);const state=response.headers.get('X-Raijin-Read-State'),computedAt=response.headers.get('X-Raijin-Read-Computed-At'),version=response.headers.get('X-Raijin-Read-Version');
+  if(!response.ok&&response.status!==304){if(node){node.dataset.state='UNAVAILABLE';renderProjectionInfo(node)}return}
+  if(!state||!computedAt||!version){node?.remove();return}
+  if(!['AVAILABLE','STALE'].includes(state)||!Number.isFinite(Date.parse(computedAt))||!/^\d+$/.test(version))return;
+  if(!node){node=document.createElement('p');node.id=`projection-info-${key}`;node.setAttribute('role','status');target.before(node)}
+  Object.assign(node.dataset,{state,computedAt,version});renderProjectionInfo(node);
+}
+setInterval(()=>document.querySelectorAll('.projection-read-info').forEach(renderProjectionInfo),15_000);
+for(const event of ['raijin:source-changed','raijin:project-changed'])document.addEventListener(event,()=>document.querySelectorAll('.projection-read-info').forEach(node=>node.remove()));
 const API_READ_CACHE_MS=5_000,API_READ_TIMEOUT_MS=30_000;
 function invalidateCompletedApiReads(){for(const [path,entry] of apiReadCache){if(!entry.pending)apiReadCache.delete(path)}}
 function consoleCsrfToken(){const stored=sessionStorage.getItem('raijin_csrf');if(stored)return stored;const cookie=document.cookie.match(/(?:^|; )raijin_csrf=([^;]+)/);return cookie?decodeURIComponent(cookie[1]):''}
@@ -799,6 +824,7 @@ async function api(path, options={}){
       if(!['GET','HEAD','OPTIONS'].includes(method)){const csrf=consoleCsrfToken();if(csrf)headers.set('x-raijin-csrf-token',csrf)}
       if(isRead&&conditional?.etag)headers.set('If-None-Match',conditional.etag);
       const r=await fetch(requestPath,{cache:'no-store',...fetchOptions,headers,signal:controller?.signal||callerSignal});
+      if(isRead)showProjectionReadInfo(requestPath,r);
       if(r.status===304){
         if(!conditional)throw new Error('A API confirmou uma página sem alteração, mas a cópia local não está disponível. Recarregue a página.');
         return conditional.data;

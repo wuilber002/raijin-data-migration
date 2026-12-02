@@ -9,6 +9,41 @@ import pytest
 pytestmark = pytest.mark.skipif(os.getenv("RAIJIN_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium UI tests")
 
 
+def test_navigation_projection_age_is_inline_scoped_and_does_not_flood():
+    playwright = pytest.importorskip("playwright.sync_api")
+    shell = Path("app/static/index.html").read_text()
+    functions = shell[shell.index("function projectionInfoTarget("):shell.index("const API_READ_CACHE_MS=")]
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        page.route("http://raijin.test/", lambda route: route.fulfill(content_type="text/html",
+            body='<section><h2>Ondas</h2><div id="waves">Dados preservados</div></section>'))
+        page.goto("http://raijin.test/")
+        page.evaluate('''() => {
+          window.$=s=>document.querySelector(s);window.selectedSource='64';
+          window.raijinSelectedProjectId='2';window.raijinLocale=()=> 'pt-BR';
+          window.duration=v=>`${v}s`;window.networkCalls=0;window.fetch=()=>{networkCalls++;throw Error('Unexpected fetch')};
+        }''')
+        page.add_script_tag(content=functions)
+        def show(state):
+            page.evaluate('''state => showProjectionReadInfo('/api/sources/64/waves',{
+              ok:true,status:200,headers:new Headers({'X-Raijin-Read-State':state,
+                'X-Raijin-Read-Version':'37','X-Raijin-Read-Computed-At':'2026-12-02T12:00:00Z'})})''', state)
+        show("AVAILABLE"); show("STALE"); show("STALE")
+        note = page.locator(".projection-read-info")
+        assert note.count() == 1
+        assert "Dados desatualizados" in note.inner_text() and "Versão 37" in note.inner_text()
+        assert page.locator("#waves").inner_text() == "Dados preservados"
+        assert page.locator("#waves").bounding_box()["y"] >= note.bounding_box()["y"] + note.bounding_box()["height"]
+        page.evaluate("showProjectionReadInfo('/api/sources/64/waves',{ok:false,status:503,headers:new Headers()})")
+        assert "Atualização indisponível" in note.inner_text()
+        page.evaluate("selectedSource='65';document.dispatchEvent(new CustomEvent('raijin:source-changed'))")
+        show("AVAILABLE")  # late response for another source must not reappear
+        assert page.locator(".projection-read-info").count() == 0
+        assert page.evaluate("networkCalls") == 0
+        browser.close()
+
+
 @pytest.mark.parametrize("unknown,stale,partial", [(True, False, False), (False, True, False),
                                                   (False, False, False), (False, False, True)])
 def test_summary_keeps_six_cards_and_never_displays_unknown_as_zero(unknown, stale, partial):

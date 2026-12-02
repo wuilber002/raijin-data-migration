@@ -515,3 +515,23 @@ com os demais contratos/leitores da matriz F1–F5,
 preservando a fila rica; não ativar backfill/promoção na
 VM sem janela. O primeiro plano e sua tarefa continuam abertos. A automação está
 autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
+
+### Continuidade — relatório da source e publicação observável (schema 23)
+
+- Relatório consolidado da source e seu CSV passam a consumir o mesmo snapshot
+  opt-in. Totais usam células existentes; intervalos com payload usam extremos
+  indexados dos segmentos capturados, compensando correções/remoções. Reservas
+  sem bytes não criam tempo de transferência.
+- Expansão de captura com a projeção já ativa registra checkpoints sem executá-los
+  no startup, preserva o progresso existente e volta a semear os painéis por lotes.
+- Publicações habilitadas enviam um aviso SSE pequeno apenas após commit; rollback,
+  shadow e payload sem alteração não geram aviso. Não envia dados/evidências/PAR.
+- Cabeçalhos de leitura preservam versão, referência temporal e atraso/erro nos
+  contratos de lista. A console mostra indicação inline, sem sobreposição nem
+  notificações repetidas; atualizar o tempo exibido não executa requests.
+- Não é conclusão da ferramenta inteira. Fila rica, status/séries, custos,
+  relatórios finais/exports grandes e limite do piloto continuam pendentes.
+- Evidência: 70 testes conjuntos aprovados/87,25s com PostgreSQL/Chromium locais,
+  um ensaio de escala excluído desse conjunto e registrado separadamente. CSV
+  manual preservado, rollback/idempotência do SSE e observador por request
+  verificados. Sintaxe JavaScript válida; sem acesso à VM/cloud.

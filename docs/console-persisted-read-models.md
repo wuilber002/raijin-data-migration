@@ -1,6 +1,6 @@
-# Console: leituras persistidas (schema 22)
+# Console: leituras persistidas (schema 23)
 
-Estado em 02/12/2026: **fundação, executivo e seis famílias de navegação/discovery opt-in implementadas; plano integral
+Estado em 02/12/2026: **fundação, executivo e sete famílias de navegação/discovery/relatório opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
 somente ao executivo. Não equivale a promoção da console inteira nem a aceite
 na VM. O plano central é
@@ -203,6 +203,8 @@ Famílias administrativas disponíveis:
 | --- | --- | --- |
 | `sources` | 0 | Catálogo completo, inclusive flags de rota/execução e pipelines |
 | `projects` | 0 | Catálogo completo, conclusão e scheduler |
+| `discovery-queue` | 0 ou ID do projeto | Fila completa compacta, checkpoints e histórico limitado |
+| `source-report` | ID da source | Relatório consolidado e o mesmo CSV manual, sem recontagem |
 | `source-summary` | ID da source | Inventário operacional, classes, estados, discovery e alterações |
 | `project-summary` | ID do projeto | Métricas e conclusão, **sem custos** |
 | `waves` | ID da source | Lista completa de waves, totais, timing, calibração e permissões de ação |
@@ -329,6 +331,19 @@ source preserva a geração ativa. Reconstrução integral dos demais modelos,
 reconciliação abrangente e retenção adicional ainda pertencem à continuação F1–F4.
 
 ## Evidências locais e limites
+
+Schema 23: captura de segmentos para extremos de payload e relatório consolidado
+da source/CSV opt-in, com compensação de correções e reservas vazias excluídas.
+Expansão ativa apenas agenda checkpoints; não executa backfill no startup.
+Publicações promovidas geram SSE apenas após commit, sem payload sensível e sem
+aviso duplicado para conteúdo idêntico. Leitores de lista expõem referência e
+versão por cabeçalho; a UI mostra uma linha inline por painel, sem sobreposição,
+requests de timer ou notificações repetidas. Troca de source/projeto remove a
+referência anterior, e respostas tardias de outro escopo não a recolocam.
+**70 testes conjuntos aprovados em 87,25s**, PostgreSQL/Chromium habilitados,
+um ensaio de 100 mil excluído dessa execução (evidência separada abaixo).
+Quatro avisos FastAPI preexistentes. Sintaxe dos 20 scripts inline e assets
+válida. Isto não encerra o plano nem libera atualização da VM.
 
 Schema 22, continuação da navegação: comparação integral de campos com o legado
 nos contratos de navegação, incluindo revisão histórica, restore, tarefas, alterações
