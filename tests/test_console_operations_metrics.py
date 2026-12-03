@@ -54,6 +54,28 @@ def test_activity_dto_matches_global_and_project_reference_including_task_histor
     assert result["workers"]["raikou"]["roles"]["restore"]["busy"] == 2  # Seed already has a running poll.
 
 
+@pytest.mark.parametrize('limit, expected_live', [(0, 2500), (100, 100), (1500, 1500)])
+def test_network_policy_matches_legacy_without_zeroing_unlimited_activity(fixture, monkeypatch, limit, expected_live):
+    from test_console_transfer_read_model import seed
+    engine, factory, project, source = fixture
+    at = rm.now()
+    monkeypatch.setattr(rm, 'now', lambda: at)
+    monkeypatch.setattr(main, 'utcnow', lambda: at)
+    seed(factory, project, source, at)
+    with factory() as session:
+        session.get(main.RuntimeSettings, 1).max_throughput_mbps = limit
+        live = session.scalar(select(main.ObjectRecord).where(main.ObjectRecord.object_key == 'queue-0'))
+        live.transfer_rate_mbps, live.transfer_progress_at = 2500, at
+        copied = session.scalar(select(main.ObjectRecord).where(main.ObjectRecord.object_key == 'copied'))
+        copied.size_bytes, copied.transferred_at = 2_000_000_000, at
+        session.commit()
+    settle(engine)
+    result = compare(engine, factory, project, at)
+    assert result['activity']['transfer_live_mbps'] == expected_live
+    assert result['activity']['transfer_mbps'] > 0
+    assert result['activity']['transfer_limit_mbps'] == limit
+
+
 def test_object_wave_and_queue_project_ownership_are_not_assumed_identical(fixture, monkeypatch):
     engine, factory, first_project, source = fixture
     at = rm.now()

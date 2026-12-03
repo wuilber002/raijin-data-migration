@@ -12,6 +12,18 @@ from test_console_panel_reads_browser import page, script
 pytestmark = pytest.mark.skipif(os.getenv("RAIJIN_TEST_BROWSER") != "1", reason="Opt-in Chromium tests")
 
 
+def test_uncapped_activity_shows_real_rate_and_an_unlimited_label(health):
+    health.evaluate('''() => {
+      ops.activity.transfer_limit_mbps=0;
+      ops.activity.transfer_live_mbps=2500;
+      return RaijinHealthPanels.refreshCore();
+    }''')
+    card = health.locator('#activity .activity-metric').nth(2)
+    assert '2500' in card.inner_text()
+    assert 'sem limite' in card.inner_text()
+    assert '0 Mbps' not in card.locator('.activity-secondary').inner_text()
+
+
 def test_full_shell_initializes_panels_before_bootstrap_without_waiting_for_catalog(health):
     """Load the actual HTML and every asset, not extracted loader functions."""
     data = health.evaluate("({ops,host,obs})")

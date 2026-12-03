@@ -50,6 +50,18 @@ def test_cold_link_fallback_and_live_rate_cap_keep_the_original_contract():
     assert cold["waves"] == capped["waves"]
 
 
+@pytest.mark.parametrize('observed, expected_rate, basis', [
+    (2500, 2500, 'ACTIVE_AGGREGATE_SNAPSHOT'),
+    (0, 1100, 'UNCAPPED_COLD_START_ESTIMATE'),
+])
+def test_no_network_limit_preserves_real_rates_and_explicit_cold_start_basis(observed, expected_rate, basis):
+    rows = [(64, 'wave', 'source', AT+timedelta(hours=2), 1_000_000_000, 0)]
+    result = risk.calculate(rows, now=AT, limit_mbps=0, live_mbps=observed)
+    assert result['rate_mbps'] == expected_rate
+    assert result['basis'] == basis
+    assert result['waves'][0]['predicted_remaining_seconds'] == int(8000 / expected_rate)
+
+
 def test_risk_handoff_and_expiry_boundaries_advance_without_repeating_an_equal_clock():
     wave = {"expires_at": AT+timedelta(hours=2), "predicted_remaining_seconds": 900}
     handoff = AT+timedelta(minutes=45)

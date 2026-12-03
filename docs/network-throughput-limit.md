@@ -31,9 +31,11 @@ copiados. Não equivale a comprovar a velocidade física da VM.
 A mudança não exige migração de schema: permanece na versão 19 da base estável.
 Salvar a configuração persiste o valor. O dispatcher carrega a política ao
 iniciar sua execução; um dispatcher já em curso pode manter a política anterior
-até o próximo ciclo. Para trocar de forma previsível, drene/entre em manutenção,
-aguarde os checkpoints, salve e libere manualmente a operação. Não é preciso
-cancelar restores AWS nem descartar backlog.
+até o próximo ciclo. Para trocar de forma previsível, fora da manutenção,
+solicite a drenagem global, aguarde o repouso das transferências, salve a
+configuração e retome manualmente. A API bloqueia alterações operacionais
+enquanto a manutenção estiver ativa; não tente contornar essa proteção para
+salvar a configuração. Não é preciso cancelar restores AWS nem descartar backlog.
 
 Depois da atualização, validar `0`, `100` e um valor acima de `1200` no formulário
 e conferir `GET /api/settings`. Com `0`, observar taxa real e saúde da VM; a

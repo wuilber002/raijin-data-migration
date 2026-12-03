@@ -11,6 +11,7 @@ import json
 from sqlalchemy import and_, select
 
 from app.console_read_facts import timestamp
+from app.throughput import planning_mbps
 
 VERSION = 1
 WAVE_LIMIT = 512
@@ -45,8 +46,9 @@ def fact(payload):
 def calculate(rows, *, now, limit_mbps, live_mbps):
     """Rows contain wave ID/name, source name, minimum expiry, size/checkpoint."""
     now = timestamp(now)
-    rate = min(float(limit_mbps), float(live_mbps)) if live_mbps > 0 else float(limit_mbps)
-    basis = "ACTIVE_AGGREGATE_SNAPSHOT" if live_mbps > 0 else "CONFIGURED_LINK_LIMIT"
+    rate = planning_mbps(limit_mbps, live_mbps)
+    basis = ("ACTIVE_AGGREGATE_SNAPSHOT" if live_mbps > 0 else
+             "CONFIGURED_LINK_LIMIT" if limit_mbps > 0 else "UNCAPPED_COLD_START_ESTIMATE")
     ordered = sorted(rows, key=lambda row: (row[3] is None,
         timestamp(row[3]) if row[3] else datetime.max.replace(tzinfo=timezone.utc), row[0]))
     cumulative, waves = 0, []

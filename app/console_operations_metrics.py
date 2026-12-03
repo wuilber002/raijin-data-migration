@@ -12,6 +12,7 @@ import shutil
 from sqlalchemy import and_, func, select
 
 from app import console_read_facts as facts, console_queue_index as queue
+from app.throughput import capped_mbps
 
 LIVE_WAVE_LIMIT = 512
 
@@ -102,8 +103,8 @@ def build(view, project_id=None):
             "window_seconds": window, "transfer_bytes": transfer_bytes, "transfer_files": transfer_files,
             "transferred_per_minute": round(transfer_files/(window/60), 2),
             "transferred_per_hour": round(transfer_files/(window/3600), 2),
-            "transfer_mbps": round(min(float(settings.max_throughput_mbps), transfer_bytes*8/window/1_000_000), 2),
-            "transfer_live_mbps": round(min(float(settings.max_throughput_mbps), live_mbps), 2),
+            "transfer_mbps": round(capped_mbps(transfer_bytes*8/window/1_000_000, settings.max_throughput_mbps), 2),
+            "transfer_live_mbps": round(capped_mbps(live_mbps, settings.max_throughput_mbps), 2),
             "transfer_limit_mbps": int(settings.max_throughput_mbps), "test execution_logical_metrics": False,
             "transfer_live_window_seconds": live_window, "restored_files": restored_files,
             "restore_requested_total": int(totals["restore_requested_objects"]),

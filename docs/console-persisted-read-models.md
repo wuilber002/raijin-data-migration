@@ -2141,3 +2141,62 @@ baseline representativo e aceite real da reconstrução por geração,
 restantes dos leitores da matriz, séries/custos pais/artefatos, publicação SSE após
 commit, regressão da fila completa e aceite R03–R05 na VM. A automação cron/PAR
 não começou; consome este produtor somente depois do gate do plano predecessor.
+
+## Retomada na feature e contrato do diagnóstico Batch — 03/12/2026
+
+Esta refatoração está isolada em `feature/console-persisted-read-models`.
+Sua integração com `main` é de entrada: absorve correções estáveis, sem publicar
+modelos de leitura na revisão operacional. A política `0 = sem limite` de
+`74e6633` foi incorporada também aos adaptadores de atividade e risco; o fluxo
+financeiro da feature continua com publicação/paginação próprias.
+
+`app/restore_diagnostics.py` estabelece a semântica versão 1 compartilhável
+entre a decisão operacional e a futura consolidação. `fold` ainda recebe as
+linhas autoritativas do chamador legado; não consulta SQL nem comprova que uma
+geração derivada esteja pronta. Não registra leitor nem promove uma família.
+
+Contrato a preservar na projeção:
+
+- Status usa uppercase sem trim; sucesso prevalece sobre campos contraditórios
+  de erro, e PENDING prevalece sobre `RestoreAlreadyInProgress`.
+- Contadores independentes: sucesso bruto, aceito equivalente, falha inesperada,
+  evidência pendente. Só os dois primeiros compõem a aceitação efetiva.
+- Agrupamento pela tupla exata código/HTTP/mensagem, cortando o sufixo
+  ` (Service:` antes de limitar a mensagem a 500 caracteres. Um seek SQL de
+  mensagem deve conservar também a fronteira desse delimitador, não cortar
+  antes de reconhecê-lo. SHA-256 é apenas a identidade limitada do índice;
+  conservar/conferir a tupla, não expor o hash no lugar da evidência.
+- Motivos ordenados por contagem decrescente e código; empates preservam a
+  primeira identidade de resultado. SQL deve preservar a ordem de comparação
+  de strings do contrato, inclusive na collation PostgreSQL. Amostras são os
+  primeiros três registros por identidade, não nomes ordenados nem DISTINCT.
+- `restore_object_results` é mutável. PENDING→SUCCEEDED, alterações de motivo,
+  reimportação, movimentação de tentativa e exclusão são substituições
+  compensáveis. Atualização de DescribeJob, sozinha, não deve revarrer todos
+  os resultados. A outbox não deve conter chaves de objeto ou texto de erros.
+- Contrato vazio só pode ser publicado após comprovar captura e cobertura;
+  ausência de checkpoint/resultados derivados não significa evidência vazia.
+  Decisões de submissão/polling continuam autoritativas, sem esperar resumos.
+
+Próximos gates ainda pendentes: captura de resultado por identidade no Root,
+replay limitado e retomável, índices de motivos/amostras, cobertura por geração,
+compensação atômica em rollback/delete/reimportação, isolamento de candidata/GC,
+históricos paginados sem perda de acesso, publicação/comparação do documento
+integral e ativação explícita. Não usar o fold autoritativo como fallback de GET,
+recontar em DescribeJob ou esconder motivos para apresentar a migração pronta.
+
+Direção da próxima integração, ainda não implementada: aproveitar a outbox,
+o ledger e a compensação de células do Root para cada identidade de resultado,
+sem criar outro processo consolidador. As contribuições por tentativa podem
+ficar no escopo privado global, que não dispara um snapshot de inventário por
+motivo de erro. Índices derivados próprios precisam permitir o seek dos
+primeiros resultados por tentativa/motivo e a paginação por contagem/código/
+primeira identidade sem SORT sobre todos os motivos. Não ordenar pelo hash.
+Campos de dono devem ser resolvidos por PKs limitadas de tentativa/wave, e a
+consulta do texto deve preservar o delimitador antes do corte de 500 caracteres.
+
+Essa extensão exige gate de cobertura/replay e uma nova revisão explícita da
+limpeza por namespace, sem redefinir o contrato V9 existente. Validar captura
+desativada/ativação, commits tardios, rollback, correção/reparent/delete,
+candidata, GC, prazo compartilhado e ausência de varredura com READ ONLY/EXPLAIN
+antes de usar os dados no relatório. O núcleo puro não substitui esses testes.

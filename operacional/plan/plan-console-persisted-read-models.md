@@ -4,6 +4,13 @@
 
 **Status:** EM IMPLEMENTAÇÃO — fundação, reconstrução integral/CLI, executivo, navegação, filas, atividade e observabilidade testados localmente; leitores restantes, custos/séries/artefatos e promoção/aceite na VM ainda pendentes.
 
+**Limite de publicação confirmado em 03/12/2026:** desenvolver e publicar este
+plano exclusivamente em `feature/console-persisted-read-models`. A autorização
+anterior de enviar diretamente à `main` foi substituída para esta refatoração.
+Não promover/mesclar em `main` nem atualizar VM sem nova autorização específica.
+Os registros abaixo que citam commits históricos na `main` descrevem a situação
+anterior à separação; não são a política atual de publicação.
+
 **Rodada atual:** R01/D01 aprovada — último inventário completo e parcial separado; piloto em projeto pequeno concluído. F1 em andamento, sem janela de produção autorizada.
 
 **Abrangência confirmada em 02/12/2026:** aplicar à ferramenta inteira. O executivo
@@ -456,6 +463,11 @@ Questões restantes / próxima revisão:
   percentual aproximado do primeiro plano, estimativa de tempo restante,
   frente atual e bloqueios. Separar implementação local, publicação e aceite
   operacional; não apresentar conclusão parcial como prontidão da VM.
+- Retomada de 03/12/2026: houve interrupção para investigar/atualizar a operação
+  e publicar isoladamente a correção de throughput. Não contar esse atendimento
+  como avanço dos modelos de leitura; reancorar os informes no tempo ativo desta
+  retomada. A política de branch acima prevalece sobre o objetivo histórico da
+  tarefa interna que ainda menciona publicação em `main`.
 - Percentual é estimativa técnica do escopo inteiro, não razão de testes verdes
   nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 73%** do primeiro
   plano; automação CSV/PAR ainda não iniciada. Sem prazo confiável, informar a
@@ -2123,3 +2135,61 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   modelo não é prova de dados append-only. A consolidação futura precisa
   invalidar correções/exclusões/reimportações e não reconstruir toda a evidência
   a cada DescribeJob. Não alterar a aceitação operacional nem reenviar restores.
+
+### Retomada isolada — compatibilidade estável e diagnóstico Batch (03/12/2026)
+
+- Retomada autorizada exclusivamente em `feature/console-persisted-read-models`.
+  `main` permanece na correção isolada `74e6633`; o merge `97e868d` trouxe essa
+  revisão **para a feature**, sem promover a refatoração. O conflito de UI foi
+  resolvido preservando o modal financeiro refatorado, sem restaurar o cálculo
+  legado em abertura/hover.
+- Os leitores privados de atividade e risco ainda truncavam em zero quando
+  `max_throughput_mbps=0`. Agora compartilham a política da versão estável:
+  observações sem truncamento, estimativa inicial explicitamente identificada
+  sem confundi-la com limitação física e card “sem limite”. Sete novos cenários
+  de equivalência/ausência de consultas ao inventário: **7 aprovados/25,92s**,
+  40 não selecionados, quatro avisos preexistentes. XML:
+  `/tmp/raijin-feature-unlimited-read-models.xml`. Chromium e regressão ampliada
+  da integração em validação; não extrapolar sete cenários para aceite global.
+- A regressão congelada antiga de `cc4aea8` **terminou com falha**, não ficou
+  indefinidamente em execução: XML com 726 testes, 1 falha e 0 ignorados,
+  6486,418s. Falhou a asserção de orçamento de tentativa da candidata em
+  `test_candidate_failure_keeps_active_commit_and_records_only_sanitized_diagnostic[engine]`.
+  O teste misturava injeção de falha com o prazo real de dois segundos: se a
+  unidade ativa consumisse o prazo, não havia tentativa candidata para falhar.
+  O relógio desse cenário passou a ser determinístico; um cenário distinto
+  comprova que prazo esgotado adia a candidata, conserva a outbox e não grava
+  uma falha fictícia. Não foi relaxado o deadline de produção.
+  **4 aprovados/11,46s**, SQLite/PostgreSQL, 35 não selecionados, quatro avisos
+  preexistentes; `/tmp/raijin-resume-candidate-deadline.xml`.
+- Núcleo compartilhado `app/restore_diagnostics.py`: contribuição substituível
+  por resultado, identidade limitada do agrupamento e composição do diagnóstico.
+  O chamador operacional continua usando os registros autoritativos, com a
+  mesma ordenação, amostras, contagens, mensagens e política de aceitação.
+  O resultado PENDING é mutável; correção, reimportação e exclusão exigem
+  subtrair o anterior e adicionar o novo, não incrementar como evento imutável.
+- Primeiro grupo do núcleo/semântica AWS: **15 aprovados/5,54s**, incluindo
+  referência independente da lógica estável, 1.260 combinações de campos,
+  mil substituições/exclusões e atualização autoritativa SQLite/PostgreSQL.
+  XML `/tmp/raijin-batch-diagnostics-kernel.xml`. Cinco cenários adicionais de
+  fronteira de truncamento foram acrescentados depois e estão na regressão
+  ampliada, não presumidos incluídos nos quinze.
+- Ainda não há captura de `restore_object_results`, página derivada de motivos,
+  histórico paginado/publicação integral do relatório ou promoção desse leitor.
+  O fold legado continua pesado e **não** deve ser usado como fallback HTTP
+  do futuro leitor. Próxima etapa: captura transacional e compensação por
+  identidade, índices de motivos/amostras e geração/coverage sob os mesmos
+  limites do Root, seguida de comparação/driver e migração do documento todo.
+- Cadência continua por trabalho ativo: referência preservada do último informe
+  em `76383`, próxima em aproximadamente `81783` segundos da tarefa. Nesta
+  retomada, observados `79069` segundos em `2026-12-03T17:29:00Z`; não contar
+  pausas nem atendimento do hotfix como avanço percentual do plano. Estimativa
+  global anterior (73%, baixa confiança) não foi reavaliada como conclusão.
+- Fechamento focado do núcleo atual e UX de saúde: **33 aprovados/28,15s**,
+  nenhum ignorado, quatro avisos preexistentes; inclui as cinco fronteiras de
+  mensagem, o card sem limite, DOM/foco e inicialização real da console.
+  `/tmp/raijin-batch-kernel-and-health-browser.xml`. Sobrepõe-se ao grupo de
+  quinze, não somar. Sintaxe: 21 scripts inline e assets próprios aprovados.
+  Regressão ampliada desta retomada em execução, com XML de destino
+  `/tmp/raijin-feature-resume-compatibility.xml`; não presumir resultado antes
+  de verificar a conclusão do processo.

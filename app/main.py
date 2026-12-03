@@ -64,6 +64,7 @@ from app.cloud_backends import backend_for
 from app.closure_report import build_artifacts, canonical_json, safe_filename, sha256
 from app.duration_format import format_duration
 from app.throughput import capped_mbps, planning_mbps, minimum_transfer_seconds
+from app.restore_diagnostics import ACCEPTED_EQUIVALENT_ERROR_CODES, fold as fold_restore_diagnostics
 from app.oci_iam_preflight import build_iam_preflight
 from app.oci_runtime import (
     object_storage_client as build_oci_object_storage_client,
@@ -1020,7 +1021,7 @@ class WaveRecoverySnapshot(Base):
 
 
 class RestoreAttempt(Base):
-    """Immutable evidence for one S3 Batch Operations restore submission."""
+    """Durable submission identity; polling/report fields are updated in place."""
     __tablename__ = "restore_attempts"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -1047,7 +1048,7 @@ class RestoreAttempt(Base):
 
 
 class RestoreObjectResult(Base):
-    """Per-object outcome imported from the S3 Batch completion report."""
+    """Mutable per-object outcome: PENDING can be corrected by report import."""
     __tablename__ = "restore_object_results"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -1066,56 +1067,21 @@ class RestoreObjectResult(Base):
 # the desired operational state already exists: a restore request is active
 # for that object. Preserve the raw AWS result, but treat this code as
 # accepted-equivalent when deciding whether availability polling may proceed.
-RESTORE_ACCEPTED_EQUIVALENT_ERROR_CODES = frozenset({"RestoreAlreadyInProgress"})
+RESTORE_ACCEPTED_EQUIVALENT_ERROR_CODES = ACCEPTED_EQUIVALENT_ERROR_CODES
 
 
 def restore_result_diagnostics(session: Session, attempt_id: int) -> dict:
-    """Aggregate immutable per-object Batch evidence into an operator diagnosis."""
+    """Aggregate authoritative, mutable per-object Batch evidence for live decisions."""
     rows = session.execute(
         select(RestoreObjectResult, ObjectRecord.object_key)
         .join(ObjectRecord, ObjectRecord.id == RestoreObjectResult.object_id)
         .where(RestoreObjectResult.attempt_id == attempt_id)
         .order_by(RestoreObjectResult.id)
     ).all()
-    raw_succeeded = accepted_equivalent = unexpected_failed = pending = 0
-    grouped: dict[tuple[str, int | None, str], dict] = {}
-    for result, object_key in rows:
-        status = (result.task_status or "PENDING").upper()
-        code = result.error_code or ("PENDING_EVIDENCE" if status == "PENDING" else "UNKNOWN")
-        if status == "SUCCEEDED":
-            raw_succeeded += 1
-            continue
-        if status == "PENDING":
-            pending += 1
-        elif code in RESTORE_ACCEPTED_EQUIVALENT_ERROR_CODES:
-            accepted_equivalent += 1
-        else:
-            unexpected_failed += 1
-        message = (result.error_message or "No detail returned by AWS").split(" (Service:", 1)[0][:500]
-        key = (code, result.http_status, message)
-        reason = grouped.setdefault(key, {"code": code, "http_status": result.http_status,
-                                          "message": message, "count": 0, "sample_keys": []})
-        reason["count"] += 1
-        if len(reason["sample_keys"]) < 3:
-            reason["sample_keys"].append(object_key)
-    reasons = sorted(grouped.values(), key=lambda item: (-item["count"], item["code"]))
-    effective_accepted = raw_succeeded + accepted_equivalent
-    action_required = bool(unexpected_failed or pending)
-    if action_required:
-        leading = reasons[0] if reasons else {"code": "UNKNOWN", "count": unexpected_failed + pending}
-        summary = f"{leading['count']} object(s) reported {leading['code']}"
-        recommendation = "Review the AWS reason below, correct the cause, then reprocess only this wave."
-    elif accepted_equivalent:
-        summary = (f"{accepted_equivalent} object(s) were already being restored; AWS returned "
-                   "RestoreAlreadyInProgress and no duplicate restore is required")
-        recommendation = "Continue availability polling; do not submit another restore job."
-    else:
-        summary = "All object restore requests were accepted by AWS"
-        recommendation = "Continue availability polling."
-    return {"raw_succeeded": raw_succeeded, "accepted_equivalent": accepted_equivalent,
-            "effective_accepted": effective_accepted, "unexpected_failed": unexpected_failed,
-            "pending_evidence": pending, "action_required": action_required,
-            "summary": summary, "recommended_action": recommendation, "reasons": reasons}
+    return fold_restore_diagnostics(({
+        'task_status': result.task_status, 'error_code': result.error_code,
+        'http_status': result.http_status, 'error_message': result.error_message,
+    }, object_key) for result, object_key in rows)
 
 
 class Task(Base):

@@ -116,6 +116,24 @@ def test_forecast_preserves_cross_ownership_raw_expiry_and_wave_level_checkpoint
     assert data["restore_expiry"]["waves"][0]["severity"] == "EXPIRED"
 
 
+@pytest.mark.parametrize('live_rate', [0, 2500])
+def test_unlimited_forecast_projection_matches_legacy_and_remains_read_only(fixture, monkeypatch, live_rate):
+    engine, factory, _project, source = fixture
+    at = freeze(monkeypatch)
+    with factory() as session:
+        session.get(main.RuntimeSettings, 1).max_throughput_mbps = 0
+        active = wave(session, source)
+        session.add(main.ObjectRecord(source_id=source, wave_id=active.id, object_key='uncapped',
+            size_bytes=1_000_000_000, state='TRANSFERRING', transfer_rate_mbps=live_rate,
+            transfer_progress_at=at, restore_expires_at=at+timedelta(hours=2)))
+        session.commit()
+    settle(engine)
+    result = compare(engine, factory, at)
+    forecast = result['planning']['global_lane_forecast']
+    assert forecast['rate_mbps'] == (live_rate or 1100)
+    assert forecast['basis'] == ('ACTIVE_AGGREGATE_SNAPSHOT' if live_rate else 'UNCAPPED_COLD_START_ESTIMATE')
+
+
 def test_clock_transitions_at_handoff_expiry_and_strict_submission_deadline_without_browser(fixture, monkeypatch):
     engine, factory, _project, source = fixture
     at = rm.now()

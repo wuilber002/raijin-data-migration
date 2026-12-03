@@ -255,6 +255,10 @@ def test_candidate_failure_keeps_active_commit_and_records_only_sanitized_diagno
             raise RuntimeError('secret SQL or object key must not persist')
         return original(connection, work)
     with monkeypatch.context() as patch:
+        # This test injects a candidate fault, not a wall-clock overrun. Under
+        # a loaded full suite the active lane may legitimately use the whole
+        # two-second unit, leaving no candidate attempt to fail that turn.
+        patch.setattr(rm.time, 'monotonic', lambda: 0.0)
         patch.setattr(rm, '_payloads', fail)
         result = rm.consume(db, batch_size=8)
     assert result['rebuild_failed_attempt_budget'] > 0
@@ -275,6 +279,36 @@ def test_candidate_failure_keeps_active_commit_and_records_only_sanitized_diagno
     assert not result.get('rebuild_lanes')
     with db.connect() as connection:
         assert rm.read_snapshot(connection, 'source', 1)['payload']['totals']['objects'] == 2
+
+
+def test_exhausted_active_deadline_defers_candidate_without_fabricating_failure(db, monkeypatch):
+    requested = rebuild.request(db)
+    prepare(db)
+    with db.begin() as connection:
+        obj(connection)
+    clock, exhausted, attempted = [0.0], [False], []
+    original = rm._payloads
+    def payloads(connection, work):
+        attempted.append(context.slot())
+        result = original(connection, work)
+        if context.slot() == 1 and not exhausted[0]:
+            clock[0], exhausted[0] = 3.0, True
+        return result
+    with monkeypatch.context() as patch:
+        patch.setattr(rm.time, 'monotonic', lambda: clock[0])
+        patch.setattr(rm, '_payloads', payloads)
+        result = rm.consume(db, batch_size=8, budget_seconds=2)
+        assert attempted == [1]
+        assert result['rebuild_failed_attempt_budget'] == 0
+        assert set(result['rebuild_lanes']) == {'active'}
+        with db.connect() as connection:
+            assert rm.read_snapshot(connection, 'source', 1)['payload']['totals']['objects'] == 1
+            assert rebuild.current(connection)['error_code'] is None
+            assert connection.execute(select(rm.changes).where(
+                rm.changes.c.tenant_id == requested['candidate_tenant'])).first() is not None
+        clock[0] = 0.0
+        rm.consume(db, batch_size=8, budget_seconds=2)
+        assert 2 in attempted
 
 
 def test_one_entity_scheduler_gives_both_lanes_a_turn(db):
