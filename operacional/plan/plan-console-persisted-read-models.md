@@ -2210,3 +2210,70 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   precisam invalidação durável/paginada, não um fan-out ilimitado no trigger.
   Provar isso em PostgreSQL com volume fora do piloto, além dos gates de
   resultado mutável e limpeza já registrados.
+
+### 03/12/2026 — captura física e recuperação limitada dos resultados Batch
+
+- Preparadas as primitivas `console_batch_capture.py` e
+  `console_batch_recovery.py`. Continuam privadas/inativas: nenhum endpoint,
+  startup, migração ou lane do Root as chama. Schema 48 mantido; não habilitar
+  o trigger manualmente antes dos gates de consumidor/lifecycle abaixo.
+- Captura usa predicados físicos constantes da coorte e inbox canônica. Para
+  source externa/desconhecida, um aviso por tentativa coalesce a carga, sem
+  enfileirar todos os resultados. Esse custo de metadados não é zero: ele
+  preserva commits de transações antigas que ainda enxergam o dono anterior.
+  Não confiar em `source_id` da outbox como prova da cobertura atual.
+- SQL dos pais gera um aviso para ownership/identidade/delete, sem fan-out;
+  DescribeJob ordinário não pede replay. Integração futura deve aproveitar
+  os triggers já protegidos do Root, não instalar outro writer autônomo.
+- Jobs duráveis fazem passagem por resultado atual e por referência aplicada;
+  a segunda encontra exclusões e saídas do dono. Donos externos sem referências
+  terminam por consultas pontuais; com referências não percorrem resultados
+  externos. Páginas de até 512 unidades, EOF cobrado, alternância e deadline.
+  Um teto de ID finito e duas versões de solicitação evitam reinício infinito
+  sob tráfego. Cursor e trabalho emitido têm o mesmo rollback.
+- Bootstrap descobre waves por source/ID na coorte ou PK em ALL e agenda os
+  mesmos jobs, sem ler globalmente resultados. Preparação é idempotente;
+  futura expansão deve resetar explicitamente esse checkpoint. Término da
+  descoberta não comprova aplicação dos resultados nem prontidão do relatório.
+- Índices compostos do domínio são pré-requisitos explícitos, não construídos
+  pelo tick. Validação rejeita índice parcial/INCLUDE inadequado ou não B-tree. A futura
+  migração deve aprovar/instalar os seeks de resultado por tentativa/ID,
+  tentativa por wave/ID e wave por source/ID antes de habilitar captura.
+- Evidência inicial concluída de captura/núcleo/namespace/coorte:
+  **84 aprovados, 7 ignorados, 125,10s**, quatro avisos preexistentes;
+  `/tmp/raijin-batch-capture-scopes-regression.xml`. Os ignorados são variantes
+  SQLite de sete invariantes PostgreSQL efetivamente executadas/aprovadas.
+  Não inclui as primitivas de recuperação/bootstrap acrescentadas depois.
+- Recuperação antes do bootstrap: **26 aprovados/44,38s**, sem ignorados,
+  `/tmp/raijin-batch-owner-recovery-fixtures-fixed.xml`. Com candidata e replay
+  de insert/delete tardios: **30 aprovados, 2 ignorados, 53,05s**,
+  `/tmp/raijin-batch-owner-recovery-candidate-late.xml`; os dois são variantes
+  SQLite dos casos RR PostgreSQL. Grupos sobrepostos, não somar.
+- As primeiras rodadas encontraram fixtures inválidas de FK/source, corrigidas
+  sem relaxar os gates. Uma checagem posterior confundiu inspeção de catálogo
+  de índice com leitura de linhas; foi ajustada para proibir o SELECT de
+  resultados e permitir a inspeção explícita do catálogo. A rodada conjunta
+  abaixo verifica o resultado após esse ajuste, incluindo bootstrap e EXPLAIN.
+- Rodada conjunta concluída: **88 aprovados, 10 ignorados, 131,46s**, quatro
+  avisos preexistentes; `/tmp/raijin-batch-capture-recovery-bootstrap-indexes.xml`.
+  Inclui captura, recuperação, bootstrap e núcleo diagnóstico. Os dez ignorados
+  são variantes SQLite de testes exclusivos de PostgreSQL, todos executados
+  nesse provedor. EXPLAIN natural em transação READ ONLY, com dez mil linhas
+  fora do dono: seeks de página/teto/EOF e bootstrap sem Seq Scan/Sort/Aggregate,
+  sem descarte amplo e com buffers limitados. Não cobre a integração ao Root
+  nem representa a regressão integral/F5; grupos anteriores se sobrepõem.
+- Fechamento com contratos existentes de namespace/coorte: **125 aprovados,
+  10 ignorados, 214,13s**, quatro avisos preexistentes;
+  `/tmp/raijin-batch-capture-recovery-final.xml`. A fixture do projeto agora
+  congela ambas as sources antes da instalação, sem alterar a coorte no teste.
+  Ajuste final para rejeitar também BRIN/INCLUDE/parciais: **6 aprovados/7,87s**,
+  38 não selecionados, nenhum ignorado;
+  `/tmp/raijin-batch-index-preflight-final.xml`. Esse ajuste posterior não foi
+  presumido incluído nos 125; os grupos se sobrepõem, não somar.
+- Próxima integração: codec de resultado com dono atual e texto limitado,
+  compensação ledger/células/referências na mesma transação, comandos de aviso
+  no consumidor/espelhamento da candidata, bootstrap/expansão, reserva de
+  orçamento e readiness completo. Acrescentar nova política V10 de GC e
+  registro/migração próprios, preservando o contrato V9; só então instalar a
+  captura no Root. Motivos/amostras, históricos paginados e composição integral
+  do relatório continuam pendentes. Não iniciar CSV/cron/PAR nem promover main.

@@ -1,0 +1,304 @@
+"""Bounded owner reconciliation for Batch results, staged for Root integration.
+
+These are transaction primitives, not another writer/scheduler. Root must own
+admission, the namespace and the shared entity/deadline budget. Nothing calls
+this module from migrations, capture activation or HTTP yet. Both raw and
+applied-reference passes are necessary: raw rows find late inserts, references
+find deletions/moves that no longer exist under the original owner.
+"""
+
+from datetime import timedelta
+import time
+
+from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, MetaData, String,
+    Table, delete, inspect, select, update)
+
+from app import console_batch_capture as capture
+
+MAX_PAGE = 512
+metadata = MetaData()
+references = Table('console_batch_result_references', metadata,
+    Column('tenant_id', String(64), primary_key=True),
+    Column('result_id', BigInteger, primary_key=True),
+    Column('attempt_id', BigInteger, nullable=False),
+    Column('wave_id', BigInteger, nullable=False),
+    Column('source_id', BigInteger, nullable=False),
+    Index('ix_console_batch_ref_attempt', 'tenant_id', 'attempt_id', 'result_id'),
+    Index('ix_console_batch_ref_wave', 'tenant_id', 'wave_id', 'result_id'))
+jobs = Table('console_batch_owner_jobs', metadata,
+    Column('tenant_id', String(64), primary_key=True),
+    Column('owner_type', String(16), primary_key=True),
+    Column('owner_id', BigInteger, primary_key=True),
+    Column('requested_version', BigInteger, nullable=False),
+    Column('processing_version', BigInteger, nullable=False),
+    Column('phase', String(16), nullable=False),
+    Column('cursor_id', BigInteger, nullable=False),
+    Column('ceiling_id', BigInteger),
+    Column('queued_at', DateTime(timezone=True), nullable=False),
+    Column('last_served_at', DateTime(timezone=True), nullable=False),
+    Index('ix_console_batch_owner_turn', 'tenant_id', 'last_served_at', 'owner_type', 'owner_id'))
+bootstrap = Table('console_batch_owner_bootstrap', metadata,
+    Column('tenant_id', String(64), primary_key=True),
+    Column('source_cursor', BigInteger, nullable=False),
+    Column('cursor_id', BigInteger, nullable=False),
+    Column('ceiling_id', BigInteger),
+    Column('enumerated', Boolean, nullable=False))
+
+
+def _complete_index(index, prefix):
+    return (index['column_names'][:len(prefix)] == prefix
+        and not set(prefix) & set(index.get('include_columns') or ())
+        and index.get('dialect_options', {}).get('postgresql_using', 'btree') == 'btree'
+        and not any(key.endswith('_where') and value is not None
+                    for key, value in index.get('dialect_options', {}).items()))
+
+
+def validate_indexes(connection):
+    """Do not silently scan history, or build a domain index during a tick."""
+    for name, prefix in (('restore_object_results', ['attempt_id', 'id']),
+                         ('restore_attempts', ['wave_id', 'id'])):
+        if not any(_complete_index(index, prefix)
+                   for index in inspect(connection).get_indexes(name)):
+            raise ValueError(f'Batch recovery requires an approved {name} owner/ID index')
+
+
+def _owned(connection, current):
+    from app import console_read_models as rm
+    actual = rm.state(connection)
+    if (current['tenant_id'] != actual['tenant_id'] or not actual['capture_enabled']
+            or actual['state'] not in {'BUILDING', 'SHADOW'}):
+        raise ValueError('Batch recovery namespace is not writable')
+    return actual['tenant_id']
+
+
+def _identity(value):
+    if type(value) is not int or not 0 < value < 2**63:
+        raise ValueError('Invalid Batch owner/result identity')
+    return value
+
+
+def _page(identities):
+    values = list(identities)
+    if len(values) > MAX_PAGE or values != sorted(set(values)):
+        raise ValueError('Invalid bounded Batch reference page')
+    for value in values:
+        _identity(value)
+    return values
+
+
+def _key(tenant, kind, identity):
+    return (jobs.c.tenant_id == tenant, jobs.c.owner_type == kind, jobs.c.owner_id == identity)
+
+
+def replace_references(connection, current, identities, packets):
+    """Root must call this with the same resolved packets as its ledger replacement.
+
+    Missing/outside packets remove applied references. This is not a domain
+    membership decision: packets must already be resolved from current parents,
+    never from the possibly stale source hint in the producer inbox.
+    """
+    from app import console_read_models as rm, console_read_scope as scopes
+    tenant, identities = _owned(connection, current), _page(identities)
+    if not set(packets) <= set(identities):
+        raise ValueError('Batch reference was not selected by this page')
+    rows = []
+    for identity, packet in packets.items():
+        _identity(identity)
+        if set(packet) != {'attempt_id', 'wave_id', 'source_id'}:
+            raise ValueError('Invalid Batch reference packet')
+        for value in packet.values():
+            _identity(value)
+        if not scopes.source_allowed(connection, packet['source_id']):
+            raise ValueError('Batch reference outside the frozen source cohort')
+        rows.append(dict(tenant_id=tenant, result_id=identity, **packet))
+    if rows:
+        rm._upsert(connection, references, rows, ('tenant_id', 'result_id'),
+            ('attempt_id', 'wave_id', 'source_id'), bulk_parameters=True)
+    removed = set(identities)-set(packets)
+    if removed:
+        connection.execute(delete(references).where(references.c.tenant_id == tenant,
+            references.c.result_id.in_(sorted(removed))))
+
+
+def _selected(connection, kind, identity):
+    from app import main, console_read_scope as scopes
+    wave, attempt = main.Wave.__table__, main.RestoreAttempt.__table__
+    query = (select(wave.c.source_id).select_from(attempt.join(wave, wave.c.id == attempt.c.wave_id))
+             .where(attempt.c.id == identity)) if kind == 'attempt' else select(wave.c.source_id).where(wave.c.id == identity)
+    source = connection.scalar(query)
+    return source is not None and scopes.source_allowed(connection, source)
+
+
+def request(connection, current, kind, identity, at):
+    """Coalesce invalidations without resetting a live cursor under traffic."""
+    tenant = _owned(connection, current)
+    if kind not in {'attempt', 'wave'}:
+        raise ValueError('Unknown Batch recovery owner')
+    _identity(identity)
+    selected = _selected(connection, kind, identity)
+    if not selected and connection.execute(select(references.c.result_id).where(
+            references.c.tenant_id == tenant, references.c[kind+'_id'] == identity).limit(1)).first() is None:
+        # One indexed owner lookup plus one derived existence probe, no raw
+        # result enumeration for an outside-pilot attempt/wave.
+        return 0
+    if connection.dialect.name == 'postgresql':
+        from sqlalchemy.dialects.postgresql import insert
+    elif connection.dialect.name == 'sqlite':
+        from sqlalchemy.dialects.sqlite import insert
+    else:
+        raise ValueError('Unsupported Batch recovery database')
+    statement = insert(jobs).values(tenant_id=tenant, owner_type=kind, owner_id=identity,
+        requested_version=1, processing_version=1, phase='domain' if selected else 'derived',
+        cursor_id=0, ceiling_id=None, queued_at=at, last_served_at=at)
+    connection.execute(statement.on_conflict_do_update(index_elements=['tenant_id', 'owner_type', 'owner_id'],
+        set_={'requested_version': jobs.c.requested_version+1}))
+    return 1
+
+
+def has_jobs(connection, current):
+    tenant = _owned(connection, current)
+    return connection.execute(select(jobs.c.owner_id).where(jobs.c.tenant_id == tenant).limit(1)).first() is not None
+
+
+def prepare_bootstrap(connection, current):
+    """Metadata only; no implicit reset, enumeration or domain index creation.
+
+    Root expansion must explicitly reset this namespace's bootstrap alongside
+    its other frozen-cohort cursors. A replacement gets a fresh namespace.
+    """
+    from app import console_read_scope as scopes
+    tenant = _owned(connection, current)
+    validate_indexes(connection)
+    if scopes.configuration(connection)['source_ids'] is not None and not any(
+            _complete_index(index, ['source_id', 'id']) for index in inspect(connection).get_indexes('waves')):
+        raise ValueError('Batch bootstrap requires an approved waves source/ID index')
+    if connection.dialect.name == 'postgresql':
+        from sqlalchemy.dialects.postgresql import insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert
+    connection.execute(insert(bootstrap).values(tenant_id=tenant, source_cursor=0, cursor_id=0,
+        ceiling_id=None, enumerated=False).on_conflict_do_nothing(index_elements=['tenant_id']))
+
+
+def advance_bootstrap(connection, current, at, limit, *, deadline):
+    """Discover selected wave owners, never globally enumerate Batch results.
+
+    Finishing this cursor means only that owner discovery ended. Its queued
+    jobs and emitted changes still have to drain before Root can prove coverage.
+    """
+    if type(limit) is not int or not 0 <= limit <= MAX_PAGE:
+        raise ValueError('Invalid Batch bootstrap budget')
+    if not limit or time.monotonic() >= deadline:
+        return 0
+    from app import main, console_read_scope as scopes
+    tenant = _owned(connection, current)
+    row = connection.execute(select(bootstrap).where(bootstrap.c.tenant_id == tenant).with_for_update()).mappings().first()
+    if row is None:
+        raise ValueError('Batch bootstrap was not explicitly prepared')
+    if row['enumerated']:
+        return 0
+    cohort = scopes.configuration(connection)['source_ids']
+    source = next((identity for identity in sorted(cohort) if identity >= row['source_cursor']), None) if cohort is not None else None
+    if cohort is not None and source is None:
+        connection.execute(update(bootstrap).where(bootstrap.c.tenant_id == tenant).values(enumerated=True))
+        return 1
+    wave = main.Wave.__table__
+    query = select(wave.c.id)
+    if cohort is not None:
+        query = query.where(wave.c.source_id == source)
+    ceiling = row['ceiling_id']
+    if ceiling is None:
+        ceiling = connection.scalar(query.order_by(wave.c.id.desc()).limit(1)) or 0
+    page = list(connection.scalars(query.where(wave.c.id > row['cursor_id'], wave.c.id <= ceiling)
+        .order_by(wave.c.id).limit(limit)))
+    finished = len(page) < limit or bool(page and page[-1] == ceiling)
+    processed = []
+    for identity in page:
+        if time.monotonic() >= deadline:
+            finished = False
+            break
+        request(connection, current, 'wave', identity, at)
+        processed.append(identity)
+    values = dict(source_cursor=source or 0, cursor_id=processed[-1] if processed else row['cursor_id'], ceiling_id=ceiling)
+    if finished:
+        following = next((identity for identity in sorted(cohort) if identity > source), None) if cohort is not None else None
+        values.update(enumerated=following is None, source_cursor=following or source or 0, cursor_id=0, ceiling_id=None)
+    connection.execute(update(bootstrap).where(bootstrap.c.tenant_id == tenant).values(**values))
+    return max(1, len(processed))
+
+
+def _query(tenant, job):
+    from app import main
+    kind, identity = job['owner_type'], job['owner_id']
+    if job['phase'] == 'derived':
+        return select(references.c.result_id.label('identity')).where(
+            references.c.tenant_id == tenant, references.c[kind+'_id'] == identity), references.c.result_id
+    table, parent = ((main.RestoreObjectResult.__table__, 'attempt_id') if kind == 'attempt'
+                     else (main.RestoreAttempt.__table__, 'wave_id'))
+    return select(table.c.id.label('identity')).where(table.c[parent] == identity), table.c.id
+
+
+def _enqueue_results(connection, tenant, identities, at):
+    from app import console_read_models as rm
+    if identities:
+        rm._upsert(connection, rm.changes, [dict(tenant_id=tenant, entity_type=capture.RESULTS,
+            entity_id=identity, bootstrap=False, queued_at=at, changed_at=at) for identity in identities],
+            ('tenant_id', 'entity_type', 'entity_id'), ('changed_at',), bulk_parameters=True)
+
+
+def advance(connection, current, at, limit, *, deadline):
+    """One fair page, including empty/EOF work, under Root's shared budget.
+
+    A finite indexed ceiling prevents a busy result tail from postponing the
+    derived deletion pass forever. New invalidations request another complete
+    pass, but never reset the in-flight cursor. Jobs and emitted work commit or
+    roll back together. A completed job is NOT a public readiness certificate:
+    Root must also drain the emitted result changes and verify all other gates.
+    """
+    if type(limit) is not int or limit < 0 or limit > MAX_PAGE:
+        raise ValueError('Invalid Batch recovery budget')
+    if not limit or time.monotonic() >= deadline:
+        return 0
+    from app import console_read_facts as facts
+    tenant = _owned(connection, current)
+    job = connection.execute(select(jobs).where(jobs.c.tenant_id == tenant)
+        .order_by(jobs.c.last_served_at, jobs.c.owner_type, jobs.c.owner_id).limit(1)
+        .with_for_update()).mappings().first()
+    if job is None:
+        return 0
+    job = dict(job)
+    if (job['owner_type'] not in {'attempt', 'wave'} or job['phase'] not in {'domain', 'derived'}
+            or job['cursor_id'] < 0 or job['ceiling_id'] is not None and job['ceiling_id'] < job['cursor_id']
+            or not 0 < job['processing_version'] <= job['requested_version']):
+        raise ValueError('Invalid Batch owner checkpoint')
+    if job['phase'] == 'domain' and not _selected(connection, job['owner_type'], job['owner_id']):
+        job.update(phase='derived', cursor_id=0, ceiling_id=None)
+    query, identity = _query(tenant, job)
+    if job['ceiling_id'] is None:
+        job['ceiling_id'] = connection.scalar(query.order_by(identity.desc()).limit(1)) or 0
+    page = list(connection.scalars(query.where(identity > job['cursor_id'], identity <= job['ceiling_id'])
+        .order_by(identity).limit(limit)))
+    finished = len(page) < limit or bool(page and page[-1] == job['ceiling_id'])
+    if job['phase'] == 'domain' and job['owner_type'] == 'wave':
+        requested = []
+        for attempt_id in page:
+            if time.monotonic() >= deadline:
+                finished = False
+                break
+            request(connection, current, 'attempt', attempt_id, at)
+            requested.append(attempt_id)
+        page = requested
+    else:
+        _enqueue_results(connection, tenant, page, at)
+    key = _key(tenant, job['owner_type'], job['owner_id'])
+    values = dict(phase=job['phase'], cursor_id=page[-1] if page else job['cursor_id'], ceiling_id=job['ceiling_id'],
+        last_served_at=max(facts.timestamp(at), facts.timestamp(job['last_served_at'])+timedelta(microseconds=1)))
+    if finished and job['phase'] == 'domain':
+        values.update(phase='derived', cursor_id=0, ceiling_id=None)
+    elif finished:
+        if job['requested_version'] == job['processing_version']:
+            connection.execute(delete(jobs).where(*key))
+            return max(1, len(page))
+        values.update(phase='domain', cursor_id=0, ceiling_id=None, processing_version=job['requested_version'])
+    connection.execute(update(jobs).where(*key).values(**values))
+    return max(1, len(page))

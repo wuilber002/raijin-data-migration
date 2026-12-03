@@ -2185,6 +2185,72 @@ históricos paginados sem perda de acesso, publicação/comparação do document
 integral e ativação explícita. Não usar o fold autoritativo como fallback de GET,
 recontar em DescribeJob ou esconder motivos para apresentar a migração pronta.
 
+### Captura e recuperação Batch preparadas, ainda não ativadas
+
+`console_batch_capture` fornece o SQL físico e `console_batch_recovery` fornece
+as transações de descoberta/reconciliação. São primitivas privadas em preparação:
+o Root, as migrações e os endpoints **não as instalam nem chamam**. O schema
+continua na versão 48; os tipos de resultados/avisos ainda não são aceitos pelo
+consumidor normal. Não executar `install_results` numa instalação operacional.
+
+No piloto, o trigger resolve tentativa→wave→source para os resultados da coorte
+e enfileira apenas suas identidades. Para um dono externo/desconhecido, mantém
+um aviso coalescido por tentativa, sem enfileirar cada resultado externo. Isso
+não é custo zero de escrita: há verificação do dono e upsert de metadados,
+necessários para não perder commits de um writer com snapshot anterior a uma
+mudança do pai. Sem esse aviso, uma inserção ou exclusão tardia abaixo de um
+cursor já concluído ficaria invisível. ALL não faz essa consulta transitiva no
+trigger. OFF no PostgreSQL desabilita fisicamente o trigger.
+
+A source gravada na outbox é uma pista, não uma prova de cobertura. O consumidor
+deve resolver os pais atuais por PKs, aplicar a coorte e compensar o pacote
+anterior. O inbox produtor continua com identidade canônica após troca de
+namespace. O contexto de candidata não pode alterar os triggers físicos.
+
+Mudanças de dono/identidade e exclusões de wave/tentativa geram um aviso, não
+um fan-out dos filhos dentro do trigger. Alterações ordinárias de DescribeJob
+não iniciam uma recontagem. Os fragmentos de pai serão incorporados ao corpo
+já protegido do trigger do Root; os wrappers separados existem só nos testes.
+
+A recuperação durável usa:
+
+- Referências aplicadas indexadas por namespace/tentativa/resultado e por
+  namespace/wave/resultado. São metadados, sem chave do objeto ou erro AWS.
+- Jobs coalescidos por dono, com cursor, fase, teto finito de ID e versões de
+  solicitação/processamento. Novos avisos pedem outra passagem sem reiniciar
+  aquela em curso, evitando starvation sob tráfego.
+- Passagem no domínio para encontrar inserções e passagem nas referências
+  para encontrar exclusões/reparentamentos. Donos externos sem referência são
+  descartados com consultas pontuais; com referência usam só a passagem
+  derivada, sem percorrer o histórico externo.
+- Uma página de até 512 unidades por chamada, cobrando também EOF vazio,
+  alternância entre donos e prazo compartilhado fornecido pelo chamador.
+  Cursor, jobs descendentes e outbox emitida compartilham a transação.
+- Bootstrap por waves selecionadas, paginado por source/ID no piloto ou PK
+  de wave em ALL. Ele agenda os mesmos jobs, nunca enumera globalmente
+  `restore_object_results`. Repetir preparação preserva o checkpoint;
+  expansão de coorte deverá resetá-lo explicitamente pelo Root.
+
+Pré-requisitos de índice: `restore_object_results(attempt_id,id)`,
+`restore_attempts(wave_id,id)` e, no bootstrap limitado por source,
+`waves(source_id,id)`. Índices não B-tree, parciais ou INCLUDE sem chave de ordenação não
+substituem esses seeks. Nenhuma primitiva cria índices do domínio durante um
+tick. A futura revisão EXPAND deve instalar/aprovar os índices antes da ativação.
+
+Finalizar descoberta ou um job não significa que o relatório esteja pronto:
+a aplicação dos resultados emitidos, os avisos pendentes nas duas inboxes,
+cobertura/generation e a integridade dos contadores ainda são gates separados.
+As referências deverão ser substituídas atomicamente com o ledger/células,
+nunca usadas como autorização operacional nem alimentadas pela pista de source.
+
+Falta integrar no Root o codec limitado e as contribuições compensáveis, a
+reserva justa de orçamento entre captura/bootstrap/recuperação, o gate de
+cobertura, a expansão e o espelhamento de avisos para candidata. Também falta
+registrar as novas tabelas em uma revisão V10 da limpeza, sem redefinir V9,
+clone/validação e migração explícita. Só então ativar a captura. Índices de
+motivos/amostras, paginação dos históricos e publicação/comparação integral
+do relatório continuam pendentes; o fold operacional permanece autoritativo.
+
 Direção da próxima integração, ainda não implementada: aproveitar a outbox,
 o ledger e a compensação de células do Root para cada identidade de resultado,
 sem criar outro processo consolidador. As contribuições por tentativa podem
