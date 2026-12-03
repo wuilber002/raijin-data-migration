@@ -2200,3 +2200,18 @@ limpeza por namespace, sem redefinir o contrato V9 existente. Validar captura
 desativada/ativação, commits tardios, rollback, correção/reparent/delete,
 candidata, GC, prazo compartilhado e ausência de varredura com READ ONLY/EXPLAIN
 antes de usar os dados no relatório. O núcleo puro não substitui esses testes.
+
+O resultado Batch tem dono transitivo tentativa→wave→source. Não reutilizar o
+fallback de “metadados globais pequenos” da enumeração para esse histórico.
+Bootstrap e captura devem limitar o piloto antes de percorrer os resultados;
+filtrar só depois de enfileirar todo o ambiente não oferece esse isolamento.
+Prever cursor limitado de descoberta de tentativas, índice composto por
+tentativa/ID e invalidação durável dos filhos quando o pai muda de dono.
+Nenhum trigger pode enumerar ilimitadamente os resultados de uma tentativa.
+
+Validação da retomada em `ef5144f`: 673 testes aprovados, nenhum ignorado,
+435,68s, PostgreSQL e Chromium habilitados; quatro avisos preexistentes.
+XML `/tmp/raijin-feature-resume-compatibility.xml`. Grupo focado do núcleo/UX:
+33 aprovados/28,15s. São grupos sobrepostos, não somar. Captura/persistência do
+diagnóstico e os demais consumidores pendentes continuam fora dessa evidência;
+não apresentar o checkpoint como refatoração integral ou promoção aprovada.

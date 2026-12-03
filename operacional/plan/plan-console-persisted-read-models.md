@@ -2193,3 +2193,20 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   Regressão ampliada desta retomada em execução, com XML de destino
   `/tmp/raijin-feature-resume-compatibility.xml`; não presumir resultado antes
   de verificar a conclusão do processo.
+- Regressão ampliada concluída: **673 aprovados/435,68s**, nenhum ignorado,
+  quatro avisos preexistentes; `/tmp/raijin-feature-resume-compatibility.xml`.
+  Cobre os adaptadores de atividade/risco, reconstrução e seus deadlines,
+  núcleo Batch, semântica AWS, contratos operacionais/frontend, Chromium de
+  saúde/relatório, política de throughput e amostra de falhas do relatório.
+  Sobrepõe-se aos grupos focados. Não é a integral de todos os testes do
+  repositório, não cobre a captura Batch ainda ausente e não substitui F5.
+- Atenção para a próxima captura: `restore_object_results` não tem `source_id`
+  nem `wave_id`. O caminho genérico atual da enumeração o trataria como
+  metadado global pequeno, o que seria incorreto. Implementar dono transitivo
+  tentativa→wave→source e seeks por tentativa/ID, com cursor de descoberta de
+  donos; não enumerar milhões de resultados de sources fora do piloto.
+  O trigger também precisa respeitar o dono anterior/novo sem inserir na
+  outbox toda a carga de projetos não selecionados. Mudanças de dono no pai
+  precisam invalidação durável/paginada, não um fan-out ilimitado no trigger.
+  Provar isso em PostgreSQL com volume fora do piloto, além dos gates de
+  resultado mutável e limpeza já registrados.
