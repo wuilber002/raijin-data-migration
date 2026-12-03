@@ -2409,3 +2409,45 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   Consulta limitada às amostras persistidas; não incluiu esta refatoração.
   Retomada na feature: registrar o checkpoint 49 e avançar o driver Batch
   dentro da transação e do orçamento compartilhados do Root.
+
+### Continuação F4 — execução Batch no ciclo admitido do Root
+
+- Root agora consome bootstrap e jobs de donos em namespaces explicitamente
+  preparados. As páginas e EOF debitam o mesmo orçamento global; deadline
+  compartilhado, no máximo 512 IDs por página e alternância entre as duas lanes.
+  Um orçamento de uma entidade reserva a recuperação uma vez a cada oito
+  versões, evitando starvation sob mudanças contínuas de objetos.
+- Hints de donos não se tornam ledger/facts. Job/cursor/ack/compensação usam a
+  transação admitida pela manutenção. Espelhamento inclui resultados e hints;
+  candidata clona apenas a intenção e começa cursores próprios. Nenhum outro
+  processo/thread/connection consolidadora foi adicionado.
+- A recuperação é privada: nenhum comando de ativação foi exposto. Diagnóstico
+  limitado aos metadados e 20 donos, sempre `publication_ready=false`.
+  Checkpoint Batch bloqueia explicitamente a prova/troca com
+  `BATCH_COMPARISON_PENDING`, até existir comparação completa dessas evidências.
+- Código atual: **80 aprovados/130,30s**, nenhum ignorado,
+  `/tmp/raijin-batch-driver-frozen-root.xml`; driver (32 casos SQLite/PG), Root e
+  concorrência PostgreSQL. Não selecionado explicitamente o ensaio de 100 mil
+  objetos, cuja prova anterior não substitui uma medição atual de escala.
+  Primeira integração **151 aprovados, 12 ignorados/275,86s**,
+  `/tmp/raijin-batch-driver-postgres-integration.xml`, anterior aos últimos
+  ajustes de justiça/pendência; grupos se sobrepõem, não somar. Regressão
+  ampliada da primeira integração: **236 aprovados/635,77s**, nenhum ignorado,
+  `/tmp/raijin-batch-driver-root-lifecycle-regression.xml`; reconstrução,
+  validação, cutover, lifecycle Batch e migrações. Os 80 cobrem os ajustes
+  posteriores de driver; isso não constitui regressão integral nem aceite F5.
+- Sincronização dos hotfixes estáveis na feature: **124 aprovados, 6 ignorados,
+  257,04s**, `/tmp/raijin-feature-stable-transfer-sync.xml`; testes PostgreSQL e
+  Chromium, sem publicar a refatoração na main.
+- Não fecha F4: faltam dependências de amostras, instalação física/expansão e
+  índices online, comparação Batch, publicação integral e históricos/timeline.
+  Leitores restantes/artefatos e F5/aceite operacional permanecem no escopo.
+- Informe periódico em aproximadamente `87250` segundos: **~73%**, baixa
+  confiança; previsão técnica revista para **16–32 horas ativas**, além da
+  janela de aceite. Não aumentar o percentual pela quantidade de testes nem
+  confundir integração privada com fechamento de um leitor público.
+  Próxima referência de 90 minutos: aproximadamente `92650` segundos.
+- O gráfico global de seis horas trazido de `00daa30` já atende à restrição
+  de leitura leve: janela fixa, índice temporal, limite defensivo explícito e
+  sem reconstrução do inventário. Séries históricas por source continuam na
+  lista de consumidores a migrar; não confundir os dois endpoints.

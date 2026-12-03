@@ -57,6 +57,7 @@ from app import console_report_vectors as report_vectors
 from app import console_batch_results as batch_results
 from app import console_batch_recovery as batch_recovery
 from app import console_batch_reasons as batch_reasons
+from app import console_batch_driver as batch_driver
 
 
 LOCK_ID = 818001605
@@ -656,9 +657,13 @@ def _payloads(connection, work):
         grouped[item["entity_type"]].append(item["entity_id"])
     result = {}
     for kind, identities in grouped.items():
+        if kind in batch_driver.HINTS:
+            # Identity-only control work; no provider body, ledger packet or
+            # enumeration of a parent's complete result history in this read.
+            continue
         if kind == batch_results.capture.RESULTS:
-            # Capture/bootstrap are not registered for this staged type yet.
-            # The private adapter still shares the eventual Root packet path,
+            # Physical capture is not registered for this staged type yet.
+            # Explicitly prepared recovery shares Root's packet path,
             # with bounded parent resolution and provider text at SQL source.
             ordered = sorted(set(identities))
             for offset in range(0, len(ordered), batch_results.MAX_PAGE):
@@ -822,6 +827,9 @@ def _contributions(entity_type, payload):
 
 
 def _apply(connection, current, entity_type, identity, payload, batch=None):
+    if entity_type in batch_driver.HINTS:
+        batch_driver.request_hint(connection, current, entity_type, identity, now())
+        return set()
     if entity_type == transfer_evidence.RECEIPTS:
         if not payload:
             return set()
@@ -1255,8 +1263,9 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         _enumerate(connection, current, batch_size)
         # Reserve a share for a pending generation even under continuous
         # object traffic. Both lanes still share the same per-unit entity cap.
+        batch_pending = batch_driver.work_pending(connection, current)
         reserve = min(max(1, batch_size // 4), batch_size - 1) if (
-            current["baseline_complete"] and (inventory.pending(connection, current["tenant_id"])
+            batch_pending or current["baseline_complete"] and (inventory.pending(connection, current["tenant_id"])
                                              or not facts.ready(connection, current["tenant_id"])
                                              or panels.pending(connection, current["tenant_id"])
                                              or not membership.ready(connection, current["tenant_id"])
@@ -1280,6 +1289,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             reserve = 1
         if (batch_size == 1 and current['baseline_complete'] and int(current['version']) % 4 == 2
                 and report_vectors.work_pending(connection, current, now())):
+            reserve = 1
+        if batch_size == 1 and batch_pending and int(current['version']) % 8 == 4:
             reserve = 1
         selected = capture_namespace.fetch(connection, current, batch_size-reserve) if reserve < batch_size else []
         work = capture_namespace.compact(selected)
@@ -1330,8 +1341,15 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         inventory_processed, cost_processed, cost_publication_processed = 0, 0, 0
         cost_parent_processed = 0
         report_vector_processed = 0
+        batch_processed = 0
         cost_attempted = False
         remaining = batch_size - processed
+        if (remaining > 0 and batch_pending and int(current['version']) % 8 == 4
+                and time.monotonic()-started < budget_seconds):
+            batch_processed = batch_driver.advance(connection, current, now(), min(remaining, batch_recovery.MAX_PAGE),
+                deadline=started+budget_seconds)
+            inventory_processed += batch_processed
+            remaining -= batch_processed
         if (remaining > 0 and int(current['version']) % 4 == 2
                 and report_vectors.work_pending(connection, current, now())
                 and time.monotonic()-started < budget_seconds):
@@ -1424,11 +1442,17 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                     deadline=started+budget_seconds)
                 inventory_processed += report_vector_processed
                 remaining -= report_vector_processed
+        if (remaining > 0 and not batch_processed and batch_pending
+                and time.monotonic()-started < budget_seconds):
+            batch_processed = batch_driver.advance(connection, current, now(), min(remaining, batch_recovery.MAX_PAGE),
+                deadline=started+budget_seconds)
+            inventory_processed += batch_processed
+            remaining -= batch_processed
         version = int(current["version"]) + bool(processed or inventory_processed)
         for scope, identity in sorted(touched):
             _publish(connection, current, scope, identity, version)
         _publish_projects(connection, current, general_touched, version,
-            force=bool(inventory_processed-cost_processed-cost_publication_processed-cost_parent_processed-report_vector_processed))
+            force=bool(inventory_processed-cost_processed-cost_publication_processed-cost_parent_processed-report_vector_processed-batch_processed))
         panels.publish(connection, current, general_touched, version)
         for mode, dirty in batch["panel_scopes"].items():
             if mode is not None:
@@ -1463,6 +1487,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 'cost_parent_pending': cost_parent_driver.work_pending(connection, current, now()),
                 'report_vector_processed': report_vector_processed,
                 'report_vector_pending': report_vectors.pending(connection, current, now()),
+                'batch_recovery_processed': batch_processed,
+                'batch_recovery_pending': batch_driver.pending(connection, current),
                 "published": len(touched), "version": version}
 
 
@@ -1599,6 +1625,7 @@ def status_report(connection):
             "panel_families": sorted(panels.FAMILIES),
             "membership_bootstrap": dict(membership_checkpoint) if membership_checkpoint else None,
             "event_recovery": event_recovery.diagnostics(connection, tenant),
+            'batch_recovery': batch_driver.diagnostics(connection, current),
             "generation_rebuild": generation_rebuild.diagnostics(connection),
             "cost_quantities": cost_units.diagnostics(connection, current),
             'cost_publications': cost_publications.diagnostics(connection, current),

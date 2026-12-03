@@ -4,8 +4,8 @@ Only identity metadata enters the stable producer inbox. A scoped result
 normally queues its own identity. An outside/unknown owner queues one
 coalesced attempt hint instead: an old RR producer may see the pre-move owner,
 so filtering that write away would lose a commit below the replay frontier.
-The future admitted owner reconciler must consume these hints in bounded
-domain/derived passes before this primitive is activated by a migration.
+The admitted Root owner reconciler consumes these hints in bounded domain/derived
+passes. Object dependencies and generation comparison still block activation.
 No HTTP route, automatic activation, second writer, or cloud call is added.
 """
 

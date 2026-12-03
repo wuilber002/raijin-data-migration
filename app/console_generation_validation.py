@@ -222,6 +222,11 @@ def blocked(connection, at):
             current = rm.state(connection)
             tenant = current['tenant_id']
             prefix = 'CANDIDATE_' if private else 'ACTIVE_'
+            if rm.batch_driver.checkpoint(connection, current) is not None:
+                # Recovery completion alone cannot prove the private Batch
+                # counters/reasons equal the other generation. Keep this
+                # staged producer out of promotion until comparison is wired.
+                return prefix+'BATCH_COMPARISON_PENDING'
             if not current['capture_enabled'] or current['state'] != 'SHADOW' or not current['baseline_complete']:
                 return prefix+'BASELINE_PENDING'
             if rm.capture_namespace.pending(connection, tenant):

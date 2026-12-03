@@ -2358,3 +2358,47 @@ integrar driver e orçamento, reparo das dependências, validação/candidata e
 composição com históricos paginados. O relatório público permanece no caminho
 anterior enquanto esses gates não forem satisfeitos. Os metadados vazios, por
 si, não declaram o diagnóstico Batch pronto.
+
+### Driver Batch admitido pelo Root, ainda sem promoção pública
+
+`console_batch_driver` avança somente namespaces com checkpoint de donos
+explicitamente preparado. Migração, startup e leituras HTTP não o criam.
+Bootstrap e recuperação alternam uma página por chamada, com até 512 identidades
+e o mesmo deadline recebido do Root. O trabalho, inclusive EOF, debita o
+orçamento de entidades da unidade; não há outra thread, conexão ou escritor.
+Com orçamento de uma entidade e tráfego contínuo, uma vez a cada oito versões
+o Root reserva a unidade à recuperação pendente. Inventário, custos e demais
+lanes continuam compartilhando o limite, não recebem um segundo orçamento.
+
+Hints de tentativa/wave são controle por identidade: solicitam reconciliação,
+não viram payloads históricos no ledger/facts. Sua criação de job, cursor e ack
+compartilham a transação admitida. O inbox estável continua sendo o ponto único
+dos produtores; seu ack espelha resultados/hints para a candidata antes de
+apagar a notificação ativa. A candidata herda somente a intenção e inicia seus
+próprios cursores, sem copiar uma declaração de cobertura da geração antiga.
+Cancelamento/GC V10 já reconhecem os quatro metadados Batch.
+
+Diagnóstico é metadata-only, com no máximo 20 donos e lookahead. Expõe
+`publication_ready=false`: terminar jobs não prova captura nem equivalência.
+Pendência inclui a última página emitida ainda no inbox, não apenas jobs.
+Diagnóstico permanece consultável em transação READ ONLY, inclusive OFF ou
+SUSPENDED; a proibição de escrever não impede observar o backlog preservado.
+Enquanto comparação privada Batch não estiver implementada, a presença deste
+checkpoint bloqueia explicitamente a prova/troca de geração com
+`BATCH_COMPARISON_PENDING`. O produtor ainda não é exposto por CLI/API. Não
+habilitar triggers ou promover leitores usando apenas este checkpoint.
+Continuam necessários reparo de chaves de amostras, preparo online dos índices
+operacionais, integração física/expansão, comparação completa e composição do
+DTO público com históricos paginados. Nenhuma ativação de VM foi autorizada.
+
+Validação do código atual: **80 aprovados/130,30s**, nenhum ignorado,
+`/tmp/raijin-batch-driver-frozen-root.xml`; inclui os 32 casos de driver
+SQLite/PostgreSQL, Root e invariantes concorrentes PostgreSQL. O ensaio de
+100 mil objetos foi explicitamente não selecionado (uma variante), não
+reclassificado como prova atual. Primeira integração: **151 aprovados, 12
+ignorados/275,86s**, `/tmp/raijin-batch-driver-postgres-integration.xml`, anterior
+aos últimos ajustes de justiça/pendência; grupos sobrepostos, não somar.
+Regressão ampliada sobre a primeira integração: **236 aprovados/635,77s**, sem
+ignorados, `/tmp/raijin-batch-driver-root-lifecycle-regression.xml`; reconstrução,
+validação, cutover, lifecycle Batch e migrações. Os 80 cobrem os últimos ajustes
+de driver; não apresentar os 236 como nova regressão integral da ferramenta.

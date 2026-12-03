@@ -1,9 +1,9 @@
-"""Bounded owner reconciliation for Batch results, staged for Root integration.
+"""Bounded owner reconciliation for Root's private Batch results.
 
 These are transaction primitives, not another writer/scheduler. Root must own
 admission, the namespace and the shared entity/deadline budget. An additive
-migration installs only empty metadata; runtime recovery is not scheduled by
-Root, capture activation or HTTP yet. Both raw and
+migration installs only empty metadata; Root advances only an explicitly
+prepared owner checkpoint. No capture activation or HTTP schedules it. Both raw and
 applied-reference passes are necessary: raw rows find late inserts, references
 find deletions/moves that no longer exist under the original owner.
 """

@@ -1,7 +1,7 @@
 """Bounded Batch packets and compensable Root counters, not a public reader.
 
-The physical capture/owner driver is still staged, not enabled by Root. These
-hooks let its admitted replacement transaction use exactly the operational
+Physical capture and public reading remain staged. Explicitly prepared owner
+recovery now runs in Root. These hooks let its admitted transaction use the operational
 diagnostic kernel, without enumerating an attempt or loading provider bodies.
 """
 

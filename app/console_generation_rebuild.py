@@ -142,6 +142,7 @@ def request(engine):
         from app import console_cost_parent_validation as financial_validation
         financial_validation.clone_intent(connection, active, candidate)
         rm.report_vectors.clone_intent(connection, active, candidate)
+        rm.batch_driver.clone_intent(connection, active, candidate)
         cohort = scopes.configuration(connection)
         connection.execute(scopes.activation.insert().values(tenant_id=tenant,
             kind=cohort['kind'], identity=cohort['identity']))
@@ -176,7 +177,7 @@ def mirror(connection, active, selected, consumed):
     identities = {}
     for value in selected:
         key = value['entity_type'], value['entity_id']
-        if key in applied and key[0] in rm.ENTITY_TABLES and key[0] != evidence.RECEIPTS:
+        if key in applied and key[0] in (*rm.ENTITY_TABLES, *rm.batch_driver.KINDS) and key[0] != evidence.RECEIPTS:
             identities.setdefault(key, dict(tenant_id=row['candidate_tenant'], entity_type=key[0],
                 entity_id=key[1], bootstrap=False, queued_at=value['queued_at'], changed_at=value['changed_at'],
                 source_id=value['source_id'], previous_source_id=value['previous_source_id']))
