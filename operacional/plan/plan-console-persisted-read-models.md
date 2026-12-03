@@ -2375,3 +2375,37 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   sob orçamento compartilhado, reparo de dependências de objetos/amostras,
   clone/candidata/prova/GC V10, migração explícita, histórico/timeline e relatório
   completo. Não publicar dados sem coverage fence nem encerrar F4/F5 com isso.
+
+### Continuação F4 — instalação dos índices Batch e lifecycle V10, schema 49
+
+- Hotfixes operacionais 1/2 publicados separadamente em `main` no commit
+  `0210d2e`, base estável schema 19; nenhum insumo desta refatoração entrou
+  naquela publicação. Esta continuação permanece na branch de desenvolvimento.
+- Schema/manifest 49 instalam apenas metadados derivados vazios: referências,
+  jobs de donos, bootstrap de donos e motivos. `install` do Root reconhece os
+  metadados; registry de captura, triggers e agendamento Batch continuam fora.
+  Não criar índices de histórico operacional nem executar backfill no startup.
+- GC V10 acrescenta as quatro tabelas à allowlist. Contrato V9 preservado;
+  tradução explícita apenas de cursores reconhecidos e inacabados, mantendo
+  sua PK e deslocando o tail em quatro posições. DONE/cursores desconhecidos
+  ficam intocados. As revisões antigas não apontam implicitamente para V10.
+- Novas provas: migração SQLite/PG idempotente sem ler inventário/resultados,
+  sem ativar captura nem modificar controles ativa/candidata/histórico anterior;
+  cancelamento da candidata em páginas de duas linhas preservando a ativa;
+  rollback de página/checkpoint e limites de tradução do cursor histórico.
+- Validação encerrada sobre a implementação atual: **291 aprovados, 3 ignorados,
+  nenhum erro, 857,03s**, `/tmp/raijin-schema49-root-lifecycle-final.xml`;
+  migrações, lifecycle Batch, GC e integração Root em SQLite/PostgreSQL.
+  Os três ignorados são variantes sem aplicação àquele backend; não é aceite
+  operacional nem regressão integral. Os grupos anteriores se sobrepõem:
+  `/tmp/raijin-batch-schema49-cleanup-smoke.xml` e
+  `/tmp/raijin-batch-schema49-lifecycle-postgres.xml`, não somar suas contagens.
+- Continuam pendentes driver Root/orçamento/coverage/clone, dependências de
+  amostras, publicação integral e históricos/timeline/exportações pesadas.
+  Nenhuma ativação, operação cloud ou alteração de VM foi realizada.
+
+- Interrupção pontual encerrada: gráfico global de throughput das últimas 6h
+  publicado separadamente na `main` em `00daa30`, sobre `0210d2e`, schema 19.
+  Consulta limitada às amostras persistidas; não incluiu esta refatoração.
+  Retomada na feature: registrar o checkpoint 49 e avançar o driver Batch
+  dentro da transação e do orçamento compartilhados do Root.

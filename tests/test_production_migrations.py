@@ -580,13 +580,65 @@ def test_v48_installs_only_empty_private_vectors_and_translates_known_v8_gc_posi
         for table in vectors.metadata.tables.values():
             assert connection.execute(table.select().limit(1)).first() is None
         rows = {row['execution_id']:row for row in connection.execute(cleanup.checkpoints.select()).mappings()}
-        assert rows['report-move']['table_contract'] == cleanup.V9_TABLE_CONTRACT
-        assert rows['report-move']['table_index'] == len(cleanup.NAMESPACE_TABLES_V9) and rows['report-move']['cursor_json'] == '[7]'
+        assert rows['report-move']['table_contract'] == cleanup.TABLE_CONTRACT
+        assert rows['report-move']['table_index'] == len(cleanup.TABLES) and rows['report-move']['cursor_json'] == '[7]'
         for identity in ('report-done', 'report-unknown'):
             assert rows[identity]['table_contract'] == cleanup.V8_TABLE_CONTRACT
     assert not any(re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items|console_read_ledger|console_read_cells)\b', sql)
         or sql.lstrip().startswith(('insert into console_report_vector_', 'update console_read_control ',
             'update objects ', 'update transfer_queue_items ')) for sql in statements)
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_v49_installs_empty_batch_metadata_without_capture_or_domain_reads(backend, request):
+    from app import console_read_models as models, console_batch_capture as capture
+    from app import console_batch_recovery as owners, console_batch_reasons as reasons
+    from app import console_generation_cleanup as cleanup
+    engine = create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite' else request.getfixturevalue('pricing_postgres')
+    migrate(engine, Base.metadata)
+    with engine.begin() as connection:
+        connection.execute(models.control.update().where(models.control.c.id == 1).values(
+            capture_enabled=True, baseline_complete=True, state='SHADOW'))
+        active = dict(connection.execute(models.control.select().where(models.control.c.id == 1)).mappings().one())
+        connection.execute(models.control.insert().values(**(active | dict(id=2,
+            tenant_id='batch-migration-candidate', generation='batch-candidate',
+            state='BUILDING', baseline_complete=False))))
+        controls = list(connection.execute(models.control.select().order_by(models.control.c.id)))
+        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<49 ORDER BY version')))
+        for owner in (owners.metadata, reasons.metadata):
+            for table in reversed(owner.sorted_tables):
+                table.drop(connection)
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=49'))
+        stamp = models.now()
+        for identity, state, index, cursor in (('batch-move', 'WORKING', len(cleanup.NAMESPACE_TABLES_V9), '[7]'),
+                ('batch-done', 'DONE', len(cleanup.NAMESPACE_TABLES_V9)+3, '[]'),
+                ('batch-unknown', 'WORKING', len(cleanup.NAMESPACE_TABLES_V9)+3, '[9]')):
+            connection.execute(cleanup.checkpoints.insert().values(execution_id=identity, namespace='retired-'+identity,
+                purpose='RETIRED', state=state, table_index=index, cursor_json=cursor,
+                table_contract=cleanup.V9_TABLE_CONTRACT, not_before=stamp, created_at=stamp, updated_at=stamp))
+    statements = []
+    def record(_c, _cu, sql, *_):
+        statements.append(sql.lower())
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        assert migrate(engine, Base.metadata) == 49
+        assert migrate(engine, Base.metadata) == 49
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    with engine.connect() as connection:
+        assert list(connection.execute(models.control.select().order_by(models.control.c.id))) == controls
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<49 ORDER BY version'))) == history
+        for table in (*owners.metadata.tables.values(), reasons.groups):
+            assert connection.execute(table.select().limit(1)).first() is None
+        rows = {row['execution_id']:row for row in connection.execute(cleanup.checkpoints.select()).mappings()}
+        assert rows['batch-move']['table_contract'] == cleanup.V10_TABLE_CONTRACT
+        assert rows['batch-move']['table_index'] == len(cleanup.NAMESPACE_TABLES_V10)
+        assert rows['batch-move']['cursor_json'] == '[7]'
+        assert rows['batch-done']['table_contract'] == rows['batch-unknown']['table_contract'] == cleanup.V9_TABLE_CONTRACT
+        assert capture.RESULTS not in models.ENTITY_TABLES
+    assert not any(re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items|restore_object_results|restore_attempts|waves)\b', sql)
+        or sql.lstrip().startswith(('insert into console_batch_', 'update console_read_control ',
+            'insert into console_read_changes ', 'create trigger ', 'create or replace function ')) for sql in statements)
 
 
 def test_v17_adds_nullable_inventory_caches_without_scanning_existing_objects():

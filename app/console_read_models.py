@@ -55,6 +55,8 @@ from app import console_cost_parent_driver as cost_parent_driver
 from app import console_report_statistics as report_statistics
 from app import console_report_vectors as report_vectors
 from app import console_batch_results as batch_results
+from app import console_batch_recovery as batch_recovery
+from app import console_batch_reasons as batch_reasons
 
 
 LOCK_ID = 818001605
@@ -263,6 +265,8 @@ def install(connection, *, entities=None):
     cost_parents.metadata.create_all(connection)
     cost_parents.comparison_metadata.create_all(connection)
     report_vectors.metadata.create_all(connection)
+    batch_recovery.metadata.create_all(connection)
+    batch_reasons.metadata.create_all(connection)
     from app import console_generation_validation
     console_generation_validation.install(connection)
     connection.execute(text(

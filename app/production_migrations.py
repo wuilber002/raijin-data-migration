@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 48
+PRODUCTION_SCHEMA_VERSION = 49
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -59,6 +59,7 @@ MIGRATION_DESCRIPTIONS = {
     46: "Add bounded original-inventory financial reference checkpoints and input revisions",
     47: "Request bounded metadata-ledger upgrade for compensable report counters",
     48: "Add opt-in bounded report vector generations over the applied ledger",
+    49: "Install inactive bounded Batch result indexes and versioned namespace cleanup",
 }
 
 
@@ -761,6 +762,19 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (48, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[48], 'checksum': migration_checksum(48, MIGRATION_DESCRIPTIONS[48])})
             revision = 48
+        if revision < 49:
+            from app.console_batch_recovery import metadata as batch_owner_metadata
+            from app.console_batch_reasons import metadata as batch_reason_metadata
+            from app.console_generation_cleanup import migrate_v9_checkpoints
+            # Derived tables/indexes only. Do not install capture, enumerate
+            # results, reset baselines or create indexes on provider history.
+            batch_owner_metadata.create_all(connection)
+            batch_reason_metadata.create_all(connection)
+            migrate_v9_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (49, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[49], 'checksum': migration_checksum(49, MIGRATION_DESCRIPTIONS[49])})
+            revision = 49
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

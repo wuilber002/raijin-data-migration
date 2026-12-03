@@ -1,8 +1,9 @@
 """Bounded owner reconciliation for Batch results, staged for Root integration.
 
 These are transaction primitives, not another writer/scheduler. Root must own
-admission, the namespace and the shared entity/deadline budget. Nothing calls
-this module from migrations, capture activation or HTTP yet. Both raw and
+admission, the namespace and the shared entity/deadline budget. An additive
+migration installs only empty metadata; runtime recovery is not scheduled by
+Root, capture activation or HTTP yet. Both raw and
 applied-reference passes are necessary: raw rows find late inserts, references
 find deletions/moves that no longer exist under the original owner.
 """

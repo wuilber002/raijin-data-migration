@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 48)
+# Console: leituras persistidas (schema 49)
 
 Estado em 03/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas/custo de wave opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -2244,14 +2244,13 @@ cobertura/generation e a integridade dos contadores ainda são gates separados.
 As referências deverão ser substituídas atomicamente com o ledger/células,
 nunca usadas como autorização operacional nem alimentadas pela pista de source.
 
-Na preparação inicial faltavam codec e substituição, implementados nos hooks
-condicionais descritos abaixo. Ainda faltam a reserva justa de orçamento entre
-captura/bootstrap/recuperação, o gate de
-cobertura, a expansão e o espelhamento de avisos para candidata. Também falta
-registrar as novas tabelas em uma revisão V10 da limpeza, sem redefinir V9,
-clone/validação e migração explícita. Só então ativar a captura. Índices de
-motivos/amostras, paginação dos históricos e publicação/comparação integral
-do relatório continuam pendentes; o fold operacional permanece autoritativo.
+Codec, substituição e índices de motivos/amostras foram integrados nos hooks
+condicionais descritos abaixo. Schema 49 instala os metadados e sua limpeza V10
+sem redefinir V9. Ainda faltam reserva justa de orçamento entre captura/bootstrap/
+recuperação, cobertura, expansão, clone/espelhamento de avisos e validação da
+candidata. Só então ativar a captura. Paginação dos históricos e publicação/
+comparação integral do relatório continuam pendentes; o fold operacional
+permanece autoritativo.
 
 ### Pacotes Batch e substituição no Root, sem ativação
 
@@ -2278,22 +2277,20 @@ de pertencimento próprio, que também servirá a motivos/amostras.
 
 Isso integra a substituição privada, não a captura completa: o registry físico
 continua sem esse domínio, avisos de dono e compartilhamento de orçamento ainda
-precisam seu driver, e as novas tabelas não foram registradas no instalador/GC.
+precisam seu driver. As tabelas privadas são instaladas e coletadas desde o
+schema 49, sem que isso ative captura ou enumeração.
 O relatório público não lê essas células até o gate integral de cobertura,
 motivos, histórico paginado e geração ser implementado e validado.
 
-Direção da próxima integração, ainda não implementada: aproveitar a outbox,
-o ledger e a compensação de células do Root para cada identidade de resultado,
-sem criar outro processo consolidador. As contribuições por tentativa podem
-ficar no escopo privado global, que não dispara um snapshot de inventário por
-motivo de erro. Índices derivados próprios precisam permitir o seek dos
-primeiros resultados por tentativa/motivo e a paginação por contagem/código/
-primeira identidade sem SORT sobre todos os motivos. Não ordenar pelo hash.
-Campos de dono devem ser resolvidos por PKs limitadas de tentativa/wave, e a
-consulta do texto deve preservar o delimitador antes do corte de 500 caracteres.
+O índice de motivos abaixo reaproveita outbox, ledger e compensação do Root,
+sem outro processo consolidador. Contribuições por tentativa ficam no escopo
+privado global, sem snapshot de inventário por motivo de erro. Paginação segue
+contagem/código/primeira identidade, nunca o hash. O adapter resolve donos por
+PKs limitadas de tentativa/wave e conserva o delimitador antes do corte da
+mensagem a 500 caracteres.
 
-Essa extensão exige gate de cobertura/replay e uma nova revisão explícita da
-limpeza por namespace, sem redefinir o contrato V9 existente. Validar captura
+Essa extensão exige gate de cobertura/replay; sua revisão explícita de limpeza
+por namespace é V10, sem redefinir o contrato V9 existente. Validar captura
 desativada/ativação, commits tardios, rollback, correção/reparent/delete,
 candidata, GC, prazo compartilhado e ausência de varredura com READ ONLY/EXPLAIN
 antes de usar os dados no relatório. O núcleo puro não substitui esses testes.
@@ -2346,8 +2343,18 @@ durável dos resultados afetados: o driver futuro deverá capturar essa dependê
 inclusive se o objeto pertence a outro dono legado. Um refresh explícito no
 escritor já substitui a amostra sem alterar a contagem.
 
-As tabelas continuam privadas, fora do instalador/registry/schema/GC atual.
-`page` não é endpoint e não prova cobertura/generation fence. Antes de habilitar
-o relatório: integrar driver e orçamento, reparo das dependências, lifecycle V10,
-migração, validação/candidata e composição com históricos paginados. O relatório
-público permanece no caminho anterior enquanto esses gates não forem satisfeitos.
+Schema 49 instala as quatro tabelas derivadas vazias no instalador e registra
+a limpeza V10 por namespace. Não cria índices nas tabelas operacionais,
+triggers, jobs ou baselines Batch durante a migração; não altera captura,
+completude ou estado das gerações ativa/candidata. V9 mantém seu contrato:
+somente cursores reconhecidos e ainda não concluídos são traduzidos, movendo
+o tail por quatro posições sem alterar a PK já percorrida. Histórico DONE e
+posições desconhecidas não são reinterpretados. Limpeza de cada página e seu
+checkpoint compartilham rollback e preservam o namespace ativo/canônico.
+
+As tabelas continuam privadas e fora do registry de captura. `page` não é
+endpoint nem prova cobertura/generation fence. Antes de habilitar o relatório:
+integrar driver e orçamento, reparo das dependências, validação/candidata e
+composição com históricos paginados. O relatório público permanece no caminho
+anterior enquanto esses gates não forem satisfeitos. Os metadados vazios, por
+si, não declaram o diagnóstico Batch pronto.

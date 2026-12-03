@@ -99,6 +99,13 @@ CANONICAL_PROTECTED_V9 = CANONICAL_PROTECTED_V8
 V9_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 9, 'tables': NAMESPACE_TABLES_V9,
     'tail': TAIL_V9, 'protected': sorted(CANONICAL_PROTECTED_V9)}, sort_keys=True).encode()).hexdigest()
 TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V9, TAIL_V9, CANONICAL_PROTECTED_V9, V9_TABLE_CONTRACT
+NAMESPACE_TABLES_V10 = NAMESPACE_TABLES_V9+('console_batch_result_references',
+    'console_batch_owner_jobs', 'console_batch_owner_bootstrap', 'console_batch_reason_groups')
+TAIL_V10 = TAIL_V9
+CANONICAL_PROTECTED_V10 = CANONICAL_PROTECTED_V9
+V10_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 10, 'tables': NAMESPACE_TABLES_V10,
+    'tail': TAIL_V10, 'protected': sorted(CANONICAL_PROTECTED_V10)}, sort_keys=True).encode()).hexdigest()
+TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V10, TAIL_V10, CANONICAL_PROTECTED_V10, V10_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -136,7 +143,8 @@ def _table(name):
     for owner in (rm.metadata, rm.inventory.metadata, rm.facts.metadata, rm.scopes.metadata,
                   rm.queue_index.metadata, rm.membership.metadata, rm.event_recovery.metadata, rm.cost_units.metadata,
                   rm.cost_publications.metadata, rm.cost_parent_builds.metadata, rm.cost_frames.metadata,
-                  rm.cost_wave_frames.metadata, rm.cost_parents.metadata, rm.report_vectors.metadata):
+                  rm.cost_wave_frames.metadata, rm.cost_parents.metadata, rm.report_vectors.metadata,
+                  rm.batch_recovery.metadata, rm.batch_reasons.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -222,6 +230,24 @@ def migrate_v8_checkpoints(connection):
         checkpoints.c.table_index < old_count+len(TAIL_V8),
         (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
         .values(table_contract=V9_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+added),
+                else_=checkpoints.c.table_index)))
+
+
+def migrate_v9_checkpoints(connection):
+    """Known unfinished V9 positions keep their PK cursor; tail moves by four.
+
+    V9 remains immutable. Completed and unknown future/corrupt tail positions
+    are not reinterpreted. This is metadata only, with no namespace/domain scan.
+    """
+    context.require_active()
+    old_count = len(NAMESPACE_TABLES_V9)
+    added = len(NAMESPACE_TABLES_V10)-old_count
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract == V9_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING', 'WORKING')), checkpoints.c.table_index >= 0,
+        checkpoints.c.table_index < old_count+len(TAIL_V9),
+        (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
+        .values(table_contract=V10_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+added),
                 else_=checkpoints.c.table_index)))
 

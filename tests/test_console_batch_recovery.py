@@ -55,13 +55,15 @@ def finish(value, *, limit=2):
     raise AssertionError('Batch owner recovery did not finish')
 
 
-def test_private_recovery_is_not_created_or_activated_by_root(session):
+def test_private_recovery_metadata_is_installed_but_not_activated_by_root(session):
     engine = session.get_bind()
     with engine.begin() as connection:
         rm.install(connection)
         names = set(rm.inspect(connection).get_table_names())
-        assert recovery.jobs.name not in names and recovery.references.name not in names
-        assert reasons.groups.name not in names
+        assert {recovery.jobs.name, recovery.references.name, recovery.bootstrap.name, reasons.groups.name} <= names
+        for table in (*recovery.metadata.tables.values(), reasons.groups):
+            assert connection.execute(select(table).limit(1)).first() is None
+        assert capture.RESULTS not in rm.ENTITY_TABLES
 
 
 def test_missing_composite_domain_index_is_rejected_not_created(session):
