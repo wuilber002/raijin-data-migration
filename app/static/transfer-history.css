@@ -1,0 +1,15 @@
+.transfer-history-card {position:relative}
+.transfer-history-trigger {position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:inherit;background:transparent;cursor:pointer;z-index:1}
+.transfer-history-trigger:hover {background:rgba(56,189,248,.06)}
+.transfer-history-trigger:focus-visible {outline:2px solid #38bdf8;outline-offset:3px}
+.transfer-history-card .help,.transfer-history-card .operational-card-info {position:relative;z-index:2}
+.transfer-history-link {color:#7dd3fc;font-size:.75rem;margin-top:.4rem}
+#transfer-history-modal .modal-panel {width:min(1100px,96vw);box-sizing:border-box}
+#transfer-history-content {min-width:0;overflow:auto}
+.transfer-history-chart-wrap {overflow-x:auto;border:1px solid #475569;border-radius:6px;background:#0b1526}
+.transfer-history-chart {display:block;width:100%;min-width:600px;font-size:12px}
+.transfer-history-chart text {fill:#bac9dd}
+.transfer-history-grid {stroke:#334155;stroke-width:1}
+.transfer-history-line {fill:none;stroke:#38bdf8;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.transfer-history-dot {fill:#7dd3fc;stroke:#0b1526;stroke-width:1}
+.transfer-history-cursor {stroke:#94a3b8;stroke-width:1;stroke-dasharray:4 4}

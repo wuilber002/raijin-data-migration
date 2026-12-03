@@ -3217,4 +3217,13 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
     loadSettings=async function(){await loadOperationalSettings();validateThroughputLimit()};
   })();
 </script>
+<link rel="stylesheet" href="/static/transfer-history.css">
+<div id="transfer-history-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="transfer-history-title" onclick="if(event.target===this)closeModal('#transfer-history-modal')">
+  <div class="modal-panel wide">
+    <div class="modal-header"><h2 id="transfer-history-title">Histórico de transferência · últimas 6 horas</h2><div class="row"><button id="transfer-history-refresh" type="button" class="secondary">Atualizar</button><button type="button" class="secondary modal-close" onclick="closeModal('#transfer-history-modal')">Fechar</button></div></div>
+    <p class="hint">Taxa global observada na transferência contínua, em Mbps, a partir das amostras persistidas pelos workers (janela mínima de 20s). É uma medição diferente da taxa atual de 15s do card. Lacunas superiores a 1 minuto não são ligadas nem consideradas taxa zero. Não inclui reconstrução do inventário.</p>
+    <div id="transfer-history-content" class="report-content" aria-live="polite"></div>
+  </div>
+</div>
+<script src="/static/transfer-history.js"></script>
 </body></html>

@@ -10252,6 +10252,44 @@ def get_settings(session: Session = Depends(get_session)) -> dict:
     return settings_dict(runtime_settings(session))
 
 
+TRANSFER_HISTORY_MAX_SAMPLES = 10_000
+
+
+@app.get("/api/transfer-throughput-history")
+def transfer_throughput_history(session: Session = Depends(get_session)) -> dict:
+    """Read only the indexed, persisted shared-lane samples; never the inventory.
+
+    The writer normally emits at most one sample per 20 seconds. A defensive
+    cap also bounds abnormal/duplicate telemetry without claiming full coverage.
+    Missing samples are unknown, not evidence of an idle (zero-rate) lane.
+    """
+    end = utcnow()
+    start = end - timedelta(hours=6)
+    rows = list(session.execute(select(
+        RuntimeLaneMeasurement.observed_at,
+        RuntimeLaneMeasurement.aggregate_mbps,
+    ).where(
+        RuntimeLaneMeasurement.observed_at >= start,
+        RuntimeLaneMeasurement.observed_at <= end,
+    ).order_by(RuntimeLaneMeasurement.observed_at.desc())
+        .limit(TRANSFER_HISTORY_MAX_SAMPLES + 1)))
+    truncated = len(rows) > TRANSFER_HISTORY_MAX_SAMPLES
+    points = []
+    invalid_samples = 0
+    for at, rate in reversed(rows[:TRANSFER_HISTORY_MAX_SAMPLES]):
+        if rate is None or not math.isfinite(rate) or rate < 0:
+            invalid_samples += 1
+            continue
+        points.append({"at": utc_timestamp(at).isoformat(), "mbps": rate})
+    return {
+        "window_start": start.isoformat(), "window_end": end.isoformat(),
+        "window_seconds": 6 * 3600, "gap_seconds": 60,
+        "measurement": "PERSISTED_SHARED_LANE", "unit": "Mbps",
+        "points": points, "truncated": truncated,
+        "invalid_samples": invalid_samples,
+    }
+
+
 @app.get("/api/activity-refresh-settings")
 def get_activity_refresh_settings(session: Session = Depends(get_session)) -> dict:
     settings = runtime_settings(session)

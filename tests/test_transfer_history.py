@@ -1,0 +1,121 @@
+"""Read-only global telemetry history, isolated from inventory and projections."""
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import event, func, select, text
+
+from app import main
+from test_restored_transfer_priority import session
+
+
+NOW = datetime(2026, 12, 3, 20, tzinfo=timezone.utc)
+
+
+def sample(at, rate):
+    return main.RuntimeLaneMeasurement(observed_at=at, aggregate_mbps=rate, active_workers=5)
+
+
+def test_fixed_six_hour_window_and_read_only_indexed_query(session, monkeypatch):
+    monkeypatch.setattr(main, 'utcnow', lambda: NOW)
+    session.add_all([
+        sample(NOW - timedelta(hours=6, microseconds=1), 9999),
+        sample(NOW - timedelta(hours=6), 100),
+        sample(NOW - timedelta(seconds=20), 1500.25),
+        sample(NOW, 0),
+        sample(NOW + timedelta(microseconds=1), 9999),
+    ])
+    session.commit()
+    if session.bind.dialect.name == 'postgresql':
+        session.execute(text('SET TRANSACTION READ ONLY'))
+    statements = []
+    def record(_connection, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+    with event_listener(session.bind, record):
+        data = main.transfer_throughput_history(session)
+    assert len(statements) == 1
+    assert 'runtime_lane_measurements' in statements[0]
+    assert 'ORDER BY' in statements[0] and 'LIMIT' in statements[0]
+    assert all(name not in statements[0] for name in ('objects', 'transfer_queue_items', 'runtime_settings'))
+    assert data['window_seconds'] == 21600 and data['gap_seconds'] == 60
+    assert data['window_start'] == (NOW - timedelta(hours=6)).isoformat()
+    assert data['window_end'] == NOW.isoformat()
+    assert [p['mbps'] for p in data['points']] == [100, 1500.25, 0]
+    assert all(datetime.fromisoformat(p['at']).tzinfo is not None for p in data['points'])
+    assert not data['truncated'] and data['invalid_samples'] == 0
+    assert session.scalar(select(func.count()).select_from(main.RuntimeSettings)) == 0
+
+
+class event_listener:
+    def __init__(self, engine, callback):
+        self.engine, self.callback = engine, callback
+    def __enter__(self):
+        event.listen(self.engine, 'before_cursor_execute', self.callback)
+    def __exit__(self, *_):
+        event.remove(self.engine, 'before_cursor_execute', self.callback)
+
+
+def test_empty_history_does_not_initialize_or_reconstruct_anything(session, monkeypatch):
+    monkeypatch.setattr(main, 'utcnow', lambda: NOW)
+    result = main.transfer_throughput_history(session)
+    assert result['points'] == [] and not result['truncated']
+    assert result['measurement'] == 'PERSISTED_SHARED_LANE'
+    assert not session.new and not session.dirty and not session.deleted
+    assert session.scalar(select(func.count()).select_from(main.RuntimeSettings)) == 0
+
+
+def test_defensive_cap_is_explicit_and_keeps_newest_points(session, monkeypatch):
+    monkeypatch.setattr(main, 'utcnow', lambda: NOW)
+    monkeypatch.setattr(main, 'TRANSFER_HISTORY_MAX_SAMPLES', 3)
+    session.add_all(sample(NOW - timedelta(seconds=i * 20), i) for i in range(5))
+    session.commit()
+    data = main.transfer_throughput_history(session)
+    assert [p['mbps'] for p in data['points']] == [2, 1, 0]
+    assert data['truncated']
+
+
+def test_invalid_samples_are_not_silently_changed_to_zero(session, monkeypatch):
+    monkeypatch.setattr(main, 'utcnow', lambda: NOW)
+    session.add_all([sample(NOW, -1), sample(NOW - timedelta(seconds=20), float('inf'))])
+    session.commit()
+    result = main.transfer_throughput_history(session)
+    assert result['points'] == [] and result['invalid_samples'] == 2
+
+
+def test_endpoint_and_assets_require_viewer_access():
+    assert main.auth_route_requirement('/api/transfer-throughput-history', 'GET') == main.ConsoleRole.VIEWER
+    assert main.auth_route_requirement('/static/transfer-history.js', 'GET') == main.ConsoleRole.VIEWER
+    routes = [r for r in main.app.routes if r.path == '/api/transfer-throughput-history']
+    assert len(routes) == 1 and routes[0].methods == {'GET'}
+
+
+def test_postgres_history_uses_timestamp_index_not_the_old_history(session, monkeypatch):
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL query plan evidence')
+    monkeypatch.setattr(main, 'utcnow', lambda: NOW)
+    session.execute(main.RuntimeLaneMeasurement.__table__.insert(), [
+        {'observed_at': NOW - timedelta(days=2, seconds=i), 'aggregate_mbps': 300, 'active_workers': 3}
+        for i in range(20000)
+    ] + [
+        {'observed_at': NOW - timedelta(seconds=i * 20), 'aggregate_mbps': 1000, 'active_workers': 5}
+        for i in range(1080)
+    ])
+    session.commit()
+    session.execute(text('ANALYZE runtime_lane_measurements'))
+    recorded = []
+    def record(_connection, _cursor, statement, parameters, _context, _many):
+        recorded.append((statement, parameters))
+    with event_listener(session.bind, record):
+        result = main.transfer_throughput_history(session)
+    assert len(result['points']) == 1080 and not result['truncated']
+    statement, parameters = recorded[0]
+    plan = session.connection().exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + statement, parameters).scalar()[0]['Plan']
+    def nodes(node):
+        yield node
+        for child in node.get('Plans', []):
+            yield from nodes(child)
+    scans = [n for n in nodes(plan) if n.get('Relation Name') == 'runtime_lane_measurements']
+    assert len(scans) == 1 and scans[0]['Node Type'] in {'Index Scan', 'Index Only Scan', 'Bitmap Heap Scan'}
+    assert any('observed' in n.get('Index Name', '') for n in nodes(plan))
+    assert scans[0]['Actual Rows'] == 1080
+    assert scans[0].get('Rows Removed by Filter', 0) == 0
+    assert plan.get('Shared Hit Blocks', 0) + plan.get('Shared Read Blocks', 0) < 200
