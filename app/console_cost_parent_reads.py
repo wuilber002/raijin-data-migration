@@ -158,7 +158,10 @@ def read(session, family, identity, *, after_wave_id=None, limit=200, expected_d
                     summary_only=summary_only, has_more=more,
                     next_wave_id=0 if summary_only and more else header['wave_estimates'][-1]['wave_id'] if more else None)
         header['read_model'] = _information(connection, current, manifest, scope, identity)
-        panels.note_http_read(header['read_model'])
+        # HTTP headers composing several components need a common version
+        # space. The financial body/SSE keep document-scoped versions; the
+        # shared header uses this document's applied Root revision.
+        panels.note_http_read(dict(header['read_model'], version=manifest['applied_root_version']))
         return header
     except (rm.ProjectionUnavailable, ValueError, TypeError, KeyError, RecursionError, OverflowError) as error:
         raise HTTPException(status_code=503, detail='Resumo financeiro persistido em preparação ou indisponível; nenhum cálculo foi iniciado.',

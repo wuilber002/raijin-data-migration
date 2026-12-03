@@ -17,9 +17,9 @@ def main():
                                            "promote-executive", "demote-executive",
                                            "rebuild-source", "cancel-source-rebuild",
                                            "start-rebuild", "cancel-rebuild", "promote-rebuild",
-                                           "validate-panel", "promote-panel", "demote-panel",
+                                           "validate-panel", "promote-panel", "demote-panel", "cancel-panel-validation",
                                            "enable-cost-documents", "disable-cost-documents"))
-    parser.add_argument("--panel", choices=sorted(models.panels.FAMILIES))
+    parser.add_argument("--panel", choices=sorted(models.panels.READERS))
     parser.add_argument("--scope-id", type=int)
     parser.add_argument("--project-id", type=int)
     parser.add_argument("--source-id", type=int)
@@ -60,11 +60,15 @@ def main():
             parser.error("Bootstrap scope IDs must be positive")
     if options.action == "expand-bootstrap" and (not options.all_sources or options.project_id is not None or options.source_id is not None):
         parser.error("Expansion requires --all and cannot select another project/source")
-    if options.action in {"validate-panel", "promote-panel", "demote-panel"}:
+    if options.action in {"validate-panel", "promote-panel", "demote-panel", 'cancel-panel-validation'}:
+        if options.project_id is not None or options.source_id is not None:
+            parser.error('Panel administration uses only --panel and --scope-id')
         if options.panel is None or options.scope_id is None or options.scope_id < 0:
             parser.error("--panel and non-negative --scope-id are required")
         if not models.panels.valid_scope(options.panel, options.scope_id):
             parser.error("Catalogs require scope-id 0; source/project panels require a positive ID")
+        if options.action == 'cancel-panel-validation' and options.panel not in models.panels.PARENT_FAMILIES:
+            parser.error('Only paged parent financial validations have a cancellable checkpoint')
     if options.action in {"promote-executive", "demote-executive"} and (not options.project_id or options.project_id <= 0):
         parser.error("A positive --project-id is required")
     if options.action in {"rebuild-source", "cancel-source-rebuild"} and (not options.source_id or options.source_id <= 0):
@@ -97,6 +101,9 @@ def main():
         elif options.action in {"validate-panel", "promote-panel", "demote-panel"}:
             result = models.panels.configure_reader(engine, options.panel, options.scope_id,
                 promote=options.action == "promote-panel", demote=options.action == "demote-panel")
+        elif options.action == 'cancel-panel-validation':
+            from app import console_cost_parent_reference as reference
+            result = reference.configure_reader(engine, options.panel, options.scope_id, cancel=True)
         elif options.action in {'enable-cost-documents', 'disable-cost-documents'}:
             result = models.cost_parents.configure_producer(engine, enabled=options.action == 'enable-cost-documents')
         else:

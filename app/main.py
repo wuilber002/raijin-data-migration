@@ -11024,15 +11024,47 @@ def list_migration_projects(selector: bool = False,
 
 @app.get("/api/migration-projects/{project_id}/summary")
 def migration_project_report(project_id: int, include_costs: bool = False, operational: bool = False,
-                             session: Session = Depends(get_session)) -> dict:
+                             session: Session = Depends(get_cost_session)) -> dict:
     project = migration_project_or_404(session, project_id)
     persisted = console_read_panels.read(session, "project-summary", project_id)
+    costs_enabled = cost_estimation_enabled_for_read(session) if include_costs else False
+    if include_costs and not costs_enabled and not operational:
+        raise HTTPException(status_code=409, detail='Cost estimation is disabled in operational settings')
+    if include_costs and costs_enabled:
+        from app.console_cost_parent_reads import read as read_parent_cost
+        cost = read_parent_cost(session, 'project-cost', project_id)
+        if cost is not None:
+            if persisted is None:
+                raise HTTPException(status_code=503, detail='Resumo operacional persistido indisponível; nenhum cálculo foi iniciado.',
+                    headers={'Retry-After': '5'})
+            cost_info = cost.pop('read_model')
+            result = dict(persisted, cost=cost, cost_read_model=cost_info)
+            if cost_info['generation'] != persisted['read_model']['generation']:
+                raise HTTPException(status_code=503, detail='Gerações de resumo e custo incompatíveis.', headers={'Retry-After': '5'})
+            if cost_info['availability'] != 'AVAILABLE':
+                result['read_model'] = dict(persisted['read_model'], availability='STALE',
+                    reason_codes=list(dict.fromkeys(persisted['read_model'].get('reason_codes', [])+['PROJECT_COST_STALE'])))
+            return result
     if persisted is not None:
         if include_costs and "cost" not in persisted:
-            raise HTTPException(status_code=503, detail="Custos persistidos ainda em preparação.", headers={"Retry-After": "5"})
+            if not operational:
+                raise HTTPException(status_code=503, detail="Custos persistidos ainda em preparação.", headers={"Retry-After": "5"})
+            # The explicit lightweight navigation mode preserves its base
+            # cards during staged rollout, but never invents zero cost or runs
+            # an unpromoted legacy estimate. Strict clients still receive 503.
+            persisted['cost_read_model'] = dict(availability='PREPARING' if costs_enabled else 'DISABLED',
+                reason_codes=['PROJECT_COST_NOT_PROMOTED' if costs_enabled else 'COST_ESTIMATION_DISABLED'])
+            if costs_enabled:
+                persisted['read_model'] = dict(persisted['read_model'], availability='STALE',
+                    reason_codes=list(dict.fromkeys(persisted['read_model'].get('reason_codes', [])+['PROJECT_COST_PREPARING'])))
+                console_read_panels.note_http_read(persisted['read_model'])
         return persisted
     if operational:
-        return migration_project_operational_summary(session, project)
+        result = migration_project_operational_summary(session, project)
+        if include_costs:
+            result['cost_read_model'] = dict(availability='PREPARING' if costs_enabled else 'DISABLED',
+                reason_codes=['PROJECT_COST_NOT_PROMOTED' if costs_enabled else 'COST_ESTIMATION_DISABLED'])
+        return result
     bound_operational_read(session)
     return migration_project_metrics(session, project,
                                      include_costs=include_costs)

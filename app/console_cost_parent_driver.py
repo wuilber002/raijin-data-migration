@@ -167,7 +167,7 @@ def _start(connection, current, row, control, at):
     _job(connection, row, phase='SOURCE', started_order=row['requested_order'], epoch=control['epoch'],
         frame_generation=frame['generation'], document_generation=document['generation'],
         source_cursor=0, source_id=None, wave_cursor=0, has_open_cost=False,
-        started_root_version=current['version'])
+        started_root_version=current['version'], input_revision=state.input_revision(connection, current['tenant_id'], scope, identity))
     _control(connection, current, active_scope=scope, active_id=identity)
 
 
@@ -269,7 +269,7 @@ def _publish(connection, current, row, control, at):
         quantity_generation=frame['quantity_generation'], part_mib=frame['part_mib'], policy_version=frame['policy_version'],
         reference_at=frame['reference_at'], published_at=at, header_json=rm.dumps(header),
         refresh_pending=False, next_refresh_at=at+timedelta(seconds=15) if row['has_open_cost'] else None,
-        applied_root_version=row['started_root_version'], header_hash=context.inputs.digest(header))
+        applied_root_version=row['started_root_version'], header_hash=context.inputs.digest(header), input_revision=row['input_revision'])
     rm._upsert(connection, state.documents, record, ('tenant_id', 'scope_type', 'scope_id'),
         tuple(key for key in record if key not in {'tenant_id', 'scope_type', 'scope_id'}))
     if previous:
@@ -303,6 +303,9 @@ def work_pending(connection, current, at):
         return False
     if not current['baseline_complete'] or current['state'] != 'SHADOW':
         return False
+    from app import console_cost_parent_reference as reference
+    if reference.active(connection, current, row['comparison_id']):
+        return True
     if row['index_phase'] != 'DONE' or row['broadcast_requested'] > row['broadcast_done'] or row['active_scope']:
         return True
     inputs_ready = not units.pending(connection, current, at) and not context.pending(connection, current)
@@ -330,6 +333,10 @@ def advance(connection, current, at, limit, *, deadline=None):
         return 0
     deadline = float('inf') if deadline is None else deadline
     row = state.head(connection, current['tenant_id'])
+    from app import console_cost_parent_reference as reference
+    validation = reference.active(connection, current, row['comparison_id'])
+    if validation:
+        return reference.advance(connection, current, validation, at, limit, deadline=deadline)
     if row['index_phase'] != 'DONE':
         return _index(connection, current, row, at, limit, deadline)
     # Alternate policy walks and documents rather than starving a large
@@ -437,6 +444,9 @@ def collect(connection, current, at, limit):
             from app import console_cost_parent_validation as validation
             if validation.pinned(connection, current['tenant_id'], row['document_generation']):
                 raise ValueError('Cannot collect a pinned financial comparison document')
+            from app import console_cost_parent_reference as reference
+            if reference.pinned(connection, current['tenant_id'], row['document_generation']):
+                raise ValueError('Cannot collect a pinned financial reference document')
             for table in (state.documents, state.jobs):
                 if connection.execute(select(table.c.scope_id).where(table.c.tenant_id == current['tenant_id'],
                     table.c.document_generation == row['document_generation']).limit(1)).first():

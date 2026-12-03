@@ -23,13 +23,17 @@ _reference_time = ContextVar("console_panel_reference_time", default=None)
 _http_reads = ContextVar("console_projection_http_reads", default=None)
 _point_read = ContextVar("console_projection_point_read", default=None)
 FAMILIES = {"sources", "source-summary", "projects", "project-summary", "waves", "discovery-queue", "source-report", "deep-audits", "active-operations", "transfer-queue", "operational-alerts", "operations", "observability", "console-security", 'wave-cost'}
+# Parent reports have a paged producer/reference, NEVER a generic serializer
+# that walks an entire source/project inside one Root unit.
+PARENT_FAMILIES = frozenset({'source-cost', 'project-cost'})
+READERS = FAMILIES | PARENT_FAMILIES
 PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts", "operations", "observability"}), "audit": frozenset({"deep-audits"}),
                      "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations", "observability"}),
                      "security": frozenset({"console-security"}), 'cost': frozenset()}
 
 
 def valid_scope(family, identity):
-    if family not in FAMILIES or identity < 0:
+    if family not in READERS or type(identity) is not int or identity < 0:
         return False
     if family in {"operational-alerts", "observability", "console-security"}:
         return identity == 0
@@ -57,7 +61,12 @@ def observe_http_reads():
 def note_http_read(info):
     reads = _http_reads.get()
     if reads is not None:
-        reads.append(dict(info))
+        value = dict(info)
+        # SQLite returns naive UTC for TIMESTAMP while PostgreSQL preserves
+        # tzinfo. Composite responses must order actual instants, not mixed
+        # aware/naive Python values or differently formatted strings.
+        value['computed_at'] = facts.timestamp(value['computed_at'])
+        reads.append(value)
 
 
 @contextmanager
@@ -632,6 +641,9 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False):
     models.generation_context.require_active()
     if not valid_scope(family, identity):
         raise ValueError("Invalid panel scope")
+    if family in PARENT_FAMILIES:
+        from app import console_cost_parent_reference as reference
+        return reference.configure_reader(engine, family, identity, promote=promote, demote=demote)
     with _comparison_transaction(engine) as connection:
         if not models._lock(connection):
             raise models.ProjectionUnavailable("Aguarde a transação atual do consolidador.")

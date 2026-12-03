@@ -1,7 +1,7 @@
 /* Projection publications name their consumer. Do not turn a new queue version
    into a health/dashboard/catalog refresh or lose its scope while coalescing. */
 (() => {
-  const projectFamilies = new Set(['project-summary', 'executive', 'discovery-queue', 'deep-audits', 'active-operations', 'transfer-queue', 'operations']);
+  const projectFamilies = new Set(['project-summary', 'project-cost', 'executive', 'discovery-queue', 'deep-audits', 'active-operations', 'transfer-queue', 'operations']);
   const modes = new Map();
   const modeKey = (family, scope) => JSON.stringify([family, String(scope || '')]);
   const recordMode = (family, scope, enabled) => {
@@ -37,7 +37,7 @@
     if (view !== 'migrations') return [];
     if (family === 'sources') return ['sources'];
     if (family === 'projects') return ['projects'];
-    if (family === 'project-summary') return ['project-summary'];
+    if (family === 'project-summary' || family === 'project-cost') return ['project-summary'];
     if (family === 'waves') {
       const result = project && String(change.migration_project_id || '') === project ? ['project-waves'] : [];
       if (source && String(change.source_id || '') === source) result.push('waves');

@@ -122,6 +122,10 @@ def request(engine):
             raise rm.ProjectionUnavailable('Reconstrução exige captura ativa e baseline concluído.')
         if not evidence.ready(connection, active):
             raise rm.ProjectionUnavailable('Aguarde a preservação do histórico de transferências.')
+        from app import console_cost_parent_state as financial
+        financial_head = financial.head(connection, active['tenant_id'])
+        if financial_head and financial_head['comparison_id']:
+            raise rm.ProjectionUnavailable('Validação financeira em andamento; conclua ou cancele antes de reconstruir.')
         old = current(connection)
         from app import console_generation_cleanup as cleanup
         reusable = old and old['state'] in ('CANCELLED', 'SUCCEEDED') and cleanup.finished(connection, old['execution_id'])

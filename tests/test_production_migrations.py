@@ -383,8 +383,8 @@ def test_v43_upgrades_real_old_frame_header_and_requests_only_bounded_wave_metad
             waves.read_frozen(connection, models.state(connection), 'a'*32, 1)
         assert connection.execute(waves.copies.select()).first() is None
         row = connection.execute(cleanup.checkpoints.select()).mappings().one()
-        assert row['table_contract'] == cleanup.V7_TABLE_CONTRACT
-        assert row['table_index'] == len(cleanup.NAMESPACE_TABLES_V7) and row['cursor_json'] == '[7]'
+        assert row['table_contract'] == cleanup.TABLE_CONTRACT
+        assert row['table_index'] == len(cleanup.TABLES) and row['cursor_json'] == '[7]'
     assert not any(re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items)\b', sql) or
         sql.lstrip().startswith(('update objects ', 'update transfer_queue_items ', 'update console_read_control ',
             'insert into console_cost_frame_', 'update console_cost_frames ')) for sql in statements)
@@ -425,8 +425,8 @@ def test_v44_installs_only_empty_parent_tables_without_enabling_jobs(backend, re
             assert connection.execute(table.select().limit(1)).first() is None
         assert tuple(connection.execute(text('SELECT packet_json,row_json,row_hash FROM console_cost_parent_parts')).one()) == ('{}', '{}', None)
         checkpoint = connection.execute(cleanup.checkpoints.select()).mappings().one()
-        assert checkpoint['table_contract'] == cleanup.V7_TABLE_CONTRACT
-        assert checkpoint['table_index'] == len(cleanup.NAMESPACE_TABLES_V7) and checkpoint['cursor_json'] == '[7]'
+        assert checkpoint['table_contract'] == cleanup.TABLE_CONTRACT
+        assert checkpoint['table_index'] == len(cleanup.TABLES) and checkpoint['cursor_json'] == '[7]'
     assert not any(re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items)\b', sql) or
         sql.lstrip().startswith(('insert into console_cost_parent_', 'update console_read_control ', 'update objects ')) for sql in statements)
     assert not any(re.search(r'\b(?:from|join)\s+console_cost_parent_parts\b', sql) or
@@ -442,7 +442,7 @@ def test_v45_adds_only_empty_financial_comparison_metadata(backend, request):
         history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<45 ORDER BY version')))
         parents.comparisons.drop(connection)
         connection.execute(text('ALTER TABLE console_cost_parent_control DROP COLUMN comparison_id'))
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=45'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=45'))
     statements = []
     def record(_c, _cu, sql, *_):
         statements.append(sql.lower())
@@ -456,6 +456,57 @@ def test_v45_adds_only_empty_financial_comparison_metadata(backend, request):
         assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<45 ORDER BY version'))) == history
         assert connection.execute(parents.comparisons.select().limit(1)).first() is None
         assert 'comparison_id' in {column['name'] for column in connection.dialect.get_columns(connection, parents.control.name)}
+    assert not any(re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items)\b', sql) or
+        sql.lstrip().startswith(('insert into console_cost_parent_', 'update console_cost_parent_', 'update console_read_control ')) for sql in statements)
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_v46_adds_empty_paged_reference_and_keeps_old_revision_unknown(backend, request):
+    from app import console_read_models as models, console_cost_parent_state as parents
+    from app import console_generation_cleanup as cleanup
+    engine = create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite' else request.getfixturevalue('pricing_postgres')
+    migrate(engine, Base.metadata)
+    with engine.begin() as connection:
+        controls = list(connection.execute(models.control.select().order_by(models.control.c.id)))
+        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<46 ORDER BY version')))
+        parents.reference_cells.drop(connection)
+        parents.references.drop(connection)
+        for table in ('console_cost_parent_jobs', 'console_cost_parent_documents'):
+            connection.execute(text(f'ALTER TABLE {table} DROP COLUMN input_revision'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=46'))
+        stamp = models.now()
+        connection.execute(text("INSERT INTO console_cost_parent_documents (tenant_id,scope_type,scope_id,document_generation,"
+            "frame_generation,version,epoch,quantity_generation,part_mib,policy_version,reference_at,published_at,header_json,"
+            "header_hash,refresh_pending,applied_root_version) VALUES ('old-reference','source',7,:d,:f,1,0,:q,64,1,:at,:at,'{}',:h,false,1)"),
+            dict(d='a'*32, f='b'*32, q='c'*32, at=stamp, h='d'*64))
+        for execution, status, index, cursor in (('ref-move', 'WORKING', len(cleanup.NAMESPACE_TABLES_V7), '[7]'),
+                ('ref-done', 'DONE', len(cleanup.NAMESPACE_TABLES_V7)+3, '[]'),
+                ('ref-invalid', 'WORKING', len(cleanup.NAMESPACE_TABLES_V7)+3, '[9]')):
+            connection.execute(cleanup.checkpoints.insert().values(execution_id=execution, namespace='retired-'+execution,
+                purpose='RETIRED', state=status, table_index=index, cursor_json=cursor, table_contract=cleanup.V7_TABLE_CONTRACT,
+                not_before=stamp, created_at=stamp, updated_at=stamp))
+    statements = []
+    def record(_c, _cu, sql, *_):
+        statements.append(sql.lower())
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    with engine.connect() as connection:
+        assert list(connection.execute(models.control.select().order_by(models.control.c.id))) == controls
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<46 ORDER BY version'))) == history
+        assert connection.execute(parents.references.select().limit(1)).first() is None
+        assert connection.execute(parents.reference_cells.select().limit(1)).first() is None
+        row = connection.execute(parents.documents.select().where(parents.documents.c.tenant_id == 'old-reference')).mappings().one()
+        assert row['input_revision'] is None and row['header_json'] == '{}' and row['document_generation'] == 'a'*32
+        checkpoints = {row['execution_id']:row for row in connection.execute(cleanup.checkpoints.select()).mappings()}
+        assert checkpoints['ref-move']['table_contract'] == cleanup.V8_TABLE_CONTRACT
+        assert checkpoints['ref-move']['table_index'] == len(cleanup.NAMESPACE_TABLES_V8) and checkpoints['ref-move']['cursor_json'] == '[7]'
+        for identity in ('ref-done', 'ref-invalid'):
+            assert checkpoints[identity]['table_contract'] == cleanup.V7_TABLE_CONTRACT
+            assert checkpoints[identity]['table_index'] == len(cleanup.NAMESPACE_TABLES_V7)+3
     assert not any(re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items)\b', sql) or
         sql.lstrip().startswith(('insert into console_cost_parent_', 'update console_cost_parent_', 'update console_read_control ')) for sql in statements)
 

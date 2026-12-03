@@ -1600,7 +1600,7 @@ def test_project_summary_counts_sources_and_waves_formats_cost_and_tags_state():
     assert '<b class="migration-project-primary-value">${fmt(data.source_count||0)}</b>' in page
     assert '<small class="with-help">Waves ' in page
     assert '<b class="migration-project-primary-value">${fmt(waves.total||0)}</b>' in page
-    assert "money(cost.one_time,'USD')" in page
+    assert "money(cost.one_time,cost.currency||'USD')" in page
     assert "todas as waves de todas as sources do projeto" in page
     assert 'class="migration-project-status-value">${escape(status)}</strong>' in page
     assert "function projectStatusTag(status)" not in page

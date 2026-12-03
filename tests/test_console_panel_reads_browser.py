@@ -91,6 +91,67 @@ def install_routing(page):
     script(page, "console-publication-refresh.js")
 
 
+def test_project_cost_publication_refreshes_only_its_project_summary(page):
+    install_routing(page)
+    page.evaluate("""() => RaijinPublicationRefresh.refresh([
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'project-cost',migration_project_id:3,version:2},
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'project-cost',migration_project_id:2,version:1}
+    ],{view:'migrations',projectId:'2',sourceId:'64'})""")
+    assert page.evaluate('calls') == ['raijinRefreshProjectSummary']
+
+
+def test_project_navigation_preserves_include_costs_and_requests_only_lightweight_fallback(page):
+    page.route('http://raijin.test/', lambda route: route.fulfill(content_type='text/html', body='<div></div>'))
+    page.goto('http://raijin.test/')
+    page.evaluate("""() => {
+      window.apiReadCache=new Map();window.apiConditionalCache=new Map();window.operationalInventoryKnown=new Map();
+      window.API_READ_CACHE_MS=5000;window.API_READ_TIMEOUT_MS=30000;
+      window.projectScopedPath=p=>p;window.showProjectionReadInfo=()=>{};window.consoleAuthenticationRequired=()=>false;
+      window.requests=[];window.fetch=async path=>{requests.push(path);return {ok:true,status:200,headers:new Headers(),
+        json:async()=>({inventory:{objects:8,bytes:1024},cost:{one_time:2,currency:'BRL'}})}};
+    }""")
+    shell = Path('app/static/index.html').read_text()
+    page.add_script_tag(content=shell[shell.index('async function api('):shell.index('const consolePresenceStorageKey=')])
+    page.evaluate("api('/api/migration-projects/1/summary?include_costs=true')")
+    assert page.evaluate("new URL(requests[0],location.origin).searchParams.get('include_costs')") == 'true'
+    assert page.evaluate("new URL(requests[0],location.origin).searchParams.get('operational')") == 'true'
+    assert page.evaluate("operationalInventoryKnown.get('project:1')")
+
+
+@pytest.mark.parametrize('state,label', [('PREPARING', 'custos em preparação'), ('DISABLED', 'custos desabilitados'),
+    ('STALE', 'estimativa anterior preservada'), ('AVAILABLE', 'acumulado do projeto')])
+def test_project_cost_card_keeps_currency_and_explicit_availability(page, state, label):
+    shell = Path('app/static/index.html').read_text()
+    start = shell.index('    async function show(){projectSummaryReadController')
+    function = shell[start:shell.index('\n', start)]
+    page.set_content('<div id="project-summary"></div>')
+    page.evaluate("""state => {
+      window.summary=document.querySelector('#project-summary');window.projectSummaryReadController=null;window.selected=()=> '1';
+      window.button=()=>({disabled:false});window.syncSourceCreationProjectState=()=>{};
+      window.fmt=String;window.duration=String;window.escape=String;window.money=(value,currency)=>`${value} ${currency}`;
+      window.projectStatusTone=()=> 'neutral';window.projectStatusTooltip=()=>'';window.raijinLocale=()=> 'pt-BR';
+      window.projectSizePair=()=>({done:1,total:2,unit:'GB'});
+      window.projectCostData={id:1,name:'Project A',status:'READY',source_count:1,waves:{total:3},
+        inventory:{objects:8,bytes:1024},cost:{one_time:12,currency:'BRL',complete:true},cost_read_model:{availability:state}};
+      window.api=async()=>structuredClone(projectCostData);
+    }""", state)
+    page.add_script_tag(content=function)
+    page.evaluate('show()')
+    assert page.locator('.migration-project-cost-value').inner_text() == '12 BRL'
+    assert label in page.locator('.migration-project-cost-value').locator('..').inner_text()
+    page.evaluate("""() => {
+      const help=summary.querySelector('.migration-project-state-help');help.dataset.sentinel='keep';help.focus();
+      projectCostData.read_model={version:20,computed_at:'2026-12-03T11:00:00Z'};
+      projectCostData.cost_read_model.version=21;return show();
+    }""")
+    assert page.locator('.migration-project-state-help[data-sentinel=keep]:focus').count() == 1
+    page.evaluate("projectCostData.cost={one_time:13,currency:'GBP'};show()")
+    assert page.locator('.migration-project-cost-value').inner_text() == '13 GBP'
+    assert page.locator('.migration-project-state-help[data-sentinel=keep]').count() == 0
+    page.evaluate("api=async()=>{throw Error('Temporary read failure')};show().catch(()=>{})")
+    assert page.locator('.migration-project-cost-value').inner_text() == '13 GBP'
+
+
 def test_publications_filter_individual_scopes_and_only_invalidate_their_own_api_cache(page):
     install_routing(page)
     page.evaluate("""() => {

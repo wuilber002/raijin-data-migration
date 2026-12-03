@@ -47,6 +47,8 @@ def test_navigation_projection_age_is_inline_scoped_and_does_not_flood():
 def test_project_waves_keep_table_on_refresh_and_failure_and_show_unknown_totals():
     playwright = pytest.importorskip("playwright.sync_api")
     shell = Path("app/static/index.html").read_text()
+    assert "const cell=row.cells[index];" not in shell
+    assert "Total por onda disponível no relatório detalhado; a navegação não varre milhões de objetos." not in shell
     start = shell.index("async function loadProjectWaves(){")
     function = shell[start:shell.index("\n", start)]
     with playwright.sync_playwright() as p:

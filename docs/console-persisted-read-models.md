@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 45)
+# Console: leituras persistidas (schema 46)
 
 Estado em 03/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas/custo de wave opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -452,13 +452,13 @@ python3 scripts/console-read-models.py enable-cost-documents --confirm
 python3 scripts/console-read-models.py disable-cost-documents --confirm
 ```
 
-A comparação financeira de mesmo ponto passa a ter coordenador durável na
-reconstrução (detalhes abaixo). A promoção das famílias e sua validação de
-referência administrativa ainda são gates abertos. `source-cost`/`project-cost`
-não são novas escolhas promovíveis de `--panel` nesta etapa: os testes exercitam
-o leitor sob flags isoladas, não autorizam habilitá-las diretamente em produção.
-Composição de métricas de projeto/grupos lógicos e o aceite da VM permanecem no
-escopo do plano, sem mudar nem esconder seus campos atuais.
+A comparação financeira de mesmo ponto tem coordenador durável na reconstrução
+(detalhes abaixo). Schema 46 acrescenta a referência original paginada e as
+escolhas administrativas `source-cost`/`project-cost`. Elas não são builders
+genéricos de uma unidade: pertencem ao registro especial de leitores, com seu
+próprio checkpoint/orçamento. Promoção na VM continua exigindo a janela/gates.
+A composição de projeto passa a usar os dois documentos publicados; grupos
+lógicos e demais consumidores ainda pendentes continuam no escopo integral.
 
 Evidência local: fechamento do leitor/HTTP/preços/navegador **40/314,95s**;
 compatibilidade HTTP/wave **51/831,46s**; Chromium final **6/4,32s**; proteções
@@ -506,9 +506,10 @@ Páginas de outra geração são recusadas, sem GET automático ou toast em loop
 Schema 45 é aditivo: uma tabela privada de checkpoints/pins por execução e uma
 coluna nullable de reserva. Não há preenchimento no startup ou trabalho em GET.
 O histórico é limitado junto das vinte últimas limpezas, em metadados separados
-das tabelas tenant/PK coletadas pelo GC de namespace. Esta integração ainda
-não torna `source-cost`/`project-cost` opções promovíveis de `--panel`, nem
-encerra as composições de projeto/grupos, os demais leitores ou o aceite da VM.
+das tabelas tenant/PK coletadas pelo GC de namespace. Isoladamente, o schema 45
+não tornava `source-cost`/`project-cost` opções promovíveis de `--panel`; o
+schema 46 abaixo acrescenta essa administração e a composição de projeto.
+Grupos lógicos, demais leitores e aceite da VM continuam pendentes.
 
 Evidências focadas: insumos/migrações **41/332,29s**, leitura/HTTP/CLI/UX
 **48/293,20s**, SQLite/PostgreSQL; grupos sobrepostos, não somar. O primeiro
@@ -522,6 +523,84 @@ sem ignorados; seleções por `-k` não contam casos não executados. A regress�
 integral congelada de `9e0fd6a` terminou com **1944/4974,82s**, nenhum ignorado;
 ela exclui o adaptador HTTP posterior e schema 45, portanto não é prova integral
 da revisão atual. Quatro avisos FastAPI preexistentes nos grupos com API.
+
+### Referência original e promoção financeira — schema 46
+
+`validate-panel` de um custo pai **solicita** uma conferência, sem percorrer o
+inventário na chamada. O retorno `SCANNING` não é aprovação. O consolidador
+normal avança o checkpoint com seu orçamento, token de manutenção e deadline.
+Cada página usa o índice existente `(source_id, object_key, id)`, seleciona só
+campos quantitativos e acumula vetores por source/wave. Não usa o índice live
+derivado como referência da própria correção e não faz COUNT/SUM do inventário.
+O cursor privado não sai em status, diagnóstico ou SSE; não há cópia de objetos
+ou criação de índice de domínio na migração/requisição.
+
+O scanner enumera sources/waves originais, confere pertencimento e contextos,
+compara coeficientes/clocks contra o frame selado, estima cada wave a partir dos
+vetores originais e verifica partes/cabeçalho. Uma revisão persistida por escopo
+muda com os insumos financeiros, não com o simples enqueue de atualização do
+clock. Mutações relevantes invalidam a prova, mesmo se o produtor financeiro
+ficar desabilitado enquanto as quantidades continuam sendo mantidas. Atividade
+de objetos em outra source não invalida a source quieta. Pending/erro nunca
+aprova ou inicia chamadas AWS/OCI.
+
+A reserva mantém o documento conferido estável, pausando apenas novos frames
+financeiros; transferências e projeções operacionais continuam independentes.
+Durante manutenção o cursor fica parado e retoma depois da liberação. Erro ou
+cancelamento libera só essa reserva. Reconstrução integral e referência original
+não disputam o mesmo slot. O scratch conserva somente o último conjunto de
+vetores por escopo; é limpo em páginas na próxima solicitação e pelo GC de
+namespace, sem histórico por objeto.
+
+Procedimento conceitual abaixo, **não executar na VM sem combinar a janela**:
+
+```sh
+# Pré-requisitos: captura/coorte/baseline e produtor de custos já preparados.
+python3 scripts/console-read-models.py validate-panel --panel source-cost --scope-id 123 --confirm
+python3 scripts/console-read-models.py status
+# O tick normal do controller avança a prova; não é uma consulta da interface.
+# MATCH do mesmo documento pode ser promovido sem repetir o scanner.
+python3 scripts/console-read-models.py promote-panel --panel source-cost --scope-id 123 --confirm
+# Também é possível solicitar promoção desde o início: continua SCANNING e só
+# habilita o flag na transação em que a conferência inteira termina em MATCH.
+python3 scripts/console-read-models.py cancel-panel-validation --panel source-cost --scope-id 123 --confirm
+python3 scripts/console-read-models.py demote-panel --panel source-cost --scope-id 123 --confirm
+```
+
+Para `project-cost`, promover primeiro `project-summary` daquele projeto. A
+dependência é revalidada antes da habilitação; não se pode compor custo leve com
+um resumo operacional que voltaria a agregar objetos. A composição usa uma só
+sessão RR somente-leitura e mantém `cost_read_model` separado. Horários de
+cabeçalhos são normalizados para UTC. O corpo financeiro/SSE usa a versão de seu
+documento; o cabeçalho compartilhado usa a revisão Root aplicada, para não tirar
+o mínimo entre espaços de versões incompatíveis.
+
+O modo explícito `operational=true&include_costs=true` conserva os cards-base
+durante rollout sem calcular custos legados: ainda não promovidos são
+`PREPARING`, desabilitados são `DISABLED`, sem zero inventado. O cliente estrito
+sem `operational=true` recebe indisponibilidade. Documento promovido ausente ou
+corrompido continua 503, nunca fallback. A navegação mantém ambos os parâmetros,
+exibe a moeda do documento e atualiza só o projeto atingido pela publicação.
+Quando só a versão/data muda, o conteúdo visual idêntico não recria os cards:
+o foco e a identidade dos elementos são preservados. Alterações de valores,
+moeda, disponibilidade, projeto ou idioma continuam atualizando o conteúdo.
+Totais de waves já publicados não são mais apagados por um observer do DOM;
+totais desconhecidos continuam nulos/“—”.
+
+Schema 46 adiciona dois conjuntos vazios privados (checkpoint/revisão e vetores)
+e revisão nullable no job/documento existente. Relatórios antigos permanecem
+legíveis, mas revisão ausente não é presumida válida para promoção: precisam de
+nova publicação do produtor. GC V8 só traduz posições V7 conhecidas e inacabadas;
+políticas históricas, DONE e cursores desconhecidos não são reinterpretados.
+Não há backfill ou scanner automático no startup ou em GET.
+
+Fechamento local do schema 46: migração/GC **167/259,21s**, HTTP/CLI/UX/contratos
+**261/46,28s** e referência/leitura/comparação/reconstrução **103/1590,59s**.
+SQLite/PostgreSQL e Chromium real conforme o grupo, nenhum ignorado, quatro
+avisos FastAPI preexistentes por grupo com API. Regressão específica contra
+invalidação por status/cópia STANDARD: **2/35,62s**, 32 não selecionados.
+Não somar grupos sobrepostos nem usar esses resultados como regressão integral
+da revisão ou aceite operacional; VM e consumidores restantes continuam pendentes.
 
 ### Troca explícita de geração — sobre schema 38
 

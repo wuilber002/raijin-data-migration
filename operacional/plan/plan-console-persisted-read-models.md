@@ -457,14 +457,14 @@ Questões restantes / próxima revisão:
   frente atual e bloqueios. Separar implementação local, publicação e aceite
   operacional; não apresentar conclusão parcial como prontidão da VM.
 - Percentual é estimativa técnica do escopo inteiro, não razão de testes verdes
-  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 70%** do primeiro
+  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 72%** do primeiro
   plano; automação CSV/PAR ainda não iniciada. Sem prazo confiável, informar a
   incerteza explicitamente em vez de inventar um horário.
 - Conferir o tempo acumulado da tarefa interna durante a execução e ao retomar
-  contexto. Referência do último informe: `timeUsedSeconds=65548`, observado
-  em `2026-12-03T09:34:24Z`; próximo
-  checkpoint em aproximadamente `70948` segundos acumulados. Tempo restante
-  revisado comunicado: **14–24 horas de trabalho local, baixa confiança**,
+  contexto. Referência do último informe: `timeUsedSeconds=70974`, observado
+  em `2026-12-03T11:07:14Z`; próximo
+  checkpoint em aproximadamente `76374` segundos acumulados. Tempo restante
+  revisado comunicado: **12–24 horas de trabalho local, baixa confiança**,
   sem incluir espera por janela/aceite da VM. A comparação financeira entre
   gerações e os leitores ainda não migrados ampliaram a incerteza. Custos pais, séries,
   exportações grandes e relatórios concentram a incerteza. Revisão
@@ -1845,3 +1845,92 @@ Hipótese técnica para a próxima etapa, ainda a implementar/testar:
 - Continuam pendentes promoção administrativa com referência, composição de
   custos de projeto/grupos, demais leitores/séries/relatórios, regressão integral
   atualizada e F5. Automação CSV/PAR não iniciada. Nenhuma VM/cloud acessada.
+
+### Continuação F2/F4 — referência original paginada e composição de projeto, schema 46
+
+- Referência administrativa compara fontes/waves originais e vetores de objetos
+  pelo índice source/key/id existente, em páginas do Root, não por um cálculo
+  síncrono em `validate-panel` nem por um GET. Contextos, política, contagens,
+  bytes, clocks, contribuições e cabeçalho devem conferir; dinheiro igual ou
+  tarifa ausente não substitui a prova quantitativa.
+- Checkpoint/revisão por escopo, scratch quantitativo e reserva do documento
+  permitem reinício entre unidades. Mudanças financeiras próprias invalidam a
+  prova; mudanças de objetos em outra source não invalidam a source quieta.
+  Enqueue/refresh do clock não finge mutação de insumos. Desligar o produtor de
+  documentos não perde revisões das quantidades ainda mantidas. Manutenção
+  segura o cursor; não há outro worker, Redis ou operação cloud.
+- `source-cost`/`project-cost` entram nas escolhas administrativas de leitores,
+  separadas dos builders genéricos de uma unidade. `promote-panel` pode solicitar
+  conferência+promoção: retorna SCANNING e só habilita o flag no MATCH final.
+  Validação sem promoção, reaproveitamento da mesma prova/documento, cancelamento
+  e demote explícitos preservam o fluxo de decisão. Projeto exige `project-summary`
+  previamente promovido. Nenhum comando foi executado na VM.
+- A API de projeto compõe resumo operacional e custo publicados em uma sessão
+  RR somente-leitura. Datas de cabeçalhos são UTC; versões do corpo financeiro
+  continuam locais ao documento e as do cabeçalho composto usam o Root aplicado.
+  Rollout leve explicita custo PREPARING/DISABLED sem cálculo; cliente estrito
+  recebe 503. A navegação deixa de descartar include_costs, preserva moeda real
+  e só atualiza o projeto notificado. Totais conhecidos de waves não são mais
+  apagados por observer; valores desconhecidos permanecem “—”.
+- Schema 46: dois conjuntos privados vazios e revisão nullable em jobs/docs,
+  sem backfill ou índices de domínio no startup. Documentos antigos sem revisão
+  não são presumidos verificados. GC V8 preserva as versões históricas e só
+  traduz posições V7 conhecidas; scratch é um último conjunto por escopo,
+  limpo em páginas na próxima solicitação e na retirada do namespace.
+- Evidência inicial: SQLite **8/45,04s**; referência/composição **22/361,18s**
+  com SQLite/PostgreSQL; isolamento com backlog em outra source e manutenção
+  **4/121,48s**, incluindo plano de índice local sem seqscan/sort; grupo ampliado
+  de referência/CLI **47/596,10s**. Sem ignorados, quatro avisos preexistentes por
+  grupo com API. As seleções por `-k` declaram casos não executados; não somar
+  grupos sobrepostos nem confundir ensaio local com aceite da VM.
+- Revalidação de migrações/GC: **167/259,21s**. A primeira execução teve
+  **162 aprovados e uma falha/253,32s**: o fixture de transição desde V1 parava
+  em V7 e faltava chamar a nova etapa para V8; a cadeia do migrador real já a
+  chamava. O fixture foi atualizado sem relaxar a guarda de contrato.
+- O ensaio HTTP inicial teve **20 aprovados e uma falha/39,74s** por datas UTC
+  aware/naive misturadas na composição. A normalização foi corrigida. Um ensaio
+  subsequente carregara a asserção de USD fixo antes da troca para a moeda do
+  documento: **155 aprovados e uma falha/39,18s**. O fechamento atual de
+  HTTP/CLI/UX/contratos passou em **261/49,54s**, incluindo moeda, disponibilidade,
+  publicação por projeto, preservação de totais e cabeçalhos coerentes.
+- O fechamento de UX foi repetido após preservar o DOM dos cards quando só
+  versão/data mudam: **261 aprovados/46,28s**, nenhum ignorado, quatro avisos
+  preexistentes. Chromium verifica foco/identidade preservados sem mudança
+  visual e atualização efetiva quando valor/moeda mudam. Os grupos se sobrepõem;
+  não somar suas contagens. Os 20 scripts inline também passaram na sintaxe JS.
+- Regressão específica SQLite/PostgreSQL: **2 aprovados/35,62s**, 32 não
+  selecionados, quatro avisos preexistentes. Entregar um objeto STANDARD e
+  mudar apenas status operacionais não avança a revisão financeira, não
+  reinicia a referência e não impede seu MATCH/promoção. Não foi necessário
+  mudar a produção: a filtragem de deltas financeiros nulos já existia.
+- Compatibilidade fechada: referência/leitura financeira, coordenador de
+  comparação e reconstrução por gerações passaram em **103 testes/1590,59s**,
+  SQLite/PostgreSQL, nenhum ignorado, quatro avisos preexistentes. Os dois
+  casos operacionais adicionados depois da coleta desse grupo passaram na
+  execução específica descrita acima; não foram presumidos incluídos nos 103.
+- Publicação desta revisão preparada; regressão integral congelada atualizada
+  ainda pendente. A execução integral de `2832c23` segue no mesmo processo,
+  sem reinício por lentidão; não a apresentar como cobertura do schema 46.
+  Custos/grupos lógicos, séries, demais relatórios/artefatos/leitores, ensaios
+  representativos e F5 seguem pendentes. Automação CSV/PAR não iniciada.
+
+### Auditoria intermediária F4 — consumidores ainda não migrados
+
+Inspeção do código em 03/12/2026, posterior aos leitores financeiros de projeto.
+Esta lista é um recorte confirmado, não a afirmação de inventário F0 completo.
+As rotas abaixo ainda impedem declarar a ferramenta inteira pronta:
+
+| Consumidor atual | Trabalho ainda encontrado na requisição | Próxima prova necessária |
+| --- | --- | --- |
+| `migration-projects/{id}/wave-groups` | Histórico de tarefas por wave, estimador por wave e contagem de objetos do grupo. | DTOs/grupos publicados e referência fora do GET, mantendo custos e ações. |
+| `sources/{id}/completion-statistics` | Contagens de objetos antes de montar o diagnóstico final. | Resumo de conclusão persistido, sem mudar os critérios de entrega/integridade. |
+| `sources/{id}/throughput-samples` | Todo o histórico de medições/segmentos e reconstrução de buckets no GET. | Série consolidada e limitada, preservando proveniência e contrato de link congelado. |
+| `waves/{id}/report` | Agregações do inventário e contadores de segmentos/lotes; histórico de tentativas/tarefas. | Cabeçalho publicado e históricos paginados; manter o snapshot imutável de waves substituídas. |
+| `flight-board` | Agregações e projeções temporais em escopos de source/run/projeto. | Linha do tempo persistida, sem suprimir fases, previsões, tooltip ou ações existentes. |
+| Inventários CSV e `waves/{id}/manifest.csv` | Materialização de todos os objetos em `StringIO` antes de responder. | Jobs/artefatos limitados e retomáveis, retenção, autorização e compatibilidade do download. |
+
+Também rever previews/pacotes de encerramento, feeds, paginação/contagem de
+objetos e caminhos estritos legados. A geração oficial de um documento ou uma
+operação de controle continua validando o estado real; isso não autoriza usar
+uma abertura de modal como cálculo síncrono pesado. Não confundir essas tarefas
+com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.

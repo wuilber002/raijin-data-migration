@@ -31,6 +31,7 @@ jobs = Table('console_cost_parent_jobs', metadata,
     Column('source_cursor', BigInteger), Column('source_id', BigInteger), Column('wave_cursor', BigInteger),
     Column('has_open_cost', Boolean),
     Column('started_root_version', BigInteger),
+    Column('input_revision', BigInteger),
     Index('ix_console_cost_parent_job_due', 'tenant_id', 'phase', 'due_at', 'first_order', 'scope_type', 'scope_id'),
     Index('ix_console_cost_parent_job_fifo', 'tenant_id', 'phase', 'first_order', 'scope_type', 'scope_id'),
     Index('ix_console_cost_parent_job_document', 'tenant_id', 'document_generation'))
@@ -48,6 +49,7 @@ documents = Table('console_cost_parent_documents', metadata,
     Column('header_hash', String(64), nullable=False),
     Column('refresh_pending', Boolean, nullable=False),
     Column('applied_root_version', BigInteger, nullable=False),
+    Column('input_revision', BigInteger),
     Index('ix_console_cost_parent_refresh', 'tenant_id', 'refresh_pending', 'next_refresh_at', 'scope_type', 'scope_id'))
 Index('ix_console_cost_parent_document_generation', documents.c.tenant_id, documents.c.document_generation)
 Index('ix_console_cost_parent_rewind', documents.c.tenant_id, documents.c.reference_at,
@@ -61,6 +63,31 @@ retired = Table('console_cost_parent_retired', metadata,
     Column('failures', Integer, nullable=False), Column('error_code', String(80)),
     Column('retry_at', DateTime(timezone=True)),
     Index('ix_console_cost_parent_retired_due', 'tenant_id', 'not_before', 'document_generation'))
+
+# Independent, explicitly requested administrative reference. No object is
+# copied here: the cursor is private and cells retain only additive vectors.
+references = Table('console_cost_parent_references', metadata,
+    Column('tenant_id', String(64), primary_key=True), Column('scope_type', String(16), primary_key=True),
+    Column('scope_id', BigInteger, primary_key=True), Column('input_revision', BigInteger, nullable=False, default=0),
+    Column('status', String(16), nullable=False, default='UNVERIFIED'), Column('request_token', String(32)),
+    Column('document_generation', String(32)), Column('frame_generation', String(32)),
+    Column('phase', String(16)), Column('point_json', Text), Column('captured_revision', BigInteger),
+    Column('epoch', BigInteger), Column('promote_requested', Boolean, nullable=False, default=False),
+    Column('source_cursor', BigInteger, nullable=False, default=0), Column('source_id', BigInteger),
+    Column('object_key', Text, nullable=False, default=''), Column('object_id', BigInteger, nullable=False, default=0),
+    Column('context_cursor', BigInteger, nullable=False, default=0), Column('wave_cursor', BigInteger, nullable=False, default=0),
+    Column('source_count', BigInteger, nullable=False, default=0), Column('context_count', BigInteger, nullable=False, default=0),
+    Column('wave_count', BigInteger, nullable=False, default=0), Column('object_count', BigInteger, nullable=False, default=0),
+    Column('aggregate_json', Text), Column('currency', String(8)), Column('clear_cursor', Text),
+    Column('error_code', String(80)), Column('requested_at', DateTime(timezone=True)), Column('updated_at', DateTime(timezone=True)),
+    Index('ix_console_cost_parent_reference_token', 'tenant_id', 'request_token', 'status'),
+    Index('ix_console_cost_parent_reference_document', 'tenant_id', 'document_generation', 'status'),
+    Index('ix_console_cost_parent_reference_status', 'tenant_id', 'status', 'scope_type', 'scope_id'))
+reference_cells = Table('console_cost_parent_reference_cells', metadata,
+    Column('tenant_id', String(64), primary_key=True), Column('scope_type', String(16), primary_key=True),
+    Column('scope_id', BigInteger, primary_key=True), Column('cell_type', String(16), primary_key=True),
+    Column('cell_id', BigInteger, primary_key=True), Column('metrics_json', Text, nullable=False),
+    Column('latest_active_start_us', BigInteger))
 
 # A single bounded comparison checkpoint per replacement execution. It pins
 # both explicit immutable generations, never "whatever the latest head is".
@@ -93,6 +120,32 @@ def key(table, tenant, scope, identity):
 
 def get_job(connection, tenant, scope, identity):
     return connection.execute(select(jobs).where(key(jobs, tenant, scope, identity))).mappings().first()
+
+
+def input_revision(connection, tenant, scope, identity):
+    value = connection.scalar(select(references.c.input_revision).where(key(references, tenant, scope, identity)))
+    return value if value is not None else 0
+
+
+def touch_inputs(connection, current, scopes, at):
+    """Only financial input mutations; enqueue/clock refresh alone is not one."""
+    values = sorted(set(scopes))
+    if len(values) > 4000 or any(scope not in {'source', 'project'} or type(identity) is not int or identity <= 0
+            for scope, identity in values):
+        raise ValueError('Invalid bounded financial input revisions')
+    if not values:
+        return
+    if connection.dialect.name == 'postgresql':
+        from sqlalchemy.dialects.postgresql import insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert
+    statement = insert(references)
+    connection.execute(statement.on_conflict_do_update(index_elements=['tenant_id', 'scope_type', 'scope_id'],
+        set_=dict(input_revision=references.c.input_revision+1, updated_at=at,
+            status=case((references.c.status == 'MATCH', 'STALE'), else_=references.c.status),
+            error_code=case((references.c.status == 'MATCH', 'INPUT_CHANGED'), else_=references.c.error_code))),
+        [dict(tenant_id=current['tenant_id'], scope_type=scope, scope_id=identity, input_revision=1,
+            updated_at=at) for scope, identity in values])
 
 
 def demand(connection):
@@ -136,8 +189,8 @@ def enqueue(connection, current, scopes, at, *, wake=False):
         raise ValueError('Invalid bounded parent scopes')
     row = head(connection, current['tenant_id'])
     # Keep bounded metadata invalidations while execution is disabled. Object
-    # traffic is suppressed by guarded_enqueue_sources(); re-enabling requests
-    # its owner broadcast. In particular, never lose a source/project deletion.
+    # reprice jobs are suppressed; their known input revisions still advance.
+    # Re-enabling requests an owner broadcast. Never lose a deletion.
     if not row or not values:
         return
     order = row['sequence']+1
@@ -163,14 +216,16 @@ def enqueue_sources(connection, current, source_ids, at):
     if len(ids) > 2000 or any(type(identity) is not int or identity <= 0 for identity in ids):
         raise ValueError('Invalid bounded parent sources')
     row = head(connection, current['tenant_id'])
-    if not row or not row['enabled'] or not ids:
+    if not row or not ids:
         return
     scopes = {('source', identity) for identity in ids}
     for offset in range(0, len(ids), 1000):
         scopes.update(('project', identity) for identity in connection.scalars(select(owners.c.project_id).where(
             owners.c.tenant_id == current['tenant_id'], owners.c.source_id.in_(ids[offset:offset+1000]),
             owners.c.project_id.is_not(None))))
-    enqueue(connection, current, scopes, at)
+    touch_inputs(connection, current, scopes, at)
+    if row['enabled']:
+        enqueue(connection, current, scopes, at)
 
 
 def _payload(raw):
@@ -189,7 +244,7 @@ def invalidate(connection, current, at, error):
 
 def guarded_enqueue_sources(connection, current, source_ids, at):
     row = head(connection, current['tenant_id'])
-    if not row or not row['enabled'] or not source_ids:
+    if not row or not source_ids:
         return
     try:
         with connection.begin_nested():
@@ -245,6 +300,7 @@ def observe(connection, current, after, before, at):
                     dirty.update(('project', identity) for identity in connection.scalars(select(owners.c.project_id).where(
                         owners.c.tenant_id == current['tenant_id'], owners.c.source_id.in_(page), owners.c.project_id.is_not(None))))
                 dirty.update(('source', identity) for identity in source_ids)
+            touch_inputs(connection, current, dirty, at)
             enqueue(connection, current, dirty, at, wake=policy_changed)
     except Exception as error:
         # Rebuild only this tiny ownership index, with a sweep to remove old
@@ -258,7 +314,7 @@ def diagnostics(connection, current):
     row = head(connection, tenant)
     if row is None:
         return dict(enabled=False, head=None, jobs=dict(items=[], more=False), documents=dict(items=[], more=False),
-            retired=dict(items=[], more=False))
+            retired=dict(items=[], more=False), references=dict(items=[], more=False))
     def sample(statement):
         values = [dict(item) for item in connection.execute(statement.limit(21)).mappings()]
         return dict(items=values[:20], more=len(values) > 20, count_lower_bound=len(values))
@@ -269,6 +325,11 @@ def diagnostics(connection, current):
             documents.c.reference_at, documents.c.published_at, documents.c.epoch, documents.c.next_refresh_at,
             documents.c.refresh_pending).where(documents.c.tenant_id == tenant)
             .order_by(documents.c.scope_type, documents.c.scope_id)),
+        references=sample(select(references.c.scope_type, references.c.scope_id, references.c.status, references.c.phase,
+            references.c.source_count, references.c.object_count, references.c.wave_count, references.c.error_code,
+            references.c.requested_at, references.c.updated_at).where(references.c.tenant_id == tenant,
+                references.c.status.in_(('SCANNING', 'MATCH', 'MISMATCH', 'STALE', 'ERROR', 'CANCELLED')))
+            .order_by(references.c.status, references.c.scope_type, references.c.scope_id)),
         retired=sample(select(retired).where(retired.c.tenant_id == tenant)
             .order_by(retired.c.not_before, retired.c.document_generation)))
 
