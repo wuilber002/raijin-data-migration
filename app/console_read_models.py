@@ -52,6 +52,7 @@ from app import cost_wave_metadata
 from app import console_cost_wave_frames as cost_wave_frames
 from app import console_cost_parent_state as cost_parents
 from app import console_cost_parent_driver as cost_parent_driver
+from app import console_report_statistics as report_statistics
 
 
 LOCK_ID = 818001605
@@ -573,6 +574,7 @@ def _encode_payload(entity_type, row):
         result.update(cost_inputs.encode(entity_type, row))
     if entity_type == 'waves':
         result.update(cost_wave_metadata.encode(row))
+    result.update(report_statistics.encode(entity_type, row))
     result["detail_version"] = object_statistics.DETAIL_VERSION
     if entity_type in {"objects", "tasks", "events", "transfer_queue_items"}:
         result["queue_version"] = queue_index.VERSION
@@ -700,6 +702,10 @@ def _payloads(connection, work):
             if kind in cost_inputs.FIELDS:
                 selected = set(columns.split(','))
                 columns += ''.join(','+field for field in cost_inputs.FIELDS[kind] if field in available and field not in selected)
+            if kind in report_statistics.FIELDS:
+                selected = set(columns.split(','))
+                columns += ''.join(','+field for field in report_statistics.FIELDS[kind]
+                    if field in available and field not in selected)
             if kind == "tasks":
                 columns += "".join("," + name for name in ("failure_count", "error", "lease_expires_at") if name in available)
             if kind == "events" and "message" in available:
@@ -757,6 +763,8 @@ def _contributions(entity_type, payload):
         return task_statistics.head_contributions(payload)
     if entity_type == "events":
         return event_statistics.contributions(payload)
+    if entity_type in report_statistics.KINDS:
+        return report_statistics.contributions(entity_type, payload)
     if entity_type not in {"objects", "transfer_queue_items"}:
         if payload.get("panel_version") != 1:
             return {}

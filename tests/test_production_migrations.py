@@ -511,6 +511,41 @@ def test_v46_adds_empty_paged_reference_and_keeps_old_revision_unknown(backend, 
         sql.lstrip().startswith(('insert into console_cost_parent_', 'update console_cost_parent_', 'update console_read_control ')) for sql in statements)
 
 
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_v47_requests_only_bounded_report_metadata_replay_in_all_namespaces(backend, request):
+    from app import console_read_models as models, console_report_statistics as reports
+    engine = create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite' else request.getfixturevalue('pricing_postgres')
+    migrate(engine, Base.metadata)
+    with engine.begin() as connection:
+        controls = list(connection.execute(models.control.select().order_by(models.control.c.id)))
+        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<47 ORDER BY version')))
+        for tenant in ('old-active', 'old-candidate'):
+            connection.execute(models.facts.checkpoint.insert(), [dict(tenant_id=tenant, entity_type=kind,
+                cursor_id=17, done=True) for kind in (*reports.KINDS, 'objects')])
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=47'))
+    statements = []
+    def capture(_c, _cu, sql, *_):
+        statements.append(sql.lower())
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)
+    with engine.connect() as connection:
+        assert list(connection.execute(models.control.select().order_by(models.control.c.id))) == controls
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<47 ORDER BY version'))) == history
+        rows = connection.execute(models.facts.checkpoint.select().where(
+            models.facts.checkpoint.c.tenant_id.in_(('old-active', 'old-candidate')))).mappings().all()
+        assert len(rows) == 8
+        for row in rows:
+            assert row['cursor_id'] == (17 if row['entity_type'] == 'objects' else 0)
+            assert bool(row['done']) == (row['entity_type'] == 'objects')
+    assert not any(re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items|restore_attempts|transfer_lane_segments|transfer_dispatch_batches)\b', sql)
+        or sql.lstrip().startswith(('update objects ', 'update transfer_queue_items ', 'update console_read_control ',
+            'insert into console_read_changes ', 'update console_read_cells ')) for sql in statements)
+
+
 def test_v17_adds_nullable_inventory_caches_without_scanning_existing_objects():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     with engine.begin() as connection:

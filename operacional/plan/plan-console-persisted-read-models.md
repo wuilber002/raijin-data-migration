@@ -1908,7 +1908,7 @@ Hipótese técnica para a próxima etapa, ainda a implementar/testar:
   SQLite/PostgreSQL, nenhum ignorado, quatro avisos preexistentes. Os dois
   casos operacionais adicionados depois da coleta desse grupo passaram na
   execução específica descrita acima; não foram presumidos incluídos nos 103.
-- Publicação desta revisão preparada; regressão integral congelada atualizada
+- Publicada em `main` como `a1e38af`; regressão integral congelada atualizada
   ainda pendente. A execução integral de `2832c23` segue no mesmo processo,
   sem reinício por lentidão; não a apresentar como cobertura do schema 46.
   Custos/grupos lógicos, séries, demais relatórios/artefatos/leitores, ensaios
@@ -1934,3 +1934,48 @@ objetos e caminhos estritos legados. A geração oficial de um documento ou uma
 operação de controle continua validando o estado real; isso não autoriza usar
 uma abertura de modal como cálculo síncrono pesado. Não confundir essas tarefas
 com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
+
+### Continuação F4 — insumos compensáveis de histórico para relatórios, schema 47
+
+- Iniciada a retirada das agregações de segmentos/lotes e chamadas de restore:
+  vetores numéricos na captura/ledger existente e células derivadas por wave;
+  source é mantida apenas onde a entidade tem source_id próprio. Tentativas
+  pertencem à wave; futuras somas de source serão dobradas pelas waves atuais
+  durante a construção paginada, sem um atalho de pertencimento antigo.
+- Contagem de segmentos inclui vazios. Bytes são inteiros exatos; troca,
+  correção, exclusão e rollback usam o mesmo replace do Root. Marcador explícito
+  de contador inválido isola o relatório sem travar os demais indicadores.
+- Schema 47 não cria tabelas nem índices de domínio: só reinicia os três
+  checkpoints de metadados nos namespaces existentes. Replay percorre ledger
+  em páginas e aplica identidades pelo caminho normal. Não reposiciona objetos,
+  não executa soma/varredura de histórico no startup e não inicia trabalho em GET.
+- Migração real SQLite/PostgreSQL: **35 aprovados/51,95s**, nenhum ignorado,
+  quatro avisos preexistentes. Verifica controles/checksums anteriores, ativa
+  e candidata, ausência de consultas de domínio e idempotência.
+- Primeiro grupo de contadores: **8 aprovados e uma falha/8,70s** na
+  materialização do resultado SQL da cobertura. Corrigido sem relaxar a prova.
+  Revalidação inicial: **18 aprovados/217,56s**, nenhum ignorado, quatro avisos
+  preexistentes. Foram acrescentadas guardas contra campos desconhecidos,
+  célula corrompida/excessiva, pai desnormalizado de tentativa e rollback;
+  revalidação ampliada com Root/escopos/roteamento/barreira fechou em
+  **134 aprovados/593,40s**, nenhum ignorado, quatro avisos preexistentes.
+  Inclui o ensaio PostgreSQL de 100 mil objetos e dez leitores persistidos.
+  As contagens dos grupos se sobrepõem; não somar. Publicar esta base sem
+  promover/afirmar pronto o endpoint completo de relatório.
+- Esta unidade é insumo, não o relatório inteiro. Cabeçalho publicado,
+  integridade exata, diagnóstico das evidências e paginação dos históricos
+  permanecem pendentes; não criar um builder que apenas chame o cálculo pesado
+  legado em outra thread/unidade. A referência deve manter todo o contrato.
+- A regressão congelada de `2832c23` continua no mesmo processo. O aviso de
+  stack após dois minutos no ensaio de 100 mil objetos foi diagnóstico, não
+  término: o processo voltou a imprimir progresso. Não reiniciado, nem usado
+  como evidência dos schemas 46/47. Sem VM/cloud ou automação CSV/PAR.
+- Próxima unidade confirmada pelo código: o cabeçalho de wave precisa contar
+  `integrity_verified_at` independentemente do estado, inclusive quando existe
+  também `integrity_error`. Não inferir verificados por subtração de checks e
+  falhas. Seu arquivo/bytes de restore segue o predicado SQL legado
+  `archive_object_filter`, que não normaliza maiúsculas/hífens como o helper
+  Python financeiro; não mudar essa semântica incidentalmente. Preparar esses
+  vetores a partir do ledger em geração paginada e compensável, no orçamento
+  Root, independente de a UI de custos estar habilitada. Não forçar re-leitura
+  integral de objetos de domínio nem uma soma dentro do serializer.

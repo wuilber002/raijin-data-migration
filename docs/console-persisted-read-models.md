@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 46)
+# Console: leituras persistidas (schema 47)
 
 Estado em 03/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas/custo de wave opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -601,6 +601,46 @@ avisos FastAPI preexistentes por grupo com API. Regressão específica contra
 invalidação por status/cópia STANDARD: **2/35,62s**, 32 não selecionados.
 Não somar grupos sobrepostos nem usar esses resultados como regressão integral
 da revisão ou aceite operacional; VM e consumidores restantes continuam pendentes.
+
+### Contadores de histórico para relatórios — schema 47
+
+`console_report_statistics` acrescenta vetores numéricos pequenos ao ledger já
+capturado de segmentos, lotes e tentativas de restore. O mesmo replace do Root
+compensa a versão anterior; não cria outro histórico, worker, banco ou tabela
+de objetos. Conta segmentos vazios também e conserva bytes como inteiros,
+incluindo valores acima da precisão exata de IEEE-754. Chaves, manifesto, erro
+livre, Job ID e credenciais não entram nesses vetores.
+
+Segmentos/lotes têm source/wave próprios. Tentativas têm apenas wave_id:
+seus contadores pertencem à wave; um futuro relatório de source deve dobrar suas
+waves na construção paginada. Não é exposta uma soma de source baseada em um
+pai desnormalizado que poderia ficar antigo após uma mudança de pertencimento.
+
+A migração apenas reposiciona os três checkpoints de metadados, incluindo
+namespaces ativos/candidatos já existentes. O Root percorre seus ledgers em
+páginas e enfileira só identidades antigas para o replace ordinário. Não lê
+objetos, backlog ou histórico de domínio no startup; não reinicia o replay de
+objetos. Namespaces novos codificam os vetores já na captura normal. Até
+enumerar/aplicar as páginas, a consulta de contadores recusa disponibilidade.
+
+A leitura privada faz verificações limitadas de cobertura/namespace e um seek
+na célula derivada, sem COUNT/SUM ou leitura de domínio. Célula ausente após
+cobertura completa é zero conhecido; corpo vazio, corrompido, excessivo ou com
+contador inválido não vira zero. Um contador de domínio inválido é isolado em
+`invalid_objects`: impede apenas a leitura desse relatório, sem interromper
+a consolidação operacional saudável; reparar/remover o registro compensa a
+marca pela mesma transação.
+
+Esta etapa prepara os insumos; **não migra sozinha o endpoint wave report**.
+Cabeçalho, integridade exata, diagnóstico de evidências e históricos paginados
+ainda precisam ser integrados e comparados sem fallback pesado. Não promover
+um leitor de relatório nem declarar encerrado F4 a partir desses contadores.
+
+Fechamento local: **134 testes/593,40s** de contadores/Root/escopos/roteamento/
+barreira e **35/51,95s** de migrações, SQLite/PostgreSQL, sem ignorados. O grupo
+ampliado inclui o bootstrap de 100 mil objetos e dez leitores persistidos.
+Quatro avisos FastAPI preexistentes por grupo; não somar grupos sobrepostos
+nem confundir com regressão integral ou validação da VM.
 
 ### Troca explícita de geração — sobre schema 38
 
