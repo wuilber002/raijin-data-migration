@@ -17,7 +17,8 @@ def main():
                                            "promote-executive", "demote-executive",
                                            "rebuild-source", "cancel-source-rebuild",
                                            "start-rebuild", "cancel-rebuild", "promote-rebuild",
-                                           "validate-panel", "promote-panel", "demote-panel"))
+                                           "validate-panel", "promote-panel", "demote-panel",
+                                           "enable-cost-documents", "disable-cost-documents"))
     parser.add_argument("--panel", choices=sorted(models.panels.FAMILIES))
     parser.add_argument("--scope-id", type=int)
     parser.add_argument("--project-id", type=int)
@@ -29,6 +30,10 @@ def main():
     parser.add_argument("--confirm", action="store_true")
     parser.add_argument("--all", action="store_true", dest="all_sources")
     options = parser.parse_args()
+    if options.action in {'enable-cost-documents', 'disable-cost-documents'} and (
+            any(value is not None for value in (options.project_id, options.source_id, options.scope_id,
+                options.panel, options.execution_id, options.grace_seconds)) or options.all_sources):
+        parser.error('Cost producer follows the existing capture cohort; scope options are not accepted')
     if options.action != "status" and not options.confirm:
         parser.error("An administrative action requires --confirm (reference validation may scan inventory)")
     generation_actions = {'start-rebuild', 'cancel-rebuild', 'promote-rebuild'}
@@ -92,6 +97,8 @@ def main():
         elif options.action in {"validate-panel", "promote-panel", "demote-panel"}:
             result = models.panels.configure_reader(engine, options.panel, options.scope_id,
                 promote=options.action == "promote-panel", demote=options.action == "demote-panel")
+        elif options.action in {'enable-cost-documents', 'disable-cost-documents'}:
+            result = models.cost_parents.configure_producer(engine, enabled=options.action == 'enable-cost-documents')
         else:
             with engine.connect() as connection:
                 result = models.status_report(connection)

@@ -38,6 +38,8 @@
       button.style.marginInlineStart = '0.6rem'; button.onclick = () => load(selected); node.append(button);
     }
     button.textContent = english() ? 'Refresh estimate' : 'Atualizar estimativa'; button.disabled = Boolean(active);
+    const more = content().querySelector('#source-cost-more');
+    if (more) more.disabled = Boolean(active);
   };
   const cancel = () => { active?.controller.abort(); active = null; };
   const load = selection => {
@@ -72,10 +74,51 @@
     return request.promise;
   };
   const publication = change => {
-    if (change.family !== 'wave-cost' || !visible() || !last?.data.read_model || active ||
-        selected?.path !== `/api/waves/${change.wave_id}/cost-estimate` ||
+    if (change.family === 'source-cost') {
+      const tooltip = document.querySelector('.source-cost-action');
+      if (tooltip?.dataset.costSource === String(change.source_id)) tooltip.dataset.costLoaded = 'false';
+    }
+    const expected = change.family === 'wave-cost' ? `/api/waves/${change.wave_id}/cost-estimate`
+      : change.family === 'source-cost' ? `/api/sources/${change.source_id}/cost-estimate` : null;
+    if (!expected || !visible() || !last?.data.read_model || active ||
+        new URL(selected?.path || '/', 'http://raijin.local').pathname !== expected ||
         Number(change.version) <= Number(last.data.read_model.version)) return;
     newer = true; information(); // Only one inline message, no HTTP request.
+  };
+  const moreSource = () => {
+    const previous = last, selection = selected, paging = previous?.data.pagination;
+    if (active || !visible() || !selection || !paging?.has_more || paging.next_wave_id == null) return;
+    const url = new URL(selection.path, 'http://raijin.local');
+    url.searchParams.set('after_wave_id', String(paging.next_wave_id));
+    url.searchParams.set('expected_document', paging.document);
+    const request = {path: selection.path, controller: new AbortController(), promise: null};
+    active = request; failure = null; information();
+    request.promise = (async () => {
+      try {
+        const page = await api(url.pathname+url.search, {signal: request.controller.signal});
+        if (active !== request || last !== previous || selected !== selection || !visible()) return false;
+        const incoming = page.wave_estimates || [], prior = previous.data.wave_estimates || [];
+        const header = data => JSON.stringify({...data, wave_estimates: undefined, pagination: undefined, read_model: undefined});
+        if (page.pagination?.document !== paging.document || page.read_model?.version !== previous.data.read_model?.version ||
+            header(page) !== header(previous.data) ||
+            !incoming.length || incoming.some((row, i) => !Number.isSafeInteger(row.wave_id) ||
+              row.wave_id <= (i ? incoming[i-1].wave_id : prior.at(-1)?.wave_id || 0)))
+          throw new Error(english() ? 'Inconsistent page. Refresh the estimate.' : 'Página inconsistente. Atualize a estimativa.');
+        const combined = prior.concat(incoming);
+        if ((!page.pagination.has_more && combined.length !== page.pagination.total) || combined.length > page.pagination.total)
+          throw new Error(english() ? 'Incomplete persisted report.' : 'Relatório persistido incompleto.');
+        selection.render(page, {append: true, loaded: combined.length});
+        const data = {...page, wave_estimates: combined};
+        last = {path: selection.path, data, signature: JSON.stringify({...data, read_model: undefined})};
+        return true;
+      } catch (error) {
+        if (active === request && !request.controller.signal.aborted && visible()) failure = String(error.message || error);
+        return false;
+      } finally {
+        if (active === request) { active = null; information(); }
+      }
+    })();
+    return request.promise;
   };
   for (const name of ['raijin:project-changed', 'raijin:source-changed']) document.addEventListener(name, () => {
     cancel(); selected = null; last = null; failure = null; newer = false;
@@ -84,5 +127,5 @@
   });
   new MutationObserver(() => { if (!visible()) cancel(); }).observe(modal(), {attributes: true, attributeFilter: ['class']});
   setInterval(information, 15_000); // Display age only, never a network poll.
-  window.RaijinCostModal = {load, cancel, publication};
+  window.RaijinCostModal = {load, cancel, publication, moreSource};
 })();

@@ -1749,3 +1749,46 @@ Hipótese técnica para a próxima etapa, ainda a implementar/testar:
   escopo séries, relatórios/artefatos e demais leitores da matriz, regressão
   integral atualizada e aceite operacional F5. Nenhuma VM/cloud foi acessada;
   automação CSV/PAR permanece não iniciada.
+
+### Continuação F4 — consumidor financeiro de source e paginação manual
+
+- Adaptador HTTP lê o cabeçalho/partes selados, preservando o contrato financeiro,
+  sem estimador, preços, inventário ou gravações na leitura promovida. Ausência,
+  corrupção ou versão incompatível retornam indisponibilidade, sem fallback.
+  A sessão da rota abre RR somente-leitura antes da primeira consulta; a opção
+  visual de custos usa apenas seu booleano, não hidrata settings/PAR completos.
+- O modal pede páginas por ID, fixadas pelo UUID do documento. Carregar mais
+  acrescenta linhas sem reconstruir tabela/cards; troca de documento recusa
+  misturar páginas, mantém o já exibido e oferece atualização explícita. Hover
+  pede só o cabeçalho, coalesce solicitações e não reaproveita tooltip de outra
+  source. Chamadas explícitas compatíveis sem cursor ainda recebem as partes
+  persistidas completas; não são usadas pelo modal nem recalculam valores.
+- Publicação de custo pai notifica só depois de trocar o ponteiro, na transação
+  do commit; progresso privado não emite essa notificação. O evento da source
+  oferece uma única mensagem inline, sem novo GET nem refresh de outros painéis.
+- Diagnóstico ADMIN amostrado não lê JSON de relatórios ou inventário. CLI
+  `enable-cost-documents`/`disable-cost-documents --confirm` controla somente o
+  produtor da coorte já configurada, exige baseline e admissão de manutenção,
+  recusa opções de escopo e não promove leitores. Projeto fora da cobertura do
+  piloto não recebe um relatório financeiro com zero presumidamente completo.
+- Evidência inicial do leitor: **18/237,06s**; diagnóstico/configuração/leitor e
+  política ADMIN: **23/320,69s**; navegador: **5/4,71s**, incluindo append real,
+  foco/linhas preservados, recusa de outra versão e ausência de toast/SSE-GET.
+  Guarda de coorte parcial **1/5,28s**. Fechamento do leitor/HTTP/preços e
+  navegador **40/314,95s**; compatibilidade HTTP/wave **51/831,46s**;
+  navegador final **6/4,32s** (também recusa total divergente sob o mesmo UUID);
+  proteções CLI **15/1,86s**. Nenhum ignorado; quatro avisos existentes nos
+  grupos com API. JavaScript dos dois assets e dos 20 scripts inline válido.
+  Grupos se sobrepõem, não somar. Fixture HTTP sem região obrigatória foi
+  corrigido antes do fechamento, não é falha de produção nem evidência verde.
+- A regressão ampliada anterior de frames terminou com **107 aprovados e uma
+  falha**, **1394,75s**: carregara o teste antes da correção de FK do fixture de
+  IDs tardios. O SQL que falhou era DELETE de wave ainda referenciada; o fixture
+  corrigido já passou em **2/34,00s** e está na revisão publicada `9e0fd6a`.
+  Não contar essa execução como regressão verde. A regressão integral congelada
+  de `9e0fd6a` continua em andamento e não inclui o novo adaptador HTTP.
+- **Não ativado e não promovível pela CLI de painéis nesta etapa.** Flags do
+  adaptador foram exercitadas somente em testes locais. Ainda implementar a
+  comparação financeira no mesmo ponto, sua integração na substituição de
+  namespace, promoção/flags e composição de projeto/grupos lógicos sem retirar
+  campos. Não apresentar o leitor testado como conclusão dos custos ou do plano.

@@ -150,6 +150,11 @@ def _start(connection, current, row, control, at):
             connection.execute(delete(state.documents).where(state.key(state.documents, current['tenant_id'], scope, identity)))
         _finish_job(connection, current, dict(row, started_order=row['requested_order']), at)
         return
+    if not rm.scopes.covers_reader(connection, scope, identity):
+        # A frozen pilot may contain only part of a project. Never manufacture
+        # a complete empty/partial project cost that could surface on expansion.
+        _finish_job(connection, current, dict(row, started_order=row['requested_order']), at)
+        return
     quantities = units.head(connection, current['tenant_id'])
     gen = units._generation(connection, current['tenant_id'], quantities['active_generation'])
     basis = math.basis_version(namespace=current['tenant_id'], scope=scope, identity=identity,
@@ -268,6 +273,8 @@ def _publish(connection, current, row, control, at):
     if previous:
         _retire(connection, current, dict(previous), at, grace=True)
     _finish_job(connection, current, row, at)
+    rm._notify_publication(connection, 'ui/'+('source-cost' if row['scope_type'] == 'source' else 'project-cost'),
+        row['scope_id'], record['version'])
 
 
 def _due(connection, current, at):
@@ -472,7 +479,7 @@ def document_snapshot(engine):
             yield connection, rm.state(connection)
 
 
-def read_document(connection, current, scope, identity, *, after_wave_id=0, limit=200):
+def read_document(connection, current, scope, identity, *, after_wave_id=0, limit=200, include_parts=True):
     """Internal RR reader: only an immutable header and bounded stored parts.
 
     A public adapter still needs its scope authorization/rollout and namespace
@@ -490,10 +497,13 @@ def read_document(connection, current, scope, identity, *, after_wave_id=0, limi
         raise rm.ProjectionUnavailable('Resumo financeiro em preparação.')
     document = builds.get(connection, current, row['document_generation'])
     frame = frames.get(connection, current, row['frame_generation'])
+    from app import cost_quantities, cost_wave_metadata
     if (not document or document['state'] != 'SEALED' or not frame or frame['state'] != 'SEALED'
             or document['basis_version'] != frame['basis_version'] or document['scope_type'] != scope
             or document['scope_id'] != identity or _time(document['reference_at']) != _time(row['reference_at'])
-            or _time(frame['reference_at']) != _time(row['reference_at'])):
+            or _time(frame['reference_at']) != _time(row['reference_at'])
+            or frame['membership_version'] != cost_wave_metadata.VERSION
+            or frame['policy_version'] != cost_quantities.QUANTITY_VERSION):
         raise ValueError('Financial document manifest is inconsistent')
     if (row['quantity_generation'] != frame['quantity_generation'] or row['part_mib'] != frame['part_mib']
             or row['policy_version'] != frame['policy_version'] or document['basis_version'] != math.basis_version(
@@ -507,6 +517,8 @@ def read_document(connection, current, scope, identity, *, after_wave_id=0, limi
         raise ValueError('Invalid financial document header')
     if context.inputs.digest(header) != row['header_hash'] or header['waves'] != json.loads(document['metrics_json'])['waves']:
         raise ValueError('Financial document header proof changed')
+    if type(include_parts) is not bool:
+        raise ValueError('Invalid financial document detail switch')
     parts = builds.read_sealed_page(connection, current, row['document_generation'], after_wave_id=after_wave_id,
-        limit=limit, require_proof=True)
+        limit=limit, require_proof=True) if include_parts else []
     return dict(manifest=dict(row), header=header, parts=parts)

@@ -1089,12 +1089,13 @@ def _notify_publication(connection, scope, identity, version):
         "waves": ["waves"], "discovery-queue": ["discovery"],
         "source-report": ["sources"], "executive": ["sources"], "deep-audits": ["queue"],
         "active-operations": ["operations"], "transfer-queue": ["queue"],
-        "operational-alerts": ["operations"], "operations": ["operations"], 'wave-cost': ['cost']}.get(family, ["operations"])
+        "operational-alerts": ["operations"], "operations": ["operations"], 'wave-cost': ['cost'],
+        'source-cost': ['cost'], 'project-cost': ['cost']}.get(family, ["operations"])
     wave_id = identity if family == 'wave-cost' else None
-    source_id = identity if family in {"source-summary", "source-report", "waves"} else None
+    source_id = identity if family in {"source-summary", "source-report", "waves", 'source-cost'} else None
     if wave_id:
         source_id = connection.execute(text('SELECT source_id FROM waves WHERE id=:id'), {'id': wave_id}).scalar_one_or_none()
-    project_id = identity if family in {"project-summary", "executive", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"} and identity else None
+    project_id = identity if family in {"project-summary", "executive", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations", 'project-cost'} and identity else None
     if source_id and "migration_project_id" in {
             column["name"] for column in inspect(connection).get_columns("sources")}:
         project_id = connection.execute(text("SELECT migration_project_id FROM sources WHERE id=:id"),
@@ -1538,6 +1539,7 @@ def status_report(connection):
             "generation_rebuild": generation_rebuild.diagnostics(connection),
             "cost_quantities": cost_units.diagnostics(connection, current),
             'cost_publications': cost_publications.diagnostics(connection, current),
+            'cost_documents': cost_parents.diagnostics(connection, current),
             "structural_objects_pending": {"count_lower_bound": len(structural_pending), "more": len(structural_pending) > 20,
                 "items": [dict(row) for row in structural_pending[:20]]},
             "panel_work": {"count_lower_bound": len(panel_work), "more": len(panel_work) > 20,

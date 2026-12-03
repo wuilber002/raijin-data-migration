@@ -3225,6 +3225,12 @@ def get_session() -> Generator[Session, None, None]:
         yield session
 
 
+def get_cost_session(session: Session = Depends(get_session)) -> Generator[Session, None, None]:
+    from app.console_cost_parent_reads import prepare_session
+    prepare_session(session)
+    yield session
+
+
 def bound_operational_read(session: Session) -> None:
     """Bound interactive SQL that survives a cancelled browser fetch."""
     if session.get_bind().dialect.name == "postgresql":
@@ -5157,6 +5163,12 @@ def cost_settings_for_read(session: Session) -> RuntimeSettings:
                   'preserve_s3_tags', 'cost_include_aws_transfer_out')
         return RuntimeSettings(**{name: RuntimeSettings.__table__.c[name].default.arg for name in fields})
     return settings
+
+
+def cost_estimation_enabled_for_read(session: Session) -> bool:
+    """A flag seek must not hydrate PARs or the rest of operational settings."""
+    row = session.execute(select(RuntimeSettings.cost_estimation_enabled).where(RuntimeSettings.id == 1)).first()
+    return bool(row[0]) if row is not None else RuntimeSettings.__table__.c.cost_estimation_enabled.default.arg
 
 
 def wave_cost_estimate(session: Session, wave: Wave) -> dict:
@@ -18090,9 +18102,16 @@ def get_wave_cost_estimate(wave_id: int, session: Session = Depends(get_session)
 
 
 @app.get("/api/sources/{source_id}/cost-estimate")
-def get_source_cost_estimate(source_id: int, session: Session = Depends(get_session)) -> dict:
-    if not runtime_settings(session).cost_estimation_enabled:
+def get_source_cost_estimate(source_id: int, session: Session = Depends(get_cost_session), *,
+                             after_wave_id: int | None = None, limit: int = 200,
+                             expected_document: str | None = None, summary_only: bool = False) -> dict:
+    if not cost_estimation_enabled_for_read(session):
         raise HTTPException(status_code=409, detail="Cost estimation is disabled in operational settings")
+    from app.console_cost_parent_reads import read as read_parent_cost
+    persisted = read_parent_cost(session, 'source-cost', source_id, after_wave_id=after_wave_id,
+        limit=limit, expected_document=expected_document, summary_only=summary_only)
+    if persisted is not None:
+        return persisted
     source = source_or_404(session, source_id)
     waves = list(session.scalars(select(Wave).where(Wave.source_id == source.id).order_by(Wave.id)))
     estimates = [wave_cost_estimate(session, wave) for wave in waves]

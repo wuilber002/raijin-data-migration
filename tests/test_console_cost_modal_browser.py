@@ -99,3 +99,50 @@ def test_cost_publication_routing_preserves_dialog_without_reloading_other_panel
     }''')
     assert page.evaluate('calls') == 1
     assert 'mais recente' in page.locator('#cost-read-info').inner_text()
+
+
+@pytest.mark.parametrize('corruption', ['document', 'totals'])
+def test_source_cost_pages_append_without_rebuilding_and_refuse_another_document(page, corruption):
+    source = Path('app/static/index.html').read_text()
+    page.evaluate('''() => {
+      window.fmt=String;window.money=(v,c)=>`${v??'?'} ${c}`;window.bytes=String;
+      window.escape=v=>String(v).replaceAll('<','&lt;');
+    }''')
+    page.add_script_tag(content=source[source.index('function renderSourceCost('):source.index('function addSourceCostButton(')])
+    page.evaluate('''() => {
+      data={source_id:1,source_name:'Source A',currency:'USD',waves:3,totals:{one_time:12},
+        wave_estimates:[{wave_id:64,one_time:4,complete:true}],
+        pagination:{document:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',total:3,has_more:true,next_wave_id:64},
+        read_model:{version:7,availability:'AVAILABLE',computed_at:'2026-12-03T00:00:00Z'}};
+      window.sourceSelection={path:'/api/sources/1/cost-estimate?after_wave_id=0&limit=200',
+        title:'Source A',render:(d,o)=>{renders++;renderSourceCost(d,o)}};
+      window.paths=[];
+      api=async path=>{calls++;paths.push(path);return data};
+    }''')
+    page.evaluate('RaijinCostModal.load(sourceSelection)')
+    page.locator('#source-cost-wave-rows tr').evaluate("row=>row.dataset.sentinel='kept'")
+    page.evaluate('''() => {
+      api=path=>{calls++;paths.push(path);return new Promise(resolve=>window.resolveMore=resolve)};
+      window.more=RaijinCostModal.moreSource();window.duplicate=RaijinCostModal.moreSource();
+    }''')
+    assert page.evaluate('calls') == 2
+    assert page.locator('#source-cost-more').is_disabled()
+    assert 'expected_document=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' in page.evaluate('paths.at(-1)')
+    page.evaluate('''() => {resolveMore({...data,wave_estimates:[{wave_id:65,one_time:4,complete:true}],
+      pagination:{...data.pagination,next_wave_id:65}});return more}''')
+    assert page.locator('#source-cost-wave-rows tr').count() == 2
+    assert page.locator('#source-cost-wave-rows tr[data-sentinel=kept]').count() == 1
+    assert page.locator('#source-cost-page-info').inner_text() == '2 de 3 waves.'
+    page.evaluate('''corruption => {
+      api=async()=>{calls++;return {...data,wave_estimates:[{wave_id:66,one_time:4,complete:true}],
+        totals:corruption==='totals'?{one_time:999}:data.totals,
+        pagination:{...data.pagination,document:corruption==='document'?'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb':data.pagination.document,has_more:false}}};
+      return RaijinCostModal.moreSource();
+    }''', corruption)
+    assert page.locator('#source-cost-wave-rows tr').count() == 2
+    assert 'Página inconsistente' in page.locator('#cost-read-info').inner_text()
+    page.evaluate('''() => {
+      for(let i=0;i<10;i++)RaijinCostModal.publication({family:'source-cost',source_id:1,version:8});
+    }''')
+    assert page.evaluate('calls') == 3
+    assert page.locator('#cost-read-info').count() == 1

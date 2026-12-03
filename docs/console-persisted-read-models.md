@@ -422,6 +422,49 @@ conhecidos, preservando DONE/desconhecidos/corrompidos. Leitores HTTP financeiro
 pais, composição com métricas/grupos lógicos, comparação/promoção e seus testes
 de UX continuam pendentes: esta unidade não autoriza atualizar/promover a VM.
 
+### Leitura de custos de source — adaptador, ainda sem promoção
+
+`console_cost_parent_reads` serve exclusivamente cabeçalho e partes persistidos.
+A rota conserva seu controle de custos habilitados e autorização VIEWER; sua
+dependência prepara RR somente-leitura, sem trocar a sessão fornecida ao request.
+O flag seek não carrega o restante dos settings/PAR. Body, prova, política de
+quantidades ou documento ausente/corrompido não permitem SQL legado como fallback.
+Estado parado/atrasado conserva o último documento com `STALE` e referência UTC.
+
+O modal usa `after_wave_id=0&limit=200`; páginas seguintes incluem
+`expected_document=<uuid>`. Uma mudança do ponteiro retorna 409, não uma página
+de outra versão. Append preserva linhas/cards/foco; erro preserva a página já
+lida. `summary_only=true` do tooltip não lê partes e não dispara cálculo. A API
+compatível sem cursor ainda monta a resposta completa por páginas persistidas;
+não é a leitura usada pela tela. Não há polling de custo por timer no navegador.
+
+Publicação de source/projeto envia evento só na troca transacional do ponteiro.
+O consumidor da source oferece atualização inline, sem GET, toast ou recarga de
+catálogos. Mudança de source/projeto cancela a requisição anterior. O diagnóstico
+ADMIN possui amostras de até 20 jobs/documentos/retiradas, sem carregar os corpos.
+
+Os comandos abaixo **não promovem a interface** e não devem ser executados na VM
+sem a janela combinada. Seguem a coorte existente; não aceitam scope/source/
+project/all. Exigem baseline SHADOW, `--confirm` e a barreira de manutenção:
+
+```sh
+python3 scripts/console-read-models.py enable-cost-documents --confirm
+python3 scripts/console-read-models.py disable-cost-documents --confirm
+```
+
+A comparação financeira de mesmo ponto, integração das famílias na substituição
+de namespace e promoção ainda são gates abertos. `source-cost`/`project-cost`
+não são novas escolhas promovíveis de `--panel` nesta etapa: os testes exercitam
+o leitor sob flags isoladas, não autorizam habilitá-las diretamente em produção.
+Composição de métricas de projeto/grupos lógicos e o aceite da VM permanecem no
+escopo do plano, sem mudar nem esconder seus campos atuais.
+
+Evidência local: fechamento do leitor/HTTP/preços/navegador **40/314,95s**;
+compatibilidade HTTP/wave **51/831,46s**; Chromium final **6/4,32s**; proteções
+CLI **15/1,86s**; coorte parcial **1/5,28s**. Nenhum ignorado, quatro avisos
+FastAPI preexistentes nos grupos de API. Números sobrepostos, não somar. Os
+testes exercitam flags isoladas; não promovem leitores ou validam a VM.
+
 ### Troca explícita de geração — sobre schema 38
 
 - `start-rebuild`, `cancel-rebuild` e `promote-rebuild` são comandos CLI

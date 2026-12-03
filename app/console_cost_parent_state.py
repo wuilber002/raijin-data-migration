@@ -229,3 +229,39 @@ def observe(connection, current, after, before, at):
         # Rebuild only this tiny ownership index, with a sweep to remove old
         # deleted owners. Healthy quantities and Root input acknowledgement stay.
         invalidate(connection, current, at, error)
+
+
+def diagnostics(connection, current):
+    """ADMIN samples only; never enumerate inventory or parse report bodies."""
+    tenant = current['tenant_id']
+    row = head(connection, tenant)
+    if row is None:
+        return dict(enabled=False, head=None, jobs=dict(items=[], more=False), documents=dict(items=[], more=False),
+            retired=dict(items=[], more=False))
+    def sample(statement):
+        values = [dict(item) for item in connection.execute(statement.limit(21)).mappings()]
+        return dict(items=values[:20], more=len(values) > 20, count_lower_bound=len(values))
+    return dict(enabled=bool(row['enabled']), head=dict(row),
+        jobs=sample(select(jobs).where(jobs.c.tenant_id == tenant).order_by(jobs.c.phase, jobs.c.first_order,
+            jobs.c.scope_type, jobs.c.scope_id)),
+        documents=sample(select(documents.c.scope_type, documents.c.scope_id, documents.c.version,
+            documents.c.reference_at, documents.c.published_at, documents.c.epoch, documents.c.next_refresh_at,
+            documents.c.refresh_pending).where(documents.c.tenant_id == tenant)
+            .order_by(documents.c.scope_type, documents.c.scope_id)),
+        retired=sample(select(retired).where(retired.c.tenant_id == tenant)
+            .order_by(retired.c.not_before, retired.c.document_generation)))
+
+
+def configure_producer(engine, *, enabled):
+    """Explicit admitted CLI/admin writer; does not promote any HTTP reader."""
+    from app import console_generation_admin as admin, console_generation_context as context
+    from app import console_read_models as rm
+    context.require_active()
+    with admin.admitted(engine), rm.projection_transaction(engine) as connection:
+        if not rm._lock(connection):
+            raise rm.ProjectionUnavailable('Aguarde a transação atual do consolidador.')
+        current = rm.state(connection)
+        if current['state'] != 'SHADOW' or not current['capture_enabled'] or not current['baseline_complete']:
+            raise rm.ProjectionUnavailable('Baseline ainda em preparação; produtor financeiro não configurado.')
+        configure(connection, current, enabled=enabled)
+        return diagnostics(connection, current)
