@@ -74,6 +74,54 @@ unitário prioriza a outbox e a geração por source avança quando há espaço.
 
 ## Contratos e invariantes já implementados
 
+### Troca explícita de geração — sobre schema 38
+
+- `start-rebuild`, `cancel-rebuild` e `promote-rebuild` são comandos CLI
+  administrativos, confirmados e admitidos pela mesma barreira de manutenção.
+  Não há troca automática nem endpoint que aceite escolher um namespace.
+  A reconstrução preserva exatamente o coorte de captura já configurado.
+- A promoção exige execução exata, schema/gerações compatíveis, prova READY de
+  todos os escopos, nenhuma prova pendente/erro/divergência, snapshots com
+  metadados válidos, heartbeat recente e ausência de falha corrente. Recheca
+  entradas/fatos/gerações/painéis/relógios sob o advisory lock; não confia apenas
+  no READY observado anteriormente. Erro histórico já recuperado é preservado,
+  mas não é tratado como falha corrente.
+- Ponteiro, revisão `max(ativa,candidata)+1`, retirada do slot privado, resultado
+  e checkpoint RETIRED são confirmados juntos. Inbox canônico e flags lógicos
+  não mudam; flags individuais de reversão também permanecem. Nenhuma tarefa,
+  lease, pausa, drenagem, restore AWS ou configuração de domínio é alterada.
+- Snapshot incompatível não é reaproveitado só porque o JSON está idêntico:
+  publicação repara revisão/contrato/geração inválidos. JSON antigo danificado
+  de painel temporal também não impede sua substituição válida.
+- Namespace anterior fica disponível por 300s por padrão (CLI aceita 60–86400s)
+  para requisições em andamento; depois o worker o coleta em páginas. Leitor RR
+  conserva sua visão MVCC mesmo após GC. Produtor RR antigo e commits posteriores
+  à checagem continuam no inbox estável, consumido pela nova geração.
+- O novo namespace registra importação limitada de seu histórico derivado:
+  até completá-la, expõe `STALE/TRANSFER_HISTORY_UPGRADE_PENDING`, nunca zeros
+  substitutos. Máximo histórico protegido, último inventário completo e flags
+  permanecem disponíveis. Não é uma nova varredura dos objetos.
+- Um RESYNC público é entregue após commit se houver leitores públicos
+  promovidos. Rollback/repetição não emite outra troca; flags exclusivamente
+  de segurança ADMIN não geram sinal no stream compartilhado. Após a troca,
+  reversão não é um flip ingênuo para o namespace antigo: usar flags explícitos
+  de leitor ou reconstrução futura; cancelamento só é permitido antes da troca.
+- Diagnóstico ADMIN/CLI mostra execução, provas e limpeza com amostras de até
+  vinte por estado e limites inferiores, sem COUNT, validação ou rebuild por GET.
+- Evidência inicial: **27/104,57s** para ponteiro/rollback/GC/barreira, depois
+  **41/125,79s** incluindo SSE, commits concorrentes, CLI e diagnóstico ADMIN.
+  Reparo/saúde: **34/76,19s**; comando bem-sucedido, ID errado, repetição, lock
+  ocupado e SSE anterior: **4/10,37s**. Grupos sobrepostos, nenhum ignorado,
+  PostgreSQL habilitado, quatro avisos existentes. Integração final:
+  **276/426,97s**, nenhum ignorado, incluindo comandos/captura/validação/limpeza,
+  reparos/flags/leitores/migrações. Nada foi executado na VM; isso não encerra o
+  plano inteiro nem substitui a regressão completa congelada da nova revisão.
+- Migração de cursor v38 referencia políticas históricas V1/V2 congeladas, não
+  a allowlist corrente de uma revisão futura. Adicionar tabelas na próxima
+  migração exige V3 e tradução explícita; não altera o significado de um upgrade
+  histórico. A confirmação de cancelamento continua sem apagar projeções: seu
+  único DELETE síncrono permitido é a liberação do token de manutenção.
+
 ### Validação retomável da candidata — schema 38
 
 - Controle e fila de provas por execução/escopo, com paginação por PK. A
@@ -112,9 +160,9 @@ unitário prioriza a outbox e a geração por source avança quando há espaço.
   somente o pequeno resultado com os vinte resultados de limpeza. Migração
   reconhece posições v1 conhecidas; contratos/posições desconhecidos não são
   reinterpretados. Nenhuma carga ou reconstrução é iniciada pela migração.
-- **Ainda sem comando público ou troca automática.** Promoção atômica, revisão
-  monotônica, resync após commit, retenção do namespace aposentado e validação
-  operacional continuam pendentes; leitores/relatórios restantes também.
+- Na entrega inicial `e278fd7`, o validador ainda não tinha comando público de
+  troca. O protocolo CLI seguinte está descrito acima; promoção/aceite reais na
+  VM e leitores/relatórios restantes continuam pendentes.
 
 ### Cancelamento, limpeza e flags lógicas — schema 37
 
@@ -152,13 +200,13 @@ unitário prioriza a outbox e a geração por source avança quando há espaço.
   ignorado, PostgreSQL habilitado, quatro avisos existentes. O grupo de 54 acima
   cobre a alteração final do contrato do GC; regressão congelada completa segue
   separada. Nenhuma operação na VM ou ativação de leitor por esta validação.
-- Ainda não há start/cutover público. Validação completa da candidata, troca
-  atômica/versão monotônica/resync e aceite operacional continuam pendentes.
+- Esse estágio inicial ainda não tinha start/cutover público. As etapas de
+  validação e CLI seguintes estão acima; aceite operacional continua pendente.
 
 ### Preparação durável da geração substituta — schema 36
 
-- Primitiva interna em implementação; **sem comando público de reconstrução
-  ou troca de geração**. A migração só cria controle/checkpoints vazios. Nem
+- A entrega inicial era uma primitiva interna, anterior ao protocolo CLI
+  descrito acima. A migração só cria controle/checkpoints vazios. Nem
   abrir a console nem iniciar a API/worker solicita uma reconstrução.
 - A solicitação interna cria o controle privado e checkpoints sem ler objetos
   ou backlog. Coorte congelado e membros do último inventário completo são
@@ -179,9 +227,8 @@ unitário prioriza a outbox e a geração por source avança quando há espaço.
   já confirmado na unidade pode prosseguir. Diagnóstico contém só tipo/código,
   nunca SQL, nomes de objetos ou credenciais. Mudança incompatível do schema
   abandona a candidata, sem interromper o processamento ativo.
-- Schema 37 acima complementa cancelamento/GC e flags lógicas. Falta validação
-  de todos os leitores promovidos e troca atômica/versão monotônica/resync;
-  concluir esses passos antes de expor start/cutover.
+- Etapas seguintes complementam cancelamento/GC, flags lógicas, validação e
+  troca explícita. Não interpretar a fundação isolada como aceite operacional.
 - Validação: **113/144,24s** de preparo/contexto/captura/evidência/migrações/
   manutenção; depois **35/68,89s** com isolamento adicional de falhas no preparo,
   **2/5,69s** com erros SQL reais recuperados por savepoint no PostgreSQL, e
@@ -829,6 +876,38 @@ sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-model
 sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py cancel-source-rebuild --source-id 123 --confirm
 ```
 
+### Reconstrução integral do coorte já ativo
+
+Somente após combinar a janela R03/R04. Não promove leitores nem escolhe outro
+projeto; pressupõe captura/baseline já concluídos. O controller executa os lotes.
+Abrir `status` não inicia nem avança trabalho.
+
+```sh
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py start-rebuild --confirm
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py status
+```
+
+Copiar `generation_rebuild.job.execution_id` e aguardar `job.state=READY`,
+observando `validation_work`, erros e `blocked_reason`. Se o estado mudar, a
+promoção recusa de forma segura; não editar status ou apagar o inbox pelo SQL.
+Substituir o placeholder abaixo pelo ID exato, com 32 caracteres hexadecimais.
+
+```sh
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py promote-rebuild --execution-id ID_OBTIDO_NO_STATUS --confirm
+```
+
+Alternativa **antes de promover**, para desistir da candidata:
+
+```sh
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py cancel-rebuild --execution-id ID_OBTIDO_NO_STATUS --confirm
+```
+
+Cancelar só registra intenção; aguardar `CANCELLED` e limpeza DONE antes de
+solicitar outra execução. Após promover, aguardar `COLLECTING`→`SUCCEEDED`:
+o período de graça e a limpeza não desfazem o processamento ativo. Não reduzir
+a graça como tentativa de acelerar transferências. Manutenção suspende os
+comandos e o worker; encerrá-la não altera drenagens/pausas de domínio prévias.
+
 ### Coorte do piloto — schema 24
 
 `start-bootstrap` aceita **um** `--project-id` ou `--source-id`. Congela os IDs
@@ -1197,8 +1276,12 @@ metadados de validação vazios, captura OFF e nenhuma reconstrução iniciada.
 Integração ampliada: **260/546,42s**, nenhum ignorado, PostgreSQL/100 mil
 habilitados, quatro avisos existentes. Rodada iniciada antes da independência
 executiva final, coberta pelos 37 acima; grupos sobrepostos, não somar. A suíte
-completa foi iniciada separadamente na revisão congelada `e278fd7`; resultado
-a registrar. Nenhum desses ensaios locais substitui o aceite operacional.
+completa dessa revisão está registrada abaixo, sem atribuí-la ao cutover
+posterior. Nenhum desses ensaios locais substitui o aceite operacional.
+
+Validação retomável, revisão congelada `e278fd7`: **1320 aprovados, nenhum
+ignorado, 1260,36s**, PostgreSQL/Chromium/100 mil habilitados, quatro avisos
+FastAPI existentes. Não cobre a troca explícita de geração/CLI posterior.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,

@@ -2,7 +2,7 @@
 
 **Criado em:** 01/12/2026.
 
-**Status:** EM IMPLEMENTAÇÃO — fundação incremental, executivo, navegação, filas, atividade e observabilidade opt-in em validação local; leitores restantes, reconstrução integral, custos/séries/artefatos e promoção na VM ainda pendentes.
+**Status:** EM IMPLEMENTAÇÃO — fundação, reconstrução integral/CLI, executivo, navegação, filas, atividade e observabilidade testados localmente; leitores restantes, custos/séries/artefatos e promoção/aceite na VM ainda pendentes.
 
 **Rodada atual:** R01/D01 aprovada — último inventário completo e parcial separado; piloto em projeto pequeno concluído. F1 em andamento, sem janela de produção autorizada.
 
@@ -273,7 +273,7 @@ na VM são estados diferentes e devem constar no registro de execução.
 - [x] Persistir totais/tier/identidade e última transferência necessários ao contrato executivo, sem duplicar fonte de verdade: totais/identidade e pertencimento de geração implementados; schema 35 registra evidência transitória de cópia na transação produtora e retém máximo histórico por source. Validação local abaixo; sem promoção ou aceite da VM implícitos.
 - [x] Implementar orçamento de execução, concorrência limitada e observabilidade: lote padrão 200, um consumidor, timeout SQL/lock, erro sanitizado e suspensão/retomada; medição de interferência real ainda F2/R03.
 - [x] Integrar o consolidador ao protocolo de manutenção já aceito, com reconhecimento de repouso/checkpoint e sem worker escritor fora da barreira: token console-consolidator e join antes de shutdown; validação local, aceite na VM pendente.
-- [ ] Implementar carga inicial/reconstrução em lotes com retomada e cancelamento seguro: geração gerencial, preparação/espelhamento, cancelamento/GC e validação retomável da candidata implementados localmente; troca integral/resync e aceite ainda pendentes.
+- [x] Implementar carga inicial/reconstrução em lotes com retomada e cancelamento seguro: geração gerencial, preparo/espelhamento, validação, cancelamento/GC, troca atômica e CLI testados localmente. Suspensão preserva captura/checkpoint inicial; cancelamento da candidata preserva ativa/domínio. Escala representativa e aceite na VM continuam em F2/F5/R03.
 - [ ] Validar consistência com operações concorrentes e falha em cada fronteira: pertencimento/publicação gerencial com testes locais; expandir aos demais consumidores e à carga representativa.
 - [ ] Aprovar R03 antes de backfill em produção.
 
@@ -1208,3 +1208,56 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   comandos explícitos antes de disponibilizar reconstrução online. F1–F5
   permanecem abertos, com consumidores restantes, custos/séries/artefatos e
   aceite operacional. Automação cron/PAR não começou. Nenhuma VM/cloud acessada.
+
+### Continuação F1 — troca atômica, comandos e diagnósticos (schema 38)
+
+- Comandos CLI confirmados preservam o coorte: iniciar reconstrução integral,
+  consultar status, cancelar candidata pela execução exata ou promover após
+  prova completa. Não escolhem namespaces nem promovem flags de leitores.
+  Solicitação/cancelamento/promoção participam da barreira de manutenção.
+- Promoção sob advisory lock revalida schema, identidades, provas, metadados dos
+  snapshots, heartbeat recente, ausência de erro corrente e filas/fatos/relógios.
+  Histórico de erro recuperado é retido, sem bloqueio indevido. Ponteiro,
+  revisão monotônica, retirada do slot privado e aposentadoria são atômicos.
+- Inbox/flags canônicos permanecem. Commit durante a troca e produtor RR antigo
+  após GC não perdem wakeups; leitor RR preserva sua visão. Inventário completo
+  congelado e máximo de cópia sobrevivem mesmo sem objetos brutos remanescentes.
+  Tarefas, leases, drenagens/pausas e restores AWS não são alterados/reiniciados.
+- Graça padrão 300s, ajustável 60–86400s, seguida do mesmo GC limitado. Repetição
+  não troca duas vezes nem reinicia a graça. Após promover, não se cancela nem
+  retorna a um namespace obsoleto: flags explícitos ou reconstrução futura.
+  Importação limitada do histórico físico novo expõe STALE até acabar, sem
+  zeros inventados nem varredura de objetos.
+- RESYNC público somente após commit; rollback/repetição e leitor só ADMIN de
+  segurança são silenciosos. Diagnóstico ADMIN/CLI limitado a vinte amostras
+  por estado, sem COUNT ou trabalho disparado pelo GET. Runbook técnico inclui
+  fluxo e alternativas, ainda sem autorização de executar na VM.
+- Reparo de cache não ignora revisão inválida só porque o conteúdo é idêntico;
+  também substitui JSON antigo inválido de painéis temporais. Cursores de GC
+  v38 usam constantes históricas V1/V2, imunes a extensão futura da allowlist.
+- Rodadas focadas: **27/104,57s**, **41/125,79s**, **34/76,19s** e
+  **4/10,37s**, grupos sobrepostos, nenhum ignorado, PostgreSQL habilitado,
+  quatro avisos existentes. A primeira integração encontrou expectativa antiga
+  que proibia também DELETE do token de manutenção: ajustada para permitir só
+  esse DELETE e continuar proibindo exclusão de domínio/projeção no cancelamento.
+  Rodada falha não é evidência verde. Integração final: **276/426,97s**, nenhum
+  ignorado, PostgreSQL habilitado e quatro avisos existentes; inclui comandos,
+  captura/validação/limpeza, reparos, flags, leitores e migrações.
+- Revisão congelada anterior `e278fd7`: **1320/1260,36s**, nenhum ignorado,
+  PostgreSQL/Chromium/100 mil habilitados, quatro avisos existentes. Não cobre
+  esta etapa de cutover posterior. F1–F5 e automação sequencial permanecem abertos.
+
+### Próximas frentes locais, sem alteração de política financeira
+
+- Migrar custos sem substituir o cálculo por simples bytes/contagem: o código
+  atual inclui operações multipart por tamanho/part size e permanência restaurada
+  ponderada por bytes/timestamps. Preservar esses termos e os campos públicos.
+- Versionar insumos; mudança de preço pode republicar quantidades prontas,
+  enquanto mudança de parâmetro que altera quantidades precisa de reconstrução
+  limitada. Manter último resultado identificado como antigo durante a preparação.
+- Avaliar deltas/células de custo calculados dos payloads já aplicados do ledger,
+  com cursor serializado pelo mesmo escritor, para evitar um segundo cache por
+  objeto. Campos históricos ainda ausentes (expiração e precisão temporal de
+  custo) exigem upgrade/backfill limitado e barreiras, nunca query pelo GET.
+- Relatórios/feed/cursores, séries, previews, artefatos assíncronos e retenção
+  continuam no escopo. Não mudar admissão de waves nem iniciar automação cron/PAR.

@@ -1,10 +1,10 @@
 """Durable replacement-generation preparation under the existing writer lock.
 
-This module is not yet a public rebuild/cutover command. The active consumer
-mirrors committed input identities before ack; bounded preparation preserves
-last-complete membership independently from the current partial inventory.
-No second worker or cloud operation is introduced. Preparation uses retained
-membership; original-domain replay uses the existing bounded bootstrap lane.
+Explicit CLI requests register metadata; the active consumer mirrors committed
+input identities before ack. Bounded preparation preserves last-complete
+membership independently from the current partial inventory. Validation and
+the separately admitted cutover gate publication. No second worker or cloud
+operation is introduced; replay uses the existing bounded bootstrap lane.
 """
 
 import json
@@ -53,6 +53,28 @@ def current(connection):
     return connection.execute(select(jobs).where(jobs.c.id == 1)).mappings().first()
 
 
+def diagnostics(connection):
+    """ADMIN metadata only: bounded samples, never a recount or validation run."""
+    job = current(connection)
+    if not job:
+        return None
+    from app import console_generation_validation as validation, console_generation_cleanup as cleanup
+    proof = connection.execute(select(validation.control).where(
+        validation.control.c.execution_id == job['execution_id'])).mappings().first()
+    gc = connection.execute(select(cleanup.checkpoints).where(
+        cleanup.checkpoints.c.execution_id == job['execution_id'])).mappings().first()
+    work = {}
+    for status in ('PENDING', 'ERROR', 'MISMATCH'):
+        rows = list(connection.execute(select(validation.checks).where(
+            validation.checks.c.execution_id == job['execution_id'], validation.checks.c.status == status)
+            .order_by(validation.checks.c.retry_at, validation.checks.c.scope_type,
+                validation.checks.c.scope_id).limit(21)).mappings())
+        work[status] = dict(count_lower_bound=len(rows), more=len(rows) > 20,
+            items=[dict(row) for row in rows[:20]])
+    return dict(job=dict(job), validation=dict(proof) if proof else None,
+        validation_work=work, cleanup=dict(gc) if gc else None)
+
+
 def preparing(connection, active):
     row = current(connection)
     return row if row and row['active_tenant'] == active['tenant_id'] and row['state'] in MIRRORING else None
@@ -83,13 +105,14 @@ def require_idle(connection):
 
 
 def request(engine):
-    """Internal request only: bounded checkpoints, not copying original data."""
+    """Request bounded checkpoints, without copying original data in the call."""
     context.require_active()
     from app import console_read_models as rm, console_read_scope as scopes
     from app import console_inventory_generations as inventory, console_read_facts as facts
     from app import console_membership_barrier as membership, console_transfer_evidence as evidence
+    from app.console_generation_admin import admitted
     from app.production_migrations import PRODUCTION_SCHEMA_VERSION
-    with rm.projection_transaction(engine) as connection:
+    with admitted(engine), rm.projection_transaction(engine) as connection:
         if not rm._lock(connection):
             raise rm.ProjectionUnavailable('Consolidação ocupada; tente novamente.')
         active = rm.state(connection)

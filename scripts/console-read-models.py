@@ -6,6 +6,8 @@ import json
 import sys
 
 from app import console_read_models as models
+from app import console_generation_rebuild as rebuild, console_generation_cleanup as cleanup
+from app import console_generation_cutover as cutover
 from app.main import engine
 
 
@@ -14,11 +16,14 @@ def main():
     parser.add_argument("action", choices=("status", "start-bootstrap", "expand-bootstrap", "tick", "suspend", "resume",
                                            "promote-executive", "demote-executive",
                                            "rebuild-source", "cancel-source-rebuild",
+                                           "start-rebuild", "cancel-rebuild", "promote-rebuild",
                                            "validate-panel", "promote-panel", "demote-panel"))
     parser.add_argument("--panel", choices=sorted(models.panels.FAMILIES))
     parser.add_argument("--scope-id", type=int)
     parser.add_argument("--project-id", type=int)
     parser.add_argument("--source-id", type=int)
+    parser.add_argument("--execution-id")
+    parser.add_argument("--grace-seconds", type=int)
     parser.add_argument("--batch-size", type=int, default=200)
     parser.add_argument("--budget-seconds", type=float, default=2.0)
     parser.add_argument("--confirm", action="store_true")
@@ -26,6 +31,20 @@ def main():
     options = parser.parse_args()
     if options.action != "status" and not options.confirm:
         parser.error("An administrative action requires --confirm (reference validation may scan inventory)")
+    generation_actions = {'start-rebuild', 'cancel-rebuild', 'promote-rebuild'}
+    if options.action in generation_actions:
+        if any(value is not None for value in (options.project_id, options.source_id, options.scope_id, options.panel)) or options.all_sources:
+            parser.error('Generation rebuild preserves the existing capture cohort; scope options are not accepted')
+        if options.action != 'start-rebuild':
+            import re
+            if not options.execution_id or re.fullmatch('[0-9a-f]{32}', options.execution_id) is None:
+                parser.error('An exact lowercase 32-character --execution-id is required')
+        elif options.execution_id is not None:
+            parser.error('start-rebuild allocates a new execution ID')
+    elif options.execution_id is not None:
+        parser.error('--execution-id is only accepted for cancel-rebuild or promote-rebuild')
+    if options.grace_seconds is not None and (options.action != 'promote-rebuild' or not 60 <= options.grace_seconds <= 86400):
+        parser.error('--grace-seconds is only accepted for promote-rebuild and must be 60..86400')
     if options.all_sources and (options.action not in {"start-bootstrap", "expand-bootstrap"}
                                or options.project_id is not None or options.source_id is not None):
         parser.error("--all cannot be combined with a project/source or another action")
@@ -63,6 +82,13 @@ def main():
         elif options.action in {"rebuild-source", "cancel-source-rebuild"}:
             result = models.inventory.configure_rebuild(engine, options.source_id,
                 cancel=options.action == "cancel-source-rebuild")
+        elif options.action == 'start-rebuild':
+            result = rebuild.request(engine)
+        elif options.action == 'cancel-rebuild':
+            result = cleanup.cancel(engine, options.execution_id)
+        elif options.action == 'promote-rebuild':
+            result = cutover.promote(engine, options.execution_id,
+                grace_seconds=options.grace_seconds if options.grace_seconds is not None else cutover.DEFAULT_GRACE_SECONDS)
         elif options.action in {"validate-panel", "promote-panel", "demote-panel"}:
             result = models.panels.configure_reader(engine, options.panel, options.scope_id,
                 promote=options.action == "promote-panel", demote=options.action == "demote-panel")

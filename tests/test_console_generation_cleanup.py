@@ -1,6 +1,7 @@
 """Cleanup scope, transaction boundaries and restartable cursor contracts."""
 
 import json
+import hashlib
 from datetime import timedelta
 
 import pytest
@@ -76,7 +77,13 @@ def test_cancel_records_only_intent_then_rejects_stale_execution(db):
     finally:
         event.remove(db, 'before_cursor_execute', record)
     assert result['state'] == 'CANCELLING'
-    assert not any(sql.lstrip().startswith('delete ') for sql in statements)
+    # The new administrative admission is released after its transaction.
+    # Recording intent may delete ONLY that transient maintenance token, never
+    # a domain row or even one candidate projection row.
+    assert all(sql.lstrip().startswith('delete from maintenance_operations ')
+        for sql in statements if sql.lstrip().startswith('delete '))
+    with db.connect() as connection:
+        assert connection.execute(select(maintenance.operations)).first() is None
     assert cleanup.cancel(db, requested['execution_id']) == result
     with pytest.raises(rm.ProjectionUnavailable, match='execução'):
         cleanup.cancel(db, 'wrong-execution')
@@ -429,3 +436,25 @@ def test_cleanup_paginates_validation_proofs_then_retains_small_outcome(db):
         assert connection.execute(select(validation.checks)).first() is None
         assert connection.scalar(select(validation.control.c.state)) == 'CANCELLED'
         assert connection.execute(select(rm.control).where(rm.control.c.id == 2)).first() is None
+
+
+def test_historical_v1_policy_hash_cannot_be_silently_redefined():
+    actual = hashlib.sha256(json.dumps({'version': 1, 'tables': cleanup.NAMESPACE_TABLES_V1,
+        'protected': sorted(cleanup.CANONICAL_PROTECTED_V2)}, sort_keys=True).encode()).hexdigest()
+    assert actual == cleanup.V1_TABLE_CONTRACT
+
+
+def test_v38_cursor_upgrade_is_independent_of_future_current_policy(db, monkeypatch):
+    requested = rebuild.request(db)
+    cleanup.cancel(db, requested['execution_id'])
+    with db.begin() as connection:
+        index = len(cleanup.NAMESPACE_TABLES_V1)+1
+        connection.execute(update(cleanup.checkpoints).values(table_contract=cleanup.V1_TABLE_CONTRACT,
+            table_index=index, cursor_json='[]'))
+        monkeypatch.setattr(cleanup, 'TABLES', cleanup.TABLES+('future_derived_table',))
+        monkeypatch.setattr(cleanup, 'TAIL', ('a-future-stage',))
+        monkeypatch.setattr(cleanup, 'TABLE_CONTRACT', 'a-future-contract')
+        cleanup.migrate_v1_checkpoints(connection)
+        row = connection.execute(select(cleanup.checkpoints)).mappings().one()
+        assert row['table_contract'] == cleanup.V2_TABLE_CONTRACT
+        assert row['table_index'] == index and row['cursor_json'] == '[]'

@@ -996,15 +996,21 @@ def scope_payload(connection, current, scope, identity, *, observe=False):
 
 def _store(connection, current, scope, identity, version, payload, *, computed_at=None):
     serialized = dumps(payload)
-    previous = connection.execute(select(snapshots.c.payload_json, snapshots.c.generation, snapshots.c.contract_version).where(
+    previous = connection.execute(select(snapshots.c.payload_json, snapshots.c.generation,
+        snapshots.c.contract_version, snapshots.c.version).where(
         snapshots.c.tenant_id == current["tenant_id"], snapshots.c.scope_type == scope,
         snapshots.c.scope_id == identity)).first()
-    if previous and scope in {"ui/operations", "ui/observability", "ui/console-security"} and previous[1] == current["generation"] and previous[2] == CONTRACT_VERSION:
-        old = json.loads(previous[0])
+    reusable = bool(previous and previous[1] == current['generation'] and previous[2] == CONTRACT_VERSION
+        and 0 <= previous[3] <= max(int(current['version']), int(version)))
+    if reusable and scope in {"ui/operations", "ui/observability", "ui/console-security"}:
+        try:
+            old = json.loads(previous[0])
+        except (ValueError, TypeError):
+            old = None  # A damaged prior cache must not prevent its repair.
         clock = "time" if scope == "ui/operations" else "generated_at"
-        if {key: value for key, value in old.items() if key != clock} == {key: value for key, value in payload.items() if key != clock}:
+        if isinstance(old, dict) and {key: value for key, value in old.items() if key != clock} == {key: value for key, value in payload.items() if key != clock}:
             return  # A later heartbeat alone must not republish identical metrics.
-    if previous and previous[0] == serialized and previous[1] == current["generation"] and previous[2] == CONTRACT_VERSION:
+    if reusable and previous[0] == serialized:
         return  # No timestamp/ETag churn when a duplicate changes nothing.
     values = dict(tenant_id=current["tenant_id"], scope_type=scope, scope_id=identity,
                   contract_version=CONTRACT_VERSION, generation=current["generation"], version=version,
@@ -1416,6 +1422,7 @@ def status_report(connection):
             "panel_families": sorted(panels.FAMILIES),
             "membership_bootstrap": dict(membership_checkpoint) if membership_checkpoint else None,
             "event_recovery": event_recovery.diagnostics(connection, tenant),
+            "generation_rebuild": generation_rebuild.diagnostics(connection),
             "structural_objects_pending": {"count_lower_bound": len(structural_pending), "more": len(structural_pending) > 20,
                 "items": [dict(row) for row in structural_pending[:20]]},
             "panel_work": {"count_lower_bound": len(panel_work), "more": len(panel_work) > 20,

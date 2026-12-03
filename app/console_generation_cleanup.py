@@ -28,7 +28,9 @@ checkpoints = Table('console_generation_cleanup', metadata,
 
 # Deliberate allowlist, not "all console_* tables". Protected copy receipts,
 # transfer history and the root control/job tables are intentionally absent.
-TABLES = (
+# Historical policy snapshots are immutable. A future allowlist extension must
+# introduce V3 and its own cursor migration, never redefine a v38 migration.
+NAMESPACE_TABLES_V1 = (
     'console_read_snapshots', 'console_read_contributions', 'console_read_cells',
     'console_read_source_history', 'console_read_bootstrap', 'console_read_routes',
     'console_read_changes', 'console_inventory_members', 'console_inventory_live',
@@ -38,12 +40,17 @@ TABLES = (
     'console_read_activation', 'console_queue_positions', 'console_membership_pending',
     'console_membership_bootstrap', 'console_event_recovery_pending', 'console_event_recovery_jobs',
 )
-CANONICAL_PROTECTED = frozenset(('console_read_changes', 'console_read_routes',
+NAMESPACE_TABLES_V2 = NAMESPACE_TABLES_V1
+TABLES = NAMESPACE_TABLES_V2
+CANONICAL_PROTECTED_V2 = frozenset(('console_read_changes', 'console_read_routes',
     'console_membership_pending', 'console_membership_bootstrap'))
+CANONICAL_PROTECTED = CANONICAL_PROTECTED_V2
 V1_TABLE_CONTRACT = 'cbe13ad962d248845df1ecf522879f18a117b523a03f90f976eed8a9e31742f4'
-TAIL = ('pins', 'validation-checks', 'validation-summary', 'private-control')
-TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 2, 'tables': TABLES, 'tail': TAIL,
-    'protected': sorted(CANONICAL_PROTECTED)}, sort_keys=True).encode()).hexdigest()
+TAIL_V2 = ('pins', 'validation-checks', 'validation-summary', 'private-control')
+TAIL = TAIL_V2
+V2_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 2, 'tables': NAMESPACE_TABLES_V2, 'tail': TAIL_V2,
+    'protected': sorted(CANONICAL_PROTECTED_V2)}, sort_keys=True).encode()).hexdigest()
+TABLE_CONTRACT = V2_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -55,9 +62,9 @@ def migrate_v1_checkpoints(connection):
     context.require_active()
     connection.execute(update(checkpoints).where(checkpoints.c.table_contract == V1_TABLE_CONTRACT,
         checkpoints.c.state != 'DONE', checkpoints.c.table_index >= 0,
-        (checkpoints.c.table_index < len(TABLES)+1) |
-        ((checkpoints.c.table_index == len(TABLES)+1) & (checkpoints.c.cursor_json == '[]')))
-        .values(table_contract=TABLE_CONTRACT))
+        (checkpoints.c.table_index < len(NAMESPACE_TABLES_V1)+1) |
+        ((checkpoints.c.table_index == len(NAMESPACE_TABLES_V1)+1) & (checkpoints.c.cursor_json == '[]')))
+        .values(table_contract=V2_TABLE_CONTRACT))
 
 
 def _table(name):
@@ -101,7 +108,8 @@ def cancel(engine, execution_id):
     """Record intent only; actual cleanup runs under the normal worker token."""
     context.require_active()
     from app import console_read_models as rm, console_generation_rebuild as rebuild
-    with rm.projection_transaction(engine) as connection:
+    from app.console_generation_admin import admitted
+    with admitted(engine), rm.projection_transaction(engine) as connection:
         if not rm._lock(connection):
             raise rm.ProjectionUnavailable('Consolidação ocupada; tente novamente.')
         job = rebuild.current(connection)
