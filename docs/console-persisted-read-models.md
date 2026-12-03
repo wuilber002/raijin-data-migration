@@ -133,6 +133,28 @@ unitário prioriza a outbox e a geração por source avança quando há espaço.
   quatro posições, preservando a PK do cursor. V1/V2 são imutáveis; registros
   históricos DONE ou desconhecidos não são reinterpretados.
 
+### Adaptador financeiro dos construtores — ainda sem promover os GETs de custo
+
+- O cálculo monetário existente recebe quantidades persistidas quando executado
+  no contexto privado do construtor. Continua compartilhando componentes,
+  arredondamentos, tarifas ausentes, fontes de preço, câmbio/moeda declarada e
+  semântica de retenção. Não há um segundo estimador financeiro.
+- Contagem de inventário da source e objetos sem wave vêm das mesmas células.
+  Referência temporal é comum a todas as waves de uma publicação; preços por
+  conexão/região e configuração ficam fixos somente durante esse construtor.
+  A próxima publicação relê os metadados, sem cache financeiro por navegador.
+- Namespace incorreto, geração ausente, parâmetro incompatível ou baseline
+  incompleto são recusados. Mudança concorrente de part size após a seleção
+  inicial não pode rotular quantidades antigas com o novo tamanho de parte.
+- Campos de custo de wave/source/projeto são comparados integralmente com a
+  referência, com e sem tarifas contratuais, objetos antigos, wave vazia,
+  objetos sem wave, restauração aberta e expiração futura conhecida.
+- **Restam** captura/versionamento durável de preços e invalidações, relógios
+  de republicação, famílias de snapshots, leitores HTTP e integração visual.
+  Este adaptador não ativa custo na console nem transforma o GET legado em
+  snapshot. A enumeração crescente de metadados de waves nos pais também precisa
+  respeitar a paginação/orçamento antes do aceite integral.
+
 ### Troca explícita de geração — sobre schema 38
 
 - `start-rebuild`, `cancel-rebuild` e `promote-rebuild` são comandos CLI
@@ -1357,6 +1379,15 @@ ignorado, PostgreSQL local habilitado, quatro avisos existentes. Grupos
 sobrepostos/sucessivos, não somar nem chamar de suíte integral congelada. Os
 planos de execução usam 10 mil linhas derivadas/100 sources, sem forçar o planner;
 não comprovam latência ou interferência na VM de produção.
+
+Adaptador financeiro, integração local: **105/264,97s**, nenhum ignorado,
+PostgreSQL habilitado e quatro avisos existentes. Contratos completos de custo,
+ausência de consultas de inventário no construtor, namespace, preços fixos por
+publicação e painéis existentes. Não é regressão integral congelada nem prova
+de publicação/GETs de custo, ainda pendentes.
+Commit concorrente de part size em PostgreSQL READ COMMITTED: **1/17,54s**,
+nenhum ignorado, quatro avisos existentes. O construtor recusa a mistura sem
+publicar dados incorretos. Sintaxe JavaScript: vinte scripts/ativos validados.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,

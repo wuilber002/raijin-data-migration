@@ -1342,3 +1342,32 @@ Hipótese técnica para a próxima etapa, ainda a implementar/testar:
   levaram à correção da reserva de orçamento e configuração inválida; não são
   registrados como verdes. Regressão congelada integral desta revisão é uma
   prova posterior; nenhuma mudança na VM ou chamada cloud real foi executada.
+
+### Continuação F4 — adaptador financeiro e próximo fechamento de custos
+
+- Construtor existente de custo monetário de wave passa a consumir as células
+  persistidas, sem listar objetos/contar inventário nesse contexto. Source usa
+  a célula de quantidades sem wave; projeto reutiliza o mesmo cálculo por wave.
+  Comparação integral preserva campos, arredondamentos e regras financeiras.
+- Contexto privado fixa instante, preços e configuração durante a publicação;
+  a próxima construção relê os metadados pequenos. Ausência/incompatibilidade
+  não faz fallback bruto. Proteção adicional recusa a mistura de quantidades
+  e configuração após commit concorrente de part size em READ COMMITTED.
+- Integração **105/264,97s**, nenhum ignorado, PostgreSQL habilitado e quatro
+  avisos existentes; a regressão congelada anterior `a4e5d9b` continua sendo
+  evidência separada, não inclui o adaptador. Não iniciar segundo plano.
+- Próximo fechamento local de custos: captura/versionamento de insumos de preço
+  com whitelist e assinaturas dos campos financeiros (não serializar settings
+  com PAR/segredos); invalidação durável e coalescida por escopo; publicação
+  limitada e clocks indexados somente quando o valor observado varia com o tempo.
+  Reaproveitar o consolidador/job de painel, sem cálculo por GET ou consumidor
+  concorrente. Não transformar um timer futuro em bloqueio permanente de cutover.
+- Famílias de wave/source/projeto deverão manter o último resultado identificado
+  como antigo durante reconstrução/falha, validar à mesma referência temporal,
+  emitir SSE só depois do commit e só se promovidas. Pais devem respeitar o
+  orçamento/paginação dos metadados, sem recolocar varreduras de objetos ou
+  substituir o contrato rico por totais simplificados. GETs de custo continuam
+  legados até essa publicação/leitura estar concluída e validada explicitamente.
+- Reforço PostgreSQL de commit concorrente de configuração: **1/17,54s**,
+  nenhum ignorado, quatro avisos existentes. JavaScript validado em vinte
+  scripts/ativos. Não altera schema 39, configuração da VM ou leitor público.

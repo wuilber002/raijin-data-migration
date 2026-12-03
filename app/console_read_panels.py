@@ -79,6 +79,36 @@ class View:
         self.connection, self.tenant, self.session = connection, tenant, session
         self.cache = {}
 
+    def cost_quantities(self, scope, identity):
+        """One shared as-of instant and exact quantities, never raw objects."""
+        from app import console_read_models as models
+        stamp = reference_time() or self.cache.setdefault('cost_reference_time', models.now())
+        key = ('cost_quantities', scope, identity, stamp)
+        if key not in self.cache:
+            control = models.state(self.connection)
+            if control['tenant_id'] != self.tenant:
+                raise models.ProjectionUnavailable('Namespace de custo incompatível com a publicação.')
+            self.cache[key] = models.cost_units.quantities(self.connection, control, scope, identity, stamp)
+        return self.cache[key]
+
+    def cost_inputs(self, source):
+        """Freeze small financial inputs for this publication, not per browser.
+
+        A price change between two wave valuations must not produce a source
+        total with mixed contracts. A later publication receives a new View.
+        Nothing is seeded, refreshed from the cloud or mutated here.
+        """
+        from app import main
+        if 'cost_settings' not in self.cache:
+            self.cache['cost_settings'] = main.runtime_settings(self.session)
+        pricing_key, public_key = ('cost_pricing', source.aws_connection_id), ('cost_public', source.aws_region)
+        if pricing_key not in self.cache:
+            self.cache[pricing_key] = (main.pricing_for_read(self.session, source.aws_connection_id)
+                if source.aws_connection_id else None)
+        if public_key not in self.cache:
+            self.cache[public_key] = main.global_pricing_summary(self.session, source.aws_region)
+        return self.cache[pricing_key], self.cache[public_key], self.cache['cost_settings']
+
     def point_details(self, name, identities, columns):
         """Only bounded identities selected by derived indexes may cross here.
 

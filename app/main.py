@@ -5194,14 +5194,27 @@ def wave_cost_estimate(session: Session, wave: Wave) -> dict:
     # Observed timeline sources intentionally have no Secret-backed AWS connection.
     # They still use the same public catalog and billable-unit model, but do
     # not offer per-account contractual overrides or OCI price overrides.
-    pricing = pricing_for_read(session, source.aws_connection_id) if source.aws_connection_id else None
-    public = global_pricing_summary(session, source.aws_region)
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        pricing, public, settings = projection.cost_inputs(source)
+    else:
+        pricing = pricing_for_read(session, source.aws_connection_id) if source.aws_connection_id else None
+        public = global_pricing_summary(session, source.aws_region)
+        settings = runtime_settings(session)
     public_rates = public["rates"]
-    settings = runtime_settings(session)
-    objects = list(session.scalars(select(ObjectRecord).where(ObjectRecord.wave_id == wave.id)))
-    source_objects = session.scalar(select(func.count(ObjectRecord.id)).where(ObjectRecord.source_id == source.id)) or 0
-    quantities, observed_temp_gib_months = cost_quantities.from_objects(
-        objects, settings.multipart_part_size_mib, utcnow(), object_requires_restore)
+    if projection is not None:
+        wave_units = projection.cost_quantities('wave', wave.id)
+        source_units = projection.cost_quantities('source', source.id)
+        if not settings.cost_estimation_enabled or wave_units['part_mib'] != settings.multipart_part_size_mib:
+            raise console_read_models.ProjectionUnavailable('Parâmetros de custo aguardando consolidação.')
+        quantities, observed_temp_gib_months = wave_units['metrics'], wave_units['observed_gib_months']
+        source_objects = source_units['metrics'].get('objects', 0)
+    else:
+        # Explicit legacy/reference path until the cost reader is promoted.
+        objects = list(session.scalars(select(ObjectRecord).where(ObjectRecord.wave_id == wave.id)))
+        source_objects = session.scalar(select(func.count(ObjectRecord.id)).where(ObjectRecord.source_id == source.id)) or 0
+        quantities, observed_temp_gib_months = cost_quantities.from_objects(
+            objects, settings.multipart_part_size_mib, console_read_panels.reference_time() or utcnow(), object_requires_restore)
     object_count = int(quantities.get('objects', 0))
     archive_objects = int(quantities.get('archive_objects', 0))
     total_bytes = int(quantities.get('bytes', 0))
@@ -18204,7 +18217,12 @@ def get_source_cost_estimate(source_id: int, session: Session = Depends(get_sess
     source = source_or_404(session, source_id)
     waves = list(session.scalars(select(Wave).where(Wave.source_id == source.id).order_by(Wave.id)))
     estimates = [wave_cost_estimate(session, wave) for wave in waves]
-    unassigned_objects, unassigned_bytes = session.execute(select(func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(ObjectRecord.source_id == source.id, ObjectRecord.wave_id.is_(None))).one()
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        quantities = projection.cost_quantities('source', source.id)['metrics']
+        unassigned_objects, unassigned_bytes = quantities.get('unassigned_objects', 0), quantities.get('unassigned_bytes', 0)
+    else:
+        unassigned_objects, unassigned_bytes = session.execute(select(func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(ObjectRecord.source_id == source.id, ObjectRecord.wave_id.is_(None))).one()
     def total(key: str):
         values = [item["totals"][key] for item in estimates]
         return round(sum(values), 6) if values and all(value is not None for value in values) else None
