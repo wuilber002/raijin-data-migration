@@ -2829,3 +2829,36 @@ ressurreição de metadados de candidata cancelada. O controle global é protegi
 V11 é imutável e apenas checkpoints vivos reconhecidos são traduzidos, mantendo
 suas posições. Detalhes/UX/publicação/leitor integral continuam sendo o gate
 seguinte: o compositor privado não habilita `wave-report` sozinho.
+
+### Navegação dos motivos publicados, sem recálculo na leitura
+
+A continuação GET em `/api/waves/{wave}/restore-attempts/{attempt}/reasons`
+exige autenticação VIEWER normal, dono atual da tentativa/cohort, flag do
+relatório e metadado de publicação compatível. Só depois verifica a assinatura
+e o epoch e busca até 100 linhas no índice derivado. Não lê o payload inteiro
+do documento nem o inventário/resultados originais; não chama o compositor,
+fold ou consolidação. Assinatura válida mais epoch igual preservam a cobertura
+comprovada quando o Root emitiu o cursor. Mudança de epoch/geração é 409 e
+exige reiniciar a coleção; falha de rastreamento/publicação é 503, não vazio.
+
+O componente `wave-report-reason-pages.js` preserva os totais do resumo e
+mostra uma página por vez, com Início/Anterior/Próxima e download explícito da
+página JSON. A memória de navegação guarda até vinte cursores recentes; as
+primeiras páginas permanecem acessíveis pelo botão Início. Abrir o modal não
+inicia leituras de detalhe extras. Fechar ou substituir o relatório cancela a
+requisição; respostas antigas não alteram outra wave. Erros preservam o que
+já está visível, sem retry automático ou ação AWS. A reabertura é só GET do
+relatório publicado. A exportação JSON inicial deixa explícito que contém a
+página inicial e seus cursores, não todo o histórico.
+
+Provas: endpoint **22 aprovados, 1 ignorado/169,48s**,
+`/tmp/raijin-reason-page-endpoint-final.xml`; Chromium **12 aprovados/11,70s**,
+`/tmp/raijin-reason-pages-browser-final.xml`. Contratos de consulta, HTTP
+autenticado, paginação extensa, DOM limitado, download, erros e respostas
+obsoletas. Não é aceite F5. Leitor/publicação do relatório completo permanece
+desabilitado até fechar também seus demais históricos; testes não promovem VM.
+Reabertura descarta somente a entrada de cache daquele relatório, sem clique
+duplicado durante a requisição. Chromium com esse caso: **13 aprovados/15,27s**,
+`/tmp/raijin-reason-pages-browser-refresh.xml`. Regressão anterior congelada
+em `5f6ecc7`: **466 aprovados, 6 ignorados/1829,23s** nos dois bancos,
+`/tmp/raijin-schema54-frozen-5f6ecc7.xml`; não inclui esta unidade posterior.

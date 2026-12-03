@@ -18275,6 +18275,44 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
             "tasks": [{"id": t.id, "kind": t.kind, "state": t.state, "attempts": t.attempts, "error": t.error} for t in tasks]}
 
 
+@app.get("/api/waves/{wave_id}/restore-attempts/{attempt_id}/reasons")
+def wave_restore_reason_page(wave_id: int, attempt_id: int,
+                             cursor: str = Query(min_length=1,max_length=8192),
+                             limit: int = Query(default=50,ge=1,le=100),
+                             session: Session = Depends(get_session)) -> dict:
+    """Continuation of a published report, never a request-time diagnostic fold."""
+    if session.scalar(select(Wave.id).where(Wave.id==wave_id)) is None:
+        raise HTTPException(status_code=404,detail='Wave not found')
+    if session.scalar(select(RestoreAttempt.wave_id).where(RestoreAttempt.id==attempt_id))!=wave_id:
+        raise HTTPException(status_code=404,detail='Restore attempt not found in this wave')
+    models=console_read_models
+    connection=session.connection()
+    if (not models.route_enabled(connection,'wave-report',wave_id,fallback_global=True)
+            or not models.scopes.covers_reader(connection,'wave',wave_id)):
+        raise HTTPException(status_code=503,detail='Relatório persistido ainda não foi promovido; nenhum cálculo foi iniciado.',
+            headers={'Retry-After':'5'})
+    current=models.state(connection)
+    table=models.snapshots
+    publication=connection.execute(select(table.c.generation,table.c.version,table.c.computed_at).where(
+        table.c.tenant_id==current['tenant_id'],table.c.scope_type=='ui/wave-report',table.c.scope_id==wave_id,
+        table.c.contract_version==models.CONTRACT_VERSION,table.c.generation==current['generation'],
+        table.c.version>=0,table.c.version<=current['version'])).mappings().first()
+    if publication is None:
+        raise HTTPException(status_code=503,detail='Preparando relatório persistido; nenhum cálculo foi iniciado.',
+            headers={'Retry-After':'5'})
+    from app import console_batch_report as report_pages,console_report_page_tokens as page_tokens
+    try:
+        result=report_pages.continuation(connection,current,attempt_id,cursor,limit=limit)
+    except page_tokens.PageChanged as error:
+        raise HTTPException(status_code=409,detail=str(error)) from error
+    except models.ProjectionUnavailable as error:
+        raise HTTPException(status_code=503,detail=str(error),headers={'Retry-After':'5'}) from error
+    except (ValueError,TypeError,RecursionError) as error:
+        raise HTTPException(status_code=400,detail='Cursor ou evidência de paginação inválida; reabra o relatório.') from error
+    result['publication']=dict(publication)
+    return result
+
+
 @app.get("/api/waves/{wave_id}/cost-estimate")
 def get_wave_cost_estimate(wave_id: int, session: Session = Depends(get_session)) -> dict:
     if not cost_settings_for_read(session).cost_estimation_enabled:

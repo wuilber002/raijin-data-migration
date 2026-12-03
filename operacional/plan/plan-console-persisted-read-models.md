@@ -2794,3 +2794,49 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   `/tmp/raijin-page-tokens-degraded-status.xml`, nos dois bancos; startup
   preservado com protocolo futuro e status administrativo sem chave.
   Não somar grupos sobrepostos; não é regressão integral nem aceite F5.
+
+### Continuação F4 — endpoint e UX da continuação de motivos Batch
+
+- GET `/api/waves/{wave_id}/restore-attempts/{attempt_id}/reasons` aceita só
+  cursor assinado/limitado, valida dono/cohort, flag do relatório e publicação
+  compatível (geração/contrato/versão). Lê apenas metadados pequenos e uma
+  página indexada de motivos persistidos; não carrega o JSON inteiro do
+  relatório, não chama compositor/fold/Root nem AWS/OCI. Totais não são
+  recalculados na requisição. Epoch antes/depois evita resposta misturada.
+- VIEWER autenticado pode ler; sem sessão é 401. Dono incorreto é 404;
+  cursor inválido é 400; evidência alterada é 409; publicação não promovida,
+  ausente/incompatível ou evidência indisponível é 503, sem fallback e com
+  Retry-After quando apropriado. A assinatura não substitui autorização.
+- Componente da console mostra Início/Anterior/Próxima, troca no máximo a
+  página atual (até 100 linhas) e conserva os totais globais. Nenhum GET
+  adicional ao abrir; busca só no clique. Trail recente limitado a 20 cursores
+  e Início sempre acessível; não acumula histórico completo no DOM/memória.
+- Erro preserva página atual; 409 oferece reabrir somente o relatório (GET,
+  não recarregar evidência AWS). Fechar/trocar relatório aborta/descarta resposta
+  antiga. Campos AWS/keys entram como texto. JSON inicial é identificado como
+  página inicial; download explícito da página atual inclui sua continuação,
+  sem serializar uma coleção crescente a cada clique.
+- Endpoint SQLite/PostgreSQL: **22 aprovados, 1 ignorado/169,48s**,
+  `/tmp/raijin-reason-page-endpoint-final.xml`; inclui HTTP autenticado VIEWER,
+  validação de parâmetros, snapshot incompatível, escopo, corrida e contratos
+  somente leitura/sem agregação. Quatro avisos FastAPI preexistentes.
+- Chromium real, componente e renderers anteriores: **12 aprovados/11,70s**,
+  `/tmp/raijin-reason-pages-browser-final.xml`. Inclui 25 páginas/20 retornos
+  mantendo DOM limitado, erros, injeção de HTML, download local e resposta
+  obsoleta. Primeiro ensaio foi ignorado por ambiente sem Playwright; usamos
+  depois o ambiente local existente. Um mock inicial de evaluate executava a
+  função ao atribuí-la; corrigido no teste, sem mudar a aplicação para aceitá-lo.
+- A família `wave-report` continua fora do registro administrativo: fixture
+  de testes simula publicação confiável, não há promoção real. Faltam históricos
+  de tentativas/tarefas/lane, publicação/invalidação/comparação/leitor integral
+  e os demais consumidores/aceites do plano. Nada em main/VM/cloud foi alterado.
+- Reabertura explícita descarta somente o cache daquele relatório e bloqueia
+  cliques duplicados enquanto aguarda a leitura; não invalida outros painéis.
+  Revalidação Chromium: **13 aprovados/15,27s**,
+  `/tmp/raijin-reason-pages-browser-refresh.xml`.
+- Regressão congelada em `5f6ecc7` (schema 54, antes deste endpoint/componente):
+  **466 aprovados, 6 ignorados/1829,23s**,
+  `/tmp/raijin-schema54-frozen-5f6ecc7.xml`, SQLite e PostgreSQL isolado.
+  Abrange cursores, Batch, timeline, cabeçalho/estatísticas, validação de geração,
+  virada, limpeza e migrações. Quatro avisos FastAPI preexistentes. Não cobre
+  este trabalho posterior nem é aceite integral F5.

@@ -16,6 +16,29 @@ from app import console_report_page_tokens as tokens
 MAX_PACKET=16384
 
 
+def continuation(connection,current,attempt,cursor,*,limit=50):
+    """Read persisted detail rows only; caller enforces auth/report publication.
+
+    A signed Root-issued cursor proves the original coverage check; matching
+    epochs prove that evidence is still unchanged. Do not invoke the builder,
+    operational fold or any recovery job from a continuation request.
+    """
+    results._identity(attempt)
+    if type(limit) is not int or not 1<=limit<=reasons.READ_PAGE:
+        raise ValueError('Invalid Batch report page size')
+    stamp=tokens.fingerprint(connection,current,attempt)
+    key=tokens.signing_key(connection)
+    position=tokens.resume(cursor,stamp,key=key)
+    from app import console_read_models as rm
+    try:
+        body=reasons.page(connection,current['tenant_id'],attempt,after=position,limit=limit)
+    except (ValueError,TypeError,RecursionError) as error:
+        raise rm.ProjectionUnavailable('Motivos persistidos indisponíveis; nenhum recálculo foi iniciado.') from error
+    if tokens.fingerprint(connection,rm.state(connection),attempt)!=stamp:
+        raise tokens.PageChanged('A evidência mudou durante a leitura; recarregue seus motivos.')
+    return dict(attempt_id=attempt,items=body['items'],next=tokens.encode(stamp,body['next'],key=key))
+
+
 def _current(view,attempt):
     from app import console_read_models as rm,console_read_panels as panels
     if panels.current(view.session) is not view:
