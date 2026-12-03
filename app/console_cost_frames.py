@@ -25,6 +25,7 @@ frames = Table('console_cost_frames', metadata,
     Column('basis_version', String(64), nullable=False), Column('quantity_generation', String(32), nullable=False),
     Column('part_mib', Integer, nullable=False), Column('policy_version', Integer, nullable=False),
     Column('reference_at', DateTime(timezone=True), nullable=False), Column('state', String(16), nullable=False),
+    Column('membership_version', Integer), Column('wave_frontier', BigInteger),
     Column('created_at', DateTime(timezone=True), nullable=False), Column('ended_at', DateTime(timezone=True)),
     Column('error_code', String(80)),
     Index('ix_console_cost_frame_state', 'tenant_id', 'state', 'created_at', 'generation'))
@@ -90,6 +91,7 @@ def _compatible(connection, current, frame):
 
 def begin(connection, current, *, basis, reference_at):
     from app import console_read_models as rm, console_cost_units as units
+    from app import cost_wave_metadata
     from app.console_read_facts import timestamp
     tenant = _owned(connection, current, write=True)
     if not isinstance(basis, str) or len(basis) != 64 or any(char not in '0123456789abcdef' for char in basis):
@@ -102,8 +104,11 @@ def begin(connection, current, *, basis, reference_at):
     row = units.head(connection, tenant)
     gen = units._generation(connection, tenant, row['active_generation'])
     generation = uuid.uuid4().hex
+    frontier = connection.scalar(select(rm.ledger.c.entity_id).where(rm.ledger.c.tenant_id == tenant,
+        rm.ledger.c.entity_type == 'waves').order_by(rm.ledger.c.entity_id.desc()).limit(1)) or 0
     connection.execute(frames.insert().values(tenant_id=tenant, generation=generation, basis_version=basis,
         quantity_generation=gen['generation'], part_mib=gen['part_mib'], policy_version=gen['policy_version'],
+        membership_version=cost_wave_metadata.VERSION, wave_frontier=frontier,
         reference_at=at, state='CAPTURING', created_at=rm.now()))
     rm._upsert(connection, heads, dict(tenant_id=tenant, capturing_generation=generation),
         ('tenant_id',), ('capturing_generation',))

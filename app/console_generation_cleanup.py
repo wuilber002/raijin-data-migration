@@ -74,6 +74,12 @@ CANONICAL_PROTECTED_V5 = CANONICAL_PROTECTED_V4
 V5_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 5, 'tables': NAMESPACE_TABLES_V5,
     'tail': TAIL_V5, 'protected': sorted(CANONICAL_PROTECTED_V5)}, sort_keys=True).encode()).hexdigest()
 TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V5, TAIL_V5, CANONICAL_PROTECTED_V5, V5_TABLE_CONTRACT
+NAMESPACE_TABLES_V6 = NAMESPACE_TABLES_V5+('console_cost_frame_waves',)
+TAIL_V6 = TAIL_V5
+CANONICAL_PROTECTED_V6 = CANONICAL_PROTECTED_V5
+V6_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 6, 'tables': NAMESPACE_TABLES_V6,
+    'tail': TAIL_V6, 'protected': sorted(CANONICAL_PROTECTED_V6)}, sort_keys=True).encode()).hexdigest()
+TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V6, TAIL_V6, CANONICAL_PROTECTED_V6, V6_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -110,7 +116,8 @@ def _table(name):
         raise ValueError('Unknown projection cleanup table')
     for owner in (rm.metadata, rm.inventory.metadata, rm.facts.metadata, rm.scopes.metadata,
                   rm.queue_index.metadata, rm.membership.metadata, rm.event_recovery.metadata, rm.cost_units.metadata,
-                  rm.cost_publications.metadata, rm.cost_parent_builds.metadata, rm.cost_frames.metadata):
+                  rm.cost_publications.metadata, rm.cost_parent_builds.metadata, rm.cost_frames.metadata,
+                  rm.cost_wave_frames.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -140,6 +147,20 @@ def migrate_v4_checkpoints(connection):
         checkpoints.c.table_index < old_count+len(TAIL_V4),
         (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
         .values(table_contract=V5_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+added),
+                else_=checkpoints.c.table_index)))
+
+
+def migrate_v5_checkpoints(connection):
+    """Known V5 positions retain their cursor; its tail moves by one table."""
+    context.require_active()
+    old_count = len(NAMESPACE_TABLES_V5)
+    added = len(NAMESPACE_TABLES_V6)-old_count
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract == V5_TABLE_CONTRACT,
+        checkpoints.c.state != 'DONE', checkpoints.c.table_index >= 0,
+        checkpoints.c.table_index < old_count+len(TAIL_V5),
+        (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
+        .values(table_contract=V6_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+added),
                 else_=checkpoints.c.table_index)))
 

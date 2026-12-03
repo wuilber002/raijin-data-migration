@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 42
+PRODUCTION_SCHEMA_VERSION = 43
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -53,6 +53,7 @@ MIGRATION_DESCRIPTIONS = {
     40: "Capture versioned financial input invalidations without inventory backfill",
     41: "Publish wave cost snapshots with bounded invalidations, provenance and refresh clocks",
     42: "Freeze bounded parent cost inputs before concurrent quantity changes",
+    43: "Preserve reversible wave policy and owner snapshots for parent cost frames",
 }
 
 
@@ -690,6 +691,20 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (42, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[42], 'checksum': migration_checksum(42, MIGRATION_DESCRIPTIONS[42])})
             revision = 42
+        if revision < 43:
+            from app.console_cost_wave_frames import metadata as wave_frame_metadata, prepare_upgrade
+            from app.console_generation_cleanup import migrate_v5_checkpoints
+            columns = {item['name'] for item in inspect(connection).get_columns('console_cost_frames')}
+            for name, kind in (('membership_version', 'INTEGER'), ('wave_frontier', 'BIGINT')):
+                if name not in columns:
+                    connection.execute(text(f'ALTER TABLE console_cost_frames ADD COLUMN {name} {kind}'))
+            wave_frame_metadata.create_all(connection)
+            prepare_upgrade(connection)
+            migrate_v5_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (43, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[43], 'checksum': migration_checksum(43, MIGRATION_DESCRIPTIONS[43])})
+            revision = 43
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

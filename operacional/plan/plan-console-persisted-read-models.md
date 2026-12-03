@@ -1605,8 +1605,9 @@ Hipótese técnica para a próxima etapa, ainda a implementar/testar:
   Publicação/modal Chromium: **49/673,11s**, nenhum ignorado, quatro avisos
   existentes. Cobre leitor promovido somente-leitura, invalidação, backoff,
   orçamento mínimo, clocks, rollback/cutover/GC e comportamento do modal.
-  Regressão integral congelada de `56d6076` ainda em execução; não inclui
-  esta extração posterior. Grupos focados não substituem a regressão integral
+  Regressão integral congelada de `56d6076` terminou posteriormente com
+  **1675/3010,72s**, sem ignorados; não inclui esta extração posterior.
+  Grupos focados não substituem a regressão integral
   final nem a aceitação operacional.
 - Sem mudança de schema/ativação de leitores pais. O gate temporal descrito
   acima permanece aberto: a extração da fórmula não resolve, por si só, o
@@ -1642,10 +1643,54 @@ Hipótese técnica para a próxima etapa, ainda a implementar/testar:
   isolamento/limpeza de namespace privado e upgrade real SQLite/PostgreSQL.
   As falhas intermediárias de preparação do banco de índices, manifesto
   desatualizado e UPDATE sem efeito foram corrigidas, não contadas como verde.
-- A regressão integral congelada de `56d6076` ainda roda e não contém as
-  unidades posteriores. Grupos focados não substituem a regressão final, a
+- A regressão integral congelada de `56d6076` terminou com **1675/3010,72s**,
+  nenhum ignorado, quatro avisos existentes, PostgreSQL/Chromium habilitados.
+  Não contém as unidades posteriores. Nova regressão congelada de `873c86e`
+  está em andamento. Grupos focados não substituem a regressão final, a
   promoção explícita nem o aceite da VM. Nenhuma intervenção na VM nesta rodada.
 - Próxima unidade: captura reversível de pertencimento/metadados de wave,
   contexto financeiro verificado, fila justa e driver por source/projeto,
   cabeçalho/partes e leitor RR coerentes, comparação/promoção e retenção por
   documento. Não substituir essa implementação por refresh global periódico.
+
+### Continuação F4 — política/pertencimento reversível de waves, schema 43
+
+- Pacote mínimo de source/tier/dias, versão e assinatura; nenhum nome livre,
+  manifesto, job cloud ou configuração sensível copiado. Metadados desconhecidos
+  pedem replay; entradas atuais inválidas não viram zeros/defaults nem loop
+  infinito de upgrade. Versões booleanas/float/string não são aceitas como 1.
+- Cabeçalho captura fronteira de IDs aplicados, mas não confia só nela:
+  antes-imagens guardam ausência de ID baixo que confirmou depois do frame.
+  Deleção/reparentamento preservam a política e o dono anteriores; apenas
+  status/poll não geram cópia nem reinício. Hooks usam o before/after exato do
+  lote de ledger, na transação do ack, e isolam falhas auxiliares.
+- Cursor de source mescla páginas limitadas de fatos do dono atual e cópias do
+  dono anterior. Candidato excluído também consome orçamento e avança. Waves
+  visitadas são congeladas explicitamente; leitura selada só por PK/READ ONLY,
+  sem inventário, fila, preço ou fallback vivo. Projeto ainda terá cursor próprio
+  de source/wave, preservando a regra da moeda da menor wave por ID.
+- Schema/manifesto 43: tabela de cópias e duas colunas nullable; checkpoints de
+  metadados de waves ativos/privados pedem replay em lotes, sem carga no startup
+  ou enumeração de objetos. Quantidades saudáveis não são reconstruídas. Selo
+  legado sem política de pertencimento continua desconhecido para waves; seus
+  coeficientes de quantidade selados permanecem legíveis e intactos.
+- Limpeza V6 acrescenta uma tabela sem redefinir V5. Traduz somente cursores
+  conhecidos; histórico DONE, desconhecido ou corrompido permanece protegido.
+- Evidência inicial de codec/integração **29/165,51s**. Grupo ampliado com
+  quantidades **77/442,08s**, nenhum ignorado, quatro avisos existentes,
+  SQLite/PostgreSQL: commits tardios, reparent/delete, assinatura, rollback,
+  namespace privado/GC e reprodução integral do DTO financeiro pré-mudança.
+  Migrações/limpeza iniciais **151/223,57s**; fechamento de compatibilidade,
+  migrações/limpeza/assinaturas e adaptador financeiro **202/745,59s**, nenhum
+  ignorado, quatro avisos existentes, PostgreSQL habilitado. Inclui preservar
+  progresso de replay concluído numa nova execução do migrador e os coeficientes
+  selados do cabeçalho antigo. Números sobrepostos, não somar.
+- Ensaio de 20 mil metadados mantém seek de dono em páginas não vazias; EOF
+  comprovadamente vazio pode usar PK com zero linhas/descarte e footprint fixo
+  de buffers. Sem forçar planner ou admitir seqscan/sort/agregação. Falhas de
+  preparação do fixture e assert de índice excessivamente específico foram
+  diagnosticadas; só a execução final corrigida é evidência verde.
+- Próximo: contexto financeiro/época de política e fila justa por escopo;
+  driver e partes/cabeçalho, leitor RR, validação/promoção e retenção. Não
+  apresentar essas primitivas como família source/projeto concluída ou pronta
+  para atualizar/promover a VM. Nenhum cron/PAR ou operação cloud nesta rodada.

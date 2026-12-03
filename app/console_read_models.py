@@ -48,6 +48,8 @@ from app import console_cost_inputs as cost_inputs
 from app import console_cost_publications as cost_publications
 from app import console_cost_parent_builds as cost_parent_builds
 from app import console_cost_frames as cost_frames
+from app import cost_wave_metadata
+from app import console_cost_wave_frames as cost_wave_frames
 
 
 LOCK_ID = 818001605
@@ -195,7 +197,7 @@ def register_tables(target):
         table.to_metadata(target)
     for table in cost_publications.metadata.sorted_tables:
         table.to_metadata(target)
-    for owner in (cost_parent_builds.metadata, cost_frames.metadata):
+    for owner in (cost_parent_builds.metadata, cost_frames.metadata, cost_wave_frames.metadata):
         for table in owner.sorted_tables:
             table.to_metadata(target)
 
@@ -251,6 +253,7 @@ def install(connection, *, entities=None):
     cost_publications.metadata.create_all(connection)
     cost_parent_builds.metadata.create_all(connection)
     cost_frames.metadata.create_all(connection)
+    cost_wave_frames.metadata.create_all(connection)
     from app import console_generation_validation
     console_generation_validation.install(connection)
     connection.execute(text(
@@ -563,6 +566,8 @@ def _encode_payload(entity_type, row):
     result["panel_version"] = 1
     if entity_type in cost_inputs.FIELDS:
         result.update(cost_inputs.encode(entity_type, row))
+    if entity_type == 'waves':
+        result.update(cost_wave_metadata.encode(row))
     result["detail_version"] = object_statistics.DETAIL_VERSION
     if entity_type in {"objects", "tasks", "events", "transfer_queue_items"}:
         result["queue_version"] = queue_index.VERSION
@@ -1242,6 +1247,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             processed += 1
         _flush(connection, current, batch)
         cost_units.guarded_sync(connection, current, batch['ledger'], previous, now())
+        cost_wave_frames.observe(connection, current, batch['ledger'], previous)
         cost_publications.observe(connection, current, batch['ledger'], previous)
         facts.sync(connection, current["tenant_id"], batch["ledger"])
         head_touched = task_statistics.sync_heads(connection, current, batch["ledger"], previous)

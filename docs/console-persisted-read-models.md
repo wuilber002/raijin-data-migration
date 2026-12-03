@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 42)
+# Console: leituras persistidas (schema 43)
 
 Estado em 03/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas/custo de wave opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -326,6 +326,46 @@ Próximo driver: trabalhos por source/projeto afetados, com um frame coerente po
 documento e orçamento compartilhado. Não reprecificar todos os projetos a cada
 cópia; progresso pede a próxima versão do escopo, sem reiniciar a corrente.
 Mudanças raras de preço/parâmetro podem solicitar caminhada limitada de metadados.
+
+### Pertencimento e política das waves no ponto de corte — schema 43
+
+`cost_wave_metadata` conserva source, tier e dias de restore reversíveis, com
+versão e assinatura iguais às dos insumos financeiros existentes. Nomes livres,
+manifestos, jobs cloud, preços, settings e credenciais não entram no pacote.
+Tipos e versões incompatíveis são recusados, sem coerção ou defaults inventados.
+
+`console_cost_wave_frames` guarda a primeira versão anterior de cada wave
+alterada durante um frame, inclusive ausência anterior. A fronteira de IDs
+aplicados no começo é apenas um limite: sozinha não excluiria uma transação
+que reservou um ID baixo e confirmou depois. A sentinela de ausência cobre
+esse caso; deleção/reparentamento conserva o dono e a política anteriores.
+Mudança apenas de status/poll não duplica metadados nem reinicia o frame.
+
+O driver visita candidatos por dois seeks limitados: fatos aplicados do dono
+atual e cópias do dono anterior. Une só o prefixo realmente processado. IDs
+excluídos pelo snapshot também gastam orçamento e avançam o cursor; até EOF
+vazio custa uma unidade. O seletor não varre objetos/fila nem agrupa/sorta todo
+o catálogo. Congelamento explícito das waves visitadas permite leitura selada
+por PK em transação somente-leitura, sem recorrer ao domínio vivo.
+
+Captura, contribuição e ack do Root compartilham a transação. Falha auxiliar
+reverte as cópias e aborta só o frame; quantidades saudáveis não são reconstruídas
+e a mudança de domínio não perde ack. Namespace privado não lê cópias da ativa;
+cancelamento/retirada coleta também a nova tabela sob política V6, preservando
+V1–V5 e recusando reinterpretar cursores desconhecidos/corrompidos/DONE.
+
+Migração 43 adiciona uma tabela e duas colunas nullable ao cabeçalho. Checkpoints
+ativos/privados pedem replay limitado de **metadados de waves**, não de objetos.
+O replay usa o ledger e buscas de PK; não preenche no startup nem reinicia ao
+reexecutar o migrador depois de concluído. Cabeçalhos antigos ficam com política
+de pertencimento desconhecida: seus vetores de quantidade selados continuam
+legíveis, mas não viram snapshots de waves presumidamente completos.
+
+Ainda faltam contexto financeiro verificado, fila/driver de documentos pais,
+publicação/leitores coerentes, comparação/promoção e retenção por documento.
+Nenhuma rota de source/projeto ou flag é ativada por essa fundação. O futuro
+driver não deve exigir uma fila de objetos quieta, nem trocar a versão em
+construção pelos valores posteriores só porque chegou uma nova atualização.
 
 ### Troca explícita de geração — sobre schema 38
 
@@ -1622,7 +1662,12 @@ financeiros são obtidos do modelo em instância transitória. A API pública
 continua desabilitada (409) quando ainda não configurada. Suite de contratos
 operacionais, leitura de preços/defaults e componentes pais: **417/147,96s**,
 nenhum ignorado e quatro avisos existentes, incluindo PostgreSQL somente-leitura.
-A correção exige nova regressão integral; não chamar a execução anterior de verde.
+A nova regressão integral da revisão congelada `56d6076` terminou com
+**1675/3010,72s**, nenhum ignorado, PostgreSQL/Chromium habilitados e quatro
+avisos existentes. Cobre a correção; não inclui o estimador extraído nem os
+schemas 42/43 posteriores. A execução anterior com falha continua registrada
+como falha. Nova regressão congelada de `873c86e` está em andamento, sem incluir
+o schema 43 desta rodada. Isso não é aceite ou baseline da VM.
 
 Estimador único de insumos explícitos: **510/261,89s** de contratos/integração,
 incluindo os **80** testes contra a fórmula histórica; **38/261,38s** de captura
@@ -1637,6 +1682,18 @@ seqscan, sort, agregação ou descarte por filtro. READ ONLY, clocks posteriores
 à referência/recuo, falha após gravar cópias, troca de política e limpeza de
 namespace privado cobertos. Essa evidência não ativa o driver/leitor pai ainda
 pendente, não inclui baseline da VM e não substitui a regressão integral final.
+
+Política/pertencimento de waves/schema 43: **77/442,08s** para codec, cópias de
+metadados e quantidades, seguidos de **202/745,59s** para migrações/limpeza,
+assinaturas e adaptador financeiro; nenhum ignorado, quatro avisos existentes
+por grupo, PostgreSQL habilitado. Confirma commits tardios abaixo da fronteira,
+delete/reparent, rollback, READ ONLY, isolamento/GC e reprodução integral do DTO
+pré-mudança quando metadados e quantidades mudam juntos. Migração de layout real
+antigo preserva coeficientes selados e não repete replay já concluído ao reiniciar.
+No ensaio de 20 mil metadados, páginas não vazias usam índices de dono; EOF vazio
+pode usar seek de PK com zero linhas/descarte e footprint fixo de buffers. Sem
+forçar planner ou admitir seqscan/sort/agregação. A unidade ainda não implementa
+o contexto/driver/publicação/leitor HTTP pai nem substitui o aceite na VM.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,

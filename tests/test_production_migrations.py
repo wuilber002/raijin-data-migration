@@ -305,13 +305,89 @@ def test_v42_creates_empty_financial_frame_tables_without_touching_root_or_domai
             for table in owner.sorted_tables:
                 assert connection.execute(table.select()).first() is None
         row = connection.execute(cleanup.checkpoints.select()).mappings().one()
-        assert row['table_contract'] == cleanup.V5_TABLE_CONTRACT
-        assert row['table_index'] == len(cleanup.NAMESPACE_TABLES_V5)+1
+        assert row['table_contract'] == cleanup.TABLE_CONTRACT
+        assert row['table_index'] == len(cleanup.TABLES)+1
         assert row['cursor_json'] == '["source",7]'
     violations = [sql for sql in statements if re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items)\b', sql) or
         sql.lstrip().startswith(('update objects ', 'update transfer_queue_items ',
             'update console_read_control ', 'insert into console_cost_'))]
     assert not violations, violations
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_v43_upgrades_real_old_frame_header_and_requests_only_bounded_wave_metadata_replay(backend, request):
+    from app import console_read_models as models, console_cost_frames as frames
+    from app import console_cost_wave_frames as waves, console_generation_cleanup as cleanup
+    from app.cost_wave_metadata import WaveMetadataUpgradePending
+    engine = (create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite'
+              else request.getfixturevalue('pricing_postgres'))
+    migrate(engine, Base.metadata)
+    with engine.begin() as connection:
+        active = dict(models.state(connection))
+        connection.execute(models.control.insert().values(**(active | dict(id=2, tenant_id='private-wave-upgrade'))))
+        for tenant in (active['tenant_id'], 'private-wave-upgrade'):
+            models._upsert(connection, models.facts.checkpoint,
+                dict(tenant_id=tenant, entity_type='waves', cursor_id=123, done=True),
+                ('tenant_id', 'entity_type'), ('cursor_id', 'done'))
+        controls = list(connection.execute(models.control.select().order_by(models.control.c.id)))
+        waves.metadata.drop_all(connection)
+        frames.frames.drop(connection)
+        kind = 'TIMESTAMPTZ' if backend == 'postgres' else 'TIMESTAMP'
+        connection.execute(text('CREATE TABLE console_cost_frames ('
+            'tenant_id VARCHAR(64) NOT NULL,generation VARCHAR(32) NOT NULL,basis_version VARCHAR(64) NOT NULL,'
+            'quantity_generation VARCHAR(32) NOT NULL,part_mib INTEGER NOT NULL,policy_version INTEGER NOT NULL,'
+            f'reference_at {kind} NOT NULL,state VARCHAR(16) NOT NULL,created_at {kind} NOT NULL,'
+            f'ended_at {kind},error_code VARCHAR(80),PRIMARY KEY(tenant_id,generation))'))
+        connection.execute(text('CREATE INDEX ix_console_cost_frame_state ON console_cost_frames '
+            '(tenant_id,state,created_at,generation)'))
+        connection.execute(text('INSERT INTO console_cost_frames '
+            '(tenant_id,generation,basis_version,quantity_generation,part_mib,policy_version,reference_at,state,created_at,ended_at) '
+            "VALUES(:tenant,:gen,:basis,:qty,64,1,CURRENT_TIMESTAMP,'SEALED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)"),
+            dict(tenant=active['tenant_id'], gen='a'*32, basis='b'*64, qty='c'*32))
+        connection.execute(frames.quantities.insert().values(tenant_id=active['tenant_id'], generation='a'*32,
+            scope_type='wave', scope_id=1, metrics_json='{"objects":1,"bytes":7,"oci_write_operations":1}'))
+        connection.execute(cleanup.checkpoints.insert().values(execution_id='6'*32, namespace='old-namespace',
+            purpose='RETIRED', state='WORKING', table_index=len(cleanup.NAMESPACE_TABLES_V5), cursor_json='[7]',
+            table_contract=cleanup.V5_TABLE_CONTRACT, not_before=models.now(), created_at=models.now(), updated_at=models.now()))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=43'))
+        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
+    statements = []
+    def record(_c, _cu, sql, *_):
+        statements.append(sql.lower())
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        with engine.begin() as connection:
+            rows = connection.execute(models.facts.checkpoint.select().where(
+                models.facts.checkpoint.c.tenant_id.in_([active['tenant_id'], 'private-wave-upgrade']),
+                models.facts.checkpoint.c.entity_type == 'waves')).mappings().all()
+            assert len(rows) == 2 and all(row['cursor_id'] == 0 and not row['done'] for row in rows)
+            # Simulate completed worker replay. Restarting the API/migrator
+            # must not clear that progress and repeat the replay again.
+            connection.execute(models.facts.checkpoint.update().where(
+                models.facts.checkpoint.c.entity_type == 'waves').values(cursor_id=9, done=True))
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    with engine.connect() as connection:
+        assert list(connection.execute(models.control.select().order_by(models.control.c.id))) == controls
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<43 ORDER BY version'))) == history
+        for tenant in (active['tenant_id'], 'private-wave-upgrade'):
+            row = connection.execute(models.facts.checkpoint.select().where(
+                models.facts.checkpoint.c.tenant_id == tenant, models.facts.checkpoint.c.entity_type == 'waves')).mappings().one()
+            assert row['cursor_id'] == 9 and row['done']
+        old = frames.get(connection, models.state(connection), 'a'*32)
+        assert old['state'] == 'SEALED' and old['membership_version'] is None and old['wave_frontier'] is None
+        assert frames.read_frozen(connection, models.state(connection), 'a'*32, 'wave', 1)['metrics']['bytes'] == 7
+        with pytest.raises(WaveMetadataUpgradePending):
+            waves.read_frozen(connection, models.state(connection), 'a'*32, 1)
+        assert connection.execute(waves.copies.select()).first() is None
+        row = connection.execute(cleanup.checkpoints.select()).mappings().one()
+        assert row['table_contract'] == cleanup.V6_TABLE_CONTRACT
+        assert row['table_index'] == len(cleanup.NAMESPACE_TABLES_V6) and row['cursor_json'] == '[7]'
+    assert not any(re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items)\b', sql) or
+        sql.lstrip().startswith(('update objects ', 'update transfer_queue_items ', 'update console_read_control ',
+            'insert into console_cost_frame_', 'update console_cost_frames ')) for sql in statements)
 
 
 def test_v17_adds_nullable_inventory_caches_without_scanning_existing_objects():
