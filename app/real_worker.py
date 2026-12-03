@@ -3731,12 +3731,16 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
 
 
 def global_lane_has_competing_ready_item(session, source_id: int, now: datetime | None = None) -> bool:
-    """Whether another source has work awaiting the shared physical lane."""
+    """Preserve ordinary fairness; hand restored work to a real restored winner.
+
+    Ordinary backlog alone must not empty a restored source's worker slots
+    only to select that same source again. Reuse the authoritative urgency
+    and durable fairness policy, but never record a decision during a probe.
+    """
     reference = now or utcnow()
-    return session.scalar(select(TransferQueueItem.id).join(Wave).join(Source).outerjoin(
+    eligible = select(TransferQueueItem.id).join(Wave).join(Source).outerjoin(
         MigrationProject, Source.migration_project_id == MigrationProject.id
     ).where(
-        TransferQueueItem.source_id != source_id,
         TransferQueueItem.state.in_([
             TransferQueueState.READY, TransferQueueState.RETRY_WAIT,
             TransferQueueState.MULTIPART_RESUME,
@@ -3746,7 +3750,24 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
         Source.continuous_transfer_drain_requested.is_(False),
         or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
         or_(MigrationProject.id.is_(None), MigrationProject.continuous_transfer_drain_requested.is_(False)),
-    ).limit(1)) is not None
+    )
+    competing = session.scalar(eligible.where(TransferQueueItem.source_id != source_id).limit(1))
+    if competing is None:
+        return False
+    _, restored = prefer_restored_transfer_query(session,
+        eligible.where(TransferQueueItem.source_id == source_id), source_id)
+    if not restored:
+        return True  # Preserve the existing ordinary-source cohort fairness.
+    # Enumerate only the small source catalog. The existing selector probes
+    # each source's leading eligible queue item, not the whole inventory.
+    source_ids = set(session.scalars(select(Source.id).outerjoin(
+        MigrationProject, Source.migration_project_id == MigrationProject.id
+    ).where(Source.archived_at.is_(None), Source.continuous_transfer_drain_requested.is_(False),
+        or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
+        or_(MigrationProject.id.is_(None), MigrationProject.continuous_transfer_drain_requested.is_(False)))))
+    winner = select_global_transfer_lane_candidate(session, source_ids, reference,
+        record_decision=False, restored_only=True)
+    return winner is not None and winner.source_id != source_id
 
 
 def global_lane_should_yield_after_fill(session, source_id: int,
@@ -3756,7 +3777,7 @@ def global_lane_should_yield_after_fill(session, source_id: int,
     """Fill the initial cohort, then let its admitted objects finish.
 
     A source-scoped task is the durable credential boundary, but one physical
-    lane is shared globally. A competing source must receive the next cohort;
+    lane is shared globally. A competing winner receives the next cohort;
     it must not prevent the current task from filling the Raijus already
     admitted by the autoscaler. In particular, a first 10-GiB object may be
     the whole byte-bounded initial batch even though thousands of READY items

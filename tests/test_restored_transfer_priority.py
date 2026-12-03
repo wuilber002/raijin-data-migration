@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import BigInteger, create_engine, func, select, text
+from sqlalchemy import BigInteger, create_engine, event, func, select, text
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
 
@@ -156,17 +156,19 @@ def test_empty_restore_probe_does_not_scan_a_large_ordinary_inventory(session):
 
 @pytest.mark.parametrize("initial_objects", [1, 3])
 @pytest.mark.parametrize("competitor_after", [None, 0, 2])
+@pytest.mark.parametrize("lane_case", ["ordinary-to-restored", "restored-keeps-ordinary", "restored-to-earlier-restore"])
 def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
-        session, monkeypatch, initial_objects, competitor_after):
+        session, monkeypatch, initial_objects, competitor_after, lane_case):
     """Execute the real dispatch/settlement loop with deterministic futures.
 
     Cloud calls and capacity sensing are replaced; queue claims, transitions,
     leases, handoff decisions and next-task selection use the real database.
     A competitor can become available while the current task is already busy.
     """
-    source, anchor, _, _ = queued(session, "busy-source")
+    restored = lane_case != "ordinary-to-restored"
+    source, anchor, _, _ = queued(session, "busy-source", restored=restored, expires=restored)
     for index in range(11):
-        queued(session, f"backlog-{index}", source=source)
+        queued(session, f"backlog-{index}", source=source, restored=restored, expires=restored)
     settings = main.runtime_settings(session)
     settings.continuous_transfer_batch_max_objects = initial_objects
     settings.continuous_transfer_batch_max_bytes = initial_objects
@@ -174,10 +176,19 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
                      worker_id=worker.WORKER_ID, attempts=1)
     session.add(task)
     session.commit()
-    started, pending, waits, competitor = [], {}, [], []
+    started, pending, waits, competitor, yield_at = [], {}, [], [], []
+    record_event = worker.event
+    def observe_event(*args, **kwargs):
+        if args[1] == 'CONTINUOUS_TRANSFER_SOURCE_YIELD':
+            yield_at.append(len(started))
+        return record_event(*args, **kwargs)
+    monkeypatch.setattr(worker, 'event', observe_event)
 
     def add_competitor():
-        restored_source, restored_wave, _, item = queued(session, "newly-restored", restored=True, expires=True)
+        urgent = lane_case != "restored-keeps-ordinary"
+        restored_source, restored_wave, _, item = queued(session, "competitor", restored=urgent, expires=urgent)
+        if lane_case == "restored-to-earlier-restore":
+            item.restore_expires_at -= timedelta(days=1)
         session.add(main.Task(wave_id=restored_wave.id, kind="TRANSFER_CONTINUOUS"))
         session.commit()
         competitor.append((restored_source.id, item.id, len(started)))
@@ -239,9 +250,14 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
     assert task.state == main.TaskState.SUCCEEDED
     assert not session.scalar(select(func.count(main.TransferQueueItem.id)).where(
         main.TransferQueueItem.state == main.TransferQueueState.LEASED))
-    if competitor_after is None:
+    if competitor_after is None or lane_case == "restored-keeps-ordinary":
         assert len(started) == 12
-        assert not session.scalar(select(main.Event.id).where(main.Event.kind == "CONTINUOUS_TRANSFER_SOURCE_YIELD"))
+        if competitor_after is None:
+            assert not yield_at
+        else:
+            # A final handoff after all restored work was admitted is valid;
+            # it must never drain a partial cohort while READY restores remain.
+            assert all(amount == 12 for amount in yield_at)
     else:
         expected = max(3, competitor[0][2])
         assert len(started) == expected  # no replacement after the competitor appears
@@ -253,3 +269,85 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
             main.TransferQueueItem.state == main.TransferQueueState.READY)) == 12 - expected
         claimed = worker.claim_task(session, 120, worker.RAIJU_TASK_KINDS)
         assert claimed.wave.source_id == competitor[0][0]
+
+
+def test_handoff_probe_preserves_fairness_and_records_no_selection(session):
+    source, _, _, current = queued(session, "current", restored=True, expires=True)
+    other, _, _, competitor = queued(session, "other", restored=True, expires=True)
+    # Exact equal urgency: the durable source/project selection history, not
+    # a new fake probe decision, must give the next source its fair turn.
+    competitor.restore_expires_at = current.restore_expires_at
+    main.select_global_transfer_lane_candidate(session, {source.id, other.id})
+    session.commit()
+    before = list(session.execute(select(main.ProjectSchedulerState.project_id,
+        main.ProjectSchedulerState.selection_count, main.ProjectSchedulerState.last_selected_at)))
+    decisions = session.scalar(select(func.count(main.TransferLaneDecision.id)))
+    events = session.scalar(select(func.count(main.Event.id)))
+    for _ in range(3):
+        assert worker.global_lane_has_competing_ready_item(session, source.id)
+    assert list(session.execute(select(main.ProjectSchedulerState.project_id,
+        main.ProjectSchedulerState.selection_count, main.ProjectSchedulerState.last_selected_at))) == before
+    assert session.scalar(select(func.count(main.TransferLaneDecision.id))) == decisions
+    assert session.scalar(select(func.count(main.Event.id))) == events
+
+
+def test_higher_priority_current_source_does_not_yield_to_a_losing_competitor(session):
+    source, _, _, _ = queued(session, "high", restored=True, expires=True, score=90)
+    other, _, _, competitor = queued(session, "low", restored=True, expires=True, score=1)
+    competitor.restore_expires_at += timedelta(days=1)
+    session.commit()
+    assert main.select_global_transfer_lane_candidate(session, {source.id, other.id}, record_decision=False).source_id == source.id
+    assert not worker.global_lane_has_competing_ready_item(session, source.id)
+    assert not session.scalar(select(func.count(main.TransferLaneDecision.id)))
+
+
+def test_handoff_probe_is_read_only_in_postgres(session):
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL READ ONLY enforcement')
+    source, _, _, _ = queued(session, 'restored-reader', restored=True, expires=True)
+    queued(session, 'ordinary-reader', score=100)
+    session.execute(text('SET TRANSACTION READ ONLY'))
+    assert not worker.global_lane_has_competing_ready_item(session, source.id)
+    assert not session.scalar(select(func.count(main.TransferLaneDecision.id)))
+
+
+@pytest.mark.parametrize('expires', [False, True])
+def test_restored_refill_precedes_ordinary_even_without_expiry(session, expires):
+    source, _, _, _ = queued(session, 'restore-refill', restored=True, expires=expires, score=1)
+    queued(session, 'normal-refill', score=100)
+    assert not worker.global_lane_should_yield_after_fill(session, source.id, 8, 8)
+    assert not session.scalar(select(func.count(main.TransferLaneDecision.id)))
+
+
+def test_restored_handoff_probe_never_orders_a_large_ordinary_backlog(session):
+    if session.bind.dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL bounded handoff execution plans')
+    ordinary, wave, _, _ = queued(session, 'large-normal', score=100)
+    restored, _, _, _ = queued(session, 'restored-winner', restored=True, expires=True, score=1)
+    session.execute(main.ObjectRecord.__table__.insert(), [dict(id=i, source_id=ordinary.id,
+        wave_id=wave.id, object_key=f'normal-{i}', size_bytes=1, state='RESTORED', storage_class='STANDARD')
+        for i in range(1000, 11000)])
+    session.execute(main.TransferQueueItem.__table__.insert(), [dict(source_id=ordinary.id,
+        wave_id=wave.id, object_id=i, project_id=ordinary.migration_project_id, size_bytes=1, state='READY')
+        for i in range(1000, 11000)])
+    session.execute(text('ANALYZE objects'))
+    session.execute(text('ANALYZE transfer_queue_items'))
+    session.commit()
+    session.execute(text('SET TRANSACTION READ ONLY'))
+    queries = []
+    def record(_connection, _cursor, sql, parameters, context, _many):
+        if 'FROM transfer_queue_items JOIN waves' in sql:
+            queries.append((sql, parameters, context.compiled_parameters[0]))
+    connection = session.connection()
+    event.listen(connection, 'before_cursor_execute', record)
+    try:
+        assert not worker.global_lane_has_competing_ready_item(session, restored.id)
+    finally:
+        event.remove(connection, 'before_cursor_execute', record)
+    assert queries
+    ordered = [(sql, parameters) for sql, parameters, compiled in queries if 'ORDER BY' in sql]
+    assert ordered and all(compiled.get('source_id_1') != ordinary.id
+        for sql, _parameters, compiled in queries if 'ORDER BY' in sql)
+    for sql, parameters, _compiled in queries:
+        plan = connection.exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+sql, parameters).scalar_one()[0]['Plan']
+        assert plan.get('Shared Hit Blocks', 0)+plan.get('Shared Read Blocks', 0) < 200, plan
