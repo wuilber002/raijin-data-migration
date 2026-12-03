@@ -71,10 +71,10 @@ def diagnostics(connection):
                 validation.checks.c.scope_id).limit(21)).mappings())
         work[status] = dict(count_lower_bound=len(rows), more=len(rows) > 20,
             items=[dict(row) for row in rows[:20]])
-    from app import console_cost_parent_validation as financial
+    from app import console_cost_parent_validation as financial, console_batch_validation as batch_validation
     return dict(job=dict(job), validation=dict(proof) if proof else None,
         validation_work=work, cleanup=dict(gc) if gc else None,
-        batch_comparison=rm.batch_validation.diagnostics(connection, job),
+        batch_comparison=batch_validation.diagnostics(connection, job),
         financial_comparison=financial.diagnostics(connection, job['execution_id']))
 
 

@@ -365,6 +365,8 @@ def test_generation_diagnostics_are_bounded_read_only_and_do_not_start_validatio
     work = result['validation_work']['PENDING']
     assert work['count_lower_bound'] == 21 and work['more'] and len(work['items']) == 20
     assert result['validation'] == before
+    assert result['batch_comparison'] == dict(prepared=False, control=None,
+        pending_work=dict(count_lower_bound=0,more=False,items=[]))
     assert not any('count(' in sql or ' from objects' in sql or ' from transfer_queue_items' in sql
         or sql.lstrip().startswith(('insert ', 'update ', 'delete ')) for sql in statements)
 

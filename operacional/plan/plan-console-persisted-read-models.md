@@ -2647,3 +2647,10 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   no relatório inteiro, substituir agregação histórica da timeline, ligar
   publicação/invalidação/comparação e paginação navegável. Não registrar
   `wave-report` nem promover apenas seu cabeçalho como entrega completa.
+- Regressão ampliada do schema 52: **277 aprovados, 3 ignorados e uma falha/
+  781,06s**, `/tmp/raijin-schema52-full-validation.xml`. Expôs import local
+  ausente no diagnóstico administrativo, não falha na comparação/cutover.
+  Corrigido o import e acrescentada asserção da resposta Batch vazia; ensaio
+  SQLite **1 aprovado, 1 ignorado/2,46s**, anterior à asserção adicional,
+  `/tmp/raijin-generation-diagnostics-fix.xml`. Não apresentar a execução
+  ampliada com falha como regressão aprovada; revalidar o grupo afetado.
