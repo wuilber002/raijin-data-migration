@@ -43,6 +43,7 @@ from app.throughput import planning_mbps
 from app.oci_runtime import resolve_object_storage_namespace
 from app.main import WaveRecoverySnapshot
 from app.main import prefer_restored_transfer_query
+from app.main import CONTINUOUS_PIPELINE_MAX_WAVE_HORIZON
 from app.main import (
     AwsConnection, DiscoveryJob, Event, MigrationProject, MultipartCheckpointPart, ObjectRecord, ObjectState, RestoreAttempt, RestoreObjectResult, SessionLocal, Source, Task, TaskState, TransferAutoscaleState, TransferDispatchBatch, TransferLaneMeasurement, TransferLaneSegment, RuntimeLaneControlState, RuntimeLaneMeasurement, TransferQueueItem, TransferQueueState, merge_discovery_rows, refresh_source_inventory_size_cache, source_key_in_scope, source_prefix_values,
     CONTINUOUS_PIPELINE_WAVE_HORIZON, DynamicPipelineRun, RAIJU_MIN_WORKERS, TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE, Wave, capture_source_completion_estimate, cloud_backend, complete_project_transfer_drain_if_idle, connection_role_arn, continuous_transfer_drain_requested, enqueue_available_transfer_objects, import_pipeline_run, mark_restore_reapproval_required, materialize_dynamic_pipeline_horizon, normalized_archive_status, object_destination_key, object_requires_restore, parse_aws_connection_payload, publish_console_change_hint, read_oci_runtime_config, reconcile_archived_source_work, record_event, refresh_dynamic_pipeline_run, refresh_due_global_aws_pricing, refresh_transfer_queue_priorities, release_dynamic_restore_horizon, replan_dynamic_pipeline, resolve_destination_object_key, restore_availability_poll_delay_seconds, restore_result_diagnostics, runtime_context, runtime_settings, select_global_transfer_lane_candidate, source_endpoint_configuration, transfer_priority, utcnow,
@@ -4915,7 +4916,7 @@ def run_once(role: str = WORKER_ROLE) -> None:
                         session.commit()
                 # Each large wave is independently durable. A second wave can
                 # take minutes to pack; it must not hide or roll back the first.
-                for _ in range(CONTINUOUS_PIPELINE_WAVE_HORIZON):
+                for _ in range(CONTINUOUS_PIPELINE_MAX_WAVE_HORIZON):
                     created = materialize_dynamic_pipeline_horizon(
                         session, settings, run, max_new_waves=1
                     )

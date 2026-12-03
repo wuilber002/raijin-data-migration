@@ -3244,6 +3244,38 @@ def wave_or_404(session: Session, wave_id: int) -> Wave:
 
 IMPORT_PIPELINE_PLANNER_VERSION = "v5-import-list"
 CONTINUOUS_PIPELINE_WAVE_HORIZON = 2
+CONTINUOUS_PIPELINE_MAX_WAVE_HORIZON = 3
+CONTINUOUS_PIPELINE_RESTORE_HORIZON = 2
+CONTINUOUS_PIPELINE_AVAILABLE_STATES = frozenset({"RESTORED", "TRANSFERRING", "TRANSFER_DRAINING"})
+
+
+def continuous_pipeline_wave_horizon(session: Session, run: DynamicPipelineRun,
+                                     waves: list[Wave] | None = None) -> int:
+    """Cold start with two; allow a third only after the FIRST full restore.
+
+    A successful Batch job means acceptance, not availability. Prefer the
+    durable all-available poll event; legacy/no-restore pipelines can establish
+    the same fact from nonempty, entirely available object state. Neither a
+    partial first restore nor a later wave completing first opens this gate.
+    Existing metadata/evidence makes this restart-safe without a new schema.
+    """
+    waves = waves if waves is not None else list(session.scalars(select(Wave).where(
+        Wave.pipeline_run_id == run.id).order_by(Wave.id)))
+    live_history = [wave for wave in waves if wave.status != "SUPERSEDED"]
+    if not live_history:
+        return CONTINUOUS_PIPELINE_WAVE_HORIZON
+    first = min(live_history, key=lambda wave: wave.id)
+    if session.scalar(select(Event.id).where(Event.wave_id == first.id,
+            Event.kind == "RESTORE_AVAILABLE").limit(1)) is not None:
+        return CONTINUOUS_PIPELINE_MAX_WAVE_HORIZON
+    if first.status in CONTINUOUS_PIPELINE_AVAILABLE_STATES | {"TRANSFERRED", "COMPLETED", "VERIFIED"}:
+        nonempty = session.scalar(select(ObjectRecord.id).where(ObjectRecord.wave_id == first.id).limit(1)) is not None
+        pending = session.scalar(select(ObjectRecord.id).where(ObjectRecord.wave_id == first.id,
+            ObjectRecord.state.not_in([ObjectState.RESTORED, ObjectState.TRANSFERRING,
+                                       ObjectState.TRANSFERRED, ObjectState.VERIFIED])).limit(1)) is not None
+        if nonempty and not pending:
+            return CONTINUOUS_PIPELINE_MAX_WAVE_HORIZON
+    return CONTINUOUS_PIPELINE_WAVE_HORIZON
 
 
 def continuous_pipeline_needs_next_wave(session: Session, source_id: int,
@@ -15327,22 +15359,28 @@ def materialize_import_pipeline_horizon(session: Session, settings: RuntimeSetti
         return []
     source = session.get(Source, run.source_id) or source_or_404(session, run.source_id)
     scheduler_now = now or source_scheduler_clock(source).effective_now
-    horizon = CONTINUOUS_PIPELINE_WAVE_HORIZON
     existing = list(session.scalars(select(Wave).where(Wave.pipeline_run_id == run.id).order_by(
         Wave.planned_transfer_start_at, Wave.id
     )))
+    if any(wave.status in {"PAUSED", "RESTORE_REAPPROVAL_REQUIRED"} for wave in existing):
+        return []
+    horizon = continuous_pipeline_wave_horizon(session, run, existing)
+    run.restore_horizon_waves = horizon
     # The horizon limits outstanding work, not just AWS restore requests.
     # STANDARD objects can reach TRANSFER_DRAINING immediately; excluding
     # those waves used to materialize the entire inventory in one controller
     # pass while the transfer lane was still busy.
     terminal_statuses = {"COMPLETED", "VERIFIED", "TRANSFERRED", "SUPERSEDED"}
     active = [wave for wave in existing if wave.status not in terminal_statuses]
-    if existing and active and len(active) < horizon and not continuous_pipeline_needs_next_wave(
+    future = sum(wave.status not in CONTINUOUS_PIPELINE_AVAILABLE_STATES for wave in active)
+    # Once warmed, preserve two *planned/restoring* waves independently of
+    # today's ready-byte stock. AWS submission still obeys its buffer/slots.
+    if horizon == CONTINUOUS_PIPELINE_WAVE_HORIZON and existing and active and len(active) < horizon and not continuous_pipeline_needs_next_wave(
         session, source.id, settings
     ):
         return []
     created: list[Wave] = []
-    while len(active) < horizon:
+    while len(active) < horizon and future < CONTINUOUS_PIPELINE_RESTORE_HORIZON:
         selected, plan = next_import_pipeline_wave_objects(session, run, settings)
         if not selected:
             break
@@ -15378,6 +15416,7 @@ def materialize_import_pipeline_horizon(session: Session, settings: RuntimeSetti
             source_id=source.id, wave_id=wave.id,
         )
         existing.append(wave); active.append(wave); created.append(wave)
+        future += 1
     refresh_dynamic_pipeline_run(session, run)
     return created
 
@@ -15394,24 +15433,25 @@ def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSett
         return []
     source = session.get(Source, run.source_id) or source_or_404(session, run.source_id)
     scheduler_now = now or source_scheduler_clock(source).effective_now
-    # Keep at most two outstanding waves, including for older runs whose
-    # persisted setting allowed a larger horizon. Already-created waves are
-    # never deleted or interrupted by this admission rule.
-    horizon = CONTINUOUS_PIPELINE_WAVE_HORIZON
     existing = list(session.scalars(select(Wave).where(Wave.pipeline_run_id == run.id).order_by(
         Wave.planned_transfer_start_at, Wave.id
     )))
+    if any(wave.status in {"PAUSED", "RESTORE_REAPPROVAL_REQUIRED"} for wave in existing):
+        return []
+    horizon = continuous_pipeline_wave_horizon(session, run, existing)
+    run.restore_horizon_waves = horizon
     # A restore-only count allowed STANDARD waves to leave the horizon as
     # soon as they entered TRANSFER_DRAINING. The controller then assigned
     # hundreds of thousands more objects every cycle, despite a busy lane.
     terminal_statuses = {"COMPLETED", "VERIFIED", "TRANSFERRED", "SUPERSEDED"}
     active = [wave for wave in existing if wave.status not in terminal_statuses]
-    if existing and active and len(active) < horizon and not continuous_pipeline_needs_next_wave(
+    future = sum(wave.status not in CONTINUOUS_PIPELINE_AVAILABLE_STATES for wave in active)
+    if horizon == CONTINUOUS_PIPELINE_WAVE_HORIZON and existing and active and len(active) < horizon and not continuous_pipeline_needs_next_wave(
         session, source.id, settings
     ):
         return []
     created: list[Wave] = []
-    while len(active) < horizon:
+    while len(active) < horizon and future < CONTINUOUS_PIPELINE_RESTORE_HORIZON:
         if max_new_waves is not None and len(created) >= max_new_waves:
             break
         plan, profiles, planner_settings = next_dynamic_wave_plan(
@@ -15466,6 +15506,7 @@ def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSett
         existing.append(wave)
         active.append(wave)
         created.append(wave)
+        future += 1
     refresh_dynamic_pipeline_run(session, run)
     return created
 
@@ -16373,7 +16414,7 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
     # Restore and transfer are separate lanes. A wave frees an expensive
     # restore slot when all of its objects are available, even while the
     # continuous transfer lane is still copying it.
-    active_statuses = {"RESTORE_REQUESTED", "RESTORE_REQUEST_ACCEPTED", "RESTORING"}
+    active_statuses = {"RESTORE_REQUESTED", "RESTORE_REQUEST_ACCEPTED", "RESTORING", "RESTORE_DRAINING"}
     global_active_restore_slots = int(session.scalar(select(func.count(Wave.id)).join(Source).outerjoin(
         MigrationProject, Source.migration_project_id == MigrationProject.id
     ).where(
@@ -16410,7 +16451,8 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
         if run.status == "NEEDS_ATTENTION":
             continue
         scheduler_now = now or source_scheduler_clock(run.source).effective_now
-        source_release_capacity = adaptive_restore_slot_limit(session, run, settings)
+        source_release_capacity = min(CONTINUOUS_PIPELINE_RESTORE_HORIZON,
+            adaptive_restore_slot_limit(session, run, settings))
         available_backlog_seconds = continuous_lane_backlog_seconds(session, run.source_id)
         # Restore and transfer are now decoupled.  Do not wait for a calendar
         # slot when Raiju has less than its minimum healthy stock; use the
@@ -16426,12 +16468,12 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
         within_minimum = available_backlog_seconds < minimum_buffer
         projected_backlog_seconds = available_backlog_seconds
         projected_at_seconds = 0.0
-        horizon = CONTINUOUS_PIPELINE_WAVE_HORIZON
         # At most two restore slots may belong to this run, even if adaptive
         # capacity across all sources is higher.
         waves = list(session.scalars(select(Wave).where(Wave.pipeline_run_id == run.id).order_by(
             Wave.planned_restore_at, Wave.id
         )))
+        horizon = continuous_pipeline_wave_horizon(session, run, waves)
         # A file-import pipeline starts with a configuration gate: before
         # releasing a second Batch restore, one initial wave must have passed
         # the control-bucket/IAM preflight and received an AWS Batch job id.
@@ -16972,7 +17014,8 @@ def replan_dynamic_pipeline(session: Session, settings: RuntimeSettings, now: da
                         seconds=restore_service_window_seconds(candidate.restore_tier)
                     )
                 )
-            restore_capacity = adaptive_restore_slot_limit(session, run, settings)
+            restore_capacity = min(CONTINUOUS_PIPELINE_RESTORE_HORIZON,
+                adaptive_restore_slot_limit(session, run, settings))
             if len(occupied_restore_ends) >= restore_capacity:
                 restore_slot_floor = min(occupied_restore_ends)
         cursor: datetime | None = None
