@@ -53,7 +53,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFi
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint, and_, case, create_engine, delete, false, func, insert, inspect, or_, select, text, update
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import IntegrityError
@@ -62,6 +62,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, mapped_col
 from app.cloud_backends import backend_for
 from app.closure_report import build_artifacts, canonical_json, safe_filename, sha256
 from app.duration_format import format_duration
+from app.throughput import capped_mbps, planning_mbps, minimum_transfer_seconds
 from app.oci_iam_preflight import build_iam_preflight
 from app.oci_runtime import (
     object_storage_client as build_oci_object_storage_client,
@@ -2287,7 +2288,15 @@ class RuntimeSettingsUpdate(BaseModel):
     # dynamic pipeline and the real worker are no longer operator switches.
     model_config = ConfigDict(extra="forbid")
 
-    max_throughput_mbps: int = Field(ge=1, le=1200)
+    max_throughput_mbps: int = Field(ge=0)
+
+    @field_validator("max_throughput_mbps")
+    @classmethod
+    def validate_throughput_limit(cls, value: int) -> int:
+        if 0 < value < 100:
+            raise ValueError("Use 0 for unlimited throughput or an integer of at least 100 Mbps.")
+        return value
+
     multipart_part_size_mib: int = Field(ge=16, le=512)
     default_wave_size_bytes: int = Field(gt=0, le=10 * 1024**4)
     default_restore_days: int = Field(ge=1, le=30)
@@ -3271,8 +3280,8 @@ def continuous_pipeline_needs_next_wave(session: Session, source_id: int,
         return False
     elapsed = max(1.0, (last_completed - first_started).total_seconds())
     object_seconds = int(pending_count) * elapsed / int(completed_count)
-    ceiling_bps = max(1.0, float(settings.max_throughput_mbps) * 1_000_000 / 8)
-    observed_bps = min(ceiling_bps, float(completed_bytes) / elapsed)
+    observed_bps = capped_mbps(float(completed_bytes) * 8 / elapsed / 1_000_000,
+                               settings.max_throughput_mbps) * 1_000_000 / 8
     byte_seconds = float(pending_bytes) / max(1.0, observed_bps)
     return max(object_seconds, byte_seconds) <= max(
         0, int(settings.continuous_transfer_target_buffer_seconds or 0)
@@ -4048,8 +4057,10 @@ def global_continuous_lane_forecast(session: Session, *, now: datetime | None = 
     # already includes parallel workers, so no per-source multiplication is
     # allowed here.  Prefer the current aggregate checkpoint when present;
     # otherwise use the configured link limit as the cold-start estimate.
-    rate_mbps = min(float(settings.max_throughput_mbps), live_rate) if live_rate > 0 else float(settings.max_throughput_mbps)
-    basis = "ACTIVE_AGGREGATE_SNAPSHOT" if live_rate > 0 else "CONFIGURED_LINK_LIMIT"
+    rate_mbps = planning_mbps(settings.max_throughput_mbps, live_rate)
+    basis = ("ACTIVE_AGGREGATE_SNAPSHOT" if live_rate > 0 else
+             "CONFIGURED_LINK_LIMIT" if settings.max_throughput_mbps > 0 else
+             "UNCAPPED_COLD_START_ESTIMATE")
     rows = list(session.execute(
         select(
             Wave, Source.name, func.min(ObjectRecord.restore_expires_at),
@@ -7821,7 +7832,7 @@ def operations_overview(session: Session = Depends(get_session),
         live_transfer_mbps += (recently_completed_bytes * 8) / live_window_seconds / 1_000_000
     # The configured source link is a physical contract for both REAL and
     # CONTROL. Sampling and object-boundary accounting may never report more.
-    live_transfer_mbps = min(float(settings.max_throughput_mbps), live_transfer_mbps)
+    live_transfer_mbps = capped_mbps(live_transfer_mbps, settings.max_throughput_mbps)
     active_transfer_rows = session.execute(
         select(
             Wave.id, Wave.name, Source.name,
@@ -7879,7 +7890,7 @@ def operations_overview(session: Session = Depends(get_session),
     transfer_mbps = (transferred_bytes * 8) / transfer_seconds / 1_000_000
     # A rolling completion counter is observational and can still land on a
     # boundary; keep it within the same physical link contract.
-    transfer_mbps = min(float(settings.max_throughput_mbps), transfer_mbps)
+    transfer_mbps = capped_mbps(transfer_mbps, settings.max_throughput_mbps)
     volume = shutil.disk_usage("/")
     presence_cutoff = utcnow() - timedelta(seconds=CONSOLE_PRESENCE_WINDOW_SECONDS)
     active_consoles = int(session.scalar(select(func.count(ConsolePresence.session_id)).where(
@@ -9687,7 +9698,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
         # overrun: rates naturally settle as a lane warms up. Purple is
         # reserved for a reference deadline the source clock has actually
         # passed while durable ready backlog still remains.
-        baseline_rate_bps = max(1.0, float(settings.max_throughput_mbps) * 1_000_000 / 8)
+        baseline_rate_bps = planning_mbps(settings.max_throughput_mbps) * 1_000_000 / 8
         rate_bps_by_source: dict[int, float] = {}
         for item in queued_items:
             item_source_id = wave_by_id[item.wave_id].source_id
@@ -12088,7 +12099,7 @@ def project_closure_snapshot(session: Session, project: MigrationProject, readin
     transfer_actual = _completion_window_seconds(_completion_windows(lane_intervals))
     settings = runtime_settings(session)
     transfer_estimated = int(int(metrics["inventory"].get("bytes") or 0) * 8 /
-                             max(1, int(settings.max_throughput_mbps or 1)) / 1_000_000)
+                             planning_mbps(settings.max_throughput_mbps) / 1_000_000)
     inventory = [{"source_id": obj.source_id, "source_name": source_names.get(obj.source_id, ""),
         "object_key": obj.object_key, "destination_object_key": object_destination_key(obj),
         "version_id": obj.version_id, "size_bytes": int(obj.size_bytes or 0),
@@ -13752,7 +13763,8 @@ def source_throughput_samples(
     # A final report is historical evidence.  A later settings change must not
     # rewrite its utilization percentage, so prefer the link contract frozen
     # when this source's completion estimate was captured.
-    limit_mbps = float(estimate_basis.get("link_mbps") or settings.max_throughput_mbps or 0)
+    recorded_limit = estimate_basis.get("link_mbps")
+    limit_mbps = float(settings.max_throughput_mbps if recorded_limit is None else recorded_limit)
 
     measurement_rows = list(session.execute(select(
         TransferLaneMeasurement.observed_at,
@@ -14696,7 +14708,7 @@ def continuous_lane_capacity_profile(session: Session, source_id: int,
     The configured limit is a hard ceiling even when historic CONTROL data
     predates effective-lane serialization and looks faster than the link.
     """
-    ceiling = max(1.0, float(configured_mbps))
+    ceiling = planning_mbps(configured_mbps)
     rows = list(session.execute(
         select(
             TransferLaneSegment.id,
@@ -14745,7 +14757,7 @@ def continuous_lane_capacity_profile(session: Session, source_id: int,
             # Completed lane segments are the durable planning authority.
             # Prefer them to a five-second active snapshot so reforecast does
             # not oscillate with every Raiju progress heartbeat.
-            "effective_mbps": min(ceiling, observed),
+            "effective_mbps": capped_mbps(observed, configured_mbps),
             "basis": "DURABLE_LANE_HISTORY",
         }
     live_cutoff = utcnow() - timedelta(minutes=2)
@@ -14761,14 +14773,14 @@ def continuous_lane_capacity_profile(session: Session, source_id: int,
             # is not durable evidence for scaling restore capacity.
             "samples": 0,
             "p25_mbps": live_mbps,
-            "effective_mbps": min(ceiling, live_mbps),
+            "effective_mbps": capped_mbps(live_mbps, configured_mbps),
             "basis": "ACTIVE_SNAPSHOT",
         }
     return {
         "samples": 0,
         "p25_mbps": 0.0,
         "effective_mbps": ceiling,
-        "basis": "CONFIGURED_LIMIT",
+        "basis": "CONFIGURED_LIMIT" if configured_mbps > 0 else "UNCAPPED_COLD_START_ESTIMATE",
     }
 
 
@@ -14788,7 +14800,7 @@ def hierarchical_lane_capacity_profile(session: Session, source_id: int,
     if values:
         observed = percentile_25([float(value) for value in values])
         return {"samples": len(values), "p25_mbps": observed,
-                "effective_mbps": min(float(configured_mbps), observed),
+                "effective_mbps": capped_mbps(observed, configured_mbps),
                 "basis": "RUNTIME_LANE_MEASUREMENTS", "scope": "RUNTIME"}
     if project_id is not None:
         values = list(session.scalars(select(TransferLaneMeasurement.aggregate_mbps).join(
@@ -14799,7 +14811,7 @@ def hierarchical_lane_capacity_profile(session: Session, source_id: int,
         if values:
             observed = percentile_25([float(value) for value in values])
             return {"samples": len(values), "p25_mbps": observed,
-                    "effective_mbps": min(float(configured_mbps), observed),
+                    "effective_mbps": capped_mbps(observed, configured_mbps),
                     "basis": "PROJECT_LANE_MEASUREMENTS", "scope": "PROJECT"}
     source_profile = continuous_lane_capacity_profile(session, source_id, configured_mbps)
     if int(source_profile.get("samples") or 0) > 0:
@@ -14852,7 +14864,7 @@ def continuous_lane_forecast_profile(session: Session, source_id: int,
             or prior_p25 >= durable_rate * 0.80):
         return profile
     profile.update({
-        "effective_mbps": max(1.0, min(float(configured_mbps), recent_p25, prior_p25)),
+        "effective_mbps": max(1.0, capped_mbps(min(recent_p25, prior_p25), configured_mbps)),
         "basis": "SUSTAINED_DEGRADED_LANE",
         "recent_samples": len(recent_rates),
         "recent_p25_mbps": recent_p25,
@@ -14866,7 +14878,7 @@ def continuous_lane_forecast_profile(session: Session, source_id: int,
 def predicted_continuous_lane_seconds(bytes_total: int, predicted_worker_seconds: float,
                                       settings: "RuntimeSettings", lane_profile: dict) -> float:
     """Estimate elapsed lane time without multiplying parallel Raiju work."""
-    rate_mbps = max(1.0, float(lane_profile.get("effective_mbps") or settings.max_throughput_mbps))
+    rate_mbps = max(1.0, float(lane_profile.get("effective_mbps") or planning_mbps(settings.max_throughput_mbps)))
     link_seconds = bytes_total * 8 / (rate_mbps * 1_000_000)
     if lane_profile.get("samples", 0):
         # The measured lane is authoritative once it exists.  Per-object
@@ -14909,7 +14921,7 @@ def predict_size_transfer_seconds(size_bytes: int, settings: RuntimeSettings, pr
         return float(profile["p75_seconds"]), int(profile["samples"])
     # Link-model fallback: service/object overhead + the object's fair share
     # of configured aggregate bandwidth.  Multipart has a modest setup term.
-    throughput_per_worker = max(1.0, settings.max_throughput_mbps / RAIJU_MIN_WORKERS)
+    throughput_per_worker = max(1.0, planning_mbps(settings.max_throughput_mbps) / RAIJU_MIN_WORKERS)
     # Small-object operations are dominated by request, TLS and OCI write
     # overhead.  The prior 0.25-second cold estimate underpredicted the
     # Deep Archive validation workload by about 4x.  Use a conservative
@@ -16075,7 +16087,8 @@ def capture_source_completion_estimate(session: Session, source: Source,
     total_bytes = session.scalar(select(func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(
         ObjectRecord.source_id == source.id, ObjectRecord.is_current_revision.is_(True)
     )) or 0
-    bits_per_second = max(1.0, float(settings.max_throughput_mbps or 1) * 1_000_000)
+    estimate_mbps = planning_mbps(settings.max_throughput_mbps)
+    bits_per_second = estimate_mbps * 1_000_000
     source.completion_estimated_transfer_seconds = float(total_bytes) * 8 / bits_per_second
     source.completion_estimate_created_at = utcnow()
     bulk_first, bulk_complete = restore_forecast_seconds("BULK")
@@ -16083,6 +16096,9 @@ def capture_source_completion_estimate(session: Session, source: Source,
     source.completion_estimate_json = json.dumps({
         "schema": 3,
         "link_mbps": int(settings.max_throughput_mbps),
+        "planning_mbps": estimate_mbps,
+        "planning_basis": ("CONFIGURED_LIMIT" if settings.max_throughput_mbps > 0 else
+                           "UNCAPPED_COLD_START_ESTIMATE"),
         "restore_forecast": {
             "bulk": {"first_seconds": bulk_first, "complete_seconds": bulk_complete},
             "standard": {"first_seconds": standard_first, "complete_seconds": standard_complete},
@@ -16148,8 +16164,10 @@ def source_completion_statistics(session: Session, source: Source,
         ObjectRecord.source_id == source.id, ObjectRecord.is_current_revision.is_(True)
     )) or 0
     estimate_basis = json.loads(source.completion_estimate_json or "{}")
-    frozen_link_mbps = int(estimate_basis.get("link_mbps") or settings.max_throughput_mbps or 1)
-    configured_estimate = float(total_bytes) * 8 / max(1.0, float(frozen_link_mbps) * 1_000_000)
+    recorded_limit = estimate_basis.get("link_mbps")
+    frozen_link_mbps = int(settings.max_throughput_mbps if recorded_limit is None else recorded_limit)
+    estimate_mbps = float(estimate_basis.get("planning_mbps") or planning_mbps(frozen_link_mbps))
+    configured_estimate = float(total_bytes) * 8 / max(1.0, estimate_mbps * 1_000_000)
     estimated_transfer = source.completion_estimated_transfer_seconds
     if estimated_transfer is None:
         estimated_transfer = configured_estimate
@@ -16241,7 +16259,8 @@ def source_completion_statistics(session: Session, source: Source,
                      "effective_mbps": round(effective_mbps, 2),
                      "observed_link_mbps": observed_link_mbps,
                      "configured_mbps": frozen_link_mbps,
-                     "utilization_percent": round(100 * effective_mbps / max(1, frozen_link_mbps), 1),
+                     "utilization_percent": (round(100 * effective_mbps / frozen_link_mbps, 1)
+                                             if frozen_link_mbps > 0 else None),
                      "overhead": {
                          "link_model_seconds": int(configured_estimate),
                          "above_link_model_seconds": max(0, actual_transfer_seconds - int(configured_estimate)),
@@ -17975,8 +17994,7 @@ def deep_audit_preview(wave_id: int, session: Session = Depends(get_session)) ->
         func.coalesce(func.sum(case((ObjectRecord.checksum_algorithm == "SHA256_MULTIPART_PARTS", 1), else_=0)), 0),
     ).where(ObjectRecord.wave_id == wave.id)).one()
     throughput_mbps = runtime_settings(session).max_throughput_mbps
-    denominator = max(1, throughput_mbps * 1_000_000)
-    minimum_seconds = max(1, (int(total_bytes) * 8 + denominator - 1) // denominator) if total_bytes else 0
+    minimum_seconds = minimum_transfer_seconds(int(total_bytes), throughput_mbps)
     return {"wave_id": wave.id, "wave_name": wave.name, "source_name": wave.source.name,
             "objects": int(objects), "bytes": int(total_bytes), "multipart_evidence_objects": int(multipart_evidence_objects), "throughput_mbps": throughput_mbps,
             "minimum_seconds": minimum_seconds}
@@ -18005,7 +18023,7 @@ def source_deep_audit_preview(source_id: int, session: Session = Depends(get_ses
         func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0)
     ).where(ObjectRecord.wave_id.in_(wave_ids))).one() if wave_ids else (0, 0)
     throughput_mbps = runtime_settings(session).max_throughput_mbps
-    minimum_seconds = max(1, (int(total_bytes) * 8 + throughput_mbps * 1_000_000 - 1) // (throughput_mbps * 1_000_000)) if total_bytes else 0
+    minimum_seconds = minimum_transfer_seconds(int(total_bytes), throughput_mbps)
     return {"source_id": source.id, "source_name": source.name, "waves": len(waves),
             "wave_names": [wave.name for wave in waves], "objects": int(objects), "bytes": int(total_bytes),
             "throughput_mbps": throughput_mbps, "minimum_seconds": minimum_seconds}
