@@ -1909,8 +1909,8 @@ Hipótese técnica para a próxima etapa, ainda a implementar/testar:
   casos operacionais adicionados depois da coleta desse grupo passaram na
   execução específica descrita acima; não foram presumidos incluídos nos 103.
 - Publicada em `main` como `a1e38af`; regressão integral congelada atualizada
-  ainda pendente. A execução integral de `2832c23` segue no mesmo processo,
-  sem reinício por lentidão; não a apresentar como cobertura do schema 46.
+  ainda pendente. A execução integral de `2832c23` foi encerrada sem reinício
+  por lentidão (resultado no registro seguinte); não é cobertura do schema 46.
   Custos/grupos lógicos, séries, demais relatórios/artefatos/leitores, ensaios
   representativos e F5 seguem pendentes. Automação CSV/PAR não iniciada.
 
@@ -1966,10 +1966,13 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   integridade exata, diagnóstico das evidências e paginação dos históricos
   permanecem pendentes; não criar um builder que apenas chame o cálculo pesado
   legado em outra thread/unidade. A referência deve manter todo o contrato.
-- A regressão congelada de `2832c23` continua no mesmo processo. O aviso de
+- A regressão congelada de `2832c23` terminou em **2.011 testes/6079,67s**, sem
+  ignorados, quatro avisos preexistentes. O aviso de
   stack após dois minutos no ensaio de 100 mil objetos foi diagnóstico, não
   término: o processo voltou a imprimir progresso. Não reiniciado, nem usado
-  como evidência dos schemas 46/47. Sem VM/cloud ou automação CSV/PAR.
+  como evidência dos schemas 46/47. Publicado o schema 47 em `main` como
+  `cc4aea8`; iniciada nova regressão integral congelada dessa revisão, em cópia
+  separada, apenas depois do término da anterior. Sem VM/cloud ou CSV/PAR.
 - Próxima unidade confirmada pelo código: o cabeçalho de wave precisa contar
   `integrity_verified_at` independentemente do estado, inclusive quando existe
   também `integrity_error`. Não inferir verificados por subtração de checks e

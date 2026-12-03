@@ -524,6 +524,12 @@ integral congelada de `9e0fd6a` terminou com **1944/4974,82s**, nenhum ignorado;
 ela exclui o adaptador HTTP posterior e schema 45, portanto não é prova integral
 da revisão atual. Quatro avisos FastAPI preexistentes nos grupos com API.
 
+A integral posterior congelada em `2832c23` terminou com **2011/6079,67s**,
+nenhum ignorado e os mesmos quatro avisos preexistentes. Inclui o schema 45;
+exclui 46/47. O stack diagnóstico de 120s no ensaio de 100 mil objetos não foi
+falha/término: a mesma execução prosseguiu até o resultado verde. A integral
+dos schemas 46/47 começou separadamente, congelada no commit `cc4aea8`.
+
 ### Referência original e promoção financeira — schema 46
 
 `validate-panel` de um custo pai **solicita** uma conferência, sem percorrer o
