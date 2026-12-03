@@ -23,8 +23,12 @@ def ensure_column(connection):
         connection.execute(text("SET LOCAL statement_timeout='3s'"))
     if 'capture_tenant_id' not in {column['name'] for column in inspect(connection).get_columns('console_read_control')}:
         connection.execute(text('ALTER TABLE console_read_control ADD COLUMN capture_tenant_id VARCHAR(64)'))
-    connection.execute(text('UPDATE console_read_control SET capture_tenant_id=tenant_id '
-        'WHERE id=1 AND capture_tenant_id IS NULL'))
+    # Current installations already have the stable owner. Do not acquire a
+    # write lock (even for an UPDATE of zero rows) on every later migration.
+    if connection.execute(text('SELECT id FROM console_read_control '
+            'WHERE id=1 AND capture_tenant_id IS NULL')).first():
+        connection.execute(text('UPDATE console_read_control SET capture_tenant_id=tenant_id '
+            'WHERE id=1 AND capture_tenant_id IS NULL'))
 
 
 def install_guard(connection):

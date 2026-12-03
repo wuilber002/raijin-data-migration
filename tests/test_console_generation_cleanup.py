@@ -58,7 +58,8 @@ def private_ready(db):
 def test_allowlist_covers_derived_namespace_tables_but_never_domain_or_evidence():
     derived = set().union(*(set(owner.tables) for owner in (rm.metadata, rm.inventory.metadata,
         rm.facts.metadata, rm.scopes.metadata, rm.queue_index.metadata, rm.membership.metadata,
-        rm.event_recovery.metadata, rm.cost_units.metadata, rm.cost_publications.metadata)))-{'console_read_control'}
+        rm.event_recovery.metadata, rm.cost_units.metadata, rm.cost_publications.metadata,
+        rm.cost_parent_builds.metadata, rm.cost_frames.metadata)))-{'console_read_control'}
     assert set(cleanup.TABLES) == derived and len(cleanup.TABLES) == len(derived)
     for name in ('objects', 'transfer_queue_items', evidence.HISTORY, evidence.RECEIPTS,
                  'console_read_control', 'console_generation_rebuild'):
@@ -460,6 +461,49 @@ def test_v41_translates_only_known_v3_cleanup_cursors(db, index, cursor, upgrade
         assert dict(connection.execute(select(cleanup.checkpoints)).mappings().one()) == dict(row)
 
 
+@pytest.mark.parametrize('index,cursor,upgraded', [
+    (0, '["source",5]', True), (29, '["wave",5]', True), (30, '[5]', True),
+    (31, '["source",5]', True), (32, '[]', True), (33, '[]', True),
+    (32, '[5]', False), (34, '[]', False), (-1, '[]', False),
+])
+def test_v42_translates_only_known_v4_cleanup_cursors(db, index, cursor, upgraded):
+    requested = rebuild.request(db)
+    cleanup.cancel(db, requested['execution_id'])
+    with db.begin() as connection:
+        connection.execute(update(cleanup.checkpoints).values(table_index=index, cursor_json=cursor,
+            table_contract=cleanup.V4_TABLE_CONTRACT))
+        cleanup.migrate_v4_checkpoints(connection)
+        row = connection.execute(select(cleanup.checkpoints)).mappings().one()
+        assert row['table_contract'] == (cleanup.V5_TABLE_CONTRACT if upgraded else cleanup.V4_TABLE_CONTRACT)
+        assert row['table_index'] == (index+6 if upgraded and index >= 30 else index)
+        assert row['cursor_json'] == cursor
+        cleanup.migrate_v4_checkpoints(connection)
+        assert dict(connection.execute(select(cleanup.checkpoints)).mappings().one()) == dict(row)
+
+
+def test_v42_keeps_done_unknown_and_future_cleanup_policy_untouched(db, monkeypatch):
+    requested = rebuild.request(db)
+    cleanup.cancel(db, requested['execution_id'])
+    assert cleanup.V4_TABLE_CONTRACT == '215c59c46dbfb2b24b524b75a1390b565f045dbb357ea20ed8c9790a73f9deb3'
+    with db.begin() as connection:
+        connection.execute(update(cleanup.checkpoints).values(table_contract=cleanup.V4_TABLE_CONTRACT,
+            state='DONE', table_index=34, cursor_json='[]'))
+        cleanup.migrate_v4_checkpoints(connection)
+        row = dict(connection.execute(select(cleanup.checkpoints)).mappings().one())
+        assert row['table_contract'] == cleanup.V4_TABLE_CONTRACT
+        connection.execute(update(cleanup.checkpoints).values(table_contract='unknown-v4', state='PENDING'))
+        cleanup.migrate_v4_checkpoints(connection)
+        assert connection.scalar(select(cleanup.checkpoints.c.table_contract)) == 'unknown-v4'
+        connection.execute(update(cleanup.checkpoints).values(table_contract=cleanup.V4_TABLE_CONTRACT,
+            table_index=len(cleanup.NAMESPACE_TABLES_V4), cursor_json='[7]'))
+        monkeypatch.setattr(cleanup, 'TABLES', cleanup.TABLES+('future_table',))
+        monkeypatch.setattr(cleanup, 'TABLE_CONTRACT', 'future-policy')
+        cleanup.migrate_v4_checkpoints(connection)
+        row = connection.execute(select(cleanup.checkpoints)).mappings().one()
+        assert row['table_contract'] == cleanup.V5_TABLE_CONTRACT
+        assert row['table_index'] == len(cleanup.NAMESPACE_TABLES_V5)
+
+
 def test_cleanup_paginates_validation_proofs_then_retains_small_outcome(db):
     requested = rebuild.request(db)
     with db.begin() as connection:
@@ -472,6 +516,7 @@ def test_cleanup_paginates_validation_proofs_then_retains_small_outcome(db):
         cleanup.migrate_v1_checkpoints(connection)
         cleanup.migrate_v2_checkpoints(connection)
         cleanup.migrate_v3_checkpoints(connection)
+        cleanup.migrate_v4_checkpoints(connection)
     assert clean_unit(db, 2) == 2
     with db.connect() as connection:
         assert list(connection.scalars(select(validation.checks.c.scope_id).order_by(validation.checks.c.scope_id))) == [3, 4, 5, 6, 7]

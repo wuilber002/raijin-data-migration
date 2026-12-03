@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 41)
+# Console: leituras persistidas (schema 42)
 
 Estado em 03/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas/custo de wave opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -277,12 +277,55 @@ controle antigo. Leitura de partes já seladas pode continuar durante suspensão
 As páginas retornam JSON previamente persistido, não recalculam valores e não
 leem objetos, fila ou tarifas; corrupção é erro, não zero fabricado.
 
-As tabelas ainda **não são registradas no startup ou na migração de produção**;
-os testes as criam apenas em bancos locais descartáveis. Faltam coordenador,
+O schema 42 registra essas tabelas vazias, junto aos insumos congelados abaixo;
+a instalação não inicia construção, backfill ou promoção. Faltam coordenador,
 driver admitido, invalidações de domínio, barreiras financeiras, publicação,
-retenção/GC e os leitores HTTP. Não promover source/projeto por essa primitiva.
+retenção por documento e os leitores HTTP. Não promover source/projeto por essa primitiva.
 O futuro leitor de cabeçalho/partes precisa de um snapshot de leitura coerente
 também durante cutover/GC; não misturar cabeçalho de uma geração com outra lista.
+
+### Insumos financeiros congelados — schema 42, sem ativação dos leitores pais
+
+`cost_estimator` é a fórmula monetária existente sobre valores explícitos, sem
+SQL, ORM, provider ou relógio. O adaptador legado e o futuro driver de documentos
+usam a mesma função: não há outro cálculo de tarifas no caminho assíncrono.
+Um oráculo independente conserva a fórmula anterior e compara todos os campos,
+componentes, unidades, arredondamentos e regras de ausência de preços.
+
+`console_cost_frames` preserva os pequenos vetores de quantidades por wave/source
+e o maior início de clock ativo no mesmo ponto aplicado pelo Root. Um frame por
+namespace pode estar capturando. Começar exige geração de quantidades pronta,
+baseline completo e clocks reconciliados na referência. A captura ocorre antes
+de mutações de coeficientes **e antes** da ativação/retirada de clocks, inclusive
+após recuo do relógio. Um escopo antes vazio recebe sentinela vazia persistida.
+Restores iniciados depois da referência não contaminam nem bloqueiam o documento
+que já estava sendo montado. Não se conserva outra cópia por objeto.
+
+O driver deverá congelar explicitamente os escopos ainda não tocados ao visitá-los.
+`read_frozen` consulta somente frame/cópia por PK; não recorre às células vivas,
+inventário, fila ou provider e pode operar em transação somente-leitura. Selo
+torna os insumos imutáveis, não prova EOF/completude/publicação de um relatório.
+Tarifas, pertencimento de waves e época financeira ainda precisam de suas
+próprias provas antes de ligar o driver; somente congelar quantidades não basta.
+
+Falha de captura reverte suas cópias e aborta apenas o frame privado, com classe
+de erro sanitizada. Não invalida quantidades saudáveis nem perde ack do Root.
+Retirada da geração de quantidades invalida o frame em captura; versões seladas
+continuam autossuficientes. Cancelamento/retirada de namespace coleta essas
+tabelas por PK/lote com a política V5, preservando V1–V4 e traduzindo somente
+cursores V4 conhecidos. Retenção de frames/documentos publicados dentro do
+namespace ativo será responsabilidade do coordenador ainda pendente.
+
+A migração 42 só cria seis tabelas derivadas vazias e traduz checkpoints de
+limpeza; não consulta objetos/fila nem inicia frames, cloud ou jobs. O guard de
+upgrade do dono de captura evita UPDATE sem efeito quando já está configurado.
+O manifesto declara schema 42. Fontes/projetos continuam no leitor anterior:
+não há nova flag promovida ou comportamento visual ligado por essa fundação.
+
+Próximo driver: trabalhos por source/projeto afetados, com um frame coerente por
+documento e orçamento compartilhado. Não reprecificar todos os projetos a cada
+cópia; progresso pede a próxima versão do escopo, sem reiniciar a corrente.
+Mudanças raras de preço/parâmetro podem solicitar caminhada limitada de metadados.
 
 ### Troca explícita de geração — sobre schema 38
 
@@ -1580,6 +1623,20 @@ continua desabilitada (409) quando ainda não configurada. Suite de contratos
 operacionais, leitura de preços/defaults e componentes pais: **417/147,96s**,
 nenhum ignorado e quatro avisos existentes, incluindo PostgreSQL somente-leitura.
 A correção exige nova regressão integral; não chamar a execução anterior de verde.
+
+Estimador único de insumos explícitos: **510/261,89s** de contratos/integração,
+incluindo os **80** testes contra a fórmula histórica; **38/261,38s** de captura
+financeira e **49/673,11s** de publicação/modal Chromium. Nenhum ignorado,
+quatro avisos existentes por grupo. Não é uma nova política de preços.
+
+Frames/schema 42: fechamento **160/271,01s** para snapshots, limpeza e migrações,
+mais **103/141,16s** para captura canônica, quantidades e staging; nenhum
+ignorado, PostgreSQL habilitado, quatro avisos existentes por grupo. O ensaio
+com 20 mil vetores e 10 mil clocks confirma seeks naturais de PK/top-one, sem
+seqscan, sort, agregação ou descarte por filtro. READ ONLY, clocks posteriores
+à referência/recuo, falha após gravar cópias, troca de política e limpeza de
+namespace privado cobertos. Essa evidência não ativa o driver/leitor pai ainda
+pendente, não inclui baseline da VM e não substitui a regressão integral final.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,

@@ -245,7 +245,7 @@ def test_v41_upgrades_real_old_panel_queue_and_preserves_pending_work_without_ba
         connection.execute(cleanup.checkpoints.insert().values(execution_id='4'*32, namespace='retired-test',
             purpose='RETIRED', state='WORKING', table_index=len(cleanup.NAMESPACE_TABLES_V3), cursor_json='[7]',
             table_contract=cleanup.V3_TABLE_CONTRACT, not_before=models.now(), created_at=models.now(), updated_at=models.now()))
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=41'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=41'))
     statements = []
     def record(_c, _cu, sql, *_args):
         statements.append(sql.lower())
@@ -263,13 +263,55 @@ def test_v41_upgrades_real_old_panel_queue_and_preserves_pending_work_without_ba
         assert connection.execute(costs.broadcasts.select()).first() is None
         assert connection.execute(costs.publications.select()).first() is None
         row = connection.execute(cleanup.checkpoints.select()).mappings().one()
-        assert row['table_contract'] == cleanup.V4_TABLE_CONTRACT
-        assert row['table_index'] == len(cleanup.NAMESPACE_TABLES_V4) and row['cursor_json'] == '[7]'
+        assert row['table_contract'] == cleanup.TABLE_CONTRACT
+        assert row['table_index'] == len(cleanup.TABLES) and row['cursor_json'] == '[7]'
         assert {item['name'] for item in inspect(connection).get_indexes('console_read_panel_jobs')} >= {
             'ix_console_panel_jobs_family_due', 'ix_console_cost_ready_jobs', 'ix_console_cost_retry_jobs'}
     assert not any(re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items)\b', sql) or
         sql.lstrip().startswith(('update objects ', 'update transfer_queue_items ',
             'update console_read_panel_jobs ', 'insert into console_cost_')) for sql in statements)
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_v42_creates_empty_financial_frame_tables_without_touching_root_or_domain(backend, request):
+    from app import console_read_models as models, console_generation_cleanup as cleanup
+    from app import console_cost_frames as frames, console_cost_parent_builds as parents
+    engine = (create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite'
+              else request.getfixturevalue('pricing_postgres'))
+    migrate(engine, Base.metadata)
+    with engine.begin() as connection:
+        before = dict(models.state(connection))
+        frames.metadata.drop_all(connection)
+        parents.metadata.drop_all(connection)
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=42'))
+        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
+        connection.execute(cleanup.checkpoints.insert().values(execution_id='5'*32, namespace='old-namespace',
+            purpose='RETIRED', state='WORKING', table_index=len(cleanup.NAMESPACE_TABLES_V4)+1,
+            cursor_json='["source",7]', table_contract=cleanup.V4_TABLE_CONTRACT,
+            not_before=models.now(), created_at=models.now(), updated_at=models.now()))
+    statements = []
+    def record(_c, _cu, sql, *_args):
+        statements.append(sql.lower())
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    with engine.connect() as connection:
+        assert dict(models.state(connection)) == before
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<42 ORDER BY version'))) == history
+        for owner in (frames.metadata, parents.metadata):
+            for table in owner.sorted_tables:
+                assert connection.execute(table.select()).first() is None
+        row = connection.execute(cleanup.checkpoints.select()).mappings().one()
+        assert row['table_contract'] == cleanup.V5_TABLE_CONTRACT
+        assert row['table_index'] == len(cleanup.NAMESPACE_TABLES_V5)+1
+        assert row['cursor_json'] == '["source",7]'
+    violations = [sql for sql in statements if re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items)\b', sql) or
+        sql.lstrip().startswith(('update objects ', 'update transfer_queue_items ',
+            'update console_read_control ', 'insert into console_cost_'))]
+    assert not violations, violations
 
 
 def test_v17_adds_nullable_inventory_caches_without_scanning_existing_objects():

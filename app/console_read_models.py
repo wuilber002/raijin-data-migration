@@ -46,6 +46,8 @@ from app import cost_quantities
 from app import console_cost_units as cost_units
 from app import console_cost_inputs as cost_inputs
 from app import console_cost_publications as cost_publications
+from app import console_cost_parent_builds as cost_parent_builds
+from app import console_cost_frames as cost_frames
 
 
 LOCK_ID = 818001605
@@ -193,6 +195,9 @@ def register_tables(target):
         table.to_metadata(target)
     for table in cost_publications.metadata.sorted_tables:
         table.to_metadata(target)
+    for owner in (cost_parent_builds.metadata, cost_frames.metadata):
+        for table in owner.sorted_tables:
+            table.to_metadata(target)
 
 
 def _upsert(connection, table, values, keys, updates, *, bulk_parameters=False):
@@ -244,6 +249,8 @@ def install(connection, *, entities=None):
     console_generation_cleanup.metadata.create_all(connection)
     cost_units.metadata.create_all(connection)
     cost_publications.metadata.create_all(connection)
+    cost_parent_builds.metadata.create_all(connection)
+    cost_frames.metadata.create_all(connection)
     from app import console_generation_validation
     console_generation_validation.install(connection)
     connection.execute(text(

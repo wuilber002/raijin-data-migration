@@ -1493,12 +1493,15 @@ Hipótese técnica para a próxima etapa, ainda a implementar/testar:
    source/projeto por cursor de metadados de waves, sem reler objetos/fila.
    Referência temporal fica fixa na construção; época financeira e geração de
    quantidades mudadas invalidam somente a candidata, não a versão publicada.
-2. Correções normais de wave/quantidade/pertencimento já atrás do cursor entram
-   em inbox durável de IDs e compensam a parcela anterior. Não reiniciar por
-   progresso, não exigir a inbox de objetos vazia nem pausar transferências.
+2. Usar um frame por documento em construção, selecionado de fila justa de
+   sources/projetos afetados, sem reprecificar globalmente a cada cópia. Mudanças
+   posteriores ao ponto de corte pedem a próxima versão; coeficientes e
+   pertencimento anteriores precisam ser preservados antes de suas mutações.
+   Não somar estado vivo posterior usando uma referência antiga. Não reiniciar
+   por progresso, exigir inbox de objetos vazia ou pausar transferências.
    Objetos sem wave também invalidam o contexto da source.
 3. Separar cabeçalho/totais e linhas persistidas de detalhes. A versão concluída
-   é imutável; trocar seu ponteiro somente após EOF, compensações e barreiras.
+   é imutável; trocar seu ponteiro somente após EOF, insumos coerentes e barreiras.
    Manter formato público completo de `wave_estimates`, sem retirar campos,
    truncar silenciosamente ou reconstruir listas de domínio em cada GET.
 4. Comparação/promoção, recuperação, namespace privado, cutover, TTL/GC limitado
@@ -1538,6 +1541,10 @@ Hipótese técnica para a próxima etapa, ainda a implementar/testar:
 
 #### Gate técnico antes de ligar o driver de custos pais
 
+- Atualização schema 42: o congelamento copy-on-write dos coeficientes e de seu
+  bound de clock foi implementado com hooks anteriores às mutações. O restante
+  deste gate continua exigindo metadados/tarifas coerentes, driver e leitores;
+  não considerar a família pai entregue apenas por esses hooks.
 - Não usar ingenuamente `View.cost_quantities` vivo com uma referência antiga:
   o produtor reconcilia classes dos clocks no instante atual. Uma restauração
   iniciada depois do começo de uma construção longa fica ativa no modelo vivo,
@@ -1604,3 +1611,41 @@ Hipótese técnica para a próxima etapa, ainda a implementar/testar:
 - Sem mudança de schema/ativação de leitores pais. O gate temporal descrito
   acima permanece aberto: a extração da fórmula não resolve, por si só, o
   congelamento consistente das quantidades durante um restore concorrente.
+
+### Continuação F4 — congelamento de insumos de quantidade, schema 42
+
+- `console_cost_frames`: um frame em captura por namespace, referência fixa,
+  geração/política de quantidades e hash da base. Sem dados por objeto, settings,
+  PAR ou credenciais. O escritor congela somente os pequenos vetores de
+  wave/source e o bound real de clock antes de alterá-los; vazio anterior tem
+  sentinela durável, não fallback para a nova célula.
+- Hooks antes do sync de objetos e avanço de clocks, inclusive ativação futura
+  e recuo do relógio. Falha de cópia reverte suas escritas e aborta apenas o
+  frame privado; quantidade saudável e ack de domínio permanecem válidos.
+  Troca/retirada da geração invalida frames em captura, preservando os selados.
+- Leitura por PK, somente dos insumos já congelados, funciona READ ONLY e recusa
+  pacote/bound corrompido ou escopo não congelado. `SEALED` não é prova de
+  completude/publicação de relatório e não ativa rotas HTTP ou rollout.
+- Schema/manifesto 42 registram seis tabelas vazias de frames/staging e política
+  de limpeza V5. Cursores V4 conhecidos são traduzidos sem redefinir seu hash;
+  DONE/desconhecidos/corrompidos não são reinterpretados. Nenhuma enumeração de
+  inventário, preenchimento, frame ou operação cloud começa na migração.
+- O teste de não escrever no Root revelou UPDATE antigo sem efeito no guard do
+  dono de captura. Instalação já configurada passa a usar somente o seek de PK
+  nesse guard; upgrade legado nulo mantém o UPDATE condicional necessário.
+- Evidência inicial: **22/40,45s**. Fechamento de frames/limpeza/migrações:
+  **160/271,01s**; captura canônica/quantidades/staging:
+  **103/141,16s**. Nenhum ignorado, quatro avisos existentes por grupo,
+  SQLite/PostgreSQL. O ensaio de 20 mil vetores e 10 mil clocks usa buscas
+  naturais de PK/top-one, sem seqscan, sort, aggregate ou linhas descartadas por
+  filtro; não força o planner. Inclui READ ONLY, falha depois de gravar cópias,
+  isolamento/limpeza de namespace privado e upgrade real SQLite/PostgreSQL.
+  As falhas intermediárias de preparação do banco de índices, manifesto
+  desatualizado e UPDATE sem efeito foram corrigidas, não contadas como verde.
+- A regressão integral congelada de `56d6076` ainda roda e não contém as
+  unidades posteriores. Grupos focados não substituem a regressão final, a
+  promoção explícita nem o aceite da VM. Nenhuma intervenção na VM nesta rodada.
+- Próxima unidade: captura reversível de pertencimento/metadados de wave,
+  contexto financeiro verificado, fila justa e driver por source/projeto,
+  cabeçalho/partes e leitor RR coerentes, comparação/promoção e retenção por
+  documento. Não substituir essa implementação por refresh global periódico.

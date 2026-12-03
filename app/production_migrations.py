@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 41
+PRODUCTION_SCHEMA_VERSION = 42
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -52,6 +52,7 @@ MIGRATION_DESCRIPTIONS = {
     39: "Add versioned cost quantities, reversible restore clocks and bounded derived cleanup",
     40: "Capture versioned financial input invalidations without inventory backfill",
     41: "Publish wave cost snapshots with bounded invalidations, provenance and refresh clocks",
+    42: "Freeze bounded parent cost inputs before concurrent quantity changes",
 }
 
 
@@ -676,6 +677,19 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (41, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[41], 'checksum': migration_checksum(41, MIGRATION_DESCRIPTIONS[41])})
             revision = 41
+        if revision < 42:
+            from app.console_cost_parent_builds import metadata as parent_metadata
+            from app.console_cost_frames import metadata as frame_metadata
+            from app.console_generation_cleanup import migrate_v4_checkpoints
+            # Empty derived tables/checkpoints only, never start a frame or
+            # enumerate inventory during migration or API health startup.
+            parent_metadata.create_all(connection)
+            frame_metadata.create_all(connection)
+            migrate_v4_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (42, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[42], 'checksum': migration_checksum(42, MIGRATION_DESCRIPTIONS[42])})
+            revision = 42
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

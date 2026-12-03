@@ -80,6 +80,8 @@ def _generation(connection, tenant, identity):
 
 def _retire(connection, tenant, identity):
     if identity:
+        from app import console_cost_frames as frames
+        frames.retire_quantities(connection, tenant, identity)
         connection.execute(update(generations).where(generations.c.tenant_id == tenant,
             generations.c.generation == identity).values(state='RETIRED'))
 
@@ -208,6 +210,13 @@ def _clock(connection, tenant, gen, identity, payload, item, previous):
             clocks.c.generation == gen['generation'], clocks.c.object_id == identity))
 
 
+def _freeze_scopes(connection, current, gen, payloads):
+    from app import console_cost_frames as frames
+    keys = {(scope, int(payload[key])) for payload in payloads if payload
+        for scope, key in (('source', 's'), ('wave', 'w')) if payload.get(key) is not None}
+    return frames.guarded_freeze(connection, current, gen['generation'], keys)
+
+
 def sync(connection, current, after, before, at):
     """Compensate only accounted rows; never duplicate a candidate's bootstrap."""
     row = configure(connection, current, at)
@@ -215,15 +224,21 @@ def sync(connection, current, after, before, at):
         return set()
     tenant, deltas = current['tenant_id'], {}
     objects = {identity: payload for (kind, identity), payload in after.items() if kind == 'objects'}
+    previous_payloads = {identity: json.loads(before[('objects', identity)]) if isinstance(before.get(('objects', identity)), str)
+        else before.get(('objects', identity)) for identity in objects}
     for gen in (_generation(connection, tenant, row['active_generation']), _generation(connection, tenant, row['building_generation'])):
         if not gen or gen['state'] not in ('READY', 'BUILDING') or gen['policy_version'] != math.QUANTITY_VERSION:
             continue
         ids = [identity for identity in objects if gen['state'] == 'READY' or identity <= gen['cursor_id']]
         previous_clocks = {item['object_id']: item for item in connection.execute(select(clocks).where(
             clocks.c.tenant_id == tenant, clocks.c.generation == gen['generation'], clocks.c.object_id.in_(ids))).mappings()} if ids else {}
+        if ids:
+            # Capture old coefficients AND old clock classes before _clock can
+            # activate a start later than an in-progress document's reference.
+            _freeze_scopes(connection, current, gen,
+                [payload for identity in ids for payload in (previous_payloads[identity], objects[identity])])
         for identity in ids:
-            raw = before.get(('objects', identity))
-            previous = json.loads(raw) if isinstance(raw, str) else raw
+            previous = previous_payloads[identity]
             clock = previous_clocks.get(identity)
             old = _quantities(previous, gen, at, active_open=bool(clock and clock['active']))
             if old and old.open_start_us is not None and old.metrics['bytes'] and not clock:
@@ -290,6 +305,7 @@ def _advance_clocks(connection, current, gen, at, limit):
     payloads = {identity: json.loads(raw) for identity, raw in connection.execute(select(
         rm.ledger.c.entity_id, rm.ledger.c.payload_json).where(rm.ledger.c.tenant_id == tenant,
             rm.ledger.c.entity_type == 'objects', rm.ledger.c.entity_id.in_([row['object_id'] for row in rows])))}
+    _freeze_scopes(connection, current, gen, payloads.values())
     for clock in rows:
         identity = clock['object_id']
         payload = payloads.get(identity)
