@@ -71,6 +71,22 @@ def test_default_model_remains_transient_and_does_not_invent_identity_or_time(db
         assert getattr(pricing, name) == value
 
 
+def test_missing_cost_settings_use_only_transient_authoritative_defaults(db):
+    db.delete(db.get(main.RuntimeSettings, 1))
+    db.commit()
+    with reads_only(db):
+        settings = main.cost_settings_for_read(db)
+        assert inspect(settings).transient and settings.id is None
+        fields = ('cost_estimation_enabled', 'multipart_part_size_mib', 'preserve_s3_tags', 'cost_include_aws_transfer_out')
+        assert {name:getattr(settings, name) for name in fields} == {
+            name:main.RuntimeSettings.__table__.c[name].default.arg for name in fields}
+        assert settings.cost_estimation_enabled is False
+        with pytest.raises(HTTPException) as failed:
+            main.get_wave_cost_estimate(123, db)
+        assert failed.value.status_code == 409
+    assert db.get(main.RuntimeSettings, 1) is None
+
+
 def test_put_still_persists_explicit_configuration_and_read_preserves_units(db):
     submitted = main.CostPricingUpdate(currency="BRL", reference="operator contract",
         expected_restore_poll_cycles=6, include_aws_transfer_out=False, aws_transfer_out_usd_per_gib=0.09)

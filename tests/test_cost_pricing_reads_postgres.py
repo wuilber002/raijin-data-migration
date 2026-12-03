@@ -72,3 +72,25 @@ def test_ten_concurrent_pricing_reads_use_only_select_in_readonly_transactions(p
     assert (results[0]["updated_at"] is not None) == configured
     with engine.connect() as connection:
         assert connection.scalar(select(func.count()).select_from(main.CostPricing)) == int(configured)
+
+
+def test_missing_operational_cost_settings_do_not_insert_defaults_in_a_read_only_transaction(pricing_postgres):
+    from fastapi import HTTPException
+    from sqlalchemy import inspect
+    with pricing_postgres.begin() as connection:
+        main.RuntimeSettings.__table__.create(connection)
+    with pricing_postgres.connect() as connection:
+        transaction = connection.begin()
+        connection.exec_driver_sql('SET TRANSACTION READ ONLY')
+        with Session(bind=connection, join_transaction_mode='rollback_only') as session:
+            defaults = main.cost_settings_for_read(session)
+            assert inspect(defaults).transient and defaults.id is None
+            assert not defaults.cost_estimation_enabled and defaults.multipart_part_size_mib == 64
+            with pytest.raises(HTTPException) as failed:
+                main.get_wave_cost_estimate(999, session)
+            assert failed.value.status_code == 409
+            assert not session.new and not session.dirty
+        assert transaction.is_active
+        transaction.rollback()
+    with pricing_postgres.connect() as connection:
+        assert connection.scalar(select(func.count()).select_from(main.RuntimeSettings)) == 0

@@ -5186,7 +5186,12 @@ def refresh_due_global_aws_pricing(session: Session) -> None:
 def cost_settings_for_read(session: Session) -> RuntimeSettings:
     settings = session.get(RuntimeSettings, 1)
     if settings is None:
-        raise HTTPException(status_code=409, detail='Operational cost settings have not been initialized')
+        # Internal reports historically calculated with model defaults even
+        # before configuration was saved. Preserve that behavior without the
+        # old runtime_settings() INSERT/commit side effect on a read path.
+        fields = ('cost_estimation_enabled', 'multipart_part_size_mib',
+                  'preserve_s3_tags', 'cost_include_aws_transfer_out')
+        return RuntimeSettings(**{name: RuntimeSettings.__table__.c[name].default.arg for name in fields})
     return settings
 
 
