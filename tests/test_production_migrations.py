@@ -383,11 +383,54 @@ def test_v43_upgrades_real_old_frame_header_and_requests_only_bounded_wave_metad
             waves.read_frozen(connection, models.state(connection), 'a'*32, 1)
         assert connection.execute(waves.copies.select()).first() is None
         row = connection.execute(cleanup.checkpoints.select()).mappings().one()
-        assert row['table_contract'] == cleanup.V6_TABLE_CONTRACT
-        assert row['table_index'] == len(cleanup.NAMESPACE_TABLES_V6) and row['cursor_json'] == '[7]'
+        assert row['table_contract'] == cleanup.V7_TABLE_CONTRACT
+        assert row['table_index'] == len(cleanup.NAMESPACE_TABLES_V7) and row['cursor_json'] == '[7]'
     assert not any(re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items)\b', sql) or
         sql.lstrip().startswith(('update objects ', 'update transfer_queue_items ', 'update console_read_control ',
             'insert into console_cost_frame_', 'update console_cost_frames ')) for sql in statements)
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_v44_installs_only_empty_parent_tables_without_enabling_jobs(backend, request):
+    from app import console_read_models as models, console_cost_parent_state as parents
+    from app import console_generation_cleanup as cleanup
+    engine = create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite' else request.getfixturevalue('pricing_postgres')
+    migrate(engine, Base.metadata)
+    with engine.begin() as connection:
+        controls = list(connection.execute(models.control.select().order_by(models.control.c.id)))
+        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<44 ORDER BY version')))
+        parents.metadata.drop_all(connection)
+        connection.execute(text('DROP TABLE console_cost_parent_parts'))
+        connection.execute(text('CREATE TABLE console_cost_parent_parts (tenant_id VARCHAR(64) NOT NULL, '
+            'generation VARCHAR(32) NOT NULL,wave_id BIGINT NOT NULL,packet_json TEXT NOT NULL,row_json TEXT NOT NULL,'
+            'PRIMARY KEY(tenant_id,generation,wave_id))'))
+        connection.execute(text("INSERT INTO console_cost_parent_parts VALUES('old-private','old-part',7,'{}','{}')"))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=44'))
+        connection.execute(cleanup.checkpoints.insert().values(execution_id='v44-cursor', namespace='retired-before-44',
+            purpose='RETIRED', state='WORKING', table_index=len(cleanup.NAMESPACE_TABLES_V6), cursor_json='[7]',
+            table_contract=cleanup.V6_TABLE_CONTRACT, not_before=models.now(), created_at=models.now(), updated_at=models.now()))
+    statements = []
+    def record(_c, _cu, sql, *_):
+        statements.append(sql.lower())
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        assert migrate(engine, Base.metadata) == 44
+        assert migrate(engine, Base.metadata) == 44
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    with engine.connect() as connection:
+        assert list(connection.execute(models.control.select().order_by(models.control.c.id))) == controls
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<44 ORDER BY version'))) == history
+        for table in parents.metadata.sorted_tables:
+            assert connection.execute(table.select().limit(1)).first() is None
+        assert tuple(connection.execute(text('SELECT packet_json,row_json,row_hash FROM console_cost_parent_parts')).one()) == ('{}', '{}', None)
+        checkpoint = connection.execute(cleanup.checkpoints.select()).mappings().one()
+        assert checkpoint['table_contract'] == cleanup.V7_TABLE_CONTRACT
+        assert checkpoint['table_index'] == len(cleanup.NAMESPACE_TABLES_V7) and checkpoint['cursor_json'] == '[7]'
+    assert not any(re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items)\b', sql) or
+        sql.lstrip().startswith(('insert into console_cost_parent_', 'update console_read_control ', 'update objects ')) for sql in statements)
+    assert not any(re.search(r'\b(?:from|join)\s+console_cost_parent_parts\b', sql) or
+        sql.lstrip().startswith('update console_cost_parent_parts ') for sql in statements)
 
 
 def test_v17_adds_nullable_inventory_caches_without_scanning_existing_objects():

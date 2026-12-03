@@ -90,7 +90,7 @@ def observe(connection, current, after, before):
             frame = _frame(connection, current, frame['generation'], write=True)
             identities = [identity for identity in identities if identity <= frame['wave_frontier']]
             saved = _read_copies(connection, frame, identities)
-            values = {}
+            values, owner_candidates = {}, {}
             for identity in identities:
                 if identity in saved:
                     _decode(*saved[identity])
@@ -99,6 +99,9 @@ def observe(connection, current, after, before):
                 new = _before(after[('waves', identity)])
                 if old != new:
                     values[identity] = old
+                    owner_candidates[identity] = {packet['source_id'] for packet in (old, new) if packet is not None}
+            from app.console_cost_parent_scope import wave_changes
+            values = wave_changes(connection, current, frame, values, owner_candidates)
             _store(connection, frame, values)
         return len(values)
     except Exception as error:

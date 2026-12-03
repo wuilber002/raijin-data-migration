@@ -12,7 +12,7 @@ import json
 import math as numeric
 import uuid
 
-from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, MetaData,
+from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, MetaData, func,
     String, Table, Text, delete, select, update)
 
 from app import cost_aggregates as math
@@ -32,7 +32,7 @@ Index('ix_console_cost_parent_work', generations.c.tenant_id, generations.c.stat
 parts = Table('console_cost_parent_parts', metadata,
     Column('tenant_id', String(64), primary_key=True), Column('generation', String(32), primary_key=True),
     Column('wave_id', BigInteger, primary_key=True), Column('packet_json', Text, nullable=False),
-    Column('row_json', Text, nullable=False))
+    Column('row_json', Text, nullable=False), Column('row_hash', String(64)))
 dirty = Table('console_cost_parent_dirty', metadata,
     Column('tenant_id', String(64), primary_key=True), Column('generation', String(32), primary_key=True),
     Column('wave_id', BigInteger, primary_key=True))
@@ -120,14 +120,16 @@ def _apply(connection, row, identities, estimates):
             values = math.combine(values, old, sign=-1)
         if new is not None:
             values = math.combine(values, new)
+            from app.console_cost_inputs import digest
+            public_row = math.wave_row(new)
             upserts.append(dict(tenant_id=row['tenant_id'], generation=row['generation'], wave_id=identity,
-                packet_json=rm.dumps(new), row_json=rm.dumps(math.wave_row(new))))
+                packet_json=rm.dumps(new), row_json=rm.dumps(public_row), row_hash=digest(public_row)))
         else:
             removed.append(identity)
         changed = True
     if upserts:
         rm._upsert(connection, parts, upserts, ('tenant_id', 'generation', 'wave_id'),
-            ('packet_json', 'row_json'), bulk_parameters=True)
+            ('packet_json', 'row_json', 'row_hash'), bulk_parameters=True)
     if removed:
         connection.execute(delete(parts).where(condition, parts.c.wave_id.in_(removed)))
     if changed:
@@ -199,7 +201,7 @@ def seal(connection, current, generation, *, basis):
     return dict(get(connection, current, generation))
 
 
-def read_sealed_page(connection, current, generation, *, after_wave_id=0, limit=200):
+def read_sealed_page(connection, current, generation, *, after_wave_id=0, limit=200, require_proof=False):
     """Only stored public rows, in a bounded PK page; no financial calculation.
 
     A future public reader still has to authorize its scope, select a published
@@ -213,12 +215,16 @@ def read_sealed_page(connection, current, generation, *, after_wave_id=0, limit=
     if row is None or row['state'] != 'SEALED':
         raise ValueError('Parent document is not sealed')
     result = []
-    for identity, raw in connection.execute(select(parts.c.wave_id, parts.c.row_json).where(
+    for identity, raw, proof in connection.execute(select(parts.c.wave_id,
+            func.substr(parts.c.row_json, 1, 4097), func.substr(parts.c.row_hash, 1, 65)).where(
             _key(parts, row['tenant_id'], generation), parts.c.wave_id > after_wave_id)
             .order_by(parts.c.wave_id).limit(limit)):
         if not isinstance(raw, str) or len(raw) > 4096:
             raise ValueError('Invalid stored parent document row')
         value = json.loads(raw)
+        from app.console_cost_inputs import digest
+        if (require_proof or proof is not None) and digest(value) != proof:
+            raise ValueError('Stored parent document row proof changed')
         if (not isinstance(value, dict) or set(value) != {'wave_id', 'one_time', 'complete'} or
                 type(value['wave_id']) is not int or value['wave_id'] != identity or type(value['complete']) is not bool):
             raise ValueError('Invalid stored parent document row')

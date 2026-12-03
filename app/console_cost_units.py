@@ -47,24 +47,33 @@ clocks = Table('console_cost_open_clocks', metadata,
     Index('ix_console_cost_clocks_wave', 'tenant_id', 'generation', 'wave_id', 'active', 'start_us', 'object_id'))
 
 
-def configuration(connection):
+def configuration(connection, *, allow_demand=True):
     """Small explicit whitelist; never serialize settings/PAR/credentials."""
+    from app import console_generation_context
     transaction = connection.get_transaction()
-    key = 'console_cost_configuration'
+    key = ('console_cost_configuration', allow_demand, console_generation_context.slot())
     cached = connection.info.get(key)
     if cached and cached[0] is transaction:
         return cached[1]
-    result = None
+    result, configured, present, wanted = None, None, False, False
     if connection.dialect.has_table(connection, 'runtime_settings'):
         columns = {item['name'] for item in inspect(connection).get_columns('runtime_settings')}
         if {'cost_estimation_enabled', 'multipart_part_size_mib'} <= columns:
             row = connection.execute(text('SELECT cost_estimation_enabled,multipart_part_size_mib '
                 'FROM runtime_settings WHERE id=1')).first()
+            if row:
+                present, configured = True, row[1]
             if row and row[0]:
-                value = row[1]
-                if type(value) is not int or not 16 <= value <= 512:
-                    raise ValueError('Invalid multipart cost parameter')
-                result = value
+                wanted = True
+                result = configured
+    if result is None and allow_demand:
+        from app import console_cost_parent_state as parents
+        if parents.demand(connection):
+            from app import main
+            wanted = True
+            result = configured if present else main.RuntimeSettings.__table__.c.multipart_part_size_mib.default.arg
+    if wanted and (type(result) is not int or not 16 <= result <= 512):
+        raise ValueError('Invalid multipart cost parameter')
     connection.info[key] = transaction, result
     return result
 
@@ -193,6 +202,10 @@ def _flush(connection, tenant, deltas):
             # including unassigned objects. Invalidate through the bounded
             # metadata walk, never enumerate every sibling in this transaction.
             publication.request(connection, current)
+        from app import console_cost_parent_state as parents
+        active = head(connection, tenant)
+        parents.guarded_enqueue_sources(connection, current, {identity for gen, scope, identity in keys
+            if scope == 'source' and active and gen == active['active_generation']}, rm.now())
     return {(scope, identity) for _gen, scope, identity in keys}
 
 

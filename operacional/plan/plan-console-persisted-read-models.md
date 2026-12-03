@@ -457,13 +457,13 @@ Questões restantes / próxima revisão:
   frente atual e bloqueios. Separar implementação local, publicação e aceite
   operacional; não apresentar conclusão parcial como prontidão da VM.
 - Percentual é estimativa técnica do escopo inteiro, não razão de testes verdes
-  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 68%** do primeiro
+  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 69%** do primeiro
   plano; automação CSV/PAR ainda não iniciada. Sem prazo confiável, informar a
   incerteza explicitamente em vez de inventar um horário.
 - Conferir o tempo acumulado da tarefa interna durante a execução e ao retomar
-  contexto. Referência do último informe: `timeUsedSeconds=54727`, observado
-  em `2026-12-03T06:33:37Z`; próximo
-  checkpoint em aproximadamente `60127` segundos acumulados. Tempo restante
+  contexto. Referência do último informe: `timeUsedSeconds=60130`, observado
+  em `2026-12-03T08:04:25Z`; próximo
+  checkpoint em aproximadamente `65530` segundos acumulados. Tempo restante
   revisado comunicado: **12–20 horas de trabalho local, baixa confiança**,
   sem incluir espera por janela/aceite da VM. Custos pais, séries,
   exportações grandes e relatórios concentram a incerteza. Revisão
@@ -1646,7 +1646,9 @@ Hipótese técnica para a próxima etapa, ainda a implementar/testar:
 - A regressão integral congelada de `56d6076` terminou com **1675/3010,72s**,
   nenhum ignorado, quatro avisos existentes, PostgreSQL/Chromium habilitados.
   Não contém as unidades posteriores. Nova regressão congelada de `873c86e`
-  está em andamento. Grupos focados não substituem a regressão final, a
+  terminou com **1808/3145,18s**, nenhum ignorado, quatro avisos existentes,
+  PostgreSQL/Chromium habilitados. Ela não inclui schema 43 ou o driver pai
+  posterior. Grupos focados não substituem a regressão final, a
   promoção explícita nem o aceite da VM. Nenhuma intervenção na VM nesta rodada.
 - Próxima unidade: captura reversível de pertencimento/metadados de wave,
   contexto financeiro verificado, fila justa e driver por source/projeto,
@@ -1694,3 +1696,56 @@ Hipótese técnica para a próxima etapa, ainda a implementar/testar:
   driver e partes/cabeçalho, leitor RR, validação/promoção e retenção. Não
   apresentar essas primitivas como família source/projeto concluída ou pronta
   para atualizar/promover a VM. Nenhum cron/PAR ou operação cloud nesta rodada.
+
+### Continuação F4 — produtor de documentos financeiros por escopo, schema 44
+
+- Contexto mínimo de labels, flags, taxas e provas contra o ledger aplicado.
+  Metadados ausentes legítimos usam defaults sem INSERT; valores desconhecidos
+  ou divergentes aguardam aplicação. Referência livre, URL/erro de provedor,
+  settings completos, PAR e credenciais não são copiados para o documento.
+- Índice de fontes/projetos por metadados, replay e sweep retomáveis. Fila por
+  escopo coalesce a nova solicitação sem reiniciar o frame em andamento a cada
+  cópia. Época de política, backoff e ordem lógica evitam misturar preços e
+  preservam o último resultado. Status/heartbeat irrelevante não reprecifica.
+- Driver integrado ao orçamento do Root, inclusive limite de uma unidade e
+  deadline. Cursor de projeto é source/wave, com moeda da menor wave por ID;
+  candidato excluído no novo dono não remove a contribuição já congelada no
+  antigo. Cabeçalho/partes/ponteiro trocam juntos, não por listas parciais.
+- Demanda interna de quantidades não ativa a opção pública de custos e seu
+  cache não atravessa namespaces ativo/privado. O produtor começa desabilitado,
+  não é configurado por um GET nem calcula/preenche tabelas durante startup.
+- Clock esparso só para custo temporário aberto. Retirada usa grace de 60s,
+  checkpoints por tabela e orçamento proporcional à geração de partes/vetores;
+  construção e retries continuam com oportunidades de progresso. Falha auxiliar
+  preserva a geração saudável de quantidades e o ack do domínio.
+- A captura de frames pais é limitada às sources/waves de seu escopo, inclusive
+  pelo dono anterior após reparentamento. Mudanças em projetos alheios não
+  multiplicam vetores temporários de um relatório pequeno; IDs novos abaixo
+  da fronteira conservam sua ausência. Frames standalone continuam globais.
+- Leitura interna usa snapshot MVCC somente-leitura e partes paginadas com
+  prova, limitando JSON no SELECT. Namespace/cabeçalho/partes permanecem da
+  mesma versão mesmo se outro escritor publicar e coletar a antiga. HTTP,
+  flags, SSE por publicação, composição com grupos lógicos/métricas e os gates
+  de comparação/promoção de custos pais continuam pendentes, sem regressão
+  intencional das rotas atuais.
+- Schema 44: seis tabelas vazias e prova nullable nas partes privadas antigas,
+  sem preencher ou presumir confiáveis as antigas. Limpeza V7 preserva contratos
+  anteriores e só traduz posições V6 conhecidas, sem reinterpretar DONE ou
+  registros desconhecidos/corrompidos.
+- Evidência inicial: **12/180,13s**, ampliada **24/379,91s**; compatibilidade
+  inicial **194/490,15s**, fechada **206/481,49s** com SQLite/PostgreSQL.
+  Concorrência/índice inicial **11/156,56s**; divisão de orçamento, tráfego
+  contínuo, falhas e coleta **10/152,15s**; leitura/provas/MVCC **9/144,64s**.
+  Grupo completo de driver/staging: **100/732,14s**, antes dos ajustes finais
+  de retenção por escopo; isolamento de captura/reparentamento/tráfego:
+  **10/172,54s**, IDs tardios **2/34,00s**, desligar/retomar com exclusões
+  pendentes **4/85,39s**. Nenhum ignorado, quatro avisos existentes por grupo.
+  Números sobrepostos, não somar; regressão ampliada de frames/driver em curso.
+  Falhas de preparação dos testes (nome do campo legado e reconstrução do
+  layout antigo no fixture errado) foram corrigidas e não contam como verde.
+- Próximo: ativar o consumo financeiro pai sem reconstruir em GET, compor
+  métricas/grupos lógicos preservando os campos, validar no mesmo ponto de
+  referência/namespace e integrar publicação/comparação/promoção. Seguem no
+  escopo séries, relatórios/artefatos e demais leitores da matriz, regressão
+  integral atualizada e aceite operacional F5. Nenhuma VM/cloud foi acessada;
+  automação CSV/PAR permanece não iniciada.

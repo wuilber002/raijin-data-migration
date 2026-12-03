@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 43
+PRODUCTION_SCHEMA_VERSION = 44
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -54,6 +54,7 @@ MIGRATION_DESCRIPTIONS = {
     41: "Publish wave cost snapshots with bounded invalidations, provenance and refresh clocks",
     42: "Freeze bounded parent cost inputs before concurrent quantity changes",
     43: "Preserve reversible wave policy and owner snapshots for parent cost frames",
+    44: "Add opt-in scoped financial document jobs, manifests and bounded retirement",
 }
 
 
@@ -705,6 +706,19 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (43, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[43], 'checksum': migration_checksum(43, MIGRATION_DESCRIPTIONS[43])})
             revision = 43
+        if revision < 44:
+            from app.console_cost_parent_state import metadata as parent_state_metadata
+            from app.console_generation_cleanup import migrate_v6_checkpoints
+            parent_state_metadata.create_all(connection)
+            if 'row_hash' not in {item['name'] for item in inspect(connection).get_columns('console_cost_parent_parts')}:
+                # Older private parts remain unknown, never repaired in GET
+                # or backfilled during startup. New documents require proof.
+                connection.execute(text('ALTER TABLE console_cost_parent_parts ADD COLUMN row_hash VARCHAR(64)'))
+            migrate_v6_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (44, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[44], 'checksum': migration_checksum(44, MIGRATION_DESCRIPTIONS[44])})
+            revision = 44
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

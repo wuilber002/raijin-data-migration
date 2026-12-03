@@ -237,6 +237,8 @@ def guarded_freeze(connection, current, quantity_generation, scopes):
         return 0
     try:
         with connection.begin_nested():
+            from app.console_cost_parent_scope import quantities as scoped_quantities
+            scopes = scoped_quantities(connection, current, frame, scopes)
             return freeze(connection, current, frame['generation'], scopes)
     except Exception as error:
         abort(connection, current, frame['generation'], error)

@@ -50,6 +50,8 @@ from app import console_cost_parent_builds as cost_parent_builds
 from app import console_cost_frames as cost_frames
 from app import cost_wave_metadata
 from app import console_cost_wave_frames as cost_wave_frames
+from app import console_cost_parent_state as cost_parents
+from app import console_cost_parent_driver as cost_parent_driver
 
 
 LOCK_ID = 818001605
@@ -197,7 +199,7 @@ def register_tables(target):
         table.to_metadata(target)
     for table in cost_publications.metadata.sorted_tables:
         table.to_metadata(target)
-    for owner in (cost_parent_builds.metadata, cost_frames.metadata, cost_wave_frames.metadata):
+    for owner in (cost_parent_builds.metadata, cost_frames.metadata, cost_wave_frames.metadata, cost_parents.metadata):
         for table in owner.sorted_tables:
             table.to_metadata(target)
 
@@ -254,6 +256,7 @@ def install(connection, *, entities=None):
     cost_parent_builds.metadata.create_all(connection)
     cost_frames.metadata.create_all(connection)
     cost_wave_frames.metadata.create_all(connection)
+    cost_parents.metadata.create_all(connection)
     from app import console_generation_validation
     console_generation_validation.install(connection)
     connection.execute(text(
@@ -1218,6 +1221,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                                              or generation_rebuild.work(connection, current)
                                              or cost_units.work_pending(connection, current, now())
                                              or cost_publications.work_pending(connection, current, now())
+                                             or cost_parent_driver.work_pending(connection, current, now())
                                              or event_recovery.pending(connection, current["tenant_id"])
                                              or queue_index.oldest_due(connection, current["tenant_id"], now()) is not None)) else 0
         # Even a one-entity budget must eventually rebuild cost quantities
@@ -1226,6 +1230,9 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         if (batch_size == 1 and current['baseline_complete'] and int(current['version']) % 4 == 3
                 and (cost_units.work_pending(connection, current, now()) or cost_publications.work_pending(connection, current, now())
                      or cost_publications.panel_due(connection, current, now()))):
+            reserve = 1
+        if (batch_size == 1 and current['baseline_complete'] and int(current['version']) % 4 == 1
+                and cost_parent_driver.work_pending(connection, current, now())):
             reserve = 1
         selected = capture_namespace.fetch(connection, current, batch_size-reserve) if reserve < batch_size else []
         work = capture_namespace.compact(selected)
@@ -1248,6 +1255,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         _flush(connection, current, batch)
         cost_units.guarded_sync(connection, current, batch['ledger'], previous, now())
         cost_wave_frames.observe(connection, current, batch['ledger'], previous)
+        cost_parents.observe(connection, current, batch['ledger'], previous, now())
         cost_publications.observe(connection, current, batch['ledger'], previous)
         facts.sync(connection, current["tenant_id"], batch["ledger"])
         head_touched = task_statistics.sync_heads(connection, current, batch["ledger"], previous)
@@ -1272,6 +1280,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         # only after the outbox's initial ledger is complete; no HTTP initiates
         # or assists this work, and no original inventory is scanned here.
         inventory_processed, cost_processed, cost_publication_processed = 0, 0, 0
+        cost_parent_processed = 0
         cost_attempted = False
         remaining = batch_size - processed
         if remaining > 0 and time.monotonic() - started < budget_seconds:
@@ -1294,6 +1303,12 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 recovered = event_recovery.advance(connection, current["tenant_id"], now(), max(1, remaining // 2))
                 inventory_processed += recovered
                 remaining -= recovered
+            if (remaining > 0 and int(current['version']) % 4 == 1 and time.monotonic()-started < budget_seconds
+                    and cost_parent_driver.work_pending(connection, current, now())):
+                cost_parent_processed = cost_parent_driver.guarded_advance(connection, dict(current, version=int(current['version'])+1), now(),
+                    max(1, remaining//4), deadline=started+budget_seconds)
+                inventory_processed += cost_parent_processed
+                remaining -= cost_parent_processed
             if (remaining > 0 and int(current['version']) % 4 == 3 and time.monotonic()-started < budget_seconds
                     and cost_units.work_pending(connection, current, now())):
                 cost_attempted = True
@@ -1341,10 +1356,17 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 cost_publication_processed = cost_publications.advance(connection, current, now(), remaining)
                 inventory_processed += cost_publication_processed
                 remaining -= cost_publication_processed
+            if (remaining > 0 and not cost_parent_processed and time.monotonic()-started < budget_seconds
+                    and cost_parent_driver.work_pending(connection, current, now())):
+                cost_parent_processed = cost_parent_driver.guarded_advance(connection, dict(current, version=int(current['version'])+1), now(), remaining,
+                    deadline=started+budget_seconds)
+                inventory_processed += cost_parent_processed
+                remaining -= cost_parent_processed
         version = int(current["version"]) + bool(processed or inventory_processed)
         for scope, identity in sorted(touched):
             _publish(connection, current, scope, identity, version)
-        _publish_projects(connection, current, general_touched, version, force=bool(inventory_processed-cost_processed-cost_publication_processed))
+        _publish_projects(connection, current, general_touched, version,
+            force=bool(inventory_processed-cost_processed-cost_publication_processed-cost_parent_processed))
         panels.publish(connection, current, general_touched, version)
         for mode, dirty in batch["panel_scopes"].items():
             if mode is not None:
@@ -1375,6 +1397,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 'cost_quantity_processed': cost_processed,
                 'cost_publication_processed': cost_publication_processed,
                 'cost_publication_pending': cost_publications.pending(connection, current, now()),
+                'cost_parent_processed': cost_parent_processed,
+                'cost_parent_pending': cost_parent_driver.work_pending(connection, current, now()),
                 "published": len(touched), "version": version}
 
 

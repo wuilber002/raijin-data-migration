@@ -77,7 +77,7 @@ def valid_payload(payload, identity):
 def _usable(connection):
     from app import console_read_models as rm
     try:
-        wanted = rm.cost_units.configuration(connection)
+        wanted = rm.cost_units.configuration(connection, allow_demand=False)
     except (ValueError, TypeError):
         # An invalid financial parameter must not roll back the root input
         # acknowledgement or hold unrelated operational readers hostage.

@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 43)
+# Console: leituras persistidas (schema 44)
 
 Estado em 03/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas/custo de wave opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -361,11 +361,66 @@ reexecutar o migrador depois de concluído. Cabeçalhos antigos ficam com polít
 de pertencimento desconhecida: seus vetores de quantidade selados continuam
 legíveis, mas não viram snapshots de waves presumidamente completos.
 
-Ainda faltam contexto financeiro verificado, fila/driver de documentos pais,
-publicação/leitores coerentes, comparação/promoção e retenção por documento.
-Nenhuma rota de source/projeto ou flag é ativada por essa fundação. O futuro
-driver não deve exigir uma fila de objetos quieta, nem trocar a versão em
-construção pelos valores posteriores só porque chegou uma nova atualização.
+O schema 43 não entrega, isoladamente, contexto/fila/driver/publicação de
+documentos pais. Nenhuma rota de source/projeto ou flag é ativada por essa
+fundação. A unidade posterior abaixo acrescenta o produtor, ainda sem cutover.
+
+### Produtor financeiro por source/projeto — schema 44, opt-in privado
+
+`console_cost_parent_state/context/driver` acrescentam uma fila coalescida por
+source/projeto, índice de pertencimento aplicado, contexto mínimo verificado e
+manifestos imutáveis. A execução pertence ao consolidador já admitido e usa seu
+mesmo orçamento. Não há serviço novo, cálculo por navegador, cloud, job criado
+por GET ou ativação no startup. `configure()` é intenção explícita do escritor;
+sem ela, não há demanda ou trabalho desse produtor.
+
+O índice é enumerado pelo ledger de metadados em páginas e depois varrido para
+remover donos extintos; projeto vazio também é conhecido. A navegação de projeto
+usa `(namespace, project_id, source_id)`, não uma agregação do inventário. A fila
+preserva ordem lógica inicial, coalesce alterações, aplica backoff e mantém o
+cursor source/wave de um candidato durante cópias concorrentes. Mudança de
+preço/settings/identidade invalida o contexto, mas não apaga a última publicação.
+Broadcast de política é uma caminhada limitada, não uma reprecificação síncrona
+global a cada arquivo. Status/heartbeat sem mudança financeira não cria trabalho.
+
+Cada candidato mantém referência fixa, quantidades e pertencimento reversíveis;
+depois sela cabeçalho e partes na mesma transação do novo ponteiro. A moeda do
+projeto continua a da menor wave por ID, mesmo quando se visita outra source
+primeiro. Um candidato excluído pelo antigo dono avança/paga o cursor, mas não
+remove a contribuição já registrada sob seu dono congelado. EOF, retries e
+checkpoints também gastam orçamento; deadline só confirma o prefixo processado.
+
+O contexto conserva somente labels, flags, taxas numéricas e hashes verificáveis.
+Não retém referência contratual livre, URL/erro de provedor, settings completos,
+PAR ou credenciais. Ausência legítima de settings usa defaults autoritativos sem
+INSERT. A demanda interna de quantidades é independente da opção visual de
+custos, inclusive em namespaces privados; ela não ativa os endpoints públicos.
+
+Cabeçalho não finge uma lista vazia de waves: partes completas ficam em páginas
+imutáveis com prova própria. O leitor interno usa `document_snapshot()` para
+fixar namespace/cabeçalho/partes em MVCC somente-leitura. JSON de resposta tem
+limite aplicado no SELECT antes de ser transferido ao processo. Falta, corrupção
+ou prova antiga não dispara cálculo/fallback nem retorna zero plausível.
+
+Custos temporários em aberto têm clock esparso; valores fechados não são
+recalculados por tempo. Retirada de documentos usa cursores por tabela e grace
+de 60s; leitores RR conservam sua visão mesmo quando a coleta já confirmou.
+Durante backlog de coleta elegível, quatro de cinco oportunidades podem coletar:
+uma wave gera uma parte e dois vetores, de modo que só 25% de orçamento de GC
+acumularia versões em carga contínua. Sem GC elegível, todas as oportunidades
+continuam disponíveis; construção e retries têm turnos de progresso reservados.
+Frames do produtor também filtram os before-images pelo escopo financeiro:
+tráfego de outros projetos não gera cópias para um pequeno relatório de source.
+O dono congelado prevalece sobre o índice atual após reparentamento; ausência
+de ID baixo inserido depois do corte continua explícita. Frames standalone
+mantêm sua semântica global anterior.
+
+Schema 44 cria seis tabelas vazias e uma coluna nullable de prova nas partes
+privadas anteriores. Não preenche ou publica partes antigas sem prova. Política
+de limpeza V7 acrescenta essas tabelas sem redefinir V6 e só traduz cursores
+conhecidos, preservando DONE/desconhecidos/corrompidos. Leitores HTTP financeiros
+pais, composição com métricas/grupos lógicos, comparação/promoção e seus testes
+de UX continuam pendentes: esta unidade não autoriza atualizar/promover a VM.
 
 ### Troca explícita de geração — sobre schema 38
 
@@ -1666,8 +1721,9 @@ A nova regressão integral da revisão congelada `56d6076` terminou com
 **1675/3010,72s**, nenhum ignorado, PostgreSQL/Chromium habilitados e quatro
 avisos existentes. Cobre a correção; não inclui o estimador extraído nem os
 schemas 42/43 posteriores. A execução anterior com falha continua registrada
-como falha. Nova regressão congelada de `873c86e` está em andamento, sem incluir
-o schema 43 desta rodada. Isso não é aceite ou baseline da VM.
+como falha. A regressão congelada de `873c86e` terminou com **1808/3145,18s**,
+nenhum ignorado, PostgreSQL/Chromium habilitados e quatro avisos existentes.
+Não inclui schemas 43/44 posteriores. Isso não é aceite ou baseline da VM.
 
 Estimador único de insumos explícitos: **510/261,89s** de contratos/integração,
 incluindo os **80** testes contra a fórmula histórica; **38/261,38s** de captura
@@ -1694,6 +1750,17 @@ No ensaio de 20 mil metadados, páginas não vazias usam índices de dono; EOF v
 pode usar seek de PK com zero linhas/descarte e footprint fixo de buffers. Sem
 forçar planner ou admitir seqscan/sort/agregação. A unidade ainda não implementa
 o contexto/driver/publicação/leitor HTTP pai nem substitui o aceite na VM.
+
+Produtor financeiro pai/schema 44: grupo inicial de driver/staging
+**100/732,14s**; compatibilidade/migrações/limpeza/quantidades/adaptador
+**206/481,49s**; concorrência e divisão de orçamento **10/152,15s**;
+leitura/provas/RR contra publicação e GC **9/144,64s**. Isolamento posterior de
+captura/reparentamento/tráfego **10/172,54s**; IDs tardios **2/34,00s**;
+retomada com exclusões ocorridas enquanto desligado **4/85,39s**.
+SQLite/PostgreSQL, nenhum ignorado, quatro avisos existentes por grupo.
+Grupos se sobrepõem, não somar; não substituem a regressão integral atualizada,
+as comparações financeiras no mesmo ponto e os gates operacionais. O produtor
+continua privado e explicitamente opt-in, sem ativar leitores de source/projeto.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,
