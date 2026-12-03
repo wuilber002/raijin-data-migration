@@ -447,6 +447,8 @@ def quantities(connection, current, scope, identity, at):
     from app import console_read_models as rm
     if scope not in ('source', 'wave') or type(identity) is not int or identity <= 0:
         raise ValueError('Invalid cost quantity scope')
+    if not rm.scopes.covers_reader(connection, scope, identity):
+        raise rm.ProjectionUnavailable('Escopo de custo fora da cobertura da captura.')
     if (not current['capture_enabled'] or not current['baseline_complete'] or current['state'] != 'SHADOW'
             or pending(connection, current, at) or configuration(connection) is None):
         raise rm.ProjectionUnavailable('Quantidades de custo ainda em preparação.')

@@ -1371,3 +1371,35 @@ Hipótese técnica para a próxima etapa, ainda a implementar/testar:
 - Reforço PostgreSQL de commit concorrente de configuração: **1/17,54s**,
   nenhum ignorado, quatro avisos existentes. JavaScript validado em vinte
   scripts/ativos. Não altera schema 39, configuração da VM ou leitor público.
+
+### Continuação F4 — captura e versões financeiras, schema 40
+
+- Acrescentadas tarifas contratuais e cache público regional à captura durável
+  existente, sem outro produtor/outbox/worker. Upgrade instala somente dois
+  checkpoints/triggers de metadados, mantendo baseline completo e snapshots.
+- Assinaturas por whitelist de preço, conexão, source, wave e parâmetros;
+  Root retém digest/versão/propriedade, não settings/PARs/credenciais nem texto
+  de preço duplicado. Versão composta dos insumos está disponível ao construtor,
+  com normalização UTC/booleanos e distinção entre ausência e dado completo.
+- CASE/length limita cache público inesperado antes do fetch; erro/truncamento
+  não vira null conhecido e não derruba quantidades saudáveis. Teste verifica
+  paridade da lista de rates com o contrato público, rollback da captura e hashes
+  iguais entre ledger e construtor. Leitura fora da cobertura do piloto é recusada.
+- Invalidação financeira coalescida não deve fazer fanout síncrono por source
+  ou reconstruir inventário/fila/segurança. Quantidades permanecem prontas após
+  preço mudar. Publicação de snapshots financeiros, timers e leitores HTTP
+  continuam sendo a próxima entrega; esta captura não fecha a migração de custos.
+- Regressão congelada `a4e5d9b`: **1455/1560,25s**, nenhum ignorado,
+  PostgreSQL/Chromium/100 mil habilitados, quatro avisos existentes. Não cobre
+  o adaptador posterior de `703be4e` nem o schema 40.
+- Integração inicial **51/178,57s**, final de insumos/cobertura/upgrade/roteamento
+  **74/247,92s**, reforço de upgrade/não fanout **3/21,30s**, nenhum ignorado,
+  PostgreSQL habilitado, quatro avisos existentes. Grupos sucessivos e sobrepostos,
+  não somar. Otimização final sem consulta de sources é revalidada separadamente.
+  Nenhuma intervenção na VM ou operação cloud real foi feita.
+- Reforço de roteamento sem consultar sources, quantidades e cutover:
+  **95/273,48s**. Enriquecimento legado reabre somente checkpoints financeiros
+  de metadados e usa replay limitado por PK, sem reenumerar objetos:
+  **23/24,86s**. JSON inválido/profundamente aninhado: **8/2,95s**. Nenhum
+  ignorado, quatro avisos existentes; grupos sucessivos/sobrepostos. A suíte
+  integral congelada combinada desta etapa será uma evidência posterior.

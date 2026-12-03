@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 39)
+# Console: leituras persistidas (schema 40)
 
 Estado em 02/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -154,6 +154,35 @@ unitário prioriza a outbox e a geração por source avança quando há espaço.
   Este adaptador não ativa custo na console nem transforma o GET legado em
   snapshot. A enumeração crescente de metadados de waves nos pais também precisa
   respeitar a paginação/orçamento antes do aceite integral.
+
+### Identidade durável dos insumos financeiros — schema 40
+
+- `cost_pricing` e `global_aws_pricing` entram na captura transacional existente:
+  alteração e invalidação compartilham commit/rollback, inbox canônica e lotes
+  do mesmo escritor. Startup instala somente triggers/checkpoints de metadados;
+  não lê inventário nem preenche preços/quantidades/relatórios.
+- Ledger guarda assinaturas SHA-256 versionadas e a referência de propriedade
+  da tarifa (conexão/região), não tarifas/textos duplicados, settings/PARs ou
+  credenciais. Sources, waves, conexão e os quatro parâmetros financeiros têm
+  whitelist própria; dados operacionais alheios ao custo não entram na assinatura.
+- O construtor consegue compor a versão dos insumos efetivamente utilizados,
+  inclusive label da conexão, tarifa padrão transitória, preço público,
+  região, retenção e parâmetros. Mesmas datas/booleans SQLite/PostgreSQL geram
+  a mesma identidade; campos legados ausentes e conteúdo inválido são desconhecidos.
+- Cache público corrompido/grande não é copiado para o ledger: CASE/length limita
+  os campos antes da transferência, marca truncamento e recusa tratá-lo como
+  um null conhecido. A lista de rates é comparada ao modelo público em teste.
+- Preço produz um marcador financeiro coalescido, não fanout síncrono por todas
+  as sources nem invalidação de inventário/fila/segurança. Quantidades prontas
+  não são reconstruídas por mudança de tarifa. A assinatura será consumida pela
+  publicação financeira; os GETs de custo **ainda não estão migrados**.
+- Upgrade de captura somente de preços preserva o baseline completo e seus
+  denominadores; preparação continua identificada como desatualizada. Provedor
+  de quantidades recusa escopo fora da cobertura do piloto, nunca zero inventado.
+- Metadados anteriores à assinatura v1 são enriquecidos pelo replay limitado do
+  ledger, via inbox/PK normal. O upgrade reabre somente checkpoints de metadados
+  financeiros, nunca os cursores de objetos. Formato v1 já inválido não é tratado
+  como formato antigo e não provoca replay infinito de um preço corrompido.
 
 ### Troca explícita de geração — sobre schema 38
 
@@ -1372,6 +1401,10 @@ Núcleo compartilhado de custos, revisão congelada `77bd1bc`: **1406 aprovados,
 nenhum ignorado, 1375,97s**, PostgreSQL/Chromium/100 mil habilitados e quatro
 avisos FastAPI existentes. Não cobre o produtor de quantidades/schema 39 posterior.
 
+Produtor durável, revisão congelada `a4e5d9b`: **1455 aprovados, nenhum ignorado,
+1560,25s**, PostgreSQL/Chromium/100 mil habilitados e quatro avisos existentes.
+Não inclui o adaptador de `703be4e` nem a captura de insumos/schema 40 posterior.
+
 Produtor de quantidades/schema 39: **113/171,26s** para custos/limpeza/migrações;
 **3/7,70s** para índices/upgrade final; **1/4,62s** para prefixo booleano dos
 índices; **2/8,87s** para reconstrução/cutover com custos habilitados. Nenhum
@@ -1388,6 +1421,16 @@ de publicação/GETs de custo, ainda pendentes.
 Commit concorrente de part size em PostgreSQL READ COMMITTED: **1/17,54s**,
 nenhum ignorado, quatro avisos existentes. O construtor recusa a mistura sem
 publicar dados incorretos. Sintaxe JavaScript: vinte scripts/ativos validados.
+
+Captura/versões de insumos, integração inicial: **51/178,57s**, seguida de
+**74/247,92s** para metadados/corrupção/cobertura/upgrade/roteamento. Nenhum
+ignorado, PostgreSQL habilitado e quatro avisos existentes. Reforço separado
+de upgrade e ausência de fanout: **3/21,30s**. Grupos sobrepostos; não somar nem
+usar como prova de publicação HTTP, ainda pendente. A etapa final de roteamento
+sem consultas a sources, quantidades e cutover passou em **95/273,48s**.
+Replay de metadados/upgrade: **23/24,86s**; caches inválidos, incluindo JSON
+profundamente aninhado: **8/2,95s**. Nenhum ignorado, quatro avisos existentes;
+rodadas sucessivas/sobrepostas, não são uma suíte integral congelada combinada.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,

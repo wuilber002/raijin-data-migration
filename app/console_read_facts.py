@@ -212,7 +212,7 @@ def prepare(connection, tenant, *, fresh=False):
 
 def replay(connection, tenant, limit):
     """Existing ledgers upgrade through the same outbox, never a raw scan."""
-    from app.console_read_models import changes, ledger, _upsert, now
+    from app.console_read_models import changes, ledger, _upsert, now, cost_inputs
     prepare(connection, tenant)
     job = connection.execute(select(checkpoint).where(checkpoint.c.tenant_id == tenant, checkpoint.c.done.is_(False))
         .order_by(checkpoint.c.entity_type).limit(1)).mappings().first()
@@ -230,7 +230,8 @@ def replay(connection, tenant, limit):
     rows = []
     for identity, raw in page:
         payload = json.loads(raw)
-        if (payload.get("panel_version") != 1 or (job["entity_type"] == "tasks" and payload.get("task_version") != 1)
+        if (payload.get("panel_version") != 1 or (job['entity_type'] in cost_inputs.FIELDS and payload.get('cost_input_version') != cost_inputs.VERSION)
+                or (job["entity_type"] == "tasks" and payload.get("task_version") != 1)
                 or (job["entity_type"] == "events" and payload.get("event_version") != 1)
                 or (job["entity_type"] == "objects" and payload.get("activity_version") != 1)
                 or (job["entity_type"] == "objects" and payload.get("forecast_version") != 1)

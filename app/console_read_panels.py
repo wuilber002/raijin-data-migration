@@ -25,7 +25,7 @@ _point_read = ContextVar("console_projection_point_read", default=None)
 FAMILIES = {"sources", "source-summary", "projects", "project-summary", "waves", "discovery-queue", "source-report", "deep-audits", "active-operations", "transfer-queue", "operational-alerts", "operations", "observability", "console-security"}
 PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts", "operations", "observability"}), "audit": frozenset({"deep-audits"}),
                      "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations", "observability"}),
-                     "security": frozenset({"console-security"})}
+                     "security": frozenset({"console-security"}), 'cost': frozenset()}
 
 
 def valid_scope(family, identity):
@@ -108,6 +108,11 @@ class View:
         if public_key not in self.cache:
             self.cache[public_key] = main.global_pricing_summary(self.session, source.aws_region)
         return self.cache[pricing_key], self.cache[public_key], self.cache['cost_settings']
+
+    def cost_input_versions(self, source, wave):
+        from app.console_cost_inputs import publication_versions
+        pricing, public, settings = self.cost_inputs(source)
+        return publication_versions(source, wave, settings, pricing, public, connection=source.aws_connection)
 
     def point_details(self, name, identities, columns):
         """Only bounded identities selected by derived indexes may cross here.
@@ -344,6 +349,8 @@ def publish(connection, control, touched, version, *, families=None):
     from app import main, console_read_models as models
     if families is not None and not set(families) <= FAMILIES:
         raise ValueError("Unsupported progress panel family")
+    if families is not None and not families:
+        return
     if (not facts.ready(connection, control["tenant_id"]) or
         "s3_bucket" not in {column["name"] for column in inspect(connection).get_columns("sources")}):
         return

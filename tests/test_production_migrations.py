@@ -152,7 +152,7 @@ def test_v39_installs_empty_cost_quantities_and_maps_old_gc_tail_without_invento
     with engine.begin() as connection:
         before = dict(models.state(connection))
         costs.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=39'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=39'))
         connection.execute(cleanup.checkpoints.insert().values(execution_id='b'*32, namespace='old-namespace',
             purpose='RETIRED', state='WORKING', table_index=len(cleanup.NAMESPACE_TABLES_V2),
             cursor_json='[5]', table_contract=cleanup.V2_TABLE_CONTRACT,
@@ -183,6 +183,41 @@ def test_recovery_tables_are_present_after_upgrade():
     with engine.connect() as connection:
         assert connection.dialect.has_table(connection, "pipeline_recoveries")
         assert connection.dialect.has_table(connection, "wave_recovery_snapshots")
+
+
+def test_v40_registers_only_price_metadata_checkpoints_and_preserves_published_inventory():
+    from app import console_read_models as models, console_cost_inputs as inputs
+    engine = create_engine('sqlite+pysqlite:///:memory:')
+    migrate(engine, Base.metadata)
+    with engine.begin() as connection:
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=40'))
+        connection.execute(models.control.update().where(models.control.c.id == 1).values(
+            capture_enabled=True, baseline_complete=True, state='SHADOW', version=7))
+        before = dict(models.state(connection))
+        connection.execute(models.snapshots.insert().values(tenant_id=before['tenant_id'],
+            scope_type='source', scope_id=1, contract_version=models.CONTRACT_VERSION,
+            generation=before['generation'], version=7, payload_json='{"retained":true}', computed_at=models.now()))
+        # Reproduce only the v39 capture cohort; tables already existed before
+        # financial change capture, but these two triggers/checkpoints did not.
+        for kind in inputs.KINDS:
+            for operation in ('insert', 'update', 'delete', 'old_identity'):
+                connection.execute(text(f'DROP TRIGGER IF EXISTS console_capture_{kind}_{operation}'))
+    statements = []
+    def record(_c, _cu, sql, *_args):
+        statements.append(sql.lower())
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    with engine.connect() as connection:
+        assert dict(models.state(connection)) == before
+        assert set(connection.scalars(models.bootstrap.select().with_only_columns(models.bootstrap.c.entity_type))) == set(inputs.KINDS)
+        assert connection.scalar(models.snapshots.select().with_only_columns(models.snapshots.c.payload_json)) == '{"retained":true}'
+        assert connection.execute(models.changes.select()).first() is None
+    assert not any(' from objects' in sql or ' from transfer_queue_items' in sql or
+        sql.lstrip().startswith(('update objects ', 'update transfer_queue_items ')) for sql in statements)
 
 
 def test_v17_adds_nullable_inventory_caches_without_scanning_existing_objects():

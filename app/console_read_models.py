@@ -44,6 +44,7 @@ from app import console_transfer_evidence as transfer_evidence
 from app import console_generation_rebuild as generation_rebuild
 from app import cost_quantities
 from app import console_cost_units as cost_units
+from app import console_cost_inputs as cost_inputs
 
 
 LOCK_ID = 818001605
@@ -132,6 +133,7 @@ ENTITY_TABLES = (
     "runtime_lane_control_states", "project_restore_admission_states",
     *auth_statistics.KINDS,
     *transfer_evidence.KINDS,
+    *cost_inputs.KINDS,
 )
 PANEL_CAPTURE_TABLES = ("aws_connection_regions", "project_scheduler_states", "wave_recovery_snapshots")
 REPORT_CAPTURE_TABLES = ("transfer_lane_segments",)
@@ -548,6 +550,8 @@ def _encode_payload(entity_type, row):
     else:
         result = {alias: row[name] for name, alias in fields.items()}
     result["panel_version"] = 1
+    if entity_type in cost_inputs.FIELDS:
+        result.update(cost_inputs.encode(entity_type, row))
     result["detail_version"] = object_statistics.DETAIL_VERSION
     if entity_type in {"objects", "tasks", "events", "transfer_queue_items"}:
         result["queue_version"] = queue_index.VERSION
@@ -638,6 +642,18 @@ def _payloads(connection, work):
             for row in connection.execute(query, {"ids": identities}).mappings():
                 result[(kind, row[pk])] = _encode_payload(kind, {**row, "projection_tenant": tenant})
             continue
+        if kind in cost_inputs.KINDS:
+            # Prices are small metadata, but never use SELECT * or retain
+            # their text/settings in the applied ledger. Corrupt oversized
+            # public payloads become unknown versions, not a giant fetch.
+            columns = [pk]+[('CASE WHEN length('+field+')<=65536 THEN '+field+' ELSE NULL END AS '+field)
+                if field in {'rates_json', 'error'} else field for field in cost_inputs.FIELDS[kind]]
+            if kind == 'global_aws_pricing':
+                columns.append('COALESCE(length(rates_json)>65536 OR length(error)>65536,false) AS cost_input_truncated')
+            query = text('SELECT '+','.join(columns)+f' FROM {kind} WHERE {pk} IN :ids').bindparams(bindparam('ids', expanding=True))
+            for row in connection.execute(query, {'ids': identities}).mappings():
+                result[(kind, row[pk])] = _encode_payload(kind, row)
+            continue
         fields = OBJECT_FIELDS if kind == "objects" else QUEUE_FIELDS if kind == "transfer_queue_items" else {}
         if fields:
             columns = pk + "," + ",".join(fields)
@@ -660,6 +676,9 @@ def _payloads(connection, work):
                 "change_type", "reprocessed_object_id", "scheduled_restores", "detected_at", "started_at", "completed_at",
                 "bytes_transferred", "created_at", "available_at", "observed_at", "aggregate_mbps", "restore_submission_deadline_at"
                 ) if name in available and name != pk])
+            if kind in cost_inputs.FIELDS:
+                selected = set(columns.split(','))
+                columns += ''.join(','+field for field in cost_inputs.FIELDS[kind] if field in available and field not in selected)
             if kind == "tasks":
                 columns += "".join("," + name for name in ("failure_count", "error", "lease_expires_at") if name in available)
             if kind == "events" and "message" in available:
@@ -861,6 +880,11 @@ def _apply(connection, current, entity_type, identity, payload, batch=None):
     if batch is not None and "panel_scopes" in batch:
         mode = panel_routing.progress_mode(entity_type, previous, payload)
         batch["panel_scopes"].setdefault(mode, set()).update(touched)
+        if mode == 'cost':
+            # One coalesced financial invalidation, not a synchronous fanout
+            # through every source's inventory snapshots. Price ownership is
+            # retained in the applied packet for the bounded cost publisher.
+            batch['panel_scopes'][mode].add(('global', 0))
         if entity_type == "objects" and panel_routing.inventory_signature(previous) != panel_routing.inventory_signature(payload):
             batch["inventory_changes"][identity] = payload
     return touched
@@ -1162,7 +1186,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         if current["baseline_complete"]:
             kinds = set(connection.scalars(select(bootstrap.c.entity_type).where(
                 bootstrap.c.tenant_id == current["tenant_id"], bootstrap.c.enumerated.is_(False))))
-            retain_metadata_baseline = kinds <= (set(auth_statistics.KINDS) | set(transfer_evidence.KINDS)) and (bool(kinds) or current["state"] == "BUILDING")
+            retain_metadata_baseline = kinds <= (set(auth_statistics.KINDS) | set(transfer_evidence.KINDS) | set(cost_inputs.KINDS)) and (bool(kinds) or current["state"] == "BUILDING")
         _enumerate(connection, current, batch_size)
         # Reserve a share for a pending generation even under continuous
         # object traffic. Both lanes still share the same per-unit entity cap.
