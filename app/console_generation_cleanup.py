@@ -40,8 +40,24 @@ TABLES = (
 )
 CANONICAL_PROTECTED = frozenset(('console_read_changes', 'console_read_routes',
     'console_membership_pending', 'console_membership_bootstrap'))
-TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 1, 'tables': TABLES,
+V1_TABLE_CONTRACT = 'cbe13ad962d248845df1ecf522879f18a117b523a03f90f976eed8a9e31742f4'
+TAIL = ('pins', 'validation-checks', 'validation-summary', 'private-control')
+TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 2, 'tables': TABLES, 'tail': TAIL,
     'protected': sorted(CANONICAL_PROTECTED)}, sort_keys=True).encode()).hexdigest()
+
+
+def migrate_v1_checkpoints(connection):
+    """The original namespace/pin stages are unchanged; old final cursor is empty.
+
+    Historical DONE rows keep their original contract. Unknown/corrupt records
+    are not guessed. The new validation stages run before private-slot removal.
+    """
+    context.require_active()
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract == V1_TABLE_CONTRACT,
+        checkpoints.c.state != 'DONE', checkpoints.c.table_index >= 0,
+        (checkpoints.c.table_index < len(TABLES)+1) |
+        ((checkpoints.c.table_index == len(TABLES)+1) & (checkpoints.c.cursor_json == '[]')))
+        .values(table_contract=TABLE_CONTRACT))
 
 
 def _table(name):
@@ -85,7 +101,7 @@ def cancel(engine, execution_id):
     """Record intent only; actual cleanup runs under the normal worker token."""
     context.require_active()
     from app import console_read_models as rm, console_generation_rebuild as rebuild
-    with engine.begin() as connection:
+    with rm.projection_transaction(engine) as connection:
         if not rm._lock(connection):
             raise rm.ProjectionUnavailable('Consolidação ocupada; tente novamente.')
         job = rebuild.current(connection)
@@ -155,7 +171,7 @@ def advance(connection, active, job, limit):
     if row['state'] == 'DONE' or timestamp(row['not_before']) > rm.now():
         return 0
     index = row['table_index']
-    if not 0 <= index <= len(TABLES)+1:
+    if not 0 <= index < len(TABLES)+len(TAIL):
         raise RuntimeError('Invalid cleanup checkpoint')
     cursor = json.loads(row['cursor_json'])
     next_index, next_cursor, used = index, [], 1
@@ -172,6 +188,26 @@ def advance(connection, active, job, limit):
         page, next_cursor = _pins(connection, job, cursor, limit)
         used = max(1, len(page))
         next_index += len(page) < limit
+    elif index == len(TABLES)+1:
+        from app import console_generation_validation as validation
+        if not isinstance(cursor, list) or (cursor and len(cursor) != 2):
+            raise RuntimeError('Invalid validation cleanup cursor')
+        table = validation.checks
+        query = select(table.c.scope_type, table.c.scope_id).where(table.c.execution_id == job['execution_id'])
+        if cursor:
+            query = query.where(tuple_(table.c.scope_type, table.c.scope_id) > tuple_(*cursor))
+        page = list(connection.execute(query.order_by(table.c.scope_type, table.c.scope_id).limit(limit)))
+        if page:
+            connection.execute(delete(table).where(table.c.execution_id == job['execution_id'],
+                tuple_(table.c.scope_type, table.c.scope_id).in_(page)))
+        next_cursor = list(page[-1]) if page else cursor
+        used = max(1, len(page))
+        next_index += len(page) < limit
+    elif index == len(TABLES)+2:
+        from app import console_generation_validation as validation
+        connection.execute(update(validation.control).where(validation.control.c.execution_id == job['execution_id'])
+            .values(state='CANCELLED' if row['purpose'] == 'CANCEL' else 'PROMOTED'))
+        next_index += 1
     else:
         if row['purpose'] == 'CANCEL':
             # Only the fixed private slot, never root id=1, may be removed.
@@ -187,6 +223,8 @@ def advance(connection, active, job, limit):
             .order_by(checkpoints.c.updated_at.desc(), checkpoints.c.execution_id).limit(21)))
         if len(excess) > 20:
             connection.execute(delete(checkpoints).where(checkpoints.c.execution_id == excess[-1]))
+            from app import console_generation_validation as validation
+            connection.execute(delete(validation.control).where(validation.control.c.execution_id == excess[-1]))
         return 1
     connection.execute(update(checkpoints).where(checkpoints.c.execution_id == job['execution_id']).values(
         state='WORKING', table_index=next_index, cursor_json=rm.dumps(next_cursor) if next_index == index else '[]',

@@ -85,6 +85,46 @@ def test_release_manifest_declares_current_production_schema_revision():
     }
 
 
+def test_v38_installs_empty_validation_metadata_and_migrates_known_cleanup_cursor_without_rebuild():
+    from app import console_read_models as models, console_generation_cleanup as cleanup
+    from app import console_generation_validation as validation
+    engine = create_engine('sqlite+pysqlite:///:memory:')
+    migrate(engine, Base.metadata)
+    with engine.begin() as connection:
+        owner = models.state(connection)['tenant_id']
+        connection.execute(models.snapshots.insert().values(tenant_id=owner, scope_type='source', scope_id=1,
+            contract_version=2, generation='preserved', version=7, payload_json='{"retained":true}', computed_at=models.now()))
+        connection.execute(cleanup.checkpoints.insert().values(execution_id='a'*32, namespace='private-fixture',
+            purpose='CANCEL', state='WORKING', table_index=len(cleanup.TABLES)+1, cursor_json='[]',
+            table_contract=cleanup.V1_TABLE_CONTRACT, not_before=models.now(), created_at=models.now(), updated_at=models.now()))
+        # Reproduce the real v37 shape, rather than relying on create_all
+        # to treat an already-installed v38 database as an upgrade.
+        for prefix in ('snapshot', 'flags'):
+            for operation in ('insert', 'update', 'delete'):
+                connection.execute(text(f'DROP TRIGGER console_validation_{prefix}_{operation}'))
+        validation.metadata.drop_all(connection)
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=38'))
+    statements = []
+    def record(_c, _cu, sql, *_args):
+        statements.append(sql.lower())
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    with engine.connect() as connection:
+        assert models.state(connection)['tenant_id'] == owner
+        assert models.state(connection)['state'] == 'OFF'
+        assert connection.execute(models.snapshots.select()).mappings().one()['payload_json'] == '{"retained":true}'
+        row = connection.execute(cleanup.checkpoints.select()).mappings().one()
+        assert row['table_contract'] == cleanup.TABLE_CONTRACT and row['table_index'] == len(cleanup.TABLES)+1
+        assert connection.execute(validation.checks.select()).first() is None
+        assert connection.execute(validation.control.select()).first() is None
+    assert not any(' from objects' in sql or ' from transfer_queue_items' in sql or
+        sql.lstrip().startswith(('update objects ', 'update transfer_queue_items ')) for sql in statements)
+
+
 def test_v20_projection_foundation_stays_off_without_inventory_backfill():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     statements = []

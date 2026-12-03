@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 37)
+# Console: leituras persistidas (schema 38)
 
 Estado em 02/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -73,6 +73,48 @@ unitário prioriza a outbox e a geração por source avança quando há espaço.
 é justo entre scopes; um scope com mudanças pendentes não bloqueia os demais.
 
 ## Contratos e invariantes já implementados
+
+### Validação retomável da candidata — schema 38
+
+- Controle e fila de provas por execução/escopo, com paginação por PK. A
+  enumeração une duas páginas limitadas de snapshots usando a ordenação do
+  próprio banco; depois inclui flags promovidos mesmo sem snapshot publicado.
+  Não usa OFFSET crescente nem enumera inventário/backlog no startup ou GET.
+- Publicações, remoções e reassociações de snapshots invalidam a prova na mesma
+  transação, incluindo a chave antiga. Mudanças nos flags lógicos reiniciam a
+  enumeração. Rollback não deixa invalidação confirmada; outro namespace não
+  interfere. Versão de mutação impede declarar READY sobre prova concorrente
+  anterior. READY não é autorização suficiente para uma futura troca.
+- Os dois builders são comparados na mesma referência temporal. Normalização
+  só ignora o UUID interno de inventário em caminhos conhecidos e zeros de
+  mapas esparsos definidos. Inteiros/bytes continuam exatos, inclusive acima de
+  2^53; apenas ruído numérico limitado de campos float é tolerado. Ausência de
+  campo obrigatório, identidade, status, data ou contagem diferente não é aceita.
+- Comparação fundamental é pura: não observa/repara cabeças de inventário.
+  O executivo usa células/membros preservados e metadados, não toma o snapshot
+  antigo de source como referência: um JSON antigo danificado não impede
+  reconstruir corretamente seu substituto.
+  Painéis preservam a barreira contra leituras brutas e escritas no domínio.
+  Correspondência publica o resultado privado e a prova atomicamente, sem SSE.
+  Divergência/erro mantém a ativa e recebe recuo; diagnóstico só guarda código
+  sanitizado e hashes, não payloads de erro/credenciais. Política é versionada.
+- Captura/baseline, entradas, fatos/pertencimento, gerações, recuperação de
+  eventos, trabalhos de painel (inclusive em recuo futuro), relógios vencidos e
+  importação do histórico precisam estar resolvidos nos dois lados. Backlog
+  operacional de transferência não é esvaziado por essa validação.
+- O validador usa apenas sobra do mesmo lote/relógio/token/lock do consolidador,
+  uma comparação ou página por unidade. Manutenção e suspensão o congelam.
+  Escritores derivados abrem READ COMMITTED no PostgreSQL para observar metadados
+  novos após o lock; não alteram o Engine nem o isolamento dos produtores de
+  domínio. O adaptador SQLite inicia a transação externa explicitamente antes
+  de savepoints, evitando confirmação prematura no modo legado do pysqlite.
+- GC versão 2 remove provas em páginas antes do controle privado e mantém
+  somente o pequeno resultado com os vinte resultados de limpeza. Migração
+  reconhece posições v1 conhecidas; contratos/posições desconhecidos não são
+  reinterpretados. Nenhuma carga ou reconstrução é iniciada pela migração.
+- **Ainda sem comando público ou troca automática.** Promoção atômica, revisão
+  monotônica, resync após commit, retenção do namespace aposentado e validação
+  operacional continuam pendentes; leitores/relatórios restantes também.
 
 ### Cancelamento, limpeza e flags lógicas — schema 37
 
@@ -1135,6 +1177,25 @@ FastAPI preexistentes. Não inclui a preparação da candidata/schema 36.
 Preparação/espelhamento, revisão congelada `c6b0c36`: **1230 aprovados, nenhum
 ignorado, 1042,53s**, PostgreSQL/Chromium/100 mil habilitados, quatro avisos
 FastAPI preexistentes. Não cobre cancelamento/GC/flags do schema 37 posterior.
+
+Cancelamento/flags, revisão congelada `112dcd5`: **1266 aprovados, nenhum
+ignorado, 1121,58s**, PostgreSQL/Chromium/100 mil habilitados e quatro avisos
+FastAPI preexistentes. Não é prova da validação/schema 38 posterior.
+
+Validação/schema 38, grupos locais focados: **36/62,16s** para comparação,
+invalidação, rollback, falha SQL real e seeds indexados (20 mil snapshots), e
+**16/17,01s** para upgrade/limpeza de provas. PostgreSQL habilitado, nenhum
+ignorado, quatro avisos existentes. Rodadas intermediárias que falharam não
+contam como verdes; regressão integrada final é registrada separadamente.
+
+Após retirar a dependência do snapshot antigo da source na comparação executiva:
+**37/80,69s**, nenhum ignorado, PostgreSQL habilitado e quatro avisos existentes.
+Repete/sobrepõe os 36 anteriores, não somar. O teste adicional usa JSON antigo
+danificado e verifica ausência de DML e de leitura do inventário/backlog bruto.
+Upgrade v37→v38 isolado: **1/3,17s**, preserva snapshots e cursor conhecido,
+metadados de validação vazios, captura OFF e nenhuma reconstrução iniciada.
+A regressão ampliada dessa etapa foi iniciada e terá resultado próprio; não
+confundir grupos focados com regressão completa ou aceite operacional.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,

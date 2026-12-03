@@ -17,7 +17,7 @@ import time
 import uuid
 import hashlib
 import math
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 
 from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, Integer, MetaData,
                         String, Table, Text, and_, delete, inspect, insert,
@@ -233,6 +233,8 @@ def install(connection, *, entities=None):
     generation_rebuild.metadata.create_all(connection)
     from app import console_generation_cleanup
     console_generation_cleanup.metadata.create_all(connection)
+    from app import console_generation_validation
+    console_generation_validation.install(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
         "(id,tenant_id,capture_tenant_id,capture_enabled,baseline_complete,state,generation,version,updated_at,consecutive_failures) "
@@ -385,7 +387,7 @@ def start_bootstrap(engine, *, project_id=None, source_id=None):
         raise ValueError("Choose one bootstrap scope")
     if any(value is not None and value <= 0 for value in (project_id, source_id)):
         raise ValueError("Scope IDs must be positive")
-    with engine.begin() as connection:
+    with projection_transaction(engine) as connection:
         if not _lock(connection):
             raise RuntimeError("Consolidator is already running")
         current = state(connection)
@@ -431,7 +433,7 @@ def expand_bootstrap(engine):
     until the expanded baseline is available. No inventory is scanned here.
     """
     generation_context.require_active()
-    with engine.begin() as connection:
+    with projection_transaction(engine) as connection:
         if not _lock(connection):
             raise ProjectionUnavailable("Consolidação ocupada; tente novamente.")
         current = state(connection)
@@ -912,6 +914,17 @@ def _flush(connection, current, batch):
 
 
 def _publish(connection, current, scope, identity, version):
+    payload = scope_payload(connection, current, scope, identity, observe=True)
+    if payload is not None:
+        _store(connection, current, scope, identity, version, payload)
+
+
+def scope_payload(connection, current, scope, identity, *, observe=False):
+    """Build from persisted cells/evidence; observation is a writer-only option.
+
+    Validation uses the pure default, never repairing inventory heads as a side
+    effect of comparing a candidate. Normal publication retains its observation.
+    """
     if scope == "global":
         return  # Private global counters are consumed by their panel builders.
     if scope == "source" and not scopes.source_allowed(connection, identity):
@@ -959,7 +972,8 @@ def _publish(connection, current, scope, identity, version):
                 payload["inventory_complete"] = False
                 if payload["inventory_observed"]:
                     payload["inventory_status"] = "PARTIAL"
-            inventory.observe_source(connection, current["tenant_id"], source)
+            if observe:
+                inventory.observe_source(connection, current["tenant_id"], source)
             payload["managerial"] = inventory.published(connection, current["tenant_id"], identity)
             payload["partial_inventory"] = {
                 "status": payload["inventory_status"], "totals": payload["totals"],
@@ -975,9 +989,9 @@ def _publish(connection, current, scope, identity, version):
                 "is_rediscovery": payload["managerial"]["inventory_observed"] and source.get("status") in {
                     "DISCOVERY_QUEUED", "DISCOVERING", "DISCOVERY_FAILED"},
             }
-        else:
+        elif observe:
             inventory.remove_source(connection, current["tenant_id"], identity)
-    _store(connection, current, scope, identity, version, payload)
+    return payload
 
 
 def _store(connection, current, scope, identity, version, payload, *, computed_at=None):
@@ -1086,11 +1100,32 @@ def consume(engine, *, batch_size=200, budget_seconds=2.0):
         maintenance.finish(engine, token, "console-consolidator")
 
 
+@contextmanager
+def projection_transaction(engine):
+    """Only derived writers require fresh metadata after the advisory lock.
+
+    Do not change the caller's/domain engine: old RR object producers remain
+    supported by stable physical capture. A derived RR snapshot established
+    before lock acquisition could otherwise miss a newly requested rebuild.
+    """
+    with engine.connect() as connection:
+        if connection.dialect.name == 'postgresql':
+            connection = connection.execution_options(isolation_level='READ COMMITTED')
+        with connection.begin():
+            if (connection.dialect.name == 'sqlite'
+                    and not connection.connection.driver_connection.in_transaction):
+                # pysqlite's legacy transaction mode defers BEGIN past SELECT
+                # and SAVEPOINT. Releasing our first savepoint must not commit
+                # a private publication before the enclosing unit can roll back.
+                connection.exec_driver_sql('BEGIN')
+            yield connection
+
+
 def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _started=None, _scheduled=False):
     if not 1 <= batch_size <= 1000 or not 0 < budget_seconds <= 30:
         raise ValueError("Invalid projection budget")
     started = time.monotonic() if _started is None else _started
-    with (engine.begin() if _connection is None else nullcontext(_connection)) as connection:
+    with (projection_transaction(engine) if _connection is None else nullcontext(_connection)) as connection:
         if _connection is None and not _lock(connection):
             return {"state": "BUSY", "processed": 0}
         current = state(connection)
@@ -1525,7 +1560,7 @@ def consume_if_enabled(engine, *, batch_size=200, budget_seconds=2.0):
 def suspend(engine, *, resume=False):
     """Stop consolidation, not capture; preserve every unconsumed change."""
     generation_context.require_active()
-    with engine.begin() as connection:
+    with projection_transaction(engine) as connection:
         if not _lock(connection):
             raise ProjectionUnavailable("Aguarde a transação atual do consolidador.")
         current = state(connection)

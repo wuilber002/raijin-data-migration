@@ -273,7 +273,7 @@ na VM são estados diferentes e devem constar no registro de execução.
 - [x] Persistir totais/tier/identidade e última transferência necessários ao contrato executivo, sem duplicar fonte de verdade: totais/identidade e pertencimento de geração implementados; schema 35 registra evidência transitória de cópia na transação produtora e retém máximo histórico por source. Validação local abaixo; sem promoção ou aceite da VM implícitos.
 - [x] Implementar orçamento de execução, concorrência limitada e observabilidade: lote padrão 200, um consumidor, timeout SQL/lock, erro sanitizado e suspensão/retomada; medição de interferência real ainda F2/R03.
 - [x] Integrar o consolidador ao protocolo de manutenção já aceito, com reconhecimento de repouso/checkpoint e sem worker escritor fora da barreira: token console-consolidator e join antes de shutdown; validação local, aceite na VM pendente.
-- [ ] Implementar carga inicial/reconstrução em lotes com retomada e cancelamento seguro: geração gerencial, preparação/espelhamento e cancelamento/GC da candidata implementados localmente; validação e troca integral ainda pendentes.
+- [ ] Implementar carga inicial/reconstrução em lotes com retomada e cancelamento seguro: geração gerencial, preparação/espelhamento, cancelamento/GC e validação retomável da candidata implementados localmente; troca integral/resync e aceite ainda pendentes.
 - [ ] Validar consistência com operações concorrentes e falha em cada fronteira: pertencimento/publicação gerencial com testes locais; expandir aos demais consumidores e à carga representativa.
 - [ ] Aprovar R03 antes de backfill em produção.
 
@@ -457,17 +457,18 @@ Questões restantes / próxima revisão:
   frente atual e bloqueios. Separar implementação local, publicação e aceite
   operacional; não apresentar conclusão parcial como prontidão da VM.
 - Percentual é estimativa técnica do escopo inteiro, não razão de testes verdes
-  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 58%** do primeiro
+  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 61%** do primeiro
   plano; automação CSV/PAR ainda não iniciada. Sem prazo confiável, informar a
   incerteza explicitamente em vez de inventar um horário.
 - Conferir o tempo acumulado da tarefa interna durante a execução e ao retomar
-  contexto. Referência do último informe: `timeUsedSeconds=27662`, observado
-  em `2026-12-02T22:54:33Z`; próximo checkpoint em aproximadamente `33062`
-  segundos acumulados. Tempo restante comunicado: **10–18 horas de trabalho local,
+  contexto. Referência do último informe: `timeUsedSeconds=33065`, observado
+  em `2026-12-03T00:26:11Z`; próximo checkpoint em aproximadamente `38465`
+  segundos acumulados. Tempo restante comunicado: **10–16 horas de trabalho local,
   baixa confiança**, sem incluir espera por janela/aceite da VM. Relatórios,
   custos, exportações grandes e reconstrução integral concentram a incerteza.
-  Estimativa ampliada após identificar o sucesso transitório que pode perder
-  timestamp antes de ser aplicado; preservar essa evidência é obrigatório.
+  Evidência transitória de cópia, captura estável, preparo/espelhamento,
+  orçamento compartilhado, cancelamento/GC e flags lógicas avançaram; validação/
+  cutover e consumidores restantes ainda concentram a incerteza.
   Atualizar a referência após enviar cada resumo.
 - Nenhum agendamento externo foi criado: a sessão não oferece a ferramenta
   nativa de automações. A cadência vale enquanto a tarefa estiver executando,
@@ -1160,3 +1161,46 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   PostgreSQL habilitado, quatro avisos preexistentes; grupo sobreposto. Regressão
   congelada **anterior**, `c6b0c36`/schema 36: **1230/1042,53s**, nenhum
   ignorado, PostgreSQL/Chromium/100 mil habilitados. Não atribuir ao schema 37.
+
+### Continuação F1 — provas retomáveis de comparação (schema 38)
+
+- Fila por execução/escopo inclui união paginada dos snapshots e flags ativos
+  sem snapshot. Banco ordena a união das páginas limitadas, sem depender da
+  collation de Python nem usar OFFSET crescente. Mutação confirmada de snapshot
+  invalida a prova atomicamente, inclusive a identidade anterior em reassociação;
+  flags canônicos reiniciam a enumeração. Outro namespace/rollback não interfere.
+- Compara builders no mesmo instante, mantendo inteiros/bytes exatos; normaliza
+  somente UUID interno de inventário e zeros esparsos conhecidos. Identidades,
+  timestamps de domínio, status, contagens e campos obrigatórios permanecem no
+  contrato. Política versionada e contador de mutação impedem aceitar prova
+  antiga. Erro/divergência recebem recuo, não promoção.
+- Não declara READY com entrada/geração/pertencimento/fato pendente, painel em
+  recuo futuro, relógio vencido ou histórico incompleto. Comparação e publicação
+  privada usam savepoint; uma falha SQL não aborta trabalho ativo anterior.
+  Mantém orçamento/token/lock, suspensão/manutenção e ausência de SSE privado.
+- Somente escritores derivados usam READ COMMITTED no PostgreSQL para não
+  perder metadados novos após o advisory lock; Engine/produtores não mudam.
+  Teste revelou BEGIN diferido no pysqlite: adaptador agora abre a transação
+  externa antes de savepoints, e a repetição prova rollback da publicação/prova.
+- Contrato de GC v2 acrescenta limpeza limitada das provas antes da remoção do
+  controle privado, preservando só resultado pequeno e até vinte históricos.
+  Cursores v1 conhecidos migram explicitamente; posições/contratos desconhecidos
+  e históricos DONE não são reinterpretados. Migração sem varredura/carga.
+- Evidência focada: comparação/falhas/retomada/seek de duas páginas em 20 mil
+  snapshots **36/62,16s**; upgrade/GC **16/17,01s**, PostgreSQL habilitado,
+  nenhum ignorado, quatro avisos preexistentes. Rodadas falhas intermediárias
+  excluídas. Integração final ampliada registrada quando terminar.
+- A comparação executiva não usa snapshots antigos de source como referência,
+  para poder reconstruir mesmo com esse cache danificado. Repetição final com
+  esse caso e barreira sem DML/inventário bruto: **37/80,69s**, nenhum ignorado,
+  PostgreSQL habilitado e quatro avisos existentes; sobrepõe os 36 anteriores.
+- Upgrade v37→v38 isolado **1/3,17s**: preserva snapshots/cursor conhecido,
+  mantém captura OFF e metadados de validação vazios, sem reconstrução implícita.
+  Regressão ampliada iniciada separadamente, ainda sem resultado final aqui.
+- Regressão congelada da revisão anterior `112dcd5`/schema 37:
+  **1266/1121,58s**, nenhum ignorado, PostgreSQL/Chromium/100 mil habilitados;
+  não atribuir esse resultado ao schema 38.
+- Ainda implementar troca atômica/revisão monotônica/resync/retirada segura e
+  comandos explícitos antes de disponibilizar reconstrução online. F1–F5
+  permanecem abertos, com consumidores restantes, custos/séries/artefatos e
+  aceite operacional. Automação cron/PAR não começou. Nenhuma VM/cloud acessada.

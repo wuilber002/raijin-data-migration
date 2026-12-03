@@ -89,7 +89,7 @@ def request(engine):
     from app import console_inventory_generations as inventory, console_read_facts as facts
     from app import console_membership_barrier as membership, console_transfer_evidence as evidence
     from app.production_migrations import PRODUCTION_SCHEMA_VERSION
-    with engine.begin() as connection:
+    with rm.projection_transaction(engine) as connection:
         if not rm._lock(connection):
             raise rm.ProjectionUnavailable('Consolidação ocupada; tente novamente.')
         active = rm.state(connection)
@@ -127,6 +127,8 @@ def request(engine):
             active_generation=active['generation'], schema_revision=PRODUCTION_SCHEMA_VERSION, state='COHORT', cohort_cursor=0,
             source_cursor=0, copied_members=0, scheduling_turn=0, candidate_failures=0,
             created_at=rm.now(), updated_at=rm.now()))
+        from app import console_generation_validation as validation
+        validation.prepare(connection, execution)
         return dict(current(connection))
 
 
@@ -382,4 +384,14 @@ def consume_lanes(connection, active, limit, seconds, started, run):
     result = {**active_result, 'processed': sum(item.get('processed', 0) for item in results.values()),
         'inventory_processed': sum(item.get('inventory_processed', 0) for item in results.values()),
         'rebuild_failed_attempt_budget': failed, 'rebuild_lanes': results}
+    if used < limit and time.monotonic()-started < seconds:
+        from app import console_generation_validation as validation
+        try:
+            with connection.begin_nested():
+                compared = validation.advance(connection, current(connection), limit-used)
+            result['inventory_processed'] += compared
+            result['rebuild_validation_processed'] = compared
+        except Exception as error:
+            _candidate_fault(connection, row, error)
+            result['rebuild_failed_attempt_budget'] += limit-used
     return result

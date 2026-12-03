@@ -9,6 +9,7 @@ from sqlalchemy import delete, event, func, select, text, update
 from app import console_generation_cleanup as cleanup, console_generation_rebuild as rebuild
 from app import console_generation_context as context, console_read_models as rm
 from app import console_transfer_evidence as evidence, maintenance
+from app import console_generation_validation as validation
 from test_console_generation_rebuild import db, retained, prepare, step
 from test_console_read_models import engine, obj, settle
 from test_console_read_models_postgres import postgres
@@ -272,6 +273,7 @@ def test_cleanup_seeks_after_composite_cursor_and_retains_twenty_outcomes(db):
             dimension=dimension, metrics_json='{}') for scope in ('source', 'wave')
             for identity in range(1, 5) for dimension in ('all:A', 'all:B')])
         for number in range(20):
+            validation.prepare(connection, f'{number:032x}')
             connection.execute(cleanup.checkpoints.insert().values(execution_id=f'{number:032x}',
                 namespace='old-fixture', purpose='CANCEL', state='DONE', table_index=len(cleanup.TABLES)+1,
                 cursor_json='[]', not_before=rm.now(), created_at=rm.now()-timedelta(days=1),
@@ -301,6 +303,9 @@ def test_cleanup_seeks_after_composite_cursor_and_retains_twenty_outcomes(db):
     finish(db, through_worker=False, limit=2)
     with db.connect() as connection:
         assert connection.scalar(select(func.count()).select_from(cleanup.checkpoints)) == 20
+        assert connection.scalar(select(func.count()).select_from(validation.control)) == 20
+        assert connection.scalar(select(validation.control.c.execution_id).where(
+            validation.control.c.execution_id == f'{19:032x}')) is None
         assert cleanup.finished(connection, requested['execution_id'])
 
 
@@ -365,3 +370,62 @@ def test_cleanup_contract_change_cannot_reinterpret_a_persisted_table_cursor(db)
     with db.connect() as connection:
         assert dict(connection.execute(select(cleanup.checkpoints)).mappings().one()) == before
         assert connection.scalar(select(rm.control.c.tenant_id).where(rm.control.c.id == 2)) == requested['candidate_tenant']
+
+
+@pytest.mark.parametrize('index,cursor,upgraded', [
+    (0, '["source",5]', True),
+    (len(cleanup.TABLES), '[5]', True),
+    (len(cleanup.TABLES)+1, '[]', True),
+    (len(cleanup.TABLES)+1, '[5]', False),
+    (len(cleanup.TABLES)+2, '[]', False),
+    (-1, '[]', False),
+])
+def test_v38_upgrades_only_known_v1_checkpoint_positions(db, index, cursor, upgraded):
+    requested = rebuild.request(db)
+    cleanup.cancel(db, requested['execution_id'])
+    with db.begin() as connection:
+        connection.execute(update(cleanup.checkpoints).values(table_index=index,
+            cursor_json=cursor, table_contract=cleanup.V1_TABLE_CONTRACT))
+        cleanup.migrate_v1_checkpoints(connection)
+        row = connection.execute(select(cleanup.checkpoints)).mappings().one()
+        assert row['table_contract'] == (cleanup.TABLE_CONTRACT if upgraded else cleanup.V1_TABLE_CONTRACT)
+        assert row['table_index'] == index and row['cursor_json'] == cursor
+        cleanup.migrate_v1_checkpoints(connection)
+        assert dict(connection.execute(select(cleanup.checkpoints)).mappings().one()) == dict(row)
+
+
+def test_historical_done_and_unknown_cleanup_contract_are_not_reinterpreted(db):
+    requested = rebuild.request(db)
+    cleanup.cancel(db, requested['execution_id'])
+    with db.begin() as connection:
+        connection.execute(update(cleanup.checkpoints).values(table_index=len(cleanup.TABLES)+1,
+            state='DONE', table_contract=cleanup.V1_TABLE_CONTRACT))
+        cleanup.migrate_v1_checkpoints(connection)
+        assert connection.scalar(select(cleanup.checkpoints.c.table_contract)) == cleanup.V1_TABLE_CONTRACT
+        connection.execute(update(cleanup.checkpoints).values(state='PENDING', table_contract='unknown-order'))
+        cleanup.migrate_v1_checkpoints(connection)
+        assert connection.scalar(select(cleanup.checkpoints.c.table_contract)) == 'unknown-order'
+
+
+def test_cleanup_paginates_validation_proofs_then_retains_small_outcome(db):
+    requested = rebuild.request(db)
+    with db.begin() as connection:
+        validation._enroll(connection, requested['execution_id'], [('source', number) for number in range(1, 8)])
+    cleanup.cancel(db, requested['execution_id'])
+    with db.begin() as connection:
+        # Simulate a v37 checkpoint already at its private-slot removal stage.
+        connection.execute(update(cleanup.checkpoints).values(table_index=len(cleanup.TABLES)+1,
+            table_contract=cleanup.V1_TABLE_CONTRACT))
+        cleanup.migrate_v1_checkpoints(connection)
+    assert clean_unit(db, 2) == 2
+    with db.connect() as connection:
+        assert list(connection.scalars(select(validation.checks.c.scope_id).order_by(validation.checks.c.scope_id))) == [3, 4, 5, 6, 7]
+        assert connection.scalar(select(rm.control.c.tenant_id).where(rm.control.c.id == 2)) == requested['candidate_tenant']
+        row = connection.execute(select(cleanup.checkpoints)).mappings().one()
+        assert row['table_index'] == len(cleanup.TABLES)+1
+        assert json.loads(row['cursor_json']) == ['source', 2]
+    finish(db, through_worker=False, limit=2)
+    with db.connect() as connection:
+        assert connection.execute(select(validation.checks)).first() is None
+        assert connection.scalar(select(validation.control.c.state)) == 'CANCELLED'
+        assert connection.execute(select(rm.control).where(rm.control.c.id == 2)).first() is None

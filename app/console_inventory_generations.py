@@ -390,10 +390,10 @@ def configure_rebuild(engine, source_id, *, cancel=False):
     capture. Re-requesting resumes it with a new candidate; active generation
     and its matching delivery updates remain available throughout.
     """
-    from app.console_read_models import state, _lock, enqueue, ProjectionUnavailable, scopes
+    from app.console_read_models import state, _lock, enqueue, ProjectionUnavailable, scopes, projection_transaction
     from app import console_generation_rebuild as rebuild, console_generation_context as context
     context.require_active()
-    with engine.begin() as connection:
+    with projection_transaction(engine) as connection:
         if not _lock(connection):
             raise ProjectionUnavailable("Consolidação ocupada; tente novamente.")
         if connection.dialect.name == "postgresql":
