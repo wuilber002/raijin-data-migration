@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 36)
+# Console: leituras persistidas (schema 37)
 
 Estado em 02/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -67,11 +67,51 @@ Valores inválidos impedem o início da thread/controller, sem repetir o conteú
 inválido na mensagem de erro. Validar antes de instalar uma configuração.
 Isso **não ativa captura nem bootstrap**: a fundação continua OFF por padrão.
 Com baseline concluído e trabalho de geração pendente, cerca de 25% do lote fica
-reservado à geração, evitando fome sob tráfego contínuo. Lote de uma entidade
-prioriza a outbox; a geração avança quando há espaço. O checkpoint de fontes
+reservado à geração. Uma reconstrução integral usa atendimento rotativo,
+inclusive com lote unitário e backlog contínuo. Sem essa reconstrução, lote
+unitário prioriza a outbox e a geração por source avança quando há espaço. O checkpoint de fontes
 é justo entre scopes; um scope com mudanças pendentes não bloqueia os demais.
 
 ## Contratos e invariantes já implementados
+
+### Cancelamento, limpeza e flags lógicas — schema 37
+
+- Cancelamento identifica a execução exata e só registra intenção. O worker
+  interrompe o espelhamento e apaga dados privados em páginas, sob o mesmo
+  token/lock/orçamento. A geração ativa, os originais e seu processamento não
+  são cancelados. Espaço só é reutilizado após a limpeza terminar.
+- Lista explícita de tabelas derivadas, seleção de PKs por namespace e cursor
+  composto; não usa prefixo de nome nem DELETE/CASCADE de inventário inteiro.
+  Exclusão e checkpoint são atômicos. Erro SQL volta ao savepoint e recebe recuo,
+  sem desfazer trabalho ativo já aplicado. Manutenção/suspensão também param GC.
+- O checkpoint guarda o hash versionado da lista/ordem de tabelas e da política
+  de proteção canônica. Alterar esse contrato exige migração explícita do cursor;
+  o worker não reinterpreta um índice antigo sob uma lista nova.
+- Histórico/recibos de cópia nunca entram na lista de limpeza. Se o namespace
+  antigo for também o canônico, inbox, barreiras de pertencimento e flags de
+  leitura permanecem. Alvo ativo/alias/controle privado de outra execução são
+  recusados antes da exclusão. Retenção dos resultados de limpeza: vinte recentes.
+- Flags de promoção/reversão pertencem ao namespace lógico imutável, não à
+  geração física. Getter só lê; promoção/reversão continuam comandos validados,
+  sem alterações de autenticação ou decisões de transferência. `False` explícito
+  por entidade continua prevalecendo sobre `True` global.
+- A migração normaliza **uma vez** os flags efetivos de um namespace físico
+  experimental anterior, se existir, sem inventário/backlog. Reinstalar captura
+  ou migrar de novo não copia de volta flags antigos nem desfaz reversões.
+- Testes locais iniciais: **21/67,81s** de limpeza; **80/149,76s** com preparo/
+  migrações; **52/79,96s** de limpeza/flags/migrações, grupos sobrepostos e
+  revisões sucessivas. Seek PostgreSQL sobre 10 mil células derivadas + falha SQL:
+  **2/4,72s**, PK usada, sem Seq Scan/Sort/Aggregate. Nenhum ignorado, quatro
+  avisos existentes. Integração final ampliada é registrada separadamente.
+- Contratos finais após a proteção de versão da limpeza: **54/99,93s**, nenhum
+  ignorado, PostgreSQL habilitado; inclui os testes de flags/migração. Grupo
+  sobreposto aos anteriores, não somar.
+- Integração ampliada anterior ao fence adicional: **317/495,19s**, nenhum
+  ignorado, PostgreSQL habilitado, quatro avisos existentes. O grupo de 54 acima
+  cobre a alteração final do contrato do GC; regressão congelada completa segue
+  separada. Nenhuma operação na VM ou ativação de leitor por esta validação.
+- Ainda não há start/cutover público. Validação completa da candidata, troca
+  atômica/versão monotônica/resync e aceite operacional continuam pendentes.
 
 ### Preparação durável da geração substituta — schema 36
 
@@ -97,9 +137,9 @@ prioriza a outbox; a geração avança quando há espaço. O checkpoint de fonte
   já confirmado na unidade pode prosseguir. Diagnóstico contém só tipo/código,
   nunca SQL, nomes de objetos ou credenciais. Mudança incompatível do schema
   abandona a candidata, sem interromper o processamento ativo.
-- Ainda implementar cancelamento/GC completo dos namespaces, validação de
-  todos os leitores promovidos e troca atômica com flags preservadas/versão
-  monotônica e resync. Concluir esses passos antes de expor start/cutover.
+- Schema 37 acima complementa cancelamento/GC e flags lógicas. Falta validação
+  de todos os leitores promovidos e troca atômica/versão monotônica/resync;
+  concluir esses passos antes de expor start/cutover.
 - Validação: **113/144,24s** de preparo/contexto/captura/evidência/migrações/
   manutenção; depois **35/68,89s** com isolamento adicional de falhas no preparo,
   **2/5,69s** com erros SQL reais recuperados por savepoint no PostgreSQL, e
@@ -1091,6 +1131,10 @@ FastAPI preexistentes. É anterior ao journal de cópias/schema 35.
 Evidência de cópias, revisão congelada `9b80714`: **1193 aprovados, nenhum
 ignorado, 944,06s**, PostgreSQL/Chromium/100 mil habilitados, quatro avisos
 FastAPI preexistentes. Não inclui a preparação da candidata/schema 36.
+
+Preparação/espelhamento, revisão congelada `c6b0c36`: **1230 aprovados, nenhum
+ignorado, 1042,53s**, PostgreSQL/Chromium/100 mil habilitados, quatro avisos
+FastAPI preexistentes. Não cobre cancelamento/GC/flags do schema 37 posterior.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,

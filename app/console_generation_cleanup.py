@@ -1,0 +1,207 @@
+"""Bounded, restartable cleanup of an explicitly retired private namespace.
+
+Only the admitted consolidator owns execution. No prefix-based table discovery,
+cascades or original-domain writes are allowed. A cursor and each page of
+deletions commit together; capture/history identities are checked every unit.
+"""
+
+import json
+import hashlib
+
+from sqlalchemy import (Column, DateTime, Integer, MetaData, String, Table, Text,
+                        delete, select, tuple_, update)
+
+from app import console_generation_context as context
+
+metadata = MetaData()
+checkpoints = Table('console_generation_cleanup', metadata,
+    Column('execution_id', String(32), primary_key=True),
+    Column('namespace', String(64), nullable=False),
+    Column('purpose', String(16), nullable=False),
+    Column('state', String(16), nullable=False),
+    Column('table_index', Integer, nullable=False),
+    Column('cursor_json', Text, nullable=False),
+    Column('table_contract', String(64), nullable=False, default=lambda: TABLE_CONTRACT),
+    Column('not_before', DateTime(timezone=True), nullable=False),
+    Column('created_at', DateTime(timezone=True), nullable=False),
+    Column('updated_at', DateTime(timezone=True), nullable=False))
+
+# Deliberate allowlist, not "all console_* tables". Protected copy receipts,
+# transfer history and the root control/job tables are intentionally absent.
+TABLES = (
+    'console_read_snapshots', 'console_read_contributions', 'console_read_cells',
+    'console_read_source_history', 'console_read_bootstrap', 'console_read_routes',
+    'console_read_changes', 'console_inventory_members', 'console_inventory_live',
+    'console_inventory_generations', 'console_inventory_heads', 'console_inventory_bootstrap',
+    'console_read_facts', 'console_read_facts_bootstrap', 'console_read_panel_jobs',
+    'console_read_panel_bootstrap', 'console_read_scope_cursors', 'console_read_activation_sources',
+    'console_read_activation', 'console_queue_positions', 'console_membership_pending',
+    'console_membership_bootstrap', 'console_event_recovery_pending', 'console_event_recovery_jobs',
+)
+CANONICAL_PROTECTED = frozenset(('console_read_changes', 'console_read_routes',
+    'console_membership_pending', 'console_membership_bootstrap'))
+TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 1, 'tables': TABLES,
+    'protected': sorted(CANONICAL_PROTECTED)}, sort_keys=True).encode()).hexdigest()
+
+
+def _table(name):
+    from app import console_read_models as rm
+    if name not in TABLES:
+        raise ValueError('Unknown projection cleanup table')
+    for owner in (rm.metadata, rm.inventory.metadata, rm.facts.metadata, rm.scopes.metadata,
+                  rm.queue_index.metadata, rm.membership.metadata, rm.event_recovery.metadata):
+        if name in owner.tables:
+            return owner.tables[name]
+    raise RuntimeError('Missing cleanup table definition')
+
+
+def _safe(active, job, row):
+    if row['execution_id'] != job['execution_id']:
+        raise RuntimeError('Cleanup execution mismatch')
+    target, canonical = row['namespace'], active.get('capture_tenant_id') or active['tenant_id']
+    if not target or target == active['tenant_id']:
+        raise RuntimeError('Cannot clean the active projection namespace')
+    if row['purpose'] == 'CANCEL':
+        if (job['state'] != 'CANCELLING' or target != job['candidate_tenant']
+                or active['tenant_id'] != job['active_tenant'] or target == canonical):
+            raise RuntimeError('Invalid cancelled candidate cleanup target')
+    elif row['purpose'] == 'RETIRED':
+        if (job['state'] != 'COLLECTING' or target != job['active_tenant']
+                or active['tenant_id'] != job['candidate_tenant']):
+            raise RuntimeError('Invalid retired projection cleanup target')
+    else:
+        raise RuntimeError('Unknown cleanup purpose')
+
+
+def _private_owner(connection, row):
+    if row['purpose'] == 'CANCEL':
+        from app import console_read_models as rm
+        owner = connection.scalar(select(rm.control.c.tenant_id).where(rm.control.c.id == 2))
+        if owner is not None and owner != row['namespace']:
+            raise RuntimeError('Private control belongs to another namespace')
+
+
+def cancel(engine, execution_id):
+    """Record intent only; actual cleanup runs under the normal worker token."""
+    context.require_active()
+    from app import console_read_models as rm, console_generation_rebuild as rebuild
+    with engine.begin() as connection:
+        if not rm._lock(connection):
+            raise rm.ProjectionUnavailable('Consolidação ocupada; tente novamente.')
+        job = rebuild.current(connection)
+        if not job or job['execution_id'] != execution_id:
+            raise rm.ProjectionUnavailable('A execução de reconstrução mudou; atualize o estado.')
+        if job['state'] == 'CANCELLED':
+            return dict(job)
+        if job['state'] not in (*rebuild.MIRRORING, 'FAILED', 'CANCELLING'):
+            raise rm.ProjectionUnavailable('Essa geração não pode mais ser cancelada.')
+        active = rm.state(connection)
+        row = dict(execution_id=execution_id, namespace=job['candidate_tenant'], purpose='CANCEL')
+        _safe(active, {**job, 'state': 'CANCELLING'}, row)
+        _private_owner(connection, row)
+        if job['state'] != 'CANCELLING':
+            connection.execute(checkpoints.insert().values(**row, state='PENDING', table_index=0,
+                cursor_json='[]', not_before=rm.now(), created_at=rm.now(), updated_at=rm.now()))
+            connection.execute(update(rebuild.jobs).where(rebuild.jobs.c.id == 1).values(
+                state='CANCELLING', candidate_retry_at=None, candidate_failures=0, updated_at=rm.now()))
+        return dict(rebuild.current(connection))
+
+
+def _page(connection, table, namespace, cursor, limit):
+    """Seek along the namespace PK, including all composite key components."""
+    if not table.primary_key.columns or next(iter(table.primary_key)).name != 'tenant_id':
+        raise RuntimeError('Cleanup requires a namespace-prefixed primary key')
+    keys = [column for column in table.primary_key if column.name != 'tenant_id']
+    if not isinstance(cursor, list) or (cursor and len(cursor) != len(keys)):
+        raise RuntimeError('Invalid cleanup cursor')
+    query = select(*keys if keys else [table.c.tenant_id]).where(table.c.tenant_id == namespace)
+    if cursor:
+        query = query.where(tuple_(*keys) > tuple_(*cursor))
+    page = list(connection.execute(query.order_by(*keys).limit(limit)))
+    if page:
+        condition = table.c.tenant_id == namespace
+        if keys:
+            condition = condition & tuple_(*keys).in_(page)
+        connection.execute(delete(table).where(condition))
+    return page, list(page[-1]) if page and keys else []
+
+
+def _pins(connection, job, cursor, limit):
+    from app import console_generation_rebuild as rebuild
+    if not isinstance(cursor, list) or len(cursor) > 1:
+        raise RuntimeError('Invalid pin cleanup cursor')
+    query = select(rebuild.pins.c.source_id).where(rebuild.pins.c.execution_id == job['execution_id'])
+    if cursor:
+        query = query.where(rebuild.pins.c.source_id > cursor[0])
+    ids = list(connection.scalars(query.order_by(rebuild.pins.c.source_id).limit(limit)))
+    if ids:
+        connection.execute(delete(rebuild.pins).where(rebuild.pins.c.execution_id == job['execution_id'],
+            rebuild.pins.c.source_id.in_(ids)))
+    return ids, ids[-1:]
+
+
+def advance(connection, active, job, limit):
+    context.require_active()
+    if not 1 <= limit <= 1000:
+        raise ValueError('Invalid projection cleanup budget')
+    from app import console_read_models as rm, console_generation_rebuild as rebuild
+    from app.console_read_facts import timestamp
+    row = connection.execute(select(checkpoints).where(
+        checkpoints.c.execution_id == job['execution_id'])).mappings().one()
+    _safe(active, job, row)
+    _private_owner(connection, row)
+    if row['table_contract'] != TABLE_CONTRACT:
+        raise RuntimeError('Cleanup table contract changed; explicit checkpoint migration required')
+    if row['state'] == 'DONE' or timestamp(row['not_before']) > rm.now():
+        return 0
+    index = row['table_index']
+    if not 0 <= index <= len(TABLES)+1:
+        raise RuntimeError('Invalid cleanup checkpoint')
+    cursor = json.loads(row['cursor_json'])
+    next_index, next_cursor, used = index, [], 1
+    if index < len(TABLES):
+        name = TABLES[index]
+        canonical = active.get('capture_tenant_id') or active['tenant_id']
+        if row['namespace'] == canonical and name in CANONICAL_PROTECTED:
+            next_index += 1
+        else:
+            page, next_cursor = _page(connection, _table(name), row['namespace'], cursor, limit)
+            used = max(1, len(page))
+            next_index += len(page) < limit
+    elif index == len(TABLES):
+        page, next_cursor = _pins(connection, job, cursor, limit)
+        used = max(1, len(page))
+        next_index += len(page) < limit
+    else:
+        if row['purpose'] == 'CANCEL':
+            # Only the fixed private slot, never root id=1, may be removed.
+            connection.execute(delete(rm.control).where(rm.control.c.id == 2,
+                rm.control.c.tenant_id == row['namespace']))
+        connection.execute(update(rebuild.jobs).where(rebuild.jobs.c.id == 1).values(
+            state='CANCELLED' if row['purpose'] == 'CANCEL' else 'SUCCEEDED',
+            candidate_retry_at=None, candidate_failures=0, error_code=None, updated_at=rm.now()))
+        connection.execute(update(checkpoints).where(checkpoints.c.execution_id == job['execution_id'])
+            .values(state='DONE', updated_at=rm.now()))
+        # Keep at most twenty recent cleanup outcomes, without a global COUNT.
+        excess = list(connection.scalars(select(checkpoints.c.execution_id).where(checkpoints.c.state == 'DONE')
+            .order_by(checkpoints.c.updated_at.desc(), checkpoints.c.execution_id).limit(21)))
+        if len(excess) > 20:
+            connection.execute(delete(checkpoints).where(checkpoints.c.execution_id == excess[-1]))
+        return 1
+    connection.execute(update(checkpoints).where(checkpoints.c.execution_id == job['execution_id']).values(
+        state='WORKING', table_index=next_index, cursor_json=rm.dumps(next_cursor) if next_index == index else '[]',
+        updated_at=rm.now()))
+    return used
+
+
+def finished(connection, execution_id):
+    return connection.scalar(select(checkpoints.c.state).where(
+        checkpoints.c.execution_id == execution_id)) == 'DONE'
+
+
+def ready(connection, execution_id):
+    from app import console_read_models as rm
+    from app.console_read_facts import timestamp
+    row = connection.execute(select(checkpoints.c.state, checkpoints.c.not_before).where(
+        checkpoints.c.execution_id == execution_id)).first()
+    return row is None or (row.state != 'DONE' and timestamp(row.not_before) <= rm.now())

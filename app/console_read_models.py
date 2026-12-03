@@ -231,6 +231,8 @@ def install(connection, *, entities=None):
     event_recovery.metadata.create_all(connection)
     transfer_evidence.metadata.create_all(connection)
     generation_rebuild.metadata.create_all(connection)
+    from app import console_generation_cleanup
+    console_generation_cleanup.metadata.create_all(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
         "(id,tenant_id,capture_tenant_id,capture_enabled,baseline_complete,state,generation,version,updated_at,consecutive_failures) "
@@ -1123,7 +1125,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                                              or panels.pending(connection, current["tenant_id"])
                                              or not membership.ready(connection, current["tenant_id"])
                                              or not transfer_evidence.ready(connection, current)
-                                             or generation_rebuild.preparing(connection, current)
+                                             or generation_rebuild.work(connection, current)
                                              or event_recovery.pending(connection, current["tenant_id"])
                                              or queue_index.oldest_due(connection, current["tenant_id"], now()) is not None)) else 0
         selected = capture_namespace.fetch(connection, current, batch_size-reserve)
@@ -1174,7 +1176,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             inventory_processed += imported
             remaining -= imported
             if remaining > 0:
-                prepared = generation_rebuild.advance_preparation(connection, current, max(1, remaining//4)) if generation_context.slot() == 1 else 0
+                prepared = generation_rebuild.advance_background(connection, current, max(1, remaining//4)) if generation_context.slot() == 1 else 0
                 inventory_processed += prepared
                 remaining -= prepared
             if remaining > 0 and next_state == "SHADOW" and not membership.ready(connection, current["tenant_id"]):
@@ -1352,7 +1354,7 @@ def status_report(connection):
     jobs = list(connection.execute(select(bootstrap).where(
         bootstrap.c.tenant_id == tenant).order_by(bootstrap.c.entity_type).limit(65)).mappings())
     readers = list(connection.execute(select(routes).where(
-        routes.c.tenant_id == tenant).order_by(routes.c.route, routes.c.scope_id).limit(51)).mappings())
+        routes.c.tenant_id == route_owner(current)).order_by(routes.c.route, routes.c.scope_id).limit(51)).mappings())
     inventories = list(connection.execute(select(inventory.heads).where(
         inventory.heads.c.tenant_id == tenant).order_by(inventory.heads.c.source_id).limit(21)).mappings())
     inventory_checkpoint = connection.execute(select(inventory.checkpoint).where(
@@ -1391,6 +1393,35 @@ class ProjectionUnavailable(RuntimeError):
     pass
 
 
+def route_owner(current):
+    """Rollout/rollback flags belong to the stable logical capture namespace."""
+    return current.get('capture_tenant_id') or current['tenant_id']
+
+
+def _migrate_route_owner_v37(connection):
+    """One-time migration, not install/GET: preserve the old effective flags.
+
+    Before v37 the physical namespace was authoritative. If an experimental
+    replacement exists, replace stale logical flags with that effective set.
+    The migration journal ensures this never runs after a supported cutover.
+    """
+    generation_context.require_active()
+    current = connection.execute(select(control).where(control.c.id == 1)).mappings().first()
+    if not current or route_owner(current) == current['tenant_id']:
+        return
+    if connection.dialect.name == 'postgresql':
+        connection.execute(text("SET LOCAL lock_timeout='1s'"))
+        connection.execute(text("SET LOCAL statement_timeout='3s'"))
+        connection.execute(text('LOCK TABLE console_read_routes IN SHARE ROW EXCLUSIVE MODE'))
+    canonical = route_owner(current)
+    connection.execute(delete(routes).where(routes.c.tenant_id == canonical))
+    connection.execute(text('INSERT INTO console_read_routes '
+        '(tenant_id,route,scope_id,enabled,verified_version,verified_at) '
+        'SELECT :canonical,route,scope_id,enabled,verified_version,verified_at '
+        'FROM console_read_routes WHERE tenant_id=:physical'),
+        {'canonical': canonical, 'physical': current['tenant_id']})
+
+
 def route_enabled(connection, route, identity, *, fallback_global=False):
     # A route is switched only by an explicit, validated administrative action.
     # Missing payloads do not silently change the reader back to legacy SQL.
@@ -1398,7 +1429,7 @@ def route_enabled(connection, route, identity, *, fallback_global=False):
     if not current:
         return False
     query = select(routes.c.enabled).where(
-        routes.c.tenant_id == current["tenant_id"], routes.c.route == route,
+        routes.c.tenant_id == route_owner(current), routes.c.route == route,
         routes.c.scope_id.in_([identity, 0]) if fallback_global else routes.c.scope_id == identity)
     # An explicit per-entity False is an operational rollback, and must win
     # over a global True if global rollout is later enabled.
@@ -1478,7 +1509,7 @@ def promote_executive(engine, project_id):
             raise ProjectionUnavailable("Divergência entre projeção e referência; leitura não promovida.")
         if not result["complete"]:
             raise ProjectionUnavailable("Piloto exige inventários completos; não promover dados parciais/desconhecidos.")
-        values = dict(tenant_id=current["tenant_id"], route="executive", scope_id=project_id,
+        values = dict(tenant_id=route_owner(current), route="executive", scope_id=project_id,
                       enabled=True, verified_version=result["version"], verified_at=now())
         _upsert(connection, routes, values, ("tenant_id", "route", "scope_id"),
                 ("enabled", "verified_version", "verified_at"))
@@ -1515,6 +1546,6 @@ def demote_executive(engine, project_id):
     with engine.begin() as connection:
         current = state(connection)
         connection.execute(update(routes).where(
-            routes.c.tenant_id == current["tenant_id"], routes.c.route == "executive",
+            routes.c.tenant_id == route_owner(current), routes.c.route == "executive",
             routes.c.scope_id == project_id).values(enabled=False))
         return {"project_id": project_id, "enabled": False}

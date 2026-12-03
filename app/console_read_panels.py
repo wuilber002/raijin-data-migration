@@ -543,7 +543,7 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False):
         if not models._lock(connection):
             raise models.ProjectionUnavailable("Aguarde a transação atual do consolidador.")
         control = models.state(connection)
-        predicate = and_(models.routes.c.tenant_id == control["tenant_id"],
+        predicate = and_(models.routes.c.tenant_id == models.route_owner(control),
             models.routes.c.route == family, models.routes.c.scope_id == identity)
         if demote:
             connection.execute(update(models.routes).where(predicate).values(enabled=False))
@@ -583,7 +583,7 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False):
         if promote:
             if not matches:
                 raise models.ProjectionUnavailable("Divergência de contrato; leitura não promovida.")
-            models._upsert(connection, models.routes, dict(tenant_id=control["tenant_id"], route=family,
+            models._upsert(connection, models.routes, dict(tenant_id=models.route_owner(control), route=family,
                 scope_id=identity, enabled=True, verified_version=info["version"], verified_at=models.now()),
                 ("tenant_id", "route", "scope_id"), ("enabled", "verified_version", "verified_at"))
         return {"family": family, "scope_id": identity, "matches": matches,

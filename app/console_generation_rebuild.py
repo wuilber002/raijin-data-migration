@@ -58,6 +58,23 @@ def preparing(connection, active):
     return row if row and row['active_tenant'] == active['tenant_id'] and row['state'] in MIRRORING else None
 
 
+def work(connection, active):
+    row = current(connection)
+    if not row:
+        return None
+    if row['state'] == 'COLLECTING':
+        owned = row['candidate_tenant'] == active['tenant_id']
+    else:
+        owned = row['active_tenant'] == active['tenant_id']
+    if not owned or row['state'] not in (*MIRRORING, 'CANCELLING', 'COLLECTING'):
+        return None
+    if row['state'] in ('CANCELLING', 'COLLECTING'):
+        from app import console_generation_cleanup as cleanup
+        if not cleanup.ready(connection, row['execution_id']):
+            return None
+    return row
+
+
 def require_idle(connection):
     from app import console_read_models as rm
     row = current(connection)
@@ -81,9 +98,13 @@ def request(engine):
         if not evidence.ready(connection, active):
             raise rm.ProjectionUnavailable('Aguarde a preservação do histórico de transferências.')
         old = current(connection)
-        if old or connection.execute(select(rm.control.c.id).where(rm.control.c.id == 2)).first():
+        from app import console_generation_cleanup as cleanup
+        reusable = old and old['state'] in ('CANCELLED', 'SUCCEEDED') and cleanup.finished(connection, old['execution_id'])
+        if (old and not reusable) or connection.execute(select(rm.control.c.id).where(rm.control.c.id == 2)).first():
             # A terminal job will also need bounded GC before its slot is reusable.
             raise rm.ProjectionUnavailable('Já existe uma reconstrução ou limpeza pendente.')
+        if reusable:
+            connection.execute(jobs.delete().where(jobs.c.id == 1))
         tenant = 'generation-'+uuid.uuid4().hex
         candidate = {**active, 'id': 2, 'tenant_id': tenant, 'generation': uuid.uuid4().hex,
             'state': 'BUILDING', 'baseline_complete': False, 'version': 0,
@@ -255,13 +276,37 @@ def advance_preparation(connection, active, limit):
         return limit  # Charge the failed attempt without rolling back active work.
 
 
+def advance_background(connection, active, limit):
+    context.require_active()
+    if not 1 <= limit <= 1000:
+        raise ValueError('Invalid rebuild background budget')
+    row = work(connection, active)
+    if not row or row['state'] not in ('CANCELLING', 'COLLECTING'):
+        return advance_preparation(connection, active, limit)
+    from app import console_read_models as rm, console_generation_cleanup as cleanup
+    from app.console_read_facts import timestamp
+    if row['candidate_retry_at'] and timestamp(row['candidate_retry_at']) > rm.now():
+        return 0
+    try:
+        with connection.begin_nested():
+            used = cleanup.advance(connection, active, row, limit)
+        if used:
+            connection.execute(update(jobs).where(jobs.c.id == 1).values(
+                candidate_failures=0, candidate_retry_at=None, error_code=None))
+        return used
+    except Exception as error:
+        _candidate_fault(connection, row, error)
+        return limit
+
+
 def _candidate_fault(connection, row, error):
     from app import console_read_models as rm
     code = type(error).__name__[:80]
     connection.execute(update(jobs).where(jobs.c.id == 1).values(
         candidate_failures=jobs.c.candidate_failures+1, error_code=code,
         candidate_retry_at=rm.now()+timedelta(seconds=min(60, 5*2**min(4, row['candidate_failures'])))))
-    connection.execute(update(rm.control).where(rm.control.c.id == 2).values(
+    connection.execute(update(rm.control).where(rm.control.c.id == 2,
+        rm.control.c.tenant_id == row['candidate_tenant']).values(
         last_error_code=code, last_error_at=rm.now(),
         consecutive_failures=rm.control.c.consecutive_failures+1))
 
@@ -286,10 +331,10 @@ def consume_lanes(connection, active, limit, seconds, started, run):
     """
     from app import console_read_models as rm
     from app.console_read_facts import timestamp
-    row = preparing(connection, active)
+    row = work(connection, active)
     if not row:
         return None
-    if not _compatible(connection, row, active):
+    if row['state'] not in ('CANCELLING', 'COLLECTING') and not _compatible(connection, row, active):
         # Active service remains available; never run an incompatible candidate.
         return None
     if row['candidate_retry_at'] and timestamp(row['candidate_retry_at']) > rm.now():
@@ -297,10 +342,10 @@ def consume_lanes(connection, active, limit, seconds, started, run):
     turn = row['scheduling_turn']
     connection.execute(update(jobs).where(jobs.c.id == 1).values(scheduling_turn=turn+1))
     reserved = max(1, limit//4)
-    if row['state'] in ('COHORT', 'PINNING', 'COPYING'):
+    if row['state'] in ('COHORT', 'PINNING', 'COPYING', 'CANCELLING', 'COLLECTING'):
         if turn % 4 != 3:
             return None  # Ordinary active work also advances prep from its spare budget.
-        prepared = advance_preparation(connection, active, reserved)
+        prepared = advance_background(connection, active, reserved)
         value = (run(limit-prepared) if limit > prepared and time.monotonic()-started < seconds else
             {'state': active['state'], 'processed': 0, 'version': active['version']})
         return {**value, 'inventory_processed': value.get('inventory_processed', 0)+prepared,

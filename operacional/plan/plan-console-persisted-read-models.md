@@ -273,7 +273,7 @@ na VM são estados diferentes e devem constar no registro de execução.
 - [x] Persistir totais/tier/identidade e última transferência necessários ao contrato executivo, sem duplicar fonte de verdade: totais/identidade e pertencimento de geração implementados; schema 35 registra evidência transitória de cópia na transação produtora e retém máximo histórico por source. Validação local abaixo; sem promoção ou aceite da VM implícitos.
 - [x] Implementar orçamento de execução, concorrência limitada e observabilidade: lote padrão 200, um consumidor, timeout SQL/lock, erro sanitizado e suspensão/retomada; medição de interferência real ainda F2/R03.
 - [x] Integrar o consolidador ao protocolo de manutenção já aceito, com reconhecimento de repouso/checkpoint e sem worker escritor fora da barreira: token console-consolidator e join antes de shutdown; validação local, aceite na VM pendente.
-- [ ] Implementar carga inicial/reconstrução em lotes com retomada e cancelamento seguro: geração gerencial de source/projeto e preparação/espelhamento da candidata implementados localmente; cancelamento/GC completo, validação e troca integral ainda pendentes.
+- [ ] Implementar carga inicial/reconstrução em lotes com retomada e cancelamento seguro: geração gerencial, preparação/espelhamento e cancelamento/GC da candidata implementados localmente; validação e troca integral ainda pendentes.
 - [ ] Validar consistência com operações concorrentes e falha em cada fronteira: pertencimento/publicação gerencial com testes locais; expandir aos demais consumidores e à carga representativa.
 - [ ] Aprovar R03 antes de backfill em produção.
 
@@ -1126,3 +1126,37 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   flags administrativas e validação completa/promoção atômica monotônica. Não
   há CLI/API de start/cutover e F1 não está fechado. Consumidores restantes,
   F2–F5 e aceite operacional permanecem no escopo integral; automação não iniciou.
+
+### Continuação F1 — cancelamento/GC e flags lógicas (schema 37)
+
+- Intenção de cancelar usa execução exata, para não atingir uma candidata mais
+  nova. Espelhamento para, origem/ativo continuam. Limpeza por lista explícita de
+  tabelas e PK composta, checkpoint/exclusão atômicos; volta ao mesmo ponto após
+  falha. Nenhum DELETE de objetos/fila/histórico protegido ou cascade.
+- Alvo ativo, alias canônico indevido e controle privado de outra geração são
+  rejeitados. Ao coletar um namespace canônico aposentado, preserva inbox,
+  barreiras e flags; teste sintético prova consumo posterior do commit preservado.
+  Esse ensaio de GC não é prova de um cutover real ainda inexistente.
+- GC compartilha orçamento/token/lock, recuo e pausa de manutenção. Reutiliza
+  slot só depois de terminar; mantém vinte resultados pequenos. Não executa
+  carga/limpeza por GET nem no startup. Erro privado não descarta commit ativo.
+- Checkpoint inclui hash versionado da lista/ordem e da proteção de tabelas.
+  Upgrade que alterar o contrato deve migrar o cursor explicitamente; contrato
+  desconhecido recusa exclusões e preserva o ponto de retomada.
+- Promoção/reversão fica no namespace lógico estável. Migração normaliza uma
+  vez flags físicos legados; reinstall/GET não normalizam nem desfazem `False`
+  explícito. Comandos de execução e autenticação continuam autoritativos.
+- Evidência inicial de limpeza **21/67,81s**; contratos com preparo/migração
+  **80/149,76s**; limpeza/flags/migração **52/79,96s**. Seek real PostgreSQL em
+  10 mil células + erro SQL/savepoint **2/4,72s**, nenhum ignorado, quatro avisos
+  FastAPI existentes. Grupos sobrepostos. Corrigidas expectativas de teste para
+  OFFSET 0 do SQLite e escopo da reversão; rodadas com falha não contam como verdes.
+- Integração ampliada passou em **317/495,19s**, nenhum ignorado, PostgreSQL
+  habilitado; anterior ao fence adicional do GC coberto pelo grupo de 54 abaixo.
+  Não é uma regressão congelada completa nem aceite F5. Ainda implementar validação completa,
+  promoção atômica e resync antes de expor start/cutover. F1 e plano inteiro
+  continuam abertos; consumidores restantes/F2–F5 e automação posterior mantidos.
+- Contratos finais com o fence de versão do GC: **54/99,93s**, nenhum ignorado,
+  PostgreSQL habilitado, quatro avisos preexistentes; grupo sobreposto. Regressão
+  congelada **anterior**, `c6b0c36`/schema 36: **1230/1042,53s**, nenhum
+  ignorado, PostgreSQL/Chromium/100 mil habilitados. Não atribuir ao schema 37.
