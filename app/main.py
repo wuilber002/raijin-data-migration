@@ -42,6 +42,7 @@ from qrcode.image.svg import SvgPathImage
 from pathlib import Path
 from app.read_pressure import BoundedReadCache, ReadSaturated
 from app import maintenance, console_read_models, console_read_panels
+from app import cost_quantities
 from app.maintenance_routes import MaintenanceRoute
 from app.aws_call_audit import audited_session
 from cryptography.fernet import Fernet, InvalidToken
@@ -5199,18 +5200,17 @@ def wave_cost_estimate(session: Session, wave: Wave) -> dict:
     settings = runtime_settings(session)
     objects = list(session.scalars(select(ObjectRecord).where(ObjectRecord.wave_id == wave.id)))
     source_objects = session.scalar(select(func.count(ObjectRecord.id)).where(ObjectRecord.source_id == source.id)) or 0
-    total_bytes = sum(int(obj.size_bytes or 0) for obj in objects)
+    quantities, observed_temp_gib_months = cost_quantities.from_objects(
+        objects, settings.multipart_part_size_mib, utcnow(), object_requires_restore)
+    object_count = int(quantities.get('objects', 0))
+    archive_objects = int(quantities.get('archive_objects', 0))
+    total_bytes = int(quantities.get('bytes', 0))
     total_gib = total_bytes / 1024**3
-    archived = [obj for obj in objects if object_requires_restore(obj)]
-    glacier_gib = sum(obj.size_bytes for obj in archived if (obj.storage_class or "").upper() == "GLACIER") / 1024**3
-    deep_gib = sum(obj.size_bytes for obj in archived if (obj.storage_class or "").upper() == "DEEP_ARCHIVE") / 1024**3
-    unpriced_archive_gib = sum(obj.size_bytes for obj in archived if (obj.storage_class or "").upper() not in {"GLACIER", "DEEP_ARCHIVE"}) / 1024**3
-    part_bytes = max(16 * 1024**2, int(settings.multipart_part_size_mib) * 1024**2)
-    oci_put_operations = 0
-    for obj in objects:
-        effective_part = max(part_bytes, math.ceil(int(obj.size_bytes or 0) / 10000))
-        oci_put_operations += 1 if obj.size_bytes <= 16 * 1024**2 else math.ceil(obj.size_bytes / effective_part) + 2
-    wave_pages = math.ceil(len(objects) / 1000) if objects else 0
+    glacier_gib = quantities.get('glacier_bytes', 0) / 1024**3
+    deep_gib = quantities.get('deep_archive_bytes', 0) / 1024**3
+    unpriced_archive_gib = quantities.get('unpriced_archive_bytes', 0) / 1024**3
+    oci_put_operations = int(quantities.get('oci_write_operations', 0))
+    wave_pages = (object_count+999)//1000
     components: list[dict] = []
     missing: list[str] = []
     missing_by_category: dict[str, list[str]] = {"one_time": [], "recurring": [], "optional": []}
@@ -5235,21 +5235,21 @@ def wave_cost_estimate(session: Session, wave: Wave) -> dict:
             entry["cost"] = round((quantity / divisor) * float(rate), 6)
         components.append(entry)
 
-    if archived:
+    if archive_objects:
         add("batch_job", "S3 Batch Operations job", 1, "job", "aws_batch_job_usd")
-        add("batch_objects", "S3 Batch Operations object tasks", len(archived), "objects", "aws_batch_object_usd_per_1000", 1000)
+        add("batch_objects", "S3 Batch Operations object tasks", archive_objects, "objects", "aws_batch_object_usd_per_1000", 1000)
         add("manifest_put", "S3 manifest write", 1, "requests", "aws_s3_put_list_usd_per_1000", 1000)
         poll_cycles = pricing.expected_restore_poll_cycles if pricing is not None else 24
-        add("restore_polling", "S3 restore availability checks (HeadObject)", len(archived) * poll_cycles, "requests", "aws_s3_get_usd_per_1000", 1000)
+        add("restore_polling", "S3 restore availability checks (HeadObject)", archive_objects * poll_cycles, "requests", "aws_s3_get_usd_per_1000", 1000)
         add("restore_temp", "Temporary S3 Standard restored copy", (glacier_gib + deep_gib) * wave.restore_days / 30, "GiB-month", "aws_restore_temp_standard_usd_per_gib_month")
         retrieval_field = "aws_glacier_bulk_retrieval_usd_per_gib" if wave.restore_tier == "BULK" else "aws_glacier_standard_retrieval_usd_per_gib"
         add("glacier_retrieval", f"S3 Glacier {wave.restore_tier} retrieval", glacier_gib, "GiB", retrieval_field)
         retrieval_field = "aws_deep_archive_bulk_retrieval_usd_per_gib" if wave.restore_tier == "BULK" else "aws_deep_archive_standard_retrieval_usd_per_gib"
         add("deep_archive_retrieval", f"S3 Deep Archive {wave.restore_tier} retrieval", deep_gib, "GiB", retrieval_field)
     add("discovery", "Allocated S3 discovery ListObjectsV2 pages", wave_pages, "requests", "aws_s3_put_list_usd_per_1000", 1000)
-    add("source_reads", "S3 object reads during transfer", len(objects), "requests", "aws_s3_get_usd_per_1000", 1000)
+    add("source_reads", "S3 object reads during transfer", object_count, "requests", "aws_s3_get_usd_per_1000", 1000)
     if settings.preserve_s3_tags:
-        add("tag_reads", "S3 object-tag reads", len(objects), "requests", "aws_s3_get_usd_per_1000", 1000)
+        add("tag_reads", "S3 object-tag reads", object_count, "requests", "aws_s3_get_usd_per_1000", 1000)
     connection_allows_aws_transfer_out = pricing.include_aws_transfer_out if pricing is not None else True
     include_aws_transfer_out = settings.cost_include_aws_transfer_out and connection_allows_aws_transfer_out
     include_oci_costs = pricing.include_oci_costs if pricing is not None else False
@@ -5258,7 +5258,7 @@ def wave_cost_estimate(session: Session, wave: Wave) -> dict:
     if include_oci_costs:
         add("oci_writes", "OCI Object Storage write operations", oci_put_operations, "operations", "oci_put_usd_per_10000", 10000)
         add("oci_storage", "OCI destination storage (one month)", total_gib, "GiB-month", "oci_storage_usd_per_gib_month", category="recurring")
-        add("deep_audit", "Optional deep SHA-256 audit OCI reads", len(objects), "operations", "oci_get_usd_per_10000", 10000, category="optional")
+        add("deep_audit", "Optional deep SHA-256 audit OCI reads", object_count, "operations", "oci_get_usd_per_10000", 10000, category="optional")
     one_time = [item["cost"] for item in components if item["category"] == "one_time"]
     recurring = [item["cost"] for item in components if item["category"] == "recurring"]
     optional = [item["cost"] for item in components if item["category"] == "optional"]
@@ -5270,24 +5270,8 @@ def wave_cost_estimate(session: Session, wave: Wave) -> dict:
     # Standard copy for the time it remains restored; using transfer timestamps
     # here makes the operational report auditable without pretending it is an
     # invoice (AWS billing granularity and account agreements still apply).
-    observed_temp_gib_months = 0.0
-    observed_temp_objects = 0
-    observed_temp_in_progress = 0
-    now = utcnow()
-    for obj in archived:
-        restored_at = obj.restored_at
-        if restored_at is None:
-            continue
-        if restored_at.tzinfo is None:
-            restored_at = restored_at.replace(tzinfo=timezone.utc)
-        end_at = obj.transferred_at or obj.restore_expires_at or now
-        if end_at.tzinfo is None:
-            end_at = end_at.replace(tzinfo=timezone.utc)
-        if obj.transferred_at is None and obj.restore_expires_at is None:
-            observed_temp_in_progress += 1
-        observed_temp_objects += 1
-        elapsed_seconds = max(0.0, (end_at - restored_at).total_seconds())
-        observed_temp_gib_months += (int(obj.size_bytes or 0) / 1024**3) * elapsed_seconds / (30 * 24 * 3600)
+    observed_temp_objects = int(quantities.get('observed_objects', 0))
+    observed_temp_in_progress = int(quantities.get('in_progress_objects', 0))
     observed_temp_rate = (
         getattr(pricing, "aws_restore_temp_standard_usd_per_gib_month")
         if pricing is not None else None
@@ -5310,7 +5294,7 @@ def wave_cost_estimate(session: Session, wave: Wave) -> dict:
             "total_completeness": {"one_time": not missing_by_category["one_time"] and not unpriced_archive_gib,
                                    "recurring_monthly": not missing_by_category["recurring"],
                                    "optional_deep_audit": not missing_by_category["optional"]},
-            "quantities": {"objects": len(objects), "archive_objects": len(archived), "bytes": total_bytes,
+            "quantities": {"objects": object_count, "archive_objects": archive_objects, "bytes": total_bytes,
                            "source_inventory_objects": int(source_objects), "multipart_part_mib": settings.multipart_part_size_mib,
                            "estimated_poll_cycles": pricing.expected_restore_poll_cycles if pricing is not None else 24,
                            "oci_write_operations": oci_put_operations},
@@ -5320,7 +5304,7 @@ def wave_cost_estimate(session: Session, wave: Wave) -> dict:
                 "gib_months": round(observed_temp_gib_months, 9),
                 "rate": observed_temp_rate,
                 "cost": observed_temp_cost,
-                "complete": observed_temp_objects == len(archived) and not observed_temp_in_progress,
+                "complete": observed_temp_objects == archive_objects and not observed_temp_in_progress,
                 "note": "Valor observado até a transferência, expiração conhecida ou o instante atual; não substitui a estimativa de retenção solicitada.",
             },
             "components": components}

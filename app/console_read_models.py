@@ -42,6 +42,7 @@ from app import console_generation_context as generation_context
 from app import console_capture_namespace as capture_namespace
 from app import console_transfer_evidence as transfer_evidence
 from app import console_generation_rebuild as generation_rebuild
+from app import cost_quantities
 
 
 LOCK_ID = 818001605
@@ -593,6 +594,7 @@ def _encode_payload(entity_type, row):
         result.update(object_statistics.encode(row))
         result.update(activity_statistics.encode(row, now()))
         result.update(restore_risk.encode(row))
+        result.update(cost_quantities.encode_legacy_timing(row))
         # Hash revision evidence; never duplicate object names, ETags or routes
         # into projection membership. Object ID alone cannot detect an in-place
         # rediscovery update of a not-yet-assigned revision.

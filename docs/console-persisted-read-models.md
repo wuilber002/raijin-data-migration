@@ -74,6 +74,28 @@ unitário prioriza a outbox e a geração por source avança quando há espaço.
 
 ## Contratos e invariantes já implementados
 
+### Quantidades compartilhadas de custo — frente F4 em andamento
+
+- Núcleo matemático comum entre referência atual e futuro produtor persistido:
+  bytes/contagens exatos, multipart inteiro e momentos byte×microssegundo.
+  Preços e política de restore/retenção permanecem os mesmos. Datas de fim
+  mantêm precedência transferência→expiração conhecida→instante observado.
+- Intervalos fechados negativos são limitados por objeto. Intervalos abertos
+  usam coeficientes com prova do maior início ativo; relógio recuado e coeficientes
+  inválidos são recusados até reconciliação, não escondidos por clamp agregado.
+- Payload aplicado reutiliza timestamps ISO precisos. Apenas objetos legados
+  restaurados sem pedido recebem hint próprio; não altera disponibilidade
+  operacional nem armazena chaves/credenciais no hint. Coluna/evidência faltante
+  ou inválida pede upgrade de custo, nunca uma data adivinhada.
+- Comparação independente com fórmulas anteriores: **21/5,14s**; integração
+  antes dos hints **344/71,26s**, depois **375/72,16s**; PostgreSQL/captura/
+  histórico/inventário/preços **56/98,37s**; contratos finais **20/5,04s**.
+  Nenhum ignorado, quatro avisos existentes; grupos sobrepostos/sucessivos.
+- **Não é a migração completa de custos:** GETs atuais ainda usam a referência
+  legada; produtor durável, parâmetros versionados, clocks, publicação e leitores
+  serão ligados nesta frente. Este estágio ainda não remove o cálculo legado
+  das requisições; o GET não inicia bootstrap, enriquecimento ou processo extra.
+
 ### Troca explícita de geração — sobre schema 38
 
 - `start-rebuild`, `cancel-rebuild` e `promote-rebuild` são comandos CLI
@@ -1282,6 +1304,10 @@ posterior. Nenhum desses ensaios locais substitui o aceite operacional.
 Validação retomável, revisão congelada `e278fd7`: **1320 aprovados, nenhum
 ignorado, 1260,36s**, PostgreSQL/Chromium/100 mil habilitados, quatro avisos
 FastAPI existentes. Não cobre a troca explícita de geração/CLI posterior.
+
+Troca explícita/CLI, revisão congelada `6bc1a4d`: **1386 aprovados, nenhum
+ignorado, 1426,61s**, PostgreSQL/Chromium/100 mil habilitados e quatro avisos
+FastAPI existentes. Não cobre a extração posterior do núcleo de quantidades.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,

@@ -457,18 +457,18 @@ Questões restantes / próxima revisão:
   frente atual e bloqueios. Separar implementação local, publicação e aceite
   operacional; não apresentar conclusão parcial como prontidão da VM.
 - Percentual é estimativa técnica do escopo inteiro, não razão de testes verdes
-  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 61%** do primeiro
+  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 63%** do primeiro
   plano; automação CSV/PAR ainda não iniciada. Sem prazo confiável, informar a
   incerteza explicitamente em vez de inventar um horário.
 - Conferir o tempo acumulado da tarefa interna durante a execução e ao retomar
-  contexto. Referência do último informe: `timeUsedSeconds=33065`, observado
-  em `2026-12-03T00:26:11Z`; próximo checkpoint em aproximadamente `38465`
-  segundos acumulados. Tempo restante comunicado: **10–16 horas de trabalho local,
+  contexto. Referência do último informe: `timeUsedSeconds=38593`, observado
+  em `2026-12-03T01:59:53Z`; próximo checkpoint em aproximadamente `43993`
+  segundos acumulados. Tempo restante comunicado: **9–15 horas de trabalho local,
   baixa confiança**, sem incluir espera por janela/aceite da VM. Relatórios,
   custos, exportações grandes e reconstrução integral concentram a incerteza.
   Evidência transitória de cópia, captura estável, preparo/espelhamento,
-  orçamento compartilhado, cancelamento/GC e flags lógicas avançaram; validação/
-  cutover e consumidores restantes ainda concentram a incerteza.
+  orçamento compartilhado, cancelamento/GC, flags, validação/cutover e CLI
+  avançaram; custos e consumidores restantes ainda concentram a incerteza.
   Atualizar a referência após enviar cada resumo.
 - Nenhum agendamento externo foi criado: a sessão não oferece a ferramenta
   nativa de automações. A cadência vale enquanto a tarefa estiver executando,
@@ -1246,6 +1246,9 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
 - Revisão congelada anterior `e278fd7`: **1320/1260,36s**, nenhum ignorado,
   PostgreSQL/Chromium/100 mil habilitados, quatro avisos existentes. Não cobre
   esta etapa de cutover posterior. F1–F5 e automação sequencial permanecem abertos.
+- Regressão congelada de cutover/CLI `6bc1a4d`: **1386/1426,61s**, nenhum
+  ignorado, PostgreSQL/Chromium/100 mil habilitados, quatro avisos existentes.
+  Não cobre a extração posterior do núcleo de quantidades/custos.
 
 ### Próximas frentes locais, sem alteração de política financeira
 
@@ -1261,3 +1264,50 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   custo) exigem upgrade/backfill limitado e barreiras, nunca query pelo GET.
 - Relatórios/feed/cursores, séries, previews, artefatos assíncronos e retenção
   continuam no escopo. Não mudar admissão de waves nem iniciar automação cron/PAR.
+
+### Continuação F4 — núcleo compartilhado de quantidades de custo
+
+- Extraído núcleo puro e aditivo, sem preço/SQL/cloud/admissão. O estimador
+  existente passa a usar as mesmas quantidades que alimentarão a projeção.
+  Bytes, contagens, divisões multipart e momentos byte×microssegundo usam inteiros;
+  conversão para GiB-mês acontece só ao montar o resultado. Datas UTC/epoch zero
+  e microssegundos são preservados.
+- Mantida precedência legada do custo observado: transferência, senão expiração
+  conhecida (mesmo futura), senão referência comum. Não mudar retenção ou política
+  financeira incidentalmente. Intervalos negativos fechados são limitados por
+  objeto; abertos usam coeficientes e um limite de início ativo verificado.
+  Recuo do relógio sem reconciliação é recusado, não tratado por clamp agregado.
+- Primeira rodada **21/5,14s**, nenhum ignorado, quatro avisos existentes:
+  comparação independente das fórmulas anteriores, seis configurações multipart,
+  dados aleatórios, fronteiras, bytes >2^53, UTC/epoch, clock e saída completa com
+  preços configurados. Integração ampliada **344/71,26s**, nenhum ignorado,
+  PostgreSQL habilitado e quatro avisos existentes; anterior à extensão dos
+  hints temporais exatos. Depois dos hints: **375/72,16s**; captura/histórico/
+  inventário/preços PostgreSQL **56/98,37s**; contratos finais de coeficientes
+  **20/5,04s**, nenhum ignorado, quatro avisos existentes. Grupos sucessivos e
+  sobrepostos: não somar nem chamar de regressão completa congelada.
+- Somente datas legadas de objeto restaurado sem pedido recebem hint adicional
+  de precisão. Datas ISO normais são reutilizadas; conteúdo malformado/coluna
+  ausente não inventa evidência. O consumidor de custo exige upgrade limitado
+  quando faltar precisão, sem substituir por epoch truncado ou horário atual.
+  Fatos operacionais `fact_restored_at`/`fact_expires_at` mantêm a regra anterior.
+- **Ainda não migra GETs de custo para snapshots.** Produtor durável, versão de
+  parâmetros, clocks, publicação e leitores permanecem nesta frente antes de
+  considerá-la entregue. Não confundir extração do núcleo com prontidão da VM.
+
+Hipótese técnica para a próxima etapa, ainda a implementar/testar:
+
+- Células de quantidades por geração/configuração, sem um segundo cache completo
+  por objeto. Ler o ledger já aplicado em páginas e combinar seu cursor com os
+  deltas do mesmo escritor serializado: abaixo do cursor compensa; acima dele
+  o bootstrap lerá o valor mais novo. Não é MAX(id) dos produtores concorrentes.
+- Part size novo exige geração candidata de quantidades e mantém a anterior
+  identificada como antiga até terminar; preço novo só republica quantidades.
+  Clocks indexados são necessários apenas para restaurações abertas sem fim
+  conhecido, incluindo ativação futura e reversão após recuo do relógio.
+- Reutilizar timestamps ISO completos já presentes nos fatos do ledger. Casos
+  legados sem pedido de restore têm timestamps filtrados ou apenas em segundos:
+  completar somente a evidência necessária por PK, em lotes, sem combinar estado
+  bruto novo com contribuição antiga. Divergência pede replay e não atravessa o
+  cursor; jamais corrigir isso por consulta no GET. Preservar semântica de todos
+  os campos de custo e não alterar a política de admissão de waves.
