@@ -39,6 +39,7 @@ from app import maintenance
 from sqlalchemy import and_, case, delete, func, or_, select, update
 
 from app.duration_format import format_duration
+from app.throughput import planning_mbps
 from app.oci_runtime import resolve_object_storage_namespace
 from app.main import WaveRecoverySnapshot
 from app.main import prefer_restored_transfer_query
@@ -319,7 +320,7 @@ class LaneConcurrencyController:
     def __init__(self, initial_workers: int, minimum_workers: int, link_mbps: float,
                  minimum_marginal_gain_mbps: float = 5.0):
         self.minimum_workers = max(1, int(minimum_workers))
-        self.link_mbps = max(1.0, float(link_mbps))
+        self.link_mbps = max(0.0, float(link_mbps))
         self.minimum_marginal_gain_mbps = max(0.0, float(minimum_marginal_gain_mbps))
         self.target = max(self.minimum_workers, int(initial_workers))
         self.approved_target = self.target
@@ -351,9 +352,8 @@ class LaneConcurrencyController:
         self.last_marginal_gain_mbps = float(state.marginal_gain_mbps or 0)
         self._growth_baseline_mbps = float(state.baseline_mbps) if state.experiment_target else None
         self._growth_baseline_noise_mbps = float(state.baseline_noise_mbps or 0)
-        self.decision_ceiling_mbps = max(
-            1.0, float(state.decision_ceiling_mbps or self.link_mbps)
-        )
+        self.decision_ceiling_mbps = (max(1.0, float(state.decision_ceiling_mbps or self.link_mbps))
+                                      if self.link_mbps > 0 else 0.0)
         # SQLite intentionally returns ``DateTime(timezone=True)`` columns
         # without tzinfo.  The local provider path therefore needs
         # the same UTC normalization as PostgreSQL-backed production paths.
@@ -443,7 +443,7 @@ class LaneConcurrencyController:
             self.link_mbps,
             max(self.link_mbps * LANE_EFFECTIVE_CEILING_MIN_CONFIGURED_RATIO,
                 candidate_ceiling),
-        )
+        ) if self.link_mbps > 0 else 0.0
 
         # A rejected growth experiment is evidence only for the cohort that
         # actually produced it. If the lane later falls below that cohort,
@@ -500,7 +500,7 @@ class LaneConcurrencyController:
             self.last_marginal_gain_mbps = round(post - self._growth_baseline_mbps, 2)
             required_gain = max(
                 self.minimum_marginal_gain_mbps,
-                self.link_mbps * .015,
+                (self.link_mbps or self._growth_baseline_mbps) * .015,
                 2 * max(
                     self._growth_baseline_noise_mbps,
                     self._noise(self._post_growth_mbps),
@@ -516,7 +516,8 @@ class LaneConcurrencyController:
                 self._cooldown_until = now + timedelta(seconds=LANE_GROWTH_REPROBE_SECONDS)
                 # Do not kill a productive stream. Future admissions naturally
                 # return to the previously approved target at object boundaries.
-                if post / self.decision_ceiling_mbps < LANE_CONCURRENCY_SATURATED_UTILIZATION:
+                if (not self.decision_ceiling_mbps or
+                        post / self.decision_ceiling_mbps < LANE_CONCURRENCY_SATURATED_UTILIZATION):
                     self.target = min(self.target, self.approved_target)
                 return self.target, (
                     f"lane experiment rejected at {self.target}: marginal gain "
@@ -537,7 +538,8 @@ class LaneConcurrencyController:
             # still says the configured link is under-filled. High utilization
             # is never a reason to remove or needlessly probe Raijus.
             if (len(self._samples) < LANE_CONCURRENCY_STABLE_SAMPLES
-                    or max(self._samples) >= self.decision_ceiling_mbps * LANE_CONCURRENCY_SCALE_UP_UTILIZATION):
+                    or (self.decision_ceiling_mbps > 0 and
+                        max(self._samples) >= self.decision_ceiling_mbps * LANE_CONCURRENCY_SCALE_UP_UTILIZATION)):
                 return self.target, None
             self._growth_blocked = False
             self._cooldown_until = None
@@ -546,12 +548,13 @@ class LaneConcurrencyController:
         if len(self._samples) < LANE_CONCURRENCY_STABLE_SAMPLES:
             return self.target, None
         baseline = self._median(self._samples)
-        utilization = baseline / self.decision_ceiling_mbps
+        utilization = baseline / self.decision_ceiling_mbps if self.decision_ceiling_mbps > 0 else 0.0
         # All windows must be below the lower boundary. A single low sample
         # after a saturated lane is ordinary transfer jitter, not capacity
         # evidence.
         if (utilization < LANE_CONCURRENCY_SCALE_UP_UTILIZATION
-                and max(self._samples) < self.decision_ceiling_mbps * LANE_CONCURRENCY_SCALE_UP_UTILIZATION
+                and (self.decision_ceiling_mbps <= 0 or
+                     max(self._samples) < self.decision_ceiling_mbps * LANE_CONCURRENCY_SCALE_UP_UTILIZATION)
                 and self.target < ceiling):
             self.target += 1
             self._growth_baseline_mbps = baseline
@@ -3086,7 +3089,9 @@ def _continuous_new_stream_rate(total_rate: float, desired_workers: int,
                                 occupied_rates: list[float] | tuple[float, ...] = (),
                                 starts_remaining: int = 1) -> float:
     """Allocate a fair share without turning later slots into 1 B/s streams."""
-    total_rate = max(1.0, float(total_rate))
+    if total_rate <= 0:
+        return 0.0  # Zero is the byte reader's no-pacing sentinel, not 1 B/s.
+    total_rate = float(total_rate)
     desired_workers = max(1, int(desired_workers))
     fair_share = total_rate / desired_workers
     remaining = max(1.0, total_rate - sum(max(0.0, float(rate)) for rate in occupied_rates))
@@ -3206,6 +3211,9 @@ def _continuous_operational_ceiling_mbps(session, configured_or_source: float | 
     """
     # ``configured_mbps`` is retained only for direct historical tests. Live
     # dispatchers pass one value and always consume the runtime-wide series.
+    configured_value = float(configured_or_source if configured_mbps is None else configured_mbps)
+    if configured_value <= 0:
+        return 0.0, 0  # No saturation contract; retain serial growth/host guards.
     if configured_mbps is None:
         configured = max(1.0, float(configured_or_source))
         query = select(RuntimeLaneMeasurement.aggregate_mbps).where(
@@ -4247,7 +4255,9 @@ def transfer_continuous(session, task: Task, settings) -> None:
         """Promote in-flight objects when their remaining slack collapses."""
         nonlocal last_critical_objects
         current_critical: set[int] = set()
-        fair_rate = max(1.0, total_rate / max(1, len(futures)))
+        priority_rate = (total_rate if total_rate > 0 else
+                         planning_mbps(0, float(autoscale_state.observed_lane_mbps or 0)) * 125000)
+        fair_rate = max(1.0, priority_rate / max(1, len(futures)))
         for item_id, _wave_id, _slot, _initial_rate in futures.values():
             item = session.get(TransferQueueItem, item_id)
             obj = session.get(ObjectRecord, item.object_id) if item else None

@@ -2177,7 +2177,7 @@ def test_final_report_throughput_chart_resolves_its_id_as_a_css_selector():
     assert "Raijus ativos" in page
     assert "throughput-footer" in page
     assert ">Throughput</strong>" in page
-    assert "<b>Util:</b> ${fmt(limit?averageRate*100/limit:0)}%" in page
+    assert "<b>Util:</b> ${limit?`${fmt(averageRate*100/limit)}%`:'— (sem limite)'}" in page
     assert "A utilização é a média de throughput em relação ao limite configurado." not in page
     assert 'id="source-throughput-chart-action"' in page
     assert "target.innerHTML='<p class=\"hint\">Carregando throughput e Raijus ativos…</p>'" in page
