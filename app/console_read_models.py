@@ -45,6 +45,7 @@ from app import console_generation_rebuild as generation_rebuild
 from app import cost_quantities
 from app import console_cost_units as cost_units
 from app import console_cost_inputs as cost_inputs
+from app import console_cost_publications as cost_publications
 
 
 LOCK_ID = 818001605
@@ -190,6 +191,8 @@ def register_tables(target):
         table.to_metadata(target)
     for table in cost_units.metadata.sorted_tables:
         table.to_metadata(target)
+    for table in cost_publications.metadata.sorted_tables:
+        table.to_metadata(target)
 
 
 def _upsert(connection, table, values, keys, updates, *, bulk_parameters=False):
@@ -240,6 +243,7 @@ def install(connection, *, entities=None):
     from app import console_generation_cleanup
     console_generation_cleanup.metadata.create_all(connection)
     cost_units.metadata.create_all(connection)
+    cost_publications.metadata.create_all(connection)
     from app import console_generation_validation
     console_generation_validation.install(connection)
     connection.execute(text(
@@ -1070,15 +1074,18 @@ def _notify_publication(connection, scope, identity, version):
         "waves": ["waves"], "discovery-queue": ["discovery"],
         "source-report": ["sources"], "executive": ["sources"], "deep-audits": ["queue"],
         "active-operations": ["operations"], "transfer-queue": ["queue"],
-        "operational-alerts": ["operations"], "operations": ["operations"]}.get(family, ["operations"])
+        "operational-alerts": ["operations"], "operations": ["operations"], 'wave-cost': ['cost']}.get(family, ["operations"])
+    wave_id = identity if family == 'wave-cost' else None
     source_id = identity if family in {"source-summary", "source-report", "waves"} else None
+    if wave_id:
+        source_id = connection.execute(text('SELECT source_id FROM waves WHERE id=:id'), {'id': wave_id}).scalar_one_or_none()
     project_id = identity if family in {"project-summary", "executive", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"} and identity else None
     if source_id and "migration_project_id" in {
             column["name"] for column in inspect(connection).get_columns("sources")}:
         project_id = connection.execute(text("SELECT migration_project_id FROM sources WHERE id=:id"),
                                         {"id": source_id}).scalar_one_or_none()
     payload = dumps(dict(kind="CONSOLE_PROJECTION_PUBLISHED", family=family, version=version,
-        source_id=source_id, wave_id=None, migration_project_id=project_id, topics=topics))
+        source_id=source_id, wave_id=wave_id, migration_project_id=project_id, topics=topics))
     connection.execute(text("SELECT pg_notify(:channel,:payload)"),
                        {"channel": "raijin_console_change", "payload": payload})
 
@@ -1198,13 +1205,15 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                                              or not transfer_evidence.ready(connection, current)
                                              or generation_rebuild.work(connection, current)
                                              or cost_units.work_pending(connection, current, now())
+                                             or cost_publications.work_pending(connection, current, now())
                                              or event_recovery.pending(connection, current["tenant_id"])
                                              or queue_index.oldest_due(connection, current["tenant_id"], now()) is not None)) else 0
         # Even a one-entity budget must eventually rebuild cost quantities
         # under continuous producer traffic. Cost readiness excludes retry
         # backoff, so this reserved turn cannot stick on a future retry.
         if (batch_size == 1 and current['baseline_complete'] and int(current['version']) % 4 == 3
-                and cost_units.work_pending(connection, current, now())):
+                and (cost_units.work_pending(connection, current, now()) or cost_publications.work_pending(connection, current, now())
+                     or cost_publications.panel_due(connection, current, now()))):
             reserve = 1
         selected = capture_namespace.fetch(connection, current, batch_size-reserve) if reserve < batch_size else []
         work = capture_namespace.compact(selected)
@@ -1226,6 +1235,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             processed += 1
         _flush(connection, current, batch)
         cost_units.guarded_sync(connection, current, batch['ledger'], previous, now())
+        cost_publications.observe(connection, current, batch['ledger'], previous)
         facts.sync(connection, current["tenant_id"], batch["ledger"])
         head_touched = task_statistics.sync_heads(connection, current, batch["ledger"], previous)
         touched.update(head_touched)
@@ -1248,7 +1258,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         # Auxiliary membership shares the unit's object budget. It advances
         # only after the outbox's initial ledger is complete; no HTTP initiates
         # or assists this work, and no original inventory is scanned here.
-        inventory_processed, cost_processed = 0, 0
+        inventory_processed, cost_processed, cost_publication_processed = 0, 0, 0
         cost_attempted = False
         remaining = batch_size - processed
         if remaining > 0 and time.monotonic() - started < budget_seconds:
@@ -1277,6 +1287,11 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 cost_processed = cost_units.guarded_advance(connection, current, now(), max(1, remaining//4))
                 inventory_processed += cost_processed
                 remaining -= cost_processed
+            elif (remaining > 0 and int(current['version']) % 4 == 3 and time.monotonic()-started < budget_seconds
+                    and cost_publications.work_pending(connection, current, now())):
+                cost_publication_processed = cost_publications.advance(connection, current, now(), max(1, remaining//4))
+                inventory_processed += cost_publication_processed
+                remaining -= cost_publication_processed
             initial = (inventory.bootstrap_live(connection, current["tenant_id"], remaining) if remaining > 0
                        else {"processed": 0, "ready": False, "touched": set()})
             touched.update(("source", identity) for identity in initial["touched"])
@@ -1308,10 +1323,15 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 cost_processed = cost_units.guarded_advance(connection, current, now(), remaining)
                 inventory_processed += cost_processed
                 remaining -= cost_processed
+            if (remaining > 0 and not cost_publication_processed and time.monotonic()-started < budget_seconds
+                    and cost_publications.work_pending(connection, current, now())):
+                cost_publication_processed = cost_publications.advance(connection, current, now(), remaining)
+                inventory_processed += cost_publication_processed
+                remaining -= cost_publication_processed
         version = int(current["version"]) + bool(processed or inventory_processed)
         for scope, identity in sorted(touched):
             _publish(connection, current, scope, identity, version)
-        _publish_projects(connection, current, general_touched, version, force=bool(inventory_processed-cost_processed))
+        _publish_projects(connection, current, general_touched, version, force=bool(inventory_processed-cost_processed-cost_publication_processed))
         panels.publish(connection, current, general_touched, version)
         for mode, dirty in batch["panel_scopes"].items():
             if mode is not None:
@@ -1323,7 +1343,9 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             if seeded:
                 version = int(current["version"]) + 1
         if remaining > 0 and next_state == "SHADOW" and time.monotonic() - started < budget_seconds:
-            panel_processed = panels.tick(connection, current, int(current["version"]) + 1)
+            panel_processed = (panels.tick(connection, current, int(current['version'])+1, preferred_family='wave-cost')
+                if int(current['version']) % 4 == 3 and cost_publications.panel_due(connection, current, now())
+                else panels.tick(connection, current, int(current["version"]) + 1))
             inventory_processed += panel_processed
             if panel_processed:
                 version = int(current["version"]) + 1
@@ -1338,6 +1360,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 'transfer_history_pending': not transfer_evidence.ready(connection, current),
                 'cost_quantity_pending': cost_units.pending(connection, current, now()),
                 'cost_quantity_processed': cost_processed,
+                'cost_publication_processed': cost_publication_processed,
+                'cost_publication_pending': cost_publications.pending(connection, current, now()),
                 "published": len(touched), "version": version}
 
 
@@ -1476,6 +1500,7 @@ def status_report(connection):
             "event_recovery": event_recovery.diagnostics(connection, tenant),
             "generation_rebuild": generation_rebuild.diagnostics(connection),
             "cost_quantities": cost_units.diagnostics(connection, current),
+            'cost_publications': cost_publications.diagnostics(connection, current),
             "structural_objects_pending": {"count_lower_bound": len(structural_pending), "more": len(structural_pending) > 20,
                 "items": [dict(row) for row in structural_pending[:20]]},
             "panel_work": {"count_lower_bound": len(panel_work), "more": len(panel_work) > 20,

@@ -1414,3 +1414,46 @@ Hipótese técnica para a próxima etapa, ainda a implementar/testar:
   filtro. Nenhum ignorado, PostgreSQL habilitado, quatro avisos existentes.
   Grupos sobrepostos/separados, não somar. Não declara pronto o consumidor HTTP
   de custo nem o plano inteiro; a publicação persistida continua próxima ação.
+
+### Continuação F4 — custo de wave publicado, schema 41
+
+- DTO `wave-cost` opt-in usa o mesmo estimador financeiro sobre quantidades
+  persistidas; hash dos insumos, geração/revisão/política e part size acompanham
+  a publicação atomicamente. GET promovido lê snapshot/metadados indexados;
+  não consulta inventário, fila ou tarifas, não cria trabalho nem faz fallback.
+  Ausência/contrato inválido é 503; mudanças/erros preservam a versão anterior
+  com sinalização STALE. Desabilitação e 404 mantêm a semântica anterior.
+- Invalidação financeira tem cursor de waves por PK e versões coalescidas,
+  sem reiniciar a caminhada com pedidos concorrentes nem fanout síncrono por
+  todo o inventário. Contexto de contagem da source também invalida waves irmãs.
+  Um objeto que muda de wave pode invalidar dois IDs, em páginas de até 1000.
+- Timer esparso de 15s só para retenção observada aberta; publicação marca
+  refresh pendente, inclusive após recuo do relógio, sem loop de reenfileiramento.
+  FIFO lógico/retries limitados evitam inanição sob lote 1/relógio congelado.
+  Mesmo escritor, admissão e orçamento; não muda política operacional do pipeline.
+- Migração aditiva: tabelas vazias de broadcast/proveniência, coluna nullable
+  e índices na fila de painéis, sem backfill de custos no startup. GC V4 traduz
+  somente checkpoints V3 conhecidos e protege contratos históricos; reconstrução,
+  comparação no mesmo instante, cutover e retirada da antiga geração incluem custos.
+- Modal conserva os campos anteriores e a versão aberta, oferece atualização
+  manual em aviso inline único, mantém dados em falha e cancela/ignora respostas
+  obsoletas/fechadas. SSE só após commit identifica a wave; aviso não dispara HTTP
+  nem recarga de catálogos. Atualização da idade é local, sem polling de custo.
+- Evidências sucessivas/sobrepostas, não somar: **125/401,79s** leitores iniciais,
+  limpeza/migrações; **7/256,75s** reconstrução/cutover/clocks/backoff/índices;
+  **2/6,12s** upgrade real SQLite/PostgreSQL; **4/49,71s** fanout/retirada;
+  **2/40,65s** dez leitores somente-leitura e SSE; **1/21,89s** índices com 10 mil
+  registros sem forçar planner; **232/18,55s** Chromium/contratos de UI.
+  Nenhum ignorado; quatro avisos FastAPI existentes nos grupos de backend.
+  Fechamento financeiro/migrações: **66/590,28s**; consumidores centrais e
+  protocolos de geração: **150/266,04s**; painéis/custo opcional/configuração
+  inválida e recuperação: **49/134,20s**. Contexto de source/fanout/reconstrução:
+  **8/240,74s**. Mesmas ressalvas; regressão integral congelada da revisão
+  publicada ainda precisa ser registrada. Erro de parâmetro financeiro não
+  bloqueia ack operacional e correção respeita o backoff do produtor existente.
+- Suíte integral da revisão anterior `0a11e1d`: **1496/1888,11s**, nenhum
+  ignorado, PostgreSQL/Chromium/100 mil habilitados, quatro avisos existentes.
+  Não cobre barreira posterior de `b290854` nem schema 41. Sem operação na VM/cloud.
+- **Próxima frente:** publicação limitada dos custos agregados de source/projeto,
+  seguida dos relatórios/previews/séries, históricos e artefatos ainda pendentes
+  na matriz. Não declarar a console inteira migrada nem iniciar automação CSV/PAR.

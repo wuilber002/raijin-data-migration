@@ -49,9 +49,17 @@ panel_jobs = Table("console_read_panel_jobs", metadata,
     Column("attempts", BigInteger, nullable=False),
     Column("error_code", String(80)),
     Column("requested_version", BigInteger, nullable=False),
+    Column('first_requested_version', BigInteger),
     Index("ix_console_panel_jobs_due", "tenant_id", "due_at", "queued_at"),
     Index("ix_console_panel_jobs_age", "tenant_id", "queued_at", "family", "scope_id"),
+    Index('ix_console_panel_jobs_family_due', 'tenant_id', 'family', 'due_at', 'scope_id'),
 )
+Index('ix_console_cost_ready_jobs', panel_jobs.c.tenant_id, panel_jobs.c.family,
+    panel_jobs.c.first_requested_version, panel_jobs.c.scope_id,
+    postgresql_where=panel_jobs.c.attempts == 0, sqlite_where=panel_jobs.c.attempts == 0)
+Index('ix_console_cost_retry_jobs', panel_jobs.c.tenant_id, panel_jobs.c.family, panel_jobs.c.due_at,
+    panel_jobs.c.first_requested_version, panel_jobs.c.scope_id,
+    postgresql_where=panel_jobs.c.attempts > 0, sqlite_where=panel_jobs.c.attempts > 0)
 panel_bootstrap = Table("console_read_panel_bootstrap", metadata,
     Column("tenant_id", String(64), primary_key=True),
     Column("source_cursor", BigInteger, nullable=False),

@@ -152,10 +152,8 @@ def require_applied(connection, current, source, wave, pricing, versions):
             table.c.tenant_id == current['tenant_id'], table.c.entity_type.in_(kinds)).limit(len(kinds)+1)).all())
         if set(rows) != set(kinds) or not all(rows.values()):
             refuse()
-    for owner in rm.capture_namespace.input_tenants(current):
-        if connection.execute(select(rm.changes.c.entity_id).where(rm.changes.c.tenant_id == owner,
-                rm.changes.c.entity_type.in_(kinds)).limit(1)).first():
-            refuse()
+    if metadata_pending(connection, current):
+        refuse()
     expected = {('sources', source.id): versions['source'], ('waves', wave.id): versions['wave'],
         ('runtime_settings', 1): versions['settings']}
     if source.aws_connection_id is not None:
@@ -175,3 +173,12 @@ def require_applied(connection, current, source, wave, pricing, versions):
     if any(key not in rows or not isinstance(rows[key], dict) or rows[key].get('cost_input_version') != VERSION or
             rows[key].get('cost_input_signature') != signature for key, signature in expected.items()):
         refuse()
+
+
+def metadata_pending(connection, current):
+    """Indexed financial invalidations only; safe in a snapshot HTTP envelope."""
+    from sqlalchemy import select
+    from app import console_read_models as rm
+    return any(connection.execute(select(rm.changes.c.entity_id).where(rm.changes.c.tenant_id == owner,
+        rm.changes.c.entity_type.in_(list(FIELDS))).limit(1)).first() is not None
+        for owner in rm.capture_namespace.input_tenants(current))

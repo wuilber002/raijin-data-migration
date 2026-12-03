@@ -123,7 +123,7 @@ def test_price_only_input_cannot_enqueue_nonfinancial_panels_or_change_quantitie
     assert not any(re.search(r'\b(?:from|join)\s+(?:sources|objects|transfer_queue_items)\b', sql) for sql in statements)
     with cost_model.connect() as connection:
         assert dict(rm.cost_units.head(connection, current['tenant_id'])) == head
-        assert connection.execute(select(rm.facts.panel_jobs)).first() is None
+        assert connection.execute(select(rm.facts.panel_jobs).where(rm.facts.panel_jobs.c.family != 'wave-cost')).first() is None
         assert list(connection.execute(select(rm.snapshots.c.scope_type, rm.snapshots.c.scope_id, rm.snapshots.c.payload_json)
             .where(rm.snapshots.c.tenant_id == current['tenant_id']).order_by(rm.snapshots.c.scope_type, rm.snapshots.c.scope_id))) == snapshots
 

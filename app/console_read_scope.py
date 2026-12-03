@@ -106,7 +106,7 @@ def covers_reader(connection, family, identity):
         return False
     if family in {"source", "source-summary", "source-report", "waves"}:
         return identity in cohort
-    if family == "wave":
+    if family in {'wave', 'wave-cost'}:
         source = connection.execute(text("SELECT source_id FROM waves WHERE id=:id"), {"id": identity}).scalar_one_or_none()
         return source in cohort
     if family in {"project", "project-summary", "executive", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"} and identity:
@@ -122,7 +122,7 @@ def retain_during_expansion(connection, scope, identity):
     family = scope[3:] if scope.startswith("ui/") else scope
     if family in {"source", "source-summary", "source-report", "waves"}:
         return identity in cohort
-    if family == "wave":
+    if family in {'wave', 'wave-cost'}:
         source = connection.execute(text("SELECT source_id FROM waves WHERE id=:id"), {"id": identity}).scalar_one_or_none()
         return source in cohort
     if family in {"project", "project-summary", "executive", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"} and identity:

@@ -61,6 +61,12 @@ CANONICAL_PROTECTED = CANONICAL_PROTECTED_V3
 V3_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 3, 'tables': NAMESPACE_TABLES_V3,
     'tail': TAIL_V3, 'protected': sorted(CANONICAL_PROTECTED_V3)}, sort_keys=True).encode()).hexdigest()
 TABLE_CONTRACT = V3_TABLE_CONTRACT
+NAMESPACE_TABLES_V4 = NAMESPACE_TABLES_V3+('console_cost_broadcasts', 'console_cost_publications')
+TAIL_V4 = TAIL_V3
+CANONICAL_PROTECTED_V4 = CANONICAL_PROTECTED_V3
+V4_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 4, 'tables': NAMESPACE_TABLES_V4,
+    'tail': TAIL_V4, 'protected': sorted(CANONICAL_PROTECTED_V4)}, sort_keys=True).encode()).hexdigest()
+TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V4, TAIL_V4, CANONICAL_PROTECTED_V4, V4_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -96,10 +102,25 @@ def _table(name):
     if name not in TABLES:
         raise ValueError('Unknown projection cleanup table')
     for owner in (rm.metadata, rm.inventory.metadata, rm.facts.metadata, rm.scopes.metadata,
-                  rm.queue_index.metadata, rm.membership.metadata, rm.event_recovery.metadata, rm.cost_units.metadata):
+                  rm.queue_index.metadata, rm.membership.metadata, rm.event_recovery.metadata, rm.cost_units.metadata,
+                  rm.cost_publications.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
+
+
+def migrate_v3_checkpoints(connection):
+    """Known V3 namespace cursors retain their position; its tail moves by two."""
+    context.require_active()
+    old_count = len(NAMESPACE_TABLES_V3)
+    added = len(NAMESPACE_TABLES_V4)-old_count
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract == V3_TABLE_CONTRACT,
+        checkpoints.c.state != 'DONE', checkpoints.c.table_index >= 0,
+        checkpoints.c.table_index < old_count+len(TAIL_V3),
+        (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
+        .values(table_contract=V4_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+added),
+                else_=checkpoints.c.table_index)))
 
 
 def _safe(active, job, row):

@@ -176,6 +176,21 @@ def _flush(connection, tenant, deltas):
             tuple_(cells.c.generation, cells.c.scope_type, cells.c.scope_id).in_(empty)))
     if keys:
         connection.execute(update(heads).where(heads.c.tenant_id == tenant).values(version=heads.c.version+1))
+    from app import console_cost_publications as publication
+    if keys:
+        current = rm.state(connection)
+        if current['tenant_id'] != tenant:
+            raise RuntimeError('Cost publication namespace mismatch')
+        # One object can leave one wave and enter another. At the maximum
+        # input budget, invalidations may therefore contain up to 2000 waves.
+        identities = sorted({identity for _gen, scope, identity in keys if scope == 'wave'})
+        for offset in range(0, len(identities), 1000):
+            publication.enqueue(connection, current, identities[offset:offset+1000])
+        if any(scope == 'source' and delta.get('objects', 0) for (_gen, scope, _identity), delta in deltas.items()):
+            # The existing wave DTO also includes its source's inventory count,
+            # including unassigned objects. Invalidate through the bounded
+            # metadata walk, never enumerate every sibling in this transaction.
+            publication.request(connection, current)
     return {(scope, identity) for _gen, scope, identity in keys}
 
 
@@ -321,6 +336,8 @@ def _bootstrap(connection, current, row, gen, at, limit):
         connection.execute(update(heads).where(heads.c.tenant_id == tenant).values(
             active_generation=gen['generation'], building_generation=None, replay_object_id=None,
             retry_at=None, failures=0, updated_at=at, version=heads.c.version+1))
+        from app import console_cost_publications as publication
+        publication.request(connection, current)
     return max(1, used+int(stalled))
 
 

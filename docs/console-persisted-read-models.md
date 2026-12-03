@@ -1,6 +1,6 @@
-# Console: leituras persistidas (schema 40)
+# Console: leituras persistidas (schema 41)
 
-Estado em 02/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas opt-in implementadas; plano integral
+Estado em 03/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas/custo de wave opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
 somente ao executivo. Não equivale a promoção da console inteira nem a aceite
 na VM. O plano central é
@@ -35,12 +35,13 @@ ativo, SSE e preferência de atualização; não multiplicar cálculo por navega
 | Auditorias profundas, `/api/deep-audits` | Carregava todos os objetos de até 25 waves | Contadores compensáveis, extremos e eventos por identidade; shadow/opt-in, sem alterar autorização/execução |
 | Relatório consolidado da source e seu CSV | Totais e extremos por wave | Mesmo snapshot publicado, extremos indexados de segmentos com payload; shadow/opt-in |
 | Relatório wave, final e encerramento | Totais, integridade, restores, histórico e validação; algumas leituras acionam atualização de caches | Projeções versionadas; comandos continuam validando domínio real; **pendente** |
-| Custos, previews e previsões | `wave_cost_estimate`, medições, objetos e preços; ainda lê inventário no cálculo, mas preços são lidos do cache local | Cálculo por mudança de insumos, publicado fora da requisição; **pendente**. Leitura de preços não cria mais configuração |
+| Custo por wave, `/api/waves/{id}/cost-estimate` | Antes carregava todos os objetos da wave | Snapshot financeiro `wave-cost` opt-in, com tarifas/quantidades versionadas, invalidação limitada e relógio de restauração aberta; GET promovido não calcula nem lê preços/inventário |
+| Custo de source/projeto, previews e previsões | Ainda enumera waves e medições; caminhos não promovidos continuam legados | Adaptador compartilhado disponível; publicação dos agregados pais, paginação, previews e previsões **pendentes** |
 | Objetos e eventos paginados | Cursor já presente no inventário/source e eventos; wave ainda tem OFFSET; filtros podem aumentar custo | Páginas indexadas limitadas, sem contagem global obrigatória; revisar índices/cursores |
 | Inventários/manifestos/CSV de eventos/tarefas | Exportações podem materializar conjuntos inteiros em memória | Jobs explícitos, artefatos e retenção; **pendente** |
 | Saúde da VM | Snapshot do timer do host, somente leitura | Manter; não atribuir CPU do controller à console sem medir |
 | Catálogos de buckets OCI e secrets AWS | GET lê cache cadastrado; chamadas cloud são POST `/refresh` explícito | Preservar a separação já existente; revisar somente ordenação/paginação e ausência de efeitos colaterais |
-| Tarifas cadastradas `/cost-pricing`, lista global | Metadados pequenos por conexão/região; GET não faz refresh cloud | Seed/commit removidos do GET e da seleção de tarifa na estimativa; PUT continua explícito. Versionamento dos insumos com os demais custos ainda **pendente** |
+| Tarifas cadastradas `/cost-pricing`, lista global | Metadados pequenos por conexão/região; GET não faz refresh cloud | GET sem seed/commit; PUT explícito. Captura/versionamento schema 40 e invalidação financeira em lotes schema 41; tarifas não ficam duplicadas no ledger |
 | SSE/refresh | Eventos de domínio ainda atualizam séries/observabilidade legadas | Publicações direcionam família/escopo; inicialização/manual e saúde usam leitores independentes, reconexão relê os visíveis; históricos, notificações e demais séries ainda pendentes |
 
 Os limites locais do piloto são 200 entidades/unidade, compartilhadas entre
@@ -133,7 +134,7 @@ unitário prioriza a outbox e a geração por source avança quando há espaço.
   quatro posições, preservando a PK do cursor. V1/V2 são imutáveis; registros
   históricos DONE ou desconhecidos não são reinterpretados.
 
-### Adaptador financeiro dos construtores — ainda sem promover os GETs de custo
+### Adaptador financeiro compartilhado dos construtores
 
 - O cálculo monetário existente recebe quantidades persistidas quando executado
   no contexto privado do construtor. Continua compartilhando componentes,
@@ -149,11 +150,10 @@ unitário prioriza a outbox e a geração por source avança quando há espaço.
 - Campos de custo de wave/source/projeto são comparados integralmente com a
   referência, com e sem tarifas contratuais, objetos antigos, wave vazia,
   objetos sem wave, restauração aberta e expiração futura conhecida.
-- **Restam** captura/versionamento durável de preços e invalidações, relógios
-  de republicação, famílias de snapshots, leitores HTTP e integração visual.
-  Este adaptador não ativa custo na console nem transforma o GET legado em
-  snapshot. A enumeração crescente de metadados de waves nos pais também precisa
-  respeitar a paginação/orçamento antes do aceite integral.
+- Captura/versionamento, publicação e leitor opt-in de wave estão descritos
+  abaixo. Custo de source/projeto continua pendente: a enumeração crescente
+  de metadados de waves nos pais precisa respeitar paginação/orçamento antes
+  do aceite integral. Nenhuma flag é promovida automaticamente.
 
 ### Identidade durável dos insumos financeiros — schema 40
 
@@ -174,8 +174,8 @@ unitário prioriza a outbox e a geração por source avança quando há espaço.
   um null conhecido. A lista de rates é comparada ao modelo público em teste.
 - Preço produz um marcador financeiro coalescido, não fanout síncrono por todas
   as sources nem invalidação de inventário/fila/segurança. Quantidades prontas
-  não são reconstruídas por mudança de tarifa. A assinatura será consumida pela
-  publicação financeira; os GETs de custo **ainda não estão migrados**.
+  não são reconstruídas por mudança de tarifa. A publicação de wave abaixo
+  consome essa assinatura; source/projeto ainda não têm leitores promovíveis.
 - Upgrade de captura somente de preços preserva o baseline completo e seus
   denominadores; preparação continua identificada como desatualizada. Provedor
   de quantidades recusa escopo fora da cobertura do piloto, nunca zero inventado.
@@ -191,6 +191,55 @@ unitário prioriza a outbox e a geração por source avança quando há espaço.
 - Essa barreira **não exige inbox de objetos vazia**. Transferências podem
   continuar; as quantidades seguem a revisão aplicada pelo escritor. Apenas
   metadados financeiros relevantes são procurados por índice, em tamanho fixo.
+
+### Publicação financeira por wave — schema 41, opt-in
+
+- Família `wave-cost`, selecionada por ID positivo de wave. Comparação e
+  promoção usam o comando administrativo de famílias já existente; é preciso
+  captura/consolidação prontas, cobertura do coorte e metadados aplicados sem
+  invalidação pendente. Referência legada só roda nessa comparação explícita,
+  limitada e no mesmo instante da versão, nunca como fallback de GET.
+- `console_cost_broadcasts` mantém versão solicitada/iniciada/concluída e cursor
+  de PK em `waves`: preço/parâmetro/identidade não faz fanout por todo o inventário
+  na transação produtora. Pedidos durante uma caminhada geram outro ciclo sem
+  reiniciar o cursor. Quantidades alteradas invalidam somente IDs conhecidos;
+  movimentação entre waves admite dois IDs por objeto e páginas de até 1000 IDs.
+  Mudança na contagem de objetos da source também solicita essa caminhada,
+  pois o DTO de cada wave inclui o contexto `source_inventory_objects`, mesmo
+  quando o novo objeto ainda não pertence a wave alguma. A caminhada global
+  é conservadora/coalescida; não é um fanout síncrono de consultas ou objetos.
+- `console_cost_publications` acompanha snapshot e prova na mesma transação:
+  hash dos insumos, geração/revisão/política de quantidades, part size e instante
+  verificado. Não retém PAR, settings completos, credenciais ou tarifas duplicadas.
+  Metadado pendente/incompatível impede a nova publicação, preservando a anterior.
+- O escritor/admissão/orçamento é o mesmo. FIFO lógico dos trabalhos imediatos
+  evita inanição com relógio congelado/regressivo; retries reais têm backoff
+  exponencial limitado e turno reservado. Dependência ainda preparando não vira
+  erro financeiro permanente. Falha de publicação reverte DTO/prova juntos;
+  falha auxiliar registra apenas classe do erro, sem perder o ack saudável.
+- Só restauração aberta recebe timer de republicação de 15s, por índice esparso.
+  Expiração conhecida/cópia concluída não gera cálculo periódico desnecessário.
+  Retorno do relógio reenfileira uma vez e aguarda publicação, sem loop de timer.
+  Timer futuro não significa trabalho pendente que bloqueie validação/cutover.
+- GET promovido lê snapshot e metadados indexados; não acessa `objects`, fila,
+  tarifas nem cria jobs. Ausência/DTO incompatível é 503, não zero ou recálculo legado.
+  Última versão válida com mudanças em curso é STALE com reason codes; custo
+  desabilitado mantém 409 e wave inexistente 404. Cabeçalhos/ETag seguem o contrato
+  dos outros leitores, com versão dos insumos no envelope `read_model.cost_inputs`.
+- SSE identifica wave/source/projeto e sai somente após commit, apenas para a
+  família promovida, sem valores monetários ou texto sensível. O modal mantém
+  a versão aberta e oferece atualização manual com aviso inline único, sem
+  recalcular automaticamente nem recarregar catálogos. Requisição obsoleta ou
+  modal fechado cancela/ignora a resposta; erros preservam valores anteriores,
+  sem toast. Idade se atualiza no navegador, sem HTTP adicional.
+- Migração 41 só adiciona duas tabelas, coluna nullable e índices da fila pequena
+  de painéis; não preenche inventário/custos no startup. Trabalho antigo/backoff
+  é preservado. GC traduz somente checkpoints V3 conhecidos para V4, preserva
+  políticas históricas e coleta só estado derivado do namespace retirado.
+- Limites: source/projeto, relatórios/previews/séries e artefatos grandes seguem
+  pendentes; ensaio local não é baseline nem aceite da VM. Custos continuam
+  desabilitados/não promovidos onde já estavam assim; nenhuma operação cloud
+  ou alteração da política de restores/transferência é feita nesta entrega.
 
 ### Troca explícita de geração — sobre schema 38
 
@@ -914,6 +963,7 @@ Famílias administrativas disponíveis:
 | `source-summary` | ID da source | Inventário operacional, classes, estados, discovery e alterações |
 | `project-summary` | ID do projeto | Métricas e conclusão, **sem custos** |
 | `waves` | ID da source | Lista completa de waves, totais, timing, calibração e permissões de ação |
+| `wave-cost` | ID da wave | DTO financeiro completo, versão dos insumos/quantidades e relógio de restauração aberta; source/projeto ainda pendentes |
 
 Nenhuma flag é habilitada na instalação. Para as três famílias por entidade,
 a promoção é isolada pelo ID; catálogos são globais e exigem validação de toda
@@ -1445,10 +1495,28 @@ habilitado e quatro avisos existentes. Preço novo fica pendente até ack; tráf
 de objetos não bloqueia; formato antigo/diferente/JSON inválido não faz fallback.
 Seek de metadados com 10 mil itens de objetos na inbox: **1/13,51s**, EXPLAIN
 ANALYZE sem seqscan/sort/aggregate nem linhas descartadas por filtro. Rodada
-separada/sobreposta, não somar; não comprova a futura publicação/rota HTTP de custo.
+separada/sobreposta, não somar; não comprova a posterior publicação/rota HTTP de custo.
+
+Regressão integral congelada `0a11e1d`: **1496 aprovados, nenhum ignorado,
+1888,11s**, PostgreSQL/Chromium/100 mil habilitados, quatro avisos existentes.
+Não inclui a barreira posterior `b290854` nem a publicação/schema 41.
+
+Publicação/schema 41 em validação local: **125/401,79s** para leitores iniciais,
+limpeza e migrações; **7/256,75s** para cutover/retomada com tempo em movimento,
+backoff e índices. Reforços separados: **2/6,12s** upgrade do formato real antigo
+em SQLite/PostgreSQL, **4/49,71s** fanout/retirada do coorte e **2/40,65s** dez
+leitores PostgreSQL somente-leitura/SSE pós-commit. Índices com 10 mil registros,
+sem forçar o planner: **1/21,89s**, sem seqscan/sort ou descarte amplo por filtro.
+Chromium/contratos do frontend: **232/18,55s**; sintaxe dos vinte scripts inline
+e ativos válida. Fechamento financeiro/migrações: **66/590,28s**; consumidores
+centrais/validação/cutover: **150/266,04s**; painéis/promoção/custo opcional e
+configuração inválida/recuperação: **49/134,20s**. Contexto de source, fanout e
+reconstrução com relógio em movimento: **8/240,74s**. Grupos sucessivos e
+sobrepostos, não somar. A regressão integral congelada da revisão publicada
+ainda precisa ser registrada; esses números não são aceite ou medição da VM.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,
-restantes dos leitores da matriz, séries/custos/artefatos, publicação SSE após
+restantes dos leitores da matriz, séries/custos pais/artefatos, publicação SSE após
 commit, regressão da fila completa e aceite R03–R05 na VM. A automação cron/PAR
 não começou; consome este produtor somente depois do gate do plano predecessor.

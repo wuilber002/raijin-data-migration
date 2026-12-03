@@ -22,7 +22,7 @@ _active = ContextVar("console_panel_builder", default=None)
 _reference_time = ContextVar("console_panel_reference_time", default=None)
 _http_reads = ContextVar("console_projection_http_reads", default=None)
 _point_read = ContextVar("console_projection_point_read", default=None)
-FAMILIES = {"sources", "source-summary", "projects", "project-summary", "waves", "discovery-queue", "source-report", "deep-audits", "active-operations", "transfer-queue", "operational-alerts", "operations", "observability", "console-security"}
+FAMILIES = {"sources", "source-summary", "projects", "project-summary", "waves", "discovery-queue", "source-report", "deep-audits", "active-operations", "transfer-queue", "operational-alerts", "operations", "observability", "console-security", 'wave-cost'}
 PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts", "operations", "observability"}), "audit": frozenset({"deep-audits"}),
                      "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations", "observability"}),
                      "security": frozenset({"console-security"}), 'cost': frozenset()}
@@ -100,7 +100,7 @@ class View:
         """
         from app import main
         if 'cost_settings' not in self.cache:
-            self.cache['cost_settings'] = main.runtime_settings(self.session)
+            self.cache['cost_settings'] = main.cost_settings_for_read(self.session)
         pricing_key, public_key = ('cost_pricing', source.aws_connection_id), ('cost_public', source.aws_region)
         if pricing_key not in self.cache:
             self.cache[pricing_key] = (main.pricing_for_read(self.session, source.aws_connection_id)
@@ -296,7 +296,7 @@ def building(connection, tenant):
     from app import console_read_models as models
     derived_names = set().union(*(set(item.tables) for item in (models.metadata, models.inventory.metadata,
         facts.metadata, models.scopes.metadata, models.queue_index.metadata, models.membership.metadata,
-        models.event_recovery.metadata)))
+        models.event_recovery.metadata, models.cost_units.metadata, models.cost_publications.metadata)))
     token = _active.set(view)
     def guard(_connection, _cursor, statement, *_args):
         normalized = " ".join(statement.lower().split())
@@ -329,8 +329,12 @@ def read(session, family, identity=0):
         # A delayed deletion job must not make an orphan snapshot look like a
         # source that still exists. This is a metadata PK seek, not a rebuild.
         raise HTTPException(status_code=404, detail="Source not found")
+    if family == 'wave-cost' and session.connection().execute(text('SELECT id FROM waves WHERE id=:id'), {'id': identity}).first() is None:
+        raise HTTPException(status_code=404, detail='Wave not found')
     try:
         payload = models.published_payload(session.connection(), "ui/" + family, identity)
+        if family == 'wave-cost' and not models.cost_publications.valid_payload(payload, identity):
+            raise models.ProjectionUnavailable('Estimativa persistida incompatível ou inválida; necessária revisão administrativa.')
         job = session.connection().execute(select(facts.panel_jobs).where(
             facts.panel_jobs.c.tenant_id == models.state(session.connection())["tenant_id"],
             facts.panel_jobs.c.family == family, facts.panel_jobs.c.scope_id == identity)).mappings().first()
@@ -342,8 +346,21 @@ def read(session, family, identity=0):
             payload["read_model"]["reason_codes"] = list(payload["read_model"]["reason_codes"]) + [
                 "MEMBERSHIP_CHANGES_PENDING" if job["error_code"] == "MEMBERSHIP_PENDING" else
                 "EVENT_RECOVERY_PENDING" if job["error_code"] == "EVENT_RECOVERY_PENDING" else
+                'COST_INPUT_PENDING' if job['error_code'] == 'COST_PENDING' else
                 "PANEL_BUILD_ERROR" if job["error_code"] else "PANEL_LAG"]
         payload["read_model"]["reason_codes"] = list(dict.fromkeys(payload["read_model"]["reason_codes"]))
+        if family == 'wave-cost':
+            inputs, reasons = models.cost_publications.read_metadata(session.connection(), models.state(session.connection()), identity, models.now())
+            if inputs is not None:
+                if inputs['part_mib'] != payload['quantities']['multipart_part_mib']:
+                    raise models.ProjectionUnavailable('Parâmetros da estimativa persistida incompatíveis; necessária revisão administrativa.')
+                payload['read_model']['cost_inputs'] = inputs
+            if reasons:
+                payload['read_model']['availability'] = 'STALE'
+                payload['read_model']['reason_codes'] = list(dict.fromkeys(payload['read_model']['reason_codes']+reasons))
+            if job is not None:
+                payload['read_model']['availability'] = 'STALE'
+                payload['read_model']['reason_codes'] = list(dict.fromkeys(payload['read_model']['reason_codes']+['COST_PUBLICATION_PENDING']))
         note_http_read(payload["read_model"])
         return payload
     except models.ProjectionUnavailable as error:
@@ -468,13 +485,19 @@ def pending(connection, tenant):
         (facts.panel_jobs.c.attempts == 0) | (facts.panel_jobs.c.due_at <= now())).limit(1)).first() is not None
 
 
-def tick(connection, control, version):
+def tick(connection, control, version, *, preferred_family=None):
     from app import console_read_models as models
     if not facts.ready(connection, control["tenant_id"]) or not models.membership.ready(connection, control["tenant_id"]):
         return 0
-    row = connection.execute(select(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id == control["tenant_id"],
-        facts.panel_jobs.c.due_at <= models.now()).order_by(facts.panel_jobs.c.queued_at, facts.panel_jobs.c.family,
-            facts.panel_jobs.c.scope_id).limit(1)).mappings().first()
+    if preferred_family is not None and preferred_family != 'wave-cost':
+        raise ValueError('Unsupported preferred panel family')
+    row = models.cost_publications.select_job(connection, control, models.now()) if preferred_family else None
+    if row is None:
+        row = connection.execute(select(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id == control["tenant_id"],
+            facts.panel_jobs.c.due_at <= models.now()).order_by(facts.panel_jobs.c.queued_at, facts.panel_jobs.c.family,
+                facts.panel_jobs.c.scope_id).limit(1)).mappings().first()
+        if row is not None and row['family'] == 'wave-cost':
+            row = models.cost_publications.select_job(connection, control, models.now())
     if row is None:
         return 0
     family, identity = row["family"], row["scope_id"]
@@ -490,9 +513,13 @@ def tick(connection, control, version):
                 if payload is not None:
                     models._store(connection, control, "ui/" + family, identity, version,
                                   jsonable_encoder(payload), computed_at=stamp)
+                    if family == 'wave-cost':
+                        models.cost_publications.record(connection, control, identity, view, stamp)
                 else:
                     connection.execute(delete(models.snapshots).where(models.snapshots.c.tenant_id == control["tenant_id"],
                         models.snapshots.c.scope_type == "ui/" + family, models.snapshots.c.scope_id == identity))
+                    if family == 'wave-cost':
+                        models.cost_publications.discard(connection, control, identity)
                 connection.execute(delete(facts.panel_jobs).where(condition))
     except models.membership.MembershipPending:
         # Expected preparation, not an exponential error/backoff. A long
@@ -502,6 +529,14 @@ def tick(connection, control, version):
     except models.event_recovery.RecoveryPending:
         connection.execute(update(facts.panel_jobs).where(condition).values(attempts=0,
             error_code="EVENT_RECOVERY_PENDING", due_at=models.now()+timedelta(seconds=1)))
+    except models.ProjectionUnavailable as error:
+        if family == 'wave-cost':
+            connection.execute(update(facts.panel_jobs).where(condition).values(attempts=0,
+                error_code='COST_PENDING', due_at=models.now(), first_requested_version=int(control['version'])+1))
+        else:
+            attempts = row['attempts']+1
+            connection.execute(update(facts.panel_jobs).where(condition).values(attempts=attempts,
+                error_code=type(error).__name__[:80], due_at=models.now()+timedelta(seconds=min(300, 5*2**min(attempts-1, 6)))))
     except Exception as error:
         attempts = row["attempts"] + 1
         connection.execute(update(facts.panel_jobs).where(condition).values(attempts=attempts,
@@ -514,6 +549,10 @@ def build_payload(session, family, identity):
     from app.console_read_models import scopes
     if not scopes.covers_reader(session.connection(), family, identity):
         return None
+    if family == 'wave-cost':
+        if session.get(main.Wave, identity) is None or not main.cost_settings_for_read(session).cost_estimation_enabled:
+            return None
+        return main.get_wave_cost_estimate(identity, session)
     if family == "operational-alerts":
         return main.operational_alerts(session=session)
     if family == "observability":
@@ -569,6 +608,17 @@ def _canonical(value):
     return value
 
 
+@contextmanager
+def _comparison_transaction(engine):
+    # Isolation belongs to this connection. Wrapping an already instrumented
+    # engine in OptionEngine nests dispatchers and can reject the read guard.
+    with engine.connect() as connection:
+        if connection.dialect.name == 'postgresql':
+            connection = connection.execution_options(isolation_level='REPEATABLE READ')
+        with connection.begin():
+            yield connection
+
+
 def configure_reader(engine, family, identity, *, promote=False, demote=False):
     """Explicit reference comparison, NEVER called by an HTTP reader.
 
@@ -580,9 +630,7 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False):
     models.generation_context.require_active()
     if not valid_scope(family, identity):
         raise ValueError("Invalid panel scope")
-    if engine.dialect.name == "postgresql":
-        engine = engine.execution_options(isolation_level="REPEATABLE READ")
-    with engine.begin() as connection:
+    with _comparison_transaction(engine) as connection:
         if not models._lock(connection):
             raise models.ProjectionUnavailable("Aguarde a transação atual do consolidador.")
         control = models.state(connection)
@@ -602,6 +650,8 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False):
         info = candidate.pop("read_model")
         if info["availability"] != "AVAILABLE":
             raise models.ProjectionUnavailable("Projeção desatualizada; leitura não promovida.")
+        if family == 'wave-cost' and models.cost_publications.read_metadata(connection, control, identity, models.now())[1]:
+            raise models.ProjectionUnavailable('Custo aguardando publicação coerente; leitura não promovida.')
         if connection.dialect.name == "postgresql":
             connection.execute(text("SET LOCAL statement_timeout='30s'"))
             connection.execute(text("SET LOCAL max_parallel_workers_per_gather=0"))

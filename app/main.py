@@ -5183,6 +5183,13 @@ def refresh_due_global_aws_pricing(session: Session) -> None:
             session.commit()
 
 
+def cost_settings_for_read(session: Session) -> RuntimeSettings:
+    settings = session.get(RuntimeSettings, 1)
+    if settings is None:
+        raise HTTPException(status_code=409, detail='Operational cost settings have not been initialized')
+    return settings
+
+
 def wave_cost_estimate(session: Session, wave: Wave) -> dict:
     """Build a transparent, deliberately conservative cost estimate.
 
@@ -5200,7 +5207,7 @@ def wave_cost_estimate(session: Session, wave: Wave) -> dict:
     else:
         pricing = pricing_for_read(session, source.aws_connection_id) if source.aws_connection_id else None
         public = global_pricing_summary(session, source.aws_region)
-        settings = runtime_settings(session)
+        settings = cost_settings_for_read(session)
     public_rates = public["rates"]
     if projection is not None:
         wave_units = projection.cost_quantities('wave', wave.id)
@@ -18205,8 +18212,11 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
 
 @app.get("/api/waves/{wave_id}/cost-estimate")
 def get_wave_cost_estimate(wave_id: int, session: Session = Depends(get_session)) -> dict:
-    if not runtime_settings(session).cost_estimation_enabled:
+    if not cost_settings_for_read(session).cost_estimation_enabled:
         raise HTTPException(status_code=409, detail="Cost estimation is disabled in operational settings")
+    persisted = console_read_panels.read(session, 'wave-cost', wave_id)
+    if persisted is not None:
+        return persisted
     return wave_cost_estimate(session, wave_or_404(session, wave_id))
 
 

@@ -245,6 +245,8 @@ def blocked(connection, at):
                 return prefix+'HISTORY_PENDING'
             if rm.cost_units.pending(connection, current, at):
                 return prefix+'COST_QUANTITY_PENDING'
+            if rm.cost_publications.pending(connection, current, at):
+                return prefix+'COST_PUBLICATION_PENDING'
     return None
 
 
@@ -308,10 +310,16 @@ def advance(connection, job, limit):
                         from sqlalchemy import delete
                         connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id == private['tenant_id'],
                             rm.snapshots.c.scope_type == scope, rm.snapshots.c.scope_id == identity))
+                        if scope == 'ui/wave-cost':
+                            rm.cost_publications.discard(connection, private, identity)
                     else:
                         rm._store(connection, private, scope, identity, int(private['version'])+1, right, computed_at=stamp)
                         connection.execute(update(rm.control).where(rm.control.c.id == 2).values(
                             version=int(private['version'])+1, updated_at=stamp))
+                        if scope == 'ui/wave-cost':
+                            from app import console_read_panels as panels
+                            with panels.building(connection, private['tenant_id']) as view, panels.at_time(stamp):
+                                rm.cost_publications.record(connection, private, identity, view, stamp)
             values['status'] = 'MATCH' if equal else 'MISMATCH'
             if not equal:
                 values.update(error_code='CONTENT_MISMATCH', retry_at=stamp+timedelta(seconds=60))

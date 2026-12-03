@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -6,6 +7,7 @@ from sqlalchemy import BigInteger, Column, Integer, MetaData, Table, create_engi
 from sqlalchemy.ext.compiler import compiles
 
 from app.main import Base
+from test_cost_pricing_reads_postgres import pricing_postgres
 from app.production_migrations import (
     MIGRATION_DESCRIPTIONS,
     PRODUCTION_SCHEMA_VERSION,
@@ -171,8 +173,8 @@ def test_v39_installs_empty_cost_quantities_and_maps_old_gc_tail_without_invento
         for table in costs.metadata.sorted_tables:
             assert connection.execute(table.select()).first() is None
         row = connection.execute(cleanup.checkpoints.select()).mappings().one()
-        assert row['table_contract'] == cleanup.V3_TABLE_CONTRACT
-        assert row['table_index'] == len(cleanup.NAMESPACE_TABLES_V3) and row['cursor_json'] == '[5]'
+        assert row['table_contract'] == cleanup.TABLE_CONTRACT
+        assert row['table_index'] == len(cleanup.TABLES) and row['cursor_json'] == '[5]'
     assert not any(' from objects' in sql or ' from transfer_queue_items' in sql or
         sql.lstrip().startswith(('update objects ', 'update transfer_queue_items ')) for sql in statements)
 
@@ -190,7 +192,7 @@ def test_v40_registers_only_price_metadata_checkpoints_and_preserves_published_i
     engine = create_engine('sqlite+pysqlite:///:memory:')
     migrate(engine, Base.metadata)
     with engine.begin() as connection:
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=40'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=40'))
         connection.execute(models.control.update().where(models.control.c.id == 1).values(
             capture_enabled=True, baseline_complete=True, state='SHADOW', version=7))
         before = dict(models.state(connection))
@@ -218,6 +220,56 @@ def test_v40_registers_only_price_metadata_checkpoints_and_preserves_published_i
         assert connection.execute(models.changes.select()).first() is None
     assert not any(' from objects' in sql or ' from transfer_queue_items' in sql or
         sql.lstrip().startswith(('update objects ', 'update transfer_queue_items ')) for sql in statements)
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_v41_upgrades_real_old_panel_queue_and_preserves_pending_work_without_backfill(backend, request):
+    from app import console_read_models as models, console_cost_publications as costs
+    from app import console_generation_cleanup as cleanup
+    from sqlalchemy import inspect
+    engine = (create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite'
+              else request.getfixturevalue('pricing_postgres'))
+    migrate(engine, Base.metadata)
+    with engine.begin() as connection:
+        before = dict(models.state(connection))
+        costs.metadata.drop_all(connection)
+        models.facts.panel_jobs.drop(connection)
+        connection.execute(text('CREATE TABLE console_read_panel_jobs ('
+            'tenant_id VARCHAR(64) NOT NULL, family VARCHAR(32) NOT NULL, scope_id BIGINT NOT NULL, '
+            'queued_at TIMESTAMP NOT NULL, due_at TIMESTAMP NOT NULL, attempts BIGINT NOT NULL, '
+            'error_code VARCHAR(80), requested_version BIGINT NOT NULL, PRIMARY KEY(tenant_id,family,scope_id))'))
+        connection.execute(text("INSERT INTO console_read_panel_jobs VALUES "
+            "(:tenant,'source-summary',7,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,2,'RetainedError',9)"),
+            {'tenant': before['tenant_id']})
+        pending = list(connection.execute(text('SELECT * FROM console_read_panel_jobs')))
+        connection.execute(cleanup.checkpoints.insert().values(execution_id='4'*32, namespace='retired-test',
+            purpose='RETIRED', state='WORKING', table_index=len(cleanup.NAMESPACE_TABLES_V3), cursor_json='[7]',
+            table_contract=cleanup.V3_TABLE_CONTRACT, not_before=models.now(), created_at=models.now(), updated_at=models.now()))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=41'))
+    statements = []
+    def record(_c, _cu, sql, *_args):
+        statements.append(sql.lower())
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    with engine.connect() as connection:
+        assert dict(models.state(connection)) == before
+        assert list(connection.execute(text('SELECT tenant_id,family,scope_id,queued_at,due_at,attempts,'
+            'error_code,requested_version FROM console_read_panel_jobs'))) == pending
+        assert connection.scalar(text('SELECT first_requested_version FROM console_read_panel_jobs')) is None
+        assert connection.execute(costs.broadcasts.select()).first() is None
+        assert connection.execute(costs.publications.select()).first() is None
+        row = connection.execute(cleanup.checkpoints.select()).mappings().one()
+        assert row['table_contract'] == cleanup.V4_TABLE_CONTRACT
+        assert row['table_index'] == len(cleanup.NAMESPACE_TABLES_V4) and row['cursor_json'] == '[7]'
+        assert {item['name'] for item in inspect(connection).get_indexes('console_read_panel_jobs')} >= {
+            'ix_console_panel_jobs_family_due', 'ix_console_cost_ready_jobs', 'ix_console_cost_retry_jobs'}
+    assert not any(re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items)\b', sql) or
+        sql.lstrip().startswith(('update objects ', 'update transfer_queue_items ',
+            'update console_read_panel_jobs ', 'insert into console_cost_')) for sql in statements)
 
 
 def test_v17_adds_nullable_inventory_caches_without_scanning_existing_objects():

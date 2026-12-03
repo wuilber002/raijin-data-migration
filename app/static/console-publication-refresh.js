@@ -57,6 +57,9 @@
     observability: '/api/observability',
   };
   const refresh = async (changes, context) => {
+    // A financial dialog holds the explicitly opened version, like the
+    // executive report. An inline offer must not become a background estimate.
+    for (const change of changes) if (change.family === 'wave-cost') window.RaijinCostModal?.publication(change);
     for (const change of changes) recordMode(change.family,
       ['waves','source-summary','source-report'].includes(change.family) ? change.source_id
         : projectFamilies.has(change.family) ? change.migration_project_id : null, true);

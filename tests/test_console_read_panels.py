@@ -509,6 +509,16 @@ def test_v21_metadata_replays_in_bounded_pages_and_blocks_facts_readiness(fixtur
 def test_explicit_reference_comparison_and_scoped_promotion(fixture, family):
     engine, factory, project, source = fixture
     identity = 0 if family in {"sources", "projects", "operational-alerts", "observability", "console-security"} else project if family in {"project-summary", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"} else source
+    if family == 'wave-cost':
+        # Financial publication is deliberately optional. Exercise the same
+        # promotion contract with it enabled, not an invented empty snapshot.
+        with factory() as session:
+            session.get(main.RuntimeSettings, 1).cost_estimation_enabled = True
+            wave = main.Wave(source_id=source, name='Financial promotion fixture', max_bytes=10000,
+                restore_tier='BULK', restore_days=3)
+            session.add(wave); session.flush(); identity = wave.id
+            session.commit()
+        settle(engine)
     report = panels.configure_reader(engine, family, identity)
     assert report["matches"] is True
     assert report["promoted"] is False
@@ -586,6 +596,11 @@ def test_existing_ledger_seeds_new_panels_without_a_domain_change(fixture):
     with engine.connect() as connection:
         for family in panels.FAMILIES:
             identity = 0 if family in {"sources", "projects", "operational-alerts", "observability", "console-security"} else project if family in {"project-summary", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"} else source
+            if family == 'wave-cost':
+                # Cost remains disabled in this fixture, with no waves. Its
+                # dedicated enabled fixture covers financial bootstrap/readers.
+                assert rm.read_snapshot(connection, 'ui/'+family, identity)['payload'] is None
+                continue
             assert rm.read_snapshot(connection, "ui/"+family, identity)["payload"] is not None
 
 

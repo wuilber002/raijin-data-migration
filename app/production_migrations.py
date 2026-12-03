@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 40
+PRODUCTION_SCHEMA_VERSION = 41
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -51,6 +51,7 @@ MIGRATION_DESCRIPTIONS = {
     38: "Capture durable generation validation invalidations and preserve versioned cleanup cursors",
     39: "Add versioned cost quantities, reversible restore clocks and bounded derived cleanup",
     40: "Capture versioned financial input invalidations without inventory backfill",
+    41: "Publish wave cost snapshots with bounded invalidations, provenance and refresh clocks",
 }
 
 
@@ -660,6 +661,21 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (40, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[40], 'checksum': migration_checksum(40, MIGRATION_DESCRIPTIONS[40])})
             revision = 40
+        if revision < 41:
+            from app.console_cost_publications import metadata as cost_publications_metadata
+            from app.console_read_facts import panel_jobs
+            from app.console_generation_cleanup import migrate_v3_checkpoints
+            cost_publications_metadata.create_all(connection)
+            if 'first_requested_version' not in {item['name'] for item in inspect(connection).get_columns('console_read_panel_jobs')}:
+                connection.execute(text('ALTER TABLE console_read_panel_jobs ADD COLUMN first_requested_version BIGINT'))
+            for index in panel_jobs.indexes:
+                if index.name in {'ix_console_panel_jobs_family_due', 'ix_console_cost_ready_jobs', 'ix_console_cost_retry_jobs'}:
+                    index.create(connection, checkfirst=True)
+            migrate_v3_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (41, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[41], 'checksum': migration_checksum(41, MIGRATION_DESCRIPTIONS[41])})
+            revision = 41
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:
