@@ -457,13 +457,13 @@ Questões restantes / próxima revisão:
   frente atual e bloqueios. Separar implementação local, publicação e aceite
   operacional; não apresentar conclusão parcial como prontidão da VM.
 - Percentual é estimativa técnica do escopo inteiro, não razão de testes verdes
-  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 67%** do primeiro
+  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 68%** do primeiro
   plano; automação CSV/PAR ainda não iniciada. Sem prazo confiável, informar a
   incerteza explicitamente em vez de inventar um horário.
 - Conferir o tempo acumulado da tarefa interna durante a execução e ao retomar
-  contexto. Referência do último informe: `timeUsedSeconds=49381`, observado
-  em `2026-12-03T05:03:37Z`; próximo
-  checkpoint em aproximadamente `54781` segundos acumulados. Tempo restante
+  contexto. Referência do último informe: `timeUsedSeconds=54727`, observado
+  em `2026-12-03T06:33:37Z`; próximo
+  checkpoint em aproximadamente `60127` segundos acumulados. Tempo restante
   revisado comunicado: **12–20 horas de trabalho local, baixa confiança**,
   sem incluir espera por janela/aceite da VM. Custos pais, séries,
   exportações grandes e relatórios concentram a incerteza. Revisão
