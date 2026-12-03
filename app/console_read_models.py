@@ -199,7 +199,8 @@ def register_tables(target):
         table.to_metadata(target)
     for table in cost_publications.metadata.sorted_tables:
         table.to_metadata(target)
-    for owner in (cost_parent_builds.metadata, cost_frames.metadata, cost_wave_frames.metadata, cost_parents.metadata):
+    for owner in (cost_parent_builds.metadata, cost_frames.metadata, cost_wave_frames.metadata,
+            cost_parents.metadata, cost_parents.comparison_metadata):
         for table in owner.sorted_tables:
             table.to_metadata(target)
 
@@ -257,6 +258,7 @@ def install(connection, *, entities=None):
     cost_frames.metadata.create_all(connection)
     cost_wave_frames.metadata.create_all(connection)
     cost_parents.metadata.create_all(connection)
+    cost_parents.comparison_metadata.create_all(connection)
     from app import console_generation_validation
     console_generation_validation.install(connection)
     connection.execute(text(
@@ -1100,8 +1102,20 @@ def _notify_publication(connection, scope, identity, version):
             column["name"] for column in inspect(connection).get_columns("sources")}:
         project_id = connection.execute(text("SELECT migration_project_id FROM sources WHERE id=:id"),
                                         {"id": source_id}).scalar_one_or_none()
+    provenance = {}
+    if family in {'source-cost', 'project-cost'}:
+        current = state(connection)
+        scope = 'source' if family == 'source-cost' else 'project'
+        document_version = connection.scalar(select(cost_parents.documents.c.version).where(
+            cost_parents.key(cost_parents.documents, current['tenant_id'], scope, identity)))
+        if document_version is None:
+            return
+        # Financial modals compare document-scoped versions. A replacement
+        # namespace can legitimately restart at one, so carry its generation.
+        version = document_version
+        provenance['generation'] = current['generation']
     payload = dumps(dict(kind="CONSOLE_PROJECTION_PUBLISHED", family=family, version=version,
-        source_id=source_id, wave_id=wave_id, migration_project_id=project_id, topics=topics))
+        source_id=source_id, wave_id=wave_id, migration_project_id=project_id, topics=topics, **provenance))
     connection.execute(text("SELECT pg_notify(:channel,:payload)"),
                        {"channel": "raijin_console_change", "payload": payload})
 

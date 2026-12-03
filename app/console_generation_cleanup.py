@@ -231,6 +231,8 @@ def cancel(engine, execution_id):
         row = dict(execution_id=execution_id, namespace=job['candidate_tenant'], purpose='CANCEL')
         _safe(active, {**job, 'state': 'CANCELLING'}, row)
         _private_owner(connection, row)
+        from app import console_cost_parent_validation as financial_validation
+        financial_validation.cancel(connection, execution_id)
         if job['state'] != 'CANCELLING':
             connection.execute(checkpoints.insert().values(**row, state='PENDING', table_index=0,
                 cursor_json='[]', not_before=rm.now(), created_at=rm.now(), updated_at=rm.now()))
@@ -341,6 +343,8 @@ def advance(connection, active, job, limit):
             connection.execute(delete(checkpoints).where(checkpoints.c.execution_id == excess[-1]))
             from app import console_generation_validation as validation
             connection.execute(delete(validation.control).where(validation.control.c.execution_id == excess[-1]))
+            from app import console_cost_parent_state as financial
+            connection.execute(delete(financial.comparisons).where(financial.comparisons.c.execution_id == excess[-1]))
         return 1
     connection.execute(update(checkpoints).where(checkpoints.c.execution_id == job['execution_id']).values(
         state='WORKING', table_index=next_index, cursor_json=rm.dumps(next_cursor) if next_index == index else '[]',

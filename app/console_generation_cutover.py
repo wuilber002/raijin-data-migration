@@ -26,7 +26,7 @@ def _notify_resync(connection, active, version):
         rm.routes.c.route != 'console-security').limit(1)).first()
     if not public:
         return
-    payload = rm.dumps(dict(kind='RESYNC', version=version, source_id=None, wave_id=None,
+    payload = rm.dumps(dict(kind='RESYNC', version=version, generation=active['generation'], source_id=None, wave_id=None,
         migration_project_id=None, topics=['operations', 'sources', 'waves', 'queue', 'tasks', 'events', 'discovery']))
     # PostgreSQL delivers only after COMMIT, never after a rolled-back switch.
     connection.execute(text('SELECT pg_notify(:channel,:payload)'),
@@ -66,6 +66,9 @@ def _apply(connection, execution_id, grace_seconds):
     if connection.execute(select(validation.checks.c.scope_id).where(
             validation.checks.c.execution_id == execution_id, validation.checks.c.status != 'MATCH').limit(1)).first():
         raise rm.ProjectionUnavailable('Existem provas pendentes, divergentes ou com erro.')
+    from app import console_cost_parent_validation as financial
+    if financial.active(connection, execution_id):
+        raise rm.ProjectionUnavailable('Aguarde a comparação financeira congelada terminar.')
     if connection.execute(select(rm.snapshots.c.scope_id).where(rm.snapshots.c.tenant_id == private['tenant_id'],
             (rm.snapshots.c.contract_version != rm.CONTRACT_VERSION) | (rm.snapshots.c.generation != private['generation'])
             | (rm.snapshots.c.version < 0) | (rm.snapshots.c.version > private['version'])).limit(1)).first():

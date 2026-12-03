@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 44
+PRODUCTION_SCHEMA_VERSION = 45
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -55,6 +55,7 @@ MIGRATION_DESCRIPTIONS = {
     42: "Freeze bounded parent cost inputs before concurrent quantity changes",
     43: "Preserve reversible wave policy and owner snapshots for parent cost frames",
     44: "Add opt-in scoped financial document jobs, manifests and bounded retirement",
+    45: "Add durable same-point financial comparison reservations and pins",
 }
 
 
@@ -719,6 +720,15 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (44, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[44], 'checksum': migration_checksum(44, MIGRATION_DESCRIPTIONS[44])})
             revision = 44
+        if revision < 45:
+            from app.console_cost_parent_state import comparisons
+            comparisons.create(connection, checkfirst=True)
+            if 'comparison_id' not in {item['name'] for item in inspect(connection).get_columns('console_cost_parent_control')}:
+                connection.execute(text('ALTER TABLE console_cost_parent_control ADD COLUMN comparison_id VARCHAR(32)'))
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (45, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[45], 'checksum': migration_checksum(45, MIGRATION_DESCRIPTIONS[45])})
+            revision = 45
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

@@ -15,7 +15,8 @@ control = Table('console_cost_parent_control', metadata,
     Column('broadcast_requested', BigInteger, nullable=False), Column('broadcast_started', BigInteger, nullable=False),
     Column('broadcast_cursor', BigInteger, nullable=False), Column('broadcast_done', BigInteger, nullable=False),
     Column('active_scope', String(16)), Column('active_id', BigInteger), Column('failures', Integer, nullable=False),
-    Column('error_code', String(80)), Column('retry_at', DateTime(timezone=True)))
+    Column('error_code', String(80)), Column('retry_at', DateTime(timezone=True)),
+    Column('comparison_id', String(32)))
 owners = Table('console_cost_parent_sources', metadata,
     Column('tenant_id', String(64), primary_key=True), Column('source_id', BigInteger, primary_key=True),
     Column('project_id', BigInteger),
@@ -60,6 +61,26 @@ retired = Table('console_cost_parent_retired', metadata,
     Column('failures', Integer, nullable=False), Column('error_code', String(80)),
     Column('retry_at', DateTime(timezone=True)),
     Index('ix_console_cost_parent_retired_due', 'tenant_id', 'not_before', 'document_generation'))
+
+# A single bounded comparison checkpoint per replacement execution. It pins
+# both explicit immutable generations, never "whatever the latest head is".
+# This is execution-scoped proof history, NOT a tenant-prefixed namespace
+# table. Its bounded cleanup follows the validation history, not namespace GC.
+comparison_metadata = MetaData()
+comparisons = Table('console_cost_parent_comparisons', comparison_metadata,
+    Column('execution_id', String(32), primary_key=True), Column('comparison_id', String(32), nullable=False),
+    Column('scope_type', String(16), nullable=False), Column('scope_id', BigInteger, nullable=False),
+    Column('active_tenant', String(64), nullable=False), Column('candidate_tenant', String(64), nullable=False),
+    Column('state', String(16), nullable=False), Column('reference_at', DateTime(timezone=True)),
+    Column('active_document', String(32)), Column('candidate_document', String(32)),
+    Column('active_frame', String(32)), Column('candidate_frame', String(32)),
+    Column('active_point_json', Text), Column('candidate_point_json', Text),
+    Column('phase', String(16), nullable=False), Column('cursor_id', BigInteger, nullable=False),
+    Column('context_count', BigInteger, nullable=False), Column('wave_count', BigInteger, nullable=False),
+    Column('active_hash', String(64)), Column('candidate_hash', String(64)), Column('error_code', String(80)),
+    Column('created_at', DateTime(timezone=True), nullable=False), Column('updated_at', DateTime(timezone=True), nullable=False),
+    Index('ix_console_cost_parent_comparison_active', 'active_tenant', 'state', 'active_document'),
+    Index('ix_console_cost_parent_comparison_candidate', 'candidate_tenant', 'state', 'candidate_document'))
 
 
 def head(connection, tenant):

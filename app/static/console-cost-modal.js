@@ -74,15 +74,22 @@
     return request.promise;
   };
   const publication = change => {
+    if (change.kind === 'RESYNC') {
+      if (visible() && last?.data.read_model?.generation && typeof change.generation === 'string' &&
+          change.generation !== last.data.read_model.generation) { newer = true; information(); }
+      return; // Keep the explicitly opened version; never issue a new GET.
+    }
     if (change.family === 'source-cost') {
       const tooltip = document.querySelector('.source-cost-action');
       if (tooltip?.dataset.costSource === String(change.source_id)) tooltip.dataset.costLoaded = 'false';
     }
     const expected = change.family === 'wave-cost' ? `/api/waves/${change.wave_id}/cost-estimate`
       : change.family === 'source-cost' ? `/api/sources/${change.source_id}/cost-estimate` : null;
+    const generationChanged = typeof change.generation === 'string' && change.generation.length > 0 &&
+      typeof last?.data.read_model?.generation === 'string' && change.generation !== last.data.read_model.generation;
     if (!expected || !visible() || !last?.data.read_model || active ||
         new URL(selected?.path || '/', 'http://raijin.local').pathname !== expected ||
-        Number(change.version) <= Number(last.data.read_model.version)) return;
+        (!generationChanged && Number(change.version) <= Number(last.data.read_model.version))) return;
     newer = true; information(); // Only one inline message, no HTTP request.
   };
   const moreSource = () => {
@@ -100,6 +107,7 @@
         const incoming = page.wave_estimates || [], prior = previous.data.wave_estimates || [];
         const header = data => JSON.stringify({...data, wave_estimates: undefined, pagination: undefined, read_model: undefined});
         if (page.pagination?.document !== paging.document || page.read_model?.version !== previous.data.read_model?.version ||
+            page.read_model?.generation !== previous.data.read_model?.generation ||
             header(page) !== header(previous.data) ||
             !incoming.length || incoming.some((row, i) => !Number.isSafeInteger(row.wave_id) ||
               row.wave_id <= (i ? incoming[i-1].wave_id : prior.at(-1)?.wave_id || 0)))

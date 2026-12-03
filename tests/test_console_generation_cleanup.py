@@ -62,8 +62,10 @@ def test_allowlist_covers_derived_namespace_tables_but_never_domain_or_evidence(
         rm.cost_parent_builds.metadata, rm.cost_frames.metadata, rm.cost_wave_frames.metadata,
         rm.cost_parents.metadata)))-{'console_read_control'}
     assert set(cleanup.TABLES) == derived and len(cleanup.TABLES) == len(derived)
+    assert next(iter(rm.cost_parents.comparisons.primary_key)).name == 'execution_id'
+    assert rm.cost_parents.comparisons.name in rm.cost_parents.comparison_metadata.tables
     for name in ('objects', 'transfer_queue_items', evidence.HISTORY, evidence.RECEIPTS,
-                 'console_read_control', 'console_generation_rebuild'):
+                 'console_read_control', 'console_generation_rebuild', 'console_cost_parent_comparisons'):
         with pytest.raises(ValueError, match='Unknown projection'):
             cleanup._table(name)
 

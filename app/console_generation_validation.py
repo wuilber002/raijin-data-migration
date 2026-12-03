@@ -185,7 +185,8 @@ def seed(connection, job, limit):
             .order_by(rm.routes.c.route, rm.routes.c.scope_id).limit(limit)))
         scopes = []
         for family, identity in keys:
-            if (family == 'executive' and identity <= 0) or (family != 'executive' and not panels.valid_scope(family, identity)):
+            parent = family in {'source-cost', 'project-cost'} and type(identity) is int and identity > 0
+            if (family == 'executive' and identity <= 0) or (family != 'executive' and not parent and not panels.valid_scope(family, identity)):
                 raise ValueError('Unsupported promoted validation scope')
             scopes.append(('executive' if family == 'executive' else 'ui/'+family, identity))
         _enroll(connection, job['execution_id'], scopes)
@@ -260,9 +261,21 @@ def advance(connection, job, limit):
     state = connection.execute(select(control).where(control.c.execution_id == job['execution_id'])).mappings().one()
     if state['policy_version'] != POLICY_VERSION:
         raise RuntimeError('Validation comparison policy changed')
+    stamp = rm.now()
+    # An already frozen pair must keep making progress while new producer
+    # traffic is applied. The common-input barrier is checked only at START,
+    # not before every page of the COW-protected observation.
+    from app import console_cost_parent_validation as financial
+    pair = financial.active(connection, job['execution_id'])
+    if pair:
+        used = financial.advance(connection, job, stamp, limit)
+        pair = financial.get(connection, job['execution_id'])
+        if pair['state'] not in financial.LIVE:
+            _financial_result(connection, job, pair, stamp)
+            return max(1, used)
+        return used
     if state['seed_phase'] != 'DONE':
         return seed(connection, job, limit)
-    stamp = rm.now()
     reason = blocked(connection, stamp)
     if reason:
         if state['blocked_reason'] != reason or state['state'] == 'READY':
@@ -292,6 +305,16 @@ def advance(connection, job, limit):
                 return 1
         return 0
     scope, identity = item['scope_type'], item['scope_id']
+    if scope in {'ui/source-cost', 'ui/project-cost'}:
+        try:
+            with connection.begin_nested():
+                financial.reserve(connection, job, scope[3:-5], identity, stamp)
+        except Exception as error:
+            connection.execute(update(checks).where(checks.c.execution_id == job['execution_id'],
+                checks.c.scope_type == scope, checks.c.scope_id == identity).values(status='ERROR',
+                    attempts=item['attempts']+1, compared_at=stamp, error_code=type(error).__name__[:80],
+                    retry_at=stamp+timedelta(seconds=30), active_hash=None, candidate_hash=None))
+        return 1
     values = dict(compared_at=stamp, attempts=item['attempts']+1, error_code=None,
         active_hash=None, candidate_hash=None, retry_at=stamp)
     try:
@@ -332,6 +355,22 @@ def advance(connection, job, limit):
         state='VALIDATING', comparisons=control.c.comparisons+1, last_compared_at=stamp, blocked_reason=None, ready_at=None))
     connection.execute(update(rm.generation_rebuild.jobs).where(rm.generation_rebuild.jobs.c.id == 1).values(state='VALIDATING'))
     return 1
+
+
+def _financial_result(connection, job, pair, stamp):
+    """Use only the explicit frozen pair's evidence, never reprice in a GET."""
+    from app import console_read_models as rm
+    status = pair['state'] if pair['state'] in {'MATCH', 'MISMATCH'} else 'ERROR'
+    connection.execute(update(checks).where(checks.c.execution_id == job['execution_id'],
+        checks.c.scope_type == 'ui/'+pair['scope_type']+'-cost', checks.c.scope_id == pair['scope_id'])
+        .values(status=status, attempts=checks.c.attempts+1, compared_at=stamp,
+            error_code=pair['error_code'], active_hash=pair['active_hash'], candidate_hash=pair['candidate_hash'],
+            retry_at=stamp if status == 'MATCH' else stamp+timedelta(seconds=30)))
+    connection.execute(update(control).where(control.c.execution_id == job['execution_id']).values(
+        state='VALIDATING', comparisons=control.c.comparisons+1, last_compared_at=stamp,
+        blocked_reason=None, ready_at=None))
+    connection.execute(update(rm.generation_rebuild.jobs).where(rm.generation_rebuild.jobs.c.id == 1)
+        .values(state='VALIDATING'))
 
 
 def _inventory_identity(value):

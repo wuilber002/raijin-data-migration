@@ -325,8 +325,10 @@ def test_postgres_switch_resync_is_committed_once_and_rollback_is_silent(invento
                 cutover.promote(db, job['execution_id'])
         assert receive() == []
         result = cutover.promote(db, job['execution_id'])
+        with db.connect() as connection:
+            generation = rm.state(connection)['generation']
         assert receive() == [dict(kind='RESYNC', version=result['version'], source_id=None, wave_id=None,
-            migration_project_id=None, topics=['operations', 'sources', 'waves', 'queue', 'tasks', 'events', 'discovery'])]
+            migration_project_id=None, generation=generation, topics=['operations', 'sources', 'waves', 'queue', 'tasks', 'events', 'discovery'])]
         assert cutover.promote(db, job['execution_id'])['already_applied']
         assert receive() == []
 

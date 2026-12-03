@@ -154,6 +154,31 @@ def test_explicit_producer_configuration_does_not_promote_readers(cost_model):
     assert not state.configure_producer(cost_model, enabled=False)['enabled']
 
 
+@pytest.mark.parametrize('cost_model', ['postgres'], indirect=True)
+def test_source_publication_uses_document_version_and_generation_not_root_version(cost_model):
+    import json
+    enable(cost_model)
+    finish(cost_model, 10)
+    route(cost_model)
+    emitted = []
+    def capture(_c, _cu, sql, parameters, *_):
+        if 'pg_notify' in sql:
+            emitted.append(json.loads(parameters['payload']))
+    event.listen(cost_model, 'before_cursor_execute', capture)
+    try:
+        with cost_model.connect() as connection:
+            transaction = connection.begin()
+            current = rm.state(connection)
+            manifest = connection.execute(select(state.documents).where(state.documents.c.tenant_id == current['tenant_id'],
+                state.documents.c.scope_type == 'source', state.documents.c.scope_id == 1)).mappings().one()
+            rm._notify_publication(connection, 'ui/source-cost', 1, 1000000)
+            transaction.rollback()  # No committed stream notification escapes this local test.
+    finally:
+        event.remove(cost_model, 'before_cursor_execute', capture)
+    assert emitted == [dict(kind='CONSOLE_PROJECTION_PUBLISHED', family='source-cost', version=manifest['version'],
+        generation=current['generation'], source_id=1, wave_id=None, migration_project_id=1, topics=['cost'])]
+
+
 def test_partial_pilot_does_not_publish_a_known_zero_for_an_uncaptured_project(pilot):
     engine, _factory, projects, sources, _waves = pilot
     rm.start_bootstrap(engine, source_id=sources[0])

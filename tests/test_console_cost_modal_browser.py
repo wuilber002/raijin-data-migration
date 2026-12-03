@@ -101,7 +101,7 @@ def test_cost_publication_routing_preserves_dialog_without_reloading_other_panel
     assert 'mais recente' in page.locator('#cost-read-info').inner_text()
 
 
-@pytest.mark.parametrize('corruption', ['document', 'totals'])
+@pytest.mark.parametrize('corruption', ['document', 'totals', 'generation'])
 def test_source_cost_pages_append_without_rebuilding_and_refuse_another_document(page, corruption):
     source = Path('app/static/index.html').read_text()
     page.evaluate('''() => {
@@ -136,6 +136,7 @@ def test_source_cost_pages_append_without_rebuilding_and_refuse_another_document
     page.evaluate('''corruption => {
       api=async()=>{calls++;return {...data,wave_estimates:[{wave_id:66,one_time:4,complete:true}],
         totals:corruption==='totals'?{one_time:999}:data.totals,
+        read_model:corruption==='generation'?{...data.read_model,generation:'another-generation'}:data.read_model,
         pagination:{...data.pagination,document:corruption==='document'?'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb':data.pagination.document,has_more:false}}};
       return RaijinCostModal.moreSource();
     }''', corruption)
@@ -146,3 +147,29 @@ def test_source_cost_pages_append_without_rebuilding_and_refuse_another_document
     }''')
     assert page.evaluate('calls') == 3
     assert page.locator('#cost-read-info').count() == 1
+
+
+def test_source_publication_from_replacement_generation_can_restart_version_at_one(page):
+    page.evaluate('''() => {
+      data={...data,source_id:1,read_model:{...data.read_model,generation:'old-generation',version:20}};
+      window.sourceSelection={...selection(64),path:'/api/sources/1/cost-estimate?after_wave_id=0&limit=200'};
+      return RaijinCostModal.load(sourceSelection);
+    }''')
+    page.locator('#wave-cost-content button').focus()
+    page.evaluate("RaijinCostModal.publication({family:'source-cost',source_id:1,generation:'old-generation',version:1})")
+    assert 'mais recente' not in page.locator('#cost-read-info').inner_text()
+    page.evaluate("RaijinCostModal.publication({family:'source-cost',source_id:1,generation:'new-generation',version:1})")
+    assert 'mais recente' in page.locator('#cost-read-info').inner_text()
+    assert page.evaluate('calls') == 1 and page.locator('#wave-cost-content button:focus').count() == 1
+
+
+def test_generation_resync_offers_manual_refresh_without_network_or_reconstruction(page):
+    page.evaluate('''() => {
+      data={...data,read_model:{...data.read_model,generation:'old-generation'}};
+      return RaijinCostModal.load(selection(64));
+    }''')
+    page.locator('#wave-cost-content button').evaluate("node=>node.dataset.sentinel='kept'")
+    page.evaluate("RaijinCostModal.publication({kind:'RESYNC',generation:'new-generation'})")
+    assert 'mais recente' in page.locator('#cost-read-info').inner_text()
+    assert page.locator('#wave-cost-content button[data-sentinel=kept]').count() == 1
+    assert page.evaluate('calls') == page.evaluate('renders') == 1

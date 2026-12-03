@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 44)
+# Console: leituras persistidas (schema 45)
 
 Estado em 03/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas/custo de wave opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -452,8 +452,9 @@ python3 scripts/console-read-models.py enable-cost-documents --confirm
 python3 scripts/console-read-models.py disable-cost-documents --confirm
 ```
 
-A comparação financeira de mesmo ponto, integração das famílias na substituição
-de namespace e promoção ainda são gates abertos. `source-cost`/`project-cost`
+A comparação financeira de mesmo ponto passa a ter coordenador durável na
+reconstrução (detalhes abaixo). A promoção das famílias e sua validação de
+referência administrativa ainda são gates abertos. `source-cost`/`project-cost`
 não são novas escolhas promovíveis de `--panel` nesta etapa: os testes exercitam
 o leitor sob flags isoladas, não autorizam habilitá-las diretamente em produção.
 Composição de métricas de projeto/grupos lógicos e o aceite da VM permanecem no
@@ -464,6 +465,63 @@ compatibilidade HTTP/wave **51/831,46s**; Chromium final **6/4,32s**; proteçõe
 CLI **15/1,86s**; coorte parcial **1/5,28s**. Nenhum ignorado, quatro avisos
 FastAPI preexistentes nos grupos de API. Números sobrepostos, não somar. Os
 testes exercitam flags isoladas; não promovem leitores ou validam a VM.
+
+### Comparação financeira entre gerações — schema 45
+
+O pedido explícito de reconstrução copia apenas a intenção do produtor
+financeiro para a candidata. Não copia totais, não ativa leitores e não submete
+operações AWS. Cada comparação reserva os dois produtores de documentos:
+frames já em andamento terminam; novos frames normais aguardam. A aplicação de
+deltas, transferências e outras filas de negócio continuam independentes.
+
+Depois da barreira comum de insumos aplicados, ambos os frames começam no
+mesmo instante. COW preserva as quantidades enquanto o tráfego continua. O
+checkpoint guarda UUIDs explícitos dos documentos/frames; reserva e pins
+impedem substituição ou coleta durante a prova. Retomar após reinício continua
+do cursor, sem recalcular relatórios inteiros em uma unidade.
+
+A comparação lê páginas ordenadas de contextos mínimos, vetores de quantidade,
+limite do clock ativo, políticas de waves, contribuições monetárias e linhas
+públicas. Normaliza somente coeficientes inteiros esparsos com zero declarado;
+não remove moeda, campos desconhecidos, completude ou datas semânticas. Os
+UUIDs físicos e épocas locais não são tratados como conteúdo equivalente.
+Dinheiro igual não basta: na regra financeira existente, tarifas ausentes
+podem produzir somas conhecidas de zero e completude falsa; a quantidade
+divergente ainda precisa reprovar a comparação.
+
+Cada página compara no máximo 100 pares de IDs, respeitando o saldo do Root;
+EOF também custa uma unidade. Uma reserva ociosa não é trabalho fictício do
+driver financeiro. Com orçamento global de uma unidade há oportunidade de
+validação a cada oito turnos, devolvida ao trabalho normal quando não progride.
+Erros liberam somente as reservas privadas e mantêm a prova não aprovada.
+Cancelar a reconstrução libera as reservas, sem cancelar/reenviar restore.
+
+O manifesto mínimo publicado nos snapshots do Root inscreve/invalida a prova
+pela mesma transação do ponteiro financeiro; não finge um DTO com waves vazias.
+Diagnóstico ADMIN mostra só etapa/cursor/contadores/erro, sem carregar os corpos.
+Eventos financeiros carregam a geração e a versão do documento: após uma troca
+de namespace, versão 1 não é descartada por um modal que havia aberto versão 20.
+Páginas de outra geração são recusadas, sem GET automático ou toast em loop.
+
+Schema 45 é aditivo: uma tabela privada de checkpoints/pins por execução e uma
+coluna nullable de reserva. Não há preenchimento no startup ou trabalho em GET.
+O histórico é limitado junto das vinte últimas limpezas, em metadados separados
+das tabelas tenant/PK coletadas pelo GC de namespace. Esta integração ainda
+não torna `source-cost`/`project-cost` opções promovíveis de `--panel`, nem
+encerra as composições de projeto/grupos, os demais leitores ou o aceite da VM.
+
+Evidências focadas: insumos/migrações **41/332,29s**, leitura/HTTP/CLI/UX
+**48/293,20s**, SQLite/PostgreSQL; grupos sobrepostos, não somar. O primeiro
+ensaio ampliado teve **108 aprovados e uma falha/586,92s** na classificação do
+checkpoint global como tabela por namespace; a separação real de metadados foi
+corrigida, sem enfraquecer a guarda do GC; revalidação de limpeza, migrações e
+RESYNC transacional: **166/271,83s**. Coordenador ampliado **10/410,48s**;
+cutover financeiro/reseed real/RESYNC **5/181,32s**; navegador final/guarda GC
+**10/8,39s**; reconstrução/captura final **39/186,03s**. Grupos sobrepostos,
+sem ignorados; seleções por `-k` não contam casos não executados. A regressão
+integral congelada de `9e0fd6a` terminou com **1944/4974,82s**, nenhum ignorado;
+ela exclui o adaptador HTTP posterior e schema 45, portanto não é prova integral
+da revisão atual. Quatro avisos FastAPI preexistentes nos grupos com API.
 
 ### Troca explícita de geração — sobre schema 38
 

@@ -1803,10 +1803,11 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
       }
     }).observe(sourceModal,{attributes:true,attributeFilter:['class']});
     const schedule=change=>{
+      if(change.kind==='RESYNC')window.RaijinCostModal?.publication(change);
       if(change.kind==='CONSOLE_PROJECTION_PUBLISHED'){
         const key=JSON.stringify([change.family,change.source_id,change.wave_id,change.migration_project_id]);
         const previous=pending.publications.get(key);
-        if(!previous||Number(change.version)>Number(previous.version))pending.publications.set(key,change);
+        if(!previous||(change.generation&&change.generation!==previous.generation)||Number(change.version)>Number(previous.version))pending.publications.set(key,change);
         if(pending.publications.size>256){pending.publications.clear();pending.fullRefresh=true;for(const topic of ['operations','sources','waves','queue','tasks','events','discovery'])pending.topics.add(topic)}
         if(!refreshTimer)refreshTimer=setTimeout(flush,350);
         return;

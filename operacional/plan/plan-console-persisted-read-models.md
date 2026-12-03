@@ -457,15 +457,16 @@ Questões restantes / próxima revisão:
   frente atual e bloqueios. Separar implementação local, publicação e aceite
   operacional; não apresentar conclusão parcial como prontidão da VM.
 - Percentual é estimativa técnica do escopo inteiro, não razão de testes verdes
-  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 69%** do primeiro
+  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 70%** do primeiro
   plano; automação CSV/PAR ainda não iniciada. Sem prazo confiável, informar a
   incerteza explicitamente em vez de inventar um horário.
 - Conferir o tempo acumulado da tarefa interna durante a execução e ao retomar
-  contexto. Referência do último informe: `timeUsedSeconds=60130`, observado
-  em `2026-12-03T08:04:25Z`; próximo
-  checkpoint em aproximadamente `65530` segundos acumulados. Tempo restante
-  revisado comunicado: **12–20 horas de trabalho local, baixa confiança**,
-  sem incluir espera por janela/aceite da VM. Custos pais, séries,
+  contexto. Referência do último informe: `timeUsedSeconds=65548`, observado
+  em `2026-12-03T09:34:24Z`; próximo
+  checkpoint em aproximadamente `70948` segundos acumulados. Tempo restante
+  revisado comunicado: **14–24 horas de trabalho local, baixa confiança**,
+  sem incluir espera por janela/aceite da VM. A comparação financeira entre
+  gerações e os leitores ainda não migrados ampliaram a incerteza. Custos pais, séries,
   exportações grandes e relatórios concentram a incerteza. Revisão
   do prazo considera publicação coerente por partes e os consumidores ainda
   não migrados; não ocultar a revisão apenas para manter a previsão anterior.
@@ -1786,9 +1787,61 @@ Hipótese técnica para a próxima etapa, ainda a implementar/testar:
   IDs tardios. O SQL que falhou era DELETE de wave ainda referenciada; o fixture
   corrigido já passou em **2/34,00s** e está na revisão publicada `9e0fd6a`.
   Não contar essa execução como regressão verde. A regressão integral congelada
-  de `9e0fd6a` continua em andamento e não inclui o novo adaptador HTTP.
+  de `9e0fd6a` terminou: **1944 aprovados/4974,82s**, nenhum ignorado e quatro
+  avisos FastAPI preexistentes. Inclui o produtor schema 44, mas não o adaptador
+  HTTP posterior de `776e90f` nem a comparação financeira schema 45.
 - **Não ativado e não promovível pela CLI de painéis nesta etapa.** Flags do
   adaptador foram exercitadas somente em testes locais. Ainda implementar a
   comparação financeira no mesmo ponto, sua integração na substituição de
   namespace, promoção/flags e composição de projeto/grupos lógicos sem retirar
   campos. Não apresentar o leitor testado como conclusão dos custos ou do plano.
+
+### Continuação F1/F4 — comparação financeira durável no mesmo ponto, schema 45
+
+- A reconstrução explícita replica a intenção mínima do produtor, não seus
+  totais, para a candidata. Coordenador persiste reserva dos dois produtores,
+  documentos/frames fixados e cursor. Frames correntes terminam; o par novo
+  começa em uma só referência após alinhar os insumos aplicados. Não bloqueia
+  deltas/filas de negócio nem exige silêncio durante toda a construção.
+- Páginas comparam contextos/provas mínimos, coeficientes de quantidade,
+  clocks, políticas de wave, contribuições e DTOs. Tarifas ausentes podem manter
+  o valor público em zero/incompleto ou custo observado desconhecido; isso não
+  pode mascarar divergência de bytes. Só zeros esparsos declarados são
+  normalizados; moeda, completude, nulls e identidade semântica permanecem.
+- Pins/reservas protegem as gerações da coleta/substituição; cancelamento/erro
+  libera apenas a reserva privada. Nenhum restore AWS é cancelado/repetido.
+  Páginas e EOF compartilham o orçamento Root. Reserva ociosa não consome turns
+  fictícios, e limite global de uma unidade recebe oportunidade de validação.
+- Publicação grava manifesto mínimo no Root para inscrição/invalidação da
+  prova transacional. Não usa cabeçalho com lista de waves artificialmente
+  vazia. Diagnóstico ADMIN não lê corpos. SSE de custo pai informa geração e
+  versão de documento, sem ignorar versão 1 depois da 20 de outro namespace;
+  paginação também recusa geração diferente.
+- Schema 45 adiciona checkpoint privado por execução e reserva nullable, sem
+  backfill/cálculo no startup ou GET. Histórico é limitado com as limpezas.
+- Evidência inicial SQLite: **4/61,33s**, cobrindo reconstrução real no novo
+  instante, mudanças contínuas de objetos, corrupção dos insumos e cancelamento.
+  Chromium: **8/7,14s**, incluindo geração nova com versão menor e páginas
+  inconsistentes. São grupos focados, não regressão completa ou aceite da VM.
+  Comparação de insumos e migrações: **41/332,29s**, SQLite/PostgreSQL, nenhum
+  ignorado. Leitura/HTTP/CLI/UX: **48/293,20s**. Quatro avisos existentes por
+  grupo com API; grupos se sobrepõem, não somar. Coordenador ampliado:
+  **10/410,48s**; cutover financeiro/reseed real/RESYNC: **5/181,32s**;
+  navegador final/guarda de GC: **10/8,39s**; reconstrução/captura final:
+  **39/186,03s**. Sem ignorados; casos não selecionados por `-k` são declarados
+  apenas nos grupos focados, não contados como testes executados.
+- A regressão ampliada inicial terminou com **108 aprovados e uma falha** em
+  **586,92s**: o checkpoint global de comparação fora agrupado incorretamente
+  com as tabelas de namespace. Foi separado em metadados por execução, com
+  limpeza junto do histórico de provas; não foi adicionado indevidamente à
+  allowlist tenant/PK e o teste não foi enfraquecido. Revalidação de
+  limpeza/migrações/RESYNC transacional: **166 aprovados/271,83s**, nenhum
+  ignorado. A guarda também recusa explicitamente o checkpoint por execução
+  como alvo de coleta de namespace.
+- Dois ensaios do teste de tarifa ausente reprovaram por premissa incorreta do
+  fixture: primeiro tinha tarifas explícitas, depois esperava null na soma de
+  componentes conhecidos. O teste foi ajustado à regra legada (zero/incompleto
+  e custo observado desconhecido), sem mudar a semântica financeira do produto.
+- Continuam pendentes promoção administrativa com referência, composição de
+  custos de projeto/grupos, demais leitores/séries/relatórios, regressão integral
+  atualizada e F5. Automação CSV/PAR não iniciada. Nenhuma VM/cloud acessada.

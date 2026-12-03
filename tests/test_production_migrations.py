@@ -405,7 +405,7 @@ def test_v44_installs_only_empty_parent_tables_without_enabling_jobs(backend, re
             'generation VARCHAR(32) NOT NULL,wave_id BIGINT NOT NULL,packet_json TEXT NOT NULL,row_json TEXT NOT NULL,'
             'PRIMARY KEY(tenant_id,generation,wave_id))'))
         connection.execute(text("INSERT INTO console_cost_parent_parts VALUES('old-private','old-part',7,'{}','{}')"))
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=44'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=44'))
         connection.execute(cleanup.checkpoints.insert().values(execution_id='v44-cursor', namespace='retired-before-44',
             purpose='RETIRED', state='WORKING', table_index=len(cleanup.NAMESPACE_TABLES_V6), cursor_json='[7]',
             table_contract=cleanup.V6_TABLE_CONTRACT, not_before=models.now(), created_at=models.now(), updated_at=models.now()))
@@ -414,8 +414,8 @@ def test_v44_installs_only_empty_parent_tables_without_enabling_jobs(backend, re
         statements.append(sql.lower())
     event.listen(engine, 'before_cursor_execute', record)
     try:
-        assert migrate(engine, Base.metadata) == 44
-        assert migrate(engine, Base.metadata) == 44
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
     finally:
         event.remove(engine, 'before_cursor_execute', record)
     with engine.connect() as connection:
@@ -431,6 +431,33 @@ def test_v44_installs_only_empty_parent_tables_without_enabling_jobs(backend, re
         sql.lstrip().startswith(('insert into console_cost_parent_', 'update console_read_control ', 'update objects ')) for sql in statements)
     assert not any(re.search(r'\b(?:from|join)\s+console_cost_parent_parts\b', sql) or
         sql.lstrip().startswith('update console_cost_parent_parts ') for sql in statements)
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_v45_adds_only_empty_financial_comparison_metadata(backend, request):
+    from app import console_cost_parent_state as parents
+    engine = create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite' else request.getfixturevalue('pricing_postgres')
+    migrate(engine, Base.metadata)
+    with engine.begin() as connection:
+        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<45 ORDER BY version')))
+        parents.comparisons.drop(connection)
+        connection.execute(text('ALTER TABLE console_cost_parent_control DROP COLUMN comparison_id'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=45'))
+    statements = []
+    def record(_c, _cu, sql, *_):
+        statements.append(sql.lower())
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    with engine.connect() as connection:
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<45 ORDER BY version'))) == history
+        assert connection.execute(parents.comparisons.select().limit(1)).first() is None
+        assert 'comparison_id' in {column['name'] for column in connection.dialect.get_columns(connection, parents.control.name)}
+    assert not any(re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items)\b', sql) or
+        sql.lstrip().startswith(('insert into console_cost_parent_', 'update console_cost_parent_', 'update console_read_control ')) for sql in statements)
 
 
 def test_v17_adds_nullable_inventory_caches_without_scanning_existing_objects():

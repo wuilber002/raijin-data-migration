@@ -148,6 +148,8 @@ def _start(connection, current, row, control, at):
         if old:
             _retire(connection, current, dict(old), at, grace=True)
             connection.execute(delete(state.documents).where(state.key(state.documents, current['tenant_id'], scope, identity)))
+            connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id == current['tenant_id'],
+                rm.snapshots.c.scope_type == 'ui/'+scope+'-cost', rm.snapshots.c.scope_id == identity))
         _finish_job(connection, current, dict(row, started_order=row['requested_order']), at)
         return
     if not rm.scopes.covers_reader(connection, scope, identity):
@@ -273,8 +275,12 @@ def _publish(connection, current, row, control, at):
     if previous:
         _retire(connection, current, dict(previous), at, grace=True)
     _finish_job(connection, current, row, at)
-    rm._notify_publication(connection, 'ui/'+('source-cost' if row['scope_type'] == 'source' else 'project-cost'),
-        row['scope_id'], record['version'])
+    # Small publication evidence enrolls and invalidates generation proofs via
+    # the existing transactional snapshot mechanism. It is NOT a fake empty
+    # financial DTO, and no public reader uses it as the report body.
+    rm._store(connection, current, 'ui/'+row['scope_type']+'-cost', row['scope_id'], current['version'],
+        dict(financial_document=generation, financial_frame=row['frame_generation'],
+            document_version=record['version'], header_hash=record['header_hash']), computed_at=at)
 
 
 def _due(connection, current, at):
@@ -300,11 +306,11 @@ def work_pending(connection, current, at):
     if row['index_phase'] != 'DONE' or row['broadcast_requested'] > row['broadcast_done'] or row['active_scope']:
         return True
     inputs_ready = not units.pending(connection, current, at) and not context.pending(connection, current)
-    return bool((inputs_ready and connection.execute(select(state.jobs.c.scope_id).where(state.jobs.c.tenant_id == current['tenant_id'],
+    return bool((not row['comparison_id'] and inputs_ready and connection.execute(select(state.jobs.c.scope_id).where(state.jobs.c.tenant_id == current['tenant_id'],
         state.jobs.c.phase == 'QUEUED').limit(1)).first())
         or connection.execute(select(state.jobs.c.scope_id).where(state.jobs.c.tenant_id == current['tenant_id'],
             state.jobs.c.phase == 'RETRY', state.jobs.c.due_at <= at).limit(1)).first()
-        or _due(connection, current, at) or connection.execute(select(state.retired.c.document_generation).where(
+        or (not row['comparison_id'] and _due(connection, current, at)) or connection.execute(select(state.retired.c.document_generation).where(
             state.retired.c.tenant_id == current['tenant_id'], state.retired.c.not_before <= at,
             or_(state.retired.c.retry_at.is_(None), state.retired.c.retry_at <= at)).limit(1)).first())
 
@@ -352,6 +358,10 @@ def advance(connection, current, at, limit, *, deadline=None):
         if job is None:
             raise ValueError('Parent producer active job is missing')
     else:
+        if row['comparison_id']:
+            if row['broadcast_requested'] > row['broadcast_done']:
+                return _broadcast(connection, current, row, at, limit, deadline)
+            return collect(connection, current, at, limit)
         due = _due(connection, current, at)
         if due:
             state.enqueue(connection, current, {(due['scope_type'], due['scope_id'])}, at)
@@ -424,6 +434,9 @@ def collect(connection, current, at, limit):
     condition = (state.retired.c.tenant_id == current['tenant_id']) & (state.retired.c.document_generation == row['document_generation'])
     try:
         with connection.begin_nested():
+            from app import console_cost_parent_validation as validation
+            if validation.pinned(connection, current['tenant_id'], row['document_generation']):
+                raise ValueError('Cannot collect a pinned financial comparison document')
             for table in (state.documents, state.jobs):
                 if connection.execute(select(table.c.scope_id).where(table.c.tenant_id == current['tenant_id'],
                     table.c.document_generation == row['document_generation']).limit(1)).first():

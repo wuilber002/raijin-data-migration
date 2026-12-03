@@ -71,8 +71,10 @@ def diagnostics(connection):
                 validation.checks.c.scope_id).limit(21)).mappings())
         work[status] = dict(count_lower_bound=len(rows), more=len(rows) > 20,
             items=[dict(row) for row in rows[:20]])
+    from app import console_cost_parent_validation as financial
     return dict(job=dict(job), validation=dict(proof) if proof else None,
-        validation_work=work, cleanup=dict(gc) if gc else None)
+        validation_work=work, cleanup=dict(gc) if gc else None,
+        financial_comparison=financial.diagnostics(connection, job['execution_id']))
 
 
 def preparing(connection, active):
@@ -133,6 +135,8 @@ def request(engine):
             'state': 'BUILDING', 'baseline_complete': False, 'version': 0,
             'last_error_code': None, 'last_error_at': None, 'consecutive_failures': 0}
         connection.execute(rm.control.insert().values(**candidate))
+        from app import console_cost_parent_validation as financial_validation
+        financial_validation.clone_intent(connection, active, candidate)
         cohort = scopes.configuration(connection)
         connection.execute(scopes.activation.insert().values(tenant_id=tenant,
             kind=cohort['kind'], identity=cohort['identity']))
@@ -366,6 +370,21 @@ def consume_lanes(connection, active, limit, seconds, started, run):
         return None
     turn = row['scheduling_turn']
     connection.execute(update(jobs).where(jobs.c.id == 1).values(scheduling_turn=turn+1))
+    # A one-entity unit otherwise spends every turn applying live traffic and
+    # never reaches validation. One bounded comparison turn in eight preserves
+    # both producer/candidate progress; a waiting/no-op barrier yields it back.
+    if limit == 1 and row['state'] in ('BUILDING', 'VALIDATING', 'READY') and turn % 8 == 7:
+        from app import console_generation_validation as validation
+        try:
+            with connection.begin_nested():
+                compared = validation.advance(connection, row, 1)
+            if compared:
+                return dict(state=active['state'], version=active['version'], processed=0,
+                    inventory_processed=compared, rebuild_validation_processed=compared)
+        except Exception as error:
+            _candidate_fault(connection, row, error)
+            return dict(state=active['state'], version=active['version'], processed=0,
+                inventory_processed=0, rebuild_failed_attempt_budget=1)
     reserved = max(1, limit//4)
     if row['state'] in ('COHORT', 'PINNING', 'COPYING', 'CANCELLING', 'COLLECTING'):
         if turn % 4 != 3:
