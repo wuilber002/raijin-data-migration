@@ -183,6 +183,14 @@ unitário prioriza a outbox e a geração por source avança quando há espaço.
   ledger, via inbox/PK normal. O upgrade reabre somente checkpoints de metadados
   financeiros, nunca os cursores de objetos. Formato v1 já inválido não é tratado
   como formato antigo e não provoca replay infinito de um preço corrompido.
+- Antes de aceitar uma versão de insumos para publicação, o construtor exige
+  captura/replay completos dos seis tipos de metadados financeiros, ausência
+  de invalidação financeira pendente e hashes iguais aos pacotes aplicados por
+  PK no namespace correto. Metadado atual incompatível não substitui o ledger.
+  Falta/formato antigo/corrupção recusa publicação, sem escrita ou fallback.
+- Essa barreira **não exige inbox de objetos vazia**. Transferências podem
+  continuar; as quantidades seguem a revisão aplicada pelo escritor. Apenas
+  metadados financeiros relevantes são procurados por índice, em tamanho fixo.
 
 ### Troca explícita de geração — sobre schema 38
 
@@ -1431,6 +1439,13 @@ sem consultas a sources, quantidades e cutover passou em **95/273,48s**.
 Replay de metadados/upgrade: **23/24,86s**; caches inválidos, incluindo JSON
 profundamente aninhado: **8/2,95s**. Nenhum ignorado, quatro avisos existentes;
 rodadas sucessivas/sobrepostas, não são uma suíte integral congelada combinada.
+
+Barreira de insumos aplicados: **37/254,23s**, nenhum ignorado, PostgreSQL
+habilitado e quatro avisos existentes. Preço novo fica pendente até ack; tráfego
+de objetos não bloqueia; formato antigo/diferente/JSON inválido não faz fallback.
+Seek de metadados com 10 mil itens de objetos na inbox: **1/13,51s**, EXPLAIN
+ANALYZE sem seqscan/sort/aggregate nem linhas descartadas por filtro. Rodada
+separada/sobreposta, não somar; não comprova a futura publicação/rota HTTP de custo.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,

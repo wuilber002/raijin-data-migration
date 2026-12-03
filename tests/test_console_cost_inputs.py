@@ -215,3 +215,75 @@ def test_upgrade_replays_missing_metadata_versions_but_never_reenumerates_object
             rm.ledger.c.entity_type == 'sources', rm.ledger.c.entity_id == 1))
         assert json.loads(raw)['cost_input_version'] == inputs.VERSION
         assert json.loads(raw)['cost_input_signature']
+
+
+def test_new_unapplied_price_refuses_publication_then_becomes_publishable_after_ack(cost_model):
+    with Session(cost_model) as session:
+        session.add(main.CostPricing(aws_connection_id=1, aws_batch_job_usd=1))
+        session.commit()
+    with cost_model.begin() as connection, panels.building(connection, rm.state(connection)['tenant_id']) as view:
+        wave = view.session.get(main.Wave, 1)
+        with pytest.raises(rm.ProjectionUnavailable, match='Insumos'):
+            view.cost_input_versions(wave.source, wave)
+    settle(cost_model)
+    with cost_model.begin() as connection, panels.building(connection, rm.state(connection)['tenant_id']) as view:
+        wave = view.session.get(main.Wave, 1)
+        assert view.cost_input_versions(wave.source, wave)['connection_pricing']
+
+
+def test_continuous_object_traffic_does_not_require_financial_publication_to_wait_for_empty_inbox(cost_model):
+    with cost_model.begin() as connection:
+        connection.execute(text('UPDATE objects SET transfer_progress_bytes=123 WHERE id=1'))
+    with cost_model.begin() as connection, panels.building(connection, rm.state(connection)['tenant_id']) as view:
+        assert connection.execute(select(rm.changes).where(rm.changes.c.entity_type == 'objects')).first()
+        wave = view.session.get(main.Wave, 1)
+        assert view.cost_input_versions(wave.source, wave)['input_version']
+
+
+@pytest.mark.parametrize('malformation', ['old-format', 'mismatch', 'invalid-json'])
+def test_unproven_applied_metadata_never_uses_current_raw_metadata_as_fallback(cost_model, malformation):
+    with cost_model.begin() as connection:
+        current = rm.state(connection)
+        condition = (rm.ledger.c.tenant_id == current['tenant_id']) & (rm.ledger.c.entity_type == 'sources') & (rm.ledger.c.entity_id == 1)
+        payload = json.loads(connection.scalar(select(rm.ledger.c.payload_json).where(condition)))
+        if malformation == 'old-format':
+            payload.pop('cost_input_version')
+        else:
+            payload['cost_input_signature'] = 'wrong'
+        connection.execute(update(rm.ledger).where(condition).values(payload_json='[]' if malformation == 'invalid-json' else rm.dumps(payload)))
+    with cost_model.begin() as connection, panels.building(connection, rm.state(connection)['tenant_id']) as view:
+        wave = view.session.get(main.Wave, 1)
+        with pytest.raises(rm.ProjectionUnavailable, match='Insumos'):
+            view.cost_input_versions(wave.source, wave)
+
+
+@pytest.mark.parametrize('cost_model', ['postgres'], indirect=True)
+def test_metadata_readiness_seeks_past_large_object_inbox_without_a_scan(cost_model):
+    with cost_model.begin() as connection:
+        current = rm.state(connection)
+        connection.execute(text('INSERT INTO console_read_changes(tenant_id,entity_type,entity_id,bootstrap,queued_at,changed_at) '
+            "SELECT :owner,'objects',n,false,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP FROM generate_series(100001,110000) n"),
+            {'owner': current['capture_tenant_id']})
+        connection.execute(text('ANALYZE console_read_changes'))
+    captured = []
+    def capture(_c, _cu, sql, parameters, *_):
+        if 'from console_read_changes' in ' '.join(sql.lower().split()):
+            captured.append((sql, parameters))
+    event.listen(cost_model, 'before_cursor_execute', capture)
+    try:
+        with cost_model.begin() as connection, panels.building(connection, rm.state(connection)['tenant_id']) as view:
+            wave = view.session.get(main.Wave, 1)
+            assert view.cost_input_versions(wave.source, wave)['input_version']
+    finally:
+        event.remove(cost_model, 'before_cursor_execute', capture)
+    assert len(captured) == 1
+    with cost_model.connect() as connection:
+        sql, parameters = captured[0]
+        plan = connection.exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+sql, parameters).scalar_one()[0]['Plan']
+        def nodes(node):
+            return [node]+[child for item in node.get('Plans', []) for child in nodes(item)]
+        assert not any(node['Node Type'] in ('Seq Scan', 'Sort', 'Aggregate') for node in nodes(plan)), plan
+        assert any(node['Node Type'] in ('Index Scan', 'Index Only Scan') and 'entity_type' in node.get('Index Cond', '')
+            for node in nodes(plan)), plan
+        assert all(node.get('Rows Removed by Filter', 0) == 0 for node in nodes(plan)), plan
+        assert plan['Actual Rows'] == 0

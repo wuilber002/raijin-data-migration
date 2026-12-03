@@ -110,9 +110,15 @@ class View:
         return self.cache[pricing_key], self.cache[public_key], self.cache['cost_settings']
 
     def cost_input_versions(self, source, wave):
-        from app.console_cost_inputs import publication_versions
+        from app import console_read_models as models
+        from app.console_cost_inputs import publication_versions, require_applied
+        control = models.state(self.connection)
+        if control['tenant_id'] != self.tenant:
+            raise models.ProjectionUnavailable('Namespace de custo incompatível com a publicação.')
         pricing, public, settings = self.cost_inputs(source)
-        return publication_versions(source, wave, settings, pricing, public, connection=source.aws_connection)
+        versions = publication_versions(source, wave, settings, pricing, public, connection=source.aws_connection)
+        require_applied(self.connection, control, source, wave, pricing, versions)
+        return versions
 
     def point_details(self, name, identities, columns):
         """Only bounded identities selected by derived indexes may cross here.

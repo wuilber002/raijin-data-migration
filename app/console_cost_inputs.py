@@ -131,3 +131,47 @@ def prepare_upgrade(connection):
         rm.facts.checkpoint.c.tenant_id == current['tenant_id'],
         rm.facts.checkpoint.c.entity_type.in_(list(FIELDS)))
         .values(cursor_id=0, done=False))
+
+
+def require_applied(connection, current, source, wave, pricing, versions):
+    """Constant-size proof: financial metadata, not a quiet object pipeline.
+
+    An active transfer inbox is allowed. New metadata read under READ COMMITTED
+    must not be published with an older applied identity; missing versions need
+    the bounded metadata replay, never a raw-object fallback.
+    """
+    from sqlalchemy import select, text, tuple_
+    from app import console_read_models as rm
+    def refuse():
+        raise rm.ProjectionUnavailable('Insumos financeiros aguardando captura/consolidação.')
+    if not current['capture_enabled'] or not current['baseline_complete'] or current['state'] != 'SHADOW':
+        refuse()
+    kinds = list(FIELDS)
+    for table, done in ((rm.bootstrap, 'enumerated'), (rm.facts.checkpoint, 'done')):
+        rows = dict(connection.execute(select(table.c.entity_type, table.c[done]).where(
+            table.c.tenant_id == current['tenant_id'], table.c.entity_type.in_(kinds)).limit(len(kinds)+1)).all())
+        if set(rows) != set(kinds) or not all(rows.values()):
+            refuse()
+    for owner in rm.capture_namespace.input_tenants(current):
+        if connection.execute(select(rm.changes.c.entity_id).where(rm.changes.c.tenant_id == owner,
+                rm.changes.c.entity_type.in_(kinds)).limit(1)).first():
+            refuse()
+    expected = {('sources', source.id): versions['source'], ('waves', wave.id): versions['wave'],
+        ('runtime_settings', 1): versions['settings']}
+    if source.aws_connection_id is not None:
+        expected[('aws_connections', source.aws_connection_id)] = versions['connection']
+    if pricing is not None and pricing.id is not None:
+        expected[('cost_pricing', pricing.id)] = versions['connection_pricing']
+    public_id = connection.scalar(text('SELECT id FROM global_aws_pricing WHERE aws_region=:region'), {'region': source.aws_region})
+    if public_id is not None:
+        expected[('global_aws_pricing', public_id)] = versions['public_pricing']
+    try:
+        rows = {(kind, identity): json.loads(raw) for kind, identity, raw in connection.execute(select(
+            rm.ledger.c.entity_type, rm.ledger.c.entity_id, rm.ledger.c.payload_json).where(
+            rm.ledger.c.tenant_id == current['tenant_id'],
+            tuple_(rm.ledger.c.entity_type, rm.ledger.c.entity_id).in_(list(expected))))}
+    except (ValueError, TypeError, RecursionError):
+        refuse()
+    if any(key not in rows or not isinstance(rows[key], dict) or rows[key].get('cost_input_version') != VERSION or
+            rows[key].get('cost_input_signature') != signature for key, signature in expected.items()):
+        refuse()

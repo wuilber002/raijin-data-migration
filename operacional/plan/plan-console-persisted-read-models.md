@@ -457,14 +457,15 @@ Questões restantes / próxima revisão:
   frente atual e bloqueios. Separar implementação local, publicação e aceite
   operacional; não apresentar conclusão parcial como prontidão da VM.
 - Percentual é estimativa técnica do escopo inteiro, não razão de testes verdes
-  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 63%** do primeiro
+  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 65%** do primeiro
   plano; automação CSV/PAR ainda não iniciada. Sem prazo confiável, informar a
   incerteza explicitamente em vez de inventar um horário.
 - Conferir o tempo acumulado da tarefa interna durante a execução e ao retomar
-  contexto. Referência do último informe: `timeUsedSeconds=38593`, observado
-  em `2026-12-03T01:59:53Z`; próximo checkpoint em aproximadamente `43993`
-  segundos acumulados. Tempo restante comunicado: **9–15 horas de trabalho local,
-  baixa confiança**, sem incluir espera por janela/aceite da VM. Relatórios,
+  contexto. Referência do último informe: `timeUsedSeconds=44010`, observado
+  em `2026-12-03T03:32:09Z`; próximo
+  checkpoint em aproximadamente `49410` segundos acumulados. Tempo restante
+  revisado comunicado: **10–16 horas de trabalho local, baixa confiança**,
+  sem incluir espera por janela/aceite da VM. Relatórios,
   custos, exportações grandes e reconstrução integral concentram a incerteza.
   Evidência transitória de cópia, captura estável, preparo/espelhamento,
   orçamento compartilhado, cancelamento/GC, flags, validação/cutover e CLI
@@ -1403,3 +1404,13 @@ Hipótese técnica para a próxima etapa, ainda a implementar/testar:
   **23/24,86s**. JSON inválido/profundamente aninhado: **8/2,95s**. Nenhum
   ignorado, quatro avisos existentes; grupos sucessivos/sobrepostos. A suíte
   integral congelada combinada desta etapa será uma evidência posterior.
+- Barreira antes da publicação financeira: compara por PK as assinaturas da
+  versão utilizada com o ledger aplicado, exige captura/replay de metadados
+  completos e recusa metadata pendente/antiga/corrompida. Não exige inbox de
+  objetos vazia: o pipeline pode continuar copiando. Não há escrita, cálculo
+  de inventário ou fallback nesse teste de prontidão.
+- Contratos da barreira: **37/254,23s**; EXPLAIN com 10 mil itens de objetos
+  na inbox: **1/13,51s**, sem seqscan/sort/aggregate ou linhas removidas por
+  filtro. Nenhum ignorado, PostgreSQL habilitado, quatro avisos existentes.
+  Grupos sobrepostos/separados, não somar. Não declara pronto o consumidor HTTP
+  de custo nem o plano inteiro; a publicação persistida continua próxima ação.
