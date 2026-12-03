@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import delete, event, insert, select, text, update
 
 from app import main, console_batch_capture as capture, console_batch_recovery as recovery
+from app import console_batch_reasons as reasons
 from app import console_read_models as rm
 from app import console_generation_context as context, console_read_scope as scopes
 from test_console_batch_capture import packet, prepare
@@ -22,6 +23,7 @@ def model(session, *, scoped=True, project_scope=False):
         connection.execute(text('CREATE INDEX batch_test_wave_owner ON waves(source_id,id)'))
         recovery.validate_indexes(connection)
         recovery.metadata.create_all(connection)
+        reasons.metadata.create_all(connection)
         connection.execute(update(rm.control).where(rm.control.c.id == 1).values(state='BUILDING'))
         value.current = rm.state(connection)
         connection.execute(delete(rm.changes))
@@ -59,6 +61,7 @@ def test_private_recovery_is_not_created_or_activated_by_root(session):
         rm.install(connection)
         names = set(rm.inspect(connection).get_table_names())
         assert recovery.jobs.name not in names and recovery.references.name not in names
+        assert reasons.groups.name not in names
 
 
 def test_missing_composite_domain_index_is_rejected_not_created(session):

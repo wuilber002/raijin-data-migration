@@ -2312,3 +2312,42 @@ XML `/tmp/raijin-feature-resume-compatibility.xml`. Grupo focado do núcleo/UX:
 33 aprovados/28,15s. São grupos sobrepostos, não somar. Captura/persistência do
 diagnóstico e os demais consumidores pendentes continuam fora dessa evidência;
 não apresentar o checkpoint como refatoração integral ou promoção aprovada.
+
+### Índice privado de motivos Batch e amostras, ainda sem captura ativada
+
+`console_batch_reasons` mantém uma linha por namespace/tentativa/motivo. A
+substituição do Root agora atualiza, na mesma transação, ledger, contadores,
+pertencimento aplicado e motivos. Referências existentes ganham `object_id` e
+`reason_id`, evitando uma segunda tabela com todos os membros de cada motivo.
+Contagens são compensadas a partir do pertencimento aplicado anterior; não
+executar COUNT/GROUP BY sobre o histórico para reconstruí-las a cada alteração.
+
+O índice de apresentação usa `(-count, code, first_result_id, reason_id)`, com
+collation C no PostgreSQL para conservar a ordem Unicode do algoritmo legado.
+O hash só identifica a tupla exata, também persistida e conferida; não ordena
+motivos no lugar do código ou da primeira identidade. A paginação usa seek,
+limite máximo de cem e uma linha adicional de lookahead, sem OFFSET.
+
+Somente o escritor consulta até três referências por motivo afetado, usando
+`(tenant_id, attempt_id, reason_id, result_id)`. PostgreSQL materializa apenas
+até 64 chaves seletoras e usa seeks LATERAL LIMIT 3 correlacionados; não
+materializa os membros. Constantes muito densas podiam induzir uso da PK
+curta por namespace/resultado e descarte de milhares antes do LIMIT. SQLite
+usa UNION ALL de até 64 ramos LIMIT 3. Nenhum caminho agrega todos os membros.
+Chaves das amostras vêm de consultas pontuais por PK de objeto, em páginas de
+até 512, e são persistidas em número máximo de três por motivo. Não entram
+no pacote de resultado nem são relidas do inventário pelo leitor. Duplicatas
+de chave são conservadas, assim como a ordem dos IDs dos resultados.
+
+Leitor privado só consulta o índice derivado. Versão/tupla/contagem/amostras
+inconsistentes causam recusa explícita, não um diagnóstico zero ou uma lista
+silenciosamente incompleta. Rename/delete de objeto exige também reconciliação
+durável dos resultados afetados: o driver futuro deverá capturar essa dependência,
+inclusive se o objeto pertence a outro dono legado. Um refresh explícito no
+escritor já substitui a amostra sem alterar a contagem.
+
+As tabelas continuam privadas, fora do instalador/registry/schema/GC atual.
+`page` não é endpoint e não prova cobertura/generation fence. Antes de habilitar
+o relatório: integrar driver e orçamento, reparo das dependências, lifecycle V10,
+migração, validação/candidata e composição com históricos paginados. O relatório
+público permanece no caminho anterior enquanto esses gates não forem satisfeitos.

@@ -2330,3 +2330,48 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   `/tmp/raijin-batch-root-hooks-final-regression.xml`. O ignorado é a variante
   SQLite da prova READ ONLY/EXPLAIN executada com sucesso em PostgreSQL.
   Processo encerrado com código zero. Grupos sobrepostos, não somar.
+
+### 03/12/2026 — motivos Batch compensáveis e amostras persistidas
+
+- Continuação na `feature/console-persisted-read-models`; checkpoint anterior
+  `96863b7` publicado nessa branch. `main` permanece fora desta implementação.
+- `console_batch_reasons` integra no flush privado do Root a compensação dos
+  motivos, reaproveitando as referências aplicadas com objeto/motivo. Contador,
+  ledger, referências, contagem do motivo e três amostras compartilham rollback.
+- Ordem exata por contagem decrescente/código/primeiro ID; collation C em PG.
+  Leitura derivada usa seek (máximo cem), sem fold do domínio ou OFFSET. Hash
+  identifica tupla conferida, não substitui evidência nem ordenação legada.
+- Atualização do escritor busca somente três membros por motivo afetado em
+  seeks correlacionados LIMIT 3 (até 64 chaves materializadas em PG; UNION
+  no caminho SQLite), depois chaves de objeto por PKs limitadas a 512.
+  As amostras já persistidas são as únicas usadas pelo leitor.
+  Não cria um segundo consolidador nem calcula motivos durante um GET.
+- SQLite inicial: **11 aprovados, 13 ignorados/6,17s**, quatro avisos
+  preexistentes; `/tmp/raijin-batch-reasons-sqlite.xml`. Ignorados incluem as
+  variantes PostgreSQL sem URL configurada e o EXPLAIN específico desse banco.
+  Provas densas de PG, validação adicional e caso de insert tardio adicionados
+  depois exigem a rodada final, sem presumir cobertura pelo grupo inicial.
+- Grupo intermediário com PostgreSQL: **87 aprovados, 5 ignorados/186,60s**,
+  quatro avisos preexistentes; `/tmp/raijin-batch-reasons-postgres.xml`. Inclui
+  comparação independente com o legado, ordenação Unicode/empates, compensação,
+  rollback e os planos pontuais iniciais. A rodada final acrescenta captura,
+  dez mil membros no mesmo motivo e substituição das amostras após insert
+  tardio abaixo do cursor. Rodada final, após corrigir a prova densa:
+  **125 aprovados, 12 ignorados/232,91s**, quatro avisos preexistentes;
+  `/tmp/raijin-batch-reasons-final-regression.xml`, processo encerrado com
+  código zero. Ignorados são variantes específicas de banco/isolamento;
+  provas READ ONLY/EXPLAIN foram executadas em PostgreSQL. Grupos sobrepostos,
+  não somar. Isso ainda não cobre o driver/lifecycle futuros nem F5.
+- A primeira prova densa recusou a consulta de constantes: PG preferiu a PK
+  curta e filtrou demais antes do LIMIT. Ajuste: CTE MATERIALIZED só das chaves
+  selecionadas (no máximo 64), seguida de buscas LATERAL correlacionadas,
+  sem hints/SET enable_* nem materialização do histórico. Prova corrigida:
+  **1 aprovado, 1 ignorado, 24 não selecionados/11,42s**, quatro avisos
+  preexistentes; `/tmp/raijin-batch-dense-reason-explain.xml`. PG aprovado em
+  READ ONLY, índice composto, três linhas, sem SORT/agregação/Seq Scan e
+  menos de cem buffers. Ignorado é a variante SQLite dessa prova PG.
+  A tentativa densa anterior terminou com falha e foi corrigida, não ocultada.
+- Sem ativação/instalador/schema novo. Pendências continuam: captura e driver
+  sob orçamento compartilhado, reparo de dependências de objetos/amostras,
+  clone/candidata/prova/GC V10, migração explícita, histórico/timeline e relatório
+  completo. Não publicar dados sem coverage fence nem encerrar F4/F5 com isso.

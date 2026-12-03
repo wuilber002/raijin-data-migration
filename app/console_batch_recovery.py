@@ -23,8 +23,11 @@ references = Table('console_batch_result_references', metadata,
     Column('attempt_id', BigInteger, nullable=False),
     Column('wave_id', BigInteger, nullable=False),
     Column('source_id', BigInteger, nullable=False),
+    Column('object_id', BigInteger),
+    Column('reason_id', String(64)),
     Index('ix_console_batch_ref_attempt', 'tenant_id', 'attempt_id', 'result_id'),
-    Index('ix_console_batch_ref_wave', 'tenant_id', 'wave_id', 'result_id'))
+    Index('ix_console_batch_ref_wave', 'tenant_id', 'wave_id', 'result_id'),
+    Index('ix_console_batch_ref_reason', 'tenant_id', 'attempt_id', 'reason_id', 'result_id'))
 jobs = Table('console_batch_owner_jobs', metadata,
     Column('tenant_id', String(64), primary_key=True),
     Column('owner_type', String(16), primary_key=True),
@@ -104,16 +107,24 @@ def replace_references(connection, current, identities, packets):
     rows = []
     for identity, packet in packets.items():
         _identity(identity)
-        if set(packet) != {'attempt_id', 'wave_id', 'source_id'}:
+        owner = {'attempt_id', 'wave_id', 'source_id'}
+        if set(packet) not in (owner, owner | {'object_id', 'reason_id'}):
             raise ValueError('Invalid Batch reference packet')
-        for value in packet.values():
-            _identity(value)
+        for field in owner:
+            _identity(packet[field])
+        if 'object_id' in packet:
+            _identity(packet['object_id'])
+            reason = packet['reason_id']
+            if reason is not None and (not isinstance(reason, str) or len(reason) != 64
+                    or any(character not in '0123456789abcdef' for character in reason)):
+                raise ValueError('Invalid Batch reference reason')
         if not scopes.source_allowed(connection, packet['source_id']):
             raise ValueError('Batch reference outside the frozen source cohort')
-        rows.append(dict(tenant_id=tenant, result_id=identity, **packet))
+        rows.append(dict(tenant_id=tenant, result_id=identity,
+                         object_id=None, reason_id=None) | packet)
     if rows:
         rm._upsert(connection, references, rows, ('tenant_id', 'result_id'),
-            ('attempt_id', 'wave_id', 'source_id'), bulk_parameters=True)
+            ('attempt_id', 'wave_id', 'source_id', 'object_id', 'reason_id'), bulk_parameters=True)
     removed = set(identities)-set(packets)
     if removed:
         connection.execute(delete(references).where(references.c.tenant_id == tenant,

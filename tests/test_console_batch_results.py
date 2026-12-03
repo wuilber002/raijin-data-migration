@@ -182,7 +182,9 @@ def test_root_batch_of_thousand_uses_two_reference_pages_and_only_private_report
         finally:
             event.remove(connection, 'before_cursor_execute', record)
         assert len([sql for sql in statements if sql.startswith('insert into console_batch_result_references')]) == 2
-        assert not any('from objects' in sql or 'from waves' in sql or 'from transfer_queue_items' in sql for sql in statements)
+        assert not any('from waves' in sql or 'from transfer_queue_items' in sql for sql in statements)
+        object_reads = [sql for sql in statements if 'from objects' in sql]
+        assert len(object_reads) == 2 and all('where objects.id in' in sql for sql in object_reads)
         assert counter_values(connection, value.tenant)['objects'] == 1000
         assert list(connection.scalars(select(rm.cells.c.scope_type).distinct())) == ['global']
         rm.facts.sync(connection, value.tenant, batch['ledger'])

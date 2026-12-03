@@ -98,8 +98,8 @@ def contributions(payload):
 
 
 def sync_references(connection, current, replacements):
-    """Root's ledger/cell transaction owns the same applied owner references."""
-    from app import console_batch_recovery as recovery
+    """Root's ledger/cell transaction owns references, reasons and samples."""
+    from app import console_batch_reasons as reasons
     values = {identity: payload for (kind, identity), payload in replacements.items() if kind == capture.RESULTS}
     identities = sorted(values)
     for offset in range(0, len(identities), MAX_PAGE):
@@ -109,5 +109,5 @@ def sync_references(connection, current, replacements):
             payload = values[identity]
             if payload:
                 validate(payload)
-                packets[identity] = dict(attempt_id=payload['batch_a'], wave_id=payload['w'], source_id=payload['s'])
-        recovery.replace_references(connection, current, page, packets)
+                packets[identity] = payload
+        reasons.replace(connection, current, page, packets)
