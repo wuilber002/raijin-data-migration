@@ -243,6 +243,17 @@ def test_diagnostics_reads_only_bounded_metadata_and_keeps_future_retries_visibl
         'console_read_cells','console_batch_reason_groups'))
 
 
+def test_comparison_preserves_full_astral_unicode_sample_envelope(pair):
+    with pair.engine.begin() as connection:
+        raw=rm.dumps(['😀'*2048]*3)
+        assert len(raw)==reasons.MAX_SAMPLES_JSON
+        for tenant in (pair.left,pair.right):
+            connection.execute(insert(reasons.groups),reason(tenant,count=3,sort_count=-3,samples_json=raw))
+    finish(pair)
+    with pair.engine.connect() as connection:
+        assert not batch.pending(connection,pair.job)
+
+
 def test_actual_root_validates_batch_blocks_drift_and_keeps_capture_after_cutover(session):
     from app import main, console_generation_cutover as cutover
     from test_console_batch_activation import production, enable

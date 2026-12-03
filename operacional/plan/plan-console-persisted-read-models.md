@@ -2628,3 +2628,22 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   Nenhum novo leitor público fechado ainda: composição integral/paginação do
   relatório, demais consumidores, artefatos, escala geral/UX e F5 pendentes.
   Trabalho permanece exclusivamente na feature; nenhuma VM/cloud modificada.
+- Compatibilidade estável incorporada à feature por cherry-pick `4ac16ef`
+  (original main `7fb3e82`): início com duas waves, horizonte três somente
+  depois da primeira disponibilidade completa, no máximo duas futuras.
+  Regressão local SQLite: **45 aprovados, 31 ignorados/10,87s**,
+  `/tmp/raijin-feature-progressive-horizon-compat.xml`. Não afirmar por essa
+  execução cobertura PostgreSQL nem regressão integral da feature.
+- Revisão posterior do leitor encontrou limite JSON insuficiente para três
+  chaves longas com Unicode astral. Envelope compartilhado leitor/prova passa
+  a 73.738 caracteres, derivado dos escapes duplos do JSON canônico, sem
+  reduzir amostras. Texto limitado antes de entrar no Python; lookahead
+  validado; profundidade inválida recusada. Revalidação nos dois bancos:
+  **93 aprovados, 3 ignorados/222,74s**,
+  `/tmp/raijin-batch-reason-envelope-postgres.xml`, incluindo Root real/troca
+  após ajuste, paginação/EXPLAIN, fold legado e Unicode máximo. Não somar aos
+  grupos sobrepostos; o ensaio inicial expôs a falha e não conta como aprovação.
+- Próxima unidade funcional: compor diagnóstico Batch e históricos limitados
+  no relatório inteiro, substituir agregação histórica da timeline, ligar
+  publicação/invalidação/comparação e paginação navegável. Não registrar
+  `wave-report` nem promover apenas seu cabeçalho como entrega completa.

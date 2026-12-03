@@ -10,7 +10,7 @@ from collections import defaultdict
 import json
 
 from sqlalchemy import (BigInteger, Column, Index, Integer, MetaData, String, Table,
-                        Text, delete, literal, select, true, tuple_, union_all)
+                        Text, delete, func, literal, select, true, tuple_, union_all)
 
 from app import console_batch_recovery as recovery, restore_diagnostics as kernel
 
@@ -32,6 +32,9 @@ groups = Table('console_batch_reason_groups', metadata,
 
 GROUP_PAGE = 64
 READ_PAGE = 100
+# ensure_ascii encodes astral code points as TWO six-character surrogates.
+# Keep the established three 2048-character samples even in that worst case.
+MAX_SAMPLES_JSON = 3*(2048*12+2)+4
 
 
 def _chunks(values, amount):
@@ -87,6 +90,37 @@ def _evidence(row):
             or row['sort_count'] != -row['count']):
         raise ValueError('Incompatible or inconsistent persisted Batch reason')
     return reason
+
+
+def read_columns():
+    """Bound provider-derived strings before they enter reader Python memory."""
+    return [func.substr(column, 1, MAX_SAMPLES_JSON+1).label(column.name)
+        if column.name == 'samples_json' else
+        func.substr(column, 1, 501 if column.name == 'message' else 129).label(column.name)
+        if column.name in ('message', 'code') else column for column in groups.c]
+
+
+def decode(row):
+    """One canonical strict decoder for report pages and generation proof."""
+    _evidence(row)
+    recovery._identity(row['first_result_id'])
+    raw = row['samples_json']
+    if (type(row['count']) is not int or not 0 < row['count'] < 2**63
+            or type(row['sort_count']) is not int or not isinstance(raw, str)
+            or len(raw) > MAX_SAMPLES_JSON):
+        raise ValueError('Invalid persisted Batch reason envelope')
+    try:
+        samples = json.loads(raw)
+    except (ValueError, RecursionError) as error:
+        raise ValueError('Invalid persisted Batch sample encoding') from error
+    if samples is None:
+        from app.console_batch_results import BatchInputPending
+        raise BatchInputPending('Batch reason samples are awaiting object reconciliation')
+    if (not isinstance(samples, list) or len(samples) != min(row['count'], 3)
+            or any(not isinstance(key, str) or len(key) > 2048 for key in samples)):
+        raise ValueError('Inconsistent persisted Batch reason samples')
+    return dict(code=row['code'], http_status=row['http_status'], message=row['message'],
+        count=row['count'], sample_keys=samples)
 
 
 def replace(connection, current, identities, packets):
@@ -190,7 +224,7 @@ def page(connection, tenant, attempt, *, after=None, limit=50):
     if type(limit) is not int or not 1 <= limit <= READ_PAGE:
         raise ValueError('Invalid Batch reason page size')
     ordering = (groups.c.sort_count, groups.c.code, groups.c.first_result_id, groups.c.reason_id)
-    query = select(groups).where(groups.c.tenant_id == tenant, groups.c.attempt_id == attempt)
+    query = select(*read_columns()).where(groups.c.tenant_id == tenant, groups.c.attempt_id == attempt)
     if after is not None:
         if (not isinstance(after, (list, tuple)) or len(after) != 4
                 or type(after[0]) is not int or not -2**63 < after[0] < 0
@@ -201,19 +235,9 @@ def page(connection, tenant, attempt, *, after=None, limit=50):
             raise ValueError('Invalid Batch reason cursor')
         query = query.where(tuple_(*ordering) > tuple(after))
     rows = list(connection.execute(query.order_by(*ordering).limit(limit+1)).mappings())
-    items = []
-    for row in rows[:limit]:
-        _evidence(row)
-        recovery._identity(row['first_result_id'])
-        samples = json.loads(row['samples_json'])
-        if samples is None:
-            from app.console_batch_results import BatchInputPending
-            raise BatchInputPending('Batch reason samples are awaiting object reconciliation')
-        if (not isinstance(samples, list) or len(samples) != min(row['count'], 3)
-                or any(not isinstance(key, str) or len(key) > 2048 for key in samples)):
-            raise ValueError('Inconsistent persisted Batch reason samples')
-        items.append(dict(code=row['code'], http_status=row['http_status'], message=row['message'],
-                          count=row['count'], sample_keys=samples))
+    # Validate lookahead too: an invalid ordering key must never become a
+    # continuation token that silently skips malformed persisted evidence.
+    items = [decode(row) for row in rows]
     last = rows[limit-1] if len(rows) > limit else None
     cursor = tuple(last[column.name] for column in ordering) if last is not None else None
-    return dict(items=items, next=cursor)
+    return dict(items=items[:limit], next=cursor)

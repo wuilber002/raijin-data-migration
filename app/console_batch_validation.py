@@ -7,17 +7,15 @@ equality remains true until the next mutation queues them again. Only Root's
 admitted, locked transaction may advance this proof; no HTTP helper does so.
 """
 
-import json
 from datetime import timedelta
 
 from sqlalchemy import (BigInteger, Column, DateTime, Index, Integer, MetaData,
-                        String, Table, delete, func, select, text, tuple_, update)
+                        String, Table, delete, select, text, tuple_, update)
 
 from app import console_batch_results as results, console_batch_reasons as reasons
 
 VERSION = 1
 MAX_PAGE = 512
-MAX_SAMPLES = 40000  # Three 2048-character keys, even JSON unicode escapes.
 FAMILIES = ('counts', 'reasons')
 metadata = MetaData()
 control = Table('console_batch_validation_control', metadata,
@@ -167,25 +165,12 @@ def _value(connection, tenant, family, identity, key):
     if family != 'reasons':
         raise ValueError('Unknown Batch comparison family')
     table = reasons.groups
-    columns = [func.substr(column, 1, MAX_SAMPLES+1).label(column.name) if column.name == 'samples_json'
-        else func.substr(column, 1, 501 if column.name == 'message' else 129).label(column.name)
-        if column.name in ('message', 'code') else column for column in table.c if column.name != 'tenant_id']
-    row = connection.execute(select(*columns).where(table.c.tenant_id == tenant,
+    row = connection.execute(select(*reasons.read_columns()).where(table.c.tenant_id == tenant,
         table.c.attempt_id == identity, table.c.reason_id == key)).mappings().first()
     if row is None:
         return None
-    reasons._evidence(row)
-    results._identity(row['first_result_id'])
-    if (type(row['count']) is not int or not 0 < row['count'] < 2**63
-            or type(row['sort_count']) is not int or len(row['samples_json']) > MAX_SAMPLES):
-        raise ValueError('Invalid Batch comparison reason size')
-    samples = json.loads(row['samples_json'])
-    if samples is None:
-        raise results.BatchInputPending('Batch samples are awaiting reconciliation')
-    if (not isinstance(samples, list) or len(samples) != min(row['count'], 3)
-            or any(not isinstance(value, str) or len(value) > 2048 for value in samples)):
-        raise ValueError('Invalid Batch comparison samples')
-    return {name: value for name, value in row.items() if name != 'samples_json'} | dict(samples=samples)
+    decoded = reasons.decode(row)
+    return {name: value for name, value in row.items() if name not in {'tenant_id','samples_json'}} | dict(samples=decoded['sample_keys'])
 
 
 def advance(connection, job, limit):

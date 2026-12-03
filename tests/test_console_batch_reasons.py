@@ -248,3 +248,39 @@ def test_paginated_read_uses_only_persisted_reason_index_in_read_only_postgres(s
         assert any(node.get('Index Name') == 'ix_console_batch_ref_reason' for node in found), plan
         assert plan['Actual Rows'] == 3
         assert plan.get('Shared Hit Blocks', 0)+plan.get('Shared Read Blocks', 0) < 100, plan
+
+
+@pytest.mark.parametrize('corruption', [dict(samples_json='null'),dict(samples_json='{}'),
+    dict(samples_json='["'+'x'*2049+'"]'),dict(samples_json='x'*50000),
+    dict(samples_json='['*2000+'0'+']'*2000),dict(first_result_id=0),dict(sort_count=-2)])
+def test_reason_page_validates_bounded_lookahead_before_emitting_cursor(session,monkeypatch,corruption):
+    from app import restore_diagnostics as kernel
+    value=model(session)
+    with value.engine.begin() as connection:
+        for number,code in enumerate(('A','B'),1):
+            body=[code,None,'reason']
+            row=dict(tenant_id=value.tenant,attempt_id=1,reason_id=kernel.reason_identity(body),
+                policy_version=kernel.VERSION,code=code,http_status=None,message='reason',count=1,
+                sort_count=-1,first_result_id=number,samples_json='["sample"]')
+            connection.execute(insert(reasons.groups),row | (corruption if number==2 else {}))
+    observed=[]
+    original=reasons.decode
+    def decode(row):
+        observed.append(len(row['samples_json']))
+        return original(row)
+    monkeypatch.setattr(reasons,'decode',decode)
+    with value.engine.connect() as connection,pytest.raises(ValueError):
+        reasons.page(connection,value.tenant,1,limit=1)
+    assert observed and max(observed)<=reasons.MAX_SAMPLES_JSON+1
+
+
+def test_reason_page_preserves_maximum_unicode_samples_and_duplicate_keys(session):
+    from app import restore_diagnostics as kernel
+    value=model(session)
+    samples=['😀'*2048]*3
+    with value.engine.begin() as connection:
+        body=['AccessDenied',403,'denied']
+        connection.execute(insert(reasons.groups),dict(tenant_id=value.tenant,attempt_id=1,
+            reason_id=kernel.reason_identity(body),policy_version=kernel.VERSION,code=body[0],http_status=body[1],
+            message=body[2],count=3,sort_count=-3,first_result_id=1,samples_json=rm.dumps(samples)))
+        assert reasons.page(connection,value.tenant,1)['items'][0]['sample_keys']==samples

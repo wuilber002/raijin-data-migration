@@ -2726,3 +2726,17 @@ da candidata recusando promoção, reparo, cutover e novo resultado pelo inbox
 canônico após a troca. Isso fecha o bloqueio interno da comparação Batch;
 não fecha a composição integral/paginação do relatório público nem os demais
 consumidores e F5. Nenhuma VM, cloud ou branch main alterada por esta unidade.
+
+O decodificador de motivos agora é compartilhado por paginação e comparação.
+O limite de amostras no SQL é `3*(2048*12+2)+4` caracteres (73.738): o JSON
+canônico usa `ensure_ascii`, e um caractere astral ocupa dois escapes de seis
+caracteres. O envelope anterior de 40 mil recusava amostras legítimas desse
+caso. Não foi reduzido o contrato de três chaves de até 2048 caracteres.
+Codificação inválida, profundidade excessiva, contagem/ordenação/ID inválidos
+ou amostra aguardando reconciliação continuam sendo indisponibilidade, nunca
+lista vazia. A linha de lookahead também é validada antes de emitir cursor.
+Revalidação final desse ajuste e da comparação: **93 aprovados, 3 ignorados/
+222,74s**, `/tmp/raijin-batch-reason-envelope-postgres.xml`, SQLite/PostgreSQL.
+Inclui equivalência com o fold legado, paginação/EXPLAIN natural, o envelope
+Unicode máximo e o ciclo Root/reconstrução/cutover após o ajuste. Quatro avisos
+FastAPI preexistentes. Não somar esta execução aos grupos sobrepostos acima.
