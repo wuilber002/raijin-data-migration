@@ -457,13 +457,13 @@ Questões restantes / próxima revisão:
   frente atual e bloqueios. Separar implementação local, publicação e aceite
   operacional; não apresentar conclusão parcial como prontidão da VM.
 - Percentual é estimativa técnica do escopo inteiro, não razão de testes verdes
-  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 72%** do primeiro
+  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 73%** do primeiro
   plano; automação CSV/PAR ainda não iniciada. Sem prazo confiável, informar a
   incerteza explicitamente em vez de inventar um horário.
 - Conferir o tempo acumulado da tarefa interna durante a execução e ao retomar
-  contexto. Referência do último informe: `timeUsedSeconds=70974`, observado
-  em `2026-12-03T11:07:14Z`; próximo
-  checkpoint em aproximadamente `76374` segundos acumulados. Tempo restante
+  contexto. Referência do último informe: `timeUsedSeconds=76383`, observado
+  em `2026-12-03T12:34:59Z`; próximo
+  checkpoint em aproximadamente `81783` segundos acumulados. Tempo restante
   revisado comunicado: **12–24 horas de trabalho local, baixa confiança**,
   sem incluir espera por janela/aceite da VM. A comparação financeira entre
   gerações e os leitores ainda não migrados ampliaram a incerteza. Custos pais, séries,
@@ -2016,3 +2016,56 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   reconstrução. Não obter esses dados chamando o relatório pesado em outra
   thread nem fazendo backfill/soma no startup/GET. Cabeçalho/diagnósticos e
   paginação continuam no escopo, sem promoção antecipada.
+
+### Continuação F4 — geração de vetores de cabeçalho (schema 48)
+
+- Implementada geração explícita sobre o ledger aplicado, independente da
+  opção de custos: cabeçalho privado, gerações ativa/em construção e células
+  pequenas por source/wave. Não duplica objetos nem cria outro worker.
+- Cursor de bootstrap e compensação de inserção/exclusão/mudança de wave/size
+  usam a mesma transação do Root. Pacote antigo solicita replay normal em lote
+  sem atravessar o primeiro buraco. Limites incluem checkpoints, EOF e
+  tentativas revertidas; reserva de uma unidade não impede aplicar o replay.
+- Política de classificação é congelada e assinada por geração. Política
+  anterior não é silenciosamente reinterpretada. Coleta tem cursor e erro
+  separados, sem invalidar uma geração ativa saudável. Leitura usa um JOIN
+  único de cabeçalho/geração/célula, evitando lacuna entre ponteiro e GC.
+- Schema 48 cria três tabelas derivadas vazias e traduz somente posições V8
+  conhecidas da coleta para V9. Não há índice/varredura de domínio, população
+  de vetores ou promoção no startup. CLI exige confirmação e mantém o cohort;
+  reconstruir não habilita implicitamente um produtor que estava desligado.
+- Núcleo inicial integrado: **14 aprovados/305,25s**, SQLite/PostgreSQL,
+  nenhum ignorado, quatro avisos preexistentes. Limite 1, replay, compensação,
+  desligar/mudar/religar, prazo de manutenção e READ ONLY cobertos. Ampliação
+  para falhas SQL/coleta/política, versão, prazo e tráfego contínuo em andamento.
+- Migração/GC: **171 aprovados/445,47s**, nenhum ignorado, quatro avisos
+  preexistentes. Primeiro ensaio: **37 aprovados e uma falha/87,43s** porque
+  o catálogo esperado do teste não incluía o novo metadata derivado; atualizado
+  explicitamente, sem afrouxar a proibição de domínio/evidência. CLI (inclui
+  regressão dos comandos financeiros): **52/4,24s**, sem ignorados, mesmos
+  quatro avisos. Não somar grupos sobrepostos nem alegar integral desta revisão.
+- Clone/retomada entre namespaces e regressão ampliada fechados localmente;
+  ainda integrar o relatório inteiro. Não há leitor wave-report
+  promovível, diagnóstico completo ou histórico novo sendo escondido. A
+  integral congelada de `cc4aea8` continua no mesmo processo e exclui schema 48
+  e os marcadores de captura posteriores. Nenhuma ação na VM/cloud.
+- Ampliação de vetores fechada: **26 aprovados/644,20s**, nenhum ignorado,
+  quatro avisos preexistentes; falha SQL real isolada, GC, políticas/versão,
+  prazo e idempotência incluídos. Tráfego contínuo/limite 1: **2/80,88s**, 26
+  não selecionados. Clone apenas de intenção, reconstrução independente,
+  descarte da candidata e proibição de reenable implícito: **4/141,16s**, 28
+  não selecionados. São execuções focadas distintas; o grupo inicial de 14
+  se sobrepõe, não somar. Regressão ampliada do Root/leitores/cutover em andamento.
+- Ajuste final de prazo: o avanço reservado de vetores antecede os demais
+  trabalhos privados; se consumir o deadline, não inicia outro trabalho de
+  fundo naquele turno. Revalidação do prazo, replay com buraco e equidade sob
+  tráfego contínuo: **6 aprovados/111,49s**, SQLite/PostgreSQL, nenhum ignorado,
+  quatro avisos preexistentes. XML local:
+  `/tmp/raijin-report-vectors-final-budget-48.xml`. Esse grupo foi executado
+  após o ajuste de prazo e se sobrepõe às execuções focadas anteriores.
+- Regressão ampliada Root/leitores/escopo/barreira de pertencimento/comparação
+  e cutover: **215 aprovados/646,60s**, nenhum ignorado, quatro avisos
+  preexistentes; inclui PostgreSQL com 100 mil objetos e dez leitores.
+  `/tmp/raijin-report-vectors-root-compatibility-48.xml`. Essa execução já
+  estava carregada antes do último ajuste de prazo; a condição alterada foi
+  coberta depois pelo grupo de seis acima. Não alegar uma integral da revisão.

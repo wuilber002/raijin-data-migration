@@ -141,6 +141,7 @@ def request(engine):
         connection.execute(rm.control.insert().values(**candidate))
         from app import console_cost_parent_validation as financial_validation
         financial_validation.clone_intent(connection, active, candidate)
+        rm.report_vectors.clone_intent(connection, active, candidate)
         cohort = scopes.configuration(connection)
         connection.execute(scopes.activation.insert().values(tenant_id=tenant,
             kind=cohort['kind'], identity=cohort['identity']))

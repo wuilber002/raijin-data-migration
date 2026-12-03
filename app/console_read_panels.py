@@ -307,7 +307,7 @@ def building(connection, tenant):
         facts.metadata, models.scopes.metadata, models.queue_index.metadata, models.membership.metadata,
         models.event_recovery.metadata, models.cost_units.metadata, models.cost_publications.metadata,
         models.cost_parent_builds.metadata, models.cost_frames.metadata, models.cost_wave_frames.metadata,
-        models.cost_parents.metadata, models.cost_parents.comparison_metadata)))
+        models.cost_parents.metadata, models.cost_parents.comparison_metadata, models.report_vectors.metadata)))
     token = _active.set(view)
     def guard(_connection, _cursor, statement, *_args):
         normalized = " ".join(statement.lower().split())

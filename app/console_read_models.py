@@ -53,6 +53,7 @@ from app import console_cost_wave_frames as cost_wave_frames
 from app import console_cost_parent_state as cost_parents
 from app import console_cost_parent_driver as cost_parent_driver
 from app import console_report_statistics as report_statistics
+from app import console_report_vectors as report_vectors
 
 
 LOCK_ID = 818001605
@@ -201,7 +202,7 @@ def register_tables(target):
     for table in cost_publications.metadata.sorted_tables:
         table.to_metadata(target)
     for owner in (cost_parent_builds.metadata, cost_frames.metadata, cost_wave_frames.metadata,
-            cost_parents.metadata, cost_parents.comparison_metadata):
+            cost_parents.metadata, cost_parents.comparison_metadata, report_vectors.metadata):
         for table in owner.sorted_tables:
             table.to_metadata(target)
 
@@ -260,6 +261,7 @@ def install(connection, *, entities=None):
     cost_wave_frames.metadata.create_all(connection)
     cost_parents.metadata.create_all(connection)
     cost_parents.comparison_metadata.create_all(connection)
+    report_vectors.metadata.create_all(connection)
     from app import console_generation_validation
     console_generation_validation.install(connection)
     connection.execute(text(
@@ -1245,6 +1247,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                                              or cost_units.work_pending(connection, current, now())
                                              or cost_publications.work_pending(connection, current, now())
                                              or cost_parent_driver.work_pending(connection, current, now())
+                                             or report_vectors.work_pending(connection, current, now())
                                              or event_recovery.pending(connection, current["tenant_id"])
                                              or queue_index.oldest_due(connection, current["tenant_id"], now()) is not None)) else 0
         # Even a one-entity budget must eventually rebuild cost quantities
@@ -1256,6 +1259,9 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             reserve = 1
         if (batch_size == 1 and current['baseline_complete'] and int(current['version']) % 4 == 1
                 and cost_parent_driver.work_pending(connection, current, now())):
+            reserve = 1
+        if (batch_size == 1 and current['baseline_complete'] and int(current['version']) % 4 == 2
+                and report_vectors.work_pending(connection, current, now())):
             reserve = 1
         selected = capture_namespace.fetch(connection, current, batch_size-reserve) if reserve < batch_size else []
         work = capture_namespace.compact(selected)
@@ -1276,6 +1282,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             consumed.append((item["entity_type"], item["entity_id"]))
             processed += 1
         _flush(connection, current, batch)
+        report_vectors.guarded_sync(connection, current, batch['ledger'], previous, now())
         cost_units.guarded_sync(connection, current, batch['ledger'], previous, now())
         cost_wave_frames.observe(connection, current, batch['ledger'], previous)
         cost_parents.observe(connection, current, batch['ledger'], previous, now())
@@ -1304,10 +1311,18 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         # or assists this work, and no original inventory is scanned here.
         inventory_processed, cost_processed, cost_publication_processed = 0, 0, 0
         cost_parent_processed = 0
+        report_vector_processed = 0
         cost_attempted = False
         remaining = batch_size - processed
+        if (remaining > 0 and int(current['version']) % 4 == 2
+                and report_vectors.work_pending(connection, current, now())
+                and time.monotonic()-started < budget_seconds):
+            report_vector_processed = report_vectors.guarded_advance(connection, current, now(),
+                max(1, remaining//4), deadline=started+budget_seconds)
+            inventory_processed += report_vector_processed
+            remaining -= report_vector_processed
         if remaining > 0 and time.monotonic() - started < budget_seconds:
-            imported = transfer_evidence.advance(connection, current, max(1, remaining//4))
+            imported = transfer_evidence.advance(connection, current, max(1, remaining//4)) if remaining > 0 else 0
             inventory_processed += imported
             remaining -= imported
             if remaining > 0:
@@ -1385,11 +1400,17 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                     deadline=started+budget_seconds)
                 inventory_processed += cost_parent_processed
                 remaining -= cost_parent_processed
+            if (remaining > 0 and not report_vector_processed and time.monotonic()-started < budget_seconds
+                    and report_vectors.work_pending(connection, current, now())):
+                report_vector_processed = report_vectors.guarded_advance(connection, current, now(), remaining,
+                    deadline=started+budget_seconds)
+                inventory_processed += report_vector_processed
+                remaining -= report_vector_processed
         version = int(current["version"]) + bool(processed or inventory_processed)
         for scope, identity in sorted(touched):
             _publish(connection, current, scope, identity, version)
         _publish_projects(connection, current, general_touched, version,
-            force=bool(inventory_processed-cost_processed-cost_publication_processed-cost_parent_processed))
+            force=bool(inventory_processed-cost_processed-cost_publication_processed-cost_parent_processed-report_vector_processed))
         panels.publish(connection, current, general_touched, version)
         for mode, dirty in batch["panel_scopes"].items():
             if mode is not None:
@@ -1422,6 +1443,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 'cost_publication_pending': cost_publications.pending(connection, current, now()),
                 'cost_parent_processed': cost_parent_processed,
                 'cost_parent_pending': cost_parent_driver.work_pending(connection, current, now()),
+                'report_vector_processed': report_vector_processed,
+                'report_vector_pending': report_vectors.pending(connection, current, now()),
                 "published": len(touched), "version": version}
 
 
@@ -1562,6 +1585,7 @@ def status_report(connection):
             "cost_quantities": cost_units.diagnostics(connection, current),
             'cost_publications': cost_publications.diagnostics(connection, current),
             'cost_documents': cost_parents.diagnostics(connection, current),
+            'report_vectors': report_vectors.diagnostics(connection, current),
             "structural_objects_pending": {"count_lower_bound": len(structural_pending), "more": len(structural_pending) > 20,
                 "items": [dict(row) for row in structural_pending[:20]]},
             "panel_work": {"count_lower_bound": len(panel_work), "more": len(panel_work) > 20,

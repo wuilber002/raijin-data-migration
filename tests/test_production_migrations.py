@@ -502,8 +502,8 @@ def test_v46_adds_empty_paged_reference_and_keeps_old_revision_unknown(backend, 
         row = connection.execute(parents.documents.select().where(parents.documents.c.tenant_id == 'old-reference')).mappings().one()
         assert row['input_revision'] is None and row['header_json'] == '{}' and row['document_generation'] == 'a'*32
         checkpoints = {row['execution_id']:row for row in connection.execute(cleanup.checkpoints.select()).mappings()}
-        assert checkpoints['ref-move']['table_contract'] == cleanup.V8_TABLE_CONTRACT
-        assert checkpoints['ref-move']['table_index'] == len(cleanup.NAMESPACE_TABLES_V8) and checkpoints['ref-move']['cursor_json'] == '[7]'
+        assert checkpoints['ref-move']['table_contract'] == cleanup.TABLE_CONTRACT
+        assert checkpoints['ref-move']['table_index'] == len(cleanup.TABLES) and checkpoints['ref-move']['cursor_json'] == '[7]'
         for identity in ('ref-done', 'ref-invalid'):
             assert checkpoints[identity]['table_contract'] == cleanup.V7_TABLE_CONTRACT
             assert checkpoints[identity]['table_index'] == len(cleanup.NAMESPACE_TABLES_V7)+3
@@ -522,7 +522,7 @@ def test_v47_requests_only_bounded_report_metadata_replay_in_all_namespaces(back
         for tenant in ('old-active', 'old-candidate'):
             connection.execute(models.facts.checkpoint.insert(), [dict(tenant_id=tenant, entity_type=kind,
                 cursor_id=17, done=True) for kind in (*reports.KINDS, 'objects')])
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=47'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=47'))
     statements = []
     def capture(_c, _cu, sql, *_):
         statements.append(sql.lower())
@@ -544,6 +544,49 @@ def test_v47_requests_only_bounded_report_metadata_replay_in_all_namespaces(back
     assert not any(re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items|restore_attempts|transfer_lane_segments|transfer_dispatch_batches)\b', sql)
         or sql.lstrip().startswith(('update objects ', 'update transfer_queue_items ', 'update console_read_control ',
             'insert into console_read_changes ', 'update console_read_cells ')) for sql in statements)
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_v48_installs_only_empty_private_vectors_and_translates_known_v8_gc_positions(backend, request):
+    from app import console_read_models as models, console_report_vectors as vectors
+    from app import console_generation_cleanup as cleanup
+    engine = create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite' else request.getfixturevalue('pricing_postgres')
+    migrate(engine, Base.metadata)
+    with engine.begin() as connection:
+        controls = list(connection.execute(models.control.select().order_by(models.control.c.id)))
+        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<48 ORDER BY version')))
+        for table in reversed(vectors.metadata.sorted_tables):
+            table.drop(connection)
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=48'))
+        stamp = models.now()
+        for identity, state, index, cursor in (('report-move', 'WORKING', len(cleanup.NAMESPACE_TABLES_V8), '[7]'),
+                ('report-done', 'DONE', len(cleanup.NAMESPACE_TABLES_V8)+3, '[]'),
+                ('report-unknown', 'WORKING', len(cleanup.NAMESPACE_TABLES_V8)+3, '[9]')):
+            connection.execute(cleanup.checkpoints.insert().values(execution_id=identity, namespace='retired-'+identity,
+                purpose='RETIRED', state=state, table_index=index, cursor_json=cursor,
+                table_contract=cleanup.V8_TABLE_CONTRACT, not_before=stamp, created_at=stamp, updated_at=stamp))
+    statements = []
+    def capture(_c, _cu, sql, *_):
+        statements.append(sql.lower())
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)
+    with engine.connect() as connection:
+        assert list(connection.execute(models.control.select().order_by(models.control.c.id))) == controls
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<48 ORDER BY version'))) == history
+        for table in vectors.metadata.tables.values():
+            assert connection.execute(table.select().limit(1)).first() is None
+        rows = {row['execution_id']:row for row in connection.execute(cleanup.checkpoints.select()).mappings()}
+        assert rows['report-move']['table_contract'] == cleanup.V9_TABLE_CONTRACT
+        assert rows['report-move']['table_index'] == len(cleanup.NAMESPACE_TABLES_V9) and rows['report-move']['cursor_json'] == '[7]'
+        for identity in ('report-done', 'report-unknown'):
+            assert rows[identity]['table_contract'] == cleanup.V8_TABLE_CONTRACT
+    assert not any(re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items|console_read_ledger|console_read_cells)\b', sql)
+        or sql.lstrip().startswith(('insert into console_report_vector_', 'update console_read_control ',
+            'update objects ', 'update transfer_queue_items ')) for sql in statements)
 
 
 def test_v17_adds_nullable_inventory_caches_without_scanning_existing_objects():

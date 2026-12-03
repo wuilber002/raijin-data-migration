@@ -248,6 +248,8 @@ def blocked(connection, at):
                 return prefix+'COST_QUANTITY_PENDING'
             if rm.cost_publications.pending(connection, current, at):
                 return prefix+'COST_PUBLICATION_PENDING'
+            if rm.report_vectors.pending(connection, current, at):
+                return prefix+'REPORT_VECTOR_PENDING'
     return None
 
 

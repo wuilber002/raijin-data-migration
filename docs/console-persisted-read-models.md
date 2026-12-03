@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 47)
+# Console: leituras persistidas (schema 48)
 
 Estado em 03/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas/custo de wave opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -668,9 +668,10 @@ Pacote sem versão reconhecida pede replay limitado da identidade; não entrega
 zero. O núcleo não faz SQL nem repara o pacote. A futura geração paginada será
 responsável por solicitar o replay normal sem cruzar um buraco não contabilizado,
 compensar mudanças concorrentes, publicar e coletar seus resultados. Essa
-geração ainda não está implementada nem foi habilitada por uma leitura HTTP.
-Não há nova tabela, revisão de schema, backfill automático ou migração do
-endpoint completo neste passo.
+geração não foi implementada nem habilitada por uma leitura HTTP neste passo
+de captura; sua implementação está descrita no schema 48 abaixo. A captura
+isolada não criou tabelas, revisão de schema, backfill automático ou migração
+do endpoint completo.
 
 Uma mudança apenas nesses marcadores privados usa roteamento `report`, sem
 invalidar navegação, inventário ou custos. Caso venha junto com uma mudança
@@ -683,6 +684,77 @@ cutover por gerações: **100/322,26s**, SQLite/PostgreSQL, nenhum ignorado,
 quatro avisos FastAPI preexistentes por grupo. Inclui a prova de que replay
 apenas do marcador não republica navegação nem altera a versão das quantidades
 financeiras. São testes focados e sobrepostos, não a integral da revisão.
+
+### Geração limitada dos vetores de relatório — schema 48
+
+`console_report_vectors` mantém três tabelas privadas vazias na instalação:
+cabeçalho por namespace, gerações e células de coeficientes por source/wave.
+Não duplica objetos nem acrescenta worker. O produtor vem **desligado**, é
+independente da opção de custos e segue exatamente o cohort já capturado.
+
+Exemplos administrativos, para janela/piloto aprovado; não foram executados na
+VM e não promovem um leitor de relatório:
+
+```sh
+python3 scripts/console-read-models.py enable-report-vectors --confirm
+python3 scripts/console-read-models.py rebuild-report-vectors --confirm
+python3 scripts/console-read-models.py disable-report-vectors --confirm
+```
+
+As ações exigem baseline concluído, admissão de manutenção e bloqueio do Root.
+Não aceitam source/projeto/escopo alternativo; não trocam flags públicos nem
+retomam filas. Reconstruir exige produtor habilitado: não reverte um desligamento
+administrativo. Repetir enable preserva cursor e construção já em andamento.
+Disable retira as gerações numéricas para coleta; dados de negócio não são
+apagados. Reenable constrói outra geração após as mudanças feitas no intervalo.
+
+O bootstrap lê o ledger aplicado por PK em páginas. Inserções tardias abaixo
+do cursor, correções, exclusões e mudanças de pertencimento compensam a parte
+já contabilizada na mesma transação de aplicação/ack. Pacote antigo sem
+`report_v` é enfileirado pelo replay normal, em lote: o cursor não cruza o
+primeiro buraco e linhas posteriores conhecidas não são somadas antes da hora.
+Não é uma re-leitura integral do inventário de domínio, nem trabalho em GET ou
+startup. Migração cria somente as tabelas e move posições V8 conhecidas do GC
+para V9; conserva DONE/posições desconhecidas e controles/checksums antigos.
+
+Páginas, inspeções/replay, checkpoints, EOF, coleta e tentativas revertidas
+compartilham o orçamento Root. Há oportunidade reservada com limite 1, sem
+prender o replay de que a construção precisa. Trabalho privado não força a
+republicação de todos os projetos. Erro numérico/SQL invalida somente o vetor
+privado e entra em backoff; aplicação/ack saudáveis continuam. Erro da coleta
+tem estado separado e não invalida a geração ativa correta. Geração nova não
+é iniciada enquanto houver retirada pendente, limitando o acúmulo de versões.
+
+Política de archive e versão do núcleo são congeladas/assinadas por geração.
+A troca do ponteiro é atômica após EOF. Leitura usa um JOIN único de ponteiro,
+geração e célula, com corpo limitado, sem lacuna entre cabeça e GC físico.
+Namespace, cohort, cobertura, estado, hash, tipos e invariantes numéricos são
+verificados. Ausência de célula é zero apenas em geração completa; dados
+indisponíveis/incompatíveis nunca iniciam cálculo, escrita ou fallback.
+
+Reconstrução global copia apenas a intenção habilitada, não células, totais ou
+cursores. A candidata constrói seus próprios vetores; validação aguarda cobertura
+habilitada e a coleta por namespace remove somente os dados da candidata/retirada.
+Diagnóstico ADMIN mostra cabeçalhos e até três gerações, sem corpos de política,
+pacotes de objetos, chaves ou credenciais.
+
+Validação local do schema 48: migrações/coleta **171/445,47s**; CLI e regressão
+financeira administrativa **52/4,24s**; vetores ampliados **26/644,20s**;
+equidade sob tráfego contínuo **2/80,88s**; clone/reconstrução/descarte isolado
+e bloqueio de reenable implícito **4/141,16s**. Regressão ampliada Root,
+leitores, cobertura e cutover: **215/646,60s**, incluindo PostgreSQL com 100 mil
+objetos/dez leitores. Após o último ajuste do deadline, replay/equidade/prazo
+foram revalidados: **6/111,49s**. Nenhum ignorado e quatro avisos preexistentes
+por execução; grupos sobrepostos, não somar. O ajuste evita iniciar outro
+trabalho privado depois de o vetor consumir o prazo. São evidências locais,
+não regressão integral da revisão nem aceite da VM. XMLs locais:
+`/tmp/raijin-report-vectors-root-compatibility-48.xml` e
+`/tmp/raijin-report-vectors-final-budget-48.xml`.
+
+**O relatório completo ainda não foi migrado por esta unidade.** Não registrar
+um builder que chame o cálculo legado inteiro nem promover wave-report antes
+de fechar cabeçalho, diagnóstico de evidências e históricos paginados. Os
+consumidores existentes permanecem com seus contratos e ações preservados.
 
 ### Troca explícita de geração — sobre schema 38
 

@@ -93,6 +93,12 @@ CANONICAL_PROTECTED_V8 = CANONICAL_PROTECTED_V7
 V8_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 8, 'tables': NAMESPACE_TABLES_V8,
     'tail': TAIL_V8, 'protected': sorted(CANONICAL_PROTECTED_V8)}, sort_keys=True).encode()).hexdigest()
 TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V8, TAIL_V8, CANONICAL_PROTECTED_V8, V8_TABLE_CONTRACT
+NAMESPACE_TABLES_V9 = NAMESPACE_TABLES_V8+('console_report_vector_cells', 'console_report_vector_generations', 'console_report_vector_heads')
+TAIL_V9 = TAIL_V8
+CANONICAL_PROTECTED_V9 = CANONICAL_PROTECTED_V8
+V9_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 9, 'tables': NAMESPACE_TABLES_V9,
+    'tail': TAIL_V9, 'protected': sorted(CANONICAL_PROTECTED_V9)}, sort_keys=True).encode()).hexdigest()
+TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V9, TAIL_V9, CANONICAL_PROTECTED_V9, V9_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -130,7 +136,7 @@ def _table(name):
     for owner in (rm.metadata, rm.inventory.metadata, rm.facts.metadata, rm.scopes.metadata,
                   rm.queue_index.metadata, rm.membership.metadata, rm.event_recovery.metadata, rm.cost_units.metadata,
                   rm.cost_publications.metadata, rm.cost_parent_builds.metadata, rm.cost_frames.metadata,
-                  rm.cost_wave_frames.metadata, rm.cost_parents.metadata):
+                  rm.cost_wave_frames.metadata, rm.cost_parents.metadata, rm.report_vectors.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -202,6 +208,20 @@ def migrate_v7_checkpoints(connection):
         checkpoints.c.table_index < old_count+len(TAIL_V7),
         (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
         .values(table_contract=V8_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+added),
+                else_=checkpoints.c.table_index)))
+
+
+def migrate_v8_checkpoints(connection):
+    """Known unfinished V8 positions keep their cursor; tail moves by three."""
+    context.require_active()
+    old_count = len(NAMESPACE_TABLES_V8)
+    added = len(NAMESPACE_TABLES_V9)-old_count
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract == V8_TABLE_CONTRACT,
+        checkpoints.c.state != 'DONE', checkpoints.c.table_index >= 0,
+        checkpoints.c.table_index < old_count+len(TAIL_V8),
+        (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
+        .values(table_contract=V9_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+added),
                 else_=checkpoints.c.table_index)))
 

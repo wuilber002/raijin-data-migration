@@ -18,7 +18,8 @@ def main():
                                            "rebuild-source", "cancel-source-rebuild",
                                            "start-rebuild", "cancel-rebuild", "promote-rebuild",
                                            "validate-panel", "promote-panel", "demote-panel", "cancel-panel-validation",
-                                           "enable-cost-documents", "disable-cost-documents"))
+                                           "enable-cost-documents", "disable-cost-documents",
+                                           'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors'))
     parser.add_argument("--panel", choices=sorted(models.panels.READERS))
     parser.add_argument("--scope-id", type=int)
     parser.add_argument("--project-id", type=int)
@@ -34,6 +35,10 @@ def main():
             any(value is not None for value in (options.project_id, options.source_id, options.scope_id,
                 options.panel, options.execution_id, options.grace_seconds)) or options.all_sources):
         parser.error('Cost producer follows the existing capture cohort; scope options are not accepted')
+    if options.action in {'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors'} and (
+            any(value is not None for value in (options.project_id, options.source_id, options.scope_id,
+                options.panel, options.execution_id, options.grace_seconds)) or options.all_sources):
+        parser.error('Report producer follows the existing capture cohort; scope options are not accepted')
     if options.action != "status" and not options.confirm:
         parser.error("An administrative action requires --confirm (reference validation may scan inventory)")
     generation_actions = {'start-rebuild', 'cancel-rebuild', 'promote-rebuild'}
@@ -106,6 +111,9 @@ def main():
             result = reference.configure_reader(engine, options.panel, options.scope_id, cancel=True)
         elif options.action in {'enable-cost-documents', 'disable-cost-documents'}:
             result = models.cost_parents.configure_producer(engine, enabled=options.action == 'enable-cost-documents')
+        elif options.action in {'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors'}:
+            result = models.report_vectors.configure_producer(engine,
+                enabled=options.action != 'disable-report-vectors', rebuild=options.action == 'rebuild-report-vectors')
         else:
             with engine.connect() as connection:
                 result = models.status_report(connection)
