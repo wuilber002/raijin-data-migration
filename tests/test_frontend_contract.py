@@ -49,7 +49,8 @@ def test_source_selector_distinguishes_timeout_from_empty_inventory_and_retries(
     assert "if(document.hidden){scheduleSourceListRetry();return}" in page
     assert "sourceListState='ready'" in page
     assert "if(sourceListState!=='ready'&&!sources.length){renderSourceCombobox();return}" in page
-    assert "await loadRuntime();await loadSources();await Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
+    assert "await loadRuntime();await loadSources();" in page
+    assert "await Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
     assert "refreshAll().catch(error=>say(`Carregamento inicial:" in page
 
 
@@ -956,8 +957,9 @@ def test_intelligent_tiering_probe_shows_job_or_error_inside_permissions_modal()
     assert 'Job #${result.job_id} criado na fila de discovery.' in page
     assert 'id="discovery-queue-lookup"' in page
     assert 'focusedDiscoveryJobId=jobId;closeModal' in page
-    assert "if(controller.signal.aborted||requestedFocus!==focusedDiscoveryJobId||projectId!==String(window.raijinSelectedProjectId||''))return" in page
-    assert 'O job #${requestedFocus} não foi encontrado' in page
+    discovery = (ROOT / "app/static/console-discovery-panel.js").read_text()
+    assert "contextKey: context" in discovery and "focusedDiscoveryJobId" in discovery
+    assert 'O job #${focus} não foi encontrado' in discovery
     assert "Pesquisa #${escape(probe.job_id||'—')} falhou:" in page
     assert 'Tentar pesquisa novamente' in page
 
@@ -1248,11 +1250,12 @@ def test_wave_table_shows_aws_and_oci_totals_and_byte_progress():
     assert "<th>Objetos</th><th>Cloud</th><th>Tamanho</th>" in page
     assert 'wave-cloud-tag wave-cloud-aws">AWS' in page
     assert 'wave-cloud-tag wave-cloud-oci">OCI' in page
-    assert "fmt(x.transferred_objects||0)" in page
-    assert "bytes(x.transferred_bytes||0)" in page
+    assert "waveMetric(x.transferred_objects,fmt)" in page
+    assert "waveMetric(x.transferred_bytes,bytes)" in page
+    assert "value==null?'<span class=\"hint\" title=\"Informações em preparação\">—</span>':format(value)" in page
     assert "100*copied/total" in page
     assert '<th><span class="with-help">Concluído' in page
-    assert 'class="wave-progress-cell">${wavePercent(x)}%' in page
+    assert 'class="wave-progress-cell">${waveMetric(x.bytes,()=>`${wavePercent(x)}%`)}' in page
 
 
 def test_wave_secondary_actions_are_grouped_in_an_icon_menu():
@@ -1464,7 +1467,8 @@ def test_source_mutation_waits_for_confirmation_without_switching_projects():
 
 def test_source_creation_loads_cached_aws_connections_and_oci_buckets_outside_settings():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert "await loadSources();await Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
+    assert "await loadSources();" in page
+    assert "await Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
     assert "async function openNewSourceModal()" in page
     assert "await Promise.all([loadOciBuckets(),loadAwsConnections()]);editingSource=''" in page
     assert 'ociBuckets.map(b=>`<option value="${escape(b.name)}"></option>`)' in page
@@ -1596,7 +1600,7 @@ def test_project_summary_counts_sources_and_waves_formats_cost_and_tags_state():
     assert '<b class="migration-project-primary-value">${fmt(data.source_count||0)}</b>' in page
     assert '<small class="with-help">Waves ' in page
     assert '<b class="migration-project-primary-value">${fmt(waves.total||0)}</b>' in page
-    assert "money(cost.one_time,'USD')" in page
+    assert "money(cost.one_time,cost.currency||'USD')" in page
     assert "todas as waves de todas as sources do projeto" in page
     assert 'class="migration-project-status-value">${escape(status)}</strong>' in page
     assert "function projectStatusTag(status)" not in page
@@ -1678,7 +1682,7 @@ def test_realtime_migration_refresh_and_timeout_notices_are_coalesced():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "if(view==='migrations'&&migrationRefreshInFlight)return" in page
     assert "migrationRefreshInFlight=true;Promise.all(work)" in page
-    assert "migrationRefreshInFlight=false;if(pending.topics.size||pending.fullRefresh)" in page
+    assert "migrationRefreshInFlight=false;if(pending.topics.size||pending.fullRefresh||pending.publications.size)" in page
     assert "if(pipelineHistoryRead&&pipelineHistoryReadSource===source)return pipelineHistoryRead" in page
     assert "if(!selectedSource||$('#pipeline-history-card').classList.contains('hidden'))return" in page
     assert "if(timeout&&now-(transientNoticeTimes.get(noticeKey)||0)<120000)return" in page
@@ -1702,7 +1706,7 @@ def test_console_shows_realtime_state_and_filters_project_scoped_changes():
     assert "!window.raijinSelectedProjectId||!pending.projectIds.size||pending.projectIds.has(String(window.raijinSelectedProjectId))" in page
     assert "if(view==='queue'){if(!projectRelevant)return;" in page
     assert "if(view==='dashboard'){if(projectRelevant)" in page
-    assert "sourcesChanged&&projectRelevant?loadSources()" in page
+    assert "sourcesChanged&&projectRelevant&&!published('sources')?loadSources()" in page
 
 
 def test_console_phase_two_releases_hidden_realtime_work_and_bounds_api_reads():
@@ -1954,9 +1958,11 @@ def test_aws_settings_put_public_pricing_after_cost_estimation():
 
 def test_running_tasks_are_not_rendered_as_alerts_but_stale_leases_are():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    health = (ROOT / "app/static/console-health-panels.js").read_text()
+    observation = (ROOT / "app/static/console-observability-panel.js").read_text()
     assert "tarefa(s) em execução" not in page
-    assert "tarefa(s) com lease expirado" in page
-    assert "api('/api/observability')" in page
+    assert "tarefa(s) com lease expirado" in health
+    assert "path: '/api/observability'" in observation
 
 
 def test_deep_audit_panel_keeps_terminal_results_visible():
@@ -2202,7 +2208,8 @@ def test_final_report_correlates_link_occupancy_with_active_raijus():
 def test_discovery_queue_renders_at_most_five_items():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
 
-    assert "(await api(`/api/discovery-queue${query}`,{signal:controller.signal})).slice(0,5)" in page
+    discovery = (ROOT / "app/static/console-discovery-panel.js").read_text()
+    assert "rows: rows.slice(0, 5)" in discovery
     assert "data-discovery-queue-link" in page
     assert "Pesquisa Intelligent-Tiering (HeadObject)" in page
 
@@ -2246,15 +2253,17 @@ def test_operational_top_alerts_are_dismissible_without_removing_the_footer_cond
     assert "function renderTopAlerts(alerts)" in page
     assert 'class="alert-dismiss"' in page
     assert "if(!activeKeys.has(key))dismissedTopAlerts.delete(key)" in page
-    assert "updateOperationalMessages(d,p,o)" in page
+    health = (ROOT / "app/static/console-health-panels.js").read_text()
+    assert "window.updateOperationalMessages?.(data, platform, observation)" in health
     assert "renderTopAlerts(alerts)" in page
 
 
 def test_missing_backup_alert_requires_two_consecutive_status_snapshots():
-    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert "consecutiveMissingBackupSnapshots" in page
-    assert "consecutiveMissingBackupSnapshots<2" in page
-    assert "key==='missing-backup'" in page
+    decoder = (ROOT / "app/static/console-host-signals.js").read_text()
+    health = (ROOT / "app/static/console-health-panels.js").read_text()
+    assert "platform.generated_at !== lastSample" in decoder
+    assert "consecutiveMissingBackupSnapshots >= 2" in decoder
+    assert "const missingBackupConfirmed = RaijinHostSignals.backupTracker()" in health
 
 
 def test_public_project_links_use_current_repository_name():
@@ -2352,8 +2361,9 @@ def test_refresh_restores_the_current_view_and_selected_source_without_duplicate
     assert "showView(initialView,{persist:false,scroll:false,load:false})" in page
     assert "const requested=new URLSearchParams(location.search).get('source')||''" in page
     assert "url.searchParams.set('source',selectedSource)" in page
-    assert "await loadSources();await Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
-    assert "else if(view==='migrations'){await Promise.all([loadTasks(),loadEvents()])}" in page
+    assert "await loadSources();" in page
+    assert "await Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
+    assert "if($('#view-migrations')?.classList.contains('active'))await Promise.all([loadTasks(),loadEvents()])" in page
 
 
 def test_selected_project_is_persisted_in_and_restored_from_the_url():
@@ -2427,7 +2437,8 @@ def test_discovery_message_history_opens_outside_the_scrollable_table():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
 
     assert 'id="discovery-history-modal"' in page
-    assert 'class="discovery-queue-table-wrap"' in page
+    discovery = (ROOT / "app/static/console-discovery-panel.js").read_text()
+    assert 'class="discovery-queue-table-wrap"' in discovery
     assert 'data-discovery-history-job="${j.id}"' in page
     assert "openModal('#discovery-history-modal')" in page
     assert ".discovery-queue-table-wrap{max-width:100%;overflow-x:auto}" in page
@@ -2449,16 +2460,19 @@ def test_project_executive_summary_has_project_button_modal_and_compact_delivery
     assert "Total de arquivos" in page and "Total de dados" in page
     assert "Total OCI" in page and "Total copiado (%)" in page
     assert "${size(data.total_oci_size_bytes)}" in page
-    assert "${fmt(data.total_oci_files||0)} arquivo(s) confirmado(s)" in page
+    assert "${number(data.total_oci_files)} arquivo(s) confirmado(s)" in page
     assert "${percent(data.total_copied_percentage)}" in page
     assert ".project-executive-summary-metrics{grid-template-columns:repeat(6,minmax(0,1fr))" in page
     assert "project-executive-summary-table-wrap{max-width:100%;flex:1 1 auto;min-height:0;overflow:auto" in page
     assert "project-executive-summary-table th:first-child,.project-executive-summary-table td:first-child{position:sticky" in page
-    assert "const data=await api(`/api/migration-projects/${projectId}/executive-summary`),size=value=>" in page
-    assert '<td class="executive-cell-left"><b>${escape(source.source_name)}</b></td>' in page
+    assert "const data=await api(`/api/migration-projects/${projectId}/executive-summary`),number=value=>value==null?'Preparando':fmt(value)" in page
+    assert '<td class="executive-cell-left"><b>${escape(source.source_name)}</b>' in page
     assert "deliveryStatus(source.percentage?.size)" in page
     assert "executive-delivery-status" in page
-    assert 'class="executive-cell-right">${fmt(source.aws?.bucket_files||0)}</td>' in page
+    assert 'class="executive-cell-right">${number(source.aws?.bucket_files)}</td>' in page
+    assert 'data-read-model-state="${escape(model.availability)}"' in page
+    assert "Dados desatualizados — última versão preservada." in page
+    assert "exportButton.disabled=data.inventory_available===false" in page
     assert "tier=value=>String(value||'—').split(/\\s*\\/\\s*/).map(escape).join('<br>')" in page
     assert 'class="executive-cell-center executive-tier-cell">${tier(source.aws?.bucket_tier)}</td>' in page
     assert "os detalhes completos de destino OCI permanecem no CSV" in page
@@ -2486,7 +2500,8 @@ def test_project_panels_discard_obsolete_reads_after_project_or_filter_change():
     assert "projectSummaryReadController?.abort()" in page
     assert "projectWavesReadController?.abort()" in page
     assert "projectListReadController?.abort()" in page
-    assert "if(controller.signal.aborted||projectId!==selected())return;const drain=" in page
+    assert "if(controller.signal.aborted||projectId!==selected())return;const signature=" in page
+    assert "projectWaves.dataset.renderSignature===signature&&projectWaves.querySelector('.project-waves-table-wrap')" in page
     assert "if(controller.signal.aborted||projectId!==selected())return;window.raijinSelectedProjectName=" in page
     assert "if(projectId!==selected())return;try{const result=await api(" in page
 
@@ -2494,14 +2509,17 @@ def test_project_panels_discard_obsolete_reads_after_project_or_filter_change():
 def test_operational_lists_discard_obsolete_project_source_and_filter_reads():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "taskReadController?.abort()" in page
-    assert "discoveryQueueReadController?.abort()" in page
+    reader = (ROOT / "app/static/console-panel-reads.js").read_text()
+    health = (ROOT / "app/static/console-health-panels.js").read_text()
+    discovery = (ROOT / "app/static/console-discovery-panel.js").read_text()
+    assert "active?.controller.abort()" in reader
     assert "eventReadController?.abort()" in page
     assert "state!==$('#task-state').value||projectId!==String(window.raijinSelectedProjectId||'')" in page
-    assert "requestedFocus!==focusedDiscoveryJobId||projectId!==String(window.raijinSelectedProjectId||'')" in page
+    assert "contextKey: context" in discovery and "focusedDiscoveryJobId" in discovery
     assert "sourceId!==String(selectedSource||'')||projectId!==String(window.raijinSelectedProjectId||'')" in page
-    assert "dailyReadController?.abort()" in page
-    assert "api('/api/tasks?limit=8',{signal:controller.signal})" in page
-    assert "api('/api/events?limit=8',{signal:controller.signal})" in page
+    assert "path: '/api/tasks?limit=8'" in health
+    assert "path: '/api/events?limit=8'" in health
+    assert "{signal: request.controller.signal}" in reader
 
 
 def test_wave_list_shows_persisted_heads_before_expensive_progress_aggregation():

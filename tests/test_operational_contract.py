@@ -1926,7 +1926,9 @@ def test_project_selector_lists_metadata_without_scanning_objects():
             event.remove(engine, "before_cursor_execute", record)
     assert [(row["name"], row["status"]) for row in rows] == [
         ("active", "CONFIGURED"), ("archived", "ARCHIVED")]
+    # Metadata selectors are independent of projection readiness.
     assert len(statements) == 1
+    assert "migration_projects" in statements[0]
     assert all("objects" not in statement for statement in statements)
 
 
@@ -3766,7 +3768,9 @@ def test_discovery_queue_renders_execution_checkpoint_and_expandable_errors():
     assert 'class="discovery-messages"' in page
     assert "Abrir histórico completo desta source" in page
     assert "Estado atual" in page
-    assert "Mensagens" in page
+    discovery_panel = Path("app/static/console-discovery-panel.js").read_text(encoding="utf-8")
+    assert '/static/console-discovery-panel.js' in page
+    assert "Mensagens" in discovery_panel and "discoveryMessages(job)" in discovery_panel
 
 
 def test_discovery_queue_returns_only_the_latest_execution_per_source_with_history():
@@ -6971,15 +6975,17 @@ def test_wave_cost_estimator_documents_transparent_unit_assumptions():
     end = source.index("\n\ndef aws_connection_configuration", 0)
     if end < start:
         end = len(source)
-    estimator = source[start:end]
+    adapter = source[start:end]
+    estimator = Path('app/cost_estimator.py').read_text(encoding='utf-8')
+    assert 'cost_estimator.estimate_wave(' in adapter
     for component in ("S3 Batch Operations job", "AWS data transfer out to OCI", "Optional deep SHA-256 audit OCI reads"):
         assert component in estimator
-    assert "pricing.expected_restore_poll_cycles" in estimator
+    assert "pricing['expected_restore_poll_cycles']" in estimator
     assert "include_aws_transfer_out =" in estimator
     assert "include_oci_costs =" in estimator
-    assert '"total_completeness"' in estimator
+    assert 'total_completeness=' in estimator
     assert "never a promise" in estimator
-    assert '"observed_temporary_restore"' in estimator
+    assert 'observed_temporary_restore=' in estimator
     assert "observed_temp_gib_months" in estimator
 
 

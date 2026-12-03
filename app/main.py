@@ -41,7 +41,8 @@ import qrcode
 from qrcode.image.svg import SvgPathImage
 from pathlib import Path
 from app.read_pressure import BoundedReadCache, ReadSaturated
-from app import maintenance
+from app import maintenance, console_read_models, console_read_panels
+from app import cost_quantities, cost_estimator
 from app.maintenance_routes import MaintenanceRoute
 from app.aws_call_audit import audited_session
 from cryptography.fernet import Fernet, InvalidToken
@@ -120,7 +121,7 @@ CONSOLE_LOGIN_ATTEMPT_RETENTION_DAYS = 30
 
 
 def utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return console_read_panels.reference_time() or datetime.now(timezone.utc)
 
 
 def utc_timestamp(value: datetime) -> datetime:
@@ -333,6 +334,7 @@ class Base(DeclarativeBase):
 
 
 maintenance.register_tables(Base.metadata)
+console_read_models.register_tables(Base.metadata)
 
 
 class ObjectState(StrEnum):
@@ -1891,6 +1893,10 @@ def identity_destination_bucket_conflicts(session: Session, destination_bucket: 
 
 def source_route_is_locked(session: Session, source_id: int) -> bool:
     """A project route is immutable once inventory or any wave exists."""
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        return bool(projection.totals("source", source_id, all_revisions=True)["objects"] or
+                    session.scalar(select(Wave.id).where(Wave.source_id == source_id).limit(1)))
     return bool(
         session.scalar(select(Wave.id).where(Wave.source_id == source_id).limit(1))
         or session.scalar(select(ObjectRecord.id).where(ObjectRecord.source_id == source_id).limit(1))
@@ -2516,7 +2522,14 @@ async def api_timing_capture(request: FastAPIRequest, call_next):
 
 @app.middleware("http")
 async def console_cache_guard(request: FastAPIRequest, call_next):
-    response = await call_next(request)
+    with console_read_panels.observe_http_reads() as reads:
+        response = await call_next(request)
+    if reads and response.status_code < 400:
+        oldest = min(reads, key=lambda item: item["computed_at"])
+        response.headers["X-Raijin-Read-Computed-At"] = str(oldest["computed_at"])
+        response.headers["X-Raijin-Read-Version"] = str(min(item["version"] for item in reads))
+        response.headers["X-Raijin-Read-State"] = (
+            "STALE" if any(item["availability"] != "AVAILABLE" for item in reads) else "AVAILABLE")
     # Sources, waves and tasks are operational state.  A browser must never
     # reuse an earlier /api/sources response after a scenario/source is
     # created, archived or otherwise changed.
@@ -3212,6 +3225,12 @@ def get_session() -> Generator[Session, None, None]:
         yield session
 
 
+def get_cost_session(session: Session = Depends(get_session)) -> Generator[Session, None, None]:
+    from app.console_cost_parent_reads import prepare_session
+    prepare_session(session)
+    yield session
+
+
 def bound_operational_read(session: Session) -> None:
     """Bound interactive SQL that survives a cancelled browser fetch."""
     if session.get_bind().dialect.name == "postgresql":
@@ -3525,6 +3544,10 @@ def dynamic_pipeline_replan_event_due(session: Session, source_id: int,
 
 def runtime_settings(session: Session) -> RuntimeSettings:
     settings = session.get(RuntimeSettings, 1)
+    if console_read_panels.current(session) is not None or session.info.get("console_projection_validation"):
+        if settings is None or settings.activity_refresh_seconds < 30:
+            raise console_read_models.ProjectionUnavailable("Configuração operacional ainda não inicializada/normalizada; painel anterior preservado.")
+        return settings
     if not settings:
         settings = RuntimeSettings(id=1)
         session.add(settings)
@@ -4034,6 +4057,10 @@ def global_continuous_lane_forecast(session: Session, *, now: datetime | None = 
     object priority or immutable transfer evidence.
     """
     reference = now or utcnow()
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        from app.console_restore_risk import forecast
+        return forecast(projection, reference)
     settings = runtime_settings(session)
     live_cutoff = reference - timedelta(minutes=2)
     live_rate = float(session.scalar(select(func.coalesce(func.sum(ObjectRecord.transfer_rate_mbps), 0)).join(
@@ -4947,66 +4974,42 @@ def precheck_source_aws_topology(source: Source) -> dict:
     }
 
 
-PRICING_RATE_FIELDS = (
-    "aws_batch_job_usd", "aws_batch_object_usd_per_1000", "aws_s3_put_list_usd_per_1000",
-    "aws_s3_get_usd_per_1000", "aws_glacier_bulk_retrieval_usd_per_gib",
-    "aws_glacier_standard_retrieval_usd_per_gib", "aws_deep_archive_bulk_retrieval_usd_per_gib",
-    "aws_deep_archive_standard_retrieval_usd_per_gib", "aws_transfer_out_usd_per_gib",
-    "aws_restore_temp_standard_usd_per_gib_month", "oci_put_usd_per_10000",
-    "oci_get_usd_per_10000", "oci_storage_usd_per_gib_month",
-)
+PRICING_RATE_FIELDS = cost_estimator.RATE_FIELDS
 
 # The database retains the original calculation units (GiB and, for Batch
 # objects, per 1,000) so existing connection overrides remain correct.  The
 # operator-facing contract deliberately mirrors the AWS Price List: decimal
 # GB and one million Batch objects.  Conversion happens exactly at the API
 # boundary and is never hidden inside a displayed price.
-DECIMAL_GB_PER_GIB = 1024**3 / 1_000_000_000
-PUBLIC_GB_RATE_FIELDS = {
-    "aws_glacier_bulk_retrieval_usd_per_gib",
-    "aws_glacier_standard_retrieval_usd_per_gib",
-    "aws_deep_archive_bulk_retrieval_usd_per_gib",
-    "aws_deep_archive_standard_retrieval_usd_per_gib",
-    "aws_transfer_out_usd_per_gib",
-    "aws_restore_temp_standard_usd_per_gib_month",
-}
-PUBLIC_BATCH_MILLION_OBJECT_FIELD = "aws_batch_object_usd_per_1000"
+DECIMAL_GB_PER_GIB = cost_estimator.DECIMAL_GB_PER_GIB
+PUBLIC_GB_RATE_FIELDS = cost_estimator.PUBLIC_GB_RATE_FIELDS
+PUBLIC_BATCH_MILLION_OBJECT_FIELD = cost_estimator.PUBLIC_BATCH_MILLION_OBJECT_FIELD
 
 
 def public_rate_value(field: str, value: float | None) -> float | None:
     """Convert an internal calculation rate to its AWS Price List unit."""
-    if value is None:
-        return None
-    if field in PUBLIC_GB_RATE_FIELDS:
-        return float(value) / DECIMAL_GB_PER_GIB
-    if field == PUBLIC_BATCH_MILLION_OBJECT_FIELD:
-        return float(value) * 1000
-    return float(value)
+    return cost_estimator.public_rate_value(field, value)
 
 
 def internal_rate_value(field: str, value: float | None) -> float | None:
     """Convert an operator supplied Price List value to calculation units."""
-    if value is None:
-        return None
-    if field in PUBLIC_GB_RATE_FIELDS:
-        return float(value) * DECIMAL_GB_PER_GIB
-    if field == PUBLIC_BATCH_MILLION_OBJECT_FIELD:
-        return float(value) / 1000
-    return float(value)
+    return cost_estimator.internal_rate_value(field, value)
 
 
 def public_rate_unit(field: str) -> str:
-    if field == "aws_batch_job_usd":
-        return "USD/job"
-    if field == PUBLIC_BATCH_MILLION_OBJECT_FIELD:
-        return "USD/1,000,000 objects"
-    if field in {"aws_s3_put_list_usd_per_1000", "aws_s3_get_usd_per_1000"}:
-        return "USD/1,000 requests"
-    if field == "aws_restore_temp_standard_usd_per_gib_month":
-        return "USD/GB-month"
-    if field in PUBLIC_GB_RATE_FIELDS:
-        return "USD/GB"
-    return "USD/unit"
+    return cost_estimator.public_rate_unit(field)
+
+
+def pricing_for_read(session: Session, connection_id: int) -> CostPricing:
+    """Read configured rates, or return unpersisted API defaults.
+
+    A visit to the cost screen is not a pricing change. In particular, do not
+    invent an updated_at timestamp or enlist a default row in this transaction.
+    The same validated defaults are used by PUT and by the pricing form.
+    """
+    pricing = session.scalar(select(CostPricing).where(CostPricing.aws_connection_id == connection_id))
+    return pricing if pricing is not None else CostPricing(
+        aws_connection_id=connection_id, **CostPricingUpdate().model_dump())
 
 
 def pricing_or_create(session: Session, connection_id: int) -> CostPricing:
@@ -5191,6 +5194,24 @@ def refresh_due_global_aws_pricing(session: Session) -> None:
             session.commit()
 
 
+def cost_settings_for_read(session: Session) -> RuntimeSettings:
+    settings = session.get(RuntimeSettings, 1)
+    if settings is None:
+        # Internal reports historically calculated with model defaults even
+        # before configuration was saved. Preserve that behavior without the
+        # old runtime_settings() INSERT/commit side effect on a read path.
+        fields = ('cost_estimation_enabled', 'multipart_part_size_mib',
+                  'preserve_s3_tags', 'cost_include_aws_transfer_out')
+        return RuntimeSettings(**{name: RuntimeSettings.__table__.c[name].default.arg for name in fields})
+    return settings
+
+
+def cost_estimation_enabled_for_read(session: Session) -> bool:
+    """A flag seek must not hydrate PARs or the rest of operational settings."""
+    row = session.execute(select(RuntimeSettings.cost_estimation_enabled).where(RuntimeSettings.id == 1)).first()
+    return bool(row[0]) if row is not None else RuntimeSettings.__table__.c.cost_estimation_enabled.default.arg
+
+
 def wave_cost_estimate(session: Session, wave: Wave) -> dict:
     """Build a transparent, deliberately conservative cost estimate.
 
@@ -5202,137 +5223,33 @@ def wave_cost_estimate(session: Session, wave: Wave) -> dict:
     # Observed timeline sources intentionally have no Secret-backed AWS connection.
     # They still use the same public catalog and billable-unit model, but do
     # not offer per-account contractual overrides or OCI price overrides.
-    pricing = pricing_or_create(session, source.aws_connection_id) if source.aws_connection_id else None
-    public = global_pricing_summary(session, source.aws_region)
-    public_rates = public["rates"]
-    settings = runtime_settings(session)
-    objects = list(session.scalars(select(ObjectRecord).where(ObjectRecord.wave_id == wave.id)))
-    source_objects = session.scalar(select(func.count(ObjectRecord.id)).where(ObjectRecord.source_id == source.id)) or 0
-    total_bytes = sum(int(obj.size_bytes or 0) for obj in objects)
-    total_gib = total_bytes / 1024**3
-    archived = [obj for obj in objects if object_requires_restore(obj)]
-    glacier_gib = sum(obj.size_bytes for obj in archived if (obj.storage_class or "").upper() == "GLACIER") / 1024**3
-    deep_gib = sum(obj.size_bytes for obj in archived if (obj.storage_class or "").upper() == "DEEP_ARCHIVE") / 1024**3
-    unpriced_archive_gib = sum(obj.size_bytes for obj in archived if (obj.storage_class or "").upper() not in {"GLACIER", "DEEP_ARCHIVE"}) / 1024**3
-    part_bytes = max(16 * 1024**2, int(settings.multipart_part_size_mib) * 1024**2)
-    oci_put_operations = 0
-    for obj in objects:
-        effective_part = max(part_bytes, math.ceil(int(obj.size_bytes or 0) / 10000))
-        oci_put_operations += 1 if obj.size_bytes <= 16 * 1024**2 else math.ceil(obj.size_bytes / effective_part) + 2
-    wave_pages = math.ceil(len(objects) / 1000) if objects else 0
-    components: list[dict] = []
-    missing: list[str] = []
-    missing_by_category: dict[str, list[str]] = {"one_time": [], "recurring": [], "optional": []}
-
-    def add(key: str, label: str, quantity: float, unit: str, rate_field: str, divisor: float = 1, category: str = "one_time") -> None:
-        if not quantity:
-            return
-        custom_rate = getattr(pricing, rate_field) if pricing is not None else None
-        rate = custom_rate if custom_rate is not None else public_rates.get(rate_field)
-        display_quantity = quantity * DECIMAL_GB_PER_GIB if rate_field in PUBLIC_GB_RATE_FIELDS else quantity
-        display_unit = unit.replace("GiB", "GB") if rate_field in PUBLIC_GB_RATE_FIELDS else unit
-        entry = {"key": key, "label": label, "quantity": quantity, "unit": unit,
-                 "display_quantity": display_quantity, "display_unit": display_unit,
-                 "rate_field": rate_field, "rate": rate, "category": category,
-                 "rate_display": public_rate_value(rate_field, rate), "rate_unit": public_rate_unit(rate_field),
-                 "rate_source": "connection" if custom_rate is not None else ("aws_public" if rate is not None else "missing")}
-        if rate is None:
-            entry["cost"] = None
-            missing.append(rate_field)
-            missing_by_category[category].append(rate_field)
-        else:
-            entry["cost"] = round((quantity / divisor) * float(rate), 6)
-        components.append(entry)
-
-    if archived:
-        add("batch_job", "S3 Batch Operations job", 1, "job", "aws_batch_job_usd")
-        add("batch_objects", "S3 Batch Operations object tasks", len(archived), "objects", "aws_batch_object_usd_per_1000", 1000)
-        add("manifest_put", "S3 manifest write", 1, "requests", "aws_s3_put_list_usd_per_1000", 1000)
-        poll_cycles = pricing.expected_restore_poll_cycles if pricing is not None else 24
-        add("restore_polling", "S3 restore availability checks (HeadObject)", len(archived) * poll_cycles, "requests", "aws_s3_get_usd_per_1000", 1000)
-        add("restore_temp", "Temporary S3 Standard restored copy", (glacier_gib + deep_gib) * wave.restore_days / 30, "GiB-month", "aws_restore_temp_standard_usd_per_gib_month")
-        retrieval_field = "aws_glacier_bulk_retrieval_usd_per_gib" if wave.restore_tier == "BULK" else "aws_glacier_standard_retrieval_usd_per_gib"
-        add("glacier_retrieval", f"S3 Glacier {wave.restore_tier} retrieval", glacier_gib, "GiB", retrieval_field)
-        retrieval_field = "aws_deep_archive_bulk_retrieval_usd_per_gib" if wave.restore_tier == "BULK" else "aws_deep_archive_standard_retrieval_usd_per_gib"
-        add("deep_archive_retrieval", f"S3 Deep Archive {wave.restore_tier} retrieval", deep_gib, "GiB", retrieval_field)
-    add("discovery", "Allocated S3 discovery ListObjectsV2 pages", wave_pages, "requests", "aws_s3_put_list_usd_per_1000", 1000)
-    add("source_reads", "S3 object reads during transfer", len(objects), "requests", "aws_s3_get_usd_per_1000", 1000)
-    if settings.preserve_s3_tags:
-        add("tag_reads", "S3 object-tag reads", len(objects), "requests", "aws_s3_get_usd_per_1000", 1000)
-    connection_allows_aws_transfer_out = pricing.include_aws_transfer_out if pricing is not None else True
-    include_aws_transfer_out = settings.cost_include_aws_transfer_out and connection_allows_aws_transfer_out
-    include_oci_costs = pricing.include_oci_costs if pricing is not None else False
-    if include_aws_transfer_out:
-        add("aws_transfer_out", "AWS data transfer out to OCI", total_gib, "GiB", "aws_transfer_out_usd_per_gib")
-    if include_oci_costs:
-        add("oci_writes", "OCI Object Storage write operations", oci_put_operations, "operations", "oci_put_usd_per_10000", 10000)
-        add("oci_storage", "OCI destination storage (one month)", total_gib, "GiB-month", "oci_storage_usd_per_gib_month", category="recurring")
-        add("deep_audit", "Optional deep SHA-256 audit OCI reads", len(objects), "operations", "oci_get_usd_per_10000", 10000, category="optional")
-    one_time = [item["cost"] for item in components if item["category"] == "one_time"]
-    recurring = [item["cost"] for item in components if item["category"] == "recurring"]
-    optional = [item["cost"] for item in components if item["category"] == "optional"]
-    def estimated(values: list[float | None]) -> float:
-        return round(sum(value for value in values if value is not None), 6)
-
-    # Keep the requested-retention estimate intact, but expose a separate
-    # observed figure once the copy has actually run.  S3 bills the temporary
-    # Standard copy for the time it remains restored; using transfer timestamps
-    # here makes the operational report auditable without pretending it is an
-    # invoice (AWS billing granularity and account agreements still apply).
-    observed_temp_gib_months = 0.0
-    observed_temp_objects = 0
-    observed_temp_in_progress = 0
-    now = utcnow()
-    for obj in archived:
-        restored_at = obj.restored_at
-        if restored_at is None:
-            continue
-        if restored_at.tzinfo is None:
-            restored_at = restored_at.replace(tzinfo=timezone.utc)
-        end_at = obj.transferred_at or obj.restore_expires_at or now
-        if end_at.tzinfo is None:
-            end_at = end_at.replace(tzinfo=timezone.utc)
-        if obj.transferred_at is None and obj.restore_expires_at is None:
-            observed_temp_in_progress += 1
-        observed_temp_objects += 1
-        elapsed_seconds = max(0.0, (end_at - restored_at).total_seconds())
-        observed_temp_gib_months += (int(obj.size_bytes or 0) / 1024**3) * elapsed_seconds / (30 * 24 * 3600)
-    observed_temp_rate = (
-        getattr(pricing, "aws_restore_temp_standard_usd_per_gib_month")
-        if pricing is not None else None
-    )
-    if observed_temp_rate is None:
-        observed_temp_rate = public_rates.get("aws_restore_temp_standard_usd_per_gib_month")
-    observed_temp_cost = (
-        round(observed_temp_gib_months * float(observed_temp_rate), 6)
-        if observed_temp_rate is not None else None
-    )
-    return {"wave_id": wave.id, "connection_id": source.aws_connection_id,
-            "connection_label": source.aws_connection.label if source.aws_connection else "AWS public Price List (test execution)",
-            "currency": pricing.currency.upper() if pricing is not None else public["currency"].upper(),
-            "pricing_reference": pricing.reference if pricing is not None else "Public AWS Price List; no contractual overrides in test execution mode",
-            "pricing_updated_at": pricing.updated_at if pricing is not None else public.get("fetched_at"),
-            "global_pricing": public,
-            "complete": not missing_by_category["one_time"] and not unpriced_archive_gib,
-            "missing_rates": sorted(set(missing)), "unpriced_archive_gib": round(unpriced_archive_gib, 6),
-            "totals": {"one_time": estimated(one_time), "recurring_monthly": estimated(recurring), "optional_deep_audit": estimated(optional)},
-            "total_completeness": {"one_time": not missing_by_category["one_time"] and not unpriced_archive_gib,
-                                   "recurring_monthly": not missing_by_category["recurring"],
-                                   "optional_deep_audit": not missing_by_category["optional"]},
-            "quantities": {"objects": len(objects), "archive_objects": len(archived), "bytes": total_bytes,
-                           "source_inventory_objects": int(source_objects), "multipart_part_mib": settings.multipart_part_size_mib,
-                           "estimated_poll_cycles": pricing.expected_restore_poll_cycles if pricing is not None else 24,
-                           "oci_write_operations": oci_put_operations},
-            "observed_temporary_restore": {
-                "objects": observed_temp_objects,
-                "in_progress_objects": observed_temp_in_progress,
-                "gib_months": round(observed_temp_gib_months, 9),
-                "rate": observed_temp_rate,
-                "cost": observed_temp_cost,
-                "complete": observed_temp_objects == len(archived) and not observed_temp_in_progress,
-                "note": "Valor observado até a transferência, expiração conhecida ou o instante atual; não substitui a estimativa de retenção solicitada.",
-            },
-            "components": components}
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        pricing, public, settings = projection.cost_inputs(source)
+    else:
+        pricing = pricing_for_read(session, source.aws_connection_id) if source.aws_connection_id else None
+        public = global_pricing_summary(session, source.aws_region)
+        settings = cost_settings_for_read(session)
+    if projection is not None:
+        wave_units = projection.cost_quantities('wave', wave.id)
+        source_units = projection.cost_quantities('source', source.id)
+        if not settings.cost_estimation_enabled or wave_units['part_mib'] != settings.multipart_part_size_mib:
+            raise console_read_models.ProjectionUnavailable('Parâmetros de custo aguardando consolidação.')
+        quantities, observed_temp_gib_months = wave_units['metrics'], wave_units['observed_gib_months']
+        source_objects = source_units['metrics'].get('objects', 0)
+    else:
+        # Explicit legacy/reference path until the cost reader is promoted.
+        objects = list(session.scalars(select(ObjectRecord).where(ObjectRecord.wave_id == wave.id)))
+        source_objects = session.scalar(select(func.count(ObjectRecord.id)).where(ObjectRecord.source_id == source.id)) or 0
+        quantities, observed_temp_gib_months = cost_quantities.from_objects(
+            objects, settings.multipart_part_size_mib, console_read_panels.reference_time() or utcnow(), object_requires_restore)
+    return cost_estimator.estimate_wave(wave_id=wave.id, restore_tier=wave.restore_tier, restore_days=wave.restore_days,
+        connection_id=source.aws_connection_id,
+        connection_label=source.aws_connection.label if source.aws_connection else 'AWS public Price List (test execution)',
+        pricing={field:getattr(pricing, field) for field in cost_estimator.PRICING_FIELDS} if pricing is not None else None,
+        public=public, multipart_part_mib=settings.multipart_part_size_mib, preserve_s3_tags=settings.preserve_s3_tags,
+        cost_include_aws_transfer_out=settings.cost_include_aws_transfer_out, quantities=quantities,
+        source_objects=source_objects, observed_temp_gib_months=observed_temp_gib_months)
 
 
 def aws_connection_configuration(connection: AwsConnection, secret: dict) -> dict:
@@ -5483,6 +5400,14 @@ def console_auth_security_summary(session: Session, *, now: datetime | None = No
     thresholds only: usernames, origin fingerprints, credentials and session
     tokens never leave the audit tables through this endpoint.
     """
+    persisted = console_read_panels.read(session, "console-security", 0)
+    if persisted is not None:
+        from app.console_auth_statistics import summary
+        return summary(persisted)
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        from app.console_auth_statistics import build, summary
+        return summary(build(projection))
     now = now or utcnow()
     alert_cutoff = now - timedelta(seconds=CONSOLE_AUTH_ALERT_WINDOW_SECONDS)
     soft_cutoff = now - timedelta(seconds=CONSOLE_LOGIN_SOFT_WINDOW_SECONDS)
@@ -5529,6 +5454,36 @@ def console_auth_security_summary(session: Session, *, now: datetime | None = No
         "authorization_denied": denied_events,
         "denied_alert_threshold": CONSOLE_AUTH_DENIED_ALERT_THRESHOLD,
     }
+
+
+def console_auth_monitoring_metrics(session: Session, *, now: datetime | None = None, with_metadata: bool = False) -> dict:
+    """Display counters only; never a source for authorization or throttling."""
+    persisted = console_read_panels.read(session, "console-security", 0)
+    if persisted is not None:
+        return {**persisted["metrics"], **({"read_model": persisted["read_model"]} if with_metadata else {})}
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        from app.console_auth_statistics import build
+        return build(projection)["metrics"]
+    now = now or utcnow()
+    return {"active_console_sessions": int(session.scalar(select(func.count(ConsoleSession.id)).where(
+        ConsoleSession.revoked_at.is_(None), ConsoleSession.idle_expires_at > now, ConsoleSession.expires_at > now)) or 0),
+        "denied_console_events": int(session.scalar(select(func.count(ConsoleAuthAuditEvent.id)).where(
+            ConsoleAuthAuditEvent.result == "DENIED", ConsoleAuthAuditEvent.created_at >= now-timedelta(minutes=15))) or 0),
+        "csrf_rejections": int(session.scalar(select(func.count(ConsoleAuthAuditEvent.id)).where(
+            ConsoleAuthAuditEvent.event_type == "CSRF_REJECTED", ConsoleAuthAuditEvent.created_at >= now-timedelta(minutes=15))) or 0)}
+
+
+def console_security_overview(session: Session) -> dict:
+    """One internal publication shared by ADMIN alerts and Prometheus."""
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        from app.console_auth_statistics import build
+        return build(projection)
+    security = console_auth_security_summary(session)
+    return {"generated_at": security["generated_at"],
+        "security": {key: value for key, value in security.items() if key not in {"generated_at", "read_model", "bootstrap_required"}},
+        "metrics": console_auth_monitoring_metrics(session)}
 
 
 def console_password_reused(session: Session, user: ConsoleUser, candidate: str,
@@ -6766,6 +6721,12 @@ def console_cancel_update(payload: ConsoleUpdateCancel, request: FastAPIRequest,
     return {"accepted": True, "message": "Cancelamento solicitado ao host; aguarde a confirmação no próximo ponto seguro. A manutenção continuará ativa."}
 
 
+@app.get("/api/admin/console-read-models")
+def console_read_models_status(session: Session = Depends(get_session)) -> dict:
+    """ADMIN diagnostics only: no bootstrap, inventory scan or cloud call."""
+    return console_read_models.status_report(session.connection())
+
+
 @app.get("/api/admin/maintenance/preview")
 def preview_maintenance(session: Session = Depends(get_session)) -> dict:
     return maintenance.status(session.get_bind())
@@ -7197,6 +7158,14 @@ def platform_status() -> dict:
 @app.get("/api/observability")
 def observability(session: Session = Depends(get_session)) -> dict:
     """Local, non-sensitive operational signals for operators and monitors."""
+    persisted = console_read_panels.read(session, "observability", 0)
+    if persisted is not None:
+        from app.console_observability import live_envelope
+        return live_envelope(persisted)
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        from app.console_observability import build
+        return build(projection)
     now = utcnow()
     stale_cutoff = now - timedelta(minutes=10)
     active_task = select(func.count(Task.id)).join(Wave, Task.wave_id == Wave.id).join(Source, Wave.source_id == Source.id).where(Source.archived_at.is_(None))
@@ -7465,20 +7434,12 @@ def prometheus_metrics(session: Session = Depends(get_session)) -> Response:
     stream_stats = console_change_broadcaster.snapshot()
     now = utcnow()
     if hasattr(session, "scalar"):
-        active_console_sessions = session.scalar(select(func.count(ConsoleSession.id)).where(
-            ConsoleSession.revoked_at.is_(None), ConsoleSession.idle_expires_at > now,
-            ConsoleSession.expires_at > now,
-        )) or 0
-        denied_console_events = session.scalar(select(func.count(ConsoleAuthAuditEvent.id)).where(
-            ConsoleAuthAuditEvent.result == "DENIED",
-            ConsoleAuthAuditEvent.created_at >= now - timedelta(minutes=15),
-        )) or 0
-        csrf_rejections = session.scalar(select(func.count(ConsoleAuthAuditEvent.id)).where(
-            ConsoleAuthAuditEvent.event_type == "CSRF_REJECTED",
-            ConsoleAuthAuditEvent.created_at >= now - timedelta(minutes=15),
-        )) or 0
+        auth = console_auth_monitoring_metrics(session, now=now, with_metadata=True)
+        active_console_sessions, denied_console_events, csrf_rejections = (
+            auth["active_console_sessions"], auth["denied_console_events"], auth["csrf_rejections"])
     else:  # Lightweight contract probes do not provide an authentication store.
         active_console_sessions = denied_console_events = csrf_rejections = 0
+        auth = {}
     lines = [
         "# HELP raijin_failed_tasks Number of failed durable tasks.",
         "# TYPE raijin_failed_tasks gauge",
@@ -7544,6 +7505,26 @@ def prometheus_metrics(session: Session = Depends(get_session)) -> Response:
         "# TYPE raijin_console_csrf_rejections_15m gauge",
         f"raijin_console_csrf_rejections_15m {csrf_rejections}",
     ]
+    projections = {"observability": data.get("read_model") if isinstance(data, dict) else None,
+                   "console-security": auth.get("read_model")}
+    if any(projections.values()):
+        lines.extend([
+            "# HELP raijin_console_read_model_available Published model is current (1) or retained/stale (0).",
+            "# TYPE raijin_console_read_model_available gauge",
+            "# HELP raijin_console_read_model_computed_unixtime Publication reference time in Unix seconds.",
+            "# TYPE raijin_console_read_model_computed_unixtime gauge",
+            "# HELP raijin_console_read_model_age_seconds Age of the published domain evidence, not this scrape.",
+            "# TYPE raijin_console_read_model_age_seconds gauge",
+        ])
+        for family, info in projections.items():
+            if info is None:
+                continue  # Unpromoted legacy counters are not a published model.
+            computed = console_read_models.facts.timestamp(info["computed_at"])
+            lines.extend([
+                f'raijin_console_read_model_available{{family="{family}"}} {int(info["availability"] == "AVAILABLE")}',
+                f'raijin_console_read_model_computed_unixtime{{family="{family}"}} {computed.timestamp():.6f}',
+                f'raijin_console_read_model_age_seconds{{family="{family}"}} {max(0, (utc_timestamp(now)-computed).total_seconds()):.3f}',
+            ])
     return Response("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
 
@@ -7733,9 +7714,17 @@ def console_presence_heartbeat(payload: ConsolePresenceHeartbeat,
 def operations_overview(session: Session = Depends(get_session),
                         project_id: int | None = None) -> dict:
     """Local operational status; deliberately does not contact AWS or OCI."""
+    project = migration_project_or_404(session, project_id) if project_id is not None else None
+    persisted = console_read_panels.read(session, "operations", project_id or 0)
+    if persisted is not None:
+        from app import console_operations_metrics
+        return console_operations_metrics.live_envelope(session, persisted)
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        from app import console_operations_metrics
+        return console_operations_metrics.build(projection, project_id)
     session.execute(select(1))
     settings = runtime_settings(session)
-    project = migration_project_or_404(session, project_id) if project_id is not None else None
     source_scope = Source.migration_project_id == project.id if project else True
     source_ids = select(Source.id).where(source_scope)
     wave_scope = Wave.source_id.in_(source_ids)
@@ -7934,21 +7923,29 @@ def active_operations(session: Session = Depends(get_session),
                       project_id: int | None = None) -> dict:
     """Bounded, local snapshot of work in progress for the operator panel."""
     project = migration_project_or_404(session, project_id) if project_id is not None else None
+    persisted = console_read_panels.read(session, "active-operations", project_id or 0)
+    if persisted is not None:
+        return persisted
+    projection = console_read_panels.current(session)
+    from app import console_operation_read_model
     source_scope = Source.migration_project_id == project.id if project else True
     now = utcnow()
-    discoveries = session.execute(
-        select(DiscoveryJob, Source)
-        .join(Source, Source.id == DiscoveryJob.source_id)
-        .where(DiscoveryJob.state == TaskState.RUNNING, Source.archived_at.is_(None), source_scope)
-        .order_by(DiscoveryJob.id.desc()).limit(20)
-    ).all()
-    tasks = session.execute(
-        select(Task, Wave, Source)
-        .join(Wave, Wave.id == Task.wave_id)
-        .join(Source, Source.id == Wave.source_id)
-        .where(Task.state == TaskState.RUNNING, Source.archived_at.is_(None), source_scope)
-        .order_by(Task.id.desc()).limit(20)
-    ).all()
+    if projection is not None:
+        discoveries, tasks = console_operation_read_model.active_inputs(projection, project_id)
+    else:
+        discoveries = session.execute(
+            select(DiscoveryJob, Source)
+            .join(Source, Source.id == DiscoveryJob.source_id)
+            .where(DiscoveryJob.state == TaskState.RUNNING, Source.archived_at.is_(None), source_scope)
+            .order_by(DiscoveryJob.id.desc()).limit(20)
+        ).all()
+        tasks = session.execute(
+            select(Task, Wave, Source)
+            .join(Wave, Wave.id == Task.wave_id)
+            .join(Source, Source.id == Wave.source_id)
+            .where(Task.state == TaskState.RUNNING, Source.archived_at.is_(None), source_scope)
+            .order_by(Task.id.desc()).limit(20)
+        ).all()
 
     def elapsed(start: datetime | None) -> int:
         return max(0, int((now - utc_timestamp(start)).total_seconds())) if start else 0
@@ -7999,10 +7996,13 @@ def active_operations(session: Session = Depends(get_session),
         ).group_by(Event.source_id)
     )
     event_ids = []
-    if wave_ids:
-        event_ids.extend(session.scalars(latest_wave_event_ids).all())
-    if source_ids:
-        event_ids.extend(session.scalars(latest_source_event_ids).all())
+    if projection is not None:
+        event_ids = console_operation_read_model.latest_event_ids(projection, wave_ids, source_ids)
+    else:
+        if wave_ids:
+            event_ids.extend(session.scalars(latest_wave_event_ids).all())
+        if source_ids:
+            event_ids.extend(session.scalars(latest_source_event_ids).all())
     events_by_wave = {}
     events_by_source = {}
     if event_ids:
@@ -8033,6 +8033,13 @@ def operational_alerts(session: Session = Depends(get_session)) -> dict:
     work, so it must never force repeated scans of millions of discovered
     rows while Raikou is committing a discovery batch.
     """
+    persisted = console_read_panels.read(session, "operational-alerts")
+    if persisted is not None:
+        return persisted
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        from app import console_task_statistics
+        return console_task_statistics.alerts(projection)
     now = utcnow()
     latest_task = aliased(Task)
     latest_task_id = (
@@ -8074,6 +8081,9 @@ def operational_alerts(session: Session = Depends(get_session)) -> dict:
 
 def restore_timing(session: Session, wave_id: int) -> dict:
     """Summarize durable per-object S3 restore timestamps and availability."""
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        return projection.timing(wave_id)
     (requested_at, first_available_at, last_available_at, earliest_expiry_at,
      latest_expiry_at, expired_objects, requested_objects, available_objects) = session.execute(
         select(
@@ -8122,13 +8132,20 @@ def restore_queue_details(wave: Wave, task: Task, now: datetime, session: Sessio
     # Reprocessing preserves older attempts as evidence. Count only attempts
     # currently referenced by this wave's objects, or the queue would display
     # duplicate work and inflated Batch progress after a retry.
-    attempts = list(session.scalars(select(RestoreAttempt).where(
-        RestoreAttempt.wave_id == wave.id,
-        select(ObjectRecord.id).where(
-            ObjectRecord.restore_attempt_id == RestoreAttempt.id,
-            ObjectRecord.wave_id == wave.id,
-        ).limit(1).correlate(RestoreAttempt).exists(),
-    ).order_by(RestoreAttempt.id))) if session is not None else []
+    view = console_read_panels.current(session) if session is not None else None
+    if view is not None:
+        attempt_ids = [int(dimension[8:]) for dimension, values in view.groups("wave", wave.id).items()
+                       if dimension.startswith("attempt:") and values.get("objects")]
+        attempts = list(session.scalars(select(RestoreAttempt).where(
+            RestoreAttempt.wave_id == wave.id, RestoreAttempt.id.in_(attempt_ids)).order_by(RestoreAttempt.id))) if attempt_ids else []
+    else:
+        attempts = list(session.scalars(select(RestoreAttempt).where(
+            RestoreAttempt.wave_id == wave.id,
+            select(ObjectRecord.id).where(
+                ObjectRecord.restore_attempt_id == RestoreAttempt.id,
+                ObjectRecord.wave_id == wave.id,
+            ).limit(1).correlate(RestoreAttempt).exists(),
+        ).order_by(RestoreAttempt.id))) if session is not None else []
     attempt = attempts[-1] if attempts else None
     timing = restore_timing(session, wave.id) if session is not None else {
         "requested_at": None, "first_available_at": None, "last_available_at": None,
@@ -8183,18 +8200,8 @@ def wave_state_history(events: list[Event], current_state: str, state_since: dat
     final entry is the current operational state, whose duration is refreshed
     on every queue snapshot.
     """
-    event_states = {
-        "WAVE_CREATED": "RESTORE SCHEDULED",
-        "DYNAMIC_RESTORE_RELEASED": "RESTORE SCHEDULED",
-        "BATCH_RESTORE_SUBMITTED": "RESTORE REQUESTED",
-        "RESTORE_REQUEST_ACCEPTED": "RESTORE ACCEPTED",
-        "PERMISSION_PREFLIGHT_RESTORE_VALIDATED": "RESTORE PERMISSION VALIDATED",
-        "RESTORE_OBJECTS_RELEASED": "RESTORE + TRANSFER",
-        "RESTORE_AVAILABLE": "RESTORE COMPLETED",
-        "CONTINUOUS_WAVE_COMPLETED": "COMPLETED",
-        "RESTORE_REQUEST_FAILED": "RESTORE REQUEST FAILED",
-        "WAVE_PAUSED": "PAUSED",
-    }
+    from app.console_transfer_read_model import WAVE_EVENT_STATES
+    event_states = WAVE_EVENT_STATES
     transitions: list[tuple[str, datetime]] = []
     for event in events:
         state = event_states.get(event.kind)
@@ -8229,8 +8236,11 @@ def wave_state_history(events: list[Event], current_state: str, state_since: dat
 def transfer_queue(session: Session = Depends(get_session), project_id: int | None = None,
                    operational: bool = False) -> dict:
     """Queue view for the dashboard; it only reads the local control database."""
+    project = migration_project_or_404(session, project_id) if project_id is not None else None
+    persisted = console_read_panels.read(session, "transfer-queue", project_id or 0)
+    if persisted is not None:
+        return persisted
     if operational:
-        project = migration_project_or_404(session, project_id) if project_id is not None else None
         source_scope = Source.migration_project_id == project.id if project else True
         rows = list(session.execute(select(Wave, Source).join(Source).where(
             Source.archived_at.is_(None), source_scope,
@@ -8276,14 +8286,17 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             "generated_at": utcnow(),
         }
     bound_operational_read(session)
-    project = migration_project_or_404(session, project_id) if project_id is not None else None
     # The queue still has one physical lane.  A project filter is an
     # observability lens only: it never changes admission, autoscaling or the
     # shared network ceiling.
     source_scope = Source.migration_project_id == project.id if project else True
     now = utcnow()
+    projection = None
+    if (view := console_read_panels.current(session)) is not None:
+        from app.console_transfer_read_model import Inputs
+        projection = Inputs(view, project_id)
     transfer_kinds = ("SUBMIT_BATCH_RESTORE", "POLL_RESTORE", "TRANSFER_CONTINUOUS")
-    tasks = list(session.scalars(
+    tasks = projection.task_inputs()[0] if projection else list(session.scalars(
         select(Task).join(Wave).join(Source).where(
             Task.kind.in_(transfer_kinds), Task.state.in_([TaskState.READY, TaskState.RUNNING]),
             Wave.status.notin_(["PAUSED", "COMPLETED"]),
@@ -8307,7 +8320,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     # A continuous dispatcher is source-scoped, while queue ownership remains
     # object/wave-scoped.  Include every wave that has durable lane work even
     # when the current dispatcher happens to be anchored to another wave.
-    lane_rows = list(session.execute(
+    lane_rows = projection.lane_rows() if projection else list(session.execute(
         select(TransferQueueItem.wave_id, TransferQueueItem.state,
                func.count(TransferQueueItem.id), func.coalesce(func.sum(TransferQueueItem.size_bytes), 0),
                func.min(TransferQueueItem.available_at), func.min(TransferQueueItem.restore_expires_at))
@@ -8346,7 +8359,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     # The queue dashboard is a read model. Do not load every object in every
     # active wave merely to render a handful of totals; a 10 TB wave may have
     # millions of rows. In-flight object detail is bounded by the Raiju pool.
-    object_totals = {
+    object_totals = projection.object_totals(wave_ids) if projection else {
         int(wave_id): {
             "total_files": int(total_files or 0),
             "restored_files": int(restored_files or 0),
@@ -8383,8 +8396,8 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             ).where(ObjectRecord.wave_id.in_(wave_ids)).group_by(ObjectRecord.wave_id)
         )
     } if wave_ids else {}
-    in_flight_by_wave: dict[int, list[ObjectRecord]] = {}
-    if wave_ids:
+    in_flight_by_wave: dict[int, list[ObjectRecord]] = projection.in_flight(wave_ids) if projection else {}
+    if wave_ids and projection is None:
         for obj in session.scalars(
             select(ObjectRecord).where(
                 ObjectRecord.wave_id.in_(wave_ids),
@@ -8392,8 +8405,8 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             ).order_by(ObjectRecord.wave_id, ObjectRecord.id)
         ):
             in_flight_by_wave.setdefault(int(obj.wave_id), []).append(obj)
-    events_by_wave: dict[int, list[Event]] = {}
-    if wave_ids:
+    events_by_wave: dict[int, list[Event]] = projection.events(wave_ids) if projection else {}
+    if wave_ids and projection is None:
         for event in session.scalars(select(Event).where(
             Event.wave_id.in_(wave_ids)
         ).order_by(Event.wave_id, Event.created_at, Event.id)):
@@ -8474,7 +8487,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             "planned_restore_at": wave.planned_restore_at,
             "task_kind": "TRANSFER_CONTINUOUS" if lane and active else (task.kind if task else "TRANSFER_CONTINUOUS"),
             "task_state": (TaskState.RUNNING if active else (task.state if task else TaskState.READY)),
-            "available_at": lane.get("available_at") or (task.available_at if task else wave.planned_transfer_start_at) or now,
+            "available_at": utc_timestamp(lane.get("available_at") or (task.available_at if task else wave.planned_transfer_start_at) or now),
             "active": active,
             # Batch data comes from durable local records only.  It makes the
             # wait explainable without turning dashboard refreshes into AWS API
@@ -8546,7 +8559,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         expiry = lane.get("earliest_expiry_at")
         if expiry and (lane_totals["earliest_expiry_at"] is None or expiry < lane_totals["earliest_expiry_at"]):
             lane_totals["earliest_expiry_at"] = expiry
-    priority_rows = list(session.execute(
+    priority_rows = projection.priority_rows() if projection else list(session.execute(
         select(TransferQueueItem.priority_band, func.count(TransferQueueItem.id)).join(
             Source, Source.id == TransferQueueItem.source_id
         ).where(
@@ -8561,7 +8574,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     # A handoff is a durable reservation, not merely a transient event. Show
     # it in the read model so operators can distinguish "critical work is
     # waiting" from "critical work already owns the next safe Raiju slot".
-    lane_totals["handoff_reservations"] = int(session.scalar(
+    lane_totals["handoff_reservations"] = projection.handoffs() if projection else int(session.scalar(
         select(func.count(TransferQueueItem.id)).join(
             Source, Source.id == TransferQueueItem.source_id
         ).where(
@@ -8575,7 +8588,8 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     # occupying Raiju capacity, rather than the old "active wave owns the
     # workers" presentation.  Queue items are the durable ownership record;
     # ObjectRecord provides the bounded progress snapshot for the browser.
-    active_raiju_rows = list(session.execute(
+    projected_leases = projection.lease_rows() if projection else None
+    active_raiju_rows = projected_leases[0] if projection else list(session.execute(
         select(TransferQueueItem, ObjectRecord, Wave, Source)
         .join(ObjectRecord, ObjectRecord.id == TransferQueueItem.object_id)
         .join(Wave, Wave.id == TransferQueueItem.wave_id)
@@ -8589,7 +8603,9 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         .order_by(Source.id, TransferQueueItem.last_dispatched_at, TransferQueueItem.id)
     ))
     stalled_cutoff = now - timedelta(minutes=10)
-    stalled_rows = list(session.execute(
+    stalled_rows = (sorted((row for row in active_raiju_rows if row[1].transfer_progress_at is not None
+        and row[1].transfer_progress_at < stalled_cutoff), key=lambda row: (row[1].transfer_progress_at, row[0].id))[:20]
+        if projection else list(session.execute(
         select(TransferQueueItem, ObjectRecord, Wave, Source)
         .join(ObjectRecord, ObjectRecord.id == TransferQueueItem.object_id)
         .join(Wave, Wave.id == TransferQueueItem.wave_id)
@@ -8604,7 +8620,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         )
         .order_by(ObjectRecord.transfer_progress_at, TransferQueueItem.id)
         .limit(20)
-    ))
+    )))
     stalled_ids = {item.id for item, *_ in stalled_rows}
     def stalled_seconds(obj: ObjectRecord) -> int:
         progress_at = obj.transfer_progress_at
@@ -8655,7 +8671,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     # a delivered object is shown as reconciliation work until the next Raiju
     # loop finalizes it after an interruption.
     lane_totals["active_items"] = len(lane_totals["workers"])
-    reconciliation_items, reconciliation_bytes = session.execute(
+    reconciliation_items, reconciliation_bytes = projected_leases[1:] if projection else session.execute(
         select(
             func.count(TransferQueueItem.id),
             func.coalesce(func.sum(TransferQueueItem.size_bytes), 0),
@@ -8689,7 +8705,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     # The queue screen must explain what Raikou will do next without causing
     # another AWS call.  This is a read of the durable lane after the most
     # recent priority refresh performed by governance/dispatch.
-    next_item = session.scalar(
+    next_item = projection.next_item() if projection else session.scalar(
         select(TransferQueueItem)
         .join(Wave, Wave.id == TransferQueueItem.wave_id)
         .join(Source, Source.id == TransferQueueItem.source_id)
@@ -8739,7 +8755,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         )
     else:
         lane_totals["next_decision"] = {"state": "NO_ELIGIBLE_ITEM"}
-    oldest_available_at = session.scalar(select(func.min(TransferQueueItem.available_at)).join(
+    oldest_available_at = projection.oldest_available() if projection else session.scalar(select(func.min(TransferQueueItem.available_at)).join(
         Source, Source.id == TransferQueueItem.source_id
     ).where(
         TransferQueueItem.state.in_([
@@ -8751,7 +8767,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     lane_totals["oldest_wait_seconds"] = max(0, int((now - oldest_available_at).total_seconds())) if oldest_available_at else 0
     restore_schedule = {
         "planned": len(planned),
-        "submitted_or_polling": sum(1 for task in tasks if task.kind in {"SUBMIT_BATCH_RESTORE", "POLL_RESTORE"}),
+        "submitted_or_polling": projection.task_inputs()[1] if projection else sum(1 for task in tasks if task.kind in {"SUBMIT_BATCH_RESTORE", "POLL_RESTORE"}),
         "restore_slots_active": sum(1 for wave in waves if wave["status"] in {"RESTORING", "RESTORE_DRAINING"}),
     }
     # A zero transfer rate is not enough context for an operator.  Keep the
@@ -8785,7 +8801,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
     # Compact, durable evidence for the lane-drain view.  These are recent
     # Raikou decisions, not a misleading per-browser-refresh approximation of
     # an instantaneous Raiju thread.
-    recent_batches = list(session.scalars(select(TransferDispatchBatch)
+    recent_batches = projection.recent_batches() if projection else list(session.scalars(select(TransferDispatchBatch)
         .join(Source, Source.id == TransferDispatchBatch.source_id)
         .where(Source.archived_at.is_(None), source_scope)
         .order_by(TransferDispatchBatch.started_at.desc()).limit(8)))
@@ -8810,7 +8826,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
 
     effective_ceiling_by_source: dict[int, float] = {}
     for state in autoscale_states:
-        recent_samples = list(session.scalars(
+        recent_samples = projection.rate_samples(state.source_id, now) if projection else list(session.scalars(
             select(TransferLaneMeasurement.aggregate_mbps).where(
                 TransferLaneMeasurement.source_id == state.source_id,
                 TransferLaneMeasurement.observed_at >= now - timedelta(hours=6),
@@ -8909,7 +8925,7 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         scoped_project = session.get(MigrationProject, scoped_project_id)
         if scoped_project is None:
             continue
-        active = int(session.scalar(select(func.count(TransferQueueItem.id)).where(
+        active = projection.queue_count("queue-project", scoped_project_id, "LEASED") if projection else int(session.scalar(select(func.count(TransferQueueItem.id)).where(
             TransferQueueItem.project_id == scoped_project_id,
             TransferQueueItem.state == TransferQueueState.LEASED,
         )) or 0)
@@ -8924,11 +8940,11 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
         }
     source_controls = {}
     for source_id, source in session.execute(select(Source.id, Source).where(source_scope)):
-        active = int(session.scalar(select(func.count(TransferQueueItem.id)).where(
+        active = projection.queue_count("source", source_id, "LEASED") if projection else int(session.scalar(select(func.count(TransferQueueItem.id)).where(
             TransferQueueItem.source_id == source_id,
             TransferQueueItem.state == TransferQueueState.LEASED,
         )) or 0)
-        failed = int(session.scalar(select(func.count(TransferQueueItem.id)).where(
+        failed = projection.queue_count("source", source_id, "FAILED") if projection else int(session.scalar(select(func.count(TransferQueueItem.id)).where(
             TransferQueueItem.source_id == source_id,
             TransferQueueItem.state == TransferQueueState.FAILED,
         )) or 0)
@@ -9866,47 +9882,63 @@ def deep_audits(project_id: int | None = None,
                 session: Session = Depends(get_session)) -> dict:
     """Active progress and the latest durable result for each audited wave."""
     project = migration_project_or_404(session, project_id) if project_id is not None else None
+    persisted = console_read_panels.read(session, "deep-audits", project_id or 0)
+    if persisted is not None:
+        return persisted
+    projection = console_read_panels.current(session)
+    from app import console_audit_read_model
     source_scope = Source.migration_project_id == project.id if project else True
-    latest_task_ids = (
-        select(func.max(Task.id)).join(Wave).join(Source).where(
-            Task.kind == "VERIFY_WAVE", source_scope,
-        ).group_by(Task.wave_id)
-    )
-    tasks = list(session.scalars(
-        select(Task).where(Task.id.in_(latest_task_ids)).order_by(
-            case((Task.state == TaskState.RUNNING, 0),
-                 (Task.state == TaskState.READY, 1),
-                 (Task.state == TaskState.PAUSED, 2), else_=3),
-            case((Task.state.in_([TaskState.READY, TaskState.PAUSED]), Task.id), else_=None),
-            Task.id.desc(),
-        ).limit(25)
-    ))
+    if projection is not None:
+        tasks = console_audit_read_model.tasks(projection, project_id)
+    else:
+        latest_task_ids = (
+            select(func.max(Task.id)).join(Wave).join(Source).where(
+                Task.kind == "VERIFY_WAVE", source_scope,
+            ).group_by(Task.wave_id)
+        )
+        tasks = list(session.scalars(
+            select(Task).where(Task.id.in_(latest_task_ids)).order_by(
+                case((Task.state == TaskState.RUNNING, 0),
+                     (Task.state == TaskState.READY, 1),
+                     (Task.state == TaskState.PAUSED, 2), else_=3),
+                case((Task.state.in_([TaskState.READY, TaskState.PAUSED]), Task.id), else_=None),
+                Task.id.desc(),
+            ).limit(25)
+        ))
     audits = []
     for task in tasks:
         wave = task.wave
-        objects = list(session.scalars(select(ObjectRecord).where(ObjectRecord.wave_id == wave.id)))
-        total_bytes = sum(obj.size_bytes for obj in objects)
-        checked = [obj for obj in objects if obj.integrity_verified_at or obj.integrity_error]
-        checked_bytes = sum(min(obj.size_bytes, int(obj.audit_progress_bytes or 0)) for obj in objects)
-        live_rate = sum(float(obj.audit_rate_mbps or 0) for obj in objects if obj.audit_started_at and not obj.integrity_verified_at and not obj.integrity_error)
-        started_at = min((obj.audit_started_at for obj in objects if obj.audit_started_at), default=None)
-        completion_event = session.scalar(select(Event).where(
-            Event.wave_id == wave.id,
-            Event.created_at >= task.created_at,
-            Event.kind.in_(["INTEGRITY_VERIFICATION_COMPLETED", ""]),
-        ).order_by(Event.created_at.desc(), Event.id.desc()).limit(1))
-        completed_at = completion_event.created_at if completion_event else None
-        if completed_at is None and task.state == TaskState.SUCCEEDED:
-            completed_at = max((obj.integrity_verified_at for obj in objects if obj.integrity_verified_at), default=None)
-        elapsed_seconds = max(0, int((completed_at - started_at).total_seconds())) if started_at and completed_at else None
+        if projection is not None:
+            evidence = console_audit_read_model.evidence(projection, wave, task)
+            total_bytes, checked_bytes = evidence["bytes_total"], evidence["bytes_checked"]
+            total_objects, checked_objects, failed_objects = evidence["objects_total"], evidence["objects_checked"], evidence["failed"]
+            live_rate, started_at, completed_at = evidence["rate_mbps"], evidence["started_at"], evidence["completed_at"]
+        else:
+            objects = list(session.scalars(select(ObjectRecord).where(ObjectRecord.wave_id == wave.id)))
+            total_bytes = sum(obj.size_bytes for obj in objects)
+            checked = [obj for obj in objects if obj.integrity_verified_at or obj.integrity_error]
+            checked_bytes = sum(min(obj.size_bytes, int(obj.audit_progress_bytes or 0)) for obj in objects)
+            live_rate = sum(float(obj.audit_rate_mbps or 0) for obj in objects if obj.audit_started_at and not obj.integrity_verified_at and not obj.integrity_error)
+            started_at = min((obj.audit_started_at for obj in objects if obj.audit_started_at), default=None)
+            completion_event = session.scalar(select(Event).where(
+                Event.wave_id == wave.id,
+                Event.created_at >= task.created_at,
+                Event.kind.in_(["INTEGRITY_VERIFICATION_COMPLETED", ""]),
+            ).order_by(Event.created_at.desc(), Event.id.desc()).limit(1))
+            completed_at = completion_event.created_at if completion_event else None
+            if completed_at is None and task.state == TaskState.SUCCEEDED:
+                completed_at = max((obj.integrity_verified_at for obj in objects if obj.integrity_verified_at), default=None)
+            total_objects, checked_objects = len(objects), len(checked)
+            failed_objects = sum(1 for obj in objects if obj.integrity_error)
+        elapsed_seconds = max(0, int((utc_timestamp(completed_at) - utc_timestamp(started_at)).total_seconds())) if started_at and completed_at else None
         audits.append({
             "task_id": task.id, "task_state": task.state, "wave_id": wave.id,
             "wave_name": wave.name, "source_name": wave.source.name,
             "project_name": (wave.source.migration_project.name
                              if wave.source.migration_project else wave.source.name),
-            "objects_checked": len(checked), "objects_total": len(objects),
+            "objects_checked": checked_objects, "objects_total": total_objects,
             "bytes_checked": checked_bytes, "bytes_total": total_bytes,
-            "failed": sum(1 for obj in objects if obj.integrity_error),
+            "failed": failed_objects,
             "rate_mbps": round(live_rate, 2), "started_at": started_at,
             "completed_at": completed_at, "elapsed_seconds": elapsed_seconds,
             "error": task.error,
@@ -10625,9 +10657,7 @@ def get_aws_connection_configuration(connection_id: int, session: Session = Depe
 @app.get("/api/aws-connections/{connection_id}/cost-pricing")
 def get_cost_pricing(connection_id: int, session: Session = Depends(get_session)) -> dict:
     connection_or_404(session, connection_id)
-    pricing = pricing_or_create(session, connection_id)
-    session.commit()
-    return pricing_dict(pricing)
+    return pricing_dict(pricing_for_read(session, connection_id))
 
 
 @app.put("/api/aws-connections/{connection_id}/cost-pricing")
@@ -10744,35 +10774,47 @@ def migration_project_completion_evidence(session: Session, project: MigrationPr
     normal OCI delivery-integrity path.  This remains a read model: no source,
     wave, object or audit record is mutated while reporting it.
     """
+    projection = console_read_panels.current(session)
     sources = sources if sources is not None else list(session.scalars(select(Source).where(
         Source.migration_project_id == project.id
     ).order_by(Source.id)))
     source_ids = [source.id for source in sources]
     totals: dict[int, tuple[int, int, int, int, int]] = {}
     successful_discovery_source_ids: set[int] = set()
-    if source_ids:
-        successful_discovery_source_ids = set(session.scalars(select(DiscoveryJob.source_id).where(
-            DiscoveryJob.source_id.in_(source_ids),
-            DiscoveryJob.state == TaskState.SUCCEEDED,
-        ).distinct()))
-        for source_id, count, transferred, verified, accepted, failed in session.execute(select(
-            ObjectRecord.source_id,
-            func.count(ObjectRecord.id),
-            func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.VERIFIED, 1), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.delivery_integrity_status == "OCI_ACCEPTED", 1), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, 1), else_=0)), 0),
-        ).where(
-            ObjectRecord.source_id.in_(source_ids), ObjectRecord.is_current_revision.is_(True)
-        ).group_by(ObjectRecord.source_id)):
-            totals[int(source_id)] = tuple(int(value or 0) for value in (
-                count, transferred, verified, accepted, failed
-            ))
-    pending_audits = set(session.scalars(select(Wave.source_id).join(Task).where(
-        Wave.source_id.in_(source_ids) if source_ids else False,
-        Task.kind == "VERIFY_INTEGRITY",
-        Task.state.in_([TaskState.READY, TaskState.RUNNING]),
-    ))) if source_ids else set()
+    if projection is not None:
+        for identity in source_ids:
+            values = projection.totals("source", identity)
+            totals[identity] = tuple(values[key] for key in (
+                "objects", "transferred_objects", "verified_objects", "delivery_accepted_objects", "failed_objects"))
+            if any(state == "SUCCEEDED" and counts.get("objects") for state, _kind, counts in projection.metadata(identity, "discovery_jobs")):
+                successful_discovery_source_ids.add(identity)
+        pending_audits = {identity for identity in source_ids if any(
+            state in {"READY", "RUNNING"} and kind == "VERIFY_INTEGRITY" and counts.get("objects")
+            for state, kind, counts in projection.metadata(identity, "tasks"))}
+    else:
+        if source_ids:
+            successful_discovery_source_ids = set(session.scalars(select(DiscoveryJob.source_id).where(
+                DiscoveryJob.source_id.in_(source_ids),
+                DiscoveryJob.state == TaskState.SUCCEEDED,
+            ).distinct()))
+            for source_id, count, transferred, verified, accepted, failed in session.execute(select(
+                ObjectRecord.source_id,
+                func.count(ObjectRecord.id),
+                func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.VERIFIED, 1), else_=0)), 0),
+                func.coalesce(func.sum(case((ObjectRecord.delivery_integrity_status == "OCI_ACCEPTED", 1), else_=0)), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, 1), else_=0)), 0),
+            ).where(
+                ObjectRecord.source_id.in_(source_ids), ObjectRecord.is_current_revision.is_(True)
+            ).group_by(ObjectRecord.source_id)):
+                totals[int(source_id)] = tuple(int(value or 0) for value in (
+                    count, transferred, verified, accepted, failed
+                ))
+        pending_audits = set(session.scalars(select(Wave.source_id).join(Task).where(
+            Wave.source_id.in_(source_ids) if source_ids else False,
+            Task.kind == "VERIFY_INTEGRITY",
+            Task.state.in_([TaskState.READY, TaskState.RUNNING]),
+        ))) if source_ids else set()
     entries: list[dict] = []
     for source in sources:
         count, transferred, verified, accepted, failed = totals.get(source.id, (0, 0, 0, 0, 0))
@@ -10873,6 +10915,7 @@ def migration_project_summary(session: Session, project: MigrationProject) -> di
 def migration_project_metrics(session: Session, project: MigrationProject,
                               *, include_costs: bool = False) -> dict:
     """Aggregate project evidence without changing source/wave ownership."""
+    projection = console_read_panels.current(session)
     sources = list(session.scalars(select(Source).where(
         Source.migration_project_id == project.id
     ).order_by(Source.id)))
@@ -10882,16 +10925,19 @@ def migration_project_metrics(session: Session, project: MigrationProject,
                      "failed_objects": 0}
     classes: dict[str, dict[str, int]] = {}
     if source_ids:
-        rows = session.execute(select(
-            ObjectRecord.storage_class,
-            func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), ObjectRecord.size_bytes), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.VERIFIED, 1), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, 1), else_=0)), 0),
-        ).where(
-            ObjectRecord.source_id.in_(source_ids), ObjectRecord.is_current_revision.is_(True)
-        ).group_by(ObjectRecord.storage_class)).all()
+        if projection is not None:
+            rows = projection.project_inventory(source_ids)
+        else:
+            rows = session.execute(select(
+                ObjectRecord.storage_class,
+                func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), ObjectRecord.size_bytes), else_=0)), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.VERIFIED, 1), else_=0)), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, 1), else_=0)), 0),
+            ).where(
+                ObjectRecord.source_id.in_(source_ids), ObjectRecord.is_current_revision.is_(True)
+            ).group_by(ObjectRecord.storage_class)).all()
         for storage_class, count, size, transferred, transferred_bytes, verified, failed in rows:
             label = str(storage_class or "UNKNOWN")
             classes[label] = {"objects": int(count or 0), "bytes": int(size or 0)}
@@ -11001,22 +11047,65 @@ def source_cached_inventory_count(source: Source) -> int | None:
 @app.get("/api/migration-projects")
 def list_migration_projects(selector: bool = False,
                             session: Session = Depends(get_session)) -> list[dict]:
-    projects = list(session.scalars(select(MigrationProject).order_by(MigrationProject.id)))
     if selector:
         # The picker must not scan every current ObjectRecord just to list a
-        # handful of project names. Exact derived status remains in /summary.
+        # handful of project names. Read metadata directly so a newly created
+        # project remains selected before the next projection publication.
+        # Exact derived status remains in /summary.
+        projects = session.scalars(select(MigrationProject).order_by(MigrationProject.id))
         return [{"id": project.id, "name": project.name,
                  "status": "ARCHIVED" if project.archived_at else project.status,
                  "archived_at": project.archived_at} for project in projects]
+    persisted = console_read_panels.read(session, "projects")
+    if persisted is not None:
+        return persisted["items"]
+    projects = list(session.scalars(select(MigrationProject).order_by(MigrationProject.id)))
     return [migration_project_summary(session, project) for project in projects]
 
 
 @app.get("/api/migration-projects/{project_id}/summary")
 def migration_project_report(project_id: int, include_costs: bool = False, operational: bool = False,
-                             session: Session = Depends(get_session)) -> dict:
+                             session: Session = Depends(get_cost_session)) -> dict:
     project = migration_project_or_404(session, project_id)
+    persisted = console_read_panels.read(session, "project-summary", project_id)
+    costs_enabled = cost_estimation_enabled_for_read(session) if include_costs else False
+    if include_costs and not costs_enabled and not operational:
+        raise HTTPException(status_code=409, detail='Cost estimation is disabled in operational settings')
+    if include_costs and costs_enabled:
+        from app.console_cost_parent_reads import read as read_parent_cost
+        cost = read_parent_cost(session, 'project-cost', project_id)
+        if cost is not None:
+            if persisted is None:
+                raise HTTPException(status_code=503, detail='Resumo operacional persistido indisponível; nenhum cálculo foi iniciado.',
+                    headers={'Retry-After': '5'})
+            cost_info = cost.pop('read_model')
+            result = dict(persisted, cost=cost, cost_read_model=cost_info)
+            if cost_info['generation'] != persisted['read_model']['generation']:
+                raise HTTPException(status_code=503, detail='Gerações de resumo e custo incompatíveis.', headers={'Retry-After': '5'})
+            if cost_info['availability'] != 'AVAILABLE':
+                result['read_model'] = dict(persisted['read_model'], availability='STALE',
+                    reason_codes=list(dict.fromkeys(persisted['read_model'].get('reason_codes', [])+['PROJECT_COST_STALE'])))
+            return result
+    if persisted is not None:
+        if include_costs and "cost" not in persisted:
+            if not operational:
+                raise HTTPException(status_code=503, detail="Custos persistidos ainda em preparação.", headers={"Retry-After": "5"})
+            # The explicit lightweight navigation mode preserves its base
+            # cards during staged rollout, but never invents zero cost or runs
+            # an unpromoted legacy estimate. Strict clients still receive 503.
+            persisted['cost_read_model'] = dict(availability='PREPARING' if costs_enabled else 'DISABLED',
+                reason_codes=['PROJECT_COST_NOT_PROMOTED' if costs_enabled else 'COST_ESTIMATION_DISABLED'])
+            if costs_enabled:
+                persisted['read_model'] = dict(persisted['read_model'], availability='STALE',
+                    reason_codes=list(dict.fromkeys(persisted['read_model'].get('reason_codes', [])+['PROJECT_COST_PREPARING'])))
+                console_read_panels.note_http_read(persisted['read_model'])
+        return persisted
     if operational:
-        return migration_project_operational_summary(session, project)
+        result = migration_project_operational_summary(session, project)
+        if include_costs:
+            result['cost_read_model'] = dict(availability='PREPARING' if costs_enabled else 'DISABLED',
+                reason_codes=['PROJECT_COST_NOT_PROMOTED' if costs_enabled else 'COST_ESTIMATION_DISABLED'])
+        return result
     bound_operational_read(session)
     return migration_project_metrics(session, project,
                                      include_costs=include_costs)
@@ -11772,6 +11861,13 @@ def migration_project_executive_summary(project_id: int,
                                         response: Response = None) -> dict | None:
     """Compact per-source migration evidence for an executive status view."""
     project = migration_project_or_404(session, project_id)
+    if console_read_models.route_enabled(session.connection(), "executive", project_id):
+        try:
+            payload = console_read_models.published_payload(session.connection(), "executive", project_id)
+        except console_read_models.ProjectionUnavailable as error:
+            raise HTTPException(status_code=503, detail=str(error), headers={"Retry-After": "5"}) from error
+        console_read_panels.note_http_read(payload["read_model"])
+        return conditional_json_payload(payload, request, response)
     sources = list(session.scalars(select(Source).where(
         Source.migration_project_id == project.id
     ).order_by(Source.name, Source.id)))
@@ -11846,6 +11942,8 @@ def export_migration_project_executive_summary(project_id: int,
                                                session: Session = Depends(get_session)) -> Response:
     """Export the evidence shown in the executive summary as a portable CSV."""
     data = migration_project_executive_summary(project_id, session=session)
+    if data.get("inventory_available") is False:
+        raise HTTPException(status_code=409, detail="Inventário ainda indisponível; o CSV não apresentará ausência como zero.")
     content = io.StringIO(newline="")
     # UTF-8 BOM makes the CSV open with Portuguese accents correctly in Excel
     # on Windows while remaining valid UTF-8 for other consumers.
@@ -12616,6 +12714,10 @@ def remove_source_from_migration_project(project_id: int, source_id: int,
 @app.get("/api/sources")
 def list_sources(session: Session = Depends(get_session),
                  compact: bool = Query(default=False)) -> list[dict]:
+    persisted = console_read_panels.read(session, "sources")
+    if persisted is not None:
+        return persisted["items"]
+    projection = console_read_panels.current(session)
     # Deactivated sources remain selectable so their inventory, waves and
     # audit trail can still be consulted.  Execution paths continue to use
     # ``archived_at IS NULL`` as the backward-compatible active predicate.
@@ -12659,47 +12761,75 @@ def list_sources(session: Session = Depends(get_session),
         ObjectState.DISCOVERED, ObjectState.PRESENT_IN_DESTINATION,
         ObjectState.WAVE_ASSIGNED,
     }]
-    source_flags = {source_id: (bool(has_objects), bool(claimed_task),
-                                bool(submitted_batch), bool(progressed_object))
-                    for source_id, has_objects, claimed_task, submitted_batch, progressed_object
-                    in session.execute(select(
-                        Source.id,
-                        select(ObjectRecord.id).where(ObjectRecord.source_id == Source.id).limit(1).exists(),
-                        select(Task.id).join(Wave).where(
-                            Wave.source_id == Source.id, Task.attempts > 0).limit(1).exists(),
-                        select(Wave.id).where(
-                            Wave.source_id == Source.id, Wave.batch_job_id.is_not(None)).limit(1).exists(),
-                        select(ObjectRecord.id).where(
-                            ObjectRecord.source_id == Source.id,
-                            ObjectRecord.state.in_(progressed_states)).limit(1).exists(),
-                    ).where(Source.id.in_(source_ids)))} if source_ids else {}
+    if projection is not None:
+        source_flags = {}
+        for source in sources:
+            totals = projection.totals("source", source.id, all_revisions=True)
+            attempted = any(values.get("attempted", 0) for _state, _kind, values in projection.metadata(source.id, "tasks"))
+            progressed = any(state not in {"DISCOVERED", "PRESENT_IN_DESTINATION", "WAVE_ASSIGNED"}
+                             for _tier, state, _current, count, _bytes, _accepted in projection.source_rows(source.id) if count)
+            source_flags[source.id] = (bool(totals["objects"]), attempted,
+                bool(session.scalar(select(Wave.id).where(Wave.source_id==source.id, Wave.batch_job_id.is_not(None)).limit(1))), progressed)
+    else:
+        source_flags = {source_id: (bool(has_objects), bool(claimed_task),
+                                    bool(submitted_batch), bool(progressed_object))
+                        for source_id, has_objects, claimed_task, submitted_batch, progressed_object
+                        in session.execute(select(
+                            Source.id,
+                            select(ObjectRecord.id).where(ObjectRecord.source_id == Source.id).limit(1).exists(),
+                            select(Task.id).join(Wave).where(
+                                Wave.source_id == Source.id, Task.attempts > 0).limit(1).exists(),
+                            select(Wave.id).where(
+                                Wave.source_id == Source.id, Wave.batch_job_id.is_not(None)).limit(1).exists(),
+                            select(ObjectRecord.id).where(
+                                ObjectRecord.source_id == Source.id,
+                                ObjectRecord.state.in_(progressed_states)).limit(1).exists(),
+                        ).where(Source.id.in_(source_ids)))} if source_ids else {}
     latest_pipeline_by_source: dict[int, DynamicPipelineRun] = {}
     active_continuous_pipeline_by_source: dict[int, DynamicPipelineRun] = {}
-    if source_ids:
-        for run in session.scalars(
-            select(DynamicPipelineRun)
-            .where(DynamicPipelineRun.source_id.in_(source_ids))
-            .order_by(DynamicPipelineRun.source_id, DynamicPipelineRun.id.desc())
-        ):
-            latest_pipeline_by_source.setdefault(run.source_id, run)
-            if run.scheduled_restores and run.status not in {"COMPLETED", "HISTORICAL"}:
-                active_continuous_pipeline_by_source.setdefault(run.source_id, run)
+    if projection is not None:
+        for source in sources:
+            latest = projection.latest(DynamicPipelineRun, "dynamic_pipeline_runs", source.id)
+            if latest:
+                latest_pipeline_by_source[source.id] = latest
+            active = projection.latest(DynamicPipelineRun, "dynamic_pipeline_runs", source.id,
+                scheduled=True, exclude_states=("COMPLETED", "HISTORICAL"))
+            if active:
+                active_continuous_pipeline_by_source[source.id] = active
+    else:
+        if source_ids:
+            for run in session.scalars(
+                select(DynamicPipelineRun)
+                .where(DynamicPipelineRun.source_id.in_(source_ids))
+                .order_by(DynamicPipelineRun.source_id, DynamicPipelineRun.id.desc())
+            ):
+                latest_pipeline_by_source.setdefault(run.source_id, run)
+                if run.scheduled_restores and run.status not in {"COMPLETED", "HISTORICAL"}:
+                    active_continuous_pipeline_by_source.setdefault(run.source_id, run)
     # The source combobox is refreshed often. On a multi-million-object
     # discovery, aggregating every ObjectRecord here can monopolize Postgres
     # and make navigation itself time out. The compact view relies on
     # source/wave state; the selected source still gets exact totals from
     # /summary.
-    total_rows = [] if compact_mode else (session.execute(
-        select(ObjectRecord.source_id, func.count(ObjectRecord.id),
-               func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.VERIFIED, 1), else_=0)), 0),
-               func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
-               func.coalesce(func.sum(case((ObjectRecord.delivery_integrity_status == "OCI_ACCEPTED", 1), else_=0)), 0),
-               # Rediscovery retains historical revisions.  The selector must
-               # show the same current-inventory size shown in the source
-               # summary, without issuing one summary request per source.
-               func.coalesce(func.sum(case((ObjectRecord.is_current_revision.is_(True), ObjectRecord.size_bytes), else_=0)), 0))
-        .where(ObjectRecord.source_id.in_([s.id for s in sources])).group_by(ObjectRecord.source_id)
-    ).all() if sources else [])
+    if projection is not None:
+        total_rows = []
+        for source in sources:
+            all_values = projection.totals("source", source.id, all_revisions=True)
+            current_values = projection.totals("source", source.id)
+            total_rows.append((source.id, all_values["objects"], all_values["verified_objects"],
+                all_values["transferred_objects"], all_values["delivery_accepted_objects"], current_values["bytes"]))
+    else:
+        total_rows = [] if compact_mode else (session.execute(
+            select(ObjectRecord.source_id, func.count(ObjectRecord.id),
+                   func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.VERIFIED, 1), else_=0)), 0),
+                   func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
+                   func.coalesce(func.sum(case((ObjectRecord.delivery_integrity_status == "OCI_ACCEPTED", 1), else_=0)), 0),
+                   # Rediscovery retains historical revisions.  The selector must
+                   # show the same current-inventory size shown in the source
+                   # summary, without issuing one summary request per source.
+                   func.coalesce(func.sum(case((ObjectRecord.is_current_revision.is_(True), ObjectRecord.size_bytes), else_=0)), 0))
+            .where(ObjectRecord.source_id.in_([s.id for s in sources])).group_by(ObjectRecord.source_id)
+        ).all() if sources else [])
     totals = {source_id: (int(total), int(verified), int(transferred), int(delivery_verified), int(inventory_bytes))
               for source_id, total, verified, transferred, delivery_verified, inventory_bytes in total_rows}
 
@@ -12779,7 +12909,7 @@ def list_sources(session: Session = Depends(get_session),
              "aws_bucket_region": s.aws_bucket_region,
              "aws_connection_id": s.aws_connection_id,
              "aws_connection_region_id": s.aws_connection_region_id,
-             "s3_transfer_endpoint_mode": source_s3_transfer_endpoint_mode(s),
+             "s3_transfer_endpoint_mode": source_s3_transfer_endpoint_mode(s) if s.aws_connection_id is not None else "UNCONFIGURED",
              "business_priority": int(s.business_priority or 999),
              "aws_connection_label": (s.aws_connection.label if s.aws_connection else
                                       ("Observed timeline backend" if False else "Unassigned AWS connection")),
@@ -13540,6 +13670,9 @@ _source_summary_reads = BoundedReadCache[dict](ttl_seconds=5, max_concurrent=1)
 @app.get("/api/sources/{source_id}/summary")
 def source_summary(source_id: int, session: Session = Depends(get_session),
                    operational: bool = False) -> dict:
+    persisted = console_read_panels.read(session, "source-summary", source_id)
+    if persisted is not None:
+        return persisted
     if operational:
         source = source_or_404(session, source_id)
         storage_class_sizes = json.loads(source.discovery_storage_classes_json or "[]")
@@ -13571,7 +13704,7 @@ def source_summary(source_id: int, session: Session = Depends(get_session),
                 "found_bytes": source.destination_found_bytes,
                 "current_for_modified_changes": bool(
                     newest_pending_change and source.destination_validation_at
-                    and source.destination_validation_at >= newest_pending_change
+                    and utc_timestamp(source.destination_validation_at) >= utc_timestamp(newest_pending_change)
                 ),
             },
             "pipeline": {"status": pipeline.status if pipeline else "NOT_STARTED",
@@ -13601,21 +13734,25 @@ def source_summary(source_id: int, session: Session = Depends(get_session),
 
 def _calculate_source_summary(source_id: int, session: Session) -> dict:
     source = source_or_404(session, source_id)
+    projection = console_read_panels.current(session)
     # One source-scoped aggregate replaces four independent multi-million-row
     # scans. Historical revisions still contribute to delivery_verified, as
     # they did before, while inventory totals include only current revisions.
-    rows = session.execute(select(
-        ObjectRecord.storage_class,
-        ObjectRecord.state,
-        ObjectRecord.is_current_revision,
-        func.count(ObjectRecord.id),
-        func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
-        func.coalesce(func.sum(case(
-            (ObjectRecord.delivery_integrity_status == "OCI_ACCEPTED", 1), else_=0
-        )), 0),
-    ).where(ObjectRecord.source_id == source_id).group_by(
-        ObjectRecord.storage_class, ObjectRecord.state, ObjectRecord.is_current_revision
-    )).all()
+    if projection is not None:
+        rows = projection.source_rows(source_id)
+    else:
+        rows = session.execute(select(
+            ObjectRecord.storage_class,
+            ObjectRecord.state,
+            ObjectRecord.is_current_revision,
+            func.count(ObjectRecord.id),
+            func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
+            func.coalesce(func.sum(case(
+                (ObjectRecord.delivery_integrity_status == "OCI_ACCEPTED", 1), else_=0
+            )), 0),
+        ).where(ObjectRecord.source_id == source_id).group_by(
+            ObjectRecord.storage_class, ObjectRecord.state, ObjectRecord.is_current_revision
+        )).all()
     count = bytes_total = delivery_verified = 0
     class_totals: dict[str, list[int]] = {}
     states: dict[str, int] = {}
@@ -13640,7 +13777,7 @@ def _calculate_source_summary(source_id: int, session: Session) -> dict:
     # Older discoveries predate the compact-list cache. This request already
     # calculated the exact total for the selected source, so persist it here
     # without adding any background/global inventory aggregation.
-    if source.status == "DISCOVERED" and (
+    if projection is None and not session.info.get("console_projection_validation") and source.status == "DISCOVERED" and (
         source.discovery_size_bytes is None
         or source.discovery_inventory_objects is None
         or source.discovery_storage_classes_json is None
@@ -13649,18 +13786,22 @@ def _calculate_source_summary(source_id: int, session: Session) -> dict:
         source.discovery_size_bytes = int(bytes_total or 0)
         source.discovery_storage_classes_json = json.dumps(storage_class_sizes, sort_keys=True)
         session.commit()
-    change_counts = dict(session.execute(
-        select(DiscoveryChange.change_type, func.count(DiscoveryChange.id))
-        .where(DiscoveryChange.source_id == source_id).group_by(DiscoveryChange.change_type)
-    ).all())
-    newest_pending_change = session.scalar(select(func.max(DiscoveryChange.detected_at)).where(
-        DiscoveryChange.source_id == source_id, DiscoveryChange.change_type == "MODIFIED",
-        DiscoveryChange.reprocessed_object_id.is_(None)
-    ))
-    pending_modified_changes = session.scalar(select(func.count(DiscoveryChange.id)).where(
-        DiscoveryChange.source_id == source_id, DiscoveryChange.change_type == "MODIFIED",
-        DiscoveryChange.reprocessed_object_id.is_(None)
-    )) or 0
+    if projection is not None:
+        change_counts, pending_modified_changes = projection.change_counts(source_id)
+        newest_pending_change = projection.newest_change(source_id)
+    else:
+        change_counts = dict(session.execute(
+            select(DiscoveryChange.change_type, func.count(DiscoveryChange.id))
+            .where(DiscoveryChange.source_id == source_id).group_by(DiscoveryChange.change_type)
+        ).all())
+        newest_pending_change = session.scalar(select(func.max(DiscoveryChange.detected_at)).where(
+            DiscoveryChange.source_id == source_id, DiscoveryChange.change_type == "MODIFIED",
+            DiscoveryChange.reprocessed_object_id.is_(None)
+        ))
+        pending_modified_changes = session.scalar(select(func.count(DiscoveryChange.id)).where(
+            DiscoveryChange.source_id == source_id, DiscoveryChange.change_type == "MODIFIED",
+            DiscoveryChange.reprocessed_object_id.is_(None)
+        )) or 0
     # This deliberately excludes time spent waiting in the durable queue.  If a
     # discovery is currently being processed, include only its active slice.
     discovery_duration_seconds = float(source.discovery_elapsed_seconds or 0)
@@ -13669,10 +13810,13 @@ def _calculate_source_summary(source_id: int, session: Session) -> dict:
     all_transferred = (states.get(ObjectState.TRANSFERRED, 0) + states.get(ObjectState.VERIFIED, 0)) == count
     adopted = states.get(ObjectState.PRESENT_IN_DESTINATION, 0)
     migration_status = "DESTINATION_DIVERGENT" if source.destination_validation_status == "DIFFERENT" else "COMPLETED" if source.status == "DISCOVERED" and count and (source.destination_validation_status == "VALID" or states.get(ObjectState.VERIFIED, 0) == count or (all_transferred and delivery_verified == count)) else "AWAITING_INTEGRITY_VERIFICATION" if source.status == "DISCOVERED" and count and all_transferred else "IN_PROGRESS" if count else "NOT_STARTED"
-    pipeline = session.scalar(
-        select(DynamicPipelineRun).where(DynamicPipelineRun.source_id == source_id)
-        .order_by(DynamicPipelineRun.id.desc()).limit(1)
-    )
+    if projection is not None:
+        pipeline = projection.latest(DynamicPipelineRun, "dynamic_pipeline_runs", source_id)
+    else:
+        pipeline = session.scalar(
+            select(DynamicPipelineRun).where(DynamicPipelineRun.source_id == source_id)
+            .order_by(DynamicPipelineRun.id.desc()).limit(1)
+        )
     return {"source_id": source_id, "objects": count, "bytes": bytes_total,
             "storage_classes": storage_classes, "storage_class_sizes": storage_class_sizes,
             "object_states": states, "adopted_objects": adopted, "migration_status": migration_status,
@@ -13690,7 +13834,7 @@ def _calculate_source_summary(source_id: int, session: Session) -> dict:
                                        "found_objects": source.destination_found_count, "found_bytes": source.destination_found_bytes,
                                        "missing_bytes": source.destination_missing_bytes,
                                        "size_mismatch_bytes": source.destination_size_mismatch_bytes,
-                                       "current_for_modified_changes": bool(newest_pending_change and source.destination_validation_at and source.destination_validation_at >= newest_pending_change)},
+                                       "current_for_modified_changes": bool(newest_pending_change and source.destination_validation_at and utc_timestamp(source.destination_validation_at) >= utc_timestamp(newest_pending_change))},
             "discovery": {"status": source.status, "requested_at": source.discovery_requested_at,
                           "completed_at": source.discovery_completed_at, "error": source.discovery_error,
                           "inventory_health": discovery_inventory_health(source),
@@ -13951,23 +14095,39 @@ def reprocess_modified_discovery_objects(source_id: int, session: Session = Depe
 def source_report(source_id: int, session: Session = Depends(get_session)) -> dict:
     """Consolidated local report; never contacts AWS or OCI."""
     source = source_or_404(session, source_id)
+    persisted = console_read_panels.read(session, "source-report", source_id)
+    if persisted is not None:
+        return persisted
+    projection = console_read_panels.current(session)
     waves = list(session.scalars(select(Wave).where(Wave.source_id == source.id).order_by(Wave.id)))
     items = []
     for wave in waves:
-        total, bytes_total, transferred, transferred_bytes, failed = session.execute(select(
-            func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), ObjectRecord.size_bytes), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, 1), else_=0)), 0),
-        ).where(ObjectRecord.wave_id == wave.id)).one()
+        if projection is not None:
+            totals = projection.totals("wave", wave.id, all_revisions=True)
+            total, bytes_total = totals["objects"], totals["bytes"]
+            transferred, transferred_bytes, failed = totals["transferred_objects"], totals["transferred_bytes"], totals["failed_objects"]
+        else:
+            total, bytes_total, transferred, transferred_bytes, failed = session.execute(select(
+                func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), ObjectRecord.size_bytes), else_=0)), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, 1), else_=0)), 0),
+            ).where(ObjectRecord.wave_id == wave.id)).one()
         timing = restore_timing(session, wave.id)
-        transfer_started_at, transfer_completed_at = session.execute(select(
-            func.min(TransferLaneSegment.started_at),
-            func.max(TransferLaneSegment.completed_at),
-        ).where(
-            TransferLaneSegment.wave_id == wave.id,
-            TransferLaneSegment.bytes_transferred > 0,
-        )).one()
+        if projection is not None:
+            from app import console_read_facts
+            transfer_started_at = console_read_facts.edge(projection.connection, projection.tenant,
+                "transfer_lane_segments", "wave", wave.id, "started_at")
+            transfer_completed_at = console_read_facts.edge(projection.connection, projection.tenant,
+                "transfer_lane_segments", "wave", wave.id, "completed_at", last=True)
+        else:
+            transfer_started_at, transfer_completed_at = session.execute(select(
+                func.min(TransferLaneSegment.started_at),
+                func.max(TransferLaneSegment.completed_at),
+            ).where(
+                TransferLaneSegment.wave_id == wave.id,
+                TransferLaneSegment.bytes_transferred > 0,
+            )).one()
         transfer_calendar_elapsed_seconds = (
             max(0, int((utc_timestamp(transfer_completed_at) - utc_timestamp(
                 transfer_started_at
@@ -13997,7 +14157,9 @@ def source_report_csv(source_id: int, session: Session = Depends(get_session)) -
     writer.writerow(["source", "wave_id", "wave_name", "status", "objects", "bytes", "transferred_objects", "transferred_bytes", "failed_objects", "restore_requested_at", "first_available_at", "all_available_at", "restore_elapsed_seconds", "predicted_transfer_service_seconds", "transfer_calendar_elapsed_seconds", "transfer_forecast_basis"])
     for wave in report["waves"]:
         timing = wave["restore"]
-        writer.writerow([report["source"]["name"], wave["wave_id"], wave["wave_name"], wave["status"], wave["objects"], wave["bytes"], wave["transferred_objects"], wave["transferred_bytes"], wave["failed_objects"], timing["requested_at"], timing["first_available_at"], timing["last_available_at"], timing["restore_elapsed_seconds"], wave["predicted_transfer_service_seconds"], wave["transfer_calendar_elapsed_seconds"], wave["transfer_forecast_basis"]])
+        timestamps = [str(console_read_panels.facts.timestamp(timing[key])) if timing[key] else ""
+                      for key in ("requested_at", "first_available_at", "last_available_at")]
+        writer.writerow([report["source"]["name"], wave["wave_id"], wave["wave_name"], wave["status"], wave["objects"], wave["bytes"], wave["transferred_objects"], wave["transferred_bytes"], wave["failed_objects"], *timestamps, timing["restore_elapsed_seconds"], wave["predicted_transfer_service_seconds"], wave["transfer_calendar_elapsed_seconds"], wave["transfer_forecast_basis"]])
     return StreamingResponse(iter([content.getvalue()]), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="source-{source_id}-report.csv"'})
 
 
@@ -14014,22 +14176,47 @@ def discovery_queue(limit: int = 5, project_id: int | None = None,
     limit = min(max(limit, 1), 5)
     project = migration_project_or_404(session, project_id) if project_id is not None else None
     source_scope = Source.migration_project_id == project.id if project else True
-    latest_ids = (
-        select(DiscoveryJob.source_id.label("source_id"), func.max(DiscoveryJob.id).label("job_id"))
-        .join(Source, DiscoveryJob.source_id == Source.id)
-        .where(source_scope)
-        .group_by(DiscoveryJob.source_id)
-        .subquery()
-    )
-    rows = list(session.execute(
-        select(DiscoveryJob, Source)
-        .join(Source, DiscoveryJob.source_id == Source.id)
-        .join(latest_ids, DiscoveryJob.id == latest_ids.c.job_id)
-        .order_by(
-            case((DiscoveryJob.state == TaskState.RUNNING, 0), (DiscoveryJob.state == TaskState.READY, 1), else_=2),
-            DiscoveryJob.available_at, DiscoveryJob.id,
-        ).limit(limit)
-    ))
+    projection = console_read_panels.current(session)
+    persisted = console_read_panels.read(session, "discovery-queue", project_id or 0)
+    if persisted is not None:
+        items = persisted["items"][:limit]
+        if focus_job_id is None or any(item["id"] == focus_job_id for item in items):
+            return items
+        focused = session.execute(select(DiscoveryJob, Source)
+            .join(Source, DiscoveryJob.source_id == Source.id)
+            .where(DiscoveryJob.id == focus_job_id, source_scope)).first()
+        if focused is None:
+            return items
+        # A durable job link is a bounded metadata detail lookup, not a
+        # rebuild of the queue or a scan of the discovery history.
+        detail = discovery_queue_rows([focused], session, persisted_history=True)
+        return detail + items[:max(0, limit - 1)]
+    if projection is not None:
+        latest = []
+        for source in session.scalars(select(Source).where(source_scope)):
+            job = projection.latest(DiscoveryJob, "discovery_jobs", source.id)
+            if job is not None:
+                latest.append((job, source))
+        rank = {TaskState.RUNNING: 0, TaskState.READY: 1}
+        rows = sorted(latest, key=lambda pair: (rank.get(pair[0].state, 2),
+            utc_timestamp(pair[0].available_at), pair[0].id))[:limit]
+    else:
+        latest_ids = (
+            select(DiscoveryJob.source_id.label("source_id"), func.max(DiscoveryJob.id).label("job_id"))
+            .join(Source, DiscoveryJob.source_id == Source.id)
+            .where(source_scope)
+            .group_by(DiscoveryJob.source_id)
+            .subquery()
+        )
+        rows = list(session.execute(
+            select(DiscoveryJob, Source)
+            .join(Source, DiscoveryJob.source_id == Source.id)
+            .join(latest_ids, DiscoveryJob.id == latest_ids.c.job_id)
+            .order_by(
+                case((DiscoveryJob.state == TaskState.RUNNING, 0), (DiscoveryJob.state == TaskState.READY, 1), else_=2),
+                DiscoveryJob.available_at, DiscoveryJob.id,
+            ).limit(limit)
+        ))
     if focus_job_id is not None and not any(job.id == focus_job_id for job, _ in rows):
         focused = session.execute(
             select(DiscoveryJob, Source)
@@ -14040,16 +14227,26 @@ def discovery_queue(limit: int = 5, project_id: int | None = None,
             # Preserve the compact queue while guaranteeing that a link from
             # the permission report always lands on its own durable job.
             rows = [focused, *rows[:max(0, limit - 1)]]
+    return discovery_queue_rows(rows, session)
+
+
+def discovery_queue_rows(rows, session: Session, *, persisted_history=False) -> list[dict]:
+    """Serialize explicit job identities with at most twenty history rows each."""
     now = utcnow()
     source_ids = [source.id for _, source in rows]
     history_by_source: dict[int, list[DiscoveryJob]] = {}
-    if source_ids:
-        for historical in session.scalars(select(DiscoveryJob).where(
-            DiscoveryJob.source_id.in_(source_ids)
-        ).order_by(DiscoveryJob.source_id, DiscoveryJob.id.desc())):
-            entries = history_by_source.setdefault(int(historical.source_id), [])
-            if len(entries) < 20:
-                entries.append(historical)
+    projection = console_read_panels.current(session)
+    for source_id in set(source_ids):
+        if projection is not None or persisted_history:
+            from app import console_read_facts
+            connection = projection.connection if projection is not None else session.connection()
+            tenant = projection.tenant if projection is not None else console_read_models.state(connection)["tenant_id"]
+            identities = console_read_facts.recent(connection, tenant,
+                "discovery_jobs", "source", source_id, limit=20)
+            query = select(DiscoveryJob).where(DiscoveryJob.id.in_(identities))
+        else:
+            query = select(DiscoveryJob).where(DiscoveryJob.source_id == source_id)
+        history_by_source[source_id] = list(session.scalars(query.order_by(DiscoveryJob.id.desc()).limit(20)))
 
     def elapsed(job: DiscoveryJob, start: datetime | None = None) -> int:
         end = (now if job.state == TaskState.RUNNING or
@@ -15931,21 +16128,33 @@ def observed_restore_forecast_seconds(session: Session, source_id: int,
                                       tier: str | None) -> tuple[int, int, int]:
     """Return observed P75 milestones while retaining the service ceiling."""
     service_window = restore_service_window_seconds(tier)
-    rows = list(session.execute(select(
-        ObjectRecord.wave_id,
-        func.min(ObjectRecord.restore_requested_at),
-        func.min(ObjectRecord.restored_at),
-        func.max(ObjectRecord.restored_at),
-    ).join(Wave, Wave.id == ObjectRecord.wave_id).where(
-        ObjectRecord.source_id == source_id,
-        Wave.restore_tier == str(tier or "STANDARD").upper(),
-        Wave.status.in_([
-            "RESTORED", "TRANSFERRING", "RESTORE_DRAINING",
-            "TRANSFER_DRAINING", "COMPLETED", "VERIFIED",
-        ]),
-        ObjectRecord.restore_requested_at.is_not(None),
-        ObjectRecord.restored_at.is_not(None),
-    ).group_by(ObjectRecord.wave_id)))
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        rows = []
+        for wave in session.scalars(select(Wave).where(Wave.source_id == source_id,
+            Wave.restore_tier == str(tier or "STANDARD").upper(), Wave.status.in_([
+                "RESTORED", "TRANSFERRING", "RESTORE_DRAINING", "TRANSFER_DRAINING", "COMPLETED", "VERIFIED"]))):
+            edge = lambda name, last=False: console_read_models.facts.edge(
+                projection.connection, projection.tenant, "objects", "wave", wave.id, name, last=last)
+            requested, first, complete = edge("available_requested_at"), edge("restored_at"), edge("restored_at", True)
+            if requested and first and complete:
+                rows.append((wave.id, requested, first, complete))
+    else:
+        rows = list(session.execute(select(
+            ObjectRecord.wave_id,
+            func.min(ObjectRecord.restore_requested_at),
+            func.min(ObjectRecord.restored_at),
+            func.max(ObjectRecord.restored_at),
+        ).join(Wave, Wave.id == ObjectRecord.wave_id).where(
+            ObjectRecord.source_id == source_id,
+            Wave.restore_tier == str(tier or "STANDARD").upper(),
+            Wave.status.in_([
+                "RESTORED", "TRANSFERRING", "RESTORE_DRAINING",
+                "TRANSFER_DRAINING", "COMPLETED", "VERIFIED",
+            ]),
+            ObjectRecord.restore_requested_at.is_not(None),
+            ObjectRecord.restored_at.is_not(None),
+        ).group_by(ObjectRecord.wave_id)))
     first_samples: list[float] = []
     complete_samples: list[float] = []
     for _wave_id, requested, first, complete in rows:
@@ -17323,9 +17532,12 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
 
 
 @app.get("/api/sources/{source_id}/waves/heads")
-def list_wave_heads(source_id: int, session: Session = Depends(get_session)) -> list[dict]:
+def list_wave_heads(source_id: int, session: Session = Depends(get_session), response: Response = None) -> list[dict]:
     """Return durable wave identities before expensive object aggregates finish."""
     source_or_404(session, source_id)
+    if response is not None:
+        response.headers["X-Raijin-Waves-Read-Mode"] = (
+            "published" if console_read_models.route_enabled(session.connection(), "waves", source_id, fallback_global=True) else "legacy")
     return [
         {"id": wave_id, "name": name, "status": status,
          "restore_tier": restore_tier, "restore_days": restore_days}
@@ -17339,69 +17551,81 @@ def list_wave_heads(source_id: int, session: Session = Depends(get_session)) -> 
 @app.get("/api/sources/{source_id}/waves")
 def list_waves(source_id: int, session: Session = Depends(get_session),
                request: FastAPIRequest = None, response: Response = None) -> list[dict] | None:
+    persisted = console_read_panels.read(session, "waves", source_id)
+    if persisted is not None:
+        if response is not None:
+            response.headers["X-Raijin-Read-Version"] = str(persisted["read_model"]["version"])
+            response.headers["X-Raijin-Read-State"] = persisted["read_model"]["availability"]
+        return conditional_json_payload(persisted["items"], request, response)
+    projection = console_read_panels.current(session)
     bound_operational_read(session)
     source_or_404(session, source_id)
-    executed_wave_ids = set(session.scalars(
-        select(Task.wave_id).join(Wave).where(Wave.source_id == source_id, Task.attempts > 0)
-    ))
-    progressed_wave_ids = set(session.scalars(
-        select(ObjectRecord.wave_id).distinct().where(ObjectRecord.source_id == source_id, ObjectRecord.wave_id.is_not(None),
-                                            ObjectRecord.state != ObjectState.WAVE_ASSIGNED)
-    ))
-    # A continuous dispatcher is source-scoped; queue ownership identifies
-    # the wave whose bytes are actually being transferred.
-    transferring_wave_ids = set(session.scalars(
-        select(TransferQueueItem.wave_id).distinct().where(
-            TransferQueueItem.source_id == source_id,
-            TransferQueueItem.state == TransferQueueState.LEASED,
-        )
-    ))
-    ready_transfer_wave_ids = set(session.scalars(
-        select(TransferQueueItem.wave_id).distinct().where(
-            TransferQueueItem.source_id == source_id,
-            TransferQueueItem.state.in_([
-                TransferQueueState.AVAILABLE, TransferQueueState.READY,
-                TransferQueueState.MULTIPART_RESUME, TransferQueueState.RETRY_WAIT,
-            ]),
-        )
-    ))
-    verification_wave_ids = set(session.scalars(select(Task.wave_id).join(Wave).where(
-        Wave.source_id == source_id,
-        Task.kind == "VERIFY_WAVE",
-        Task.state.in_([TaskState.READY, TaskState.RUNNING]),
-    )))
-    rows = list(session.execute(
-        select(Wave, func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
-               func.min(ObjectRecord.transfer_started_at), func.max(ObjectRecord.transferred_at),
-               func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
-               func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), ObjectRecord.size_bytes), else_=0)), 0))
-        .outerjoin(ObjectRecord, ObjectRecord.wave_id == Wave.id)
-        .where(Wave.source_id == source_id)
-        .group_by(Wave.id)
-        .order_by(Wave.id)
-    ))
-    wave_ids = [wave.id for wave, *_ in rows]
-    timing_by_wave = {
-        wave_id: {
-            "requested_at": requested_at,
-            "first_available_at": first_available_at,
-            "last_available_at": last_available_at,
-            "earliest_expiry_at": earliest_expiry_at,
-            "restore_elapsed_seconds": max(0, int((last_available_at - requested_at).total_seconds()))
-            if requested_at and last_available_at else None,
-        }
-        for wave_id, requested_at, first_available_at, last_available_at, earliest_expiry_at in session.execute(
-            select(
-                ObjectRecord.wave_id,
-                func.min(ObjectRecord.restore_requested_at),
-                func.min(ObjectRecord.restored_at),
-                func.max(ObjectRecord.restored_at),
-                func.min(ObjectRecord.restore_expires_at),
+    if projection is not None:
+        (executed_wave_ids, progressed_wave_ids, transferring_wave_ids, ready_transfer_wave_ids,
+         verification_wave_ids, rows, timing_by_wave) = projection.wave_inputs(source_id)
+        wave_ids = [wave.id for wave, *_ in rows]
+    else:
+        executed_wave_ids = set(session.scalars(
+            select(Task.wave_id).join(Wave).where(Wave.source_id == source_id, Task.attempts > 0)
+        ))
+        progressed_wave_ids = set(session.scalars(
+            select(ObjectRecord.wave_id).distinct().where(ObjectRecord.source_id == source_id, ObjectRecord.wave_id.is_not(None),
+                                                ObjectRecord.state != ObjectState.WAVE_ASSIGNED)
+        ))
+        # A continuous dispatcher is source-scoped; queue ownership identifies
+        # the wave whose bytes are actually being transferred.
+        transferring_wave_ids = set(session.scalars(
+            select(TransferQueueItem.wave_id).distinct().where(
+                TransferQueueItem.source_id == source_id,
+                TransferQueueItem.state == TransferQueueState.LEASED,
             )
-            .where(ObjectRecord.wave_id.in_(wave_ids), ObjectRecord.restore_requested_at.is_not(None))
-            .group_by(ObjectRecord.wave_id)
-        )
-    } if wave_ids else {}
+        ))
+        ready_transfer_wave_ids = set(session.scalars(
+            select(TransferQueueItem.wave_id).distinct().where(
+                TransferQueueItem.source_id == source_id,
+                TransferQueueItem.state.in_([
+                    TransferQueueState.AVAILABLE, TransferQueueState.READY,
+                    TransferQueueState.MULTIPART_RESUME, TransferQueueState.RETRY_WAIT,
+                ]),
+            )
+        ))
+        verification_wave_ids = set(session.scalars(select(Task.wave_id).join(Wave).where(
+            Wave.source_id == source_id,
+            Task.kind == "VERIFY_WAVE",
+            Task.state.in_([TaskState.READY, TaskState.RUNNING]),
+        )))
+        rows = list(session.execute(
+            select(Wave, func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
+                   func.min(ObjectRecord.transfer_started_at), func.max(ObjectRecord.transferred_at),
+                   func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
+                   func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), ObjectRecord.size_bytes), else_=0)), 0))
+            .outerjoin(ObjectRecord, ObjectRecord.wave_id == Wave.id)
+            .where(Wave.source_id == source_id)
+            .group_by(Wave.id)
+            .order_by(Wave.id)
+        ))
+        wave_ids = [wave.id for wave, *_ in rows]
+        timing_by_wave = {
+            wave_id: {
+                "requested_at": requested_at,
+                "first_available_at": first_available_at,
+                "last_available_at": last_available_at,
+                "earliest_expiry_at": earliest_expiry_at,
+                "restore_elapsed_seconds": max(0, int((last_available_at - requested_at).total_seconds()))
+                if requested_at and last_available_at else None,
+            }
+            for wave_id, requested_at, first_available_at, last_available_at, earliest_expiry_at in session.execute(
+                select(
+                    ObjectRecord.wave_id,
+                    func.min(ObjectRecord.restore_requested_at),
+                    func.min(ObjectRecord.restored_at),
+                    func.max(ObjectRecord.restored_at),
+                    func.min(ObjectRecord.restore_expires_at),
+                )
+                .where(ObjectRecord.wave_id.in_(wave_ids), ObjectRecord.restore_requested_at.is_not(None))
+                .group_by(ObjectRecord.wave_id)
+            )
+        } if wave_ids else {}
     restore_calibration_samples = {
         tier: observed_restore_forecast_seconds(session, source_id, tier)[2]
         for tier in {str(wave.restore_tier or "STANDARD").upper() for wave, *_rest in rows}
@@ -17483,12 +17707,25 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
     if source_id is not None and not sources:
         raise HTTPException(status_code=404, detail="Source does not belong to this migration project")
     waves = []
+    statistics_preparing_sources = []
     for source in sources:
         if operational:
-            for head in list_wave_heads(source.id, session):
+            heads = list_wave_heads(source.id, session)
+            try:
+                persisted = console_read_panels.read(session, "waves", source.id)
+            except HTTPException as error:
+                if error.status_code != 503:
+                    raise
+                persisted = None
+                statistics_preparing_sources.append(source.id)
+            published = {row["id"]: row for row in persisted["items"]} if persisted is not None else {}
+            if persisted is not None and any(head["id"] not in published for head in heads):
+                statistics_preparing_sources.append(source.id)
+            for head in heads:
                 waves.append({"source_id": source.id, "source_name": source.name,
-                              **head, "objects": None, "bytes": None,
-                              "is_transferring": head["status"] == "TRANSFERRING"})
+                              "objects": None, "bytes": None, "transferred_objects": None,
+                              "transferred_bytes": None, "is_transferring": head["status"] == "TRANSFERRING",
+                              **head, **published.get(head["id"], {}), "id": head["id"], "name": head["name"]})
         else:
             for wave in list_waves(source.id, session):
                 waves.append({"source_id": source.id, "source_name": source.name, **wave})
@@ -17500,6 +17737,7 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
         "project_id": project.id, "project_name": project.name,
         "sources": [{"id": source.id, "name": source.name} for source in sources_with_waves],
         "waves": waves,
+        "statistics_preparing_sources": statistics_preparing_sources,
         "transfer_drain": {
             "requested": bool(project.continuous_transfer_drain_requested),
             "requested_at": project.continuous_transfer_drain_requested_at,
@@ -17928,19 +18166,34 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
 
 @app.get("/api/waves/{wave_id}/cost-estimate")
 def get_wave_cost_estimate(wave_id: int, session: Session = Depends(get_session)) -> dict:
-    if not runtime_settings(session).cost_estimation_enabled:
+    if not cost_settings_for_read(session).cost_estimation_enabled:
         raise HTTPException(status_code=409, detail="Cost estimation is disabled in operational settings")
+    persisted = console_read_panels.read(session, 'wave-cost', wave_id)
+    if persisted is not None:
+        return persisted
     return wave_cost_estimate(session, wave_or_404(session, wave_id))
 
 
 @app.get("/api/sources/{source_id}/cost-estimate")
-def get_source_cost_estimate(source_id: int, session: Session = Depends(get_session)) -> dict:
-    if not runtime_settings(session).cost_estimation_enabled:
+def get_source_cost_estimate(source_id: int, session: Session = Depends(get_cost_session), *,
+                             after_wave_id: int | None = None, limit: int = 200,
+                             expected_document: str | None = None, summary_only: bool = False) -> dict:
+    if not cost_estimation_enabled_for_read(session):
         raise HTTPException(status_code=409, detail="Cost estimation is disabled in operational settings")
+    from app.console_cost_parent_reads import read as read_parent_cost
+    persisted = read_parent_cost(session, 'source-cost', source_id, after_wave_id=after_wave_id,
+        limit=limit, expected_document=expected_document, summary_only=summary_only)
+    if persisted is not None:
+        return persisted
     source = source_or_404(session, source_id)
     waves = list(session.scalars(select(Wave).where(Wave.source_id == source.id).order_by(Wave.id)))
     estimates = [wave_cost_estimate(session, wave) for wave in waves]
-    unassigned_objects, unassigned_bytes = session.execute(select(func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(ObjectRecord.source_id == source.id, ObjectRecord.wave_id.is_(None))).one()
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        quantities = projection.cost_quantities('source', source.id)['metrics']
+        unassigned_objects, unassigned_bytes = quantities.get('unassigned_objects', 0), quantities.get('unassigned_bytes', 0)
+    else:
+        unassigned_objects, unassigned_bytes = session.execute(select(func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(ObjectRecord.source_id == source.id, ObjectRecord.wave_id.is_(None))).one()
     def total(key: str):
         values = [item["totals"][key] for item in estimates]
         return round(sum(values), 6) if values and all(value is not None for value in values) else None

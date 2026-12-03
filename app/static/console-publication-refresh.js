@@ -1,0 +1,92 @@
+/* Projection publications name their consumer. Do not turn a new queue version
+   into a health/dashboard/catalog refresh or lose its scope while coalescing. */
+(() => {
+  const projectFamilies = new Set(['project-summary', 'project-cost', 'executive', 'discovery-queue', 'deep-audits', 'active-operations', 'transfer-queue', 'operations']);
+  const modes = new Map();
+  const modeKey = (family, scope) => JSON.stringify([family, String(scope || '')]);
+  const recordMode = (family, scope, enabled) => {
+    modes.set(modeKey(family, scope), enabled);
+    while (modes.size > 1024) modes.delete(modes.keys().next().value);
+  };
+  const observe = (path, response) => {
+    if (!response.ok) return; // failure/304 is not a rollback to the legacy reader
+    const url = new URL(path, 'http://raijin.local'), route = url.pathname;
+    let family = ({'/api/sources':'sources','/api/deep-audits':'deep-audits',
+      '/api/transfer-queue':'transfer-queue','/api/active-operations':'active-operations',
+      '/api/discovery-queue':'discovery-queue', '/api/operations':'operations', '/api/observability':'observability'})[route], scope = url.searchParams.get('project_id');
+    const source = route.match(/^\/api\/sources\/(\d+)\/(summary|waves)$/);
+    if (source) { family = source[2] === 'summary' ? 'source-summary' : 'waves'; scope = source[1]; }
+    if (['sources', 'observability'].includes(family)) scope = null;
+    if (family) recordMode(family, scope, Boolean(response.headers.get('X-Raijin-Read-State')));
+  };
+  const published = (family, {projectId, sourceId} = {}) => modes.get(modeKey(family,
+    ['waves','source-summary'].includes(family) ? sourceId : ['sources', 'observability'].includes(family) ? null : projectId)) === true;
+  const actions = (change, {view, projectId, sourceId}) => {
+    if (change.kind !== 'CONSOLE_PROJECTION_PUBLISHED') return [];
+    if (change.family === 'operational-alerts') return ['alerts'];
+    const family = change.family, project = String(projectId || ''), source = String(sourceId || '');
+    if (projectFamilies.has(family) && String(change.migration_project_id || '') !== project) return [];
+    const projectMatches = !project || change.migration_project_id == null || String(change.migration_project_id) === project;
+    if (!projectMatches) return [];
+    if (family === 'operations') return ['dashboard', 'queue'].includes(view) ? ['operations'] : [];
+    if (family === 'observability') return ['dashboard', 'queue'].includes(view) ? ['observability'] : [];
+    if (view === 'queue') {
+      return ({'transfer-queue': ['transfer'], 'deep-audits': ['audits'],
+        'active-operations': ['active'], 'discovery-queue': ['discovery'], 'projects': ['queue-projects']})[family] || [];
+    }
+    if (view !== 'migrations') return [];
+    if (family === 'sources') return ['sources'];
+    if (family === 'projects') return ['projects'];
+    if (family === 'project-summary' || family === 'project-cost') return ['project-summary'];
+    if (family === 'waves') {
+      const result = project && String(change.migration_project_id || '') === project ? ['project-waves'] : [];
+      if (source && String(change.source_id || '') === source) result.push('waves');
+      return result;
+    }
+    if (family === 'source-summary' && source && String(change.source_id || '') === source) return ['summary'];
+    // Source report is a download; the executive modal keeps its explicitly
+    // opened version. Neither has to reload the source selector behind it.
+    return [];
+  };
+  const paths = {
+    sources: '/api/sources', projects: '/api/migration-projects', 'queue-projects': '/api/migration-projects',
+    transfer: '/api/transfer-queue', audits: '/api/deep-audits', active: '/api/active-operations',
+    discovery: '/api/discovery-queue',
+    alerts: '/api/operational-alerts',
+    operations: '/api/operations',
+    observability: '/api/observability',
+  };
+  const refresh = async (changes, context) => {
+    // A financial dialog holds the explicitly opened version, like the
+    // executive report. An inline offer must not become a background estimate.
+    for (const change of changes) if (['wave-cost', 'source-cost'].includes(change.family)) window.RaijinCostModal?.publication(change);
+    for (const change of changes) recordMode(change.family,
+      ['waves','source-summary','source-report'].includes(change.family) ? change.source_id
+        : projectFamilies.has(change.family) ? change.migration_project_id : null, true);
+    const requested = new Set(changes.flatMap(change => actions(change, context)));
+    for (const action of requested) {
+      let path = paths[action];
+      if (action === 'summary') path = `/api/sources/${context.sourceId}/summary`;
+      if (action === 'waves') path = `/api/sources/${context.sourceId}/waves`;
+      if (action === 'project-summary') path = `/api/migration-projects/${context.projectId}/summary`;
+      if (action === 'project-waves') path = `/api/migration-projects/${context.projectId}/waves`;
+      if (path) for (const [key, entry] of apiReadCache) {
+        if (!entry.pending && key.split('?')[0] === path) apiReadCache.delete(key);
+      }
+    }
+    const loaders = {
+      alerts: () => refreshOperationalMessages(),
+      operations: () => window.raijinRefreshOperationsPanel?.({background: true}),
+      observability: () => window.raijinRefreshObservabilityPanel?.({background: true}),
+      transfer: () => loadTransferQueuePanel({background: true}), audits: () => loadDeepAuditPanel({background: true}),
+      active: () => window.refreshActiveOperations?.({background: true}), discovery: () => loadDiscoveryQueue(null, {background: true}),
+      sources: () => loadSources(), projects: () => window.raijinRefreshProjectCatalog?.(),
+      'queue-projects': () => window.raijinRefreshQueueProjectCatalog?.(),
+      'project-summary': () => window.raijinRefreshProjectSummary?.(), 'project-waves': () => window.raijinRefreshProjectWaves?.(),
+      summary: () => loadSummary(), waves: () => loadWaves(),
+    };
+    const results = await Promise.allSettled([...requested].map(action => Promise.resolve().then(loaders[action])));
+    return results.filter(result => result.status === 'fulfilled' && result.value !== false).length;
+  };
+  window.RaijinPublicationRefresh = {actions, refresh, observe, published};
+})();

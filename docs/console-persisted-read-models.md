@@ -1,0 +1,2103 @@
+# Console: leituras persistidas (schema 48)
+
+Estado em 03/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas/custo de wave opt-in implementadas; plano integral
+ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
+somente ao executivo. Não equivale a promoção da console inteira nem a aceite
+na VM. O plano central é
+[plan-console-persisted-read-models.md](../operacional/plan/plan-console-persisted-read-models.md).
+
+## Matriz de leituras e destino
+
+Inventário estático de `app/main.py` e `app/static/index.html`. Cardinalidades
+são classes de crescimento, não medições da VM. A frequência depende do painel
+ativo, SSE e preferência de atualização; não multiplicar cálculo por navegador.
+
+| Painel / entrada | Leitura atual / risco | Destino / situação desta entrega |
+| --- | --- | --- |
+| Projetos, `/api/migration-projects?selector=true` | Metadados pequenos, sem inventário | Já independente de totais; manter leitura indexada pequena |
+| Projetos, lista completa, `/summary` e métricas | `migration_project_completion_evidence`, `objects` e tarefas; custos opcionais por wave | Catálogo e resumo sem custos em shadow/opt-in; custos continuam pendentes |
+| Sources, `/api/sources`, inclusive compacto | `EXISTS` de inventário/tarefas, histórico de pipelines; modo completo agrega objetos | Catálogo completo persistido, com totais/flags; shadow/opt-in |
+| Resumo executivo e CSV atual | `GROUP BY` de objetos atuais; ETag só evita envio, não primeiro cálculo | Snapshot coerente de source/projeto; **piloto opt-in**, formato CSV antigo preservado |
+| Source, `/summary` normal | Agregação por estado/classe/revisão; cache 5s pode repetir varredura | Resposta completa calculada das células/fatos; shadow/opt-in |
+| Source, `/summary?operational=true` | Checkpoints pequenos, mas `MAX` de discovery_changes e última execução | Sob flag da source recebe o resumo completo persistido; sem flag mantém comportamento anterior |
+| Waves, `/waves/heads` | Lista pequena de metadados, sem totais | Preservar navegação/ações; futura paginação indexada |
+| Waves, `/waves`, inclusive agregadas por projeto | `DISTINCT`, `COUNT/SUM/MIN/MAX` sobre objetos/fila e calibração histórica | Resposta completa por source, timing/calibração de fatos; shadow/opt-in, agregador de projeto reutiliza esse leitor |
+| Queue, `/api/transfer-queue` detalhado | Fila agrupada, totais/tempos por wave, workers e histórico | DTO completo em snapshot shadow/opt-in; índices derivados de posição/prazo, células e detalhes por PK; paginação de históricos/saturação e integração final ainda pendentes |
+| Queue, variante operacional | Conta leases por wave; informações incompletas | Sob promoção recebe o DTO rico publicado; sem flag preserva o caminho anterior, sem usá-lo como substituto funcional |
+| Discovery, `/api/discovery-queue`, global/projeto/foco | Histórico crescente e escolha do último job por source | Snapshot de até cinco execuções; foco por PK e vinte entradas de histórico indexadas; shadow/opt-in |
+| Status/atividade, `/api/operations` | Totais globais/projeto, janelas móveis, taxas e tarefas | DTO persistido opt-in; contadores compartilhados de atividade/tarefas e índice esparso de leases, sem scan de inventário no HTTP |
+| Observabilidade, `/api/observability` | Falhas recentes, risco, janelas e taxas; antes agregava inventário/histórico | DTO completo global opt-in dos insumos compartilhados e clocks de forecast; HTTP só snapshot + disco local |
+| Prometheus, `/metrics` | Reutiliza observabilidade e indicadores de autenticação | Com ambas as famílias promovidas, somente snapshots + sinais locais baratos; disponibilidade/idade por família, sem agregar histórico |
+| Segurança ADMIN, `/api/admin/auth-security-summary` | Antes agregava auditoria e tentativas por identidade | Publicação privada global `console-security`, com janelas/limiares anônimos compensáveis; não muda enforcement de login/sessão/permissões |
+| Sessões ADMIN, `/api/admin/sessions/history`, `/active-sessions` | COUNT/ordenação sobre sessões históricas; expiração e revogação têm semântica própria | Contadores persistidos e páginas indexadas; autorização continua autoritativa e independente da projeção; **pendente** |
+| Operações em andamento, `/api/active-operations` | Últimos itens RUNNING e eventos, antes obtidos do histórico | Snapshot completo; índice esparso RUNNING limitado a vinte por tipo; shadow/opt-in |
+| Avisos operacionais, `/api/operational-alerts` | Última tarefa por wave, leases e cópias sem progresso | Snapshot global opt-in; contribuição compensável por wave e relógios derivados, sem varrer histórico no GET |
+| Auditorias profundas, `/api/deep-audits` | Carregava todos os objetos de até 25 waves | Contadores compensáveis, extremos e eventos por identidade; shadow/opt-in, sem alterar autorização/execução |
+| Relatório consolidado da source e seu CSV | Totais e extremos por wave | Mesmo snapshot publicado, extremos indexados de segmentos com payload; shadow/opt-in |
+| Relatório wave, final e encerramento | Totais, integridade, restores, histórico e validação; algumas leituras acionam atualização de caches | Projeções versionadas; comandos continuam validando domínio real; **pendente** |
+| Custo por wave, `/api/waves/{id}/cost-estimate` | Antes carregava todos os objetos da wave | Snapshot financeiro `wave-cost` opt-in, com tarifas/quantidades versionadas, invalidação limitada e relógio de restauração aberta; GET promovido não calcula nem lê preços/inventário |
+| Custo de source/projeto, previews e previsões | Ainda enumera waves e medições; caminhos não promovidos continuam legados | Adaptador compartilhado disponível; publicação dos agregados pais, paginação, previews e previsões **pendentes** |
+| Objetos e eventos paginados | Cursor já presente no inventário/source e eventos; wave ainda tem OFFSET; filtros podem aumentar custo | Páginas indexadas limitadas, sem contagem global obrigatória; revisar índices/cursores |
+| Inventários/manifestos/CSV de eventos/tarefas | Exportações podem materializar conjuntos inteiros em memória | Jobs explícitos, artefatos e retenção; **pendente** |
+| Saúde da VM | Snapshot do timer do host, somente leitura | Manter; não atribuir CPU do controller à console sem medir |
+| Catálogos de buckets OCI e secrets AWS | GET lê cache cadastrado; chamadas cloud são POST `/refresh` explícito | Preservar a separação já existente; revisar somente ordenação/paginação e ausência de efeitos colaterais |
+| Tarifas cadastradas `/cost-pricing`, lista global | Metadados pequenos por conexão/região; GET não faz refresh cloud | GET sem seed/commit; PUT explícito. Captura/versionamento schema 40 e invalidação financeira em lotes schema 41; tarifas não ficam duplicadas no ledger |
+| SSE/refresh | Eventos de domínio ainda atualizam séries/observabilidade legadas | Publicações direcionam família/escopo; inicialização/manual e saúde usam leitores independentes, reconexão relê os visíveis; históricos, notificações e demais séries ainda pendentes |
+
+Os limites locais do piloto são 200 entidades/unidade, compartilhadas entre
+outbox e pertencimento de inventário, teto administrativo
+1000, orçamento de preparação 2s (máximo 30s), uma transação consolidadora via
+advisory lock, `statement_timeout=3s` e `lock_timeout=500ms`. O orçamento de 2s
+**não é um deadline da transação inteira**: publicação/flush ainda precisam
+concluir atomicamente e têm limites por instrução. Medir fan-out por lote antes
+de ativação em inventário real. Não há promessa de p95 de produção nesta etapa.
+
+Orçamentos configuráveis no ambiente do controller, lidos no início da thread:
+
+| Variável | Padrão | Limite aceito |
+| --- | --- | --- |
+| `RAIJIN_CONSOLE_READ_BATCH_SIZE` | 200 entidades | Inteiro de 1 a 1000 |
+| `RAIJIN_CONSOLE_READ_BUDGET_SECONDS` | 2 segundos | Finito, de 0,01 a 30 |
+| `RAIJIN_CONSOLE_READ_IDLE_SECONDS` | 5 segundos | Finito, de 0,25 a 60 |
+
+O launcher do host repassa essas variáveis apenas ao `raikou-shin`; Compose
+também as oferece no controller. Persistência de configuração no ambiente da
+unidade systemd e reinício de container exigem a janela normal de operação.
+Exportar uma variável no terminal não muda um container já em execução.
+Valores inválidos impedem o início da thread/controller, sem repetir o conteúdo
+inválido na mensagem de erro. Validar antes de instalar uma configuração.
+Isso **não ativa captura nem bootstrap**: a fundação continua OFF por padrão.
+Com baseline concluído e trabalho de geração pendente, cerca de 25% do lote fica
+reservado à geração. Uma reconstrução integral usa atendimento rotativo,
+inclusive com lote unitário e backlog contínuo. Sem essa reconstrução, lote
+unitário prioriza a outbox e a geração por source avança quando há espaço. O checkpoint de fontes
+é justo entre scopes; um scope com mudanças pendentes não bloqueia os demais.
+
+## Contratos e invariantes já implementados
+
+### Quantidades compartilhadas de custo — frente F4 em andamento
+
+- Núcleo matemático comum entre referência atual e futuro produtor persistido:
+  bytes/contagens exatos, multipart inteiro e momentos byte×microssegundo.
+  Preços e política de restore/retenção permanecem os mesmos. Datas de fim
+  mantêm precedência transferência→expiração conhecida→instante observado.
+- Intervalos fechados negativos são limitados por objeto. Intervalos abertos
+  usam coeficientes com prova do maior início ativo; relógio recuado e coeficientes
+  inválidos são recusados até reconciliação, não escondidos por clamp agregado.
+- Payload aplicado reutiliza timestamps ISO precisos. Apenas objetos legados
+  restaurados sem pedido recebem hint próprio; não altera disponibilidade
+  operacional nem armazena chaves/credenciais no hint. Coluna/evidência faltante
+  ou inválida pede upgrade de custo, nunca uma data adivinhada.
+- Comparação independente com fórmulas anteriores: **21/5,14s**; integração
+  antes dos hints **344/71,26s**, depois **375/72,16s**; PostgreSQL/captura/
+  histórico/inventário/preços **56/98,37s**; contratos finais **20/5,04s**.
+  Nenhum ignorado, quatro avisos existentes; grupos sobrepostos/sucessivos.
+- **Não é a migração completa de custos:** GETs atuais ainda usam a referência
+  legada. O produtor abaixo prepara quantidades; faltam publicação das respostas,
+  insumos de preço versionados e leitores. Nenhum GET inicia bootstrap ou ajuda
+  no cálculo.
+
+### Produtor durável de quantidades de custo — schema 39
+
+- Quatro tabelas derivadas, vazias no upgrade: `console_cost_heads`,
+  `console_cost_generations`, `console_cost_cells`, `console_cost_open_clocks`.
+  Integram o mesmo namespace físico e orçamento do consolidador, sem outro
+  processo ou cache completo de quantidades por objeto.
+- Bootstrap por seek da PK do ledger **já aplicado**, com cursor e deltas na
+  mesma transação serializada. Mudanças abaixo do cursor compensam a geração;
+  acima dele serão lidas pela página seguinte. Não usar MAX(id) dos produtores.
+  Sources recebem também quantidades sem wave; revisão antiga segue a semântica
+  de custo atual, não a regra distinta do inventário gerencial corrente.
+- `multipart_part_size_mib` e versão do núcleo identificam uma geração de
+  quantidades. Mudança exige candidata limitada; a anterior continua mantida,
+  mas não é apresentada como compatível com o parâmetro novo. Desabilitar custo
+  aposenta suas gerações; habilitar novamente reconstrói o estado aplicado atual.
+- Apenas intervalos restaurados abertos, de bytes positivos e sem fim conhecido,
+  mantêm clocks individuais. Índices por namespace/geração/ativo/início/ID e por
+  source/wave permitem avançar e reverter o relógio em páginas, sem recalcular
+  o inventário a cada segundo. Coeficientes fechados não precisam desses clocks.
+- Precisão temporal ausente pede replay normal por PK, sem atravessar o buraco
+  do cursor ou misturar timestamps atuais com uma contribuição antiga. O replay
+  substitui o pacote completo e libera a preparação; não há enriquecimento no GET.
+- Savepoint isola falha auxiliar: Root pode aplicar/acknowledge a mudança apenas
+  depois de invalidar explicitamente as quantidades afetadas. Reconstrução tem
+  recuo limitado e erro sanitizado. Falha de GC tem recuo separado e não invalida
+  quantidades saudáveis. Configuração inválida não inicia tentativas caras contínuas.
+- A preparação, clocks e GC dividem o limite de entidades e tempo da unidade.
+  Há vez reservada mesmo com orçamento 1 e entradas contínuas. Trabalho somente
+  de custos não força remontagem de todos os resumos executivos do projeto.
+- Leitura de quantidades exige baseline completo/captura/SHADOW e geração pronta;
+  prefixo incompleto nunca é publicado como zero completo. Diagnóstico ADMIN
+  consulta somente metadados pequenos, no máximo vinte gerações retiradas.
+- Política de limpeza V3 inclui as quatro tabelas. Upgrade v39 traduz somente
+  cursores V2 conhecidos: posições de namespace permanecem; o tail se desloca
+  quatro posições, preservando a PK do cursor. V1/V2 são imutáveis; registros
+  históricos DONE ou desconhecidos não são reinterpretados.
+
+### Adaptador financeiro compartilhado dos construtores
+
+- O cálculo monetário existente recebe quantidades persistidas quando executado
+  no contexto privado do construtor. Continua compartilhando componentes,
+  arredondamentos, tarifas ausentes, fontes de preço, câmbio/moeda declarada e
+  semântica de retenção. Não há um segundo estimador financeiro.
+- Contagem de inventário da source e objetos sem wave vêm das mesmas células.
+  Referência temporal é comum a todas as waves de uma publicação; preços por
+  conexão/região e configuração ficam fixos somente durante esse construtor.
+  A próxima publicação relê os metadados, sem cache financeiro por navegador.
+- Namespace incorreto, geração ausente, parâmetro incompatível ou baseline
+  incompleto são recusados. Mudança concorrente de part size após a seleção
+  inicial não pode rotular quantidades antigas com o novo tamanho de parte.
+- Campos de custo de wave/source/projeto são comparados integralmente com a
+  referência, com e sem tarifas contratuais, objetos antigos, wave vazia,
+  objetos sem wave, restauração aberta e expiração futura conhecida.
+- Captura/versionamento, publicação e leitor opt-in de wave estão descritos
+  abaixo. Custo de source/projeto continua pendente: a enumeração crescente
+  de metadados de waves nos pais precisa respeitar paginação/orçamento antes
+  do aceite integral. Nenhuma flag é promovida automaticamente.
+
+### Identidade durável dos insumos financeiros — schema 40
+
+- `cost_pricing` e `global_aws_pricing` entram na captura transacional existente:
+  alteração e invalidação compartilham commit/rollback, inbox canônica e lotes
+  do mesmo escritor. Startup instala somente triggers/checkpoints de metadados;
+  não lê inventário nem preenche preços/quantidades/relatórios.
+- Ledger guarda assinaturas SHA-256 versionadas e a referência de propriedade
+  da tarifa (conexão/região), não tarifas/textos duplicados, settings/PARs ou
+  credenciais. Sources, waves, conexão e os quatro parâmetros financeiros têm
+  whitelist própria; dados operacionais alheios ao custo não entram na assinatura.
+- O construtor consegue compor a versão dos insumos efetivamente utilizados,
+  inclusive label da conexão, tarifa padrão transitória, preço público,
+  região, retenção e parâmetros. Mesmas datas/booleans SQLite/PostgreSQL geram
+  a mesma identidade; campos legados ausentes e conteúdo inválido são desconhecidos.
+- Cache público corrompido/grande não é copiado para o ledger: CASE/length limita
+  os campos antes da transferência, marca truncamento e recusa tratá-lo como
+  um null conhecido. A lista de rates é comparada ao modelo público em teste.
+- Preço produz um marcador financeiro coalescido, não fanout síncrono por todas
+  as sources nem invalidação de inventário/fila/segurança. Quantidades prontas
+  não são reconstruídas por mudança de tarifa. A publicação de wave abaixo
+  consome essa assinatura; source/projeto ainda não têm leitores promovíveis.
+- Upgrade de captura somente de preços preserva o baseline completo e seus
+  denominadores; preparação continua identificada como desatualizada. Provedor
+  de quantidades recusa escopo fora da cobertura do piloto, nunca zero inventado.
+- Metadados anteriores à assinatura v1 são enriquecidos pelo replay limitado do
+  ledger, via inbox/PK normal. O upgrade reabre somente checkpoints de metadados
+  financeiros, nunca os cursores de objetos. Formato v1 já inválido não é tratado
+  como formato antigo e não provoca replay infinito de um preço corrompido.
+- Antes de aceitar uma versão de insumos para publicação, o construtor exige
+  captura/replay completos dos seis tipos de metadados financeiros, ausência
+  de invalidação financeira pendente e hashes iguais aos pacotes aplicados por
+  PK no namespace correto. Metadado atual incompatível não substitui o ledger.
+  Falta/formato antigo/corrupção recusa publicação, sem escrita ou fallback.
+- Essa barreira **não exige inbox de objetos vazia**. Transferências podem
+  continuar; as quantidades seguem a revisão aplicada pelo escritor. Apenas
+  metadados financeiros relevantes são procurados por índice, em tamanho fixo.
+
+### Publicação financeira por wave — schema 41, opt-in
+
+- Família `wave-cost`, selecionada por ID positivo de wave. Comparação e
+  promoção usam o comando administrativo de famílias já existente; é preciso
+  captura/consolidação prontas, cobertura do coorte e metadados aplicados sem
+  invalidação pendente. Referência legada só roda nessa comparação explícita,
+  limitada e no mesmo instante da versão, nunca como fallback de GET.
+- `console_cost_broadcasts` mantém versão solicitada/iniciada/concluída e cursor
+  de PK em `waves`: preço/parâmetro/identidade não faz fanout por todo o inventário
+  na transação produtora. Pedidos durante uma caminhada geram outro ciclo sem
+  reiniciar o cursor. Quantidades alteradas invalidam somente IDs conhecidos;
+  movimentação entre waves admite dois IDs por objeto e páginas de até 1000 IDs.
+  Mudança na contagem de objetos da source também solicita essa caminhada,
+  pois o DTO de cada wave inclui o contexto `source_inventory_objects`, mesmo
+  quando o novo objeto ainda não pertence a wave alguma. A caminhada global
+  é conservadora/coalescida; não é um fanout síncrono de consultas ou objetos.
+- `console_cost_publications` acompanha snapshot e prova na mesma transação:
+  hash dos insumos, geração/revisão/política de quantidades, part size e instante
+  verificado. Não retém PAR, settings completos, credenciais ou tarifas duplicadas.
+  Metadado pendente/incompatível impede a nova publicação, preservando a anterior.
+- O escritor/admissão/orçamento é o mesmo. FIFO lógico dos trabalhos imediatos
+  evita inanição com relógio congelado/regressivo; retries reais têm backoff
+  exponencial limitado e turno reservado. Dependência ainda preparando não vira
+  erro financeiro permanente. Falha de publicação reverte DTO/prova juntos;
+  falha auxiliar registra apenas classe do erro, sem perder o ack saudável.
+- Só restauração aberta recebe timer de republicação de 15s, por índice esparso.
+  Expiração conhecida/cópia concluída não gera cálculo periódico desnecessário.
+  Retorno do relógio reenfileira uma vez e aguarda publicação, sem loop de timer.
+  Timer futuro não significa trabalho pendente que bloqueie validação/cutover.
+- GET promovido lê snapshot e metadados indexados; não acessa `objects`, fila,
+  tarifas nem cria jobs. Ausência/DTO incompatível é 503, não zero ou recálculo legado.
+  Última versão válida com mudanças em curso é STALE com reason codes; custo
+  desabilitado mantém 409 e wave inexistente 404. Cabeçalhos/ETag seguem o contrato
+  dos outros leitores, com versão dos insumos no envelope `read_model.cost_inputs`.
+- SSE identifica wave/source/projeto e sai somente após commit, apenas para a
+  família promovida, sem valores monetários ou texto sensível. O modal mantém
+  a versão aberta e oferece atualização manual com aviso inline único, sem
+  recalcular automaticamente nem recarregar catálogos. Requisição obsoleta ou
+  modal fechado cancela/ignora a resposta; erros preservam valores anteriores,
+  sem toast. Idade se atualiza no navegador, sem HTTP adicional.
+- Migração 41 só adiciona duas tabelas, coluna nullable e índices da fila pequena
+  de painéis; não preenche inventário/custos no startup. Trabalho antigo/backoff
+  é preservado. GC traduz somente checkpoints V3 conhecidos para V4, preserva
+  políticas históricas e coleta só estado derivado do namespace retirado.
+- Limites: source/projeto, relatórios/previews/séries e artefatos grandes seguem
+  pendentes; ensaio local não é baseline nem aceite da VM. Custos continuam
+  desabilitados/não promovidos onde já estavam assim; nenhuma operação cloud
+  ou alteração da política de restores/transferência é feita nesta entrega.
+
+### Custos pais: núcleo de contribuições, ainda sem leitor HTTP
+
+`app/cost_aggregates.py` reduz o resultado do estimador atual por wave a um pacote
+fixo e compensável para source/projeto. Não estima tarifas nem contém SQL. Somas
+usam as casas decimais já públicas (dinheiro em microunidades, GiB-mês observado
+em nanounidades), para não perder uma parcela pequena ao remover outra grande.
+Contagens permanecem inteiras, inclusive acima de 2^53. `null`, incompletude e
+objetos sem wave são preservados como condições diferentes.
+
+Source vazia mantém totais desconhecidos/incompletos; projeto vazio mantém
+zero/completo. A moeda continua sendo a da primeira wave por ID; não há conversão
+implícita nem mudança da política de preços. O núcleo não chama providers nem
+copia referências livres, settings ou credenciais em seus checkpoints.
+
+O hash de base inclui namespace/escopo, época financeira, geração/política de
+quantidades e part size, não o contador de progresso. Assim a futura construção
+paginada pode compensar cópias concorrentes sem reiniciar seu cursor a cada
+objeto. Gerações/partes, publicação atômica, GC e leitores de source/projeto ainda
+estão pendentes. Esse módulo não ativa flags, muda GETs ou cria outro executor.
+
+### Documentos financeiros pais: staging privado, ainda sem ativação
+
+`console_cost_parent_builds` define gerações, parcelas/linhas públicas por wave
+e inbox coalescida de correções. Enumeração e compensações compartilham a
+transação do cursor e dos totais. Mudança atrás do cursor é corrigida; acima
+dele é observada na página seguinte. Após EOF, inclusive IDs novos maiores que
+o cursor entram nas correções, para não perder waves criadas antes do selo.
+Até uma página EOF vazia cobra uma unidade de orçamento.
+
+Estado `SEALED` é apenas preparação privada, não publicação. Partes seladas
+não são alteradas na preparação de outra candidata. Namespace/política errados
+e baseline suspenso/incompleto recusam escrita, inclusive com argumento de
+controle antigo. Leitura de partes já seladas pode continuar durante suspensão.
+As páginas retornam JSON previamente persistido, não recalculam valores e não
+leem objetos, fila ou tarifas; corrupção é erro, não zero fabricado.
+
+O schema 42 registra essas tabelas vazias, junto aos insumos congelados abaixo;
+a instalação não inicia construção, backfill ou promoção. Faltam coordenador,
+driver admitido, invalidações de domínio, barreiras financeiras, publicação,
+retenção por documento e os leitores HTTP. Não promover source/projeto por essa primitiva.
+O futuro leitor de cabeçalho/partes precisa de um snapshot de leitura coerente
+também durante cutover/GC; não misturar cabeçalho de uma geração com outra lista.
+
+### Insumos financeiros congelados — schema 42, sem ativação dos leitores pais
+
+`cost_estimator` é a fórmula monetária existente sobre valores explícitos, sem
+SQL, ORM, provider ou relógio. O adaptador legado e o futuro driver de documentos
+usam a mesma função: não há outro cálculo de tarifas no caminho assíncrono.
+Um oráculo independente conserva a fórmula anterior e compara todos os campos,
+componentes, unidades, arredondamentos e regras de ausência de preços.
+
+`console_cost_frames` preserva os pequenos vetores de quantidades por wave/source
+e o maior início de clock ativo no mesmo ponto aplicado pelo Root. Um frame por
+namespace pode estar capturando. Começar exige geração de quantidades pronta,
+baseline completo e clocks reconciliados na referência. A captura ocorre antes
+de mutações de coeficientes **e antes** da ativação/retirada de clocks, inclusive
+após recuo do relógio. Um escopo antes vazio recebe sentinela vazia persistida.
+Restores iniciados depois da referência não contaminam nem bloqueiam o documento
+que já estava sendo montado. Não se conserva outra cópia por objeto.
+
+O driver deverá congelar explicitamente os escopos ainda não tocados ao visitá-los.
+`read_frozen` consulta somente frame/cópia por PK; não recorre às células vivas,
+inventário, fila ou provider e pode operar em transação somente-leitura. Selo
+torna os insumos imutáveis, não prova EOF/completude/publicação de um relatório.
+Tarifas, pertencimento de waves e época financeira ainda precisam de suas
+próprias provas antes de ligar o driver; somente congelar quantidades não basta.
+
+Falha de captura reverte suas cópias e aborta apenas o frame privado, com classe
+de erro sanitizada. Não invalida quantidades saudáveis nem perde ack do Root.
+Retirada da geração de quantidades invalida o frame em captura; versões seladas
+continuam autossuficientes. Cancelamento/retirada de namespace coleta essas
+tabelas por PK/lote com a política V5, preservando V1–V4 e traduzindo somente
+cursores V4 conhecidos. Retenção de frames/documentos publicados dentro do
+namespace ativo será responsabilidade do coordenador ainda pendente.
+
+A migração 42 só cria seis tabelas derivadas vazias e traduz checkpoints de
+limpeza; não consulta objetos/fila nem inicia frames, cloud ou jobs. O guard de
+upgrade do dono de captura evita UPDATE sem efeito quando já está configurado.
+O manifesto declara schema 42. Fontes/projetos continuam no leitor anterior:
+não há nova flag promovida ou comportamento visual ligado por essa fundação.
+
+Próximo driver: trabalhos por source/projeto afetados, com um frame coerente por
+documento e orçamento compartilhado. Não reprecificar todos os projetos a cada
+cópia; progresso pede a próxima versão do escopo, sem reiniciar a corrente.
+Mudanças raras de preço/parâmetro podem solicitar caminhada limitada de metadados.
+
+### Pertencimento e política das waves no ponto de corte — schema 43
+
+`cost_wave_metadata` conserva source, tier e dias de restore reversíveis, com
+versão e assinatura iguais às dos insumos financeiros existentes. Nomes livres,
+manifestos, jobs cloud, preços, settings e credenciais não entram no pacote.
+Tipos e versões incompatíveis são recusados, sem coerção ou defaults inventados.
+
+`console_cost_wave_frames` guarda a primeira versão anterior de cada wave
+alterada durante um frame, inclusive ausência anterior. A fronteira de IDs
+aplicados no começo é apenas um limite: sozinha não excluiria uma transação
+que reservou um ID baixo e confirmou depois. A sentinela de ausência cobre
+esse caso; deleção/reparentamento conserva o dono e a política anteriores.
+Mudança apenas de status/poll não duplica metadados nem reinicia o frame.
+
+O driver visita candidatos por dois seeks limitados: fatos aplicados do dono
+atual e cópias do dono anterior. Une só o prefixo realmente processado. IDs
+excluídos pelo snapshot também gastam orçamento e avançam o cursor; até EOF
+vazio custa uma unidade. O seletor não varre objetos/fila nem agrupa/sorta todo
+o catálogo. Congelamento explícito das waves visitadas permite leitura selada
+por PK em transação somente-leitura, sem recorrer ao domínio vivo.
+
+Captura, contribuição e ack do Root compartilham a transação. Falha auxiliar
+reverte as cópias e aborta só o frame; quantidades saudáveis não são reconstruídas
+e a mudança de domínio não perde ack. Namespace privado não lê cópias da ativa;
+cancelamento/retirada coleta também a nova tabela sob política V6, preservando
+V1–V5 e recusando reinterpretar cursores desconhecidos/corrompidos/DONE.
+
+Migração 43 adiciona uma tabela e duas colunas nullable ao cabeçalho. Checkpoints
+ativos/privados pedem replay limitado de **metadados de waves**, não de objetos.
+O replay usa o ledger e buscas de PK; não preenche no startup nem reinicia ao
+reexecutar o migrador depois de concluído. Cabeçalhos antigos ficam com política
+de pertencimento desconhecida: seus vetores de quantidade selados continuam
+legíveis, mas não viram snapshots de waves presumidamente completos.
+
+O schema 43 não entrega, isoladamente, contexto/fila/driver/publicação de
+documentos pais. Nenhuma rota de source/projeto ou flag é ativada por essa
+fundação. A unidade posterior abaixo acrescenta o produtor, ainda sem cutover.
+
+### Produtor financeiro por source/projeto — schema 44, opt-in privado
+
+`console_cost_parent_state/context/driver` acrescentam uma fila coalescida por
+source/projeto, índice de pertencimento aplicado, contexto mínimo verificado e
+manifestos imutáveis. A execução pertence ao consolidador já admitido e usa seu
+mesmo orçamento. Não há serviço novo, cálculo por navegador, cloud, job criado
+por GET ou ativação no startup. `configure()` é intenção explícita do escritor;
+sem ela, não há demanda ou trabalho desse produtor.
+
+O índice é enumerado pelo ledger de metadados em páginas e depois varrido para
+remover donos extintos; projeto vazio também é conhecido. A navegação de projeto
+usa `(namespace, project_id, source_id)`, não uma agregação do inventário. A fila
+preserva ordem lógica inicial, coalesce alterações, aplica backoff e mantém o
+cursor source/wave de um candidato durante cópias concorrentes. Mudança de
+preço/settings/identidade invalida o contexto, mas não apaga a última publicação.
+Broadcast de política é uma caminhada limitada, não uma reprecificação síncrona
+global a cada arquivo. Status/heartbeat sem mudança financeira não cria trabalho.
+
+Cada candidato mantém referência fixa, quantidades e pertencimento reversíveis;
+depois sela cabeçalho e partes na mesma transação do novo ponteiro. A moeda do
+projeto continua a da menor wave por ID, mesmo quando se visita outra source
+primeiro. Um candidato excluído pelo antigo dono avança/paga o cursor, mas não
+remove a contribuição já registrada sob seu dono congelado. EOF, retries e
+checkpoints também gastam orçamento; deadline só confirma o prefixo processado.
+
+O contexto conserva somente labels, flags, taxas numéricas e hashes verificáveis.
+Não retém referência contratual livre, URL/erro de provedor, settings completos,
+PAR ou credenciais. Ausência legítima de settings usa defaults autoritativos sem
+INSERT. A demanda interna de quantidades é independente da opção visual de
+custos, inclusive em namespaces privados; ela não ativa os endpoints públicos.
+
+Cabeçalho não finge uma lista vazia de waves: partes completas ficam em páginas
+imutáveis com prova própria. O leitor interno usa `document_snapshot()` para
+fixar namespace/cabeçalho/partes em MVCC somente-leitura. JSON de resposta tem
+limite aplicado no SELECT antes de ser transferido ao processo. Falta, corrupção
+ou prova antiga não dispara cálculo/fallback nem retorna zero plausível.
+
+Custos temporários em aberto têm clock esparso; valores fechados não são
+recalculados por tempo. Retirada de documentos usa cursores por tabela e grace
+de 60s; leitores RR conservam sua visão mesmo quando a coleta já confirmou.
+Durante backlog de coleta elegível, quatro de cinco oportunidades podem coletar:
+uma wave gera uma parte e dois vetores, de modo que só 25% de orçamento de GC
+acumularia versões em carga contínua. Sem GC elegível, todas as oportunidades
+continuam disponíveis; construção e retries têm turnos de progresso reservados.
+Frames do produtor também filtram os before-images pelo escopo financeiro:
+tráfego de outros projetos não gera cópias para um pequeno relatório de source.
+O dono congelado prevalece sobre o índice atual após reparentamento; ausência
+de ID baixo inserido depois do corte continua explícita. Frames standalone
+mantêm sua semântica global anterior.
+
+Schema 44 cria seis tabelas vazias e uma coluna nullable de prova nas partes
+privadas anteriores. Não preenche ou publica partes antigas sem prova. Política
+de limpeza V7 acrescenta essas tabelas sem redefinir V6 e só traduz cursores
+conhecidos, preservando DONE/desconhecidos/corrompidos. Leitores HTTP financeiros
+pais, composição com métricas/grupos lógicos, comparação/promoção e seus testes
+de UX continuam pendentes: esta unidade não autoriza atualizar/promover a VM.
+
+### Leitura de custos de source — adaptador, ainda sem promoção
+
+`console_cost_parent_reads` serve exclusivamente cabeçalho e partes persistidos.
+A rota conserva seu controle de custos habilitados e autorização VIEWER; sua
+dependência prepara RR somente-leitura, sem trocar a sessão fornecida ao request.
+O flag seek não carrega o restante dos settings/PAR. Body, prova, política de
+quantidades ou documento ausente/corrompido não permitem SQL legado como fallback.
+Estado parado/atrasado conserva o último documento com `STALE` e referência UTC.
+
+O modal usa `after_wave_id=0&limit=200`; páginas seguintes incluem
+`expected_document=<uuid>`. Uma mudança do ponteiro retorna 409, não uma página
+de outra versão. Append preserva linhas/cards/foco; erro preserva a página já
+lida. `summary_only=true` do tooltip não lê partes e não dispara cálculo. A API
+compatível sem cursor ainda monta a resposta completa por páginas persistidas;
+não é a leitura usada pela tela. Não há polling de custo por timer no navegador.
+
+Publicação de source/projeto envia evento só na troca transacional do ponteiro.
+O consumidor da source oferece atualização inline, sem GET, toast ou recarga de
+catálogos. Mudança de source/projeto cancela a requisição anterior. O diagnóstico
+ADMIN possui amostras de até 20 jobs/documentos/retiradas, sem carregar os corpos.
+
+Os comandos abaixo **não promovem a interface** e não devem ser executados na VM
+sem a janela combinada. Seguem a coorte existente; não aceitam scope/source/
+project/all. Exigem baseline SHADOW, `--confirm` e a barreira de manutenção:
+
+```sh
+python3 scripts/console-read-models.py enable-cost-documents --confirm
+python3 scripts/console-read-models.py disable-cost-documents --confirm
+```
+
+A comparação financeira de mesmo ponto tem coordenador durável na reconstrução
+(detalhes abaixo). Schema 46 acrescenta a referência original paginada e as
+escolhas administrativas `source-cost`/`project-cost`. Elas não são builders
+genéricos de uma unidade: pertencem ao registro especial de leitores, com seu
+próprio checkpoint/orçamento. Promoção na VM continua exigindo a janela/gates.
+A composição de projeto passa a usar os dois documentos publicados; grupos
+lógicos e demais consumidores ainda pendentes continuam no escopo integral.
+
+Evidência local: fechamento do leitor/HTTP/preços/navegador **40/314,95s**;
+compatibilidade HTTP/wave **51/831,46s**; Chromium final **6/4,32s**; proteções
+CLI **15/1,86s**; coorte parcial **1/5,28s**. Nenhum ignorado, quatro avisos
+FastAPI preexistentes nos grupos de API. Números sobrepostos, não somar. Os
+testes exercitam flags isoladas; não promovem leitores ou validam a VM.
+
+### Comparação financeira entre gerações — schema 45
+
+O pedido explícito de reconstrução copia apenas a intenção do produtor
+financeiro para a candidata. Não copia totais, não ativa leitores e não submete
+operações AWS. Cada comparação reserva os dois produtores de documentos:
+frames já em andamento terminam; novos frames normais aguardam. A aplicação de
+deltas, transferências e outras filas de negócio continuam independentes.
+
+Depois da barreira comum de insumos aplicados, ambos os frames começam no
+mesmo instante. COW preserva as quantidades enquanto o tráfego continua. O
+checkpoint guarda UUIDs explícitos dos documentos/frames; reserva e pins
+impedem substituição ou coleta durante a prova. Retomar após reinício continua
+do cursor, sem recalcular relatórios inteiros em uma unidade.
+
+A comparação lê páginas ordenadas de contextos mínimos, vetores de quantidade,
+limite do clock ativo, políticas de waves, contribuições monetárias e linhas
+públicas. Normaliza somente coeficientes inteiros esparsos com zero declarado;
+não remove moeda, campos desconhecidos, completude ou datas semânticas. Os
+UUIDs físicos e épocas locais não são tratados como conteúdo equivalente.
+Dinheiro igual não basta: na regra financeira existente, tarifas ausentes
+podem produzir somas conhecidas de zero e completude falsa; a quantidade
+divergente ainda precisa reprovar a comparação.
+
+Cada página compara no máximo 100 pares de IDs, respeitando o saldo do Root;
+EOF também custa uma unidade. Uma reserva ociosa não é trabalho fictício do
+driver financeiro. Com orçamento global de uma unidade há oportunidade de
+validação a cada oito turnos, devolvida ao trabalho normal quando não progride.
+Erros liberam somente as reservas privadas e mantêm a prova não aprovada.
+Cancelar a reconstrução libera as reservas, sem cancelar/reenviar restore.
+
+O manifesto mínimo publicado nos snapshots do Root inscreve/invalida a prova
+pela mesma transação do ponteiro financeiro; não finge um DTO com waves vazias.
+Diagnóstico ADMIN mostra só etapa/cursor/contadores/erro, sem carregar os corpos.
+Eventos financeiros carregam a geração e a versão do documento: após uma troca
+de namespace, versão 1 não é descartada por um modal que havia aberto versão 20.
+Páginas de outra geração são recusadas, sem GET automático ou toast em loop.
+
+Schema 45 é aditivo: uma tabela privada de checkpoints/pins por execução e uma
+coluna nullable de reserva. Não há preenchimento no startup ou trabalho em GET.
+O histórico é limitado junto das vinte últimas limpezas, em metadados separados
+das tabelas tenant/PK coletadas pelo GC de namespace. Isoladamente, o schema 45
+não tornava `source-cost`/`project-cost` opções promovíveis de `--panel`; o
+schema 46 abaixo acrescenta essa administração e a composição de projeto.
+Grupos lógicos, demais leitores e aceite da VM continuam pendentes.
+
+Evidências focadas: insumos/migrações **41/332,29s**, leitura/HTTP/CLI/UX
+**48/293,20s**, SQLite/PostgreSQL; grupos sobrepostos, não somar. O primeiro
+ensaio ampliado teve **108 aprovados e uma falha/586,92s** na classificação do
+checkpoint global como tabela por namespace; a separação real de metadados foi
+corrigida, sem enfraquecer a guarda do GC; revalidação de limpeza, migrações e
+RESYNC transacional: **166/271,83s**. Coordenador ampliado **10/410,48s**;
+cutover financeiro/reseed real/RESYNC **5/181,32s**; navegador final/guarda GC
+**10/8,39s**; reconstrução/captura final **39/186,03s**. Grupos sobrepostos,
+sem ignorados; seleções por `-k` não contam casos não executados. A regressão
+integral congelada de `9e0fd6a` terminou com **1944/4974,82s**, nenhum ignorado;
+ela exclui o adaptador HTTP posterior e schema 45, portanto não é prova integral
+da revisão atual. Quatro avisos FastAPI preexistentes nos grupos com API.
+
+A integral posterior congelada em `2832c23` terminou com **2011/6079,67s**,
+nenhum ignorado e os mesmos quatro avisos preexistentes. Inclui o schema 45;
+exclui 46/47. O stack diagnóstico de 120s no ensaio de 100 mil objetos não foi
+falha/término: a mesma execução prosseguiu até o resultado verde. A integral
+dos schemas 46/47 começou separadamente, congelada no commit `cc4aea8`.
+
+### Referência original e promoção financeira — schema 46
+
+`validate-panel` de um custo pai **solicita** uma conferência, sem percorrer o
+inventário na chamada. O retorno `SCANNING` não é aprovação. O consolidador
+normal avança o checkpoint com seu orçamento, token de manutenção e deadline.
+Cada página usa o índice existente `(source_id, object_key, id)`, seleciona só
+campos quantitativos e acumula vetores por source/wave. Não usa o índice live
+derivado como referência da própria correção e não faz COUNT/SUM do inventário.
+O cursor privado não sai em status, diagnóstico ou SSE; não há cópia de objetos
+ou criação de índice de domínio na migração/requisição.
+
+O scanner enumera sources/waves originais, confere pertencimento e contextos,
+compara coeficientes/clocks contra o frame selado, estima cada wave a partir dos
+vetores originais e verifica partes/cabeçalho. Uma revisão persistida por escopo
+muda com os insumos financeiros, não com o simples enqueue de atualização do
+clock. Mutações relevantes invalidam a prova, mesmo se o produtor financeiro
+ficar desabilitado enquanto as quantidades continuam sendo mantidas. Atividade
+de objetos em outra source não invalida a source quieta. Pending/erro nunca
+aprova ou inicia chamadas AWS/OCI.
+
+A reserva mantém o documento conferido estável, pausando apenas novos frames
+financeiros; transferências e projeções operacionais continuam independentes.
+Durante manutenção o cursor fica parado e retoma depois da liberação. Erro ou
+cancelamento libera só essa reserva. Reconstrução integral e referência original
+não disputam o mesmo slot. O scratch conserva somente o último conjunto de
+vetores por escopo; é limpo em páginas na próxima solicitação e pelo GC de
+namespace, sem histórico por objeto.
+
+Procedimento conceitual abaixo, **não executar na VM sem combinar a janela**:
+
+```sh
+# Pré-requisitos: captura/coorte/baseline e produtor de custos já preparados.
+python3 scripts/console-read-models.py validate-panel --panel source-cost --scope-id 123 --confirm
+python3 scripts/console-read-models.py status
+# O tick normal do controller avança a prova; não é uma consulta da interface.
+# MATCH do mesmo documento pode ser promovido sem repetir o scanner.
+python3 scripts/console-read-models.py promote-panel --panel source-cost --scope-id 123 --confirm
+# Também é possível solicitar promoção desde o início: continua SCANNING e só
+# habilita o flag na transação em que a conferência inteira termina em MATCH.
+python3 scripts/console-read-models.py cancel-panel-validation --panel source-cost --scope-id 123 --confirm
+python3 scripts/console-read-models.py demote-panel --panel source-cost --scope-id 123 --confirm
+```
+
+Para `project-cost`, promover primeiro `project-summary` daquele projeto. A
+dependência é revalidada antes da habilitação; não se pode compor custo leve com
+um resumo operacional que voltaria a agregar objetos. A composição usa uma só
+sessão RR somente-leitura e mantém `cost_read_model` separado. Horários de
+cabeçalhos são normalizados para UTC. O corpo financeiro/SSE usa a versão de seu
+documento; o cabeçalho compartilhado usa a revisão Root aplicada, para não tirar
+o mínimo entre espaços de versões incompatíveis.
+
+O modo explícito `operational=true&include_costs=true` conserva os cards-base
+durante rollout sem calcular custos legados: ainda não promovidos são
+`PREPARING`, desabilitados são `DISABLED`, sem zero inventado. O cliente estrito
+sem `operational=true` recebe indisponibilidade. Documento promovido ausente ou
+corrompido continua 503, nunca fallback. A navegação mantém ambos os parâmetros,
+exibe a moeda do documento e atualiza só o projeto atingido pela publicação.
+Quando só a versão/data muda, o conteúdo visual idêntico não recria os cards:
+o foco e a identidade dos elementos são preservados. Alterações de valores,
+moeda, disponibilidade, projeto ou idioma continuam atualizando o conteúdo.
+Totais de waves já publicados não são mais apagados por um observer do DOM;
+totais desconhecidos continuam nulos/“—”.
+
+Schema 46 adiciona dois conjuntos vazios privados (checkpoint/revisão e vetores)
+e revisão nullable no job/documento existente. Relatórios antigos permanecem
+legíveis, mas revisão ausente não é presumida válida para promoção: precisam de
+nova publicação do produtor. GC V8 só traduz posições V7 conhecidas e inacabadas;
+políticas históricas, DONE e cursores desconhecidos não são reinterpretados.
+Não há backfill ou scanner automático no startup ou em GET.
+
+Fechamento local do schema 46: migração/GC **167/259,21s**, HTTP/CLI/UX/contratos
+**261/46,28s** e referência/leitura/comparação/reconstrução **103/1590,59s**.
+SQLite/PostgreSQL e Chromium real conforme o grupo, nenhum ignorado, quatro
+avisos FastAPI preexistentes por grupo com API. Regressão específica contra
+invalidação por status/cópia STANDARD: **2/35,62s**, 32 não selecionados.
+Não somar grupos sobrepostos nem usar esses resultados como regressão integral
+da revisão ou aceite operacional; VM e consumidores restantes continuam pendentes.
+
+### Contadores de histórico para relatórios — schema 47
+
+`console_report_statistics` acrescenta vetores numéricos pequenos ao ledger já
+capturado de segmentos, lotes e tentativas de restore. O mesmo replace do Root
+compensa a versão anterior; não cria outro histórico, worker, banco ou tabela
+de objetos. Conta segmentos vazios também e conserva bytes como inteiros,
+incluindo valores acima da precisão exata de IEEE-754. Chaves, manifesto, erro
+livre, Job ID e credenciais não entram nesses vetores.
+
+Segmentos/lotes têm source/wave próprios. Tentativas têm apenas wave_id:
+seus contadores pertencem à wave; um futuro relatório de source deve dobrar suas
+waves na construção paginada. Não é exposta uma soma de source baseada em um
+pai desnormalizado que poderia ficar antigo após uma mudança de pertencimento.
+
+A migração apenas reposiciona os três checkpoints de metadados, incluindo
+namespaces ativos/candidatos já existentes. O Root percorre seus ledgers em
+páginas e enfileira só identidades antigas para o replace ordinário. Não lê
+objetos, backlog ou histórico de domínio no startup; não reinicia o replay de
+objetos. Namespaces novos codificam os vetores já na captura normal. Até
+enumerar/aplicar as páginas, a consulta de contadores recusa disponibilidade.
+
+A leitura privada faz verificações limitadas de cobertura/namespace e um seek
+na célula derivada, sem COUNT/SUM ou leitura de domínio. Célula ausente após
+cobertura completa é zero conhecido; corpo vazio, corrompido, excessivo ou com
+contador inválido não vira zero. Um contador de domínio inválido é isolado em
+`invalid_objects`: impede apenas a leitura desse relatório, sem interromper
+a consolidação operacional saudável; reparar/remover o registro compensa a
+marca pela mesma transação.
+
+Esta etapa prepara os insumos; **não migra sozinha o endpoint wave report**.
+Cabeçalho, integridade exata, diagnóstico de evidências e históricos paginados
+ainda precisam ser integrados e comparados sem fallback pesado. Não promover
+um leitor de relatório nem declarar encerrado F4 a partir desses contadores.
+
+Fechamento local: **134 testes/593,40s** de contadores/Root/escopos/roteamento/
+barreira e **35/51,95s** de migrações, SQLite/PostgreSQL, sem ignorados. O grupo
+ampliado inclui o bootstrap de 100 mil objetos e dez leitores persistidos.
+Quatro avisos FastAPI preexistentes por grupo; não somar grupos sobrepostos
+nem confundir com regressão integral ou validação da VM.
+
+### Preparação do cabeçalho de relatório — vetor puro e captura v1
+
+`console_report_quantities` define seis coeficientes inteiros: objetos, bytes,
+objetos/bytes no predicado de archive do relatório, verificados por timestamp
+e falhos por erro não nulo. Conta todas as revisões, como o relatório atual.
+Verificado e falho são independentes, inclusive no mesmo objeto; não são
+inferidos do estado nem subtraídos um do outro. O predicado de archive usa
+as constantes existentes sem normalizar classe/status em Python, preservando
+a semântica SQL exata, inclusive classes legadas e zero bytes.
+
+A captura acrescenta `report_v=1` e, apenas se necessário, `report_error=true`
+ao pacote numérico já existente. O marcador distingue NULL de erro vazio, sem
+reter texto do erro, chave de objeto ou credencial. A auditoria continua com
+sua semântica anterior de erro truthy; não é reinterpretada por este contador.
+Colunas antigas ausentes não geram um marcador de completude fictício.
+
+Pacote sem versão reconhecida pede replay limitado da identidade; não entrega
+zero. O núcleo não faz SQL nem repara o pacote. A futura geração paginada será
+responsável por solicitar o replay normal sem cruzar um buraco não contabilizado,
+compensar mudanças concorrentes, publicar e coletar seus resultados. Essa
+geração não foi implementada nem habilitada por uma leitura HTTP neste passo
+de captura; sua implementação está descrita no schema 48 abaixo. A captura
+isolada não criou tabelas, revisão de schema, backfill automático ou migração
+do endpoint completo.
+
+Uma mudança apenas nesses marcadores privados usa roteamento `report`, sem
+invalidar navegação, inventário ou custos. Caso venha junto com uma mudança
+real, o roteamento original de transferência/auditoria/metadados é preservado.
+A futura publicação de relatório será inscrita pelo seu produtor, não pela
+reconstrução indiscriminada dos outros painéis.
+
+Núcleo/captura/roteamento/auditoria/contadores: **82/366,79s**; comparação e
+cutover por gerações: **100/322,26s**, SQLite/PostgreSQL, nenhum ignorado,
+quatro avisos FastAPI preexistentes por grupo. Inclui a prova de que replay
+apenas do marcador não republica navegação nem altera a versão das quantidades
+financeiras. São testes focados e sobrepostos, não a integral da revisão.
+
+### Geração limitada dos vetores de relatório — schema 48
+
+`console_report_vectors` mantém três tabelas privadas vazias na instalação:
+cabeçalho por namespace, gerações e células de coeficientes por source/wave.
+Não duplica objetos nem acrescenta worker. O produtor vem **desligado**, é
+independente da opção de custos e segue exatamente o cohort já capturado.
+
+Exemplos administrativos, para janela/piloto aprovado; não foram executados na
+VM e não promovem um leitor de relatório:
+
+```sh
+python3 scripts/console-read-models.py enable-report-vectors --confirm
+python3 scripts/console-read-models.py rebuild-report-vectors --confirm
+python3 scripts/console-read-models.py disable-report-vectors --confirm
+```
+
+As ações exigem baseline concluído, admissão de manutenção e bloqueio do Root.
+Não aceitam source/projeto/escopo alternativo; não trocam flags públicos nem
+retomam filas. Reconstruir exige produtor habilitado: não reverte um desligamento
+administrativo. Repetir enable preserva cursor e construção já em andamento.
+Disable retira as gerações numéricas para coleta; dados de negócio não são
+apagados. Reenable constrói outra geração após as mudanças feitas no intervalo.
+
+O bootstrap lê o ledger aplicado por PK em páginas. Inserções tardias abaixo
+do cursor, correções, exclusões e mudanças de pertencimento compensam a parte
+já contabilizada na mesma transação de aplicação/ack. Pacote antigo sem
+`report_v` é enfileirado pelo replay normal, em lote: o cursor não cruza o
+primeiro buraco e linhas posteriores conhecidas não são somadas antes da hora.
+Não é uma re-leitura integral do inventário de domínio, nem trabalho em GET ou
+startup. Migração cria somente as tabelas e move posições V8 conhecidas do GC
+para V9; conserva DONE/posições desconhecidas e controles/checksums antigos.
+
+Páginas, inspeções/replay, checkpoints, EOF, coleta e tentativas revertidas
+compartilham o orçamento Root. Há oportunidade reservada com limite 1, sem
+prender o replay de que a construção precisa. Trabalho privado não força a
+republicação de todos os projetos. Erro numérico/SQL invalida somente o vetor
+privado e entra em backoff; aplicação/ack saudáveis continuam. Erro da coleta
+tem estado separado e não invalida a geração ativa correta. Geração nova não
+é iniciada enquanto houver retirada pendente, limitando o acúmulo de versões.
+
+Política de archive e versão do núcleo são congeladas/assinadas por geração.
+A troca do ponteiro é atômica após EOF. Leitura usa um JOIN único de ponteiro,
+geração e célula, com corpo limitado, sem lacuna entre cabeça e GC físico.
+Namespace, cohort, cobertura, estado, hash, tipos e invariantes numéricos são
+verificados. Ausência de célula é zero apenas em geração completa; dados
+indisponíveis/incompatíveis nunca iniciam cálculo, escrita ou fallback.
+
+Reconstrução global copia apenas a intenção habilitada, não células, totais ou
+cursores. A candidata constrói seus próprios vetores; validação aguarda cobertura
+habilitada e a coleta por namespace remove somente os dados da candidata/retirada.
+Diagnóstico ADMIN mostra cabeçalhos e até três gerações, sem corpos de política,
+pacotes de objetos, chaves ou credenciais.
+
+Validação local do schema 48: migrações/coleta **171/445,47s**; CLI e regressão
+financeira administrativa **52/4,24s**; vetores ampliados **26/644,20s**;
+equidade sob tráfego contínuo **2/80,88s**; clone/reconstrução/descarte isolado
+e bloqueio de reenable implícito **4/141,16s**. Regressão ampliada Root,
+leitores, cobertura e cutover: **215/646,60s**, incluindo PostgreSQL com 100 mil
+objetos/dez leitores. Após o último ajuste do deadline, replay/equidade/prazo
+foram revalidados: **6/111,49s**. Nenhum ignorado e quatro avisos preexistentes
+por execução; grupos sobrepostos, não somar. O ajuste evita iniciar outro
+trabalho privado depois de o vetor consumir o prazo. São evidências locais,
+não regressão integral da revisão nem aceite da VM. XMLs locais:
+`/tmp/raijin-report-vectors-root-compatibility-48.xml` e
+`/tmp/raijin-report-vectors-final-budget-48.xml`.
+
+**O relatório completo ainda não foi migrado por esta unidade.** Não registrar
+um builder que chame o cálculo legado inteiro nem promover wave-report antes
+de fechar cabeçalho, diagnóstico de evidências e históricos paginados. Os
+consumidores existentes permanecem com seus contratos e ações preservados.
+
+### Troca explícita de geração — sobre schema 38
+
+- `start-rebuild`, `cancel-rebuild` e `promote-rebuild` são comandos CLI
+  administrativos, confirmados e admitidos pela mesma barreira de manutenção.
+  Não há troca automática nem endpoint que aceite escolher um namespace.
+  A reconstrução preserva exatamente o coorte de captura já configurado.
+- A promoção exige execução exata, schema/gerações compatíveis, prova READY de
+  todos os escopos, nenhuma prova pendente/erro/divergência, snapshots com
+  metadados válidos, heartbeat recente e ausência de falha corrente. Recheca
+  entradas/fatos/gerações/painéis/relógios sob o advisory lock; não confia apenas
+  no READY observado anteriormente. Erro histórico já recuperado é preservado,
+  mas não é tratado como falha corrente.
+- Ponteiro, revisão `max(ativa,candidata)+1`, retirada do slot privado, resultado
+  e checkpoint RETIRED são confirmados juntos. Inbox canônico e flags lógicos
+  não mudam; flags individuais de reversão também permanecem. Nenhuma tarefa,
+  lease, pausa, drenagem, restore AWS ou configuração de domínio é alterada.
+- Snapshot incompatível não é reaproveitado só porque o JSON está idêntico:
+  publicação repara revisão/contrato/geração inválidos. JSON antigo danificado
+  de painel temporal também não impede sua substituição válida.
+- Namespace anterior fica disponível por 300s por padrão (CLI aceita 60–86400s)
+  para requisições em andamento; depois o worker o coleta em páginas. Leitor RR
+  conserva sua visão MVCC mesmo após GC. Produtor RR antigo e commits posteriores
+  à checagem continuam no inbox estável, consumido pela nova geração.
+- O novo namespace registra importação limitada de seu histórico derivado:
+  até completá-la, expõe `STALE/TRANSFER_HISTORY_UPGRADE_PENDING`, nunca zeros
+  substitutos. Máximo histórico protegido, último inventário completo e flags
+  permanecem disponíveis. Não é uma nova varredura dos objetos.
+- Um RESYNC público é entregue após commit se houver leitores públicos
+  promovidos. Rollback/repetição não emite outra troca; flags exclusivamente
+  de segurança ADMIN não geram sinal no stream compartilhado. Após a troca,
+  reversão não é um flip ingênuo para o namespace antigo: usar flags explícitos
+  de leitor ou reconstrução futura; cancelamento só é permitido antes da troca.
+- Diagnóstico ADMIN/CLI mostra execução, provas e limpeza com amostras de até
+  vinte por estado e limites inferiores, sem COUNT, validação ou rebuild por GET.
+- Evidência inicial: **27/104,57s** para ponteiro/rollback/GC/barreira, depois
+  **41/125,79s** incluindo SSE, commits concorrentes, CLI e diagnóstico ADMIN.
+  Reparo/saúde: **34/76,19s**; comando bem-sucedido, ID errado, repetição, lock
+  ocupado e SSE anterior: **4/10,37s**. Grupos sobrepostos, nenhum ignorado,
+  PostgreSQL habilitado, quatro avisos existentes. Integração final:
+  **276/426,97s**, nenhum ignorado, incluindo comandos/captura/validação/limpeza,
+  reparos/flags/leitores/migrações. Nada foi executado na VM; isso não encerra o
+  plano inteiro nem substitui a regressão completa congelada da nova revisão.
+- Migração de cursor v38 referencia políticas históricas V1/V2 congeladas, não
+  a allowlist corrente de uma revisão futura. Adicionar tabelas na próxima
+  migração exige V3 e tradução explícita; não altera o significado de um upgrade
+  histórico. A confirmação de cancelamento continua sem apagar projeções: seu
+  único DELETE síncrono permitido é a liberação do token de manutenção.
+
+### Validação retomável da candidata — schema 38
+
+- Controle e fila de provas por execução/escopo, com paginação por PK. A
+  enumeração une duas páginas limitadas de snapshots usando a ordenação do
+  próprio banco; depois inclui flags promovidos mesmo sem snapshot publicado.
+  Não usa OFFSET crescente nem enumera inventário/backlog no startup ou GET.
+- Publicações, remoções e reassociações de snapshots invalidam a prova na mesma
+  transação, incluindo a chave antiga. Mudanças nos flags lógicos reiniciam a
+  enumeração. Rollback não deixa invalidação confirmada; outro namespace não
+  interfere. Versão de mutação impede declarar READY sobre prova concorrente
+  anterior. READY não é autorização suficiente para uma futura troca.
+- Os dois builders são comparados na mesma referência temporal. Normalização
+  só ignora o UUID interno de inventário em caminhos conhecidos e zeros de
+  mapas esparsos definidos. Inteiros/bytes continuam exatos, inclusive acima de
+  2^53; apenas ruído numérico limitado de campos float é tolerado. Ausência de
+  campo obrigatório, identidade, status, data ou contagem diferente não é aceita.
+- Comparação fundamental é pura: não observa/repara cabeças de inventário.
+  O executivo usa células/membros preservados e metadados, não toma o snapshot
+  antigo de source como referência: um JSON antigo danificado não impede
+  reconstruir corretamente seu substituto.
+  Painéis preservam a barreira contra leituras brutas e escritas no domínio.
+  Correspondência publica o resultado privado e a prova atomicamente, sem SSE.
+  Divergência/erro mantém a ativa e recebe recuo; diagnóstico só guarda código
+  sanitizado e hashes, não payloads de erro/credenciais. Política é versionada.
+- Captura/baseline, entradas, fatos/pertencimento, gerações, recuperação de
+  eventos, trabalhos de painel (inclusive em recuo futuro), relógios vencidos e
+  importação do histórico precisam estar resolvidos nos dois lados. Backlog
+  operacional de transferência não é esvaziado por essa validação.
+- O validador usa apenas sobra do mesmo lote/relógio/token/lock do consolidador,
+  uma comparação ou página por unidade. Manutenção e suspensão o congelam.
+  Escritores derivados abrem READ COMMITTED no PostgreSQL para observar metadados
+  novos após o lock; não alteram o Engine nem o isolamento dos produtores de
+  domínio. O adaptador SQLite inicia a transação externa explicitamente antes
+  de savepoints, evitando confirmação prematura no modo legado do pysqlite.
+- GC versão 2 remove provas em páginas antes do controle privado e mantém
+  somente o pequeno resultado com os vinte resultados de limpeza. Migração
+  reconhece posições v1 conhecidas; contratos/posições desconhecidos não são
+  reinterpretados. Nenhuma carga ou reconstrução é iniciada pela migração.
+- Na entrega inicial `e278fd7`, o validador ainda não tinha comando público de
+  troca. O protocolo CLI seguinte está descrito acima; promoção/aceite reais na
+  VM e leitores/relatórios restantes continuam pendentes.
+
+### Cancelamento, limpeza e flags lógicas — schema 37
+
+- Cancelamento identifica a execução exata e só registra intenção. O worker
+  interrompe o espelhamento e apaga dados privados em páginas, sob o mesmo
+  token/lock/orçamento. A geração ativa, os originais e seu processamento não
+  são cancelados. Espaço só é reutilizado após a limpeza terminar.
+- Lista explícita de tabelas derivadas, seleção de PKs por namespace e cursor
+  composto; não usa prefixo de nome nem DELETE/CASCADE de inventário inteiro.
+  Exclusão e checkpoint são atômicos. Erro SQL volta ao savepoint e recebe recuo,
+  sem desfazer trabalho ativo já aplicado. Manutenção/suspensão também param GC.
+- O checkpoint guarda o hash versionado da lista/ordem de tabelas e da política
+  de proteção canônica. Alterar esse contrato exige migração explícita do cursor;
+  o worker não reinterpreta um índice antigo sob uma lista nova.
+- Histórico/recibos de cópia nunca entram na lista de limpeza. Se o namespace
+  antigo for também o canônico, inbox, barreiras de pertencimento e flags de
+  leitura permanecem. Alvo ativo/alias/controle privado de outra execução são
+  recusados antes da exclusão. Retenção dos resultados de limpeza: vinte recentes.
+- Flags de promoção/reversão pertencem ao namespace lógico imutável, não à
+  geração física. Getter só lê; promoção/reversão continuam comandos validados,
+  sem alterações de autenticação ou decisões de transferência. `False` explícito
+  por entidade continua prevalecendo sobre `True` global.
+- A migração normaliza **uma vez** os flags efetivos de um namespace físico
+  experimental anterior, se existir, sem inventário/backlog. Reinstalar captura
+  ou migrar de novo não copia de volta flags antigos nem desfaz reversões.
+- Testes locais iniciais: **21/67,81s** de limpeza; **80/149,76s** com preparo/
+  migrações; **52/79,96s** de limpeza/flags/migrações, grupos sobrepostos e
+  revisões sucessivas. Seek PostgreSQL sobre 10 mil células derivadas + falha SQL:
+  **2/4,72s**, PK usada, sem Seq Scan/Sort/Aggregate. Nenhum ignorado, quatro
+  avisos existentes. Integração final ampliada é registrada separadamente.
+- Contratos finais após a proteção de versão da limpeza: **54/99,93s**, nenhum
+  ignorado, PostgreSQL habilitado; inclui os testes de flags/migração. Grupo
+  sobreposto aos anteriores, não somar.
+- Integração ampliada anterior ao fence adicional: **317/495,19s**, nenhum
+  ignorado, PostgreSQL habilitado, quatro avisos existentes. O grupo de 54 acima
+  cobre a alteração final do contrato do GC; regressão congelada completa segue
+  separada. Nenhuma operação na VM ou ativação de leitor por esta validação.
+- Esse estágio inicial ainda não tinha start/cutover público. As etapas de
+  validação e CLI seguintes estão acima; aceite operacional continua pendente.
+
+### Preparação durável da geração substituta — schema 36
+
+- A entrega inicial era uma primitiva interna, anterior ao protocolo CLI
+  descrito acima. A migração só cria controle/checkpoints vazios. Nem
+  abrir a console nem iniciar a API/worker solicita uma reconstrução.
+- A solicitação interna cria o controle privado e checkpoints sem ler objetos
+  ou backlog. Coorte congelado e membros do último inventário completo são
+  copiados por cursor, mesmo com discovery parcial ou objetos já removidos.
+  Totais são recalculados dos membros preservados, não de caches anteriores.
+- GC segura gerações aposentadas antes de enumerar as sources; depois mantém
+  apenas os pins necessários. Assim a limpeza não passa à frente da cópia.
+  Expansão do coorte/rebuild da source não atravessa uma substituição integral.
+- Antes do ack ativo, identidades aplicadas são espelhadas transacionalmente no
+  inbox da candidata. Duplicatas coalescem; falha/rollback não deixa só um lado
+  confirmado. Recibos transitórios não são duplicados: a evidência histórica
+  protegida do schema 35 desperta as sources correspondentes.
+- Ativa, preparação e candidata compartilham transação, advisory lock, token
+  de manutenção, lote e relógio de preparação. Atendimento reservado e ordem
+  rotativa evitam fome, inclusive com lote unitário e backlog contínuo. Não é
+  um segundo worker. SQL/flush ainda têm os limites atômicos documentados.
+- Falha da candidata ou de sua preparação volta ao savepoint privado e aplica recuo; trabalho ativo
+  já confirmado na unidade pode prosseguir. Diagnóstico contém só tipo/código,
+  nunca SQL, nomes de objetos ou credenciais. Mudança incompatível do schema
+  abandona a candidata, sem interromper o processamento ativo.
+- Etapas seguintes complementam cancelamento/GC, flags lógicas, validação e
+  troca explícita. Não interpretar a fundação isolada como aceite operacional.
+- Validação: **113/144,24s** de preparo/contexto/captura/evidência/migrações/
+  manutenção; depois **35/68,89s** com isolamento adicional de falhas no preparo,
+  **2/5,69s** com erros SQL reais recuperados por savepoint no PostgreSQL, e
+  **170/310,47s** de modelos/painéis/inventário/fila. Grupos sobrepostos e
+  revisões sucessivas; não somar. Nenhum ignorado, quatro avisos existentes.
+  A regressão integral da revisão atual é separada e não equivale ao aceite F5.
+
+### Evidência transacional de última cópia — schema 35
+
+- Com captura ativa, o produtor registra recibos independentes na mesma
+  transação da cópia concluída. Guardam somente IDs da source/objeto e data
+  conhecida: nenhuma chave de objeto, credencial ou mensagem. Não atualiza
+  contador compartilhado por source, evitando um hotspot entre cópias.
+- A captura também preserva a data anterior antes de limpá-la, substituí-la,
+  reassociar ou excluir o objeto. Assim um sucesso transitório não depende de
+  a imagem TRANSFERRED ainda existir quando o consumidor chegar. Adoção sem
+  evidência de cópia não inventa data. OFF continua sem captura por objeto.
+- A lane ativa dobra os máximos por source e remove os recibos consumidos na
+  mesma transação do ack. Rollback conserva o recibo e o inbox; IDs tardios
+  abaixo de um ID já consumido não são descartados. Recibos não viram ledger
+  ou fatos permanentes por transferência. Progresso/heartbeat não os multiplica.
+- `console_transfer_history` retém um inteiro Unix UTC por source. É evidência
+  histórica protegida, não cache descartável na reconstrução de geração.
+  Alterá-la desperta a source mesmo se o objeto já desapareceu. Serializadores
+  não podem escrevê-la; o candidato privado não dobra nem apaga recibos comuns.
+- Upgrade registra checkpoints para importar máximos já conhecidos do modelo
+  anterior. A importação é por páginas retomáveis no orçamento existente,
+  nunca por scan do inventário no startup/GET. Durante o preparo, preserva o
+  inventário completo e sinaliza `TRANSFER_HISTORY_UPGRADE_PENDING`/STALE.
+  Não recupera datas apagadas antes da captura sem evidência remanescente.
+- O histórico é por PK global da source neste banco lógico único; não ativa
+  multi-tenancy. GC futuro deve excluir essas tabelas de evidência da lista de
+  projeções descartáveis. Continua sem comando online de rebuild/cutover.
+- Validação local: contratos/captura/contexto/migração **74/78,28s**;
+  modelos/painéis/inventário/fila **170/275,01s**; recibos e corridas PostgreSQL
+  **51/86,96s**, com um ensaio 100 mil não selecionado; asserções finais de
+  limpeza/guard **8/11,52s**. Nenhum ignorado, quatro avisos FastAPI existentes.
+  Grupos sobrepostos, não somar. Regressão integral congelada de `9b80714`:
+  **1193/944,06s**, PostgreSQL/Chromium/100 mil habilitados, nenhum ignorado.
+  Não cobre a preparação do schema 36 posterior; nenhuma ativação na VM.
+
+### Outbox canônica e namespace substituível — schema 34
+
+- Produtores gravam sempre na identidade de captura original; a geração física
+  publicada pode ser outra. `capture_tenant_id` é inicializado uma vez e protegido
+  no próprio banco contra mudança/NULL acidental. Uma transação REPEATABLE READ
+  anterior à adição/preenchimento usa o tenant antigo como fallback, isto é,
+  o mesmo inbox estável. Não depende de o escritor enxergar o novo controle.
+- O consumidor ativo drena tanto o inbox canônico quanto sua fila interna;
+  candidato privado consome somente sua própria fila. Página limita linhas
+  travadas e reserva atendimento interno, inclusive quando cabe só uma entidade
+  por unidade. Identidade duplicada é compensada uma vez; ack apaga somente
+  entradas efetivamente selecionadas, nunca uma entrada homônima não travada.
+- Barreiras de pertencimento/inventário, recuperação de eventos, promoção,
+  diagnóstico e atraso enxergam ambos os namespaces. São seeks separados de
+  prefixo fixo; diagnóstico continua limitado, sem COUNT de histórico. Nenhuma
+  nova consulta ao inventário é introduzida no HTTP.
+- Upgrade acrescenta só um campo na tabela pequena de controle e reinstala
+  captura; preserva flags, versões e snapshots. Sem replay de objetos no startup,
+  sem índice novo sobre tabelas grandes, com timeouts de lock/SQL. Guard não é
+  recriado em instalações repetidas: DROP TRIGGER no controle bloquearia um
+  leitor antigo e inviabilizaria a atualização online.
+- Essa rota de captura/ack foi complementada no schema 36 acima com
+  encaminhamento antes do ack, pins/cópia e orçamento compartilhado. Ainda não
+  é uma API pronta: cancelamento/GC e promoção validada/atômica estão pendentes.
+- Validação posterior à correção do lock: **66 aprovados/106,21s**, nenhum
+  ignorado e um ensaio de 100 mil explicitamente não selecionado nessa repetição;
+  **43/34,79s** de contratos, migração e concorrência e **346/95,57s** de API,
+  operação/manutenção/tarifas. Grupos sobrepostos, não somar; quatro avisos
+  FastAPI preexistentes. A regressão integral congelada de `147272a` passou
+  depois em **1160/1105,68s**, PostgreSQL/Chromium/100 mil habilitados, nenhum
+  ignorado. Não cobre o schema 35 posterior.
+- A reprodução TRANSFERRED→DELETE antes do consumo revelou perda do timestamp
+  no schema 34. O journal transacional do schema 35 acima corrige esse caso;
+  não usar o max da imagem atual como substituto de evidência histórica.
+
+### Preparação da reconstrução integral: contexto privado
+
+- Primitiva de isolamento, **não um comando de reconstrução pronto**: contexto
+  padrão continua no controle ativo 1; contexto privado fixa controle 2, sem
+  valor vindo de requisição. Não cria segundo worker, candidato ou carga no
+  startup. A primitiva de contexto foi entregue sem migração no schema 33;
+  a separação da captura descrita acima é uma ampliação posterior/schema 34.
+- Candidato testado separadamente não altera controle/snapshot ativos, inclusive
+  em rollback. Seu erro é sanitizado e pertence ao próprio controle. Cohort em
+  cache é ligado à transação e ao contexto. Contexto não vaza por exceção/nesting,
+  thread ou tarefa assíncrona. Ambos os controles usam o mesmo lock global.
+- Publicação privada não chega a NOTIFY/SSE; alterações administrativas de
+  captura/promoção/suspensão são recusadas dentro desse contexto. Leitores
+  públicos não ganham seletor de tenant/slot.
+- **122 testes/127,72s** de modelos/escopo/painéis/integração e **9/6,79s** de
+  contexto, incluindo PostgreSQL; nenhum ignorado, grupos sobrepostos, quatro
+  avisos FastAPI preexistentes. Não é evidência do protocolo ainda pendente.
+- Schemas 34–36 acima acrescentam captura canônica, deltas antes do ack,
+  histórico retido e preparação retomável no orçamento compartilhado. Falta
+  cancelamento/GC e promoção atômica; não trocar tenant manualmente para simular
+  uma reconstrução concluída.
+
+### Inicialização progressiva e estabilidade da saúde
+
+- Removida a cadeia de wrappers de `loadHealth`: um coordenador dispara operações,
+  observabilidade, estado publicado pelo timer do host e painéis visíveis sem
+  dependência entre as respostas. O catálogo não bloqueia os cards. O bootstrap
+  começa somente depois de instalar todos os módulos; navegar na Queue não
+  consulta resumo/inventário de uma source oculta.
+- CPU/memória vêm da amostra do host; taxas/restores vêm do snapshot de operações.
+  Os seis cards e suas unidades/ajudas são preservados. Ausência, serviço com
+  estado desconhecido e amostra malformada não viram zero nem serviço parado.
+  Falha de um painel conserva os demais e a última informação válida, com aviso
+  inline único e recuo exponencial, sem repetir toast a cada polling.
+- Host é global, compartilhado entre projetos; domínio é isolado/cancelável por
+  projeto. Resposta tardia não troca o projeto visível. Mesmo payload não
+  reconstrói DOM; alterações de taxas não refazem saúde. Foco por identidade,
+  detalhes abertos e rolagem interna são preservados em atualizações legítimas.
+  Nenhum botão de cancelamento é focado por posição após outro job desaparecer.
+- Discovery mantém os nove campos, histórico, checkpoint/ETA, cancelamento e
+  foco no job escolhido, com rolagem inicial única. Cada painel tem seu próprio
+  leitor/recuo. Feed diário de tarefas/eventos usa leitores independentes, mas
+  seus filtros/índices no backend e a central de notificações ainda são frentes
+  separadas: `LIMIT` sozinho não comprova custo limitado.
+- Inventário completo de backups, retenção/headroom, datas e serviços continuam
+  disponíveis. Apenas a idade da mesma amostra não reconstrói esse inventário.
+- Confirmação de backup ausente conta duas amostras distintas do timer, não
+  chamadas de renderização. Releitura da mesma amostra não cria um falso alerta;
+  a primeira amostra de backup conhecido reinicia a confirmação. Rodapé continua
+  recebendo os sinais já carregados, independentemente de dispensar o aviso superior.
+- Evidência local final: **569 testes aprovados, nenhum ignorado, 85,03s**, incluindo
+  PostgreSQL/Chromium, contratos, autenticação e manutenção. Inclui smoke da
+  página completa, ordem real dos assets e catálogo mantido em voo.
+  Sintaxe dos vinte scripts inline e assets validada; quatro avisos FastAPI
+  preexistentes. Contratos estáticos antigos foram atualizados para conferir os
+  módulos externos; comportamento de cancelamento/isolamento é testado no browser.
+  Não representa aceite da VM nem conclusão dos demais leitores.
+
+### Central de notificações: histórico estável
+
+- O refresh não esvazia a lista: conserva conteúdo, foco no evento/ação e rolagem
+  enquanto lê a primeira página. Payload idêntico não recria os artigos. Evento
+  removido não transfere foco para outro evento na mesma posição.
+- Paginação manual de vinte eventos mantém as páginas anteriores, cursor e
+  capacidade de tentar novamente após falha. Background não volta à primeira
+  página quando o operador abriu mais histórico. Cursor repetido não duplica
+  eventos nem deixa o botão avançar indefinidamente.
+- Projeto, idioma, gravidade e período compõem o contexto. Troca de contexto
+  limpa os dados antigos e aborta a requisição anterior; resposta tardia é
+  descartada mesmo se ignorar o abort. Aba/painel oculto não consulta histórico;
+  ocultar a aba cancela a leitura em curso.
+- Requisições iguais são coalescidas; falha gera aviso inline único, conserva
+  dados e cursor, com backoff em background. Retry manual ignora esse backoff.
+  Resposta inválida não vira histórico vazio. Links de source/relatório e filtros
+  existentes permanecem. Mensagens e identidade de evento são escapadas.
+- Essa alteração é de ciclo de leitura/UX. O backend `/api/events` ainda exige
+  a revisão de índices/cursores da matriz; não afirmar que filtros crescentes
+  ficaram baratos somente por paginar vinte resultados.
+- Rodapé usa os sinais conhecidos sem aguardar o host; ausência inicial e
+  serviço em transição não viram comunicação perdida/serviço parado. Mantém
+  avisos reais de indisponibilidade e parada explicitamente observadas.
+- Validação final integrada: **582 aprovados, nenhum ignorado, 97,23s**,
+  PostgreSQL/Chromium habilitados e quatro avisos FastAPI preexistentes.
+  Inclui doze cenários reais da central e smoke do HTML completo; sintaxe dos
+  vinte scripts inline e assets aprovada. Não é aceite de produção.
+
+### Configuração de tarifas: GET sem escrita
+
+- `pricing_for_read` consulta a configuração por conexão. Se ainda não existe,
+  devolve os mesmos defaults validados do formulário/PUT em objeto transitório:
+  taxas desconhecidas continuam `null`, sem inserir linha, fazer flush/commit
+  ou inventar uma data `updated_at`. O GET desconhecido mantém 404.
+- A estimativa existente usa esse leitor para obter preços, evitando criar
+  configuração como efeito colateral. PUT conserva persistência, evento de
+  auditoria, referência, data real de alteração e conversão de unidades anterior.
+- Não confundir essa separação com a migração completa de custos: a estimativa
+  legada ainda enumera objetos, e seu produtor persistido/versionado permanece
+  pendente. Consulta de tarifas públicas já usa o cache local; os refreshes cloud
+  são comandos/processo interno, não trabalho introduzido por esse GET.
+- Validação local: **536 aprovados/52,25s** nos contratos operacionais, frontend,
+  tarifas e probe; **8/3,18s** de SQLite/PostgreSQL, com dois cenários de dez
+  leitores concorrentes em transações PostgreSQL `READ ONLY` (defaults e salvo).
+  Exatamente dois SELECTs por leitor, nenhum commit e nenhuma configuração
+  criada pelos GETs. Grupos sobrepostos; não somar. Quatro avisos FastAPI já existentes.
+
+### Indicadores privados de segurança — schema 33
+
+- Captura transacional por identidade de usuário, sessão, tentativa de login e
+  evento de auditoria. Coletor lê só colunas numéricas/temporais/enum necessárias
+  por PK. Token/hash de sessão, senha, username, origem e mensagem não entram
+  na contribuição. Chave de agrupamento de tentativas é novamente derivada
+  com tenant; não reutiliza o hash original no snapshot nem em labels.
+- Contadores de janelas inclusivas de 15 min e 60s saem por relógio próprio no
+  primeiro microssegundo posterior à igualdade; sessão expira na igualdade do
+  menor prazo idle/absoluto, como a autorização original. Revogação, exclusão,
+  mudança de identidade e alterações de usuário compensam o estado anterior.
+- Lockouts usam cruzamentos de limiar por grupo, não GROUP BY/HAVING em cada
+  acesso. Publicação mantém `max(hard_lockouts,soft_lockouts)` do contrato anterior,
+  não altera para soma/união. Builder lê somente duas células agregadas por PK,
+  sem enumerar todas as identidades. Grupos vazios e relógios vencidos são retirados.
+- O mesmo snapshot alimenta alertas ADMIN e os três indicadores de autenticação
+  do Prometheus. `/metrics` também expõe disponibilidade, referência Unix e idade
+  de cada família promovida; dados retidos não se apresentam como coleta atual.
+  Família não promovida não é descrita como modelo publicado nessas séries.
+- `bootstrap_required` combina o número persistido de administradores prontos
+  com configuração local barata da API. Não congela o ambiente do controller.
+  Middleware, throttling, CSRF, revogação e permissões continuam consultando o
+  estado autoritativo; telemetria antiga não concede acesso a sessão revogada.
+- Publicação privada não envia sequer sua cadência ao stream operacional comum.
+  O refresh ADMIN já existente relê o snapshot leve, com referência de versão/data
+  inline. Ausência é 503; não há recálculo por navegador nem fallback automático.
+- Instalação OFF/opt-in, com captura ALL exigida para promoção. Upgrade 32→33
+  instala apenas captura/checkpoints e mantém lock/statement timeout de 1s/3s;
+  não lê histórico de autenticação no startup. O backfill compartilha orçamento
+  da lane, é retomável e preserva cards já completos durante a expansão só de
+  segurança, sinalizando `CAPTURE_UPGRADE_PENDING` até concluir.
+- Guard do builder permite escrita só nas tabelas realmente derivadas, não em
+  qualquer nome iniciado por `console_`. Também proíbe ler histórico de autenticação
+  no serializer, para que uma dependência esquecida não restaure a varredura.
+- Histórico/detalhes de sessões e auditoria ADMIN ainda exigem revisão de
+  paginação/índices; esta entrega cobre indicadores, não esses leitores crescentes.
+- Validação: **396 aprovados/76,19s** de integração/contratos, **72/110,95s**
+  de leitores/HTTP/Chromium (inclui rollback e commit tardio PostgreSQL) e
+  **39/41,38s** de autenticação/configuração/shell. Nenhum ignorado; grupos
+  sobrepostos, não somar como contagem única. Quatro avisos FastAPI preexistentes.
+  Sintaxe dos vinte scripts inline/assets aprovada. Não é aceite de produção.
+
+### Observabilidade e risco de expiração — schema 32
+
+- O DTO global completo de `/api/observability` usa contribuições compensáveis
+  de tarefas, atividade e eventos; não consulta `objects`, fila, eventos ou
+  tarefas originais no GET promovido. Acrescenta somente o disco local vivo.
+  Captura ALL é obrigatória; não publica um zero global a partir de piloto parcial.
+- O forecast conserva os predicados anteriores: expiração bruta mesmo sem
+  pedido de restore, checkpoints somados e limitados por wave (não por objeto),
+  taxa fresca de todas as sources ativas e prioridade por menor expiração.
+  A propriedade do objeto não é presumida igual à da wave. Uma referência
+  esparsa por objeto elegível fornece o mínimo por índice, sem novo MIN de inventário.
+- Um clock derivado por wave acorda a faixa de risco de uma hora e a expiração;
+  outro marca o deadline de submissão estritamente ultrapassado. O clock de
+  forecast é entregue uma vez à outbox, atomicamente; rollback conserva ambos.
+  Nenhum navegador ou consulta periódica por objeto é necessário. Tarefa de
+  submissão READY/RUNNING, mesmo não sendo a mais recente, suprime deadline.
+- O builder usa o adaptador derivado; preflight e demais chamadas operacionais
+  continuam lendo estado autoritativo. Não altera política de restore/admissão,
+  não inicia jobs nem cancela/reenvia solicitações aceitas pela AWS.
+- Mudanças de pertencimento e reaplicação de recuperação de eventos preservam
+  o último snapshot completo com motivo STALE. Mais de 512 waves candidatas
+  recusa o novo painel, preservando o anterior; paginação/saturação permanece
+  uma pendência transversal, não uma restrição nova à execução das waves.
+- UI tem leitor global independente: versão publicada atualiza só seus cards,
+  com recuo/aviso único; mantém detalhes e foco e não limpa seus números por
+  troca de projeto. Somente valores visíveis mudam o DOM; a referência temporal
+  e a versão continuam no aviso de disponibilidade do painel.
+- Upgrade 31→32 reinicia só checkpoints dos codecs de objetos/waves e semeadura
+  de painéis. Reaplicação controlada pelo orçamento ocorre depois, fora do startup;
+  sem varredura ou alteração de dados operacionais na migração. Continua OFF/opt-in.
+- Cadeia de saúde inicial/manual, detalhes de evidências, autenticação de
+  `/metrics`, séries, custos e artefatos grandes continuam no plano integral.
+- Validação local: **74/187,54s** para painéis/upgrade/forecast final (dois casos
+  PostgreSQL), **311/48,14s** para contratos operacionais existentes, e grupo
+  anterior de UI/forecast **37/50,39s** com Chromium. Grupos sobrepostos,
+  nenhum teste ignorado nessas execuções. Dois scopes antigos de teste foram
+  ajustados para a família global e repetidos; rodada com falha não é verde.
+  Sintaxe dos vinte scripts inline/assets válida; quatro avisos FastAPI antigos.
+
+### Eventos recentes e recuperação — schema 31
+
+- A janela global de falhas/retries de 24h tem contribuição compensável por
+  evento, inclusive eventos sem source/wave. Categoria é enum fechado; o
+  coletor busca somente o prefixo necessário da mensagem por PK. O corpo não
+  vai para o ledger. Eventos irrelevantes recebem só o marcador de codec.
+- Recuperação segue a data da última tarefa aplicada por wave, com comparação
+  estrita posterior ao evento. READY/RUNNING/SUCCEEDED do mesmo polling não
+  reinscrevem o histórico. Commit de tarefa mais antiga não substitui a atual.
+- Mudança do corte cria `console_event_recovery_jobs`; inscrição de IDs recentes
+  e marcas `console_event_recovery_pending` compartilham transação/orçamento
+  com contribuições e ack. `EXISTS` indexado por wave, em páginas de até 256
+  candidatos, evita percorrer todos os seus eventos apenas para criar um job.
+- Reaplicação é por cursor e alterna waves pelo último atendimento, inclusive
+  com relógio congelado. Novo corte reinicia o cursor; exclusão, mudança e ack
+  compensam os valores anteriores. Expiração de 24h acorda a identidade original
+  do evento, não aliases de lookup nem tarefas operacionais.
+- O consumidor dependente não recebe totais intermediários: aguarda tarefas
+  conhecidas ainda não aplicadas, inscrições e acks. O protocolo de publicação
+  mantém o último snapshot com `EVENT_RECOVERY_PENDING`, sem backoff de erro;
+  último ack desperta só preparações concluídas e conserva recuo de erros reais.
+- Diagnóstico ADMIN/CLI contém amostras de até vinte jobs/eventos/cortes e uma
+  sentinela, não `COUNT` de histórico. Maintenance usa a mesma lane já cercada;
+  nenhum job cloud é cancelado ou reenviado por esses cálculos.
+- Upgrade 30→31 cria só tabelas derivadas vazias e reinicia checkpoint do codec
+  de eventos/semeadura. Não varre tarefas, eventos, inventário ou backlog no
+  startup. Captura continua OFF/opt-in. São os mesmos insumos consumidos pela
+  observabilidade do schema 32, sem criar outro consolidador.
+
+### Operações e atividade — schema 30
+
+- `/api/operations` tem snapshot global/projeto completo: totais de inventário
+  operacional (todas as revisões, como antes), tarefas atuais/históricas, taxas
+  fixas de 15s/300s, disponibilidade de restore, waves com lease e ocupação de
+  workers. Não substitui o inventário gerencial congelado do executivo.
+- Background lê células por source/wave, identidades esparsas de leases e
+  metadados pequenos. Propriedade da wave, do objeto e do projeto durável da
+  fila não são presumidas iguais. Instalação permanece OFF e promoção exige
+  captura ALL, pois o piloto restrito não garante os vínculos cruzados da fila.
+  Preload usa páginas de até 512 identidades, evitando uma ida ao banco para
+  cada source; onze sources vazias/parciais usam uma única consulta às células.
+- GET promovido lê o snapshot e acrescenta somente o envelope barato de disco
+  local e presença anônima (tabela pequena com limpeza no heartbeat). Esses
+  sinais vivos não pertencem à consolidação do inventário e são excluídos da
+  comparação do DTO de domínio; nenhum contador/timestamp de domínio é ignorado.
+  Os checks de disponibilidade fazem seeks limitados a um prazo derivado.
+- Ausência publicada é 503 sem fallback pesado; mudança estrutural mantém o
+  denominador anterior e avisa STALE. Mais de 512 waves com lease simultâneo
+  sinaliza saturação e mantém o último painel completo, não trunca totais.
+  Nenhum limite novo é aplicado à admissão ou execução das transferências.
+- Um heartbeat que não muda números conserva versão, ETag e referência temporal.
+  Expiração de janela ou amostra fresca atualiza os contadores sem navegador.
+  Upgrade 29→30 só reinicia a semeadura dos painéis, sem replay de objetos nem
+  consulta ao backlog no startup.
+- Publicação de operações relê somente cards; o timer do host tem leitura
+  independente e global, sem depender do projeto. Idade do mesmo snapshot não reconstrói o
+  DOM. Falha preserva os números com aviso único/recuo, sem toast recorrente.
+- A integração do schema 32 acrescenta o consumidor independente de observabilidade.
+  Inicialização/manual e renderização diária foram separadas posteriormente;
+  consultas do feed de tarefas/eventos continuam no escopo de revisão de índices.
+- Validação final focada: **331 aprovados, nenhum ignorado, 174,01s**, Chromium
+  e PostgreSQL habilitados; quatro avisos FastAPI preexistentes. Antes houve
+  duas expectativas novas incorretas (busca limitada de saúde e arredondamento
+  de Mbps) e uma ordem de chamadas SSE ajustada. Só a repetição concluída é
+  evidência verde. Sintaxe dos vinte scripts inline/assets aprovada.
+
+### Insumos temporais das métricas — schema 29
+
+- Contribuições por objeto mantêm contagem/bytes transferidos em 300s, bytes
+  de objetos pequenos concluídos em 15s, restores de arquivo em 300s, taxa de
+  amostra fresca em 120s e presença booleana de checkpoint multipart. Não
+  duplicam chaves de objetos, IDs de upload ou mensagens do provedor.
+- Janelas seguem os predicados anteriores, incluindo igualdade no corte e
+  evidência de transferência mesmo após mudança do estado do objeto. Bytes
+  são inteiros exatos; taxa não é convertida em bytes entregues. O filtro de
+  restore inclui os subtiers de Intelligent-Tiering e não inventa um pedido.
+- Cada objeto recente mantém só o próximo despertar temporal em índice
+  esparso. Expiração reinsere sua identidade original na outbox; compensação,
+  relógio seguinte e ack fazem parte da mesma transação. Nenhum navegador é
+  necessário para as janelas avançarem. Eventos antigos saem desse índice.
+- Células `activity` por source/wave e `activity-source:<id>` por wave conservam
+  os dois eixos de propriedade para leituras de taxa e operação. Revisões
+  históricas não são descartadas quando o contrato anterior também as contava.
+  Reassociação/exclusão compensa a célula anterior antes de contribuir na nova.
+- Upgrade 28→29 reinicia apenas o checkpoint do codec de objetos e a semeadura
+  dos painéis derivados, sob captura ativa. O ledger é percorrido por PK/lotes
+  e a atualização usa a outbox compartilhada; não há backfill no startup.
+  A base permanece OFF/opt-in e os leitores ainda não migrados de operações,
+  observabilidade e séries continuam pendentes, não liberados por esse codec.
+- Rodada ampliada local: **147 aprovados, nenhum ignorado, 235,69s**, PostgreSQL
+  e Chromium habilitados. Inclui compensação por propriedade/revisão, cortes
+  temporais exatos, ausência de scan no upgrade, orçamento compartilhado e
+  rollback de relógio/ack. Quatro avisos FastAPI preexistentes. A primeira
+  rodada teve 56/72,70s e está contida na ampliada, não é contagem adicional.
+
+### Alertas e tarefas atuais — schema 28
+
+- A tarefa de maior ID por wave, entre as contribuições aplicadas, determina a
+  falha atual. Alterar ou concluir um commit de tarefa mais antiga não substitui
+  essa identidade. Exclusão da tarefa mais nova recompõe a anterior por seek
+  indexado; waves concluídas/superseded não geram falha acionável.
+- Uma contribuição privada `task_heads` por wave mantém contadores de tarefas,
+  falhas atuais/repetidas, retries e leases vencidos. Não é tarefa operacional,
+  não entra na outbox e não armazena texto de erro. O proprietário vem da wave
+  aplicada; reassociá-la não exige reescrever todo o histórico de tarefas.
+- O ticker mantém o contrato anterior: sources arquivadas não contam; stall
+  conta leases associados ao objeto, não uma amostra limitada. `POLL_RESTORE`
+  continua sendo polling, não retry de falha pelo número de tentativas.
+- Prazos de lease e ausência de progresso agendam releitura limitada da
+  identidade original, mesmo sem navegador aberto. O predicado estrito de
+  vencimento não perde o despertar quando o relógio coincide com o prazo.
+  Aliases de lookup de tarefa não são donos de deadlines nem entidades de fila.
+- Upgrade 27→28 altera somente revisão e checkpoints pequenos, se a captura
+  estiver ativa. O codec das tarefas é reaplicado pelo ledger/outbox em lotes;
+  painéis são semeados novamente após essa preparação. Não há scan de tarefas,
+  inventário ou backlog no startup, nem ativação automática de leitores.
+- Publicação do ticker chama seu leitor diretamente, inclusive fora de Queue,
+  sem passar pelo throttle do fallback SSE nem recarregar saúde/seletores.
+  Esta entrega não encerra observabilidade, séries ou métricas de operações.
+- Evidência final focada: **109 aprovados, nenhum ignorado, 394,39s**, com
+  PostgreSQL efêmero, Chromium e cenário de 100 mil objetos; quatro avisos
+  FastAPI preexistentes. Contratos de interface/publicação também repetidos:
+  214 aprovados/12,05s (grupo sobreposto, não somar como casos únicos).
+
+### Atualizações independentes dos painéis
+
+- Publicação da fila não recarrega saúde, auditorias, seletores ou detalhes da
+  source. Cada hint mantém seu projeto/source: a coalescência não combina o
+  projeto de um evento com a source de outro. Até 256 hints distintos aguardam
+  flush; excesso pede ressincronização. Tráfego contínuo não adia o flush
+  indefinidamente.
+- Um leitor independente por painel/projeto evita requisições simultâneas,
+  cancela contexto anterior e descarta respostas atrasadas. Resposta idêntica
+  preserva DOM/foco/detalhes; mudanças mantêm auditorias abertas. Erros conservam
+  os dados, com um aviso inline e recuo entre 5s e 5min para tentativas de fundo.
+  Troca de projeto mostra preparação, não os números do projeto anterior.
+- Headers/publicações identificam leitores promovidos; eventos brutos não os
+  fazem ler antes de a consolidação publicar. Uma resposta legada bem-sucedida
+  retira essa supressão em rollback. Falha/304 e leitura de heads não simulam
+  rollback. Reconexão/retorno à aba relê mesmo os leitores promovidos, pois SSE
+  não reproduz hints perdidos.
+- A atualização core de saúde não invoca a cadeia inteira da fila. Status e
+  observabilidade ainda precisam migrar os seus cálculos; esta separação não
+  deve ser confundida com conclusão desses modelos. Inicialização/ações manuais
+  continuam carregando os painéis completos.
+- Contadores de operações em andamento avançam no navegador, sem requests por
+  segundo. CSV da source e modal executivo não provocam recarga do seletor em
+  resposta à publicação; o executivo mantém a versão explicitamente aberta.
+- Evidência local da revisão: **226 testes aprovados, nenhum ignorado, 21,28s**,
+  Chromium e contratos da interface/fila. Inclui reconexão, escopo, rollback,
+  fluxo contínuo, aviso único, preservação do detalhe e relógio sem fetch.
+  Sintaxe de 20 scripts inline/assets validada; regressão congelada ainda distinta.
+
+- `console_read_control`: tenant local estável, schema do contrato, geração,
+  versão, estado/heartbeat e erro sanitizado. Isto **não implementa multi-tenancy**
+  nem autorização distribuída; reserva a identidade para adaptação futura.
+- `console_read_changes`: outbox coalescida por tenant/tipo/entidade. Não usa
+  `MAX(id)` como watermark de mudanças. IDs podem concluir fora de ordem.
+- Triggers do adaptador PostgreSQL local capturam INSERT/UPDATE/DELETE na mesma
+  transação do domínio, incluindo mudanças diretas feitas pelos caminhos atuais.
+  Nunca gravam chaves de objetos, credenciais ou PAR na outbox.
+- Em OFF os triggers PostgreSQL ficam fisicamente desabilitados, sem consulta
+  por objeto. A ativação usa uma barreira breve nas tabelas e falha após 1s de
+  espera por lock; flags/checkpoints/triggers mudam atomicamente. Um escritor
+  REPEATABLE READ anterior não consegue ignorar a captura por enxergar flag OFF.
+- `console_read_contributions`: ledger compacto do último estado aplicado de
+  cada entidade. Compensa contribuição anterior antes de aplicar a nova.
+  Custos de armazenamento são O(objetos + itens da fila); medir espaço real
+  antes de ativar em dezenas de milhões de linhas.
+- `console_read_cells`: contadores por scope/source/wave, revisão atual/todas,
+  estado/classe e estado da fila. Inteiros exatos para contagens/bytes.
+- `console_read_source_history`: máximo conhecido do sucesso real de cópia,
+  em segundos Unix UTC; adoção sem evidência de cópia não inventa timestamp.
+- `console_read_bootstrap`: cursor de enumeração inicial por tabela, retomável.
+  Cada lote enumera chaves, alimenta a mesma outbox e limita backlog de bootstrap.
+  Escritas concorrentes passam pelo mesmo protocolo de contribuição/ack.
+- `console_read_snapshots`: payload serializável versionado e data de cálculo.
+  Projeto é publicado a partir de snapshots de source na mesma transação;
+  não há segunda agregação do inventário. Versões sem mudança não são regravadas.
+  O leitor recusa contrato desconhecido, geração diferente, revisão inválida ou
+  JSON incompatível: retorna indisponibilidade explícita, sem interpretar a
+  versão desconhecida nem cair no cálculo legado. Metadados públicos não incluem
+  uma idade variável a cada segundo, preservando a estabilidade do ETag.
+- `console_read_routes`: troca de leitor explícita por painel/escopo. Executivo,
+  catálogos, source-summary, project-summary sem custos e waves disponíveis opt-in. Um snapshot ausente após promoção
+  responde 503/Retry-After; não volta silenciosamente à consulta pesada antiga.
+- Cobertura OCI gerencial = TRANSFERRED + VERIFIED + PRESENT_IN_DESTINATION
+  dos membros da última geração completa, sem dupla soma de cópia e adoção.
+  A visão operacional atual continua separada. Percentual ponderado por bytes.
+  Objeto de 1 byte e totais acima de 2^53 permanecem exatos no servidor.
+- Disponibilidade separada da idade: heartbeat saudável e nenhuma mudança antiga
+  permitem manter AVAILABLE em snapshot sem mudanças há horas. Atraso global do
+  tenant acima de 15s, erro, suspensão ou heartbeat acima de 60s resultam em STALE;
+  o payload anterior continua disponível. Lag global é um limite conservador,
+  não medição de atraso individual da source.
+- Ausência de inventário é UNKNOWN/null, não zero. Zero conhecido é preservado.
+  Enquanto houver mudanças pendentes da source o snapshot marca PARTIAL.
+  **Decisão R01 aprovada em 02/12/2026:** preservar o último inventário completo
+  no gerencial e expor o parcial separadamente. O schema 21 adiciona esse
+  pertencimento; contrato de projeção 2, ainda opt-in e sem promoção na VM.
+
+## Último inventário completo e parcial separado
+
+`console_inventory_live` é um índice derivado por tenant/source/ID com payload
+compacto das revisões atuais. Não é uma nova fonte de verdade. O consolidador
+o mantém com a mesma outbox/ack do ledger. `console_inventory_bootstrap` permite
+preenchê-lo em lotes a partir de uma instalação schema 20 já habilitada. Ledgers
+antigos sem hash de identidade são atualizados por IDs pela outbox; não há uma
+varredura de objetos nem carga de dados na migração/startup.
+
+`console_inventory_heads` aponta para a geração ativa e para a candidata;
+`console_inventory_generations` persiste cursor e totais; `console_inventory_members`
+persiste pertencimento, bytes, tier, estado e hash de evidência da revisão.
+Nenhum nome de objeto, ETag, credencial ou PAR é copiado para esse pertencimento.
+O custo passa a incluir O(inventário atual + membros da geração ativa + candidata),
+além do ledger. **Medir armazenamento e interferência antes de ativar na VM.**
+
+Somente conclusão persistida (`DISCOVERED` com data de conclusão) e baseline
+escoado habilitam a publicação. Ela aguarda também as mudanças pendentes da
+source na outbox — não o esvaziamento do backlog de transferências. O candidato é enumerado por índice/cursor com
+limite de lote, sem `COUNT/SUM` de inventário. Alterações abaixo do cursor entram
+pela outbox. Na transação final, um share lock da source impede o início de outro
+discovery de cruzar a publicação; ponteiro, resumo da source e resumo do projeto
+mudam juntos. Cancelamento, falha e reinício nunca expõem metade do candidato.
+Um novo discovery invalida o candidato anterior, não o último inventário ativo.
+
+Durante rediscovery, bytes/tiers/pertencimento gerenciais permanecem congelados.
+Confirmações OCI continuam evoluindo **somente para a mesma identidade/hash**;
+uma nova revisão, mesmo com o mesmo tamanho, não confirma a anterior. Invalidação
+explícita do mesmo objeto/revisão remove sua cobertura. Exclusão/supersessão
+mantém a evidência previamente registrada do inventário congelado até a próxima
+conclusão; não é uma nova verificação cloud de existência no destino.
+Se a captura começar no meio de um discovery, sem geração completa previamente
+publicada, o gerencial será UNKNOWN/null até uma conclusão observada; não se
+reconstrói histórico inexistente a partir do parcial.
+
+O contrato da source preserva a visão operacional atual e acrescenta `managerial`
+e `partial_inventory`. O executivo usa apenas `managerial`; o parcial aparece
+separadamente na linha da source, sem alterar denominador/percentual. O CSV atual
+mantém seu formato, mas consome os mesmos valores gerenciais publicados.
+Gerações retiradas são limpas por IDs em lotes, sem DELETE/cascade do inventário
+inteiro. A retenção histórica de snapshots completos ainda pertence ao plano.
+
+## Navegação compartilhada — schema 22
+
+A migração instala também captura nos metadados de regiões AWS, scheduler de
+projeto e snapshots de recuperação de wave. Assim, mudanças nesses campos não
+dependem de outra alteração no inventário para invalidar o catálogo. Mantém OFF
+em instalação OFF e preserva captura ativa em instalação já habilitada. Esses
+triggers novos exigem a janela de DDL, mas não varrem nem alteram o inventário.
+
+As respostas públicas são serializadas no consolidador e publicadas em
+`console_read_snapshots` com scope `ui/<família>`. Os serializadores atuais
+continuam definindo campos/status/ações. A sessão de construção substitui suas
+consultas de inventário por células e fatos incrementais; uma guarda faz falhar
+qualquer ramo esquecido que tente ler `objects`/`transfer_queue_items` ou escrever
+domínio. Os comandos não entram nessa sessão: continuam validando o estado real.
+
+`console_read_facts` mantém ownership, estado e marcos UTC por entidade pertinente, com
+índices derivados para extremos e registros recentes. `console_read_facts_bootstrap`
+atualiza ledgers anteriores por páginas/IDs e pela mesma outbox; aguarda o ack
+da página antes de declarar a atualização concluída. Nenhuma dessas tabelas é
+preenchida na migração/startup. O custo é O(entidades capturadas), com índices
+adicionais: medir bytes/entidade, WAL e interferência no piloto antes da expansão.
+O índice temporal é esparso: objetos descobertos sem nenhum marco conhecido e
+fora de transferência não geram uma linha vazia; seus totais permanecem nas
+células. Upsert de fatos usa parâmetros em lote, sem recompilar milhares de
+binds individuais em cada unidade.
+Os índices parciais de timestamps só recebem entidades com o marco conhecido.
+
+`console_read_panel_jobs` coalesce invalidações, preservando a idade original e
+o recuo em erro. Uma unidade processa no máximo um painel elegível, além da
+outbox/geração dentro do teto compartilhado. A publicação fica em savepoint:
+uma falha preserva o snapshot anterior e aplica recuo de 5–300s, sem impedir o
+ack de outras mudanças. Persiste apenas classe do erro, nunca SQL, PAR ou texto
+da exceção. O diagnóstico ADMIN/CLI expõe amostras limitadas desses trabalhos.
+O teto de entidades não é um limite de quantidade de queries: um catálogo lê
+os metadados das sources/projetos. Ainda medir fan-out/tempo do catálogo antes
+de promover todo o tenant; o orçamento temporal continua suave.
+
+Extremos de restore/transferência vêm de seeks indexados, não de `MIN/MAX` no
+inventário. Expiração é revisitada em lotes, mesmo sem nova escrita do domínio.
+O leitor sinaliza `TIMING_LAG` se essa revisão estiver atrasada; `PANEL_LAG` ou
+`PANEL_BUILD_ERROR` preservam e identificam a resposta anterior. Relógio de
+referência é local ao contexto da construção/validação, sem mudar o relógio dos
+workers nem o prazo real de restore.
+
+Famílias administrativas disponíveis:
+
+| Família | `--scope-id` | Conteúdo |
+| --- | --- | --- |
+| `sources` | 0 | Catálogo completo, inclusive flags de rota/execução e pipelines |
+| `projects` | 0 | Catálogo completo, conclusão e scheduler |
+| `discovery-queue` | 0 ou ID do projeto | Fila completa compacta, checkpoints e histórico limitado |
+| `source-report` | ID da source | Relatório consolidado e o mesmo CSV manual, sem recontagem |
+| `deep-audits` | 0 ou ID do projeto | Progresso, falhas e evidências de auditorias, sem reler o inventário |
+| `active-operations` | 0 ou ID do projeto | Até vinte pesquisas e vinte tarefas RUNNING com o último evento pertinente |
+| `transfer-queue` | 0 ou ID do projeto | Fila rica, controles por escopo, restores e workers; exige captura ALL, não um cohort de sources |
+| `operations` | 0 ou ID do projeto | Cards de saúde/atividade completos; exige captura ALL |
+| `observability` | 0 | Falhas, deadlines e riscos globais; exige captura ALL |
+| `console-security` | 0 | Indicadores privados ADMIN/Prometheus; exige captura ALL, sem hints públicos |
+| `operational-alerts` | 0 | Avisos acionáveis globais |
+| `source-summary` | ID da source | Inventário operacional, classes, estados, discovery e alterações |
+| `project-summary` | ID do projeto | Métricas e conclusão, **sem custos** |
+| `waves` | ID da source | Lista completa de waves, totais, timing, calibração e permissões de ação |
+| `wave-cost` | ID da wave | DTO financeiro completo, versão dos insumos/quantidades e relógio de restauração aberta; source/projeto ainda pendentes |
+
+Nenhuma flag é habilitada na instalação. Para as três famílias por entidade,
+a promoção é isolada pelo ID; catálogos são globais e exigem validação de toda
+sua abrangência. Falta no snapshot habilitado é 503, nunca fallback pesado.
+Os cálculos de custo e a variante `include_costs=true` **não estão prontos**:
+sob flag `project-summary`, essa variante responde indisponibilidade explícita,
+não executa o cálculo antigo. Não promover esse painel em produção antes da
+conclusão da cobertura de variantes e da indicação visual de idade nos painéis.
+
+Somente em janela aprovada, exemplos de administração **não executados na VM**:
+
+```sh
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py validate-panel --panel waves --scope-id 123 --confirm
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py promote-panel --panel waves --scope-id 123 --confirm
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py demote-panel --panel waves --scope-id 123 --confirm
+```
+
+`validate-panel` compara com o serializador legado em snapshot consistente e na
+mesma referência temporal. É uma varredura administrativa deliberada (timeout
+por instrução 30s e sem paralelismo), nunca chamada por um GET. Não modifica o
+domínio nem recalcula a projeção. `promote-panel` exige comparação sem divergência,
+baseline/fatos prontos, nenhuma mudança pendente e painel sem trabalho/erro.
+`demote-panel` retira a flag, sem apagar snapshots/captura/backlog.
+
+## Processo e manutenção
+
+Uma lane em thread do `raikou-shin` usa conexão própria; não depende de sessão
+web e não cresce com a quantidade de consoles. Mantém os cinco componentes
+do protocolo de manutenção existentes. Cada unidade registra uma operação
+`console-consolidator` antes de escrever. Mesmo que o controller principal já
+tenha reconhecido HELD, essa operação ainda bloqueia quiescência. Em erro os
+dados/ack/checkpoint revertem juntos. Ao parar, a thread termina a unidade antes
+de reconhecer shutdown do processo. Logs/diagnóstico persistem apenas a classe
+da exceção, nunca SQL com parâmetros ou mensagem contendo segredos.
+
+## Runbook do piloto — executar somente em janela aprovada
+
+Nada abaixo foi executado na VM. Não substituir o procedimento de manutenção,
+backup, instalação e saúde do runtime. As migrações 20/21/22 são aditivas e instalam a
+fundação OFF; não inicia backfill no startup. Schema aditivo não implica custo
+de DDL nulo: programar janela sem escritores para instalar triggers.
+
+**Gate antes da VM:** `start-bootstrap` ainda enumera o tenant inteiro, não apenas
+o projeto informado na promoção. Escolher projeto pequeno na promoção **não**
+limita essa carga inicial. A escolha aprovada de piloto pequeno exige delimitar
+o bootstrap/pertencimento por escopo antes de executar a ativação em produção.
+Os comandos abaixo documentam a fundação local; não são autorização nem receita
+para iniciar uma carga global na VM.
+
+Dentro do container o diretório de trabalho deve ser o diretório da aplicação
+(Dockerfile: `/app`). Usar `PYTHONPATH=/app` para o script em `scripts/`.
+
+```sh
+# Diagnóstico leve; não aciona bootstrap.
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py status
+
+# Somente depois de R03: substituir 123 pelo PROJETO PEQUENO aprovado.
+# Ativa captura e enumeração desse coorte, sem promover painel.
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py start-bootstrap --project-id 123 --confirm
+
+# O controller consome automaticamente. tick é somente diagnóstico opcional.
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py tick --confirm
+
+# Unidade manual menor, dentro dos mesmos limites (não altera a configuração do worker).
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py tick --batch-size 50 --budget-seconds .5 --confirm
+
+# Suspende apenas consolidação; captura continua e backlog é preservado.
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py suspend --confirm
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py resume --confirm
+
+# Reconstrução específica: solicita trabalho, sem copiar/contar objetos no comando.
+# Somente inventário completo e baseline pronto. Preserva a geração ativa.
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py rebuild-source --source-id 123 --confirm
+
+# Cancela o candidato e pausa SÓ a construção gerencial dessa source.
+# Captura, transferências e cobertura dos membros ativos continuam independentes.
+# rebuild-source retira essa pausa e solicita outro candidato.
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py cancel-source-rebuild --source-id 123 --confirm
+```
+
+### Reconstrução integral do coorte já ativo
+
+Somente após combinar a janela R03/R04. Não promove leitores nem escolhe outro
+projeto; pressupõe captura/baseline já concluídos. O controller executa os lotes.
+Abrir `status` não inicia nem avança trabalho.
+
+```sh
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py start-rebuild --confirm
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py status
+```
+
+Copiar `generation_rebuild.job.execution_id` e aguardar `job.state=READY`,
+observando `validation_work`, erros e `blocked_reason`. Se o estado mudar, a
+promoção recusa de forma segura; não editar status ou apagar o inbox pelo SQL.
+Substituir o placeholder abaixo pelo ID exato, com 32 caracteres hexadecimais.
+
+```sh
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py promote-rebuild --execution-id ID_OBTIDO_NO_STATUS --confirm
+```
+
+Alternativa **antes de promover**, para desistir da candidata:
+
+```sh
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py cancel-rebuild --execution-id ID_OBTIDO_NO_STATUS --confirm
+```
+
+Cancelar só registra intenção; aguardar `CANCELLED` e limpeza DONE antes de
+solicitar outra execução. Após promover, aguardar `COLLECTING`→`SUCCEEDED`:
+o período de graça e a limpeza não desfazem o processamento ativo. Não reduzir
+a graça como tentativa de acelerar transferências. Manutenção suspende os
+comandos e o worker; encerrá-la não altera drenagens/pausas de domínio prévias.
+
+### Coorte do piloto — schema 24
+
+`start-bootstrap` aceita **um** `--project-id` ou `--source-id`. Congela os IDs
+das sources existentes desse escopo, até 1000, e não inscreve novas sources
+automaticamente. Sem filtro (ou com `--all`) continua sendo ativação global;
+**não usar esse modo no piloto pequeno**. O diagnóstico mostra `activation_scope`.
+Repetir a mesma ativação é idempotente; pedir outro coorte não redefine a carga.
+
+Os triggers usam IDs inteiros constantes na função ativada sob a barreira de
+escrita, não uma leitura de configuração que um escritor REPEATABLE READ antigo
+poderia não enxergar. Mudanças de ownership saindo/entrando do coorte são capturadas
+para compensar a contribuição anterior. Objetos e fila de outras sources não
+entram numa enumeração global filtrada: percorrem índices já existentes por
+`(source_id, object_key, id)` e `(wave_id, state, id)`, com checkpoints de chave/ID.
+Sem esses índices o comando recusa a ativação; não cria índice grande no startup.
+Metadados globais pequenos continuam compartilhados; isso não ativa outro tenant.
+O checkpoint guarda apenas a última chave/ID por coorte e tabela no mesmo banco
+protegido do inventário, não uma cópia de todas as chaves. Esse cursor não aparece
+no diagnóstico HTTP, nos avisos SSE ou nos erros sanitizados.
+
+Catálogos/filas globais e projetos sem cobertura integral não podem ser
+promovidos. Se uma source nova entrar num projeto já promovido e fora do coorte,
+o leitor recusa o agregado em vez de apresentá-la como zero ou cair no legado.
+Nenhum desses filtros muda a admissão ou os comandos reais de transferência.
+
+Expandir depois do aceite do piloto requer uma **nova janela/decisão operacional**:
+
+```sh
+# Não executar agora: apenas após aprovação explícita da expansão global.
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py expand-bootstrap --all --confirm
+```
+
+A expansão retoma enumeração em lotes, sem apagar ledger, geração gerencial ou
+evidências já aplicadas. Dados dos scopes previamente cobertos permanecem STALE
+durante BUILDING; scopes novos ficam indisponíveis até a carga estar completa.
+O código não autoriza executar carga/promoção na VM nem encerra os gates do plano.
+
+Escolher ID real de **projeto pequeno concluído**, conforme decisão do operador.
+ID/janela ainda não definidos; não executar os exemplos como receita automática. Após
+concluir BUILDING e escoar mudanças, a promoção faz comparação explícita com
+inventário em snapshot REPEATABLE READ (timeout 30s, sem paralelismo de gather).
+O comando recusa inventários parciais/desconhecidos, além de qualquer divergência.
+**Essa comparação é uma varredura administrativa deliberada**, nunca um GET.
+Usar projeto pequeno no primeiro ensaio. Não repetir sob carga sem planejar.
+
+```sh
+# Exemplo: substituir 123 pelo projeto aprovado. Não executar como receita automática.
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py promote-executive --project-id 123 --confirm
+
+# Rollback explícito desse leitor. Preserva captura, snapshots e domínio.
+# ATENÇÃO: o leitor antigo volta a poder fazer a consulta cara daquele painel.
+sudo podman exec -e PYTHONPATH=/app raijin-app python scripts/console-read-models.py demote-executive --project-id 123 --confirm
+```
+
+Em PREPARING: conferir OFF/BUILDING, checkpoints e erro, sem abrir mais consoles
+para "forçar" cálculo. Em STALE: verificar controller, manutenção, suspensão e
+consecutive_failures. Em erro repetido: preservar dados/outbox, coletar apenas
+diagnóstico sanitizado e corrigir antes de retomar. Não executar TRUNCATE,
+apagar outbox/ledger nem reiniciar bootstrap para zerar divergência.
+
+`status` e `GET /api/admin/console-read-models` usam o mesmo diagnóstico; a rota
+HTTP exige ADMIN e não cria carga nem trabalho. O status inclui códigos de
+motivo, idade do heartbeat, atraso global, checkpoints e flags de promoção.
+As pendências são uma amostra de no máximo 20 registros mais um sentinela:
+`count_lower_bound=21, more=true` significa **pelo menos 21**, nunca uma contagem
+exata do backlog. Checkpoints e flags também têm limites de resposta; a leitura
+não usa COUNT global, inventário ou chamadas cloud. A saúde global do consolidador
+não certifica que todo snapshot individual seja compatível; cada leitura valida
+seu contrato/geração e a promoção continua exigindo comparação explícita.
+
+Snapshot incompatível não é corrigido por uma atualização do navegador: verificar
+binário/versão/geração na janela administrativa e preservar a evidência antes de
+reconstruir. Não fazer downgrade de contrato alterando números diretamente no banco.
+
+Ack confirmado remove a entrada coalescida na mesma transação dos contadores e
+snapshots; não existe GC que apague pendências por idade. O ledger é a fronteira
+idempotente, não um journal imutável de eventos. A reconstrução gerencial por
+source preserva a geração ativa. Reconstrução integral dos demais modelos,
+reconciliação abrangente e retenção adicional ainda pertencem à continuação F1–F4.
+
+## Fila rica — continuidade schema 26
+
+O builder mantém o DTO anterior de `/api/transfer-queue`: restores e tentativa
+atual, tarefas, plano de próximas waves, prioridade, decisões, Raijus,
+reconciliação, reserva, stalled, autoscale, previsão e controles de drenagem.
+Compartilha o serializador anterior; não altera execução, admissão nem leases.
+
+`console_queue_positions` é um índice **derivado**, não uma segunda fila de
+trabalho. Guarda identidades, valores numéricos, estados e prazos; não guarda
+lease tokens, object keys, mensagens do provedor ou PAR. O próximo candidato
+faz um seek por wave elegível em prioridade/expiração/disponibilidade/ID. Os
+extremos fixam source/wave e estado em seeks individuais, evitando um sort de
+milhões de linhas. A migração cria índices apenas na tabela derivada vazia.
+
+Retries vencidos têm avanço limitado pelo mesmo orçamento do consolidador;
+`QUEUE_ELIGIBILITY_LAG` marca atraso. Prazos esparsos de dez minutos reavaliam
+transfers sem progresso sem depender de uma nova escrita ou do navegador. Se
+restore e stall vencerem para o mesmo objeto no lote, uma identidade coalescida
+evita a falha de ON CONFLICT do PostgreSQL. Não há polling por objeto na leitura.
+
+O estado/progresso vem do ledger aplicado. Somente nomes dos objetos e detalhes
+textuais do próximo item usam PKs previamente selecionadas, com lote máximo 512
+e allowlist de campos. O guard continua recusando scans, agregações e DML de
+domínio. Acima desse limite de detalhes ou de mil eventos de estado por wave,
+preserva o painel anterior com erro explícito; paginação/artefato do histórico e
+robustez de saturação ainda são pendências, não truncamento silencioso.
+
+Controles de projeto contam o `project_id` durável da fila, inclusive quando
+difere do projeto atual da source, como no contrato anterior. Por isso, promover
+`transfer-queue` exige captura **ALL**: o piloto congelado por source/projeto não
+captura todos os possíveis proprietários de controles. A expansão explícita
+continua exigindo janela; não foi executada na VM. Ownership source/wave
+inconsistente preserva o último painel com erro, sem inventar totais por projeto.
+
+Bootstrap/replay dos novos insumos é retomável após startup; a migração 26 não
+consulta objetos ou backlog para fazer backfill. Captura de decisões/amostras e
+controle persistido só invalida a projeção; o GET continua sem iniciar trabalho.
+
+## Completude dos denominadores — continuidade schema 27
+
+Uma wave recém-materializada não pode publicar seu total depois de aplicar
+somente a primeira página de objetos. `console_membership_pending` guarda
+identidades/source atual e anterior de mudanças de tamanho ou pertencimento a
+wave. Estado e bytes/taxa de progresso, isoladamente, não criam esse bloqueio;
+objetos ainda sem wave também não bloqueiam os painéis das waves existentes.
+
+O produtor grava a marca depois da outbox, na mesma transação. O consumidor
+remove a marca na transação de compensação/ack. Enquanto a source tiver marcas,
+os painéis de waves, relatório, auditoria e fila pertinentes mantêm o último
+snapshot. O leitor identifica STALE com `MEMBERSHIP_CHANGES_PENDING`; ausência
+continua sendo preparação, sem fallback nem totais artificiais. A source não
+congela por tempo indeterminado devido a atualizações simples de progresso.
+
+Preparação de membership não é erro de cálculo: recheck curto, sem backoff
+exponencial; o último ack acorda somente publicações que realmente ficaram
+liberadas. Backoff de erros reais é mantido. O status ADMIN/CLI acrescenta
+`membership_bootstrap` e amostra `structural_objects_pending`, limitada a vinte
+itens mais sentinela; não conta todo o backlog nem consulta objetos.
+
+Upgrade 26→27 cria somente tabelas/índices derivados vazios e atualiza o trigger
+de objetos com timeout de lock/SQL. Outbox anterior é enrolada por PK em páginas
+no consolidador; não há varredura de inventário no startup. Até essa fronteira
+estar preparada, o leitor registra `MEMBERSHIP_UPGRADE_PENDING`. Commits tardios
+e escritores REPEATABLE READ anteriores à instalação também deixam suas marcas.
+
+Validação focada atual: 144 casos/175,96s, depois 94 de leitores/migrações/130,29s;
+grupos sobrepostos, não somar. Upgrade/barreira/migrações: 22/17,08s. Diagnóstico
+limitado: 4/6,93s. PostgreSQL: 16 corridas/31,61s, duas provas adicionais de
+membership/commit tardio/6,11s e escritor antigo após instalação/4,04s. Uma
+primeira prova de publicação detectou que um recheck aguardava o relógio mesmo
+após o último ack; corrigido com o despertar seletivo, e três casos de preparação
+e backoff real passaram/11,08s. Ainda falta regressão congelada desta continuação.
+Rodada posterior conjunta: **255 aprovados/63,55s**, PostgreSQL/Chromium,
+com o ensaio de 100 mil separado dessa execução. Inclui a captura nova e o
+contrato visual existente; não somar aos grupos focados anteriores.
+
+## Evidências locais e limites
+
+Commit `56e0e4e` (schema 26), testado em worktree temporária congelada:
+**940 aprovados, nenhum ignorado, em 496,91s**. PostgreSQL, Chromium e ensaio de
+100 mil habilitados; quatro avisos FastAPI preexistentes. Cobre a fila rica
+entregue até essa revisão, não custos/séries/artefatos ainda pendentes.
+
+Continuação da navegação por projeto: a variante operacional reutiliza os
+snapshots de waves promovidos, mantém heads novos sem totais como desconhecidos
+e identifica sources ainda em preparação. Não reintroduz agregações nas sources
+sem flag. A tabela não some durante refresh/timeouts, resposta idêntica não
+reconstrói o DOM e erro repetido ocupa um único aviso inline. Validação conjunta:
+**257 testes/59,62s** com Chromium; contratos operacionais adicionais 5/2,90s.
+A primeira rodada teve uma asserção estática antiga sobre a posição do guard;
+foi corrigida e a suíte repetida integralmente. Não é aceite da VM.
+
+Regressão iniciada no checkpoint schema 25: **924 aprovados e um teste estático
+desatualizado falhou**, em 612,52s, PostgreSQL/Chromium/100 mil habilitados. O
+teste exigia fallback zero para métricas desconhecidas das waves; foi corrigido
+para o contrato testado em Chromium de mostrar `—`. Não registrar essa execução
+como suíte verde ou como evidência integral do schema 26 em desenvolvimento.
+
+Continuidade schema 26: 252 casos de frontend/fila/escopo/migrações aprovados em
+51,32s; 24 PostgreSQL/Chromium em 49,37s, sem o ensaio de 100 mil nessa rodada.
+Comparação adicional de upgrade 25→26 e expansão do cohort: 8 casos/33,69s.
+Ownership inconsistente: 1 caso/5,73s. As últimas revisões ainda exigem uma
+regressão integrada congelada. Nada disto libera atualização/ativação na VM.
+
+Validação focada posterior: 142 casos de modelos/navegação/fila/escopo/upgrade
+em 185,29s; 234 de frontend/fila/migrações em 30,08s. Os grupos se sobrepõem,
+não devem ser somados. O segundo inclui projeto inválido (0/negativo/ausente)
+recusado antes de ler a fila global. A consulta exata do candidato, compartilhada
+com o teste EXPLAIN, e coalescência dos prazos passaram em PostgreSQL (2/5,13s).
+
+Continuação schema 25: auditorias e operações usam o mesmo consolidador. Métricas
+de auditoria são versionadas para não subtrair de ledgers antigos contadores que
+nunca existiram. Fatos tipados separam tarefas VERIFY e eventos sem wave; marcos
+de conclusão vêm de seeks, não de MAX sobre histórico. Evento sem source é
+resolvido pela wave na consolidação, sem perder a captura de escritor antigo.
+Migração ativa apenas agenda replay por identidades/lotes; configuração ausente
+não é criada por um builder e preserva o painel anterior com erro explícito.
+Testes focados conjuntos: **155 aprovados/165,36s**, PostgreSQL/Chromium,
+um teste de escala separado dessa execução. Repetição no ambiente local atual:
+**133 SQLite/129,95s + 22 PostgreSQL/Chromium/38,30s**, sem escala nessa rodada;
+quatro avisos FastAPI preexistentes. Seletor de projetos: 1 caso isolado/4,63s.
+A primeira execução SQLite ficou em espera assíncrona no sandbox, foi
+interrompida e repetida integralmente fora dessa restrição; não conta como aprovada.
+Sintaxe dos 20 scripts inline e assets próprios aprovada.
+Habilitar o leitor publicado libera os totais das waves grandes, sem
+voltar a uma agregação legada; refresh preserva a tabela existente, e heads novos
+ainda sem snapshot aparecem com métricas desconhecidas, não zero. Casos focados
+de navegador/contrato dessa integração também estão nessa rodada. O seletor de
+projetos lê somente metadados, incluindo projetos recém-criados antes da próxima
+publicação. JSON não finito é recusado, nunca publicado como valor válido.
+A próxima regressão integrada deve incluir essas continuações. Ainda não é
+liberação da VM.
+
+Schema 24: **900 testes aprovados, nenhum ignorado, em 1233,41s**, com
+PostgreSQL/Chromium e o ensaio de 100 mil objetos habilitados. Quatro avisos
+FastAPI preexistentes. A guarda adicional de namespace do tenant passou em
+teste focado separado (1 aprovado/7,54s); não representa multi-tenancy ativada.
+A suíte focada de escopo/CLI/migrações teve 36 aprovados/23,79s antes dessa guarda.
+Esta evidência cobre o piloto delimitado e consumidores entregues até schema 24,
+não os painéis ainda em implementação, nem baseline/aceite da VM.
+
+Schema 23: captura de segmentos para extremos de payload e relatório consolidado
+da source/CSV opt-in, com compensação de correções e reservas vazias excluídas.
+Expansão ativa apenas agenda checkpoints; não executa backfill no startup.
+Publicações promovidas geram SSE apenas após commit, sem payload sensível e sem
+aviso duplicado para conteúdo idêntico. Leitores de lista expõem referência e
+versão por cabeçalho; a UI mostra uma linha inline por painel, sem sobreposição,
+requests de timer ou notificações repetidas. Troca de source/projeto remove a
+referência anterior, e respostas tardias de outro escopo não a recolocam.
+**70 testes conjuntos aprovados em 87,25s**, PostgreSQL/Chromium habilitados,
+um ensaio de 100 mil excluído dessa execução (evidência separada abaixo).
+Quatro avisos FastAPI preexistentes. Sintaxe dos 20 scripts inline e assets
+válida. Isto não encerra o plano nem libera atualização da VM.
+
+Schema 22, continuação da navegação: comparação integral de campos com o legado
+nos contratos de navegação, incluindo revisão histórica, restore, tarefas, alterações
+de discovery e rollback por escopo. Leitores habilitados não fazem escrita nem
+consultam inventário/backlog/histórico; ausência/incompatibilidade não retorna
+zero nem fallback. Verificadas também falha isolada, recuo, expiração sem nova
+escrita, remoção de marcos e atualização de ledgers/painéis anteriores em lotes.
+Regressão integrada dessa etapa: **866 aprovados, um teste de escala executado
+separadamente**, em 1196,28s, PostgreSQL/Chromium habilitados; quatro avisos
+FastAPI preexistentes. A proteção adicional de source removida passou nos dois
+casos focados. Na continuação, discovery mantém o contrato completo, checkpoint,
+ETA, isolamento de projeto e foco em job histórico; lê no máximo vinte entradas
+por source, sem carregar todo o histórico. A suíte dos painéis passou com
+**30 testes em 69,26s**, incluindo esses casos novos; não é outra execução da
+regressão completa. A fila de discovery usa snapshot global ou por projeto;
+um foco fora da janela é detalhe por PK com histórico indexado e limitado.
+O ensaio separado de 100 mil objetos passou em **154,51s para o teste inteiro**
+(fixture, construção e leitores), com dez leitores sem consulta ao inventário.
+Não mede uma geração gerencial completa de 100 mil objetos nem é baseline da VM.
+Na investigação de custo foram mantidos os timeouts: leitura/ack por IDs agrupados
+por tipo evita grande expressão de pares; upserts reutilizam SQL preparado e o
+índice temporal é esparso. Não comparar esse tempo total diretamente ao tempo
+isolado de bootstrap dos ensaios anteriores.
+
+Entrega schema 21/contrato 2: **842 testes aprovados, nenhum ignorado**, em
+497,56s, PostgreSQL/Chromium habilitados; quatro avisos FastAPI preexistentes.
+O ensaio de geração completa com 10.004 objetos preserva os quatro anteriores
+até publicar o conjunto inteiro, com limite compartilhado de 400 entidades por
+unidade (32,211s para o teste, incluindo fixture; não é p95).
+O ensaio de 100 mil objetos da fundação/índice live mediu 212,774s de bootstrap,
+8,7ms para um leitor e máximo de 73,7ms entre dez leitores. Esse ensaio **não**
+possui inventário gerencial completo, portanto não mede pertencimento congelado
+de 100 mil objetos. A construção ficou maior que o ensaio schema 20 abaixo
+(110,680s), com mais estado derivado; não é medição isolada de overhead.
+Nenhuma dessas medidas substitui baseline da VM/transferências ou libera R03.
+O PostgreSQL de teste foi descartado ao final, sem acessar produção.
+
+- Continuação da fundação (diagnóstico/orçamento/compatibilidade): **807
+  aprovados**, nenhum ignorado, 274,63s, PostgreSQL/Chromium habilitados; quatro
+  avisos FastAPI já existentes. Inclui RBAC do novo GET, leitura limitada sem
+  COUNT global, recusa de contrato/geração inválidos e estabilidade do ETag.
+- Suíte integrada final em 02/12/2026: **775 aprovados**, nenhum teste opcional
+  ignorado, 271,54s; PostgreSQL local e Chromium habilitados. Quatro avisos de
+  depreciação FastAPI já existentes. Verificador JavaScript: 20 scripts inline
+  e assets próprios com sintaxe válida. Isto comprova a fundação entregue,
+  não a conclusão dos leitores/gates ainda pendentes do plano.
+- SQLite/full-model: cópia, adoção, compensação, reassociação de projeto,
+  exclusão, invalidação de revisão, timestamps fora de ordem, rollback,
+  idempotência, precisão >2^53, manutenção e leitor sem fallback.
+- PostgreSQL 16 efêmero, loopback, schemas de teste isolados: commit tardio,
+  produtor bloqueado no ack, rollback de publicação, dois consumidores,
+  alterações durante bootstrap e ativação com escritores anteriores.
+- Ensaio sintético de 100.000 objetos: bootstrap **110,680s**, um leitor
+  **12,6ms**, maior latência entre dez leitores **102,8ms**. SQL capturado comprovou
+  somente tabelas de projeção e nenhuma escrita nos leitores. Uma execução
+  anterior mediu 132,543s/10,4ms/62,8ms; há variação de execução/cache. Não é
+  baseline da VM nem p95, e não mede
+  disputa com transferências/cloud. Não extrapolar linearmente para produção.
+- Chromium real: seis cards na mesma linha em 1920px, valores desconhecidos
+  distintos de zero, data/versão/STALE, download desabilitado sem totais e nomes
+  escapados contra injeção HTML. Fila rica/layout dos demais painéis não alterados.
+
+Continuação schema 27: regressão congelada de `cfd2a83` com **949 aprovados,
+nenhum ignorado, 710,48s**, PostgreSQL/Chromium/100 mil habilitados. Uma otimização
+posterior, sem alteração de schema, classifica apenas mudanças comprovadamente
+de progresso: cópia/heartbeat de lease invalida fila; auditoria invalida auditorias;
+campos desconhecidos e alterações de domínio continuam conservadores. Não
+regrava pertencimento nem high-water idêntico por atualização de bytes. Os 142
+testes focados passaram em 208,25s; roteamento SSE ainda é uma frente distinta.
+
+Roteamento independente e estabilidade de painéis, revisão congelada `4abe672`:
+**970 aprovados, nenhum ignorado, 823,80s**, PostgreSQL/Chromium/100 mil
+habilitados. Evidência separada da implementação de alertas do schema 28; não
+constitui aceite da VM ou conclusão das frentes restantes.
+
+Alertas operacionais, revisão congelada `2ff35aa`: **980 aprovados, nenhum
+ignorado, 885,78s**, PostgreSQL/Chromium/100 mil habilitados e quatro avisos
+FastAPI preexistentes. Não representa a suíte completa do schema 29/30 posterior.
+
+Operações/atividade, revisão congelada `5ef7cbc`: **1014 aprovados, nenhum
+ignorado, 821,09s**, PostgreSQL/Chromium/100 mil habilitados, quatro avisos
+FastAPI preexistentes. Evidência distinta dos eventos do schema 31 posterior.
+
+Eventos recentes, revisão congelada `6f1645b`: **1034 aprovados, nenhum ignorado,
+939,17s**, PostgreSQL/Chromium/100 mil habilitados e quatro avisos FastAPI
+preexistentes. Não é evidência da integração posterior de observabilidade/schema 32.
+
+Observabilidade, revisão congelada `75cbd0a`: **1066 aprovados, nenhum ignorado,
+809,20s**, PostgreSQL/Chromium/100 mil habilitados e quatro avisos FastAPI
+preexistentes. Essa execução não inclui os indicadores de segurança do schema 33.
+
+Segurança, revisão congelada `82a0794`: **1090 aprovados, nenhum ignorado,
+758,22s**, PostgreSQL/Chromium/100 mil habilitados, quatro avisos FastAPI
+preexistentes. Execução distinta da refatoração posterior da inicialização/UI.
+
+Inicialização/saúde, revisão congelada `0574aa4`: **1113 aprovados, nenhum
+ignorado, 825,22s**, PostgreSQL/Chromium/100 mil habilitados e quatro avisos
+FastAPI preexistentes. Não cobre a central de notificações de `8de0125` nem a
+separação de leitura de tarifas posterior.
+
+Notificações/tarifas, revisão congelada `27c3411`: **1134 aprovados, nenhum
+ignorado, 791,28s**, PostgreSQL/Chromium/100 mil habilitados; quatro avisos
+FastAPI preexistentes. Não inclui contexto privado de `b940708` nem schema 34.
+
+Captura canônica, revisão congelada `147272a`: **1160 aprovados, nenhum
+ignorado, 1105,68s**, PostgreSQL/Chromium/100 mil habilitados, quatro avisos
+FastAPI preexistentes. É anterior ao journal de cópias/schema 35.
+
+Evidência de cópias, revisão congelada `9b80714`: **1193 aprovados, nenhum
+ignorado, 944,06s**, PostgreSQL/Chromium/100 mil habilitados, quatro avisos
+FastAPI preexistentes. Não inclui a preparação da candidata/schema 36.
+
+Preparação/espelhamento, revisão congelada `c6b0c36`: **1230 aprovados, nenhum
+ignorado, 1042,53s**, PostgreSQL/Chromium/100 mil habilitados, quatro avisos
+FastAPI preexistentes. Não cobre cancelamento/GC/flags do schema 37 posterior.
+
+Cancelamento/flags, revisão congelada `112dcd5`: **1266 aprovados, nenhum
+ignorado, 1121,58s**, PostgreSQL/Chromium/100 mil habilitados e quatro avisos
+FastAPI preexistentes. Não é prova da validação/schema 38 posterior.
+
+Validação/schema 38, grupos locais focados: **36/62,16s** para comparação,
+invalidação, rollback, falha SQL real e seeds indexados (20 mil snapshots), e
+**16/17,01s** para upgrade/limpeza de provas. PostgreSQL habilitado, nenhum
+ignorado, quatro avisos existentes. Rodadas intermediárias que falharam não
+contam como verdes; regressão integrada final é registrada separadamente.
+
+Após retirar a dependência do snapshot antigo da source na comparação executiva:
+**37/80,69s**, nenhum ignorado, PostgreSQL habilitado e quatro avisos existentes.
+Repete/sobrepõe os 36 anteriores, não somar. O teste adicional usa JSON antigo
+danificado e verifica ausência de DML e de leitura do inventário/backlog bruto.
+Upgrade v37→v38 isolado: **1/3,17s**, preserva snapshots e cursor conhecido,
+metadados de validação vazios, captura OFF e nenhuma reconstrução iniciada.
+Integração ampliada: **260/546,42s**, nenhum ignorado, PostgreSQL/100 mil
+habilitados, quatro avisos existentes. Rodada iniciada antes da independência
+executiva final, coberta pelos 37 acima; grupos sobrepostos, não somar. A suíte
+completa dessa revisão está registrada abaixo, sem atribuí-la ao cutover
+posterior. Nenhum desses ensaios locais substitui o aceite operacional.
+
+Validação retomável, revisão congelada `e278fd7`: **1320 aprovados, nenhum
+ignorado, 1260,36s**, PostgreSQL/Chromium/100 mil habilitados, quatro avisos
+FastAPI existentes. Não cobre a troca explícita de geração/CLI posterior.
+
+Troca explícita/CLI, revisão congelada `6bc1a4d`: **1386 aprovados, nenhum
+ignorado, 1426,61s**, PostgreSQL/Chromium/100 mil habilitados e quatro avisos
+FastAPI existentes. Não cobre a extração posterior do núcleo de quantidades.
+
+Núcleo compartilhado de custos, revisão congelada `77bd1bc`: **1406 aprovados,
+nenhum ignorado, 1375,97s**, PostgreSQL/Chromium/100 mil habilitados e quatro
+avisos FastAPI existentes. Não cobre o produtor de quantidades/schema 39 posterior.
+
+Produtor durável, revisão congelada `a4e5d9b`: **1455 aprovados, nenhum ignorado,
+1560,25s**, PostgreSQL/Chromium/100 mil habilitados e quatro avisos existentes.
+Não inclui o adaptador de `703be4e` nem a captura de insumos/schema 40 posterior.
+
+Produtor de quantidades/schema 39: **113/171,26s** para custos/limpeza/migrações;
+**3/7,70s** para índices/upgrade final; **1/4,62s** para prefixo booleano dos
+índices; **2/8,87s** para reconstrução/cutover com custos habilitados. Nenhum
+ignorado, PostgreSQL local habilitado, quatro avisos existentes. Grupos
+sobrepostos/sucessivos, não somar nem chamar de suíte integral congelada. Os
+planos de execução usam 10 mil linhas derivadas/100 sources, sem forçar o planner;
+não comprovam latência ou interferência na VM de produção.
+
+Adaptador financeiro, integração local: **105/264,97s**, nenhum ignorado,
+PostgreSQL habilitado e quatro avisos existentes. Contratos completos de custo,
+ausência de consultas de inventário no construtor, namespace, preços fixos por
+publicação e painéis existentes. Não é regressão integral congelada nem prova
+de publicação/GETs de custo, ainda pendentes.
+Commit concorrente de part size em PostgreSQL READ COMMITTED: **1/17,54s**,
+nenhum ignorado, quatro avisos existentes. O construtor recusa a mistura sem
+publicar dados incorretos. Sintaxe JavaScript: vinte scripts/ativos validados.
+
+Captura/versões de insumos, integração inicial: **51/178,57s**, seguida de
+**74/247,92s** para metadados/corrupção/cobertura/upgrade/roteamento. Nenhum
+ignorado, PostgreSQL habilitado e quatro avisos existentes. Reforço separado
+de upgrade e ausência de fanout: **3/21,30s**. Grupos sobrepostos; não somar nem
+usar como prova de publicação HTTP, ainda pendente. A etapa final de roteamento
+sem consultas a sources, quantidades e cutover passou em **95/273,48s**.
+Replay de metadados/upgrade: **23/24,86s**; caches inválidos, incluindo JSON
+profundamente aninhado: **8/2,95s**. Nenhum ignorado, quatro avisos existentes;
+rodadas sucessivas/sobrepostas, não são uma suíte integral congelada combinada.
+
+Barreira de insumos aplicados: **37/254,23s**, nenhum ignorado, PostgreSQL
+habilitado e quatro avisos existentes. Preço novo fica pendente até ack; tráfego
+de objetos não bloqueia; formato antigo/diferente/JSON inválido não faz fallback.
+Seek de metadados com 10 mil itens de objetos na inbox: **1/13,51s**, EXPLAIN
+ANALYZE sem seqscan/sort/aggregate nem linhas descartadas por filtro. Rodada
+separada/sobreposta, não somar; não comprova a posterior publicação/rota HTTP de custo.
+
+Regressão integral congelada `0a11e1d`: **1496 aprovados, nenhum ignorado,
+1888,11s**, PostgreSQL/Chromium/100 mil habilitados, quatro avisos existentes.
+Não inclui a barreira posterior `b290854` nem a publicação/schema 41.
+
+Publicação/schema 41 em validação local: **125/401,79s** para leitores iniciais,
+limpeza e migrações; **7/256,75s** para cutover/retomada com tempo em movimento,
+backoff e índices. Reforços separados: **2/6,12s** upgrade do formato real antigo
+em SQLite/PostgreSQL, **4/49,71s** fanout/retirada do coorte e **2/40,65s** dez
+leitores PostgreSQL somente-leitura/SSE pós-commit. Índices com 10 mil registros,
+sem forçar o planner: **1/21,89s**, sem seqscan/sort ou descarte amplo por filtro.
+Chromium/contratos do frontend: **232/18,55s**; sintaxe dos vinte scripts inline
+e ativos válida. Fechamento financeiro/migrações: **66/590,28s**; consumidores
+centrais/validação/cutover: **150/266,04s**; painéis/promoção/custo opcional e
+configuração inválida/recuperação: **49/134,20s**. Contexto de source, fanout e
+reconstrução com relógio em movimento: **8/240,74s**. Grupos sucessivos e
+sobrepostos, não somar. A regressão integral congelada da revisão publicada
+ainda precisa ser registrada; esses números não são aceite ou medição da VM.
+
+Núcleo dos custos pais: **39/46,68s**, nenhum ignorado, PostgreSQL habilitado e
+quatro avisos existentes. Comparação independente com os contratos legados de
+source/projeto, com/sem tarifas; vazio/null/moedas, compensação, grandes inteiros,
+precisão e identidade de geração. Não cobre a futura persistência/leitor pai.
+
+Staging privado + núcleo: **95/104,73s**, seguido de fechamento de staging/índices
+**57/72,43s**, nenhum ignorado e quatro avisos existentes. Rollback de cursor,
+partes e ack; correções concorrentes/EOF; namespaces, suspensão, imutabilidade e
+recusa de corrupção. Seek PostgreSQL em 10 mil partes usa PK, sem forçar planner,
+sem sort/seqscan/agregação/descarte amplo. Grupos sobrepostos, não somar; não são
+prova da futura publicação/rota HTTP de source/projeto ou aceite na VM.
+
+A regressão integral congelada de `d53a5ee` terminou com **1 falha /1477
+aprovações em 2809,17s**, interrompida no primeiro erro: grupos lógicos de waves
+podem calcular estimativa antes de existir `RuntimeSettings`. O novo leitor
+recusava esse consumidor interno, que anteriormente utilizava defaults.
+Corrigido sem retornar ao INSERT/commit de leitura: os quatro defaults
+financeiros são obtidos do modelo em instância transitória. A API pública
+continua desabilitada (409) quando ainda não configurada. Suite de contratos
+operacionais, leitura de preços/defaults e componentes pais: **417/147,96s**,
+nenhum ignorado e quatro avisos existentes, incluindo PostgreSQL somente-leitura.
+A nova regressão integral da revisão congelada `56d6076` terminou com
+**1675/3010,72s**, nenhum ignorado, PostgreSQL/Chromium habilitados e quatro
+avisos existentes. Cobre a correção; não inclui o estimador extraído nem os
+schemas 42/43 posteriores. A execução anterior com falha continua registrada
+como falha. A regressão congelada de `873c86e` terminou com **1808/3145,18s**,
+nenhum ignorado, PostgreSQL/Chromium habilitados e quatro avisos existentes.
+Não inclui schemas 43/44 posteriores. Isso não é aceite ou baseline da VM.
+
+Estimador único de insumos explícitos: **510/261,89s** de contratos/integração,
+incluindo os **80** testes contra a fórmula histórica; **38/261,38s** de captura
+financeira e **49/673,11s** de publicação/modal Chromium. Nenhum ignorado,
+quatro avisos existentes por grupo. Não é uma nova política de preços.
+
+Frames/schema 42: fechamento **160/271,01s** para snapshots, limpeza e migrações,
+mais **103/141,16s** para captura canônica, quantidades e staging; nenhum
+ignorado, PostgreSQL habilitado, quatro avisos existentes por grupo. O ensaio
+com 20 mil vetores e 10 mil clocks confirma seeks naturais de PK/top-one, sem
+seqscan, sort, agregação ou descarte por filtro. READ ONLY, clocks posteriores
+à referência/recuo, falha após gravar cópias, troca de política e limpeza de
+namespace privado cobertos. Essa evidência não ativa o driver/leitor pai ainda
+pendente, não inclui baseline da VM e não substitui a regressão integral final.
+
+Política/pertencimento de waves/schema 43: **77/442,08s** para codec, cópias de
+metadados e quantidades, seguidos de **202/745,59s** para migrações/limpeza,
+assinaturas e adaptador financeiro; nenhum ignorado, quatro avisos existentes
+por grupo, PostgreSQL habilitado. Confirma commits tardios abaixo da fronteira,
+delete/reparent, rollback, READ ONLY, isolamento/GC e reprodução integral do DTO
+pré-mudança quando metadados e quantidades mudam juntos. Migração de layout real
+antigo preserva coeficientes selados e não repete replay já concluído ao reiniciar.
+No ensaio de 20 mil metadados, páginas não vazias usam índices de dono; EOF vazio
+pode usar seek de PK com zero linhas/descarte e footprint fixo de buffers. Sem
+forçar planner ou admitir seqscan/sort/agregação. A unidade ainda não implementa
+o contexto/driver/publicação/leitor HTTP pai nem substitui o aceite na VM.
+
+Produtor financeiro pai/schema 44: grupo inicial de driver/staging
+**100/732,14s**; compatibilidade/migrações/limpeza/quantidades/adaptador
+**206/481,49s**; concorrência e divisão de orçamento **10/152,15s**;
+leitura/provas/RR contra publicação e GC **9/144,64s**. Isolamento posterior de
+captura/reparentamento/tráfego **10/172,54s**; IDs tardios **2/34,00s**;
+retomada com exclusões ocorridas enquanto desligado **4/85,39s**.
+SQLite/PostgreSQL, nenhum ignorado, quatro avisos existentes por grupo.
+Grupos se sobrepõem, não somar; não substituem a regressão integral atualizada,
+as comparações financeiras no mesmo ponto e os gates operacionais. O produtor
+continua privado e explicitamente opt-in, sem ativar leitores de source/projeto.
+
+Pendências para encerrar o plano: inventário completo de índices/frequências,
+baseline representativo e aceite real da reconstrução por geração,
+restantes dos leitores da matriz, séries/custos pais/artefatos, publicação SSE após
+commit, regressão da fila completa e aceite R03–R05 na VM. A automação cron/PAR
+não começou; consome este produtor somente depois do gate do plano predecessor.

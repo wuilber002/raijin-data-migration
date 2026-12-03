@@ -1,0 +1,63 @@
+"""One bounded consolidator lane hosted by the existing controller process."""
+
+from dataclasses import dataclass
+import math
+import os
+from threading import Event, Thread
+
+from app import console_read_models
+
+
+@dataclass(frozen=True)
+class Budget:
+    batch_size: int = 200
+    budget_seconds: float = 2.0
+    idle_seconds: float = 5.0
+
+    def __post_init__(self):
+        if (isinstance(self.batch_size, bool) or not isinstance(self.batch_size, int)
+                or not 1 <= self.batch_size <= 1000
+                or not math.isfinite(self.budget_seconds) or not .01 <= self.budget_seconds <= 30
+                or not math.isfinite(self.idle_seconds) or not .25 <= self.idle_seconds <= 60):
+            raise ValueError("Invalid console read-model resource budget")
+
+    @classmethod
+    def from_environment(cls, environment=None):
+        values = os.environ if environment is None else environment
+        try:
+            return cls(batch_size=int(values.get("RAIJIN_CONSOLE_READ_BATCH_SIZE", "200")),
+                       budget_seconds=float(values.get("RAIJIN_CONSOLE_READ_BUDGET_SECONDS", "2")),
+                       idle_seconds=float(values.get("RAIJIN_CONSOLE_READ_IDLE_SECONDS", "5")))
+        except (ValueError, TypeError, OverflowError):
+            raise ValueError("Invalid console read-model resource budget") from None
+
+
+def start(engine, *, budget=None):
+    budget = Budget.from_environment() if budget is None else budget
+    if not isinstance(budget, Budget):
+        raise ValueError("Invalid console read-model resource budget")
+    stop = Event()
+
+    def loop():
+        delay = 1.0
+        while not stop.is_set():
+            try:
+                result = console_read_models.consume_if_enabled(
+                    engine, batch_size=budget.batch_size, budget_seconds=budget.budget_seconds)
+                delay = .25 if result.get("processed") or result.get("inventory_processed") else budget.idle_seconds
+            except Exception as error:
+                # SQL/URL/credentials must not appear in controller logs.
+                print(f"console consolidator transaction failed: {type(error).__name__}", flush=True)
+                delay = min(60.0, max(5.0, delay * 2))
+            stop.wait(delay)
+
+    thread = Thread(target=loop, name="console-consolidator", daemon=False)
+    thread.start()
+
+    def close():
+        stop.set()
+        # Never acknowledge controller shutdown while a writer still exists.
+        # Production SQL/lock timeouts bound statements; the unit is atomic.
+        thread.join()
+
+    return close

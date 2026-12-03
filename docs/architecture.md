@@ -116,8 +116,18 @@ Após essas duas atividades, retomar a implementação dos resumos persistidos:
   resumos, preservando a distinção entre cópia do Raijin e presença preexistente;
 - os comandos operacionais continuam validando o estado real no servidor.
 
-Este é o próximo trabalho de desempenho após a entrega gerencial e o teste de
-restore, antes de ampliar o uso de atualizações automáticas da console.
+Em 02/12/2026 o operador autorizou a implementação sequencial dos modelos e,
+depois do aceite, da automação de CSV. A fundação schema 20/21/22 está em validação:
+outbox transacional, contribuições incrementais, bootstrap explícito e snapshots
+versionados, **OFF por padrão**. A decisão aprovada mantém a última geração
+completa no gerencial e o parcial separado; pertencimento, hash de revisão,
+reconstrução e troca atômica estão no contrato de projeção 2. O piloto executivo/CSV exige promoção explícita
+por projeto. O schema 22 acrescenta fatos temporais esparsos, trabalhos isolados
+de publicação e leitores opt-in de projetos, sources, resumos e waves; custos,
+fila rica, status/séries e relatórios grandes ainda precisam ser migrados. A
+abrangência confirmada pelo operador é a ferramenta toda. Não considerar o plano
+concluído nem ativar carga na VM automaticamente. Ver
+[matriz, desenho e runbook](console-persisted-read-models.md).
 
 ## Manutenção persistente e atualização segura (protocolo 1)
 

@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Explicit local projection administration; no cloud calls or implicit rollout."""
+
+import argparse
+import json
+import sys
+
+from app import console_read_models as models
+from app import console_generation_rebuild as rebuild, console_generation_cleanup as cleanup
+from app import console_generation_cutover as cutover
+from app.main import engine
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("status", "start-bootstrap", "expand-bootstrap", "tick", "suspend", "resume",
+                                           "promote-executive", "demote-executive",
+                                           "rebuild-source", "cancel-source-rebuild",
+                                           "start-rebuild", "cancel-rebuild", "promote-rebuild",
+                                           "validate-panel", "promote-panel", "demote-panel", "cancel-panel-validation",
+                                           "enable-cost-documents", "disable-cost-documents",
+                                           'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors'))
+    parser.add_argument("--panel", choices=sorted(models.panels.READERS))
+    parser.add_argument("--scope-id", type=int)
+    parser.add_argument("--project-id", type=int)
+    parser.add_argument("--source-id", type=int)
+    parser.add_argument("--execution-id")
+    parser.add_argument("--grace-seconds", type=int)
+    parser.add_argument("--batch-size", type=int, default=200)
+    parser.add_argument("--budget-seconds", type=float, default=2.0)
+    parser.add_argument("--confirm", action="store_true")
+    parser.add_argument("--all", action="store_true", dest="all_sources")
+    options = parser.parse_args()
+    if options.action in {'enable-cost-documents', 'disable-cost-documents'} and (
+            any(value is not None for value in (options.project_id, options.source_id, options.scope_id,
+                options.panel, options.execution_id, options.grace_seconds)) or options.all_sources):
+        parser.error('Cost producer follows the existing capture cohort; scope options are not accepted')
+    if options.action in {'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors'} and (
+            any(value is not None for value in (options.project_id, options.source_id, options.scope_id,
+                options.panel, options.execution_id, options.grace_seconds)) or options.all_sources):
+        parser.error('Report producer follows the existing capture cohort; scope options are not accepted')
+    if options.action != "status" and not options.confirm:
+        parser.error("An administrative action requires --confirm (reference validation may scan inventory)")
+    generation_actions = {'start-rebuild', 'cancel-rebuild', 'promote-rebuild'}
+    if options.action in generation_actions:
+        if any(value is not None for value in (options.project_id, options.source_id, options.scope_id, options.panel)) or options.all_sources:
+            parser.error('Generation rebuild preserves the existing capture cohort; scope options are not accepted')
+        if options.action != 'start-rebuild':
+            import re
+            if not options.execution_id or re.fullmatch('[0-9a-f]{32}', options.execution_id) is None:
+                parser.error('An exact lowercase 32-character --execution-id is required')
+        elif options.execution_id is not None:
+            parser.error('start-rebuild allocates a new execution ID')
+    elif options.execution_id is not None:
+        parser.error('--execution-id is only accepted for cancel-rebuild or promote-rebuild')
+    if options.grace_seconds is not None and (options.action != 'promote-rebuild' or not 60 <= options.grace_seconds <= 86400):
+        parser.error('--grace-seconds is only accepted for promote-rebuild and must be 60..86400')
+    if options.all_sources and (options.action not in {"start-bootstrap", "expand-bootstrap"}
+                               or options.project_id is not None or options.source_id is not None):
+        parser.error("--all cannot be combined with a project/source or another action")
+    if options.action == "start-bootstrap":
+        if options.project_id is not None and options.source_id is not None:
+            parser.error("Choose --project-id OR --source-id, never both")
+        if any(value is not None and value <= 0 for value in (options.project_id, options.source_id)):
+            parser.error("Bootstrap scope IDs must be positive")
+    if options.action == "expand-bootstrap" and (not options.all_sources or options.project_id is not None or options.source_id is not None):
+        parser.error("Expansion requires --all and cannot select another project/source")
+    if options.action in {"validate-panel", "promote-panel", "demote-panel", 'cancel-panel-validation'}:
+        if options.project_id is not None or options.source_id is not None:
+            parser.error('Panel administration uses only --panel and --scope-id')
+        if options.panel is None or options.scope_id is None or options.scope_id < 0:
+            parser.error("--panel and non-negative --scope-id are required")
+        if not models.panels.valid_scope(options.panel, options.scope_id):
+            parser.error("Catalogs require scope-id 0; source/project panels require a positive ID")
+        if options.action == 'cancel-panel-validation' and options.panel not in models.panels.PARENT_FAMILIES:
+            parser.error('Only paged parent financial validations have a cancellable checkpoint')
+    if options.action in {"promote-executive", "demote-executive"} and (not options.project_id or options.project_id <= 0):
+        parser.error("A positive --project-id is required")
+    if options.action in {"rebuild-source", "cancel-source-rebuild"} and (not options.source_id or options.source_id <= 0):
+        parser.error("A positive --source-id is required")
+    if not 1 <= options.batch_size <= 1000 or not .01 <= options.budget_seconds <= 30:
+        parser.error("Budget requires batch-size 1..1000 and budget-seconds .01..30")
+    try:
+        if options.action == "start-bootstrap":
+            result = models.start_bootstrap(engine, project_id=options.project_id, source_id=options.source_id)
+        elif options.action == "expand-bootstrap":
+            result = models.expand_bootstrap(engine)
+        elif options.action == "tick":
+            result = models.consume(engine, batch_size=options.batch_size, budget_seconds=options.budget_seconds)
+        elif options.action == "promote-executive":
+            result = models.promote_executive(engine, options.project_id)
+        elif options.action == "demote-executive":
+            result = models.demote_executive(engine, options.project_id)
+        elif options.action in {"suspend", "resume"}:
+            result = models.suspend(engine, resume=options.action == "resume")
+        elif options.action in {"rebuild-source", "cancel-source-rebuild"}:
+            result = models.inventory.configure_rebuild(engine, options.source_id,
+                cancel=options.action == "cancel-source-rebuild")
+        elif options.action == 'start-rebuild':
+            result = rebuild.request(engine)
+        elif options.action == 'cancel-rebuild':
+            result = cleanup.cancel(engine, options.execution_id)
+        elif options.action == 'promote-rebuild':
+            result = cutover.promote(engine, options.execution_id,
+                grace_seconds=options.grace_seconds if options.grace_seconds is not None else cutover.DEFAULT_GRACE_SECONDS)
+        elif options.action in {"validate-panel", "promote-panel", "demote-panel"}:
+            result = models.panels.configure_reader(engine, options.panel, options.scope_id,
+                promote=options.action == "promote-panel", demote=options.action == "demote-panel")
+        elif options.action == 'cancel-panel-validation':
+            from app import console_cost_parent_reference as reference
+            result = reference.configure_reader(engine, options.panel, options.scope_id, cancel=True)
+        elif options.action in {'enable-cost-documents', 'disable-cost-documents'}:
+            result = models.cost_parents.configure_producer(engine, enabled=options.action == 'enable-cost-documents')
+        elif options.action in {'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors'}:
+            result = models.report_vectors.configure_producer(engine,
+                enabled=options.action != 'disable-report-vectors', rebuild=options.action == 'rebuild-report-vectors')
+        else:
+            with engine.connect() as connection:
+                result = models.status_report(connection)
+        print(json.dumps(result, default=str))
+        return 0
+    except models.ProjectionUnavailable as error:
+        print(str(error), file=sys.stderr)
+        return 2
+    except Exception as error:
+        print(f"Projection operation failed ({type(error).__name__}); no provider details exposed", file=sys.stderr)
+        return 3
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
