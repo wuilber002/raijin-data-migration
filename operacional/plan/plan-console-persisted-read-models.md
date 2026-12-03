@@ -465,8 +465,8 @@ Questões restantes / próxima revisão:
   em `2026-12-03T05:03:37Z`; próximo
   checkpoint em aproximadamente `54781` segundos acumulados. Tempo restante
   revisado comunicado: **12–20 horas de trabalho local, baixa confiança**,
-  sem incluir espera por janela/aceite da VM. Relatórios,
-  custos pais, exportações grandes e relatórios concentram a incerteza. Revisão
+  sem incluir espera por janela/aceite da VM. Custos pais, séries,
+  exportações grandes e relatórios concentram a incerteza. Revisão
   do prazo considera publicação coerente por partes e os consumidores ainda
   não migrados; não ocultar a revisão apenas para manter a previsão anterior.
   Evidência transitória de cópia, captura estável, preparo/espelhamento,
@@ -1573,3 +1573,34 @@ Hipótese técnica para a próxima etapa, ainda a implementar/testar:
   de custos pais: **417/147,96s**, nenhum ignorado, quatro avisos existentes.
   Regressão integral congelada da revisão corrigida ainda precisa ser executada;
   publicação do código não equivale à ferramenta toda pronta nem ao aceite da VM.
+
+### Continuação F4 — estimador financeiro único sobre insumos explícitos
+
+- Fórmula monetária extraída para `cost_estimator`, sem SQL, ORM, provedor ou
+  relógio. O adaptador existente continua escolhendo as quantidades e tarifas;
+  os futuros documentos pais poderão fornecer insumos congelados à mesma
+  fórmula. Não criar um segundo estimador para o caminho assíncrono.
+- Componentes, ordem, quantidades, tarifas ausentes, overrides, conversões
+  GB/GiB, arredondamentos e campos públicos são preservados. O whitelist de
+  tarifas passa a ser compartilhado também pela assinatura financeira.
+  Configuração explícita incompleta é recusada; defaults continuam sendo
+  responsabilidade do adaptador. O resultado não compartilha referências
+  mutáveis com os insumos congelados fornecidos pelo chamador.
+- Oráculo de teste independente conserva a fórmula anterior de `56d6076`,
+  inclusive conversões de unidades, sem importar o estimador novo. Comparação
+  integral de DTO, matriz de cenários e 160 vetores aleatórios grandes:
+  **80/0,30s**, nenhum ignorado. Não confundir a quantidade de testes com a
+  quantidade de vetores verificados dentro deles.
+- Integração de contratos operacionais, adaptador financeiro, staging e
+  defaults/tarifas: **510/261,89s**. Captura/assinaturas financeiras:
+  **38/261,38s**. Nenhum ignorado, quatro avisos preexistentes por grupo;
+  PostgreSQL habilitado. Os 80 testes puros estão incluídos no grupo de 510.
+  Publicação/modal Chromium: **49/673,11s**, nenhum ignorado, quatro avisos
+  existentes. Cobre leitor promovido somente-leitura, invalidação, backoff,
+  orçamento mínimo, clocks, rollback/cutover/GC e comportamento do modal.
+  Regressão integral congelada de `56d6076` ainda em execução; não inclui
+  esta extração posterior. Grupos focados não substituem a regressão integral
+  final nem a aceitação operacional.
+- Sem mudança de schema/ativação de leitores pais. O gate temporal descrito
+  acima permanece aberto: a extração da fórmula não resolve, por si só, o
+  congelamento consistente das quantidades durante um restore concorrente.

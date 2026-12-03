@@ -6975,15 +6975,17 @@ def test_wave_cost_estimator_documents_transparent_unit_assumptions():
     end = source.index("\n\ndef aws_connection_configuration", 0)
     if end < start:
         end = len(source)
-    estimator = source[start:end]
+    adapter = source[start:end]
+    estimator = Path('app/cost_estimator.py').read_text(encoding='utf-8')
+    assert 'cost_estimator.estimate_wave(' in adapter
     for component in ("S3 Batch Operations job", "AWS data transfer out to OCI", "Optional deep SHA-256 audit OCI reads"):
         assert component in estimator
-    assert "pricing.expected_restore_poll_cycles" in estimator
+    assert "pricing['expected_restore_poll_cycles']" in estimator
     assert "include_aws_transfer_out =" in estimator
     assert "include_oci_costs =" in estimator
-    assert '"total_completeness"' in estimator
+    assert 'total_completeness=' in estimator
     assert "never a promise" in estimator
-    assert '"observed_temporary_restore"' in estimator
+    assert 'observed_temporary_restore=' in estimator
     assert "observed_temp_gib_months" in estimator
 
 

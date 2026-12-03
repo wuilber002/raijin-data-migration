@@ -11,20 +11,14 @@ import hashlib
 import json
 import math
 
+from app.cost_estimator import RATE_FIELDS
+
 VERSION = 1
 KINDS = ('cost_pricing', 'global_aws_pricing')
 
-# These are exactly the unit rates consumed by the existing estimator. Kept
-# independent of app.main import-time initialization; a contract test compares
-# the list to the authoritative public pricing model.
-RATES = (
-    'aws_batch_job_usd', 'aws_batch_object_usd_per_1000', 'aws_s3_put_list_usd_per_1000',
-    'aws_s3_get_usd_per_1000', 'aws_glacier_bulk_retrieval_usd_per_gib',
-    'aws_glacier_standard_retrieval_usd_per_gib', 'aws_deep_archive_bulk_retrieval_usd_per_gib',
-    'aws_deep_archive_standard_retrieval_usd_per_gib', 'aws_transfer_out_usd_per_gib',
-    'aws_restore_temp_standard_usd_per_gib_month', 'oci_put_usd_per_10000',
-    'oci_get_usd_per_10000', 'oci_storage_usd_per_gib_month',
-)
+# Share the authoritative scalar whitelist without app.main's import-time
+# initialization. Capture signatures and pricing must not drift independently.
+RATES = RATE_FIELDS
 FIELDS = {
     'sources': ('name', 'aws_connection_id', 'aws_region'),
     'waves': ('source_id', 'restore_tier', 'restore_days'),
