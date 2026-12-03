@@ -70,7 +70,7 @@ def test_upgrade_requests_only_bounded_replay_then_moves_counts_without_duplicat
         statements.append(' '.join(sql.lower().split()))
     event.listen(value.engine, 'before_cursor_execute', record)
     try:
-        assert migrations.migrate(value.engine, main.Base.metadata) == 51
+        assert migrations.migrate(value.engine, main.Base.metadata) == migrations.PRODUCTION_SCHEMA_VERSION
     finally:
         event.remove(value.engine, 'before_cursor_execute', record)
     assert not any(re.search(r'\b(?:from|join)\s+(?:objects|restore_object_results|restore_attempts|waves|console_read_contributions|console_read_cells)\b',sql)
@@ -93,7 +93,7 @@ def test_upgrade_requests_only_bounded_replay_then_moves_counts_without_duplicat
         assert results.counts(connection, value.tenant, 1)['objects'] == 1
         assert old_counts(connection, value.tenant)+results.counts(connection, value.tenant, 1)['objects'] == 7
         checkpoint = dict(connection.execute(select(recovery.bootstrap)).mappings().one())
-    assert migrations.migrate(value.engine, main.Base.metadata) == 51
+    assert migrations.migrate(value.engine, main.Base.metadata) == migrations.PRODUCTION_SCHEMA_VERSION
     with value.engine.connect() as connection:
         assert dict(connection.execute(select(recovery.bootstrap)).mappings().one()) == checkpoint
     finish(value, size=2)

@@ -57,6 +57,7 @@ from app import console_report_vectors as report_vectors
 from app import console_batch_results as batch_results
 from app import console_batch_recovery as batch_recovery
 from app import console_batch_reasons as batch_reasons
+from app import console_batch_validation as batch_validation
 from app import console_batch_driver as batch_driver
 from app import console_batch_activation as batch_activation
 
@@ -273,6 +274,7 @@ def install(connection, *, entities=None):
     batch_activation.ensure_columns(connection)
     from app import console_generation_validation
     console_generation_validation.install(connection)
+    batch_validation.install(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
         "(id,tenant_id,capture_tenant_id,capture_enabled,baseline_complete,state,generation,version,updated_at,consecutive_failures) "

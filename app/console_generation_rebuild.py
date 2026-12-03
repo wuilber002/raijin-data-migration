@@ -74,6 +74,7 @@ def diagnostics(connection):
     from app import console_cost_parent_validation as financial
     return dict(job=dict(job), validation=dict(proof) if proof else None,
         validation_work=work, cleanup=dict(gc) if gc else None,
+        batch_comparison=rm.batch_validation.diagnostics(connection, job),
         financial_comparison=financial.diagnostics(connection, job['execution_id']))
 
 

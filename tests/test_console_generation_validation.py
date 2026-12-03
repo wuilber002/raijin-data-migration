@@ -247,7 +247,7 @@ def test_failed_comparison_retries_without_promoting_or_losing_published_data(db
         single_comparison(connection, job)
     stamp = rm.now()
     monkeypatch.setattr(rm, 'now', lambda: stamp)
-    monkeypatch.setattr(validation, 'blocked', lambda *_: None)
+    monkeypatch.setattr(validation, 'blocked', lambda *_, **_options: None)
     def build(_connection, current, *_args):
         if current['tenant_id'] == job['candidate_tenant']:
             if failure == 'builder-error':
@@ -293,7 +293,7 @@ def test_comparison_publication_and_proof_roll_back_as_one_unit(db, monkeypatch)
         single_comparison(connection, job)
         before = connection.scalar(select(validation.control.c.mutation_version))
         private_version = connection.scalar(select(rm.control.c.version).where(rm.control.c.id == 2))
-    monkeypatch.setattr(validation, 'blocked', lambda *_: None)
+    monkeypatch.setattr(validation, 'blocked', lambda *_, **_options: None)
     monkeypatch.setattr(validation, 'fresh', lambda *_: {'totals': {'objects': 1}})
     with pytest.raises(RuntimeError, match='outer transaction fault'):
         with rm.projection_transaction(db) as connection:
@@ -315,7 +315,7 @@ def test_pending_invalidation_is_not_hidden_by_clock_drift(db, monkeypatch):
         single_comparison(connection, job)
         connection.execute(update(validation.checks).values(retry_at=stamp+timedelta(days=1)))
     monkeypatch.setattr(rm, 'now', lambda: stamp)
-    monkeypatch.setattr(validation, 'blocked', lambda *_: None)
+    monkeypatch.setattr(validation, 'blocked', lambda *_, **_options: None)
     monkeypatch.setattr(validation, 'fresh', lambda *_: None)
     with db.begin() as connection:
         assert validation.advance(connection, job, 1) == 1
@@ -359,7 +359,7 @@ def test_postgres_validation_sql_error_does_not_abort_active_transaction(postgre
     job = rebuild.request(postgres)
     with postgres.begin() as connection:
         single_comparison(connection, job)
-    monkeypatch.setattr(validation, 'blocked', lambda *_: None)
+    monkeypatch.setattr(validation, 'blocked', lambda *_, **_options: None)
     def fail(connection, current, *_args):
         if current['tenant_id'] == job['candidate_tenant']:
             connection.execute(text('SELECT 1/0'))

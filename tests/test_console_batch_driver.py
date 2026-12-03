@@ -239,7 +239,7 @@ def test_clone_intent_and_mirror_preserve_private_namespace_and_block_unproven_p
         rows = [dict(tenant_id=value.tenant, entity_type=kind, entity_id=100,
             queued_at=stamp, changed_at=stamp, source_id=1, previous_source_id=None) for kind in driver.KINDS]
         assert rebuild.mirror(connection, active, rows, [(r['entity_type'],100) for r in rows]) == len(driver.KINDS)
-        assert validation.blocked(connection, stamp) == 'ACTIVE_BATCH_COMPARISON_PENDING'
+        assert validation.blocked(connection, stamp) == 'ACTIVE_BATCH_CAPTURE_PENDING'
         with context.candidate():
             private = rm.state(connection)
             assert driver.checkpoint(connection, private)['cursor_id'] == 0

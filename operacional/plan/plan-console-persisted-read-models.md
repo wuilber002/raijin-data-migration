@@ -2596,3 +2596,35 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   Quatro avisos FastAPI preexistentes; não é regressão completa, comparação
   entre gerações nem aceite F5. Próxima unidade permanece comparação Batch
   exata e retomável, antes da composição integral e dos outros leitores.
+
+### Continuação F4 — comparação Batch exata e invalidação (schema 52)
+
+- Baseline finita por duas páginas de PK, ordenação no banco, contadores por
+  tentativa numérica e motivos por hash completo; teto/checkpoint por família.
+  Valores comparados integralmente, incluindo política/amostras/primeiro ID,
+  sem substituir equivalência por somas/hashes globais. Limites no SQL/JSON.
+- Chaves alteradas retidas transacionalmente por triggers derivados; OLD/NEW,
+  exclusão, alterações abaixo da fronteira e após EOF retiram READY. Upsert
+  inalterado e transação revertida não invalidam. Dirty ack com row lock impede
+  perder uma notificação concorrente. Backoff conserva falha; mudança acorda.
+- Turnos independentes entre baseline/dirty e comparação genérica evitam
+  starvation; comparação financeira congelada preservada. Gate de promoção
+  exige intenção/captura física/recuperação das duas gerações e prova completa.
+  Remoção de trigger seguida de reinstall solicita RESEED admitido no Root;
+  não aceita prova anterior à lacuna, não reativa captura implicitamente.
+- Migração só metadados; GC V11 acrescenta duas tabelas privadas, congela V10
+  e traduz somente checkpoints vivos conhecidos. Cancelamento/rollback
+  preservam ativa, dados aplicados e controle físico global.
+- Comparação/lifecycle: **76 aprovados/248,42s**,
+  `/tmp/raijin-batch-validation-lifecycle-postgres.xml` (anterior à adição do
+  diagnóstico e dos testes seguintes). Escala/diagnóstico/concorrência:
+  **4 aprovados, 2 ignorados/16,42s**,
+  `/tmp/raijin-batch-validation-scale-race.xml`. Planos naturais READ ONLY,
+  40 mil células/10 mil motivos/10 mil retries: scans indexados até 21 linhas,
+  menos de 180 blocos. Corrida observa lock real, não depende de sleep como
+  prova de concorrência. Grupos sobrepostos não devem ser somados.
+- Root real coberto da reconstrução ao cutover e aplicação posterior de novo
+  resultado canônico; corrupção da candidata impede promoção até reparo.
+  Nenhum novo leitor público fechado ainda: composição integral/paginação do
+  relatório, demais consumidores, artefatos, escala geral/UX e F5 pendentes.
+  Trabalho permanece exclusivamente na feature; nenhuma VM/cloud modificada.

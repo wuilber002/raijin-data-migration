@@ -213,20 +213,20 @@ def matches(left, right, key=''):
     return left == right
 
 
-def blocked(connection, at):
+def blocked(connection, at, *, batch_comparison=True):
     """Existence/index seeks only. Pending/error panels include future backoff."""
     from contextlib import nullcontext
     from app import console_generation_context as context, console_read_models as rm
+    job = rm.generation_rebuild.current(connection)
+    if job:
+        reason = rm.batch_validation.fence(connection, job, comparison=batch_comparison)
+        if reason:
+            return reason
     for private in (False, True):
         with context.candidate() if private else nullcontext():
             current = rm.state(connection)
             tenant = current['tenant_id']
             prefix = 'CANDIDATE_' if private else 'ACTIVE_'
-            if rm.batch_driver.checkpoint(connection, current) is not None:
-                # Recovery completion alone cannot prove the private Batch
-                # counters/reasons equal the other generation. Keep this
-                # staged producer out of promotion until comparison is wired.
-                return prefix+'BATCH_COMPARISON_PENDING'
             if not current['capture_enabled'] or current['state'] != 'SHADOW' or not current['baseline_complete']:
                 return prefix+'BASELINE_PENDING'
             if rm.capture_namespace.pending(connection, tenant):
@@ -281,9 +281,22 @@ def advance(connection, job, limit):
             _financial_result(connection, job, pair, stamp)
             return max(1, used)
         return used
+    # A reserved validation turn advances Batch even with ongoing producer
+    # traffic. Its equality proof is invalidated per key, not globally reset.
+    # Alternate with existing DTO/financial work so a hot key cannot starve it.
+    if rm.batch_validation.configured(connection, job):
+        batch = rm.batch_validation.prepare(connection, job)
+        if rm.batch_validation.pending(connection, job):
+            connection.execute(update(rm.batch_validation.control).where(
+                rm.batch_validation._where(rm.batch_validation.control, job))
+                .values(service_turn=rm.batch_validation.control.c.service_turn+1))
+            if batch['service_turn'] % 2 == 0:
+                used = rm.batch_validation.advance(connection, job, min(limit, rm.batch_validation.MAX_PAGE))
+                if used:
+                    return used
     if state['seed_phase'] != 'DONE':
         return seed(connection, job, limit)
-    reason = blocked(connection, stamp)
+    reason = blocked(connection, stamp, batch_comparison=False)
     if reason:
         if state['blocked_reason'] != reason or state['state'] == 'READY':
             connection.execute(update(control).where(control.c.execution_id == job['execution_id'])
@@ -301,6 +314,12 @@ def advance(connection, job, limit):
         if item:
             break
     if item is None:
+        # Partial proof is useful for progress, never permission to promote.
+        reason = blocked(connection, stamp)
+        if reason:
+            connection.execute(update(control).where(control.c.execution_id == job['execution_id'])
+                .values(state='WAITING', blocked_reason=reason, ready_at=None))
+            return 0
         unfinished = any(connection.execute(select(checks.c.scope_id).where(checks.c.execution_id == job['execution_id'],
             checks.c.status == status).limit(1)).first() for status in ('PENDING', 'ERROR', 'MISMATCH'))
         if not unfinished and state['state'] != 'READY':

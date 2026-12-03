@@ -2674,3 +2674,55 @@ prova de equivalência Batch entre gerações nem aceite operacional F5.
 A comparação entre gerações e o relatório público completo continuam pendentes.
 Esta unidade prepara o acesso limitado; não afirma equivalência nem libera
 promoção do produtor/leitor na VM.
+
+### Comparação Batch exata entre gerações — schema 52 / GC V11
+
+O Root agora compara contadores por `(attempt_id, dimension)` e motivos por
+`(attempt_id, reason_id)` nas duas gerações. A baseline faz duas buscas de PK
+limitadas e mescla somente essas páginas, usando a ordenação do banco. Cada
+família tem teto finito, cursor persistido e orçamento máximo de 512 chaves.
+Não há soma/hash global usado como substituto de equivalência. A comparação
+inclui classificação, política, contagem, ordem, primeiro resultado e as três
+amostras persistidas; JSON/texto são limitados no SQL antes da decodificação.
+
+Triggers transacionais nas duas tabelas derivadas retêm as chaves alteradas,
+incluindo OLD/NEW em mudanças de dono e exclusões. Não leem histórico original
+nem enumeram filhos. Mudanças abaixo do cursor ou após EOF invalidam a prova
+e retiram READY na mesma transação. Upserts sem alteração não invalidam.
+Páginas de dirty keys usam bloqueio de linha: um produtor concorrente que
+encontra um ack em andamento recoloca a chave depois de seu commit, em vez
+de ter sua notificação apagada. Erros conservam a chave com backoff; alteração
+efetiva acorda a chave. Diagnóstico mostra até 20 IDs e uma linha de lookahead,
+incluindo retries futuros, sem corpos de erro AWS nem nomes das amostras.
+
+Baseline, invalidações e validação dos demais DTOs têm turnos separados para
+evitar starvation. Comparações financeiras já congeladas terminam normalmente.
+A promoção exige intenção nas duas gerações, captura física pronta, filas de
+recuperação vazias e comparação exata concluída. Um Batch desativado nos dois
+lados não cria intenção implícita. Reinstalar trigger derivado ausente marca
+RESEED: apenas o Root admitido refaz os tetos; não reaproveita prova de antes
+da lacuna nem reconstrói dados no startup. Trigger desabilitado não é reativado
+silenciosamente; o fence permanece fechado.
+
+A migração 52 instala metadados vazios e esses triggers, sem ativar Batch,
+enumerar resultados ou resetar ledgers. O GC V11 acrescenta dirty/control por
+namespace; o contrato V10 permanece imutável. Checkpoints vivos conhecidos
+são traduzidos preservando o cursor da tabela; DONE, políticas desconhecidas
+e cursores de cauda incompatíveis não são reinterpretados. Cancelar candidata
+limpa a prova em páginas e preserva a ativa e a captura física global.
+
+Provas locais: comparação/lifecycle **76 aprovados/248,42s**, antes da inclusão
+do diagnóstico e dos testes de escala/concorrência, em
+`/tmp/raijin-batch-validation-lifecycle-postgres.xml`. Escala/diagnóstico/corrida:
+**4 aprovados, 2 ignorados/16,42s**, em
+`/tmp/raijin-batch-validation-scale-race.xml`. Com 40 mil células, 10 mil grupos
+e 10 mil retries futuros, planos naturais READ ONLY mantêm buscas indexadas,
+até 21 linhas por ramo e menos de 180 blocos por consulta. A corrida observa
+o produtor realmente bloqueado em `pg_stat_activity` antes de liberar o ack;
+depois comprova a notificação conservada e a divergência detectada.
+
+O teste ponta a ponta usa o Root real: baseline, reconstrução, READY, corrupção
+da candidata recusando promoção, reparo, cutover e novo resultado pelo inbox
+canônico após a troca. Isso fecha o bloqueio interno da comparação Batch;
+não fecha a composição integral/paginação do relatório público nem os demais
+consumidores e F5. Nenhuma VM, cloud ou branch main alterada por esta unidade.
