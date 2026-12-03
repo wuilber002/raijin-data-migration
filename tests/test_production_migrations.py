@@ -95,7 +95,7 @@ def test_v38_installs_empty_validation_metadata_and_migrates_known_cleanup_curso
         connection.execute(models.snapshots.insert().values(tenant_id=owner, scope_type='source', scope_id=1,
             contract_version=2, generation='preserved', version=7, payload_json='{"retained":true}', computed_at=models.now()))
         connection.execute(cleanup.checkpoints.insert().values(execution_id='a'*32, namespace='private-fixture',
-            purpose='CANCEL', state='WORKING', table_index=len(cleanup.TABLES)+1, cursor_json='[]',
+            purpose='CANCEL', state='WORKING', table_index=len(cleanup.NAMESPACE_TABLES_V1)+1, cursor_json='[]',
             table_contract=cleanup.V1_TABLE_CONTRACT, not_before=models.now(), created_at=models.now(), updated_at=models.now()))
         # Reproduce the real v37 shape, rather than relying on create_all
         # to treat an already-installed v38 database as an upgrade.
@@ -103,7 +103,9 @@ def test_v38_installs_empty_validation_metadata_and_migrates_known_cleanup_curso
             for operation in ('insert', 'update', 'delete'):
                 connection.execute(text(f'DROP TRIGGER console_validation_{prefix}_{operation}'))
         validation.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=38'))
+        from app.console_cost_units import metadata as cost_metadata
+        cost_metadata.drop_all(connection)
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=38'))
     statements = []
     def record(_c, _cu, sql, *_args):
         statements.append(sql.lower())
@@ -140,6 +142,39 @@ def test_v20_projection_foundation_stays_off_without_inventory_backfill():
                      "console_queue_positions", "console_membership_pending", "console_membership_bootstrap"):
             assert connection.execute(text(f"SELECT 1 FROM {name} LIMIT 1")).first() is None
     assert not any("select" in sql and " from objects" in sql for sql in statements)
+
+
+def test_v39_installs_empty_cost_quantities_and_maps_old_gc_tail_without_inventory_reads():
+    from app import console_read_models as models, console_cost_units as costs
+    from app import console_generation_cleanup as cleanup
+    engine = create_engine('sqlite+pysqlite:///:memory:')
+    migrate(engine, Base.metadata)
+    with engine.begin() as connection:
+        before = dict(models.state(connection))
+        costs.metadata.drop_all(connection)
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=39'))
+        connection.execute(cleanup.checkpoints.insert().values(execution_id='b'*32, namespace='old-namespace',
+            purpose='RETIRED', state='WORKING', table_index=len(cleanup.NAMESPACE_TABLES_V2),
+            cursor_json='[5]', table_contract=cleanup.V2_TABLE_CONTRACT,
+            not_before=models.now(), created_at=models.now(), updated_at=models.now()))
+    statements = []
+    def record(_c, _cu, sql, *_args):
+        statements.append(sql.lower())
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    with engine.connect() as connection:
+        assert dict(models.state(connection)) == before
+        for table in costs.metadata.sorted_tables:
+            assert connection.execute(table.select()).first() is None
+        row = connection.execute(cleanup.checkpoints.select()).mappings().one()
+        assert row['table_contract'] == cleanup.V3_TABLE_CONTRACT
+        assert row['table_index'] == len(cleanup.NAMESPACE_TABLES_V3) and row['cursor_json'] == '[5]'
+    assert not any(' from objects' in sql or ' from transfer_queue_items' in sql or
+        sql.lstrip().startswith(('update objects ', 'update transfer_queue_items ')) for sql in statements)
 
 
 def test_recovery_tables_are_present_after_upgrade():

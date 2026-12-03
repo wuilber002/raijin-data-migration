@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 38)
+# Console: leituras persistidas (schema 39)
 
 Estado em 02/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -92,9 +92,46 @@ unitário prioriza a outbox e a geração por source avança quando há espaço.
   histórico/inventário/preços **56/98,37s**; contratos finais **20/5,04s**.
   Nenhum ignorado, quatro avisos existentes; grupos sobrepostos/sucessivos.
 - **Não é a migração completa de custos:** GETs atuais ainda usam a referência
-  legada; produtor durável, parâmetros versionados, clocks, publicação e leitores
-  serão ligados nesta frente. Este estágio ainda não remove o cálculo legado
-  das requisições; o GET não inicia bootstrap, enriquecimento ou processo extra.
+  legada. O produtor abaixo prepara quantidades; faltam publicação das respostas,
+  insumos de preço versionados e leitores. Nenhum GET inicia bootstrap ou ajuda
+  no cálculo.
+
+### Produtor durável de quantidades de custo — schema 39
+
+- Quatro tabelas derivadas, vazias no upgrade: `console_cost_heads`,
+  `console_cost_generations`, `console_cost_cells`, `console_cost_open_clocks`.
+  Integram o mesmo namespace físico e orçamento do consolidador, sem outro
+  processo ou cache completo de quantidades por objeto.
+- Bootstrap por seek da PK do ledger **já aplicado**, com cursor e deltas na
+  mesma transação serializada. Mudanças abaixo do cursor compensam a geração;
+  acima dele serão lidas pela página seguinte. Não usar MAX(id) dos produtores.
+  Sources recebem também quantidades sem wave; revisão antiga segue a semântica
+  de custo atual, não a regra distinta do inventário gerencial corrente.
+- `multipart_part_size_mib` e versão do núcleo identificam uma geração de
+  quantidades. Mudança exige candidata limitada; a anterior continua mantida,
+  mas não é apresentada como compatível com o parâmetro novo. Desabilitar custo
+  aposenta suas gerações; habilitar novamente reconstrói o estado aplicado atual.
+- Apenas intervalos restaurados abertos, de bytes positivos e sem fim conhecido,
+  mantêm clocks individuais. Índices por namespace/geração/ativo/início/ID e por
+  source/wave permitem avançar e reverter o relógio em páginas, sem recalcular
+  o inventário a cada segundo. Coeficientes fechados não precisam desses clocks.
+- Precisão temporal ausente pede replay normal por PK, sem atravessar o buraco
+  do cursor ou misturar timestamps atuais com uma contribuição antiga. O replay
+  substitui o pacote completo e libera a preparação; não há enriquecimento no GET.
+- Savepoint isola falha auxiliar: Root pode aplicar/acknowledge a mudança apenas
+  depois de invalidar explicitamente as quantidades afetadas. Reconstrução tem
+  recuo limitado e erro sanitizado. Falha de GC tem recuo separado e não invalida
+  quantidades saudáveis. Configuração inválida não inicia tentativas caras contínuas.
+- A preparação, clocks e GC dividem o limite de entidades e tempo da unidade.
+  Há vez reservada mesmo com orçamento 1 e entradas contínuas. Trabalho somente
+  de custos não força remontagem de todos os resumos executivos do projeto.
+- Leitura de quantidades exige baseline completo/captura/SHADOW e geração pronta;
+  prefixo incompleto nunca é publicado como zero completo. Diagnóstico ADMIN
+  consulta somente metadados pequenos, no máximo vinte gerações retiradas.
+- Política de limpeza V3 inclui as quatro tabelas. Upgrade v39 traduz somente
+  cursores V2 conhecidos: posições de namespace permanecem; o tail se desloca
+  quatro posições, preservando a PK do cursor. V1/V2 são imutáveis; registros
+  históricos DONE ou desconhecidos não são reinterpretados.
 
 ### Troca explícita de geração — sobre schema 38
 
@@ -1308,6 +1345,18 @@ FastAPI existentes. Não cobre a troca explícita de geração/CLI posterior.
 Troca explícita/CLI, revisão congelada `6bc1a4d`: **1386 aprovados, nenhum
 ignorado, 1426,61s**, PostgreSQL/Chromium/100 mil habilitados e quatro avisos
 FastAPI existentes. Não cobre a extração posterior do núcleo de quantidades.
+
+Núcleo compartilhado de custos, revisão congelada `77bd1bc`: **1406 aprovados,
+nenhum ignorado, 1375,97s**, PostgreSQL/Chromium/100 mil habilitados e quatro
+avisos FastAPI existentes. Não cobre o produtor de quantidades/schema 39 posterior.
+
+Produtor de quantidades/schema 39: **113/171,26s** para custos/limpeza/migrações;
+**3/7,70s** para índices/upgrade final; **1/4,62s** para prefixo booleano dos
+índices; **2/8,87s** para reconstrução/cutover com custos habilitados. Nenhum
+ignorado, PostgreSQL local habilitado, quatro avisos existentes. Grupos
+sobrepostos/sucessivos, não somar nem chamar de suíte integral congelada. Os
+planos de execução usam 10 mil linhas derivadas/100 sources, sem forçar o planner;
+não comprovam latência ou interferência na VM de produção.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,

@@ -58,7 +58,7 @@ def private_ready(db):
 def test_allowlist_covers_derived_namespace_tables_but_never_domain_or_evidence():
     derived = set().union(*(set(owner.tables) for owner in (rm.metadata, rm.inventory.metadata,
         rm.facts.metadata, rm.scopes.metadata, rm.queue_index.metadata, rm.membership.metadata,
-        rm.event_recovery.metadata)))-{'console_read_control'}
+        rm.event_recovery.metadata, rm.cost_units.metadata)))-{'console_read_control'}
     assert set(cleanup.TABLES) == derived and len(cleanup.TABLES) == len(derived)
     for name in ('objects', 'transfer_queue_items', evidence.HISTORY, evidence.RECEIPTS,
                  'console_read_control', 'console_generation_rebuild'):
@@ -282,7 +282,7 @@ def test_cleanup_seeks_after_composite_cursor_and_retains_twenty_outcomes(db):
         for number in range(20):
             validation.prepare(connection, f'{number:032x}')
             connection.execute(cleanup.checkpoints.insert().values(execution_id=f'{number:032x}',
-                namespace='old-fixture', purpose='CANCEL', state='DONE', table_index=len(cleanup.TABLES)+1,
+                namespace='old-fixture', purpose='CANCEL', state='DONE', table_index=len(cleanup.TABLES)+len(cleanup.TAIL)-1,
                 cursor_json='[]', not_before=rm.now(), created_at=rm.now()-timedelta(days=1),
                 updated_at=rm.now()-timedelta(days=1, seconds=number)))
     cleanup.cancel(db, requested['execution_id'])
@@ -381,10 +381,10 @@ def test_cleanup_contract_change_cannot_reinterpret_a_persisted_table_cursor(db)
 
 @pytest.mark.parametrize('index,cursor,upgraded', [
     (0, '["source",5]', True),
-    (len(cleanup.TABLES), '[5]', True),
-    (len(cleanup.TABLES)+1, '[]', True),
-    (len(cleanup.TABLES)+1, '[5]', False),
-    (len(cleanup.TABLES)+2, '[]', False),
+    (len(cleanup.NAMESPACE_TABLES_V1), '[5]', True),
+    (len(cleanup.NAMESPACE_TABLES_V1)+1, '[]', True),
+    (len(cleanup.NAMESPACE_TABLES_V1)+1, '[5]', False),
+    (len(cleanup.NAMESPACE_TABLES_V1)+2, '[]', False),
     (-1, '[]', False),
 ])
 def test_v38_upgrades_only_known_v1_checkpoint_positions(db, index, cursor, upgraded):
@@ -395,9 +395,35 @@ def test_v38_upgrades_only_known_v1_checkpoint_positions(db, index, cursor, upgr
             cursor_json=cursor, table_contract=cleanup.V1_TABLE_CONTRACT))
         cleanup.migrate_v1_checkpoints(connection)
         row = connection.execute(select(cleanup.checkpoints)).mappings().one()
-        assert row['table_contract'] == (cleanup.TABLE_CONTRACT if upgraded else cleanup.V1_TABLE_CONTRACT)
+        assert row['table_contract'] == (cleanup.V2_TABLE_CONTRACT if upgraded else cleanup.V1_TABLE_CONTRACT)
         assert row['table_index'] == index and row['cursor_json'] == cursor
         cleanup.migrate_v1_checkpoints(connection)
+        assert dict(connection.execute(select(cleanup.checkpoints)).mappings().one()) == dict(row)
+
+
+@pytest.mark.parametrize('index,cursor,upgraded', [
+    (0, '["source",5]', True),
+    (23, '[5]', True),
+    (24, '[5]', True),
+    (25, '["source",5]', True),
+    (26, '[]', True),
+    (27, '[]', True),
+    (26, '[5]', False),
+    (28, '[]', False),
+    (-1, '[]', False),
+])
+def test_v39_preserves_namespace_cursors_and_shifts_only_known_tail_positions(db, index, cursor, upgraded):
+    requested = rebuild.request(db)
+    cleanup.cancel(db, requested['execution_id'])
+    with db.begin() as connection:
+        connection.execute(update(cleanup.checkpoints).values(table_index=index,
+            cursor_json=cursor, table_contract=cleanup.V2_TABLE_CONTRACT))
+        cleanup.migrate_v2_checkpoints(connection)
+        row = connection.execute(select(cleanup.checkpoints)).mappings().one()
+        expected_index = index+4 if upgraded and index >= 24 else index
+        assert row['table_contract'] == (cleanup.V3_TABLE_CONTRACT if upgraded else cleanup.V2_TABLE_CONTRACT)
+        assert row['table_index'] == expected_index and row['cursor_json'] == cursor
+        cleanup.migrate_v2_checkpoints(connection)
         assert dict(connection.execute(select(cleanup.checkpoints)).mappings().one()) == dict(row)
 
 
@@ -405,7 +431,7 @@ def test_historical_done_and_unknown_cleanup_contract_are_not_reinterpreted(db):
     requested = rebuild.request(db)
     cleanup.cancel(db, requested['execution_id'])
     with db.begin() as connection:
-        connection.execute(update(cleanup.checkpoints).values(table_index=len(cleanup.TABLES)+1,
+        connection.execute(update(cleanup.checkpoints).values(table_index=len(cleanup.NAMESPACE_TABLES_V1)+1,
             state='DONE', table_contract=cleanup.V1_TABLE_CONTRACT))
         cleanup.migrate_v1_checkpoints(connection)
         assert connection.scalar(select(cleanup.checkpoints.c.table_contract)) == cleanup.V1_TABLE_CONTRACT
@@ -421,9 +447,10 @@ def test_cleanup_paginates_validation_proofs_then_retains_small_outcome(db):
     cleanup.cancel(db, requested['execution_id'])
     with db.begin() as connection:
         # Simulate a v37 checkpoint already at its private-slot removal stage.
-        connection.execute(update(cleanup.checkpoints).values(table_index=len(cleanup.TABLES)+1,
+        connection.execute(update(cleanup.checkpoints).values(table_index=len(cleanup.NAMESPACE_TABLES_V1)+1,
             table_contract=cleanup.V1_TABLE_CONTRACT))
         cleanup.migrate_v1_checkpoints(connection)
+        cleanup.migrate_v2_checkpoints(connection)
     assert clean_unit(db, 2) == 2
     with db.connect() as connection:
         assert list(connection.scalars(select(validation.checks.c.scope_id).order_by(validation.checks.c.scope_id))) == [3, 4, 5, 6, 7]

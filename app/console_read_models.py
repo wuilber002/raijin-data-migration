@@ -43,6 +43,7 @@ from app import console_capture_namespace as capture_namespace
 from app import console_transfer_evidence as transfer_evidence
 from app import console_generation_rebuild as generation_rebuild
 from app import cost_quantities
+from app import console_cost_units as cost_units
 
 
 LOCK_ID = 818001605
@@ -185,6 +186,8 @@ def register_tables(target):
         table.to_metadata(target)
     for table in membership.metadata.sorted_tables:
         table.to_metadata(target)
+    for table in cost_units.metadata.sorted_tables:
+        table.to_metadata(target)
 
 
 def _upsert(connection, table, values, keys, updates, *, bulk_parameters=False):
@@ -234,6 +237,7 @@ def install(connection, *, entities=None):
     generation_rebuild.metadata.create_all(connection)
     from app import console_generation_cleanup
     console_generation_cleanup.metadata.create_all(connection)
+    cost_units.metadata.create_all(connection)
     from app import console_generation_validation
     console_generation_validation.install(connection)
     connection.execute(text(
@@ -1169,9 +1173,16 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                                              or not membership.ready(connection, current["tenant_id"])
                                              or not transfer_evidence.ready(connection, current)
                                              or generation_rebuild.work(connection, current)
+                                             or cost_units.work_pending(connection, current, now())
                                              or event_recovery.pending(connection, current["tenant_id"])
                                              or queue_index.oldest_due(connection, current["tenant_id"], now()) is not None)) else 0
-        selected = capture_namespace.fetch(connection, current, batch_size-reserve)
+        # Even a one-entity budget must eventually rebuild cost quantities
+        # under continuous producer traffic. Cost readiness excludes retry
+        # backoff, so this reserved turn cannot stick on a future retry.
+        if (batch_size == 1 and current['baseline_complete'] and int(current['version']) % 4 == 3
+                and cost_units.work_pending(connection, current, now())):
+            reserve = 1
+        selected = capture_namespace.fetch(connection, current, batch_size-reserve) if reserve < batch_size else []
         work = capture_namespace.compact(selected)
         payloads = _payloads(connection, work)
         identities = [(item["entity_type"], item["entity_id"]) for item in work]
@@ -1190,6 +1201,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             consumed.append((item["entity_type"], item["entity_id"]))
             processed += 1
         _flush(connection, current, batch)
+        cost_units.guarded_sync(connection, current, batch['ledger'], previous, now())
         facts.sync(connection, current["tenant_id"], batch["ledger"])
         head_touched = task_statistics.sync_heads(connection, current, batch["ledger"], previous)
         touched.update(head_touched)
@@ -1212,7 +1224,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         # Auxiliary membership shares the unit's object budget. It advances
         # only after the outbox's initial ledger is complete; no HTTP initiates
         # or assists this work, and no original inventory is scanned here.
-        inventory_processed = 0
+        inventory_processed, cost_processed = 0, 0
+        cost_attempted = False
         remaining = batch_size - processed
         if remaining > 0 and time.monotonic() - started < budget_seconds:
             imported = transfer_evidence.advance(connection, current, max(1, remaining//4))
@@ -1234,6 +1247,12 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 recovered = event_recovery.advance(connection, current["tenant_id"], now(), max(1, remaining // 2))
                 inventory_processed += recovered
                 remaining -= recovered
+            if (remaining > 0 and int(current['version']) % 4 == 3 and time.monotonic()-started < budget_seconds
+                    and cost_units.work_pending(connection, current, now())):
+                cost_attempted = True
+                cost_processed = cost_units.guarded_advance(connection, current, now(), max(1, remaining//4))
+                inventory_processed += cost_processed
+                remaining -= cost_processed
             initial = (inventory.bootstrap_live(connection, current["tenant_id"], remaining) if remaining > 0
                        else {"processed": 0, "ready": False, "touched": set()})
             touched.update(("source", identity) for identity in initial["touched"])
@@ -1260,10 +1279,15 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 remaining -= len(due_queue)
                 touched.update(("source", row.source_id) for row in due_queue)
                 general_touched.update(("source", row.source_id) for row in due_queue)
+            if (remaining > 0 and not cost_attempted and time.monotonic()-started < budget_seconds
+                    and cost_units.work_pending(connection, current, now())):
+                cost_processed = cost_units.guarded_advance(connection, current, now(), remaining)
+                inventory_processed += cost_processed
+                remaining -= cost_processed
         version = int(current["version"]) + bool(processed or inventory_processed)
         for scope, identity in sorted(touched):
             _publish(connection, current, scope, identity, version)
-        _publish_projects(connection, current, general_touched, version, force=bool(inventory_processed))
+        _publish_projects(connection, current, general_touched, version, force=bool(inventory_processed-cost_processed))
         panels.publish(connection, current, general_touched, version)
         for mode, dirty in batch["panel_scopes"].items():
             if mode is not None:
@@ -1288,6 +1312,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 "panels_pending": panels.pending(connection, current["tenant_id"]) or event_recovery.pending(connection, current["tenant_id"]),
                 "event_recovery_pending": event_recovery.pending(connection, current["tenant_id"]),
                 'transfer_history_pending': not transfer_evidence.ready(connection, current),
+                'cost_quantity_pending': cost_units.pending(connection, current, now()),
+                'cost_quantity_processed': cost_processed,
                 "published": len(touched), "version": version}
 
 
@@ -1425,6 +1451,7 @@ def status_report(connection):
             "membership_bootstrap": dict(membership_checkpoint) if membership_checkpoint else None,
             "event_recovery": event_recovery.diagnostics(connection, tenant),
             "generation_rebuild": generation_rebuild.diagnostics(connection),
+            "cost_quantities": cost_units.diagnostics(connection, current),
             "structural_objects_pending": {"count_lower_bound": len(structural_pending), "more": len(structural_pending) > 20,
                 "items": [dict(row) for row in structural_pending[:20]]},
             "panel_work": {"count_lower_bound": len(panel_work), "more": len(panel_work) > 20,

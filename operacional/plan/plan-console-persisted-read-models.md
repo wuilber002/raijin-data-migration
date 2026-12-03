@@ -1311,3 +1311,34 @@ Hipótese técnica para a próxima etapa, ainda a implementar/testar:
   bruto novo com contribuição antiga. Divergência pede replay e não atravessa o
   cursor; jamais corrigir isso por consulta no GET. Preservar semântica de todos
   os campos de custo e não alterar a política de admissão de waves.
+
+### Continuação F4 — produtor versionado de quantidades, schema 39
+
+- Implementadas quatro tabelas derivadas vazias no upgrade; cursor no ledger
+  aplicado, compensação antes/atrás da fronteira, part size/versionamento,
+  relógios esparsos reversíveis, invalidação e reconstrução com recuo e GC
+  independente. Sem varrer inventário original, duplicar todo objeto, mudar
+  custos/retenção/admissão ou adicionar processo por navegador.
+- Reaproveita replay normal quando falta precisão histórica; não passa pelo
+  buraco nem mistura versões de evidência. Snapshot parcial de baseline não
+  pode ser lido como quantidade completa. Configuração inválida não transforma
+  custo desconhecido em zero e não provoca tentativa cara contínua.
+- Mesma barreira de manutenção, transação e orçamento compartilhado. Reserva
+  periódica para lote 1 impede starvation sob entradas contínuas; falha SQL
+  auxiliar real é isolada por savepoint, Root preserva sua própria aplicação.
+- Allowlist de GC V3 e tradução explícita de cursores V2 conhecidos; tabelas
+  de domínio, inbox canônica e evidência histórica permanecem protegidas.
+  Diagnóstico é somente leitura e limitado; publicação dos GETs de custo e
+  versionamento de preços continuam pendentes, não alegar F4 entregue.
+- Regressão congelada do núcleo anterior `77bd1bc`: **1406/1375,97s**, nenhum
+  ignorado, PostgreSQL/Chromium/100 mil habilitados, quatro avisos existentes.
+  Essa suíte não cobre as alterações posteriores do produtor/schema 39.
+- Produtor/GC/migrações: **113/171,26s**, nenhum ignorado. Índices/upgrade
+  final: **3/7,70s**; reforço do prefixo booleano do índice: **1/4,62s**;
+  reconstrução/cutover com custos habilitados: **2/8,87s**. PostgreSQL habilitado,
+  quatro avisos existentes, grupos sobrepostos: não somar. EXPLAIN com 10 mil
+  linhas e 100 sources verifica seek, sem sort/seqscan, inclusive clocks sem
+  vencimento e busca do início ativo mais recente. Testes intermediários falhos
+  levaram à correção da reserva de orçamento e configuração inválida; não são
+  registrados como verdes. Regressão congelada integral desta revisão é uma
+  prova posterior; nenhuma mudança na VM ou chamada cloud real foi executada.

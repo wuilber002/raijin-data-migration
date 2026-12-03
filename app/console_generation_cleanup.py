@@ -9,7 +9,7 @@ import json
 import hashlib
 
 from sqlalchemy import (Column, DateTime, Integer, MetaData, String, Table, Text,
-                        delete, select, tuple_, update)
+                        case, delete, select, tuple_, update)
 
 from app import console_generation_context as context
 
@@ -28,8 +28,8 @@ checkpoints = Table('console_generation_cleanup', metadata,
 
 # Deliberate allowlist, not "all console_* tables". Protected copy receipts,
 # transfer history and the root control/job tables are intentionally absent.
-# Historical policy snapshots are immutable. A future allowlist extension must
-# introduce V3 and its own cursor migration, never redefine a v38 migration.
+# Historical policy snapshots are immutable. Every allowlist extension needs
+# a new contract and explicit cursor migration, never a redefined older policy.
 NAMESPACE_TABLES_V1 = (
     'console_read_snapshots', 'console_read_contributions', 'console_read_cells',
     'console_read_source_history', 'console_read_bootstrap', 'console_read_routes',
@@ -51,6 +51,16 @@ TAIL = TAIL_V2
 V2_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 2, 'tables': NAMESPACE_TABLES_V2, 'tail': TAIL_V2,
     'protected': sorted(CANONICAL_PROTECTED_V2)}, sort_keys=True).encode()).hexdigest()
 TABLE_CONTRACT = V2_TABLE_CONTRACT
+NAMESPACE_TABLES_V3 = NAMESPACE_TABLES_V2+('console_cost_cells', 'console_cost_open_clocks',
+    'console_cost_generations', 'console_cost_heads')
+TABLES = NAMESPACE_TABLES_V3
+TAIL_V3 = TAIL_V2
+TAIL = TAIL_V3
+CANONICAL_PROTECTED_V3 = CANONICAL_PROTECTED_V2
+CANONICAL_PROTECTED = CANONICAL_PROTECTED_V3
+V3_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 3, 'tables': NAMESPACE_TABLES_V3,
+    'tail': TAIL_V3, 'protected': sorted(CANONICAL_PROTECTED_V3)}, sort_keys=True).encode()).hexdigest()
+TABLE_CONTRACT = V3_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -67,12 +77,26 @@ def migrate_v1_checkpoints(connection):
         .values(table_contract=V2_TABLE_CONTRACT))
 
 
+def migrate_v2_checkpoints(connection):
+    """Only known V2 namespace/pin/proof positions map into the V3 allowlist."""
+    context.require_active()
+    old_count = len(NAMESPACE_TABLES_V2)
+    added = len(NAMESPACE_TABLES_V3)-old_count
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract == V2_TABLE_CONTRACT,
+        checkpoints.c.state != 'DONE', checkpoints.c.table_index >= 0,
+        checkpoints.c.table_index < old_count+len(TAIL_V2),
+        (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
+        .values(table_contract=V3_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+added),
+                else_=checkpoints.c.table_index)))
+
+
 def _table(name):
     from app import console_read_models as rm
     if name not in TABLES:
         raise ValueError('Unknown projection cleanup table')
     for owner in (rm.metadata, rm.inventory.metadata, rm.facts.metadata, rm.scopes.metadata,
-                  rm.queue_index.metadata, rm.membership.metadata, rm.event_recovery.metadata):
+                  rm.queue_index.metadata, rm.membership.metadata, rm.event_recovery.metadata, rm.cost_units.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')

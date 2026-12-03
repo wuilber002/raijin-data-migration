@@ -243,6 +243,8 @@ def blocked(connection, at):
                 return prefix+'CLOCK_PENDING'
             if not private and not rm.transfer_evidence.ready(connection, current):
                 return prefix+'HISTORY_PENDING'
+            if rm.cost_units.pending(connection, current, at):
+                return prefix+'COST_QUANTITY_PENDING'
     return None
 
 
