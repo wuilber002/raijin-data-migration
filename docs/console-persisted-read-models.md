@@ -1194,8 +1194,11 @@ Repete/sobrepõe os 36 anteriores, não somar. O teste adicional usa JSON antigo
 danificado e verifica ausência de DML e de leitura do inventário/backlog bruto.
 Upgrade v37→v38 isolado: **1/3,17s**, preserva snapshots e cursor conhecido,
 metadados de validação vazios, captura OFF e nenhuma reconstrução iniciada.
-A regressão ampliada dessa etapa foi iniciada e terá resultado próprio; não
-confundir grupos focados com regressão completa ou aceite operacional.
+Integração ampliada: **260/546,42s**, nenhum ignorado, PostgreSQL/100 mil
+habilitados, quatro avisos existentes. Rodada iniciada antes da independência
+executiva final, coberta pelos 37 acima; grupos sobrepostos, não somar. A suíte
+completa foi iniciada separadamente na revisão congelada `e278fd7`; resultado
+a registrar. Nenhum desses ensaios locais substitui o aceite operacional.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,

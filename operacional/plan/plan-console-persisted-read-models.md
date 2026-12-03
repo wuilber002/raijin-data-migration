@@ -1196,7 +1196,11 @@ autorizada sequencialmente, mas ainda não iniciada nem liberada pelo gate F5.
   PostgreSQL habilitado e quatro avisos existentes; sobrepõe os 36 anteriores.
 - Upgrade v37→v38 isolado **1/3,17s**: preserva snapshots/cursor conhecido,
   mantém captura OFF e metadados de validação vazios, sem reconstrução implícita.
-  Regressão ampliada iniciada separadamente, ainda sem resultado final aqui.
+  Integração ampliada **260/546,42s**, nenhum ignorado, PostgreSQL/100 mil
+  habilitados, quatro avisos existentes; anterior à independência executiva
+  final, coberta pelos 37 acima. Não somar grupos sobrepostos. Revisão
+  `e278fd7` publicada em main, com regressão completa congelada iniciada
+  separadamente e ainda sem resultado final registrado aqui.
 - Regressão congelada da revisão anterior `112dcd5`/schema 37:
   **1266/1121,58s**, nenhum ignorado, PostgreSQL/Chromium/100 mil habilitados;
   não atribuir esse resultado ao schema 38.
