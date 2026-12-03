@@ -19,7 +19,8 @@ def main():
                                            "start-rebuild", "cancel-rebuild", "promote-rebuild",
                                            "validate-panel", "promote-panel", "demote-panel", "cancel-panel-validation",
                                            "enable-cost-documents", "disable-cost-documents",
-                                           'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors'))
+                                           'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors',
+                                           'enable-batch-results', 'disable-batch-results'))
     parser.add_argument("--panel", choices=sorted(models.panels.READERS))
     parser.add_argument("--scope-id", type=int)
     parser.add_argument("--project-id", type=int)
@@ -31,6 +32,10 @@ def main():
     parser.add_argument("--confirm", action="store_true")
     parser.add_argument("--all", action="store_true", dest="all_sources")
     options = parser.parse_args()
+    if options.action in {'enable-batch-results', 'disable-batch-results'} and (
+            any(value is not None for value in (options.project_id, options.source_id, options.scope_id,
+                options.panel, options.execution_id, options.grace_seconds)) or options.all_sources):
+        parser.error('Batch producer follows the existing frozen capture cohort; scope options are not accepted')
     if options.action in {'enable-cost-documents', 'disable-cost-documents'} and (
             any(value is not None for value in (options.project_id, options.source_id, options.scope_id,
                 options.panel, options.execution_id, options.grace_seconds)) or options.all_sources):
@@ -111,6 +116,9 @@ def main():
             result = reference.configure_reader(engine, options.panel, options.scope_id, cancel=True)
         elif options.action in {'enable-cost-documents', 'disable-cost-documents'}:
             result = models.cost_parents.configure_producer(engine, enabled=options.action == 'enable-cost-documents')
+        elif options.action in {'enable-batch-results', 'disable-batch-results'}:
+            result = models.batch_activation.configure(engine,
+                enabled=options.action == 'enable-batch-results', confirmed=True)
         elif options.action in {'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors'}:
             result = models.report_vectors.configure_producer(engine,
                 enabled=options.action != 'disable-report-vectors', rebuild=options.action == 'rebuild-report-vectors')

@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 49
+PRODUCTION_SCHEMA_VERSION = 50
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -60,6 +60,7 @@ MIGRATION_DESCRIPTIONS = {
     47: "Request bounded metadata-ledger upgrade for compensable report counters",
     48: "Add opt-in bounded report vector generations over the applied ledger",
     49: "Install inactive bounded Batch result indexes and versioned namespace cleanup",
+    50: "Persist opt-in physical Batch capture and bounded orphan reference recovery checkpoints",
 }
 
 
@@ -130,6 +131,8 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
         # original table is scanned and the enclosing migration is atomic.
         from app.console_capture_namespace import ensure_column as ensure_capture_namespace
         ensure_capture_namespace(connection)
+        from app.console_batch_activation import ensure_columns as ensure_batch_checkpoints
+        ensure_batch_checkpoints(connection)
         if revision == 0:
             metadata.create_all(connection)
             connection.execute(text(
@@ -775,6 +778,14 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (49, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[49], 'checksum': migration_checksum(49, MIGRATION_DESCRIPTIONS[49])})
             revision = 49
+        if revision < 50:
+            from app.console_batch_activation import metadata as batch_capture_metadata
+            batch_capture_metadata.create_all(connection)
+            ensure_batch_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (50, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[50], 'checksum': migration_checksum(50, MIGRATION_DESCRIPTIONS[50])})
+            revision = 50
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

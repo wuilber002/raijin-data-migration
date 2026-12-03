@@ -121,7 +121,7 @@ def test_unprepared_owner_hint_is_not_acknowledged_or_silently_discarded(session
 def test_owner_eof_does_not_hide_the_last_unapplied_result_page(session):
     value = prepared(session)
     with value.engine.begin() as connection:
-        connection.execute(update(recovery.bootstrap).values(enumerated=True))
+        connection.execute(update(recovery.bootstrap).values(enumerated=True, references_done=True))
         connection.execute(insert(main.RestoreObjectResult), dict(packet(100), task_status='SUCCEEDED'))
         current = rm.state(connection)
         assert not driver.work_pending(connection, current)
@@ -243,6 +243,8 @@ def test_clone_intent_and_mirror_preserve_private_namespace_and_block_unproven_p
         with context.candidate():
             private = rm.state(connection)
             assert driver.checkpoint(connection, private)['cursor_id'] == 0
+            assert driver.checkpoint(connection, private)['references_cursor_id'] == 0
+            assert not driver.checkpoint(connection, private)['references_done']
             assert set(connection.scalars(select(rm.changes.c.entity_type).where(
                 rm.changes.c.tenant_id == private['tenant_id']))) == driver.KINDS
 
@@ -272,7 +274,7 @@ def test_diagnostics_are_bounded_metadata_only_and_never_claim_public_coverage(s
 def test_diagnostics_remain_readable_when_writing_is_suspended_or_disabled(session, state):
     value = prepared(session)
     with value.engine.begin() as connection:
-        connection.execute(update(recovery.bootstrap).values(enumerated=True))
+        connection.execute(update(recovery.bootstrap).values(enumerated=True, references_done=True))
         recovery.request(connection, value.current, 'attempt', 1, rm.now())
         connection.execute(update(rm.control).where(rm.control.c.id == 1).values(
             state=state, capture_enabled=state != 'OFF'))

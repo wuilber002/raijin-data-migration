@@ -8,6 +8,7 @@ from sqlalchemy import func, insert, select, update
 from app import console_batch_recovery as recovery, console_batch_reasons as reasons
 from app import console_generation_cleanup as cleanup, console_generation_rebuild as rebuild
 from app import console_read_models as rm, restore_diagnostics as kernel
+from app import console_batch_activation as activation
 from test_console_generation_rebuild import db
 from test_console_generation_cleanup import finish
 from test_console_read_models import engine
@@ -35,6 +36,8 @@ def test_cancelled_candidate_cleans_all_batch_tables_in_pages_and_preserves_acti
         active, target = requested['active_tenant'], requested['candidate_tenant']
         seed(connection, active)
         seed(connection, target)
+        activation._record(connection, rm.state(connection), False)
+        physical = dict(activation.state(connection))
     cleanup.cancel(db, requested['execution_id'])
     finish(db, through_worker=False, limit=2)
     with db.connect() as connection:
@@ -43,6 +46,7 @@ def test_cancelled_candidate_cleans_all_batch_tables_in_pages_and_preserves_acti
             assert connection.execute(select(table).where(table.c.tenant_id == active).limit(1)).first() is not None
         assert rm.state(connection)['tenant_id'] == active
         assert rebuild.current(connection)['state'] == 'CANCELLED'
+        assert dict(activation.state(connection)) == physical
 
 
 def test_batch_gc_page_and_checkpoint_rollback_together(db):

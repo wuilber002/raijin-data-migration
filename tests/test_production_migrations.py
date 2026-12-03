@@ -621,8 +621,8 @@ def test_v49_installs_empty_batch_metadata_without_capture_or_domain_reads(backe
         statements.append(sql.lower())
     event.listen(engine, 'before_cursor_execute', record)
     try:
-        assert migrate(engine, Base.metadata) == 49
-        assert migrate(engine, Base.metadata) == 49
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
     finally:
         event.remove(engine, 'before_cursor_execute', record)
     with engine.connect() as connection:
@@ -639,6 +639,54 @@ def test_v49_installs_empty_batch_metadata_without_capture_or_domain_reads(backe
     assert not any(re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items|restore_object_results|restore_attempts|waves)\b', sql)
         or sql.lstrip().startswith(('insert into console_batch_', 'update console_read_control ',
             'insert into console_read_changes ', 'create trigger ', 'create or replace function ')) for sql in statements)
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_v50_adds_only_physical_capture_metadata_and_orphan_cursors_without_activation(backend, request):
+    from app import console_read_models as models, console_batch_activation as activation
+    from app import console_batch_recovery as owners, console_generation_cleanup as cleanup
+    engine = create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite' else request.getfixturevalue('pricing_postgres')
+    migrate(engine, Base.metadata)
+    with engine.begin() as connection:
+        connection.execute(models.control.update().where(models.control.c.id == 1).values(
+            capture_enabled=True, baseline_complete=True, state='SHADOW'))
+        before = dict(models.state(connection))
+        connection.execute(models.control.insert().values(**(before | dict(id=2,
+            tenant_id='physical-candidate', generation='candidate', state='BUILDING', baseline_complete=False))))
+        controls = list(connection.execute(models.control.select().order_by(models.control.c.id)))
+        for tenant in (before['tenant_id'], 'physical-candidate', 'retired-batch'):
+            connection.execute(owners.bootstrap.insert().values(tenant_id=tenant,
+                source_cursor=1, cursor_id=7, ceiling_id=20, enumerated=True,
+                references_cursor_id=10, references_ceiling_id=30, references_done=True))
+        previous = list(connection.execute(text('SELECT tenant_id,source_cursor,cursor_id,ceiling_id,enumerated '
+            'FROM console_batch_owner_bootstrap ORDER BY tenant_id')))
+        for name in ('references_cursor_id','references_ceiling_id','references_done'):
+            connection.execute(text('ALTER TABLE console_batch_owner_bootstrap DROP COLUMN '+name))
+        activation.control.drop(connection)
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=50'))
+        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
+        contract = cleanup.TABLE_CONTRACT
+    statements = []
+    def record(_c,_cu,sql,*_):
+        statements.append(' '.join(sql.lower().split()))
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        assert migrate(engine, Base.metadata) == 50
+        assert migrate(engine, Base.metadata) == 50
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    with engine.connect() as connection:
+        assert list(connection.execute(models.control.select().order_by(models.control.c.id))) == controls
+        assert list(connection.execute(text('SELECT tenant_id,source_cursor,cursor_id,ceiling_id,enumerated '
+            'FROM console_batch_owner_bootstrap ORDER BY tenant_id'))) == previous
+        assert all(row.references_cursor_id == 0 and row.references_ceiling_id is None and not row.references_done
+            for row in connection.execute(owners.bootstrap.select()))
+        assert connection.execute(activation.control.select()).first() is None
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<50 ORDER BY version'))) == history
+        assert cleanup.TABLE_CONTRACT == contract == cleanup.V10_TABLE_CONTRACT
+    assert not any(re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items|restore_object_results|restore_attempts|waves)\b', sql)
+        or sql.startswith(('insert into console_batch_', 'update console_read_control ', 'update console_batch_',
+            'insert into console_read_changes ', 'create trigger ', 'create or replace function ', 'create index ')) for sql in statements)
 
 
 def test_v17_adds_nullable_inventory_caches_without_scanning_existing_objects():

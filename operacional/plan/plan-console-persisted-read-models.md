@@ -2503,3 +2503,59 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   por tentativa/wave: **1 aprovado, 1 ignorado/8,34s**,
   `/tmp/raijin-batch-owner-seek-current.xml`. Não somar grupos sobrepostos;
   quatro avisos FastAPI preexistentes. Não é regressão integral nem aceite F5.
+
+### Continuação F4 — ativação física e recuperação de órfãos (schema 50)
+
+- Controle físico global separado de gerações: opt-in explícito por CLI,
+  protocolo/hash do cohort/canônico, sem ativação em migração ou leitura.
+  A migração instala apenas tabela vazia e três campos pequenos de checkpoint;
+  mantém controles ativa/candidata, histórico de revisões e GC V10 intactos.
+- Ativação/desativação participa da manutenção e do lock do Root. Barreira
+  física em objetos/tentativas/resultados/waves, lock timeout 1s; concorrência
+  com produtor aborta a unidade, não perde seu commit nem ativa parcialmente.
+  CLI recusa redirecionar cohort; não é comando para parar restore/transfer.
+- Hints físicos de mudança de dono/ID/exclusão dos pais, sem fan-out e sem
+  invalidar filhos em cada DescribeJob. Captura de chaves preserva referências
+  legadas entre sources; transações RR antigas continuam usando inbox canônico.
+- Reativação/expansão percorre em páginas tanto waves atuais quanto referências
+  aplicadas: wave excluída durante OFF também será compensada. Teto finito e
+  orçamento comum; sem DISTINCT global, sem apagar totais nem reiniciar jobs
+  vivos. Repetição saudável e reinstall não resetam cursores. SUSPENDED conserva
+  captura. Candidata recebe cursores novos, não controle físico/prova pronta.
+- Startup com captura física incompleta mantém Batch indisponível, sem impedir
+  os outros componentes de iniciar e sem reparar lacuna automaticamente.
+  Somente reativação administrativa explícita solicita reconciliação. Índices
+  ausentes continuam dependendo de preparo separado, não são criados ali.
+- Migração focada: **4 aprovados/15,85s**,
+  `/tmp/raijin-schema50-batch-migration.xml`. Guard de startup degradado:
+  **4 aprovados/24,37s**, `/tmp/raijin-batch-physical-degraded-startup.xml`.
+  Grupos se sobrepõem, não somar suas contagens.
+- Permanecem pendentes comparação Batch/cobertura entre gerações e composição
+  integral do relatório público, além dos demais consumidores/artefatos do
+  plano e F5. Nenhum novo leitor público foi fechado por esta unidade.
+- Revisão de impacto da ativação: eventos globais usavam uma leitura de todas
+  as células globais, incluindo histórico privado de tentativas Batch. Agora
+  usam `View.cell` por PK; enumeração/preload globais nesse adaptador são
+  recusados. O contrato do indicador é preservado. Prova inicial com 20 mil
+  tentativas: **2 aprovados/9,96s**,
+  `/tmp/raijin-batch-global-cell-point-read.xml`; anterior ao guard explícito.
+  Não fechar F4 só porque
+  o trabalho foi movido para tabelas derivadas; seus acessos também têm limites.
+- Regressão encerrada Batch/migrações: **293 aprovados, 20 ignorados/611,36s**,
+  `/tmp/raijin-schema50-batch-final.xml`; iniciou antes dos últimos ajustes
+  de startup degradado e célula global. Root/reconstrução/validação/troca/GC:
+  **303 aprovados/822,05s**, `/tmp/raijin-schema50-root-generations.xml`,
+  também anterior ao último ajuste do construtor global.
+- Provas dos ajustes posteriores: captura física/CLI **41 aprovados,
+  4 ignorados/115,67s**, `/tmp/raijin-batch-physical-final.xml`; startup sem
+  reparo implícito e commits RR após mudança de dono com fronteira consumida.
+  Indicadores com acesso pontual/guard finais: **56 aprovados/267,55s**,
+  `/tmp/raijin-batch-global-cell-metrics-regression.xml`; eventos/operações/
+  observabilidade e 20 mil células privadas. Não somar grupos sobrepostos.
+  Quatro avisos FastAPI preexistentes; não é regressão completa nem aceite F5.
+- Índices sobre schema 50, sem outra suíte local concorrente:
+  **19 aprovados, 4 ignorados/26,66s**, `/tmp/raijin-schema50-batch-indexes.xml`.
+  Próxima frente: comparação Batch exata/retomável por PK e invalidação sob
+  escrita. Revisar o escopo das células privadas para essa paginação antes de
+  compor o relatório inteiro; não trocar equivalência por um hash/soma global
+  nem introduzir varredura por prefixo no histórico de dimensões globais.

@@ -163,7 +163,20 @@ class View:
         finally:
             _point_read.reset(token)
 
+    def cell(self, scope, identity, dimension):
+        """One exact PK, never all private historical global dimensions."""
+        from app.console_read_models import cells
+        key = ('cell', scope, identity, dimension)
+        if key not in self.cache:
+            raw = self.connection.scalar(select(cells.c.metrics_json).where(
+                cells.c.tenant_id == self.tenant, cells.c.scope_type == scope,
+                cells.c.scope_id == identity, cells.c.dimension == dimension))
+            self.cache[key] = json.loads(raw) if raw is not None else {}
+        return self.cache[key]
+
     def groups(self, scope, identity):
+        if scope == 'global':
+            raise ValueError('Global dimensions require exact cell reads, not historical enumeration')
         from app.console_read_models import cells
         key = (scope, identity)
         if key not in self.cache:
@@ -174,6 +187,8 @@ class View:
 
     def preload_groups(self, scope, identities):
         """Fetch compact cells in bounded PK batches, not N source round trips."""
+        if scope == 'global':
+            raise ValueError('Global dimensions require exact cell reads, not historical enumeration')
         from app.console_read_models import cells
         pending = sorted({identity for identity in identities if (scope, identity) not in self.cache})
         for offset in range(0, len(pending), 512):

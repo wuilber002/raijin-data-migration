@@ -58,6 +58,7 @@ from app import console_batch_results as batch_results
 from app import console_batch_recovery as batch_recovery
 from app import console_batch_reasons as batch_reasons
 from app import console_batch_driver as batch_driver
+from app import console_batch_activation as batch_activation
 
 
 LOCK_ID = 818001605
@@ -268,6 +269,8 @@ def install(connection, *, entities=None):
     report_vectors.metadata.create_all(connection)
     batch_recovery.metadata.create_all(connection)
     batch_reasons.metadata.create_all(connection)
+    batch_activation.metadata.create_all(connection)
+    batch_activation.ensure_columns(connection)
     from app import console_generation_validation
     console_generation_validation.install(connection)
     connection.execute(text(
@@ -380,6 +383,7 @@ def install(connection, *, entities=None):
                     ON CONFLICT(tenant_id,entity_type,entity_id) DO UPDATE SET changed_at=excluded.changed_at;
                 END
             """))
+    batch_activation.reconcile_install(connection)
     current = state(connection)
     if current["capture_enabled"]:
         transfer_evidence.prepare(connection, current)
@@ -468,7 +472,8 @@ def expand_bootstrap(engine):
     until the expanded baseline is available. No inventory is scanned here.
     """
     generation_context.require_active()
-    with projection_transaction(engine) as connection:
+    from app.console_generation_admin import admitted
+    with admitted(engine), projection_transaction(engine) as connection:
         if not _lock(connection):
             raise ProjectionUnavailable("Consolidação ocupada; tente novamente.")
         current = state(connection)
@@ -480,13 +485,16 @@ def expand_bootstrap(engine):
         tables = [name for name in ENTITY_TABLES if connection.dialect.has_table(connection, name)]
         if connection.dialect.name == "postgresql":
             connection.execute(text("SET LOCAL lock_timeout='1s'"))
-            connection.execute(text("LOCK TABLE " + ",".join(sorted(tables)) + " IN SHARE ROW EXCLUSIVE MODE"))
+            batch = batch_activation.state(connection)
+            locked = set(tables) | ({'restore_object_results'} if batch and batch['enabled'] else set())
+            connection.execute(text("LOCK TABLE " + ",".join(sorted(locked)) + " IN SHARE ROW EXCLUSIVE MODE"))
         connection.execute(update(scopes.activation).where(scopes.activation.c.tenant_id == current["tenant_id"])
             .values(kind="ALL", identity=None))
         # Retain the former cohort as a coverage witness while widening. Only
         # previously covered scopes may serve their old data during BUILDING.
         connection.execute(delete(scopes.cursors).where(scopes.cursors.c.tenant_id == current["tenant_id"]))
         connection.info.pop("console_activation_scope", None)
+        batch_activation.expanding(connection, current)
         _upsert(connection, bootstrap, [dict(tenant_id=current["tenant_id"], entity_type=name,
             cursor_id=0, enumerated=False) for name in tables],
             ("tenant_id", "entity_type"), ("cursor_id", "enumerated"))

@@ -2509,3 +2509,105 @@ depreciação FastAPI. Esta é regressão Batch, não de toda a ferramenta nem F
 Este checkpoint ainda é privado: integração física/expansão e comparação
 entre gerações permanecem bloqueadas, assim como publicação do DTO completo.
 Nenhum novo leitor público foi considerado concluído por estas provas.
+
+### Captura física Batch explícita e órfãos — schema 50
+
+`console_batch_activation` mantém um controle físico pequeno e independente
+dos namespaces substituíveis. Registra tenant canônico, versão do protocolo,
+hash do cohort congelado e estado habilitado. A migração cria essa tabela
+vazia e acrescenta três campos pequenos ao checkpoint Batch: cursor/teto e
+conclusão da passagem por referências aplicadas. Não ativa produtores,
+enumera resultados, cria índices operacionais ou troca flags/baselines.
+Descrição/checksums anteriores e contrato de GC V10 continuam imutáveis.
+O controle físico global não pertence à lista de limpeza por namespace.
+
+Após preparo aprovado dos índices e bootstrap explícito do Root, os comandos
+administrativos abaixo administram somente esta captura; **não executados na VM**:
+
+```bash
+PYTHONPATH=/app python3 scripts/console-read-models.py enable-batch-results --confirm
+PYTHONPATH=/app python3 scripts/console-read-models.py disable-batch-results --confirm
+```
+
+Seguem o cohort já congelado; opções de source/projeto/escopo/all são recusadas.
+Usam token de manutenção, lock do único escritor e barreira física nas quatro
+tabelas envolvidas, com lock timeout de 1s. Um produtor em escrita pode fazer
+a ativação falhar atomicamente; seu commit anterior será descoberto pelo
+bootstrap posterior. Não mudar os limites nem fazer retry cego sob carga.
+Desabilitar interrompe somente a captura Batch, não cancela restores AWS ou
+pausa transferências. Preserva inbox, ledger, motivos, referências e jobs.
+
+Os triggers de tentativa/wave emitem apenas hints de mudança de dono/ID ou
+exclusão. São independentes do filtro do trigger comum: um pai fora do piloto
+pode continuar tendo referências aplicadas ou escritores RR antigos.
+Atualização DescribeJob/status/contadores não reinicia filhos; nenhum trigger
+enumera descendentes. A dependência de chave do objeto continua incluindo
+referências legadas entre sources. PostgreSQL usa ativação física, sem depender
+de um flag novo invisível a uma transação RR antiga. SQLite usa guards no
+controle e remoção dos triggers específicos ao desabilitar.
+
+Reativação após captura OFF/lacuna reinicia somente cursores limitados, sem
+apagar totais, sobrescrever jobs em execução ou resetar seus cursores. Descobre
+donos no catálogo operacional **e** nas referências já aplicadas. Sem a segunda
+passagem, uma wave excluída durante OFF deixaria contadores órfãos para sempre.
+A passagem derivada usa PK por namespace/resultado e teto finito; deduplica
+até uma página de donos em memória, sem DISTINCT/GROUP BY global. EOF também
+debita o orçamento do Root. Concluir o catálogo sozinho não encerra pendência.
+Alterações e cursor/job têm rollback comum. Novos campos possuem defaults de
+servidor seguros para o contrato de inserção antigo, inclusive em schema novo.
+
+Expansão piloto→ALL participa da manutenção e inclui resultados na barreira.
+Atualiza o hash físico e solicita ambas as passagens, preservando evidência
+aplicada e jobs. Repetir enable saudável ou reinstalar não reseta progresso.
+SUSPENDED para consolidação conserva captura; retomada consome o inbox retido.
+Candidata clona somente intenção e cursores novos, não o controle físico nem
+uma prova de cobertura. Cancelamento/GC preservam o controle global/canônico.
+
+No startup, somente um opt-in existente, coerente e fisicamente saudável pode
+ser reinstalado. Trigger ausente/desabilitado ou cohort incompatível não causa
+reparo/backfill implícito nem derruba o restante da plataforma: Batch permanece
+indisponível e requer reativação explícita para reconciliar a lacuna. O operador
+pode inspecionar `batch_recovery.capture_ready` sem ler o inventário. Captura
+saudável **não** significa `publication_ready`: comparação entre gerações,
+DTO integral e históricos paginados ainda são gates pendentes. Este checkpoint
+não migra o endpoint público do relatório nem fecha F4/F5.
+
+Evidências locais encerradas, com escopos/versões separados; não somar grupos
+sobrepostos nem transformar estes resultados em aceite integral da ferramenta:
+
+- Batch, lifecycle e migrações: **293 aprovados, 20 ignorados/611,36s**,
+  `/tmp/raijin-schema50-batch-final.xml`; coleção iniciada antes do ajuste
+  final de startup degradado e do acesso pontual a células globais.
+- Root e reconstrução/validação/troca/GC: **303 aprovados/822,05s**,
+  `/tmp/raijin-schema50-root-generations.xml`; mesma versão anterior ao
+  último ajuste do construtor global, com Batch desativado por padrão.
+- Captura física/CLI após o ajuste de startup: **41 aprovados, 4 ignorados/
+  115,67s**, `/tmp/raijin-batch-physical-final.xml`; inclui commits RR tardios
+  após entrada/saída do dono e a fronteira já consumida pelo Root.
+- Indicadores sobre o acesso pontual/guard finais: **56 aprovados/267,55s**,
+  `/tmp/raijin-batch-global-cell-metrics-regression.xml`; eventos, operações,
+  observabilidade e ensaio de vinte mil células privadas. Migração focada
+  anterior: **4 aprovados/15,85s**, `/tmp/raijin-schema50-batch-migration.xml`.
+- Preparo de índices isolado sobre schema 50: **19 aprovados, 4 ignorados/
+  26,66s**, `/tmp/raijin-schema50-batch-indexes.xml`; sem outras suítes locais
+  ativas durante os builds concorrentes.
+
+Os ignorados são variantes PostgreSQL sem aplicação em SQLite. Permanecem
+quatro avisos FastAPI preexistentes. Nenhuma intervenção na VM/cloud.
+
+Ao habilitar muitas tentativas, o construtor global de eventos não pode usar
+`groups(global,0)`: isso também carregaria dimensões privadas históricas de
+Batch/autenticação. `View.cell` faz lookup de uma dimensão por PK e a mantém
+somente no cache daquela publicação. O indicador de eventos usa apenas
+`event-window`, sem alterar seus valores. Enumeração/preload globais por essa
+API são recusados; grupos de source/wave permanecem disponíveis. Prova com
+20 mil células Batch confirma uma linha, sem filtro residual e menos de vinte
+blocos no PostgreSQL READ ONLY. A regressão dos indicadores é registrada junto
+das evidências finais; não transferir crescimento do inventário para outra
+varredura de histórico derivado.
+
+Próxima unidade: fechar comparação Batch exata e retomável entre namespaces,
+com acesso paginável por PK aos contadores/motivos e invalidação sob escrita.
+Avaliar o escopo das células privadas antes de implementar essa paginação;
+não substituir equivalência de conteúdo por contagens ou hashes agregados,
+nem criar seleção por prefixo que possa varrer o histórico global.

@@ -1,12 +1,13 @@
-"""Physical Batch-result capture primitive; not installed by Root yet.
+"""Physical Batch capture; only an explicit durable opt-in installs producers.
 
 Only identity metadata enters the stable producer inbox. A scoped result
 normally queues its own identity. An outside/unknown owner queues one
 coalesced attempt hint instead: an old RR producer may see the pre-move owner,
 so filtering that write away would lose a commit below the replay frontier.
 The admitted Root owner reconciler consumes these hints in bounded domain/derived
-passes. Physical lifecycle integration and generation comparison still block activation.
-No HTTP route, automatic activation, second writer, or cloud call is added.
+passes. The admitted activation protocol owns physical lifecycle; generation
+comparison and complete report composition still block public promotion.
+No HTTP read, automatic opt-in, second writer, or cloud call is added.
 """
 
 from sqlalchemy import text
@@ -121,7 +122,12 @@ def sqlite_parent_body(table, operation):
             _sqlite_enqueue(kind, 'OLD.id', predicate='OLD.id IS NOT NEW.id'))
 
 
-def sqlite_triggers(cohort):
+def _sqlite_active(managed):
+    return ('(SELECT capture_enabled FROM console_read_control WHERE id=1)=1'+
+        (' AND (SELECT enabled FROM console_batch_capture_control WHERE id=1)=1' if managed else ''))
+
+
+def sqlite_triggers(cohort, *, managed=False):
     # SQLite is a deterministic test/provider path; PG physical activation is
     # what preserves capture for an RR transaction predating enable/cutover.
     for operation in ('INSERT', 'UPDATE', 'DELETE'):
@@ -144,17 +150,16 @@ def sqlite_triggers(cohort):
                     predicate=f'OLD.attempt_id<>NEW.attempt_id AND NOT ({old_inside})'))
         name = 'console_batch_capture_result_'+operation.lower()
         yield name, f"""CREATE TRIGGER {name} AFTER {operation} ON {RESULTS}
-          WHEN (SELECT capture_enabled FROM console_read_control WHERE id=1)=1
+          WHEN {_sqlite_active(managed)}
           BEGIN {' '.join(statements)} END"""
 
 
-def install_results(connection):
+def install_results(connection, *, managed=False):
     """Private DDL primitive. Caller must install the owner consumer first.
 
-    Root/migrations deliberately do NOT call this yet. The production default
-    remains unchanged until scoped traversal/reconciliation and lifecycle gates
-    are implemented. Reuses Root's result-trigger name for later physical
-    enable/suspend integration; never enables an OFF PostgreSQL trigger.
+    Root only reinstalls a previously approved physical producer. The default
+    and migrations never opt in. Reuses Root's standard trigger name on this
+    separate result table; never enables an OFF PostgreSQL trigger.
     """
     from app import console_read_models as rm, console_read_scope as scopes
     from app.console_generation_context import require_active
@@ -170,14 +175,14 @@ def install_results(connection):
         if not current['capture_enabled']:
             connection.execute(text(f'ALTER TABLE {RESULTS} DISABLE TRIGGER console_capture'))
     elif connection.dialect.name == 'sqlite':
-        for name, sql in sqlite_triggers(cohort):
+        for name, sql in sqlite_triggers(cohort, managed=managed):
             connection.execute(text(f'DROP TRIGGER IF EXISTS {name}'))
             connection.execute(text(sql))
     else:
         raise ValueError('Unsupported Batch capture database')
 
 
-def install_objects(connection):
+def install_objects(connection, *, managed=False):
     """Private dependency trigger: key/identity/delete only, never byte progress.
 
     Result ownership is transitive and can differ from the object's source in
@@ -221,7 +226,50 @@ def install_objects(connection):
             name = 'console_batch_object_capture_'+operation.lower()
             connection.execute(text('DROP TRIGGER IF EXISTS '+name))
             connection.execute(text(f'''CREATE TRIGGER {name} AFTER {operation}{' OF id,object_key' if operation == 'UPDATE' else ''} ON objects
-              WHEN ({changed}) AND (SELECT capture_enabled FROM console_read_control WHERE id=1)=1
+              WHEN ({changed}) AND {_sqlite_active(managed)}
               BEGIN {body} END'''))
     else:
         raise ValueError('Unsupported Batch object capture database')
+
+
+def install_parents(connection, *, managed=False):
+    """One identity hint per parent mutation, including outside-cohort owners.
+
+    Keep this separate from the ordinary cohort-filtered parent notification:
+    applied references and old RR producers may still refer to a moved owner.
+    Status/counters do not invalidate children; no descendant INSERT SELECT.
+    """
+    from app import console_read_models as rm
+    from app.console_generation_context import require_active
+    require_active()
+    current = rm.state(connection)
+    for table, owner in (('waves','source_id'), ('restore_attempts','wave_id')):
+        if connection.dialect.name == 'postgresql':
+            connection.execute(text("SET LOCAL lock_timeout='1s'"))
+            function = 'console_batch_parent_'+table+'_fn'
+            connection.execute(text(f'''CREATE OR REPLACE FUNCTION {function}() RETURNS trigger
+              LANGUAGE plpgsql AS $parent$ DECLARE owner_tenant text; BEGIN
+                IF TG_OP='UPDATE' THEN
+                  IF OLD.id IS NOT DISTINCT FROM NEW.id AND OLD.{owner} IS NOT DISTINCT FROM NEW.{owner} THEN
+                    RETURN NULL;
+                  END IF;
+                END IF;
+                SELECT COALESCE(capture_tenant_id,tenant_id) INTO owner_tenant FROM console_read_control WHERE id=1;
+                IF owner_tenant IS NULL THEN RETURN NULL; END IF;
+                {postgres_parent_body(table)} RETURN NULL;
+              END $parent$'''))
+            connection.execute(text(f'DROP TRIGGER IF EXISTS console_batch_parent_capture ON {table}'))
+            connection.execute(text(f'CREATE TRIGGER console_batch_parent_capture AFTER UPDATE OF id,{owner} OR DELETE '
+                f'ON {table} FOR EACH ROW EXECUTE FUNCTION {function}()'))
+            if not current['capture_enabled']:
+                connection.execute(text(f'ALTER TABLE {table} DISABLE TRIGGER console_batch_parent_capture'))
+        elif connection.dialect.name == 'sqlite':
+            for operation in ('UPDATE','DELETE'):
+                name = 'console_batch_parent_'+table+'_'+operation.lower()
+                changed = f'OLD.id IS NOT NEW.id OR OLD.{owner} IS NOT NEW.{owner}' if operation == 'UPDATE' else 'true'
+                connection.execute(text('DROP TRIGGER IF EXISTS '+name))
+                connection.execute(text(f'''CREATE TRIGGER {name} AFTER {operation}{' OF id,'+owner if operation == 'UPDATE' else ''}
+                  ON {table} WHEN ({changed}) AND {_sqlite_active(managed)}
+                  BEGIN {sqlite_parent_body(table, operation)} END'''))
+        else:
+            raise ValueError('Unsupported Batch parent capture database')

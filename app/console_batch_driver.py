@@ -1,8 +1,8 @@
 """Batch recovery inside Root's admitted transaction and shared page budget.
 
-Only an explicitly prepared namespace participates. This does not install
-producer capture, enable public reports, or certify comparison coverage. Those
-gates must be completed before an administrative enable command is exposed.
+Only an explicitly prepared namespace participates. The separate admitted
+activation protocol installs physical producers; this lane never does DDL.
+Neither activation nor recovery certifies comparison/public-report coverage.
 """
 
 import time
@@ -22,7 +22,7 @@ def checkpoint(connection, current):
 
 def work_pending(connection, current):
     row = checkpoint(connection, current)
-    return bool(row and (not row['enumerated'] or connection.execute(select(recovery.jobs.c.owner_id).where(
+    return bool(row and (not row['enumerated'] or not row['references_done'] or connection.execute(select(recovery.jobs.c.owner_id).where(
         recovery.jobs.c.tenant_id == current['tenant_id']).limit(1)).first() is not None))
 
 
@@ -65,9 +65,12 @@ def advance(connection, current, at, limit, *, deadline):
     for lane in lanes:
         if time.monotonic() >= deadline:
             return 0
-        used = (recovery.advance_bootstrap(connection, current, at, limit, deadline=deadline)
-                if lane == 'bootstrap' and not row['enumerated'] else
-                recovery.advance(connection, current, at, limit, deadline=deadline) if lane == 'owners' else 0)
+        if lane == 'bootstrap':
+            used = (recovery.advance_bootstrap(connection, current, at, limit, deadline=deadline)
+                    if not row['enumerated'] else recovery.advance_reference_bootstrap(
+                        connection, current, at, limit, deadline=deadline) if not row['references_done'] else 0)
+        else:
+            used = recovery.advance(connection, current, at, limit, deadline=deadline)
         if used:
             if not 0 < used <= limit:
                 raise RuntimeError('Batch recovery exceeded its shared budget')
@@ -83,6 +86,7 @@ def clone_intent(connection, active, candidate):
 
 
 def diagnostics(connection, current):
+    from app import console_batch_activation as activation
     row = checkpoint(connection, current)
     if row is None:
         return {'configured': False, 'publication_ready': False}
@@ -90,7 +94,8 @@ def diagnostics(connection, current):
         recovery.jobs.c.tenant_id == current['tenant_id']).order_by(
             recovery.jobs.c.last_served_at, recovery.jobs.c.owner_type, recovery.jobs.c.owner_id)
         .limit(21)).mappings())
-    return dict(configured=True, publication_ready=False,
-        blocked_reason='BATCH_CAPTURE_AND_COMPARISON_PENDING', bootstrap=dict(row),
+    physical = activation.ready(connection, current)
+    return dict(configured=True, publication_ready=False, capture_ready=physical,
+        blocked_reason='BATCH_COMPARISON_PENDING' if physical else 'BATCH_CAPTURE_AND_COMPARISON_PENDING', bootstrap=dict(row),
         pending=pending(connection, current),
         owners=[dict(value) for value in owners[:20]], owners_more=len(owners) > 20)

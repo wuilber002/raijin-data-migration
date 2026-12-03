@@ -12,7 +12,7 @@ from datetime import timedelta
 import time
 
 from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, MetaData, String,
-    Table, delete, literal, select, true, update)
+    Table, delete, literal, select, text, true, update)
 
 from app import console_batch_capture as capture
 from app import console_batch_indexes as index_policy
@@ -49,7 +49,10 @@ bootstrap = Table('console_batch_owner_bootstrap', metadata,
     Column('source_cursor', BigInteger, nullable=False),
     Column('cursor_id', BigInteger, nullable=False),
     Column('ceiling_id', BigInteger),
-    Column('enumerated', Boolean, nullable=False))
+    Column('enumerated', Boolean, nullable=False),
+    Column('references_cursor_id', BigInteger, nullable=False, default=0, server_default=text('0')),
+    Column('references_ceiling_id', BigInteger),
+    Column('references_done', Boolean, nullable=False, default=False, server_default=text('false')))
 
 
 def validate_indexes(connection):
@@ -234,6 +237,54 @@ def advance_bootstrap(connection, current, at, limit, *, deadline):
         values.update(enumerated=following is None, source_cursor=following or source or 0, cursor_id=0, ceiling_id=None)
     connection.execute(update(bootstrap).where(bootstrap.c.tenant_id == tenant).values(**values))
     return max(1, len(processed))
+
+
+def advance_reference_bootstrap(connection, current, at, limit, *, deadline):
+    """Find orphaned applied owners too, including deletes during capture OFF.
+
+    Domain-wave discovery alone misses parents already removed from the
+    operational catalog. Page the applied PK once with a finite ceiling,
+    coalescing at most `limit` wave jobs; never DISTINCT/aggregate history.
+    """
+    if type(limit) is not int or not 0 <= limit <= MAX_PAGE:
+        raise ValueError('Invalid Batch reference bootstrap budget')
+    if not limit or time.monotonic() >= deadline:
+        return 0
+    tenant = _owned(connection, current)
+    row = connection.execute(select(bootstrap).where(bootstrap.c.tenant_id == tenant).with_for_update()).mappings().one()
+    if row['references_done']:
+        return 0
+    query = select(references.c.result_id, references.c.wave_id).where(references.c.tenant_id == tenant)
+    ceiling = row['references_ceiling_id']
+    if ceiling is None:
+        ceiling = connection.scalar(query.with_only_columns(references.c.result_id)
+            .order_by(references.c.result_id.desc()).limit(1)) or 0
+    page = list(connection.execute(query.where(references.c.result_id > row['references_cursor_id'],
+        references.c.result_id <= ceiling).order_by(references.c.result_id).limit(limit)))
+    processed, owners = [], set()
+    finished = len(page) < limit or bool(page and page[-1].result_id == ceiling)
+    for entry in page:
+        if time.monotonic() >= deadline:
+            finished = False
+            break
+        if entry.wave_id not in owners:
+            request(connection, current, 'wave', entry.wave_id, at)
+            owners.add(entry.wave_id)
+        processed.append(entry.result_id)
+    connection.execute(update(bootstrap).where(bootstrap.c.tenant_id == tenant).values(
+        references_cursor_id=processed[-1] if processed else row['references_cursor_id'],
+        references_ceiling_id=ceiling, references_done=finished))
+    return max(1, len(processed))
+
+
+def reset_bootstrap(connection, current):
+    """Explicit capture gap/expansion only; keep applied data and live jobs."""
+    tenant = _owned(connection, current)
+    changed = connection.execute(update(bootstrap).where(bootstrap.c.tenant_id == tenant).values(
+        source_cursor=0, cursor_id=0, ceiling_id=None, enumerated=False,
+        references_cursor_id=0, references_ceiling_id=None, references_done=False))
+    if not changed.rowcount:
+        raise ValueError('Batch bootstrap has not been prepared')
 
 
 def _query(tenant, job):

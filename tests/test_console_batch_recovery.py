@@ -444,3 +444,47 @@ def test_postgres_owner_seeks_are_indexed_with_ten_thousand_outside_rows(session
             assert max(node.get('Rows Removed by Filter', 0) for node in found) <= 2, plan
             assert plan['Actual Rows'] <= 2, plan
             assert plan.get('Shared Hit Blocks', 0)+plan.get('Shared Read Blocks', 0) < 100, plan
+
+
+def test_applied_owner_bootstrap_has_finite_ceiling_and_never_reads_raw_result_history(session):
+    value = model(session)
+    with value.engine.begin() as connection:
+        recovery.prepare_bootstrap(connection, value.current)
+        connection.execute(insert(recovery.references), [dict(tenant_id=value.tenant, result_id=i,
+            attempt_id=999, wave_id=999, source_id=1) for i in range(1,8)])
+    statements = []
+    def record(_c,_cu,sql,*_):
+        statements.append(' '.join(sql.lower().split()))
+    event.listen(value.engine, 'before_cursor_execute', record)
+    try:
+        with value.engine.begin() as connection:
+            assert recovery.advance_reference_bootstrap(connection, value.current, rm.now(), 2, deadline=time.monotonic()+30) == 2
+            connection.execute(insert(recovery.references), [dict(tenant_id=value.tenant, result_id=i,
+                attempt_id=1000, wave_id=1000, source_id=1) for i in (20,21)])
+        for amount in (2,2,1):
+            with value.engine.begin() as connection:
+                assert recovery.advance_reference_bootstrap(connection, value.current, rm.now(), 2,
+                    deadline=time.monotonic()+30) == amount
+    finally:
+        event.remove(value.engine, 'before_cursor_execute', record)
+    with value.engine.connect() as connection:
+        row = connection.execute(select(recovery.bootstrap)).mappings().one()
+        assert row['references_cursor_id'] == row['references_ceiling_id'] == 7 and row['references_done']
+        assert list(connection.scalars(select(recovery.jobs.c.owner_id))) == [999]
+    assert not any(' from restore_object_results' in sql for sql in statements)
+
+
+def test_applied_owner_bootstrap_rolls_back_job_and_cursor_together(session):
+    value = model(session)
+    with value.engine.begin() as connection:
+        recovery.prepare_bootstrap(connection, value.current)
+        connection.execute(insert(recovery.references), dict(tenant_id=value.tenant, result_id=1,
+            attempt_id=999, wave_id=999, source_id=1))
+        before = dict(connection.execute(select(recovery.bootstrap)).mappings().one())
+    with pytest.raises(RuntimeError, match='rollback applied bootstrap'):
+        with value.engine.begin() as connection:
+            assert recovery.advance_reference_bootstrap(connection, value.current, rm.now(), 2, deadline=time.monotonic()+30) == 1
+            raise RuntimeError('rollback applied bootstrap')
+    with value.engine.connect() as connection:
+        assert dict(connection.execute(select(recovery.bootstrap)).mappings().one()) == before
+        assert connection.execute(select(recovery.jobs).limit(1)).first() is None

@@ -85,6 +85,6 @@ def values(view):
     if not facts.ready(view.connection, view.tenant) or scopes.configuration(view.connection)["source_ids"] is not None:
         raise ProjectionUnavailable("Eventos globais ainda sem cobertura completa.")
     recovery.require_ready(view.connection, view.tenant)
-    counters = view.groups("global", 0).get("event-window", {})
+    counters = view.cell("global", 0, "event-window")
     return {"failures_last_24h": int(counters.get("events_failures_24h", 0)),
             "retry_categories_last_24h": {category: int(counters.get("events_retry_"+category, 0)) for category in CATEGORIES}}
