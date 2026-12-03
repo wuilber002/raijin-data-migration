@@ -29,7 +29,7 @@ PARENT_FAMILIES = frozenset({'source-cost', 'project-cost'})
 READERS = FAMILIES | PARENT_FAMILIES
 PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts", "operations", "observability"}), "audit": frozenset({"deep-audits"}),
                      "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations", "observability"}),
-                     "security": frozenset({"console-security"}), 'cost': frozenset()}
+                     "security": frozenset({"console-security"}), 'cost': frozenset(), 'report': frozenset()}
 
 
 def valid_scope(family, identity):

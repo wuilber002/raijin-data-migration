@@ -648,6 +648,42 @@ ampliado inclui o bootstrap de 100 mil objetos e dez leitores persistidos.
 Quatro avisos FastAPI preexistentes por grupo; não somar grupos sobrepostos
 nem confundir com regressão integral ou validação da VM.
 
+### Preparação do cabeçalho de relatório — vetor puro e captura v1
+
+`console_report_quantities` define seis coeficientes inteiros: objetos, bytes,
+objetos/bytes no predicado de archive do relatório, verificados por timestamp
+e falhos por erro não nulo. Conta todas as revisões, como o relatório atual.
+Verificado e falho são independentes, inclusive no mesmo objeto; não são
+inferidos do estado nem subtraídos um do outro. O predicado de archive usa
+as constantes existentes sem normalizar classe/status em Python, preservando
+a semântica SQL exata, inclusive classes legadas e zero bytes.
+
+A captura acrescenta `report_v=1` e, apenas se necessário, `report_error=true`
+ao pacote numérico já existente. O marcador distingue NULL de erro vazio, sem
+reter texto do erro, chave de objeto ou credencial. A auditoria continua com
+sua semântica anterior de erro truthy; não é reinterpretada por este contador.
+Colunas antigas ausentes não geram um marcador de completude fictício.
+
+Pacote sem versão reconhecida pede replay limitado da identidade; não entrega
+zero. O núcleo não faz SQL nem repara o pacote. A futura geração paginada será
+responsável por solicitar o replay normal sem cruzar um buraco não contabilizado,
+compensar mudanças concorrentes, publicar e coletar seus resultados. Essa
+geração ainda não está implementada nem foi habilitada por uma leitura HTTP.
+Não há nova tabela, revisão de schema, backfill automático ou migração do
+endpoint completo neste passo.
+
+Uma mudança apenas nesses marcadores privados usa roteamento `report`, sem
+invalidar navegação, inventário ou custos. Caso venha junto com uma mudança
+real, o roteamento original de transferência/auditoria/metadados é preservado.
+A futura publicação de relatório será inscrita pelo seu produtor, não pela
+reconstrução indiscriminada dos outros painéis.
+
+Núcleo/captura/roteamento/auditoria/contadores: **82/366,79s**; comparação e
+cutover por gerações: **100/322,26s**, SQLite/PostgreSQL, nenhum ignorado,
+quatro avisos FastAPI preexistentes por grupo. Inclui a prova de que replay
+apenas do marcador não republica navegação nem altera a versão das quantidades
+financeiras. São testes focados e sobrepostos, não a integral da revisão.
+
 ### Troca explícita de geração — sobre schema 38
 
 - `start-rebuild`, `cancel-rebuild` e `promote-rebuild` são comandos CLI

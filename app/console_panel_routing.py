@@ -6,6 +6,7 @@ deduce that a metadata update is irrelevant from an unchanged encoded payload.
 
 from app.console_auth_statistics import KINDS as AUTH_KINDS
 from app.console_cost_inputs import KINDS as COST_KINDS
+from app.console_report_quantities import HINT_FIELDS as REPORT_HINT_FIELDS
 
 TRANSFER_PROGRESS = frozenset({"p", "v", "e", "last_progress_at", "activity_values", "activity_expires_at", "forecast_progress_bytes"})
 AUDIT_PROGRESS = frozenset({"audit_started_at", "audit_bytes", "audit_mbps"})
@@ -21,6 +22,10 @@ def progress_mode(kind, before, after):
     changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
     if not changed:
         return None
+    if kind == 'objects' and changed <= REPORT_HINT_FIELDS:
+        return 'report'  # Private report-vector upgrade, not an inventory change.
+    if kind == 'objects':
+        changed -= REPORT_HINT_FIELDS
     if kind == "transfer_queue_items" and changed <= {"lease_expires_at"}:
         return "transfer"
     if kind != "objects" or not changed <= TRANSFER_PROGRESS | AUDIT_PROGRESS:

@@ -1982,3 +1982,37 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   vetores a partir do ledger em geração paginada e compensável, no orçamento
   Root, independente de a UI de custos estar habilitada. Não forçar re-leitura
   integral de objetos de domínio nem uma soma dentro do serializer.
+
+### Continuação F4 — núcleo quantitativo exato do cabeçalho (captura, sem novo schema)
+
+- Criado núcleo puro de seis contadores inteiros sobre o pacote aplicado:
+  objetos/bytes, archive/bytes, verificação por timestamp e erro não nulo.
+  Cobre revisões antigas, zero bytes, classes/status legados sem normalização
+  incidental e presença simultânea de verificação e falha.
+- A captura existente passa a registrar a versão pequena `report_v` e somente
+  o booleano `report_error` quando o erro é não nulo, inclusive vazio. Não copia
+  erro livre, chaves ou credenciais. Campos antigos ausentes continuam
+  desconhecidos; o núcleo solicita replay, não cria zero/completude fictícios.
+- Auditoria mantém seu contrato truthy anterior. Alteração apenas do marcador
+  é classificada como `report`, sem recalcular navegação ou quantidades de
+  custos; alterações reais continuam seguindo as invalidações já existentes.
+- Grupo inicial SQLite/PostgreSQL: **56 aprovados/53,66s**, nenhum ignorado,
+  quatro avisos preexistentes. Compara os vetores ao SQL original e preserva
+  o comportamento de auditoria. Acrescentado teste real de replay isolado do
+  marcador sem republicação da navegação/custos; revalidação ampliada:
+  **82 aprovados/366,79s**, nenhum ignorado, quatro avisos preexistentes.
+  Compatibilidade de comparação/cutover: **100/322,26s**, SQLite/PostgreSQL,
+  nenhum ignorado, quatro avisos preexistentes. Não somar grupos sobrepostos
+  nem apresentar como integral da revisão. A integral de `cc4aea8` segue no
+  mesmo processo e exclui esta captura posterior.
+- Ainda não há produtor dessa geração, endpoint migrado ou novo schema.
+  A próxima unidade deve usar gerações ativa/em construção e cursor no ledger,
+  compensando somente a parte já contabilizada. Diante de um pacote antigo,
+  enfileirar o replay normal em lote e não atravessar o buraco. Reservar avanço
+  no orçamento Root, inclusive limite 1, sem impedir a aplicação desse replay.
+  Erro privado não pode interromper o ack/Root saudável nem publicar zero.
+- Produção da geração deve independer da UI de custos, ter controle explícito,
+  coleta limitada, isolamento por namespace e cópia somente da intenção durante
+  reconstrução. Não obter esses dados chamando o relatório pesado em outra
+  thread nem fazendo backfill/soma no startup/GET. Cabeçalho/diagnósticos e
+  paginação continuam no escopo, sem promoção antecipada.

@@ -18,6 +18,11 @@ from test_console_read_models_integration import fixture
     ({"i": "new hash", "audit_bytes": 10}, None),
     ({"fact_verified_at": "now", "audit_bytes": 10}, None),
     ({"audit_error": True}, None),
+    ({"report_v": 1}, 'report'),
+    ({"report_v": 1, "report_error": True}, 'report'),
+    ({"report_v": 1, "p": 5}, 'transfer'),
+    ({"report_v": 1, "audit_bytes": 5}, 'audit'),
+    ({"report_v": 1, "t": 'FAILED'}, None),
     ({"unrecognized_new_field": 1, "p": 10}, None),
     ({}, None),
 ])

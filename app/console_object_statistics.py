@@ -5,12 +5,14 @@ object keys, tags and credentials are deliberately absent from this contract.
 """
 
 from app.console_read_facts import timestamp
+from app.console_report_quantities import encode_hint
 
 DETAIL_VERSION = 1
 
 
 def encode(row):
     result = {"detail_version": DETAIL_VERSION}
+    result.update(encode_hint(row))
     for field, name in (("audit_started_at", "audit_started_at"),
                         ("transfer_progress_at", "last_progress_at")):
         if row.get(field) is not None:
