@@ -671,8 +671,8 @@ def test_v50_adds_only_physical_capture_metadata_and_orphan_cursors_without_acti
         statements.append(' '.join(sql.lower().split()))
     event.listen(engine, 'before_cursor_execute', record)
     try:
-        assert migrate(engine, Base.metadata) == 50
-        assert migrate(engine, Base.metadata) == 50
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
     finally:
         event.remove(engine, 'before_cursor_execute', record)
     with engine.connect() as connection:
@@ -684,8 +684,13 @@ def test_v50_adds_only_physical_capture_metadata_and_orphan_cursors_without_acti
         assert connection.execute(activation.control.select()).first() is None
         assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<50 ORDER BY version'))) == history
         assert cleanup.TABLE_CONTRACT == contract == cleanup.V10_TABLE_CONTRACT
+    # Latest upgrade also runs v51, whose only Batch write requests a replay
+    # through these small checkpoints. It must not activate capture or touch
+    # applied data/history; a repeated migrate must not issue it again.
+    assert [sql for sql in statements if sql.startswith('update console_batch_')] == [
+        'update console_batch_owner_bootstrap set references_cursor_id=0, references_ceiling_id=null, references_done=false']
     assert not any(re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items|restore_object_results|restore_attempts|waves)\b', sql)
-        or sql.startswith(('insert into console_batch_', 'update console_read_control ', 'update console_batch_',
+        or sql.startswith(('insert into console_batch_', 'update console_read_control ',
             'insert into console_read_changes ', 'create trigger ', 'create or replace function ', 'create index ')) for sql in statements)
 
 

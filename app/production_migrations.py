@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 50
+PRODUCTION_SCHEMA_VERSION = 51
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -61,6 +61,7 @@ MIGRATION_DESCRIPTIONS = {
     48: "Add opt-in bounded report vector generations over the applied ledger",
     49: "Install inactive bounded Batch result indexes and versioned namespace cleanup",
     50: "Persist opt-in physical Batch capture and bounded orphan reference recovery checkpoints",
+    51: "Request bounded Batch counter scope upgrade without rewriting applied history at startup",
 }
 
 
@@ -786,6 +787,16 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (50, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[50], 'checksum': migration_checksum(50, MIGRATION_DESCRIPTIONS[50])})
             revision = 50
+        if revision < 51:
+            # Only already opted-in namespace checkpoints are invalidated.
+            # Root replays their applied owners later, under its ordinary
+            # admission/budget, compensating old V1 cells before adding V2.
+            connection.execute(text('UPDATE console_batch_owner_bootstrap SET references_cursor_id=0, '
+                'references_ceiling_id=NULL, references_done=false'))
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (51, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[51], 'checksum': migration_checksum(51, MIGRATION_DESCRIPTIONS[51])})
+            revision = 51
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

@@ -2559,3 +2559,40 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   escrita. Revisar o escopo das células privadas para essa paginação antes de
   compor o relatório inteiro; não trocar equivalência por um hash/soma global
   nem introduzir varredura por prefixo no histórico de dimensões globais.
+
+### Continuação F4 — contadores Batch com chave numérica (schema 51)
+
+- Pacote interno V2 grava célula por tentativa numérica na PK existente,
+  sem seleção por prefixo global. Kernel de classificação/motivos permanece
+  V1; nenhuma mudança na aceitação operacional de restores AWS.
+- V1 somente como predecessor a compensar. Subtração antiga e nova adição
+  usam a mesma transação de ledger/referências/motivos; retry não duplica.
+  A 51 solicita apenas replay dos checkpoints já optados, sem varrer/aplicar
+  dados no startup nem reiniciar jobs/cursor de domínio. Donos excluídos e
+  rollback são cobertos. Repetir migração não reseta replay parcial.
+- Leitores privados por PK/página numérica, JSON limitado no SQL, validação
+  estrita de contadores e lookahead; ausência é None, não zero. Não há fallback
+  legado/operacional. Células privadas não viram snapshots genéricos nem
+  invalidam inventários de projeto a cada mudança do diagnóstico.
+- Mesmo GC V10, pois não mudou a PK nem a lista de tabelas; testes passam
+  a incluir novas células da candidata/ativa. Comparação Batch e composição
+  integral do relatório ainda são a próxima unidade, não gates concluídos.
+- Grupo focado: **62 aprovados, 2 ignorados/147,26s**,
+  `/tmp/raijin-batch-counter-scope-upgrade.xml`; incluindo EXPLAIN natural
+  READ ONLY com 25 mil células. Migrações anteriores: **4 aprovados/18,36s**,
+  `/tmp/raijin-schema51-previous-migrations-fixed.xml`. Não somar grupos
+  sobrepostos.
+- Informe periódico em aproximadamente `92644` segundos: **~73%**, baixa
+  confiança; estimativa técnica mantida em **16–32 horas ativas**, mais janela
+  de homologação/aceite. Captura e acesso interno avançaram, mas nenhum novo
+  leitor público foi fechado; não elevar percentual por testes aprovados.
+  Sem decisão material do operador neste momento. Próxima referência de
+  90 minutos: aproximadamente `98044` segundos de trabalho ativo.
+- Regressão integrada da implementação atual encerrada: **258 aprovados,
+  10 ignorados, nenhuma falha/598,72s**,
+  `/tmp/raijin-schema51-batch-root-final.xml`; escopos/upgrade/resultados/
+  motivos/Root/recuperação/ativação/lifecycle/migrações SQLite e PostgreSQL.
+  Inclui células novas no GC de candidata preservando ativa/controle físico.
+  Quatro avisos FastAPI preexistentes; não é regressão completa, comparação
+  entre gerações nem aceite F5. Próxima unidade permanece comparação Batch
+  exata e retomável, antes da composição integral e dos outros leitores.

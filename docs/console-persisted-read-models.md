@@ -2611,3 +2611,66 @@ com acesso paginável por PK aos contadores/motivos e invalidação sob escrita.
 Avaliar o escopo das células privadas antes de implementar essa paginação;
 não substituir equivalência de conteúdo por contagens ou hashes agregados,
 nem criar seleção por prefixo que possa varrer o histórico global.
+
+### Contadores Batch por tentativa numérica — schema 51 / pacote V2
+
+Os novos pacotes internos usam `batch_v=2` e mantêm contadores em
+`(tenant, scope_type=batch-attempt, scope_id=attempt_id, dimension=counts)`.
+O ID numérico faz parte da PK existente; leitura de uma tentativa e paginação
+entre tentativas não precisam interpretar strings nem filtrar um prefixo das
+dimensões globais. Não há índice novo nem mudança de aceitação AWS: o kernel
+de diagnóstico/motivos continua V1, com as mesmas quatro classes exclusivas.
+
+Pacote V1 é aceito somente para calcular a subtração do predecessor aplicado.
+O resolvedor atual, referências e motivos exigem pacote V2. Ao substituir um
+resultado, o Root retira sua contribuição da antiga célula global e a adiciona
+à célula numérica na mesma transação de ledger/referências/motivos. Repetir a
+entrega não soma novamente. Exclusão ou movimento para fora do cohort remove
+a contribuição antiga sem inventar uma nova. Rollback preserva ambos os lados.
+
+A migração 51 só solicita outra passagem pelos checkpoints de referências já
+existentes. Preserva cursores de domínio/jobs vivos, captura e controles ativa/
+candidata; não cria opt-in nem lê ledger/células/inventário durante startup.
+O Root enumera donos aplicados em páginas e re-resolve resultados usando seu
+orçamento habitual. Donos já excluídos também são compensados. Repetir a
+migração não reinicia replay parcial. Ausência do checkpoint continua OFF.
+O contrato de limpeza por namespace V10 é suficiente: muda o valor das chaves,
+não a PK nem a lista de tabelas. Testes incluem limpeza das novas células da
+candidata preservando as da ativa e o controle físico global.
+
+`console_batch_results.counts` e `counts_page` são leitores privados, não
+endpoints nem prova de cobertura. Um lookup ausente retorna `None`, não zero.
+A página usa ordem numérica e uma linha de lookahead; valida também essa linha,
+para não ocultar dimensão inesperada do mesmo ID ao avançar o cursor. Leituras
+limitam o JSON no SQL e rejeitam contagem booleana/float/negativa/fora de faixa,
+campos desconhecidos e soma das classes diferente do total. Não fazem fallback
+para a célula V1 ou para resultados operacionais. O futuro compositor precisa
+provar captura, geração e término do replay antes de usar ausência como zero.
+
+Escopos privados não viram snapshots genéricos nem invalidam o executivo a
+cada resultado Batch. A transição pode ainda compensar células globais V1;
+por isso o guard de leitura global pontual do schema 50 permanece necessário.
+
+Prova focada: **62 aprovados, 2 ignorados/147,26s**,
+`/tmp/raijin-batch-counter-scope-upgrade.xml`. Inclui compensação parcial sem
+duplicação, reimport, pai excluído, rollback de atualização e de migração,
+idempotência, paginação numérica e PostgreSQL READ ONLY com 25 mil células.
+Planos naturais usam PK, sem filtro residual, sort/aggregate/seq scan e com
+menos de trinta blocos; lookup retorna uma linha e página até três com lookahead.
+Compatibilidade das migrações anteriores: **4 aprovados/18,36s**,
+`/tmp/raijin-schema51-previous-migrations-fixed.xml`; o guard aceita exatamente
+a atualização pequena dos checkpoints introduzida na 51, não escrita em dados
+aplicados ou ativação. Grupos se sobrepõem; não somar suas contagens.
+
+Regressão integrada encerrada sobre a implementação atual: **258 aprovados,
+10 ignorados, nenhuma falha/598,72s**,
+`/tmp/raijin-schema51-batch-root-final.xml`; escopos/upgrade, resultados,
+motivos, driver Root, recuperação, ativação física, lifecycle e migrações em
+SQLite/PostgreSQL. Os ignorados são variantes dependentes do backend; quatro
+avisos FastAPI preexistentes. Inclui as novas células na limpeza da candidata,
+preservando ativa e controle físico. Não é regressão integral da ferramenta,
+prova de equivalência Batch entre gerações nem aceite operacional F5.
+
+A comparação entre gerações e o relatório público completo continuam pendentes.
+Esta unidade prepara o acesso limitado; não afirma equivalência nem libera
+promoção do produtor/leitor na VM.

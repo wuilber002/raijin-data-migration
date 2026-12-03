@@ -22,13 +22,15 @@ def row(**values):
 
 
 def stored(connection, tenant):
-    return {dimension: json.loads(raw) for dimension, raw in connection.execute(select(
-        rm.cells.c.dimension, rm.cells.c.metrics_json).where(rm.cells.c.tenant_id == tenant,
-            rm.cells.c.scope_type == 'global', rm.cells.c.scope_id == 0))}
+    return {identity: json.loads(raw) for identity, raw in connection.execute(select(
+        rm.cells.c.scope_id, rm.cells.c.metrics_json).where(rm.cells.c.tenant_id == tenant,
+            rm.cells.c.scope_type == results.SCOPE, rm.cells.c.dimension == results.DIMENSION))}
 
 
 def counter_values(connection, tenant, attempt=1):
-    values = stored(connection, tenant).get('batch-attempt:'+str(attempt), {})
+    raw = connection.scalar(select(rm.cells.c.metrics_json).where(rm.cells.c.tenant_id == tenant,
+        rm.cells.c.scope_type == results.SCOPE, rm.cells.c.scope_id == attempt, rm.cells.c.dimension == results.DIMENSION))
+    values = json.loads(raw) if raw is not None else {}
     return {key: values.get(key, 0) for key in ('objects', *results.kernel.COUNTERS)}
 
 
@@ -121,7 +123,7 @@ def test_actual_root_replaces_counters_and_references_after_update_move_delete_a
             dict(packet(101), task_status='FAILED', error_code='RestoreAlreadyInProgress')])
         for _ in range(2):
             for identity, payload in results.payloads(connection, value.current, [100, 101]).items():
-                assert rm._apply(connection, value.current, capture.RESULTS, identity, payload) == {('global', 0)}
+                assert rm._apply(connection, value.current, capture.RESULTS, identity, payload) == {(results.SCOPE, 1)}
         assert counter_values(connection, value.tenant) == dict(objects=2, raw_succeeded=0,
             accepted_equivalent=1, unexpected_failed=0, pending_evidence=1)
         connection.execute(update(main.RestoreObjectResult).where(main.RestoreObjectResult.id == 100).values(task_status='SUCCEEDED'))
@@ -137,7 +139,7 @@ def test_actual_root_replaces_counters_and_references_after_update_move_delete_a
         assert counter_values(connection, value.tenant, 2)['raw_succeeded'] == 1
         connection.execute(delete(main.RestoreObjectResult).where(main.RestoreObjectResult.id == 100))
         rm._apply(connection, value.current, capture.RESULTS, 100, None)
-        assert 'batch-attempt:2' not in stored(connection, value.tenant)
+        assert 2 not in stored(connection, value.tenant)
         connection.execute(insert(main.RestoreObjectResult), dict(packet(100), task_status='FAILED', error_code='AccessDenied'))
         rm._apply(connection, value.current, capture.RESULTS, 100, results.payloads(connection, value.current, [100])[100])
         assert counter_values(connection, value.tenant) == dict(objects=2, raw_succeeded=0,
@@ -171,8 +173,8 @@ def test_root_batch_of_thousand_uses_two_reference_pages_and_only_private_report
     with value.engine.begin() as connection:
         batch = dict(previous={}, deltas={}, ledger={}, history={}, panel_scopes={}, inventory_changes={})
         for identity in range(1, 1001):
-            assert rm._apply(connection, value.current, capture.RESULTS, identity, encoded, batch) == {('global', 0)}
-        assert batch['panel_scopes'] == {'report': {('global', 0)}}
+            assert rm._apply(connection, value.current, capture.RESULTS, identity, encoded, batch) == {(results.SCOPE, 1)}
+        assert batch['panel_scopes'] == {'report': {(results.SCOPE, 1)}}
         statements = []
         def record(_c, _cu, sql, *_a):
             statements.append(sql.lower())
@@ -186,7 +188,7 @@ def test_root_batch_of_thousand_uses_two_reference_pages_and_only_private_report
         object_reads = [sql for sql in statements if 'from objects' in sql]
         assert len(object_reads) == 2 and all('where objects.id in' in sql for sql in object_reads)
         assert counter_values(connection, value.tenant)['objects'] == 1000
-        assert list(connection.scalars(select(rm.cells.c.scope_type).distinct())) == ['global']
+        assert list(connection.scalars(select(rm.cells.c.scope_type).distinct())) == [results.SCOPE]
         rm.facts.sync(connection, value.tenant, batch['ledger'])
         assert connection.execute(select(rm.facts.facts.c.entity_id).where(
             rm.facts.facts.c.entity_type == capture.RESULTS).limit(1)).first() is None

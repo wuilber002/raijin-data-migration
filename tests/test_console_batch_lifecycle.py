@@ -28,6 +28,8 @@ def seed(connection, tenant, count=7):
     connection.execute(insert(reasons.groups), [dict(tenant_id=tenant, attempt_id=i, reason_id=reason,
         policy_version=kernel.VERSION, code='AccessDenied', http_status=403, message='denied',
         count=1, sort_count=-1, first_result_id=i, samples_json=json.dumps(['sample'])) for i in range(1, count+1)])
+    connection.execute(insert(rm.cells), [dict(tenant_id=tenant, scope_type='batch-attempt',scope_id=i,
+        dimension='counts', metrics_json='{"objects":1,"unexpected_failed":1}') for i in range(1,count+1)])
 
 
 def test_cancelled_candidate_cleans_all_batch_tables_in_pages_and_preserves_active(db):
@@ -47,6 +49,10 @@ def test_cancelled_candidate_cleans_all_batch_tables_in_pages_and_preserves_acti
         assert rm.state(connection)['tenant_id'] == active
         assert rebuild.current(connection)['state'] == 'CANCELLED'
         assert dict(activation.state(connection)) == physical
+        assert connection.execute(select(rm.cells).where(rm.cells.c.tenant_id == target,
+            rm.cells.c.scope_type == 'batch-attempt')).first() is None
+        assert connection.execute(select(rm.cells).where(rm.cells.c.tenant_id == active,
+            rm.cells.c.scope_type == 'batch-attempt')).first() is not None
 
 
 def test_batch_gc_page_and_checkpoint_rollback_together(db):

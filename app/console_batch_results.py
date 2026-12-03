@@ -5,11 +5,17 @@ recovery now runs in Root. These hooks let its admitted transaction use the oper
 diagnostic kernel, without enumerating an attempt or loading provider bodies.
 """
 
+import json
+
 from sqlalchemy import func, select
 
 from app import console_batch_capture as capture, restore_diagnostics as kernel
 
-VERSION = kernel.VERSION
+VERSION = 2
+LEGACY_VERSION = 1
+SCOPE = 'batch-attempt'
+DIMENSION = 'counts'
+MAX_COUNTER_JSON = 2048
 MAX_PAGE = 512
 # A delimiter starting inside the retained 500 characters must be seen in full
 # before the legacy split/truncate operation. SQL substr counts characters.
@@ -28,8 +34,9 @@ def _identity(value):
     return value
 
 
-def validate(payload):
-    if not isinstance(payload, dict) or type(payload.get('batch_v')) is not int or payload['batch_v'] != VERSION:
+def validate(payload, *, legacy=False):
+    if (not isinstance(payload, dict) or type(payload.get('batch_v')) is not int
+            or payload['batch_v'] not in ({LEGACY_VERSION, VERSION} if legacy else {VERSION})):
         raise BatchInputPending('Batch packet policy is missing or obsolete')
     if set(payload) != FIELDS:
         raise ValueError('Incomplete or oversized Batch packet fields')
@@ -92,9 +99,75 @@ def payloads(connection, current, identities):
 def contributions(payload):
     if not payload:
         return {}
-    validate(payload)
-    return {('global', 0, 'batch-attempt:'+str(payload['batch_a'])):
-            dict(objects=1, **{payload['batch_counter']: 1})}
+    # V1 is accepted only as an applied predecessor to compensate. The raw
+    # resolver and reference/reason replacement always require a current V2
+    # packet, so replay moves rather than duplicates the old global counts.
+    validate(payload, legacy=True)
+    key = (('global', 0, 'batch-attempt:'+str(payload['batch_a'])) if payload['batch_v'] == LEGACY_VERSION
+           else (SCOPE, payload['batch_a'], DIMENSION))
+    return {key: dict(objects=1, **{payload['batch_counter']: 1})}
+
+
+def _counts(raw):
+    if not isinstance(raw, str) or len(raw) > MAX_COUNTER_JSON:
+        raise ValueError('Invalid persisted Batch counter size')
+    values = json.loads(raw)
+    fields = {'objects', *kernel.COUNTERS}
+    if (not isinstance(values, dict) or not set(values) <= fields or 'objects' not in values
+            or any(type(value) is not int or not 0 <= value < 2**63 for value in values.values())
+            or values['objects'] <= 0
+            or sum(values.get(name, 0) for name in kernel.COUNTERS) != values['objects']):
+        raise ValueError('Inconsistent persisted Batch counters')
+    return {name: values.get(name, 0) for name in ('objects', *kernel.COUNTERS)}
+
+
+def _tenant(tenant):
+    if not isinstance(tenant, str) or not 1 <= len(tenant) <= 64:
+        raise ValueError('Invalid Batch counter namespace')
+
+
+def counts(connection, tenant, attempt):
+    """Private exact PK read. Absence is None, NOT proof of zero/coverage.
+
+    The eventual report composer must establish capture/generation/replay
+    fences first. This reader does not start/assist consolidation or inspect
+    operational results, references or the previous global dimensions.
+    """
+    from app import console_read_models as rm
+    _tenant(tenant)
+    _identity(attempt)
+    raw = connection.scalar(select(func.substr(rm.cells.c.metrics_json, 1, MAX_COUNTER_JSON+1)).where(
+        rm.cells.c.tenant_id == tenant, rm.cells.c.scope_type == SCOPE,
+        rm.cells.c.scope_id == attempt, rm.cells.c.dimension == DIMENSION))
+    return _counts(raw) if raw is not None else None
+
+
+def counts_page(connection, tenant, *, after=None, limit=100):
+    """Private numeric PK page, including one validated lookahead row.
+
+    One dimension is allowed per attempt. Do not filter unexpected dimensions
+    then skip a large prefix, nor hide an unexpected lookahead at the same ID
+    by returning an ID-only cursor past it. No readiness/comparison claim.
+    """
+    from app import console_read_models as rm
+    _tenant(tenant)
+    if type(limit) is not int or not 1 <= limit <= MAX_PAGE:
+        raise ValueError('Invalid Batch counter page size')
+    if after is not None:
+        _identity(after)
+    query = select(rm.cells.c.scope_id, rm.cells.c.dimension,
+        func.substr(rm.cells.c.metrics_json, 1, MAX_COUNTER_JSON+1).label('metrics_json')).where(
+            rm.cells.c.tenant_id == tenant, rm.cells.c.scope_type == SCOPE)
+    if after is not None:
+        query = query.where(rm.cells.c.scope_id > after)
+    rows = list(connection.execute(query.order_by(rm.cells.c.scope_id, rm.cells.c.dimension).limit(limit+1)).mappings())
+    items = []
+    for row in rows:
+        _identity(row['scope_id'])
+        if row['dimension'] != DIMENSION:
+            raise ValueError('Unexpected persisted Batch counter dimension')
+        items.append(dict(attempt_id=row['scope_id'], counts=_counts(row['metrics_json'])))
+    return dict(items=items[:limit], next=rows[limit-1]['scope_id'] if len(rows) > limit else None)
 
 
 def sync_references(connection, current, replacements):
