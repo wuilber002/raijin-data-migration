@@ -2525,11 +2525,16 @@ async def console_cache_guard(request: FastAPIRequest, call_next):
     with console_read_panels.observe_http_reads() as reads:
         response = await call_next(request)
     if reads and response.status_code < 400:
-        oldest = min(reads, key=lambda item: item["computed_at"])
-        response.headers["X-Raijin-Read-Computed-At"] = str(oldest["computed_at"])
+        stamps = [item['computed_at'] for item in reads if item.get('computed_at') is not None]
+        # A missing timestamp is not "now" and cannot establish a complete
+        # common reference for a composite response. Keep the read observable
+        # without inventing a date or comparing naive and aware values.
+        complete_time = len(stamps) == len(reads)
+        if complete_time:
+            response.headers["X-Raijin-Read-Computed-At"] = min(stamps).isoformat()
         response.headers["X-Raijin-Read-Version"] = str(min(item["version"] for item in reads))
         response.headers["X-Raijin-Read-State"] = (
-            "STALE" if any(item["availability"] != "AVAILABLE" for item in reads) else "AVAILABLE")
+            "STALE" if not complete_time or any(item["availability"] != "AVAILABLE" for item in reads) else "AVAILABLE")
     # Sources, waves and tasks are operational state.  A browser must never
     # reuse an earlier /api/sources response after a scenario/source is
     # created, archived or otherwise changed.
@@ -17882,26 +17887,37 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
         report["recovery"] = {"successor_run_id": snapshot.successor_run_id,
                               "reassimilated_at": snapshot.created_at.isoformat()}
         return report
-    by_state = dict(session.execute(
-        select(ObjectRecord.state, func.count(ObjectRecord.id))
-        .where(ObjectRecord.wave_id == wave_id)
-        .group_by(ObjectRecord.state)
-    ).all())
-    total_objects, total_bytes = session.execute(select(func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(ObjectRecord.wave_id == wave_id)).one()
-    archive_objects, archive_bytes = session.execute(select(
-        func.count(ObjectRecord.id),
-        func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
-    ).where(
-        ObjectRecord.wave_id == wave_id,
-        archive_object_filter(),
-    )).one()
-    integrity_verified, integrity_failed, integrity_last_at = session.execute(
-        select(
-            func.coalesce(func.sum(case((ObjectRecord.integrity_verified_at.is_not(None), 1), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.integrity_error.is_not(None), 1), else_=0)), 0),
-            func.max(ObjectRecord.integrity_verified_at),
-        ).where(ObjectRecord.wave_id == wave_id)
-    ).one()
+    projection = console_read_panels.current(session)
+    header = None
+    if projection is not None:
+        from app.console_wave_report_header import compose
+        header = compose(projection, wave_id, console_read_panels.reference_time() or utcnow())
+        by_state, total_objects, total_bytes = header['object_states'], header['objects'], header['bytes']
+        archive_objects, archive_bytes = (header['restore_requirement'][field]
+            for field in ('archive_objects', 'archive_bytes'))
+        integrity_verified, integrity_failed = (header['integrity'][field] for field in ('verified', 'failed'))
+        integrity_last_at = header['integrity_last_at']
+    else:
+        by_state = dict(session.execute(
+            select(ObjectRecord.state, func.count(ObjectRecord.id))
+            .where(ObjectRecord.wave_id == wave_id)
+            .group_by(ObjectRecord.state)
+        ).all())
+        total_objects, total_bytes = session.execute(select(func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(ObjectRecord.wave_id == wave_id)).one()
+        archive_objects, archive_bytes = session.execute(select(
+            func.count(ObjectRecord.id),
+            func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
+        ).where(
+            ObjectRecord.wave_id == wave_id,
+            archive_object_filter(),
+        )).one()
+        integrity_verified, integrity_failed, integrity_last_at = session.execute(
+            select(
+                func.coalesce(func.sum(case((ObjectRecord.integrity_verified_at.is_not(None), 1), else_=0)), 0),
+                func.coalesce(func.sum(case((ObjectRecord.integrity_error.is_not(None), 1), else_=0)), 0),
+                func.max(ObjectRecord.integrity_verified_at),
+            ).where(ObjectRecord.wave_id == wave_id)
+        ).one()
     attempts = list(session.scalars(select(RestoreAttempt).where(RestoreAttempt.wave_id == wave_id).order_by(RestoreAttempt.id.desc())))
     # Relationships have no implicit SQL order. Fetch the durable task
     # history explicitly so reports always tell the execution story in order.
@@ -17909,13 +17925,17 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
     latest_poll = session.scalar(
         select(Task).where(Task.wave_id == wave_id, Task.kind == "POLL_RESTORE").order_by(Task.id.desc())
     )
-    lane_segment_count, lane_segment_bytes = session.execute(select(
-        func.count(TransferLaneSegment.id),
-        func.coalesce(func.sum(TransferLaneSegment.bytes_transferred), 0),
-    ).where(TransferLaneSegment.wave_id == wave_id)).one()
-    dispatch_batch_count = session.scalar(select(func.count(TransferDispatchBatch.id)).where(
-        TransferDispatchBatch.wave_id == wave_id
-    )) or 0
+    if header is not None:
+        lane_segment_count, lane_segment_bytes, dispatch_batch_count = (header['lane_statistics'][field]
+            for field in ('segments', 'bytes_transferred', 'dispatch_batches'))
+    else:
+        lane_segment_count, lane_segment_bytes = session.execute(select(
+            func.count(TransferLaneSegment.id),
+            func.coalesce(func.sum(TransferLaneSegment.bytes_transferred), 0),
+        ).where(TransferLaneSegment.wave_id == wave_id)).one()
+        dispatch_batch_count = session.scalar(select(func.count(TransferDispatchBatch.id)).where(
+            TransferDispatchBatch.wave_id == wave_id
+        )) or 0
     # Query the most recent window first, then restore chronological order for
     # the report.  This preserves useful diagnostics without materializing the
     # complete immutable history on every page load.
@@ -17927,17 +17947,22 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
         TransferDispatchBatch.wave_id == wave_id
     ).order_by(TransferDispatchBatch.started_at.desc(), TransferDispatchBatch.id.desc())
      .limit(WAVE_REPORT_LANE_HISTORY_PAGE_SIZE)))))
-    transfer_started_at, transfer_completed_at, transferred_files, transferred_bytes, failed_objects = session.execute(
-        select(
-            func.min(ObjectRecord.transfer_started_at),
-            func.max(ObjectRecord.transferred_at),
-            func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), ObjectRecord.size_bytes), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, 1), else_=0)), 0),
-        ).where(ObjectRecord.wave_id == wave_id)
-    ).one()
+    if header is not None:
+        transfer_started_at, transfer_completed_at, transferred_files, transferred_bytes, failed_objects = (
+            header['summary'][field] for field in ('transfer_started_at', 'transfer_completed_at',
+                'transferred_files', 'transferred_bytes', 'failed_objects'))
+    else:
+        transfer_started_at, transfer_completed_at, transferred_files, transferred_bytes, failed_objects = session.execute(
+            select(
+                func.min(ObjectRecord.transfer_started_at),
+                func.max(ObjectRecord.transferred_at),
+                func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), ObjectRecord.size_bytes), else_=0)), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, 1), else_=0)), 0),
+            ).where(ObjectRecord.wave_id == wave_id)
+        ).one()
     now = utcnow()
-    worker_effort_seconds = int(session.scalar(select(
+    worker_effort_seconds = header['summary']['worker_effort_seconds'] if header is not None else int(session.scalar(select(
         func.coalesce(func.sum(ObjectRecord.transfer_elapsed_seconds), 0)
     ).where(ObjectRecord.wave_id == wave_id)) or 0)
     transfer_time_basis = "WALL_CLOCK"
@@ -17945,9 +17970,10 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
     # The durable wave milestones and lane segments are the only truthful
     # calendar for a migration.  Never compare physical object
     # timestamps with restore timestamps from the effective clock.
-    transfer_elapsed_seconds = max(0, int(((transfer_completed_at or now) - transfer_started_at).total_seconds())) if transfer_started_at else None
-    failed_tasks = sum(1 for task in tasks if task.state == TaskState.FAILED)
-    timing = restore_timing(session, wave_id)
+    transfer_elapsed_seconds = (header['summary']['transfer_elapsed_seconds'] if header is not None else
+        max(0, int(((transfer_completed_at or now) - transfer_started_at).total_seconds())) if transfer_started_at else None)
+    failed_tasks = header['summary']['failed_tasks'] if header is not None else sum(1 for task in tasks if task.state == TaskState.FAILED)
+    timing = header['restore_timing'] if header is not None else restore_timing(session, wave_id)
     attempt_diagnostics = {
         attempt.id: restore_result_diagnostics(session, attempt.id) if attempt.report_manifest_key else None
         for attempt in attempts
@@ -17980,13 +18006,17 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
     # operator needs an unambiguous reason for the required, potentially
     # billable, new restore approval.
     if wave.restore_reapproval_required:
-        reapproval_count, reapproval_bytes = session.execute(select(
-            func.count(TransferQueueItem.id),
-            func.coalesce(func.sum(TransferQueueItem.size_bytes), 0),
-        ).where(
-            TransferQueueItem.wave_id == wave.id,
-            TransferQueueItem.state == TransferQueueState.REAPPROVAL_REQUIRED,
-        )).one()
+        if header is not None:
+            reapproval_count, reapproval_bytes = (header['restore_reapproval'][field]
+                for field in ('affected_objects', 'affected_bytes'))
+        else:
+            reapproval_count, reapproval_bytes = session.execute(select(
+                func.count(TransferQueueItem.id),
+                func.coalesce(func.sum(TransferQueueItem.size_bytes), 0),
+            ).where(
+                TransferQueueItem.wave_id == wave.id,
+                TransferQueueItem.state == TransferQueueState.REAPPROVAL_REQUIRED,
+            )).one()
         restore_diagnosis = {
             "action_required": True,
             "summary": "The previously restored copy is no longer available for transfer",
@@ -18013,26 +18043,16 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
                 ))
             ),
         }
-    transfer_failure_groups: dict[str, dict] = {}
-    failed_queue_items = session.scalars(select(TransferQueueItem).where(
-        TransferQueueItem.wave_id == wave.id,
-        TransferQueueItem.state == TransferQueueState.FAILED,
-    ).order_by(TransferQueueItem.id.desc()).limit(1000)).all()
-    for item in failed_queue_items:
-        try:
-            details = json.loads(item.priority_details_json or "{}")
-        except (TypeError, ValueError):
-            details = {}
-        evidence = details.get("last_transfer_error") if isinstance(details, dict) else None
-        if not isinstance(evidence, dict):
-            evidence = {"message": item.decision_reason or "Permanent transfer failure"}
-        signature = json.dumps(evidence, sort_keys=True, default=str)
-        group = transfer_failure_groups.setdefault(signature, {
-            "evidence": evidence, "objects": 0, "sample_queue_item_ids": [],
-        })
-        group["objects"] += 1
-        if len(group["sample_queue_item_ids"]) < 5:
-            group["sample_queue_item_ids"].append(item.id)
+    from app.console_wave_report_details import failed_queue_sample, transfer_failure_groups
+    if projection is not None:
+        failed_queue_items = failed_queue_sample(projection, wave_id)
+    else:
+        failed_queue_items = session.execute(select(TransferQueueItem.id,
+            TransferQueueItem.priority_details_json, TransferQueueItem.decision_reason).where(
+                TransferQueueItem.wave_id == wave.id,
+                TransferQueueItem.state == TransferQueueState.FAILED,
+            ).order_by(TransferQueueItem.id.desc()).limit(1000)).mappings().all()
+    failure_evidence = transfer_failure_groups(failed_queue_items)
     timeline = wave_operational_timeline(
         session, wave, requires_restore=bool(archive_objects), attempts=attempts, timing=timing,
         transfer_started_at=transfer_started_at, transfer_completed_at=transfer_completed_at,
@@ -18087,11 +18107,11 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
                         "throttle_retries": int(wave.availability_throttle_retries or 0),
                         "last_checked_objects": int(wave.last_availability_poll_objects or 0),
                         "last_elapsed_seconds": round(float(wave.last_availability_poll_seconds or 0), 2)},
-            "batch_evidence_polling": {"describe_requests": int(sum(attempt.batch_describe_requests or 0 for attempt in attempts)),
+            "batch_evidence_polling": header['batch_evidence_polling'] if header is not None else {"describe_requests": int(sum(attempt.batch_describe_requests or 0 for attempt in attempts)),
                                        "completion_report_list_requests": int(sum(attempt.completion_report_list_requests or 0 for attempt in attempts)),
                                        "completion_report_get_requests": int(sum(attempt.completion_report_get_requests or 0 for attempt in attempts))},
             "integrity": {"verified": integrity_verified, "failed": integrity_failed, "pending": total_objects - integrity_verified - integrity_failed},
-            "transfer_failure_evidence": list(transfer_failure_groups.values()),
+            "transfer_failure_evidence": failure_evidence,
             "continuous_lane": {
                 "dispatch_batches": [{
                     "id": batch.id, "state": batch.state,

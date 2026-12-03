@@ -65,7 +65,8 @@ def note_http_read(info):
         # SQLite returns naive UTC for TIMESTAMP while PostgreSQL preserves
         # tzinfo. Composite responses must order actual instants, not mixed
         # aware/naive Python values or differently formatted strings.
-        value['computed_at'] = facts.timestamp(value['computed_at'])
+        if 'computed_at' in value:
+            value['computed_at'] = facts.timestamp(value['computed_at'])
         reads.append(value)
 
 
@@ -129,7 +130,7 @@ class View:
         require_applied(self.connection, control, source, wave, pricing, versions)
         return versions
 
-    def point_details(self, name, identities, columns):
+    def point_details(self, name, identities, columns, *, failed_wave_id=None):
         """Only bounded identities selected by derived indexes may cross here.
 
         This private builder adapter is not a general SQL escape hatch: table,
@@ -142,15 +143,23 @@ class View:
         identities = list(set(identities))
         if name not in allowed or not set(columns) <= allowed[name] or not columns:
             raise ValueError("Unsupported projection detail fields")
+        if failed_wave_id is not None and (name != 'transfer_queue_items'
+                or type(failed_wave_id) is not int or failed_wave_id <= 0
+                or not set(columns) <= {'id', 'decision_reason', 'priority_details_json'}):
+            raise ValueError('Invalid failed-wave detail scope')
         if len(identities) > 512 or any(type(identity) is not int or identity <= 0 for identity in identities):
             raise ValueError("Invalid projection detail identities")
         if not identities:
             return []
         table = main.ObjectRecord.__table__ if name == "objects" else main.TransferQueueItem.__table__
+        query = select(*(table.c[field] for field in columns)).where(table.c.id.in_(identities))
+        if failed_wave_id is not None:
+            # The applied index may lag a correction/deletion. Never sample
+            # another wave's current provider evidence through an old ID.
+            query = query.where(table.c.wave_id == failed_wave_id, table.c.state == 'FAILED')
         token = _point_read.set((self.connection, name))
         try:
-            return list(self.connection.execute(select(*(table.c[field] for field in columns))
-                .where(table.c.id.in_(identities))).mappings())
+            return list(self.connection.execute(query).mappings())
         finally:
             _point_read.reset(token)
 
@@ -233,10 +242,10 @@ class View:
         return facts.edge(self.connection, self.tenant, "discovery_changes", "source", source_id,
                           "observed_at", last=True, pending=True)
 
-    def timing(self, wave_id):
+    def timing(self, wave_id, *, totals=None):
         get = lambda field, last=False: facts.edge(self.connection, self.tenant, "objects", "wave", wave_id, field, last=last)
         requested, first, last = get("requested_at"), get("restored_at"), get("restored_at", True)
-        totals = self.totals("wave", wave_id, all_revisions=True)
+        totals = self.totals("wave", wave_id, all_revisions=True) if totals is None else totals
         requested_count, available = totals["restore_requested_objects"], totals["restore_available_objects"]
         span = max(0, int((last - first).total_seconds())) if last and first else None
         return {"requested_at": requested, "first_available_at": first, "last_available_at": last,

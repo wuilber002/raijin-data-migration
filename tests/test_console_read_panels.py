@@ -1,6 +1,6 @@
 """Navigation contracts are preserved; promoted readers only fetch snapshots."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 import asyncio
 import json
 
@@ -297,6 +297,36 @@ def test_http_metadata_headers_survive_worker_thread_and_do_not_leak():
     async def legacy(_request):
         return Response()
     assert "X-Raijin-Read-State" not in asyncio.run(main.console_cache_guard(request, legacy)).headers
+
+
+def test_http_metadata_uses_actual_instants_and_iso_for_naive_utc_and_other_offsets():
+    from types import SimpleNamespace
+    from starlette.responses import Response
+    request = SimpleNamespace(url=SimpleNamespace(path='/api/sources'))
+    async def published(_request):
+        panels.note_http_read(dict(version=7, availability='AVAILABLE', computed_at=datetime(2026, 12, 2, 10)))
+        panels.note_http_read(dict(version=8, availability='AVAILABLE', computed_at='2026-12-02T08:00:00-03:00'))
+        return Response()
+    response = asyncio.run(main.console_cache_guard(request, published))
+    assert response.headers['X-Raijin-Read-Computed-At'] == '2026-12-02T10:00:00+00:00'
+    assert response.headers['X-Raijin-Read-State'] == 'AVAILABLE'
+    assert response.headers['Cache-Control'] == 'no-store'
+
+
+@pytest.mark.parametrize('unknown', [{}, {'computed_at': None}])
+def test_http_metadata_without_time_is_stale_without_inventing_a_reference(unknown):
+    from types import SimpleNamespace
+    from starlette.responses import Response
+    request = SimpleNamespace(url=SimpleNamespace(path='/api/sources'))
+    async def published(_request):
+        panels.note_http_read(dict(version=7, availability='AVAILABLE', **unknown))
+        panels.note_http_read(dict(version=8, availability='AVAILABLE', computed_at='2026-12-02T10:00:00Z'))
+        return Response()
+    response = asyncio.run(main.console_cache_guard(request, published))
+    assert 'X-Raijin-Read-Computed-At' not in response.headers
+    assert response.headers['X-Raijin-Read-State'] == 'STALE'
+    assert response.headers['X-Raijin-Read-Version'] == '7'
+    assert response.headers['Cache-Control'] == 'no-store'
 
 
 def test_wave_heads_advertise_published_mode_without_counting_the_inventory(fixture):

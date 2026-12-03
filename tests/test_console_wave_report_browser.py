@@ -1,0 +1,91 @@
+"""All visible wave-report sections share one response, not three requests."""
+
+import os
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium tests')
+
+
+@pytest.fixture
+def page():
+    playwright = pytest.importorskip('playwright.sync_api')
+    source = Path('app/static/index.html').read_text()
+    base = next(line for line in source.splitlines() if line.startswith('async function report(id)'))
+    summary = next(line for line in source.splitlines() if line.startswith('const reportBeforeOperationalSummary=report;'))
+    failure_start = source.index('  // Failure evidence is deliberately loaded from the durable wave report,')
+    failure = source[failure_start:source.index('</script>', failure_start)]
+    with playwright.sync_playwright() as runner:
+        browser = runner.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content('<div id="wave-report-modal" class="hidden"><h2 id="wave-report-title"></h2>'
+            '<div id="wave-report-content"></div></div>')
+        page.evaluate('''() => {
+          window.$=s=>document.querySelector(s);window.selectedWave='';
+          window.escape=v=>String(v).replaceAll('<','&lt;');window.fmt=String;window.bytes=String;
+          window.duration=String;window.raijinLocale=()=> 'pt-BR';window.calls=[];window.sections=[];
+          window.openModal=selector=>$(selector).classList.remove('hidden');
+          for(const name of ['renderWaveReportSummary','renderRestoreDiagnosis','renderWaveTimeline',
+              'renderWaveReportOverall','renderRestoreRequirement'])window[name]=d=>sections.push({name,data:d});
+          window.payload={wave_id:64,status:'RESTORING',objects:2402,bytes:2**40,
+            object_states:{RESTORE_REQUESTED:2402},tasks:[{id:407,kind:'POLL_RESTORE',state:'READY',attempts:1}],
+            restore_attempts:[{id:15,submission:'AWS_ACCEPTED',status:'Active',expected:2402,succeeded:0,failed:0}],
+            integrity:{verified:0,failed:0,pending:2402},
+            transfer_failure_evidence:[{objects:2,sample_queue_item_ids:[12,11],evidence:{message:'sample failure'}}]};
+          window.api=async path=>{calls.push(path);return path.endsWith('/report')?payload:
+            {items:[{key:'object-one',size_bytes:1,state:'RESTORE_REQUESTED'}]}};
+        }''')
+        page.add_script_tag(content=base+'\n'+summary+'\n'+failure)
+        yield page
+        browser.close()
+
+
+def test_one_report_response_is_shared_by_summary_diagnosis_timeline_and_failure_sections(page):
+    page.evaluate('''async () => {window.returned=await report(64)}''')
+    assert page.evaluate('calls') == ['/api/waves/64/report', '/api/waves/64/objects?limit=20']
+    assert page.evaluate('returned===payload && sections.length===5 && sections.every(item=>item.data===payload)')
+    assert page.locator('#wave-report-title').inner_text() == 'Relatório da onda #64'
+    assert page.locator('.transfer-failure-evidence').count() == 1
+    assert 'sample failure' in page.locator('.transfer-failure-evidence').inner_text()
+    assert 'Tentativa #15' in page.locator('#wave-report-content').inner_text()
+    assert '#407' in page.locator('#wave-report-content').inner_text()
+    assert page.locator('a[download="wave-64-report.json"]').count() == 1
+    page.evaluate('''async () => {payload={...payload,status:'RESTORED',transfer_failure_evidence:[]};await report(64)}''')
+    assert page.evaluate('calls.filter(path=>path.endsWith("/report")).length') == 2
+    assert page.locator('.transfer-failure-evidence').count() == 0
+    assert 'RESTORED' in page.locator('#wave-report-content').inner_text()
+
+
+def test_a_report_failure_is_not_retried_by_each_render_wrapper(page):
+    page.evaluate('''async () => {
+      api=async path=>{calls.push(path);if(path.endsWith('/report'))throw Error('Preparing persisted report');return {items:[]}};
+      try{await report(64)}catch(error){window.failure=error.message}
+    }''')
+    assert page.evaluate('failure') == 'Preparing persisted report'
+    assert page.evaluate('calls.filter(path=>path.endsWith("/report")).length') == 1
+    assert page.evaluate('sections.length') == 0
+
+
+def test_real_report_renderers_preserve_timeline_summary_restore_and_evidence_with_one_read(page):
+    source = Path('app/static/index.html').read_text()
+    helpers = source[source.index('function reportDate('):source.index('const waveReportTaskLabelBeforeRestoreRequirement=')]
+    page.evaluate('''() => {
+      window.waveReportTaskLabel=kind=>kind;
+      payload={...payload,restore_requirement:{required:true,archive_objects:2402,archive_bytes:2**40},
+        summary:{transfer_elapsed_seconds:null,transferred_files:0,transferred_bytes:0,
+          failures_or_errors:0,failed_objects:0,failed_tasks:0},
+        restore_timing:{requested_at:'2026-12-03T00:00:00Z',requested_objects:2402,available_objects:0},
+        restore_diagnosis:{action_required:false,summary:'Restore accepted; awaiting availability',
+          recommended_action:'Continue polling',reasons:[],raw_succeeded:2402,effective_accepted:2402},
+        timeline:[{code:'RESTORE',label:'Pedido de restore',state:'RECORDED',at:'2026-12-03T00:00:00Z',detail:'AWS accepted'}]};
+    }''')
+    page.add_script_tag(content=helpers)
+    page.evaluate('report(64)')
+    content = page.locator('#wave-report-content').inner_text()
+    assert page.evaluate('calls.filter(path=>path.endsWith("/report")).length') == 1
+    for expected in ('Linha do tempo da wave', 'Pedido de restore', 'AWS accepted',
+            'Resumo operacional', 'Status geral: RESTORING', 'Tentativa #15', '#407',
+            'Restore accepted; awaiting availability', 'sample failure', 'Baixar relatório JSON'):
+        assert expected in content
+    assert page.locator('.transfer-failure-evidence').count() == 1
