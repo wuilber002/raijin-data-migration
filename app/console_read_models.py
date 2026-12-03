@@ -61,6 +61,7 @@ from app import console_batch_validation as batch_validation
 from app import console_batch_driver as batch_driver
 from app import console_batch_activation as batch_activation
 from app import console_report_timeline as report_timeline
+from app import console_report_page_tokens as report_page_tokens
 
 
 LOCK_ID = 818001605
@@ -276,6 +277,7 @@ def install(connection, *, entities=None):
     from app import console_generation_validation
     console_generation_validation.install(connection)
     batch_validation.install(connection)
+    report_page_tokens.install(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
         "(id,tenant_id,capture_tenant_id,capture_enabled,baseline_complete,state,generation,version,updated_at,consecutive_failures) "
@@ -1647,6 +1649,7 @@ def status_report(connection):
             "membership_bootstrap": dict(membership_checkpoint) if membership_checkpoint else None,
             "event_recovery": event_recovery.diagnostics(connection, tenant),
             'batch_recovery': batch_driver.diagnostics(connection, current),
+            'report_pagination': report_page_tokens.diagnostics(connection),
             "generation_rebuild": generation_rebuild.diagnostics(connection),
             "cost_quantities": cost_units.diagnostics(connection, current),
             'cost_publications': cost_publications.diagnostics(connection, current),

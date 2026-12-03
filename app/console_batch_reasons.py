@@ -212,6 +212,18 @@ def replace(connection, current, identities, packets):
             ('tenant_id','entity_type','entity_id'), ('changed_at',), bulk_parameters=True)
 
 
+def validate_after(after):
+    if after is None:return None
+    if (not isinstance(after, (list, tuple)) or len(after) != 4
+            or type(after[0]) is not int or not -2**63 < after[0] < 0
+            or not isinstance(after[1], str) or not 1 <= len(after[1]) <= 128
+            or type(after[2]) is not int or not 0 < after[2] < 2**63
+            or not isinstance(after[3], str) or len(after[3]) != 64
+            or any(value not in '0123456789abcdef' for value in after[3])):
+        raise ValueError('Invalid Batch reason cursor')
+    return tuple(after)
+
+
 def page(connection, tenant, attempt, *, after=None, limit=50):
     """Private bounded reader, no coverage claim or operational table access.
 
@@ -226,14 +238,7 @@ def page(connection, tenant, attempt, *, after=None, limit=50):
     ordering = (groups.c.sort_count, groups.c.code, groups.c.first_result_id, groups.c.reason_id)
     query = select(*read_columns()).where(groups.c.tenant_id == tenant, groups.c.attempt_id == attempt)
     if after is not None:
-        if (not isinstance(after, (list, tuple)) or len(after) != 4
-                or type(after[0]) is not int or not -2**63 < after[0] < 0
-                or not isinstance(after[1], str) or not 1 <= len(after[1]) <= 128
-                or type(after[2]) is not int or not 0 < after[2] < 2**63
-                or not isinstance(after[3], str) or len(after[3]) != 64
-                or any(value not in '0123456789abcdef' for value in after[3])):
-            raise ValueError('Invalid Batch reason cursor')
-        query = query.where(tuple_(*ordering) > tuple(after))
+        query = query.where(tuple_(*ordering) > validate_after(after))
     rows = list(connection.execute(query.order_by(*ordering).limit(limit+1)).mappings())
     # Validate lookahead too: an invalid ordering key must never become a
     # continuation token that silently skips malformed persisted evidence.

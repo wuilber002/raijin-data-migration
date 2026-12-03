@@ -2797,3 +2797,35 @@ relatório inteiro com completion report importado, equivalência operacional,
 de presença de contador/membros contraditória. Não é regressão integral nem
 ativação do leitor público. As provas da próxima paginação precisam tratar
 mudança da tentativa sem depender da versão global (que muda durante cópias).
+
+### Cursores Batch por tentativa — schema 54 / GC V12
+
+Cada página contém cursor opaco, limitado e assinado, ligado ao namespace,
+geração, tentativa e revisão daquela evidência. O padrão não usa versão global
+do Root: progresso de cópia não invalida um Batch estável. Uma mudança real
+de contador/motivo/amostra gira epoch na mesma transação de dados; rollback
+desfaz ambos, upsert idêntico não invalida. A tentativa vazia conserva tombstone
+até a limpeza do namespace. A leitura confere fingerprint antes/depois, sem
+hash/soma/varredura de histórico. Mudança durante a navegação exige reiniciar
+somente aquela coleção, não mesclar revisões.
+
+A assinatura comprova emissão pelo servidor, não concede autorização. O futuro
+endpoint deve exigir as mesmas permissões e validar o dono atual da tentativa.
+A chave de assinatura permanece no controle privado do banco; nunca retornar
+a linha inteira, incluí-la em diagnóstico ou mostrá-la em comandos de suporte.
+`report_pagination` no status administrativo mostra só instalação, prontidão,
+protocolo e geração, com leituras pequenas. Não expõe chave nem epochs de dados.
+
+Se faltar trigger de revisão, a paginação fica indisponível. Reparar sua
+instalação troca somente a geração de rastreamento para invalidar os cursores
+da lacuna. Não reativa trigger desabilitado. Protocolo/chave incompatível fica
+fechado sem impedir startup dos demais painéis nem sobrescrever política.
+Não há ação de reparar, ativar ou consolidar em uma requisição de leitura.
+
+A 54 instala tabela vazia de epochs por tentativa, um pequeno controle privado
+e triggers derivados. Não ativa Batch nem reenumera resultados. O GC V12
+limpa epochs depois das tabelas que os geram durante exclusão, evitando
+ressurreição de metadados de candidata cancelada. O controle global é protegido;
+V11 é imutável e apenas checkpoints vivos reconhecidos são traduzidos, mantendo
+suas posições. Detalhes/UX/publicação/leitor integral continuam sendo o gate
+seguinte: o compositor privado não habilita `wave-report` sozinho.

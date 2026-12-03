@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app import main,console_read_models as rm,console_read_panels as panels
 from app import console_batch_report as report,console_batch_results as results
 from app import console_batch_reasons as reasons,console_batch_activation as activation
+from app import console_report_page_tokens as tokens
 from test_restored_transfer_priority import session
 from test_console_batch_activation import production,enable
 from test_console_batch_capture import packet
@@ -136,6 +137,26 @@ def test_report_composition_also_runs_on_read_only_postgres(model):
         connection.execute(text('SET TRANSACTION READ ONLY'))
         with panels.building(connection,model.tenant) as view:
             assert report.page(view,1)['diagnosis']['reason_pagination']['complete']
+
+
+def test_cursor_survives_live_copy_progress_but_not_changed_batch_samples(model):
+    with model.engine.begin() as connection:
+        connection.execute(insert(main.RestoreObjectResult),[dict(packet(i),task_status='FAILED',
+            error_code='Denied',error_message='reason-'+str(i)) for i in range(100,104)])
+    finish(model)
+    first=page(model,limit=1)
+    assert isinstance(first['next'],str)
+    with model.engine.begin() as connection:
+        connection.execute(update(rm.control).values(version=rm.control.c.version+1000))
+        connection.execute(update(main.ObjectRecord).where(main.ObjectRecord.id==1).values(transfer_progress_bytes=17))
+    following=page(model,after=first['next'],limit=1)
+    finish(model)
+    assert page(model,after=first['next'],limit=1)==following
+    with model.engine.begin() as connection:
+        connection.execute(update(main.ObjectRecord).where(main.ObjectRecord.id==1).values(object_key='corrected-key'))
+    finish(model)
+    with pytest.raises(tokens.PageChanged):page(model,after=first['next'],limit=1)
+    assert page(model,limit=1)['diagnosis']['reasons'][0]['sample_keys']==['corrected-key']
 
 
 def test_full_private_wave_report_with_imported_batch_evidence_never_uses_operational_fold(prepared):

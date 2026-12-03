@@ -112,6 +112,12 @@ CANONICAL_PROTECTED_V11 = CANONICAL_PROTECTED_V10
 V11_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 11, 'tables': NAMESPACE_TABLES_V11,
     'tail': TAIL_V11, 'protected': sorted(CANONICAL_PROTECTED_V11)}, sort_keys=True).encode()).hexdigest()
 TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V11, TAIL_V11, CANONICAL_PROTECTED_V11, V11_TABLE_CONTRACT
+NAMESPACE_TABLES_V12 = NAMESPACE_TABLES_V11+('console_batch_page_epochs',)
+TAIL_V12 = TAIL_V11
+CANONICAL_PROTECTED_V12 = CANONICAL_PROTECTED_V11
+V12_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 12, 'tables': NAMESPACE_TABLES_V12,
+    'tail': TAIL_V12, 'protected': sorted(CANONICAL_PROTECTED_V12)}, sort_keys=True).encode()).hexdigest()
+TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V12, TAIL_V12, CANONICAL_PROTECTED_V12, V12_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -150,7 +156,7 @@ def _table(name):
                   rm.queue_index.metadata, rm.membership.metadata, rm.event_recovery.metadata, rm.cost_units.metadata,
                   rm.cost_publications.metadata, rm.cost_parent_builds.metadata, rm.cost_frames.metadata,
                   rm.cost_wave_frames.metadata, rm.cost_parents.metadata, rm.report_vectors.metadata,
-                  rm.batch_recovery.metadata, rm.batch_reasons.metadata, rm.batch_validation.metadata):
+                  rm.batch_recovery.metadata, rm.batch_reasons.metadata, rm.batch_validation.metadata, rm.report_page_tokens.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -269,6 +275,19 @@ def migrate_v10_checkpoints(connection):
         (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
         .values(table_contract=V11_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+added),
+                else_=checkpoints.c.table_index)))
+
+
+def migrate_v11_checkpoints(connection):
+    """Epochs follow source rows: cleanup-trigger invalidations cannot resurrect them."""
+    context.require_active()
+    old_count = len(NAMESPACE_TABLES_V11)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract == V11_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING', 'WORKING')), checkpoints.c.table_index >= 0,
+        checkpoints.c.table_index < old_count+len(TAIL_V11),
+        (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
+        .values(table_contract=V12_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+1),
                 else_=checkpoints.c.table_index)))
 
 

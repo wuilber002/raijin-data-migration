@@ -2740,3 +2740,57 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   inteiro na requisição para resolver isso. Históricos numéricos devem usar
   keysets indexados e preservar acesso aos detalhes, inclusive texto excedente,
   sem carregar todas as tentativas/tarefas por abertura do relatório.
+
+### Continuação F4 — continuação Batch por revisão da tentativa (schema 54)
+
+- Cursores limitados e assinados vinculam tentativa, namespace, geração,
+  geração do rastreador e epoch de conteúdo. Não autorizam acesso: endpoints
+  futuros ainda precisam validar permissão e pertencimento da wave. A chave
+  interna fica apenas em metadado privado; não vai ao token/diagnóstico/bundle.
+  Assinatura impede fabricar um cursor com ausência de evidência não publicada.
+- Triggers sobre contadores/motivos derivados giram epoch somente em mudança
+  real, incluindo amostras, correções, movimentos e exclusões. Upsert idêntico
+  não gira. Epoch e dados têm o mesmo commit/rollback. Retém tombstone da
+  tentativa vazia para impedir reutilização de cursor após exclusão/recriação.
+- Progresso de cópia/versão global e outra tentativa/namespace não invalidam a
+  navegação. Confere fingerprint antes/depois da página; alteração exige
+  reiniciar aquele histórico, sem misturar páginas. Decoder limitado rejeita
+  campos duplicados, formato/posição inválidos e token adulterado.
+- Falta de trigger fecha leitura. Reinstall gira somente uma geração pequena
+  de rastreamento, invalidando cursores anteriores à lacuna, sem varrer dados.
+  Não reativa trigger desabilitado nem rebaixa protocolo desconhecido; este
+  deixa a paginação indisponível sem impedir startup dos demais componentes.
+- Migração 54 só metadados vazios (epochs) e controle privado/triggers.
+  Não ativa Batch nem reseta ledgers. GC V12 adiciona epochs DEPOIS das células
+  e motivos, para que os deletes dessas etapas não recriem linhas já limpas.
+  Controle global/chave são protegidos. Contrato V11 congelado e tradução só
+  de checkpoints vivos conhecidos, preservando cursor e cauda.
+- Antes da assinatura: **53 aprovados, 3 ignorados/191,10s**,
+  `/tmp/raijin-page-tokens-postgres.xml`; inclui PostgreSQL READ ONLY com
+  20 mil epochs, seeks de PK de até uma linha e menos de vinte blocos.
+  Não tratar como validação final da assinatura/degradação posteriores.
+- Cópia em curso versus alteração de amostra, Root real nos dois bancos:
+  **2 aprovados/15,68s**, `/tmp/raijin-page-tokens-copy-progress-postgres.xml`
+  (anterior à assinatura). GC/checkpoints adicionais SQLite:
+  **7 aprovados, 7 ignorados/3,89s**,
+  `/tmp/raijin-page-token-gc-checkpoints.xml`. Grupos se sobrepõem.
+- Migrações/GC/lifecycle com assinatura, SQLite:
+  **113 aprovados, 92 ignorados/80,35s**,
+  `/tmp/raijin-schema54-signed-migrations.xml`; anterior ao último diagnóstico
+  e ao modo degradado. Revalidação final dos dois bancos em andamento.
+- A regressão ampla anterior (schema 53) terminou com **302 aprovados,
+  1 ignorado e 1 falha/1371,09s**,
+  `/tmp/raijin-schema53-timeline-integrated.xml`: processo importou schema 53,
+  mas leu manifesto já alterado para 54. Não é execução verde. Próximas
+  regressões longas usarão worktree congelado no commit testado, para permitir
+  desenvolvimento paralelo sem trocar artefatos debaixo dos testes.
+- Continuação pública ainda pendente: paginação das demais seções, controles
+  UX, publicação/invalidação e leitor do relatório completo. Não registrar
+  `wave-report` antecipadamente; main/VM/cloud permanecem fora desta unidade.
+- Cursores assinados/diagnóstico privado SQLite e PostgreSQL:
+  **71 aprovados, 3 ignorados/219,20s**,
+  `/tmp/raijin-page-tokens-signed-final.xml` (anterior ao ajuste final de
+  degradação/diagnóstico). Esse último ajuste: **4 aprovados/9,50s**,
+  `/tmp/raijin-page-tokens-degraded-status.xml`, nos dois bancos; startup
+  preservado com protocolo futuro e status administrativo sem chave.
+  Não somar grupos sobrepostos; não é regressão integral nem aceite F5.

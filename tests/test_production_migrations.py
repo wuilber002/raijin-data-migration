@@ -631,8 +631,8 @@ def test_v49_installs_empty_batch_metadata_without_capture_or_domain_reads(backe
         for table in (*owners.metadata.tables.values(), reasons.groups):
             assert connection.execute(table.select().limit(1)).first() is None
         rows = {row['execution_id']:row for row in connection.execute(cleanup.checkpoints.select()).mappings()}
-        assert rows['batch-move']['table_contract'] == cleanup.V11_TABLE_CONTRACT
-        assert rows['batch-move']['table_index'] == len(cleanup.NAMESPACE_TABLES_V11)
+        assert rows['batch-move']['table_contract'] == cleanup.V12_TABLE_CONTRACT
+        assert rows['batch-move']['table_index'] == len(cleanup.NAMESPACE_TABLES_V12)
         assert rows['batch-move']['cursor_json'] == '[7]'
         assert rows['batch-done']['table_contract'] == rows['batch-unknown']['table_contract'] == cleanup.V9_TABLE_CONTRACT
         assert capture.RESULTS not in models.ENTITY_TABLES
@@ -644,8 +644,8 @@ def test_v49_installs_empty_batch_metadata_without_capture_or_domain_reads(backe
         or sql.lstrip().startswith(('insert into console_batch_', 'update console_read_control ',
             'insert into console_read_changes '))
         or (sql.lstrip().startswith(('create trigger ', 'create or replace function '))
-            and not re.match(r'create trigger (?:if not exists )?console_batch_validation_(?:counts|reasons)(?:\s|_)'
-                    r'|create or replace function console_batch_validation_(?:counts|reasons)\(\)', sql.lstrip()))]
+            and not re.match(r'create trigger (?:if not exists )?(?:console_batch_validation|console_report_page_revision)_(?:counts|reasons)(?:\s|_)'
+                    r'|create or replace function (?:console_batch_validation|console_report_page_revision)_(?:counts|reasons)\(\)', sql.lstrip()))]
     assert not forbidden, forbidden
 
 
@@ -691,7 +691,7 @@ def test_v50_adds_only_physical_capture_metadata_and_orphan_cursors_without_acti
             for row in connection.execute(owners.bootstrap.select()))
         assert connection.execute(activation.control.select()).first() is None
         assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<50 ORDER BY version'))) == history
-        assert cleanup.TABLE_CONTRACT == contract == cleanup.V11_TABLE_CONTRACT
+        assert cleanup.TABLE_CONTRACT == contract == cleanup.V12_TABLE_CONTRACT
     # Latest upgrade also runs v51, whose only Batch write requests a replay
     # through these small checkpoints. It must not activate capture or touch
     # applied data/history; a repeated migrate must not issue it again.

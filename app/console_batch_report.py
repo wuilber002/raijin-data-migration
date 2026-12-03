@@ -11,6 +11,7 @@ from sqlalchemy import func,select
 
 from app import console_batch_results as results,console_batch_reasons as reasons
 from app import restore_diagnostics as kernel
+from app import console_report_page_tokens as tokens
 
 MAX_PACKET=16384
 
@@ -57,7 +58,10 @@ def page(view,attempt,*,after=None,limit=50):
     results._identity(attempt)
     if type(limit) is not int or not 1<=limit<=reasons.READ_PAGE:
         raise ValueError('Invalid Batch report page size')
-    _current(view,attempt)
+    current=_current(view,attempt)
+    stamp=tokens.fingerprint(view.connection,current,attempt)
+    signing_key=tokens.signing_key(view.connection)
+    position=tokens.resume(after,stamp,key=signing_key) if after is not None else None
     try:
         totals=results.counts(view.connection,view.tenant,attempt)
         refs=rm.batch_recovery.references
@@ -65,7 +69,7 @@ def page(view,attempt,*,after=None,limit=50):
             refs.c.attempt_id==attempt).order_by(refs.c.result_id).limit(1)).first() is not None
         if (totals is not None)!=has_members:
             raise ValueError('Batch counter presence disagrees with applied membership')
-        body=reasons.page(view.connection,view.tenant,attempt,after=after,limit=limit)
+        body=reasons.page(view.connection,view.tenant,attempt,after=position,limit=limit)
         totals=totals if totals is not None else dict(objects=0,**dict.fromkeys(kernel.COUNTERS,0))
         non_success=sum(totals[field] for field in kernel.COUNTERS if field!='raw_succeeded')
         visible=sum(item['count'] for item in body['items'])
@@ -76,7 +80,10 @@ def page(view,attempt,*,after=None,limit=50):
             leading=reasons.page(view.connection,view.tenant,attempt,limit=1)['items']
         diagnosis=kernel.diagnosis(totals,leading)
         diagnosis['reasons']=body['items']
-        diagnosis['reason_pagination']=dict(attempt_id=attempt,limit=limit,next=body['next'],complete=body['next'] is None)
-        return dict(diagnosis=diagnosis,next=body['next'])
+        if tokens.fingerprint(view.connection,rm.state(view.connection),attempt)!=stamp:
+            raise tokens.PageChanged('A evidência mudou durante a leitura; recarregue seus motivos.')
+        next_page=tokens.encode(stamp,body['next'],key=signing_key)
+        diagnosis['reason_pagination']=dict(attempt_id=attempt,limit=limit,next=next_page,complete=body['next'] is None)
+        return dict(diagnosis=diagnosis,next=next_page)
     except (ValueError,TypeError,RecursionError,KeyError) as error:
         raise rm.ProjectionUnavailable('Diagnóstico Batch persistido indisponível; nenhum recálculo foi iniciado.') from error
