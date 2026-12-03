@@ -60,6 +60,7 @@ from app import console_batch_reasons as batch_reasons
 from app import console_batch_validation as batch_validation
 from app import console_batch_driver as batch_driver
 from app import console_batch_activation as batch_activation
+from app import console_report_timeline as report_timeline
 
 
 LOCK_ID = 818001605
@@ -593,6 +594,7 @@ def _encode_payload(entity_type, row):
     if entity_type == 'waves':
         result.update(cost_wave_metadata.encode(row))
     result.update(report_statistics.encode(entity_type, row))
+    result.update(report_timeline.encode(entity_type, row))
     result["detail_version"] = object_statistics.DETAIL_VERSION
     if entity_type in {"objects", "tasks", "events", "transfer_queue_items"}:
         result["queue_version"] = queue_index.VERSION
@@ -731,6 +733,13 @@ def _payloads(connection, work):
                 "change_type", "reprocessed_object_id", "scheduled_restores", "detected_at", "started_at", "completed_at",
                 "bytes_transferred", "created_at", "available_at", "observed_at", "aggregate_mbps", "restore_submission_deadline_at"
                 ) if name in available and name != pk])
+            if kind == 'discovery_jobs' and 'mode' in available:
+                columns += ',mode'
+            if kind == 'restore_attempts':
+                if 'manifest_key' in available:
+                    columns += ",CASE WHEN manifest_key IS NOT NULL AND manifest_key<>'' THEN true ELSE false END AS report_manifest_present"
+                if 'job_id' in available:
+                    columns += ',substr(job_id,1,129) AS job_id'
             if kind in cost_inputs.FIELDS:
                 selected = set(columns.split(','))
                 columns += ''.join(','+field for field in cost_inputs.FIELDS[kind] if field in available and field not in selected)

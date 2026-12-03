@@ -2654,3 +2654,46 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   SQLite **1 aprovado, 1 ignorado/2,46s**, anterior à asserção adicional,
   `/tmp/raijin-generation-diagnostics-fix.xml`. Não apresentar a execução
   ampliada com falha como regressão aprovada; revalidar o grupo afetado.
+
+### Continuação F4 — timeline aplicada sem agregação histórica (schema 53)
+
+- O renderer da timeline mantém os textos/estados atuais. Apenas no contexto
+  privado usa seletores esparsos compensáveis: três tipos de evento, último
+  inventário completo anterior à wave e última tentativa com manifest/job.
+  As datas são extremas por timestamp, não suposições sobre ordem dos IDs.
+- Mesmas regras SQL: discovery SUCCEEDED, data não nula/anterior à wave e
+  modo diferente do probe, inclusive exclusão de NULL. Uma tentativa recente
+  vazia não oculta manifest/job antigo. Correção de kind/data/dono e exclusão
+  substituem/removem aliases dentro da transação existente de fatos.
+- Não retém corpos de erro, manifest keys ou Job ID no ledger. Há somente
+  flags pequenas/hash; a exibição do Job ID usa um lookup PK de três campos,
+  texto limitado no SQL e verificação contra a revisão aplicada. Divergência
+  aguarda reconciliação em vez de combinar job novo com datas antigas.
+- A 53 solicita replay somente dos checkpoints de três metadados. Nenhuma
+  tabela/índice novo, ativação, varredura ou reconstrução no startup; o Root
+  comum re-resolve pacotes antigos em páginas. Falta de cobertura é explícita.
+  Aliases usam o GC de fatos existente; contrato V11 não muda.
+- Ensaio SQLite inicial da timeline e integração do cabeçalho:
+  **20 aprovados, 17 ignorados/66,07s**,
+  `/tmp/raijin-report-timeline-first.xml` (anterior às últimas provas extras).
+  Replay legado/rollback: **2 aprovados, 2 ignorados/6,65s**,
+  `/tmp/raijin-report-timeline-replay.xml`. Grupos se sobrepõem; não somar.
+- Revalidação PostgreSQL, planos naturais e limpeza em andamento. Não é
+  entrega pública completa: diagnóstico, paginação acessível, driver e leitor
+  `wave-report`, outros consumidores e F5 permanecem pendentes.
+- Primeira passagem SQLite/PostgreSQL: **16 aprovados, 1 ignorado/128,75s**,
+  `/tmp/raijin-report-timeline-postgres.xml`. Inclui nove consultas naturais
+  READ ONLY sobre 25 mil fatos: index scans, até uma linha por seek, menos de
+  quarenta blocos, sem Seq Scan/Sort/Aggregate/filtro residual. É anterior à
+  inclusão das provas extras de replay legado/rollback/GC; não chamar de
+  regressão final. Predicados/GC SQLite: **6 aprovados, 1 ignorado/2,67s**,
+  `/tmp/raijin-report-timeline-cleanup.xml`.
+- Migrações/diagnóstico corrigido/cutover/GC/lifecycle Batch em SQLite:
+  **147 aprovados, 121 ignorados/111,97s**,
+  `/tmp/raijin-schema53-migrations-generations.xml`. A quantidade de ignorados
+  reflete PostgreSQL não configurado nesse processo; a execução integrada nos
+  dois bancos foi iniciada separadamente. Não somar grupos sobrepostos.
+- Informe periódico perto de `97987` segundos: **~73%**, baixa confiança;
+  estimativa restante **16–32 horas técnicas ativas**, mais homologação. Não
+  elevar percentual por fechar insumos privados enquanto leitor completo e
+  aceites permanecem abertos. Próxima referência: cerca de `103387` segundos.

@@ -17910,18 +17910,27 @@ def wave_operational_timeline(session: Session, wave: Wave, *, requires_restore:
     event_kinds = (
         "BATCH_RESTORE_SUBMITTED", "RESTORE_REQUEST_ACCEPTED", "RESTORE_REQUEST_FAILED",
     )
-    event_times = {kind: (first_at, last_at) for kind, first_at, last_at in session.execute(
-        select(Event.kind, func.min(Event.created_at), func.max(Event.created_at))
-        .where(Event.wave_id == wave.id, Event.kind.in_(event_kinds))
-        .group_by(Event.kind)
-    )}
-    discovery_at = session.scalar(select(DiscoveryJob.completed_at).where(
-        DiscoveryJob.source_id == wave.source_id,
-        DiscoveryJob.state == TaskState.SUCCEEDED,
-        DiscoveryJob.completed_at.is_not(None),
-        DiscoveryJob.completed_at <= wave.created_at,
-        DiscoveryJob.mode != "INTELLIGENT_TIERING_ARCHIVE_PROBE",
-    ).order_by(DiscoveryJob.completed_at.desc()).limit(1))
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        from app.console_report_timeline import inputs
+        evidence = inputs(projection, wave)
+        event_times, discovery_at = evidence['event_times'], evidence['discovery_at']
+        manifested, submitted = evidence['manifested'], evidence['submitted']
+    else:
+        event_times = {kind: (first_at, last_at) for kind, first_at, last_at in session.execute(
+            select(Event.kind, func.min(Event.created_at), func.max(Event.created_at))
+            .where(Event.wave_id == wave.id, Event.kind.in_(event_kinds))
+            .group_by(Event.kind)
+        )}
+        discovery_at = session.scalar(select(DiscoveryJob.completed_at).where(
+            DiscoveryJob.source_id == wave.source_id,
+            DiscoveryJob.state == TaskState.SUCCEEDED,
+            DiscoveryJob.completed_at.is_not(None),
+            DiscoveryJob.completed_at <= wave.created_at,
+            DiscoveryJob.mode != "INTELLIGENT_TIERING_ARCHIVE_PROBE",
+        ).order_by(DiscoveryJob.completed_at.desc()).limit(1))
+        manifested = next((attempt for attempt in attempts if attempt.manifest_key), None)
+        submitted = next((attempt for attempt in attempts if attempt.job_id), None)
     if not discovery_at and wave.source.discovery_completed_at and utc_timestamp(wave.source.discovery_completed_at) <= utc_timestamp(wave.created_at):
         discovery_at = wave.source.discovery_completed_at
 
@@ -17941,8 +17950,6 @@ def wave_operational_timeline(session: Session, wave: Wave, *, requires_restore:
                                   ("MANIFEST", "Manifesto Batch"), ("BATCH", "Job Batch"),
                                   ("RESTORE", "Pedido de restore"), ("AVAILABILITY", "Disponibilidade restaurada")))
     else:
-        manifested = next((attempt for attempt in attempts if attempt.manifest_key), None)
-        submitted = next((attempt for attempt in attempts if attempt.job_id), None)
         batch_at = event_times.get("BATCH_RESTORE_SUBMITTED", (None, None))[0]
         accepted_at = event_times.get("RESTORE_REQUEST_ACCEPTED", (None, None))[0]
         failed_at = event_times.get("RESTORE_REQUEST_FAILED", (None, None))[1]

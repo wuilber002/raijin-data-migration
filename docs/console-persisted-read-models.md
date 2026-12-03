@@ -2740,3 +2740,28 @@ Revalidação final desse ajuste e da comparação: **93 aprovados, 3 ignorados/
 Inclui equivalência com o fold legado, paginação/EXPLAIN natural, o envelope
 Unicode máximo e o ciclo Root/reconstrução/cutover após o ajuste. Quatro avisos
 FastAPI preexistentes. Não somar esta execução aos grupos sobrepostos acima.
+
+### Timeline de wave sobre marcos aplicados — schema 53
+
+O renderer existente usa no contexto privado seis seletores esparsos no índice
+de fatos: submissão/aceitação/falha Batch, conclusão de inventário não-probe,
+tentativa com manifesto e tentativa com Job ID. A primeira/última ocorrência
+é obtida pelo timestamp indexado, não pelo ID de inserção. O inventário precisa
+estar concluído antes da criação da wave. Preserva a semântica de NULL e o
+fallback explícito de discovery_completed_at já persistido na source.
+
+As mudanças normais de metadados substituem os aliases na mesma transação do
+ledger/fatos; alteração de tipo/dono/data e exclusão não deixam marcos antigos
+acumulados. Nenhum manifesto/corpo de erro/Job ID é copiado para o ledger.
+O único detalhe operacional é um lookup de tentativa por PK, de três campos,
+Job ID limitado no SQL e digest conferido contra o pacote aplicado. Se esse
+detalhe mudou antes de consolidar, a publicação aguarda; não mistura revisões.
+
+A migração 53 reinicia somente os pequenos checkpoints de events/discovery_jobs/
+restore_attempts. O replay existente do Root identifica pacotes sem versão,
+re-resolve-os com o orçamento compartilhado e gera os seletores. Não cria
+índice sobre histórico nem calcula timeline no startup/GET. Enquanto faltar
+cobertura dos três streams, não tratar ausência como marco pendente conhecido.
+Os aliases seguem a limpeza por namespace de console_read_facts já existente,
+sem alteração do contrato GC V11. Não há novo leitor público até compor e
+validar o restante do relatório e tornar seus históricos pagináveis na UI.

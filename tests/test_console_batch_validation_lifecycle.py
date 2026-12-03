@@ -22,15 +22,15 @@ def test_schema52_installs_only_empty_proof_metadata_and_keeps_applied_state(pai
                     connection.execute(text('DROP TRIGGER console_batch_validation_'+family+'_'+op))
         for table in reversed(batch.metadata.sorted_tables):
             table.drop(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=52'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=52'))
         before={table.name:list(connection.execute(select(table))) for table in (rm.control,rm.cells,rm.snapshots,rebuild.jobs)}
-        history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
+        history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<52 ORDER BY version')))
     statements=[]
     def record(_c,_cu,sql,*_):statements.append(' '.join(sql.lower().split()))
     event.listen(pair.engine,'before_cursor_execute',record)
     try:
-        assert migrations.migrate(pair.engine,main.Base.metadata)==52
-        assert migrations.migrate(pair.engine,main.Base.metadata)==52
+        assert migrations.migrate(pair.engine,main.Base.metadata)==migrations.PRODUCTION_SCHEMA_VERSION
+        assert migrations.migrate(pair.engine,main.Base.metadata)==migrations.PRODUCTION_SCHEMA_VERSION
     finally:
         event.remove(pair.engine,'before_cursor_execute',record)
     with pair.engine.connect() as connection:

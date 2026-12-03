@@ -94,10 +94,12 @@ def sync(connection, tenant, changes):
     from app import console_event_statistics as event_statistics
     from app import console_restore_risk as restore_risk
     from app import console_auth_statistics as auth_statistics
+    from app import console_report_timeline as report_timeline
     from app.console_transfer_read_model import TRANSFER_KINDS, WAVE_EVENT_STATES
     rows, removed = [], []
     expanded = dict(changes)
     for (kind, identity), payload in changes.items():
+        expanded.update({(alias, identity): value for alias, value in report_timeline.aliases(kind, payload).items()})
         if kind == 'restore_object_results':
             # Applied owner references / reason indexes own this growing
             # history. Do not duplicate every Batch result as a timestamp-free
@@ -225,7 +227,7 @@ def prepare(connection, tenant, *, fresh=False):
 
 def replay(connection, tenant, limit):
     """Existing ledgers upgrade through the same outbox, never a raw scan."""
-    from app.console_read_models import changes, ledger, _upsert, now, cost_inputs, cost_wave_metadata, report_statistics
+    from app.console_read_models import changes, ledger, _upsert, now, cost_inputs, cost_wave_metadata, report_statistics, report_timeline
     prepare(connection, tenant)
     job = connection.execute(select(checkpoint).where(checkpoint.c.tenant_id == tenant, checkpoint.c.done.is_(False))
         .order_by(checkpoint.c.entity_type).limit(1)).mappings().first()
@@ -252,6 +254,8 @@ def replay(connection, tenant, limit):
                 or (job["entity_type"] == "waves" and cost_wave_metadata.needs_replay(payload))
                 or (job['entity_type'] in report_statistics.KINDS
                     and payload.get('report_statistics_version') != report_statistics.VERSION)
+                or (job['entity_type'] in report_timeline.KINDS
+                    and payload.get('report_timeline_version') != report_timeline.VERSION)
                 or (job["entity_type"] in {"objects", "tasks", "events", "discovery_jobs"}
                 and payload.get("detail_version") != 1) or (job["entity_type"] in {
                     "objects", "tasks", "events", "transfer_queue_items"} and payload.get("queue_version") != 1)):
