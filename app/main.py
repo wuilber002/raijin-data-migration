@@ -3690,9 +3690,12 @@ def enqueue_available_transfer_objects(session: Session, wave: Wave,
                 result = session.execute(
                     pg_insert(TransferQueueItem).values(**identity).on_conflict_do_nothing(
                         index_elements=["wave_id", "object_id"]
-                    )
+                    ).returning(TransferQueueItem.id)
                 )
-                created += int(result.rowcount or 0)
+                # psycopg can report an indeterminate rowcount (-1). Only
+                # RETURNING proves that this transaction inserted the item;
+                # a concurrent ON CONFLICT loser returns no identity.
+                created += int(result.scalar_one_or_none() is not None)
             else:
                 # SQLite is used only by the deterministic local provider emulator;
                 # its writer lock serializes this boundary. Production always
@@ -3881,12 +3884,17 @@ def prefer_restored_transfer_query(session: Session, query, source_id: int):
 
 
 def select_global_transfer_lane_candidate(session: Session, source_ids: set[int],
-                                          now: datetime | None = None) -> TransferQueueItem | None:
+                                          now: datetime | None = None, *,
+                                          record_decision: bool = True,
+                                          restored_only: bool = False) -> TransferQueueItem | None:
     """Choose the next source-owned lane task under one physical link budget.
 
     The selected item is still executed through its source's durable task and
     credentials. This coordinator only owns cross-source admission and its
     explanation; it never merges manifests, restore jobs or checkpoints.
+    A handoff probe uses the identical ordering without recording a selection
+    or changing fairness. It does not claim or reserve the returned item.
+    Restored-only probes never fetch/sort an ordinary source's backlog.
     """
     if not source_ids:
         return None
@@ -3914,6 +3922,8 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
             or_(MigrationProject.id.is_(None), MigrationProject.continuous_transfer_drain_requested.is_(False)),
         )
         query, restored = prefer_restored_transfer_query(session, query, source_id)
+        if restored_only and not restored:
+            continue
         candidate = session.scalar(query.order_by(
             TransferQueueItem.restore_expires_at.is_(None), TransferQueueItem.restore_expires_at,
             TransferQueueItem.priority_score.desc(),
@@ -3965,6 +3975,8 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
                 -int(item.priority_score or 0),
                 last_project, last_source, dispatched, available, item.id)
     selected = min(candidates, key=candidate_order)
+    if not record_decision:
+        return selected
     source = session.get(Source, selected.source_id)
     candidate_summary = [{
         "item_id": item.id, "source_id": item.source_id, "project_id": item.project_id,
