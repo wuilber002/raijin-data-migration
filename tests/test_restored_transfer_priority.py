@@ -1,0 +1,255 @@
+"""Restore admission and source handoff, without any AWS/OCI operation."""
+from concurrent.futures import Future
+from datetime import datetime, timedelta, timezone
+import os
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import BigInteger, create_engine, func, select, text
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import sessionmaker
+
+os.environ.setdefault("DATABASE_URL", "sqlite+pysqlite:///:memory:")
+
+from app import main, real_worker as worker
+
+
+@compiles(BigInteger, "sqlite")
+def _sqlite_id(_type, _compiler, **_kwargs):
+    return "INTEGER"
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def session(request):
+    schema = None
+    if request.param == "postgres":
+        from sqlalchemy.engine import make_url
+        raw = os.getenv("RAIJIN_TEST_POSTGRES_URL")
+        if not raw:
+            pytest.skip("isolated local PostgreSQL test URL not configured")
+        url = make_url(raw)
+        assert url.host in {"127.0.0.1", "localhost"} and url.database == "maintenance_test"
+        schema = "restore_priority_test_" + uuid4().hex[:12]
+        admin = create_engine(url)
+        with admin.begin() as connection:
+            connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+        engine = create_engine(url, connect_args={"options": f"-c search_path={schema}"})
+    else:
+        engine = create_engine("sqlite+pysqlite:///:memory:")
+    main.Base.metadata.create_all(engine)
+    try:
+        with sessionmaker(bind=engine, expire_on_commit=False)() as current:
+            yield current
+    finally:
+        engine.dispose()
+        if schema:
+            with admin.begin() as connection:
+                connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+            admin.dispose()
+
+
+def queued(session, name, *, source=None, restored=False, expires=False, score=20):
+    now = datetime.now(timezone.utc)
+    if source is None:
+        project = main.MigrationProject(name=name)
+        source = main.Source(name=name, s3_bucket=name, aws_region="us-east-1",
+                             destination_bucket="destination", migration_project=project)
+        session.add(source)
+        session.flush()
+    wave = main.Wave(source=source, name=name, max_bytes=1, restore_days=4,
+                     restore_tier="BULK", status="TRANSFER_DRAINING")
+    session.add(wave)
+    session.flush()
+    obj = main.ObjectRecord(source_id=source.id, wave_id=wave.id, object_key=name,
+                            size_bytes=1, state=main.ObjectState.RESTORED,
+                            storage_class="DEEP_ARCHIVE" if restored else "STANDARD",
+                            restore_requested_at=now - timedelta(days=2) if restored else None,
+                            restored_at=now)
+    session.add(obj)
+    session.flush()
+    item = main.TransferQueueItem(source_id=source.id, project_id=source.migration_project_id,
+                                  wave_id=wave.id, object_id=obj.id, size_bytes=1,
+                                  state=main.TransferQueueState.READY, priority_score=score,
+                                  restore_expires_at=now + timedelta(days=4) if expires else None)
+    session.add(item)
+    session.commit()
+    return source, wave, obj, item
+
+
+@pytest.mark.parametrize("expires", [True, False])
+def test_restored_work_beats_ordinary_even_with_stale_lower_score(session, expires):
+    ordinary, _, _, _ = queued(session, "ordinary", score=100)
+    restored, _, _, item = queued(session, "restored", restored=True, expires=expires, score=1)
+    selected = main.select_global_transfer_lane_candidate(session, {ordinary.id, restored.id})
+    assert selected.id == item.id
+    decision = session.scalar(select(main.TransferLaneDecision))
+    assert "Restored work precedes" in decision.reason
+
+
+def test_earliest_expiry_precedes_a_later_copy_with_a_higher_stale_score(session):
+    first, _, _, lead = queued(session, "earliest", restored=True, expires=True, score=1)
+    second, _, _, later = queued(session, "later", restored=True, expires=True, score=100)
+    later.restore_expires_at += timedelta(days=1)
+    session.commit()
+    assert main.select_global_transfer_lane_candidate(session, {first.id, second.id}).id == lead.id
+
+
+@pytest.mark.parametrize("block", ["source-drain", "project-drain", "project-pause", "wave-pause", "retry", "leased", "archived"])
+def test_ineligible_restored_work_neither_wins_nor_forces_a_handoff(session, block):
+    source, _, _, ordinary = queued(session, "ordinary")
+    restored, wave, _, item = queued(session, "restored", restored=True, expires=True)
+    if block == "source-drain":
+        restored.continuous_transfer_drain_requested = True
+    elif block == "project-drain":
+        restored.migration_project.continuous_transfer_drain_requested = True
+    elif block == "project-pause":
+        restored.migration_project.status = "PAUSED"
+    elif block == "wave-pause":
+        wave.status = "PAUSED"
+    elif block == "retry":
+        item.state = main.TransferQueueState.RETRY_WAIT
+        item.retry_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    elif block == "leased":
+        item.state = main.TransferQueueState.LEASED
+    else:
+        restored.archived_at = datetime.now(timezone.utc)
+    session.commit()
+    assert main.select_global_transfer_lane_candidate(session, {source.id, restored.id}).id == ordinary.id
+    assert not worker.global_lane_has_competing_ready_item(session, source.id)
+
+
+@pytest.mark.parametrize("state", ["READY", "RETRY_WAIT", "MULTIPART_RESUME"])
+def test_source_local_claim_also_prefers_restores_without_expiry(session, state):
+    source, anchor, _, _ = queued(session, "same-source", score=100)
+    _, _, _, restored = queued(session, "same-source-restore", source=source, restored=True, score=1)
+    restored.state = state
+    restored.retry_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    task = main.Task(wave_id=anchor.id, kind="TRANSFER_CONTINUOUS", state=main.TaskState.RUNNING)
+    session.add(task)
+    settings = main.runtime_settings(session)
+    session.commit()
+    batch = worker.claim_continuous_transfer_batch(session, source, settings, task, max_items=1)
+    assert [item.id for item in batch] == [restored.id]
+    assert batch[0].state == main.TransferQueueState.LEASED
+
+
+def test_empty_restore_probe_does_not_scan_a_large_ordinary_inventory(session):
+    if session.bind.dialect.name != "postgresql":
+        pytest.skip("PostgreSQL execution-plan check")
+    source, wave, _, _ = queued(session, "large-ordinary")
+    session.execute(main.ObjectRecord.__table__.insert(), [
+        {"source_id": source.id, "wave_id": wave.id, "object_key": f"ordinary-{index}",
+         "size_bytes": 1, "state": main.ObjectState.RESTORED, "storage_class": "STANDARD"}
+        for index in range(10_000)
+    ])
+    session.execute(text("ANALYZE objects"))
+    query = worker._continuous_item_query(source.id, datetime.now(timezone.utc)).where(
+        main.TransferQueueItem.object_id.in_(main.restored_transfer_item_ids(source.id))
+    ).with_only_columns(main.TransferQueueItem.id).order_by(None).limit(1)
+    sql = str(query.compile(dialect=session.bind.dialect, compile_kwargs={"literal_binds": True}))
+    plan = session.execute(text("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql)).scalar_one()[0]["Plan"]
+    # There are no restore requests. Lookup should use the existing sparse
+    # non-null range, not visit all ten thousand ordinary inventory records.
+    assert plan["Shared Hit Blocks"] < 200
+
+
+@pytest.mark.parametrize("initial_objects", [1, 3])
+@pytest.mark.parametrize("competitor_after", [None, 0, 2])
+def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
+        session, monkeypatch, initial_objects, competitor_after):
+    """Execute the real dispatch/settlement loop with deterministic futures.
+
+    Cloud calls and capacity sensing are replaced; queue claims, transitions,
+    leases, handoff decisions and next-task selection use the real database.
+    A competitor can become available while the current task is already busy.
+    """
+    source, anchor, _, _ = queued(session, "busy-source")
+    for index in range(11):
+        queued(session, f"backlog-{index}", source=source)
+    settings = main.runtime_settings(session)
+    settings.continuous_transfer_batch_max_objects = initial_objects
+    settings.continuous_transfer_batch_max_bytes = initial_objects
+    task = main.Task(wave_id=anchor.id, kind="TRANSFER_CONTINUOUS", state=main.TaskState.RUNNING,
+                     worker_id=worker.WORKER_ID, attempts=1)
+    session.add(task)
+    session.commit()
+    started, pending, waits, competitor = [], {}, [], []
+
+    def add_competitor():
+        restored_source, restored_wave, _, item = queued(session, "newly-restored", restored=True, expires=True)
+        session.add(main.Task(wave_id=restored_wave.id, kind="TRANSFER_CONTINUOUS"))
+        session.commit()
+        competitor.append((restored_source.id, item.id, len(started)))
+
+    if competitor_after == 0:
+        add_competitor()
+
+    class Executor:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            assert not pending
+
+        def submit(self, _function, _s3, _namespace, _bucket, _destination, object_id, *_args):
+            assert len(pending) < 3, "one physical lane must keep its concurrency ceiling"
+            future = Future()
+            pending[future] = object_id
+            started.append(object_id)
+            assert len(started) <= 12, "dispatcher must terminate instead of refilling forever"
+            return future
+
+    def complete_one(futures, **_kwargs):
+        waits.append(len(pending))
+        # The timeout path must fill a byte-bounded initial batch first.
+        if len(waits) == 1 and initial_objects == 1:
+            return set(), set(futures)
+        if competitor_after == 2 and len(waits) == 2:
+            add_competitor()
+        future = next(iter(futures))
+        obj = session.get(main.ObjectRecord, pending.pop(future))
+        obj.state = main.ObjectState.TRANSFERRED
+        obj.transferred_at = datetime.now(timezone.utc)
+        session.commit()
+        future.set_result(None)
+        return {future}, set(futures) - {future}
+
+    allocation = {"target": 3, "effective_worker_cap": 3, "observed_lane_mbps": 0,
+                  "observed_per_raiju_mbps": 0, "host_capacity_factor": 1,
+                  "host_capacity_reason": "test", "marginal_gain_mbps": 0, "reason": "test"}
+    monkeypatch.setattr(worker, "ThreadPoolExecutor", Executor)
+    monkeypatch.setattr(worker, "wait", complete_one)
+    monkeypatch.setattr(worker, "worker_pause_requested", lambda: False)
+    monkeypatch.setattr(worker, "aws_clients", lambda *_args: (None, None, None))
+    monkeypatch.setattr(worker, "read_oci_runtime_config", lambda: {})
+    monkeypatch.setattr(worker.oci.auth.signers, "InstancePrincipalsSecurityTokenSigner", lambda: None)
+    monkeypatch.setattr(worker, "resolve_object_storage_namespace", lambda *_args: ("test", None))
+    monkeypatch.setattr(worker, "_continuous_raiju_worker_count", lambda *_args, **_kwargs: dict(allocation))
+    monkeypatch.setattr(worker, "_continuous_aggregate_rate_sample", lambda *_args, **_kwargs: (0, False))
+    monkeypatch.setattr(worker, "_continuous_operational_ceiling_mbps", lambda *_args, **_kwargs: (100, 0))
+    monkeypatch.setattr(worker, "_raiju_host_capacity", lambda *_args: SimpleNamespace(effective_cap=3, factor=1, reason="test"))
+    monkeypatch.setattr(worker.LaneConcurrencyController, "desired_workers", lambda *_args, **_kwargs: (3, None))
+
+    worker.transfer_continuous(session, task, settings)
+
+    assert task.state == main.TaskState.SUCCEEDED
+    assert not session.scalar(select(func.count(main.TransferQueueItem.id)).where(
+        main.TransferQueueItem.state == main.TransferQueueState.LEASED))
+    if competitor_after is None:
+        assert len(started) == 12
+        assert not session.scalar(select(main.Event.id).where(main.Event.kind == "CONTINUOUS_TRANSFER_SOURCE_YIELD"))
+    else:
+        expected = max(3, competitor[0][2])
+        assert len(started) == expected  # no replacement after the competitor appears
+        assert max(waits) == 3  # initial slots were filled before yielding
+        assert session.scalar(select(func.count(main.Event.id)).where(
+            main.Event.kind == "CONTINUOUS_TRANSFER_SOURCE_YIELD")) == 1
+        assert session.scalar(select(func.count(main.TransferQueueItem.id)).where(
+            main.TransferQueueItem.source_id == source.id,
+            main.TransferQueueItem.state == main.TransferQueueState.READY)) == 12 - expected
+        claimed = worker.claim_task(session, 120, worker.RAIJU_TASK_KINDS)
+        assert claimed.wave.source_id == competitor[0][0]

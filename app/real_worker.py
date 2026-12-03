@@ -41,6 +41,7 @@ from sqlalchemy import and_, case, delete, func, or_, select, update
 from app.duration_format import format_duration
 from app.oci_runtime import resolve_object_storage_namespace
 from app.main import WaveRecoverySnapshot
+from app.main import prefer_restored_transfer_query
 from app.main import (
     AwsConnection, DiscoveryJob, Event, MigrationProject, MultipartCheckpointPart, ObjectRecord, ObjectState, RestoreAttempt, RestoreObjectResult, SessionLocal, Source, Task, TaskState, TransferAutoscaleState, TransferDispatchBatch, TransferLaneMeasurement, TransferLaneSegment, RuntimeLaneControlState, RuntimeLaneMeasurement, TransferQueueItem, TransferQueueState, merge_discovery_rows, refresh_source_inventory_size_cache, source_key_in_scope, source_prefix_values,
     CONTINUOUS_PIPELINE_WAVE_HORIZON, DynamicPipelineRun, RAIJU_MIN_WORKERS, TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE, Wave, capture_source_completion_estimate, cloud_backend, complete_project_transfer_drain_if_idle, connection_role_arn, continuous_transfer_drain_requested, enqueue_available_transfer_objects, import_pipeline_run, mark_restore_reapproval_required, materialize_dynamic_pipeline_horizon, normalized_archive_status, object_destination_key, object_requires_restore, parse_aws_connection_payload, publish_console_change_hint, read_oci_runtime_config, reconcile_archived_source_work, record_event, refresh_dynamic_pipeline_run, refresh_due_global_aws_pricing, refresh_transfer_queue_priorities, release_dynamic_restore_horizon, replan_dynamic_pipeline, resolve_destination_object_key, restore_availability_poll_delay_seconds, restore_result_diagnostics, runtime_context, runtime_settings, select_global_transfer_lane_candidate, source_endpoint_configuration, transfer_priority, utcnow,
@@ -3640,8 +3641,11 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     priority_now = _continuous_source_now(source)
     claim_now = utcnow()
     refresh_transfer_queue_priorities(session, source.id, now=priority_now)
+    query, _restored = prefer_restored_transfer_query(
+        session, _continuous_item_query(source.id, claim_now, minimum_priority), source.id
+    )
     candidates = list(session.scalars(
-        _continuous_item_query(source.id, claim_now, minimum_priority)
+        query
         .with_for_update(skip_locked=True)
         .limit(TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE)
     ))
@@ -3731,7 +3735,9 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
         ]),
         or_(TransferQueueItem.retry_at.is_(None), TransferQueueItem.retry_at <= reference),
         Wave.status != "PAUSED", Source.archived_at.is_(None),
+        Source.continuous_transfer_drain_requested.is_(False),
         or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
+        or_(MigrationProject.id.is_(None), MigrationProject.continuous_transfer_drain_requested.is_(False)),
     ).limit(1)) is not None
 
 
@@ -3739,7 +3745,7 @@ def global_lane_should_yield_after_fill(session, source_id: int,
                                         dispatched_items: int,
                                         worker_target: int,
                                         active_workers: int | None = None) -> bool:
-    """Yield a full Raiju cohort, never idle an admitted slot for fairness.
+    """Fill the initial cohort, then let its admitted objects finish.
 
     A source-scoped task is the durable credential boundary, but one physical
     lane is shared globally. A competing source must receive the next cohort;
@@ -3750,13 +3756,10 @@ def global_lane_should_yield_after_fill(session, source_id: int,
     idle until the long object completed.
     """
     target = max(1, int(worker_target))
-    # A completed member of the prior cohort must reopen its slot. The former
-    # counter-only condition kept yielding after four of five long objects
-    # settled, leaving one Raiju active despite a large eligible backlog.
-    # ``None`` preserves the function's full-cohort interpretation for
-    # compatibility callers and focused policy tests.
-    if active_workers is not None and int(active_workers) < target:
-        return False
+    # Do not reopen completed slots once the cohort has been served. Doing
+    # so made a busy source replenish forever and starve newly restored work.
+    # active_workers remains accepted for compatibility; dispatched_items is
+    # the admission counter, not the number of unfinished objects.
     return int(dispatched_items) >= target and global_lane_has_competing_ready_item(session, source_id)
 
 
@@ -4141,6 +4144,25 @@ def transfer_continuous(session, task: Task, settings) -> None:
     # successor is leased durably but is not submitted to the executor
     # until the selected normal Raiju reaches its safe object boundary.
     pending_handoffs: dict[int, tuple[int, int]] = {}
+    yielding_to_other_source = False
+
+    def should_yield_cohort(worker_target: int) -> bool:
+        nonlocal yielding_to_other_source
+        if not yielding_to_other_source and global_lane_should_yield_after_fill(
+                session, source.id, cycle_dispatched_items, worker_target):
+            yielding_to_other_source = True
+            _return_unstarted_queue_items(
+                session,
+                [item for successor_id, _slot in pending_handoffs.values()
+                 if (item := session.get(TransferQueueItem, successor_id)) is not None],
+                "Unstarted reservation returned for global source handoff",
+            )
+            pending_handoffs.clear()
+            event(session, "CONTINUOUS_TRANSFER_SOURCE_YIELD",
+                  "Current source will finish its admitted objects without replenishment; "
+                  "the next global decision gives restored work precedence over ordinary backlog.",
+                  source_id=source.id, wave_id=anchor.id)
+        return yielding_to_other_source
     total_rate = float(settings.max_throughput_mbps) * 125000
     bandwidth_plan = ContinuousBandwidthPlan(
         total_rate, int(settings.continuous_transfer_critical_priority)
@@ -4501,9 +4523,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 # not let one source replenish forever while another has
                 # durable eligible work. A competing source never blocks
                 # free slots before this cohort is full.
-                if global_lane_should_yield_after_fill(
-                        session, source.id, cycle_dispatched_items,
-                        desired_workers, active_workers=len(futures)):
+                if should_yield_cohort(desired_workers):
                     free_slots = []
                 # Prefer ordinary immediate admission when capacity exists.
                 for slot in free_slots:
@@ -4515,7 +4535,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
                     occupied_rates = [entry[3] for entry in futures.values()]
                     rate = _continuous_new_stream_rate(total_rate, desired_workers, occupied_rates)
                     submit(executor, item, slot, rate, max(desired_workers, len(futures) + 1))
-                if not free_slots and active_critical_count() == 0:
+                if not yielding_to_other_source and not free_slots and active_critical_count() == 0:
                     reserve_critical_handoff()
                 renew_lane_leases()
                 session.commit()
@@ -4605,6 +4625,15 @@ def transfer_continuous(session, task: Task, settings) -> None:
             )
             allocation = apply_critical_concurrency(allocation)
             desired_workers = allocation.get("local_target", allocation["target"])
+            if should_yield_cohort(desired_workers):
+                _return_unstarted_queue_items(
+                    session,
+                    [item for successor_id, _slot in handoff_starts
+                     if (item := session.get(TransferQueueItem, successor_id)) is not None],
+                    "Unstarted reservation returned for global source handoff",
+                )
+                session.commit()
+                continue
             # A reserved critical successor owns the selected normal
             # Raiju's newly released slot. Start it first; this is the
             # actual handoff rather than an advisory preemption event.
@@ -4630,10 +4659,6 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 slot for slot in range(1, RAIJU_MAX_WORKERS + 1)
                 if slot not in {entry[2] for entry in futures.values()} and slot not in released_slots
             ]
-            if global_lane_should_yield_after_fill(
-                    session, source.id, cycle_dispatched_items,
-                    desired_workers, active_workers=len(futures)):
-                free_slots = []
             starts = min(len(free_slots), max(0, desired_workers - len(futures)), ready_count)
             for slot in free_slots[:starts]:
                 replacement = claim_continuous_transfer_batch(session, source, settings, task, max_items=1)

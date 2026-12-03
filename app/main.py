@@ -3847,6 +3847,36 @@ def refresh_transfer_queue_priorities(session: Session, source_id: int | None = 
     return changed
 
 
+def restored_transfer_item_ids(source_id: int):
+    """Use existing restore evidence, not RESTORED (also used for STANDARD).
+
+    Intelligent-Tiering restores need not have an expiry. Their persisted
+    request timestamp still makes them restored work, without a schema change.
+    """
+    return select(ObjectRecord.id).where(
+        ObjectRecord.source_id == source_id,
+        ObjectRecord.restore_requested_at.is_not(None),
+    )
+
+
+def prefer_restored_transfer_query(session: Session, query, source_id: int):
+    """Choose a restore-only partition before considering ordinary backlog.
+
+    Separate indexed probes avoid joining/sorting the complete object
+    inventory. Restore precedence also applies to old scores, without a backfill.
+    Temporary copies with an expiry precede restores without an expiry.
+    The caller retains its retry, pause, source and bounded-page constraints.
+    """
+    for predicate in (
+        TransferQueueItem.restore_expires_at.is_not(None),
+        TransferQueueItem.object_id.in_(restored_transfer_item_ids(source_id)),
+    ):
+        restored = query.where(predicate)
+        if session.scalar(restored.with_only_columns(TransferQueueItem.id).order_by(None).limit(1)) is not None:
+            return restored, True
+    return query, False
+
+
 def select_global_transfer_lane_candidate(session: Session, source_ids: set[int],
                                           now: datetime | None = None) -> TransferQueueItem | None:
     """Choose the next source-owned lane task under one physical link budget.
@@ -3864,8 +3894,9 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
     # The lane remains singular; this only makes every source in the chosen
     # project eligible to win according to its durable priority.
     candidates: list[TransferQueueItem] = []
+    restored_candidates: set[int] = set()
     for source_id in sorted(source_ids):
-        candidate = session.scalar(select(TransferQueueItem).join(Wave).join(Source).outerjoin(
+        query = select(TransferQueueItem).join(Wave).join(Source).outerjoin(
             MigrationProject, Source.migration_project_id == MigrationProject.id
         ).where(
             TransferQueueItem.source_id == source_id,
@@ -3875,14 +3906,20 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
             ]),
             or_(TransferQueueItem.retry_at.is_(None), TransferQueueItem.retry_at <= reference),
             Wave.status != "PAUSED", Source.archived_at.is_(None),
+            Source.continuous_transfer_drain_requested.is_(False),
             or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
-        ).order_by(
-            TransferQueueItem.priority_score.desc(),
+            or_(MigrationProject.id.is_(None), MigrationProject.continuous_transfer_drain_requested.is_(False)),
+        )
+        query, restored = prefer_restored_transfer_query(session, query, source_id)
+        candidate = session.scalar(query.order_by(
             TransferQueueItem.restore_expires_at.is_(None), TransferQueueItem.restore_expires_at,
+            TransferQueueItem.priority_score.desc(),
             TransferQueueItem.last_dispatched_at, TransferQueueItem.available_at, TransferQueueItem.id,
         ).limit(1))
         if candidate is not None:
             candidates.append(candidate)
+            if restored:
+                restored_candidates.add(candidate.id)
     if not candidates:
         return None
     project_ids = {item.project_id for item in candidates if item.project_id is not None}
@@ -3899,7 +3936,7 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
             .group_by(TransferLaneDecision.source_id)
         )
     }
-    # Priority and expiry remain inviolable.  When their urgency is equal,
+    # Restore class, expiry and priority precede fairness. When urgency is equal,
     # prefer the project that received the lane least recently.  This makes
     # fairness durable across Raikou restarts without introducing a second
     # physical lane or changing work already leased to a Raiju.
@@ -3921,7 +3958,8 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
         last_source = source_last_selected.get(int(item.source_id)) or epoch
         if last_source.tzinfo is None:
             last_source = last_source.replace(tzinfo=timezone.utc)
-        return (-int(item.priority_score or 0), expiry is None, expiry or datetime.max.replace(tzinfo=timezone.utc),
+        return (item.id not in restored_candidates, expiry is None, expiry or datetime.max.replace(tzinfo=timezone.utc),
+                -int(item.priority_score or 0),
                 last_project, last_source, dispatched, available, item.id)
     selected = min(candidates, key=candidate_order)
     source = session.get(Source, selected.source_id)
@@ -3929,8 +3967,11 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
         "item_id": item.id, "source_id": item.source_id, "project_id": item.project_id,
         "priority": int(item.priority_score or 0), "expiry": item.restore_expires_at.isoformat()
         if item.restore_expires_at else None,
+        "restored": item.id in restored_candidates,
     } for item in candidates]
     reason = selected.decision_reason or "global lane priority ordering"
+    if selected.id in restored_candidates:
+        reason = "Restored work precedes ordinary-tier backlog; " + reason
     session.add(TransferLaneDecision(
         project_id=selected.project_id, source_id=selected.source_id,
         queue_item_id=selected.id, priority_score=int(selected.priority_score or 0),

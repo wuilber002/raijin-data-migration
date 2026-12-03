@@ -8089,7 +8089,8 @@ def test_competing_source_cannot_idle_an_unfilled_raiju_cohort(monkeypatch):
     assert not real_worker.global_lane_should_yield_after_fill(None, 1, 1, 5)
     assert not real_worker.global_lane_should_yield_after_fill(None, 1, 4, 5)
     assert real_worker.global_lane_should_yield_after_fill(None, 1, 5, 5)
-    assert not real_worker.global_lane_should_yield_after_fill(None, 1, 5, 5, active_workers=1)
+    # A completed slot must not be replenished forever by the current source.
+    assert real_worker.global_lane_should_yield_after_fill(None, 1, 5, 5, active_workers=1)
 
 
 def test_project_pause_resume_survives_control_database_reopen(tmp_path):
