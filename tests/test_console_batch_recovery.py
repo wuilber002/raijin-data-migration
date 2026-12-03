@@ -419,6 +419,13 @@ def test_postgres_owner_seeks_are_indexed_with_ten_thousand_outside_rows(session
         return [plan]+[node for child in plan.get('Plans', []) for node in nodes(child)]
     queries = []
     for phase, kind in (('domain', 'attempt'), ('domain', 'wave'), ('derived', 'attempt'), ('derived', 'wave')):
+        if phase == 'derived':
+            # Exercise the actual bounded reference path used by advance,
+            # not the old constant-owner query constructor in isolation.
+            queries.extend((recovery._reference_page(connection, value.tenant, kind, 1, 2, cursor=1),
+                            recovery._reference_page(connection, value.tenant, kind, 1, 1, descending=True),
+                            recovery._reference_page(connection, value.tenant, kind, 1, 2, cursor=30000)))
+            continue
         query, identity = recovery._query(value.tenant, dict(phase=phase, owner_type=kind, owner_id=1))
         queries.extend((query.where(identity > 1).order_by(identity).limit(2),
                         query.order_by(identity.desc()).limit(1),
@@ -431,7 +438,8 @@ def test_postgres_owner_seeks_are_indexed_with_ten_thousand_outside_rows(session
             sql = str(query.compile(dialect=connection.dialect, compile_kwargs={'literal_binds': True}))
             plan = connection.exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+sql).scalar_one()[0]['Plan']
             found = nodes(plan)
-            assert not any(node['Node Type'] in {'Seq Scan', 'Sort', 'Aggregate'} for node in found), plan
+            assert not any(node['Node Type'] in {'Seq Scan', 'Aggregate'} for node in found), plan
+            assert all(node['Actual Rows'] <= 2 for node in found if node['Node Type'] == 'Sort'), plan
             assert any('Index' in node['Node Type'] for node in found), plan
             assert max(node.get('Rows Removed by Filter', 0) for node in found) <= 2, plan
             assert plan['Actual Rows'] <= 2, plan

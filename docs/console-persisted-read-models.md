@@ -2402,3 +2402,110 @@ Regressão ampliada sobre a primeira integração: **236 aprovados/635,77s**, se
 ignorados, `/tmp/raijin-batch-driver-root-lifecycle-regression.xml`; reconstrução,
 validação, cutover, lifecycle Batch e migrações. Os 80 cobrem os últimos ajustes
 de driver; não apresentar os 236 como nova regressão integral da ferramenta.
+
+### Dependências de amostras Batch e preparo explícito de índices
+
+O trigger privado de dependências registra somente identidade de objeto em
+rename de chave, troca de ID ou exclusão. Atualização de progresso/bytes não
+gera esse hint. O objeto pode pertencer a outra source legada: a seleção do
+resultado segue tentativa → wave → source, não a source do objeto. A recuperação
+de uma dependência percorre somente referências já aplicadas e indexadas por
+`(tenant_id, object_id, result_id)`, nunca busca resultados operacionais pelo
+objeto. Hints repetidos não reiniciam o cursor em execução; solicitam outra
+passagem derivada, limitada pelo mesmo orçamento/deadline do Root.
+
+Existência, teto e página de referências no PostgreSQL materializam uma única
+chave seletora e fazem um seek LATERAL com LIMIT interno. Não materializam
+membros. A versão simples da consulta de existência podia preferir varredura
+quando um objeto tinha muitas referências, mesmo com índice presente. O
+seletor correlacionado evita essa estimativa baseada na constante densa; a
+ordenação externa envolve somente a página limitada, não o histórico. SQLite
+mantém o seek direto. O mesmo acesso atende os donos tentativa/wave derivados.
+
+Uma exclusão pode remover centenas de resultados e seu objeto na mesma
+transação. Enquanto o Root compensa isso em páginas, ainda podem existir
+referências aplicadas ao objeto removido. Nesse intervalo o motivo conserva
+sua contagem aplicada exata, mas `samples_json=null` marca amostras pendentes;
+o leitor privado recusa a página, sem encurtar amostras, inventar zero ou
+voltar ao inventário. A mesma transação agenda reparo durável da dependência.
+A primeira página de compensação consegue confirmar; as seguintes eliminam
+as referências/grupos ou restabelecem três amostras válidas. Pacotes novos
+com evidência de objeto inválida continuam sendo recusados com rollback.
+
+O índice adicional é criado somente junto a uma tabela derivada nova/vazia.
+`install/create_all` não o acrescenta a uma tabela preexistente; nem startup,
+tick ou requisição tenta construir índices ausentes sobre dados existentes.
+O schema permanece 49. Antes da ativação física será obrigatório validar todos
+os índices, incluindo os do domínio; a existência do schema não prova isso.
+
+Comandos administrativos locais, para uma janela aprovada (não executados na VM):
+
+```bash
+PYTHONPATH=/app python3 scripts/prepare-console-batch-indexes.py check
+PYTHONPATH=/app python3 scripts/prepare-console-batch-indexes.py prepare --confirm --timeout-seconds 1800
+```
+
+`check` consulta apenas catálogos e devolve código 2 se algum índice está ausente
+ou inválido. `prepare` exige PostgreSQL e confirmação explícita; usa a barreira
+de manutenção e um advisory lock exclusivo de preparo, sem segurar o lock do
+Root. Constrói somente os quatro índices fixos, com `CREATE INDEX CONCURRENTLY`
+fora de transação, lock timeout de 1s e statement timeout configurável de 60 a
+7200s por comando. Não ativa captura, inicia baseline nem altera controles.
+
+São aceitos índices equivalentes com outro nome. A validação exige prefixo
+btree completo e flags PostgreSQL valid/ready/live, rejeitando índices parciais
+ou colunas apenas INCLUDE. Conflitos de nome são detectados antes do primeiro
+build; não há DROP, substituição automática nem `IF NOT EXISTS` que esconda
+definição incompatível. O processo não é atômico: índices já concluídos são
+preservados se outro build falhar. Um build interrompido pode deixar índice
+inválido; inspecionar e aprovar sua correção separadamente, não repetir às
+cegas ou remover índice do operador. Configurações da sessão/lock de preparo
+são liberadas ao sair normalmente ou por exceção. Referências PostgreSQL:
+[CREATE INDEX](https://www.postgresql.org/docs/16/sql-createindex.html) e
+[pg_index](https://www.postgresql.org/docs/16/catalog-pg-index.html).
+
+Primeira validação focada, anterior à ampliação da prova de existência:
+**38 aprovados, 5 ignorados/79,77s**,
+`/tmp/raijin-batch-dependencies-indexes.xml`. Inclui PostgreSQL real com índice
+inválido após interrupção de build concorrente, manutenção/concorrência de
+preparo, rollback de hint, objeto fora da source, exclusão de 600 resultados
+e EXPLAIN ANALYZE READ ONLY com 25 mil referências. O seek de objeto retorna
+no máximo duas linhas usando o índice completo, sem descarte por filtro e
+com menos de cem blocos. Os ignorados são variantes PostgreSQL em SQLite e
+o ensaio de plano nesse backend, não testes omitidos de produção. A ampliação
+encontrou a escolha ruim no probe de existência; após o reparo, a prova atual
+de existência/teto/página em ambas as extremidades passou: **2 aprovados,
+2 ignorados/12,76s**, `/tmp/raijin-batch-object-seek-fixed.xml`. São casos
+sobrepostos ao primeiro grupo, não somar; regressão integrada será registrada
+separadamente sobre o código final.
+
+Recuperação, driver Root, objetos e preparo de índices sobre o código final:
+**112 aprovados, 9 ignorados/218,68s**,
+`/tmp/raijin-batch-object-final-driver.xml`. Uma primeira regressão ampliada,
+executada junto a essa suíte no mesmo banco de testes, terminou com 182
+aprovados/14 ignorados e um lock timeout no build concorrente; esse resultado
+não é verde nem regressão completa. DDL concorrente também espera transações/
+snapshots antigos, inclusive de outras tabelas nas condições documentadas pelo
+PostgreSQL. O timeout de 1s foi mantido: a regressão final deve executar esse
+grupo sem outra suíte concorrente, em vez de relaxar a proteção operacional.
+
+A matriz de cardinalidade ampliada também passou: **4 aprovados, 4 ignorados/
+19,59s**, `/tmp/raijin-batch-object-cardinality-plans.xml`. São 25 mil referências
+com duas ou milhares de identidades distintas, variando a posição do objeto
+selecionado, incluindo o probe de existência e os seeks de teto/página reais.
+Esse grupo amplia, mas se sobrepõe aos anteriores; não somar suas contagens.
+
+Regressão Batch encerrada sobre o código de produção final: **224 aprovados,
+18 ignorados, nenhuma falha/392,39s**,
+`/tmp/raijin-batch-dependencies-final-regression.xml`; captura, resultados,
+recuperação, motivos, driver Root, objetos, índices e lifecycle SQLite/PG.
+Os ignorados são variantes dependentes do backend. O grupo DDL terminou sem
+outra suíte concorrente. A matriz de cardinalidade acima e a prova atual de
+seeks derivados por tentativa/wave (**1 aprovado, 1 ignorado/8,34s**,
+`/tmp/raijin-batch-owner-seek-current.xml`) complementam a coleção desse grupo;
+não somar resultados sobrepostos. Permanecem quatro avisos preexistentes de
+depreciação FastAPI. Esta é regressão Batch, não de toda a ferramenta nem F5.
+
+Este checkpoint ainda é privado: integração física/expansão e comparação
+entre gerações permanecem bloqueadas, assim como publicação do DTO completo.
+Nenhum novo leitor público foi considerado concluído por estas provas.

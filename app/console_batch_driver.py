@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from app import console_batch_capture as capture, console_batch_recovery as recovery
 
-HINTS = {capture.ATTEMPT_HINT: 'attempt', capture.WAVE_HINT: 'wave'}
+HINTS = {capture.ATTEMPT_HINT: 'attempt', capture.WAVE_HINT: 'wave', capture.OBJECT_HINT: 'object'}
 KINDS = frozenset((capture.RESULTS, *HINTS))
 
 

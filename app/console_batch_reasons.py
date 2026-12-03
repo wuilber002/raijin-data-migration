@@ -133,28 +133,36 @@ def replace(connection, current, identities, packets):
         raise ValueError('Batch reason subtraction has no applied count')
     recovery.replace_references(connection, current, identities, owners)
     members = _members(connection, tenant, counts)
-    object_ids = sorted({identity for values in members.values() for _, identity in values})
+    selected_objects = {packet['batch_o'] for packet in packets.values() if packet['batch_reason_id'] is not None}
+    object_ids = sorted(selected_objects | {identity for values in members.values() for _, identity in values})
     keys = {}
     for chunk in _chunks(object_ids, recovery.MAX_PAGE):
         keys.update(connection.execute(select(main.ObjectRecord.id, main.ObjectRecord.object_key).where(
             main.ObjectRecord.id.in_(chunk))).all())
-    rows, removed = [], []
+    if any(identity not in keys or not isinstance(keys[identity], str) or len(keys[identity]) > 2048
+           for identity in selected_objects):
+        raise results.BatchInputPending('Selected Batch object needs reconciliation')
+    rows, removed, missing_objects = [], [], set()
     for key, count in counts.items():
         samples = members.get(key, [])
-        if (len(samples) != min(count, 3) or any(identity not in keys
-                or not isinstance(keys[identity], str) or len(keys[identity]) > 2048
-                for _, identity in samples)):
-            # Missing domain evidence needs owner/result repair, never a
-            # shortened sample silently advertised as a complete diagnosis.
+        if len(samples) != min(count, 3):
             raise results.BatchInputPending('Batch reason membership needs reconciliation')
         if not count:
             removed.append(key)
             continue
         code, status, message = evidence[key]
+        missing = {identity for _, identity in samples if identity not in keys}
+        if any(identity in keys and (not isinstance(keys[identity], str) or len(keys[identity]) > 2048)
+               for _, identity in samples):
+            raise results.BatchInputPending('Batch reason object key needs reconciliation')
+        missing_objects.update(missing)
         rows.append(dict(tenant_id=tenant, attempt_id=key[0], reason_id=key[1],
             policy_version=kernel.VERSION, code=code, http_status=status, message=message,
             count=count, sort_count=-count, first_result_id=samples[0][0],
-            samples_json=rm.dumps([keys[identity] for _, identity in samples])))
+            # A paged delete may leave old applied references to an object
+            # already removed in the domain TX. Do not deadlock the first
+            # page, invent shortened samples, or advertise partial data.
+            samples_json=rm.dumps(None if missing else [keys[identity] for _, identity in samples])))
     if rows:
         rm._upsert(connection, groups, rows, ('tenant_id', 'attempt_id', 'reason_id'),
             ('policy_version', 'code', 'http_status', 'message', 'count', 'sort_count',
@@ -162,6 +170,12 @@ def replace(connection, current, identities, packets):
     for chunk in _chunks(removed, GROUP_PAGE):
         connection.execute(delete(groups).where(groups.c.tenant_id == tenant,
             tuple_(groups.c.attempt_id, groups.c.reason_id).in_(chunk)))
+    for chunk in _chunks(sorted(missing_objects), recovery.MAX_PAGE):
+        stamp = rm.now()
+        rm._upsert(connection, rm.changes, [dict(tenant_id=tenant,
+            entity_type=recovery.capture.OBJECT_HINT, entity_id=identity, bootstrap=False,
+            queued_at=stamp, changed_at=stamp) for identity in chunk],
+            ('tenant_id','entity_type','entity_id'), ('changed_at',), bulk_parameters=True)
 
 
 def page(connection, tenant, attempt, *, after=None, limit=50):
@@ -192,6 +206,9 @@ def page(connection, tenant, attempt, *, after=None, limit=50):
         _evidence(row)
         recovery._identity(row['first_result_id'])
         samples = json.loads(row['samples_json'])
+        if samples is None:
+            from app.console_batch_results import BatchInputPending
+            raise BatchInputPending('Batch reason samples are awaiting object reconciliation')
         if (not isinstance(samples, list) or len(samples) != min(row['count'], 3)
                 or any(not isinstance(key, str) or len(key) > 2048 for key in samples)):
             raise ValueError('Inconsistent persisted Batch reason samples')

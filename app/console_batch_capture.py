@@ -5,7 +5,7 @@ normally queues its own identity. An outside/unknown owner queues one
 coalesced attempt hint instead: an old RR producer may see the pre-move owner,
 so filtering that write away would lose a commit below the replay frontier.
 The admitted Root owner reconciler consumes these hints in bounded domain/derived
-passes. Object dependencies and generation comparison still block activation.
+passes. Physical lifecycle integration and generation comparison still block activation.
 No HTTP route, automatic activation, second writer, or cloud call is added.
 """
 
@@ -14,6 +14,7 @@ from sqlalchemy import text
 RESULTS = 'restore_object_results'
 ATTEMPT_HINT = 'restore_result_attempts'
 WAVE_HINT = 'restore_result_waves'
+OBJECT_HINT = 'restore_result_objects'
 
 
 def _owner(row):
@@ -174,3 +175,53 @@ def install_results(connection):
             connection.execute(text(sql))
     else:
         raise ValueError('Unsupported Batch capture database')
+
+
+def install_objects(connection):
+    """Private dependency trigger: key/identity/delete only, never byte progress.
+
+    Result ownership is transitive and can differ from the object's source in
+    legacy data. Do not filter this rare identity-only hint by object source.
+    The consumer enumerates only already applied, indexed references.
+    """
+    from app import console_read_models as rm
+    from app.console_generation_context import require_active
+    require_active()
+    current = rm.state(connection)
+    if connection.dialect.name == 'postgresql':
+        connection.execute(text("SET LOCAL lock_timeout='1s'"))
+        connection.execute(text(f'''CREATE OR REPLACE FUNCTION console_batch_object_fn() RETURNS trigger
+          LANGUAGE plpgsql AS $object$
+          DECLARE owner_tenant text;
+          BEGIN
+            IF TG_OP='UPDATE' THEN
+              IF OLD.id IS NOT DISTINCT FROM NEW.id AND OLD.object_key IS NOT DISTINCT FROM NEW.object_key THEN
+                RETURN NULL;
+              END IF;
+            END IF;
+            SELECT COALESCE(capture_tenant_id,tenant_id) INTO owner_tenant FROM console_read_control WHERE id=1;
+            IF owner_tenant IS NULL THEN RETURN NULL; END IF;
+            IF TG_OP='DELETE' THEN {_pg_enqueue(OBJECT_HINT, 'OLD.id')}
+            ELSE
+              {_pg_enqueue(OBJECT_HINT, 'NEW.id')}
+              IF OLD.id IS DISTINCT FROM NEW.id THEN {_pg_enqueue(OBJECT_HINT, 'OLD.id')} END IF;
+            END IF;
+            RETURN NULL;
+          END $object$'''))
+        connection.execute(text('DROP TRIGGER IF EXISTS console_batch_object_capture ON objects'))
+        connection.execute(text('CREATE TRIGGER console_batch_object_capture AFTER UPDATE OF id,object_key OR DELETE '
+                                'ON objects FOR EACH ROW EXECUTE FUNCTION console_batch_object_fn()'))
+        if not current['capture_enabled']:
+            connection.execute(text('ALTER TABLE objects DISABLE TRIGGER console_batch_object_capture'))
+    elif connection.dialect.name == 'sqlite':
+        for operation in ('UPDATE','DELETE'):
+            changed = 'OLD.id IS NOT NEW.id OR OLD.object_key IS NOT NEW.object_key' if operation == 'UPDATE' else 'true'
+            body = (_sqlite_enqueue(OBJECT_HINT, 'NEW.id')+' '+
+                    _sqlite_enqueue(OBJECT_HINT, 'OLD.id', predicate='OLD.id IS NOT NEW.id')) if operation == 'UPDATE' else _sqlite_enqueue(OBJECT_HINT, 'OLD.id')
+            name = 'console_batch_object_capture_'+operation.lower()
+            connection.execute(text('DROP TRIGGER IF EXISTS '+name))
+            connection.execute(text(f'''CREATE TRIGGER {name} AFTER {operation}{' OF id,object_key' if operation == 'UPDATE' else ''} ON objects
+              WHEN ({changed}) AND (SELECT capture_enabled FROM console_read_control WHERE id=1)=1
+              BEGIN {body} END'''))
+    else:
+        raise ValueError('Unsupported Batch object capture database')

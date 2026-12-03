@@ -12,9 +12,11 @@ from datetime import timedelta
 import time
 
 from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, MetaData, String,
-    Table, delete, inspect, select, update)
+    Table, delete, literal, select, true, update)
 
 from app import console_batch_capture as capture
+from app import console_batch_indexes as index_policy
+from app.console_batch_indexes import complete_index as _complete_index
 
 MAX_PAGE = 512
 metadata = MetaData()
@@ -28,7 +30,8 @@ references = Table('console_batch_result_references', metadata,
     Column('reason_id', String(64)),
     Index('ix_console_batch_ref_attempt', 'tenant_id', 'attempt_id', 'result_id'),
     Index('ix_console_batch_ref_wave', 'tenant_id', 'wave_id', 'result_id'),
-    Index('ix_console_batch_ref_reason', 'tenant_id', 'attempt_id', 'reason_id', 'result_id'))
+    Index('ix_console_batch_ref_reason', 'tenant_id', 'attempt_id', 'reason_id', 'result_id'),
+    Index('ix_console_batch_ref_object', 'tenant_id', 'object_id', 'result_id'))
 jobs = Table('console_batch_owner_jobs', metadata,
     Column('tenant_id', String(64), primary_key=True),
     Column('owner_type', String(16), primary_key=True),
@@ -49,20 +52,11 @@ bootstrap = Table('console_batch_owner_bootstrap', metadata,
     Column('enumerated', Boolean, nullable=False))
 
 
-def _complete_index(index, prefix):
-    return (index['column_names'][:len(prefix)] == prefix
-        and not set(prefix) & set(index.get('include_columns') or ())
-        and index.get('dialect_options', {}).get('postgresql_using', 'btree') == 'btree'
-        and not any(key.endswith('_where') and value is not None
-                    for key, value in index.get('dialect_options', {}).items()))
-
-
 def validate_indexes(connection):
     """Do not silently scan history, or build a domain index during a tick."""
     for name, prefix in (('restore_object_results', ['attempt_id', 'id']),
                          ('restore_attempts', ['wave_id', 'id'])):
-        if not any(_complete_index(index, prefix)
-                   for index in inspect(connection).get_indexes(name)):
+        if not index_policy.matching(connection, name, prefix):
             raise ValueError(f'Batch recovery requires an approved {name} owner/ID index')
 
 
@@ -133,6 +127,8 @@ def replace_references(connection, current, identities, packets):
 
 
 def _selected(connection, kind, identity):
+    if kind == 'object':
+        return False  # Sample repair uses applied references, never raw result history.
     from app import main, console_read_scope as scopes
     wave, attempt = main.Wave.__table__, main.RestoreAttempt.__table__
     query = (select(wave.c.source_id).select_from(attempt.join(wave, wave.c.id == attempt.c.wave_id))
@@ -144,12 +140,13 @@ def _selected(connection, kind, identity):
 def request(connection, current, kind, identity, at):
     """Coalesce invalidations without resetting a live cursor under traffic."""
     tenant = _owned(connection, current)
-    if kind not in {'attempt', 'wave'}:
+    if kind not in {'attempt', 'wave', 'object'}:
         raise ValueError('Unknown Batch recovery owner')
     _identity(identity)
+    if kind == 'object' and not index_policy.matching(connection, references.name, ['tenant_id','object_id','result_id']):
+        raise ValueError('Batch object repair requires an approved reference object/ID index')
     selected = _selected(connection, kind, identity)
-    if not selected and connection.execute(select(references.c.result_id).where(
-            references.c.tenant_id == tenant, references.c[kind+'_id'] == identity).limit(1)).first() is None:
+    if not selected and connection.execute(_reference_page(connection, tenant, kind, identity, 1)).first() is None:
         # One indexed owner lookup plus one derived existence probe, no raw
         # result enumeration for an outside-pilot attempt/wave.
         return 0
@@ -181,8 +178,8 @@ def prepare_bootstrap(connection, current):
     from app import console_read_scope as scopes
     tenant = _owned(connection, current)
     validate_indexes(connection)
-    if scopes.configuration(connection)['source_ids'] is not None and not any(
-            _complete_index(index, ['source_id', 'id']) for index in inspect(connection).get_indexes('waves')):
+    if scopes.configuration(connection)['source_ids'] is not None and not index_policy.matching(
+            connection, 'waves', ['source_id','id']):
         raise ValueError('Batch bootstrap requires an approved waves source/ID index')
     if connection.dialect.name == 'postgresql':
         from sqlalchemy.dialects.postgresql import insert
@@ -250,6 +247,32 @@ def _query(tenant, job):
     return select(table.c.id.label('identity')).where(table.c[parent] == identity), table.c.id
 
 
+def _reference_page(connection, tenant, kind, owner, limit, *, cursor=None, ceiling=None, descending=False):
+    """Bounded owner seek, even when a constant owner is an unusually dense MCV.
+
+    Materialize one selector, never the reference members. A correlated
+    LIMIT keeps PostgreSQL from estimating a cheap namespace-PK/heap filter
+    which actually skips an unbounded unrelated prefix/suffix before EOF.
+    """
+    selector = None
+    if connection.dialect.name == 'postgresql':
+        selector = select(literal(owner).label('owner_id')).cte('selected_batch_owner').prefix_with('MATERIALIZED')
+        owner = selector.c.owner_id
+    identity = references.c.result_id
+    query = select(identity.label('identity')).where(
+        references.c.tenant_id == tenant, references.c[kind+'_id'] == owner)
+    if cursor is not None:
+        query = query.where(identity > cursor)
+    if ceiling is not None:
+        query = query.where(identity <= ceiling)
+    query = query.order_by(identity.desc() if descending else identity).limit(limit)
+    if selector is None:
+        return query
+    bounded = query.lateral('bounded_batch_references')
+    return select(bounded.c.identity).select_from(selector.join(bounded, true())).order_by(
+        bounded.c.identity.desc() if descending else bounded.c.identity)
+
+
 def _enqueue_results(connection, tenant, identities, at):
     from app import console_read_models as rm
     if identities:
@@ -279,17 +302,25 @@ def advance(connection, current, at, limit, *, deadline):
     if job is None:
         return 0
     job = dict(job)
-    if (job['owner_type'] not in {'attempt', 'wave'} or job['phase'] not in {'domain', 'derived'}
+    if (job['owner_type'] not in {'attempt', 'wave', 'object'} or job['phase'] not in {'domain', 'derived'}
+            or job['owner_type'] == 'object' and job['phase'] != 'derived'
             or job['cursor_id'] < 0 or job['ceiling_id'] is not None and job['ceiling_id'] < job['cursor_id']
             or not 0 < job['processing_version'] <= job['requested_version']):
         raise ValueError('Invalid Batch owner checkpoint')
     if job['phase'] == 'domain' and not _selected(connection, job['owner_type'], job['owner_id']):
         job.update(phase='derived', cursor_id=0, ceiling_id=None)
-    query, identity = _query(tenant, job)
-    if job['ceiling_id'] is None:
-        job['ceiling_id'] = connection.scalar(query.order_by(identity.desc()).limit(1)) or 0
-    page = list(connection.scalars(query.where(identity > job['cursor_id'], identity <= job['ceiling_id'])
-        .order_by(identity).limit(limit)))
+    if job['phase'] == 'derived':
+        if job['ceiling_id'] is None:
+            job['ceiling_id'] = connection.scalar(_reference_page(connection, tenant,
+                job['owner_type'], job['owner_id'], 1, descending=True)) or 0
+        query = _reference_page(connection, tenant, job['owner_type'], job['owner_id'], limit,
+            cursor=job['cursor_id'], ceiling=job['ceiling_id'])
+    else:
+        query, identity = _query(tenant, job)
+        if job['ceiling_id'] is None:
+            job['ceiling_id'] = connection.scalar(query.order_by(identity.desc()).limit(1)) or 0
+        query = query.where(identity > job['cursor_id'], identity <= job['ceiling_id']).order_by(identity).limit(limit)
+    page = list(connection.scalars(query))
     finished = len(page) < limit or bool(page and page[-1] == job['ceiling_id'])
     if job['phase'] == 'domain' and job['owner_type'] == 'wave':
         requested = []
@@ -311,6 +342,7 @@ def advance(connection, current, at, limit, *, deadline):
         if job['requested_version'] == job['processing_version']:
             connection.execute(delete(jobs).where(*key))
             return max(1, len(page))
-        values.update(phase='domain', cursor_id=0, ceiling_id=None, processing_version=job['requested_version'])
+        values.update(phase='derived' if job['owner_type'] == 'object' else 'domain', cursor_id=0,
+            ceiling_id=None, processing_version=job['requested_version'])
     connection.execute(update(jobs).where(*key).values(**values))
     return max(1, len(page))

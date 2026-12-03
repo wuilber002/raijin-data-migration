@@ -2451,3 +2451,55 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   de leitura leve: janela fixa, índice temporal, limite defensivo explícito e
   sem reconstrução do inventário. Séries históricas por source continuam na
   lista de consumidores a migrar; não confundir os dois endpoints.
+
+### Continuação F4 — dependências de amostras e índices explícitos
+
+- Dependência durável de chave/ID/exclusão de objeto, inclusive quando o
+  resultado selecionado aponta para um objeto de outra source legada.
+  Progresso/bytes não geram hints. A recuperação percorre apenas referências
+  aplicadas; não introduz lookup/varredura de resultados pelo objeto.
+- Objeto como novo dono derivado compartilha orçamento, deadline, ack e mirror
+  do Root; re-hints preservam o cursor e solicitam uma próxima passagem finita.
+- Exclusões grandes não travam a primeira página de compensação: amostras
+  temporariamente ausentes ficam explicitamente pendentes, sem zerar contagem
+  ou publicar listas encurtadas. O reparo durável converge nas páginas seguintes.
+- `prepare-console-batch-indexes.py check|prepare --confirm` inspeciona/prepara
+  somente quatro índices fixos, com DDL concorrente fora de transação,
+  timeout e barreira de manutenção. Sem ativação, baseline, DROP automático
+  ou build implícito em startup/tick/HTTP. Catálogo real valid/ready/live;
+  índice inválido de tentativa interrompida é recusado e preservado.
+  Schema permanece 49: tabela nova vazia recebe índice; tabela existente
+  depende de preparo explícito. Nenhum comando foi executado na VM.
+- A ampliação da prova de plano encontrou uma varredura no probe de existência
+  para objetos densos. Existência/teto/página derivados agora usam seletor
+  materializado de uma linha + LATERAL LIMIT, nunca membros materializados.
+  Prova natural READ ONLY em ambas as extremidades com 25 mil referências:
+  **2 aprovados, 2 ignorados/12,76s**,
+  `/tmp/raijin-batch-object-seek-fixed.xml`. Cada seek retorna no máximo duas
+  linhas pelo índice completo, sem descarte por filtro e com menos de cem blocos.
+- Primeiro grupo focado, anterior à ampliação/reparo do probe: **38 aprovados,
+  5 ignorados/79,77s**, `/tmp/raijin-batch-dependencies-indexes.xml`.
+  Inclui exclusão de 600 resultados e build concorrente interrompido real.
+  São grupos sobrepostos; não somar nem representar como regressão integral.
+- F4 permanece aberto: instalação/ativação física e expansão, comparação
+  privada entre gerações, composição integral do relatório e os demais
+  consumidores/artefatos listados no plano. F5 depende de janela/aceite.
+  Todo este desenvolvimento continua somente na branch feature.
+- Validação do código final em recuperação/driver/objetos/índices:
+  **112 aprovados, 9 ignorados/218,68s**,
+  `/tmp/raijin-batch-object-final-driver.xml`. Primeira regressão ampliada
+  falhou por lock timeout de DDL concorrente com outra suíte no mesmo banco
+  (182 aprovados, 14 ignorados, 1 falha); não é prova verde. Limite operacional
+  de 1s mantido, sem retry cego ou DROP.
+- Matriz adicional de cardinalidade sobre os seeks atuais: **4 aprovados,
+  4 ignorados/19,59s**, `/tmp/raijin-batch-object-cardinality-plans.xml`;
+  duas ou milhares de identidades distintas e ambas as extremidades do índice.
+  Grupo sobreposto, não acrescentar ao total de outros ensaios.
+- Regressão final Batch encerrada: **224 aprovados, 18 ignorados, nenhuma
+  falha/392,39s**, `/tmp/raijin-batch-dependencies-final-regression.xml`;
+  captura/resultados/recuperação/motivos/Root/dependências/índices/lifecycle
+  em SQLite/PostgreSQL. DDL sem outra suíte concorrente. A coleção foi
+  complementada pela matriz de cardinalidade e pelo teste dos seeks atuais
+  por tentativa/wave: **1 aprovado, 1 ignorado/8,34s**,
+  `/tmp/raijin-batch-owner-seek-current.xml`. Não somar grupos sobrepostos;
+  quatro avisos FastAPI preexistentes. Não é regressão integral nem aceite F5.
