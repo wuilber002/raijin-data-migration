@@ -756,6 +756,46 @@ um builder que chame o cálculo legado inteiro nem promover wave-report antes
 de fechar cabeçalho, diagnóstico de evidências e históricos paginados. Os
 consumidores existentes permanecem com seus contratos e ações preservados.
 
+#### Integração do cabeçalho e amostra de falhas — em validação local
+
+O serializer de relatório agora tem um adaptador **somente no contexto privado
+do builder**. Compõe contagens/bytes/archive/integridade a partir da geração de
+vetores e dos contadores aplicados; obtém extremos por seeks nos fatos. Inclui
+falhas de tarefas, requisições Batch, intervalos vazios e reaprovação. Confere
+objetos/bytes entre as duas projeções antes de compor. Integridade mantém os
+predicados independentes do contrato legado, inclusive possível sobreposição.
+Contador ausente/corrompido/incoerente não chama o SQL legado para preencher.
+
+O cabeçalho seleciona apenas faixas reservadas de dimensões numéricas, não todas
+as células da wave nem suas dimensões crescentes `attempt:<id>`. Faixas usam
+limites de letras mais validação do prefixo: `':' < ';'` não é uma suposição
+válida na collation `en_US.utf8` do PostgreSQL de testes. Envelope de 256 células
+por faixa e 16 KiB por pacote; excesso é indisponibilidade explícita, nunca soma
+parcial. O futuro driver do relatório não deve usar essa proteção como licença
+para esconder históricos ou promover uma composição incompleta.
+
+A amostra fixa existente de até mil falhas usa o índice derivado por wave/estado
+e detalhes por PK em lotes de no máximo 512. Preserva ordem descendente de ID,
+agrupamento e até cinco referências por motivo; não copia texto de provedor para
+o ledger. Essa amostra não é uma contagem de todas as falhas. A regra de
+reaprovação continua apenas informativa; decisões de restore continuam no
+caminho operacional original.
+
+No navegador, resumo, timeline, diagnóstico e evidência de transferência
+reutilizam a mesma resposta: abrir o relatório não solicita três versões
+sucessivas do mesmo endpoint. Objetos continuam em sua consulta separada e
+limitada; o JSON manual contém a resposta usada nos blocos da tela.
+
+Não há leitor `wave-report` registrado/promovível nesta etapa: históricos,
+diagnósticos Batch e publicação coerente do documento inteiro ainda precisam
+ser fechados. O GET público mantém o caminho anterior até a migração completa.
+
+Busca seletiva com dez mil dimensões de tentativas e divisão dos mil IDs:
+**3 aprovados/53,74s**, nenhum ignorado, quatro avisos preexistentes. O plano
+natural PostgreSQL usa índices sem Seq Scan/Sort/Aggregate nem descarte amplo
+por filtro; não foi forçada uma escolha de planner. A verificação é do
+cabeçalho/amostra, não do histórico e diagnóstico completo ainda pendentes.
+
 ### Troca explícita de geração — sobre schema 38
 
 - `start-rebuild`, `cancel-rebuild` e `promote-rebuild` são comandos CLI

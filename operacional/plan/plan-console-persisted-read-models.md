@@ -2069,3 +2069,57 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   `/tmp/raijin-report-vectors-root-compatibility-48.xml`. Essa execução já
   estava carregada antes do último ajuste de prazo; a condição alterada foi
   coberta depois pelo grupo de seis acima. Não alegar uma integral da revisão.
+
+### Continuação F4 — composição privada do relatório e uma resposta por abertura
+
+- Schema 48 publicado em `main`: `9a022d28e7efe05268daefbb37d8274d4e4540d1`;
+  conferido também em `refs/heads/main`. Sem execução de comandos na VM/cloud.
+- Adaptador do cabeçalho integrado somente ao contexto privado do serializer:
+  vetores, células numéricas, extremos indexados, polling Batch e reaprovação.
+  Não registra família/promove leitor antes de migrar o documento inteiro.
+- Faixas de PK excluem dimensões crescentes de tentativas. O primeiro ensaio
+  de otimização terminou com **3 aprovados e uma falha/67,41s**: a collation
+  PostgreSQL `en_US.utf8` não respeita o limite de pontuação usado no SQLite.
+  O vetor incoerente foi recusado, não publicado como zero. Corrigido para
+  limite de letras e prefixo exato; revalidação em andamento.
+- Núcleo anterior à otimização: **12 aprovados/280,33s**; composição do DTO
+  completo sem evidências Batch importadas e reaprovação: **4/103,40s**,
+  SQLite/PostgreSQL. Grupos se sobrepõem, não somar; não são a validação final
+  do intervalo corrigido nem do futuro diagnóstico completo.
+- Amostra preexistente de até mil falhas selecionada pelo índice derivado,
+  detalhe em lotes de até 512, sem varrer backlog. Agrupamento e ordem mantidos.
+  Navegador passa a compartilhar uma resposta do relatório entre seus blocos,
+  eliminando duas consultas repetidas por abertura. Chromium, amostra e
+  controles existentes: **23 aprovados/61,60s**, nenhum ignorado, quatro
+  avisos preexistentes; inclui testes locais READ ONLY PostgreSQL.
+- Ainda pendentes neste relatório: diagnóstico Batch consolidado, histórico
+  paginado acessível sem perda de informação, timeline sem agregação histórica,
+  driver/publicação/comparação/leitor e ativação explícita. O GET completo ainda
+  é legado; não apresentar esta composição privada como migração encerrada.
+- Seeks com dez mil dimensões de tentativas e lotes de até 512 IDs:
+  **3 aprovados/53,74s**, 23 não selecionados, nenhum ignorado, quatro avisos
+  preexistentes. Planner PostgreSQL natural, sem Seq Scan/Sort/Aggregate ou
+  descarte amplo por filtro. XML:
+  `/tmp/raijin-wave-report-header-indexes-and-batches-48.xml`.
+- Revalidação completa do cabeçalho após corrigir a collation:
+  **22 aprovados/540,61s**, nenhum ignorado, quatro avisos preexistentes,
+  SQLite/PostgreSQL. XML `/tmp/raijin-wave-report-header-collation-fixed-48.xml`.
+  Inclui DTO misto/vazio/revisão antiga, leitura somente derivada, divergência,
+  corrupção, excesso de envelope e integração privada do relatório/reaprovação.
+- Renderizadores reais Chromium usando a resposta única:
+  **3 aprovados/4,85s**, nenhum ignorado. Timeline, status, resumo, diagnóstico,
+  tentativas, tarefas, amostra e link JSON preservados. XML
+  `/tmp/raijin-wave-report-real-renderers-48.xml`.
+- Regressão operacional ampliada encontrou incompatibilidade preexistente do
+  observador HTTP: **318 aprovados e uma falha/96,18s**, `computed_at` ausente.
+  Normalização agora conserva ausência/null, não inventa data e emite ISO
+  ao comparar instantes UTC. Ajustado também o import de datetime no novo teste
+  de fusos (ensaio curto: duas aprovações e uma falha/8,21s). Revalidação HTTP:
+  **5 aprovados/7,35s**, 45 não selecionados, nenhum ignorado, quatro avisos
+  preexistentes. A regressão ampliada está sendo repetida; não converter os
+  ensaios anteriores com falha em aprovações.
+- Preparação do diagnóstico Batch: `real_worker.import_completion_report`
+  atualiza resultados inicialmente PENDING; o comentário de imutabilidade no
+  modelo não é prova de dados append-only. A consolidação futura precisa
+  invalidar correções/exclusões/reimportações e não reconstruir toda a evidência
+  a cada DescribeJob. Não alterar a aceitação operacional nem reenviar restores.
