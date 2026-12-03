@@ -241,6 +241,26 @@ unitário prioriza a outbox e a geração por source avança quando há espaço.
   desabilitados/não promovidos onde já estavam assim; nenhuma operação cloud
   ou alteração da política de restores/transferência é feita nesta entrega.
 
+### Custos pais: núcleo de contribuições, ainda sem leitor HTTP
+
+`app/cost_aggregates.py` reduz o resultado do estimador atual por wave a um pacote
+fixo e compensável para source/projeto. Não estima tarifas nem contém SQL. Somas
+usam as casas decimais já públicas (dinheiro em microunidades, GiB-mês observado
+em nanounidades), para não perder uma parcela pequena ao remover outra grande.
+Contagens permanecem inteiras, inclusive acima de 2^53. `null`, incompletude e
+objetos sem wave são preservados como condições diferentes.
+
+Source vazia mantém totais desconhecidos/incompletos; projeto vazio mantém
+zero/completo. A moeda continua sendo a da primeira wave por ID; não há conversão
+implícita nem mudança da política de preços. O núcleo não chama providers nem
+copia referências livres, settings ou credenciais em seus checkpoints.
+
+O hash de base inclui namespace/escopo, época financeira, geração/política de
+quantidades e part size, não o contador de progresso. Assim a futura construção
+paginada pode compensar cópias concorrentes sem reiniciar seu cursor a cada
+objeto. Gerações/partes, publicação atômica, GC e leitores de source/projeto ainda
+estão pendentes. Esse módulo não ativa flags, muda GETs ou cria outro executor.
+
 ### Troca explícita de geração — sobre schema 38
 
 - `start-rebuild`, `cancel-rebuild` e `promote-rebuild` são comandos CLI
@@ -1514,6 +1534,11 @@ configuração inválida/recuperação: **49/134,20s**. Contexto de source, fano
 reconstrução com relógio em movimento: **8/240,74s**. Grupos sucessivos e
 sobrepostos, não somar. A regressão integral congelada da revisão publicada
 ainda precisa ser registrada; esses números não são aceite ou medição da VM.
+
+Núcleo dos custos pais: **39/46,68s**, nenhum ignorado, PostgreSQL habilitado e
+quatro avisos existentes. Comparação independente com os contratos legados de
+source/projeto, com/sem tarifas; vazio/null/moedas, compensação, grandes inteiros,
+precisão e identidade de geração. Não cobre a futura persistência/leitor pai.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,

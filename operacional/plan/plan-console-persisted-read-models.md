@@ -1457,3 +1457,52 @@ Hipótese técnica para a próxima etapa, ainda a implementar/testar:
 - **Próxima frente:** publicação limitada dos custos agregados de source/projeto,
   seguida dos relatórios/previews/séries, históricos e artefatos ainda pendentes
   na matriz. Não declarar a console inteira migrada nem iniciar automação CSV/PAR.
+
+### Continuação F4 — contratos incrementais dos custos pais (em preparação)
+
+- Núcleo puro `cost_aggregates` transforma o DTO financeiro existente de cada
+  wave em contribuição de forma fixa e compensável. Não estima tarifas nem
+  guarda referência textual/preço bruto, provider payload, objeto ou settings.
+  Usa as casas decimais públicas já definidas (6 para dinheiro, 9 para GiB-mês
+  observado), em inteiros, para que remover/substituir uma parcela não perca
+  valores pequenos após somas grandes. Contagens continuam inteiras exatas.
+- Preservar diferenças do contrato legado: source sem waves tem totais
+  desconhecidos e não está completa; projeto vazio tem soma zero e está completo.
+  Tarifa ausente, incompletude e objetos sem wave são condições distintas.
+  Também não fazer conversão implícita de moedas: o rótulo continua o da primeira
+  wave por ID, como no contrato atual. Não apresentar agregação multi-moeda como
+  uma nova conversão financeira; eventual correção dessa regra é outra decisão.
+- Identidade de política inclui namespace/escopo, época dos metadados financeiros,
+  geração/política de quantidades e part size. **Não inclui** contador crescente
+  de progresso de objetos: reiniciar uma construção a cada cópia impediria que
+  sources grandes terminassem de publicar durante o pipeline contínuo.
+- Esta unidade é preparação testável, não o leitor HTTP de source/projeto.
+  Estes ainda usam o caminho anterior; nenhuma flag nova é promovida, migração,
+  processo cloud ou agendamento de exportação é iniciado pelo núcleo.
+- Evidência local: **39/46,68s**, nenhum ignorado, quatro avisos existentes,
+  PostgreSQL habilitado. Comparação independente com os contratos legados de
+  source/projeto com/sem tarifas; vazio/null/moedas, precisão/compensação e hash
+  de base. Não prova a futura publicação HTTP. Regressão congelada de `d53a5ee`
+  segue em execução, sem incluir esse núcleo posterior.
+
+#### Próxima unidade técnica — publicação paginada sem exigir pipeline quieto
+
+1. Reutilizar o único escritor/orçamento/manutenção para construir documentos de
+   source/projeto por cursor de metadados de waves, sem reler objetos/fila.
+   Referência temporal fica fixa na construção; época financeira e geração de
+   quantidades mudadas invalidam somente a candidata, não a versão publicada.
+2. Correções normais de wave/quantidade/pertencimento já atrás do cursor entram
+   em inbox durável de IDs e compensam a parcela anterior. Não reiniciar por
+   progresso, não exigir a inbox de objetos vazia nem pausar transferências.
+   Objetos sem wave também invalidam o contexto da source.
+3. Separar cabeçalho/totais e linhas persistidas de detalhes. A versão concluída
+   é imutável; trocar seu ponteiro somente após EOF, compensações e barreiras.
+   Manter formato público completo de `wave_estimates`, sem retirar campos,
+   truncar silenciosamente ou reconstruir listas de domínio em cada GET.
+4. Comparação/promoção, recuperação, namespace privado, cutover, TTL/GC limitado
+   e diagnóstico devem tratar essas gerações/partes como um documento coerente.
+   Não confundir fonte em andamento com ausência de dados. Projeto precisa
+   respeitar alterações de pertencimento de source, além das tarifas.
+5. Integrar o custo publicado à variante `include_costs=true`, preservar o resumo
+   sem custos, e completar versão/STALE/503/SSE no modal. Só então marcar esses
+   leitores migrados. A prova integral/aceite da ferramenta continua posterior.
