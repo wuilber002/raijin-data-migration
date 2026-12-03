@@ -2697,3 +2697,46 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   estimativa restante **16–32 horas técnicas ativas**, mais homologação. Não
   elevar percentual por fechar insumos privados enquanto leitor completo e
   aceites permanecem abertos. Próxima referência: cerca de `103387` segundos.
+
+### Continuação F4 — diagnóstico Batch no compositor privado do relatório
+
+- `restore_result_diagnostics` mantém o fold operacional para decisões reais.
+  Somente no contexto privado do compositor usa contadores/motivos aplicados,
+  sem join de resultados com inventário nem reconstrução por tentativa.
+- O adaptador exige namespace ativo, baseline/fatos completos, intenção Batch,
+  captura física íntegra e recuperação/inbox concluídos, incluindo metadados
+  de wave/tentativa. Tentativa sem pacote aplicado ou fora do cohort é
+  indisponível. Nenhum desses checks ativa captura ou ajuda a consolidar.
+- Ausência de célula só pode significar zero depois dessa prova; um seek de
+  existência de membros aplicados também precisa concordar com a presença do
+  contador. Motivos ausentes/incoerentes não viram lista vazia silenciosa.
+- Página de até 100 motivos (padrão 50), com lookahead/cursor explícito.
+  Totais e recomendação são sempre globais da tentativa; páginas seguintes
+  conservam a primeira razão da ordenação para não mudar o resumo para o
+  primeiro motivo daquela página. A indicação de continuação é parte do DTO,
+  não afirma que uma lista parcial é o diagnóstico completo.
+- Ensaio SQLite: **10 aprovados, 8 ignorados/19,56s**,
+  `/tmp/raijin-batch-report-first.xml`. DTO privado inteiro com relatório
+  importado: **1 aprovado, 1 ignorado/9,74s**,
+  `/tmp/raijin-batch-full-private-report-fixed.xml`; compara com o fold legado
+  fora do compositor e preserva todas as seções. São grupos sobrepostos.
+- O primeiro cenário de integração marcou evidência em uma tentativa antiga,
+  mas exigiu diagnóstico geral (que usa a mais recente): falha no cenário,
+  corrigida sem mudar a regra de negócio. A primeira execução PostgreSQL,
+  iniciada antes dessa correção do teste, também terminou com essa falha;
+  revalidação integral do grupo atual em andamento. Não contá-la como verde.
+- Próximo gate continua sendo relatório inteiro com históricos acessíveis e
+  consultas limitadas: paginação/UI, publicação/invalidação/referência/leitor.
+  `wave-report` ainda não foi registrado/promovido; APIs operacionais e main
+  não foram alteradas por esta unidade. Sem novo schema nem operação cloud.
+- Grupo atual revalidado em SQLite/PostgreSQL: **19 aprovados, 1 ignorado/
+  172,18s**, `/tmp/raijin-batch-report-final.xml`. Inclui DTO privado inteiro
+  com relatório importado, classificação/fold legado, 121 motivos paginados,
+  captura OFF, entrada pendente, ausência contraditória de contador/motivos,
+  escopo e consulta READ ONLY. Quatro avisos FastAPI preexistentes.
+- Cuidado para a próxima unidade: cursor de motivos precisa detectar mudança
+  da própria tentativa/amostras, não da versão global do Root; cópias normais
+  não devem impedir navegar um Batch já estável. Não agregar histórico/hash
+  inteiro na requisição para resolver isso. Históricos numéricos devem usar
+  keysets indexados e preservar acesso aos detalhes, inclusive texto excedente,
+  sem carregar todas as tentativas/tarefas por abertura do relatório.

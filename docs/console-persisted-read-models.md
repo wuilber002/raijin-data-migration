@@ -2765,3 +2765,35 @@ cobertura dos três streams, não tratar ausência como marco pendente conhecido
 Os aliases seguem a limpeza por namespace de console_read_facts já existente,
 sem alteração do contrato GC V11. Não há novo leitor público até compor e
 validar o restante do relatório e tornar seus históricos pagináveis na UI.
+
+### Diagnóstico Batch no compositor privado
+
+`console_batch_report.page` serve o mesmo núcleo de classificação/recomendação
+que o diagnóstico operacional, mas a partir do vetor e dos grupos aplicados.
+O adaptador só aceita o contexto privado do builder, namespace/cohort correto,
+baseline e fatos completos, captura Batch íntegra, recuperação concluída e
+metadados de pais aplicados. Não instala nem avança nada. Falta de cobertura
+mantém o último documento publicado indisponível/desatualizado, sem fold legado.
+
+Somente após esses fences uma célula ausente pode significar zero. Um lookup
+indexado de existência de membros deve concordar com a presença do contador;
+motivos ausentes ou que contradizem os totais não são publicados como vazios.
+As páginas preservam até 100 motivos (padrão 50), ordem/samples legados e cursor
+com lookahead validado. Totais/recomendação são da tentativa inteira, não da
+página. Para continuação, uma leitura adicional top-1 conserva o motivo líder
+no texto do resumo. O DTO inclui `reason_pagination`, sem ocultar que faltam
+motivos. Não existe carregamento em loop de todas as páginas no compositor.
+
+O serializer privado usa esse adaptador; a função operacional mantém o fold
+autoritativo para decisões de restore, sem mudar aceitação/reenvio/custo AWS.
+Isso ainda não registra `wave-report`: a paginação acessível de tentativas,
+tarefas, motivos e históricos e a publicação/leitura integral são o gate seguinte.
+Não promover uma página parcial sem seus controles de navegação na console.
+
+Revalidação do adaptador e da integração privada: **19 aprovados, 1 ignorado/
+172,18s**, `/tmp/raijin-batch-report-final.xml`, SQLite/PostgreSQL. Inclui o
+relatório inteiro com completion report importado, equivalência operacional,
+121 motivos por páginas, entrada pendente/OFF, escopo, READ ONLY e rejeição
+de presença de contador/membros contraditória. Não é regressão integral nem
+ativação do leitor público. As provas da próxima paginação precisam tratar
+mudança da tentativa sem depender da versão global (que muda durante cópias).

@@ -1071,7 +1071,13 @@ RESTORE_ACCEPTED_EQUIVALENT_ERROR_CODES = ACCEPTED_EQUIVALENT_ERROR_CODES
 
 
 def restore_result_diagnostics(session: Session, attempt_id: int) -> dict:
-    """Aggregate authoritative, mutable per-object Batch evidence for live decisions."""
+    """Authoritative live fold; private reports use proven bounded diagnostics."""
+    projection = console_read_panels.current(session)
+    if projection is not None:
+        # The private report serializer must never reuse the operational fold.
+        # Live restore decisions below remain authoritative and unchanged.
+        from app.console_batch_report import page
+        return page(projection,attempt_id)['diagnosis']
     rows = session.execute(
         select(RestoreObjectResult, ObjectRecord.object_key)
         .join(ObjectRecord, ObjectRecord.id == RestoreObjectResult.object_id)
