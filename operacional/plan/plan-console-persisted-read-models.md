@@ -457,16 +457,18 @@ Questões restantes / próxima revisão:
   frente atual e bloqueios. Separar implementação local, publicação e aceite
   operacional; não apresentar conclusão parcial como prontidão da VM.
 - Percentual é estimativa técnica do escopo inteiro, não razão de testes verdes
-  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 65%** do primeiro
+  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 67%** do primeiro
   plano; automação CSV/PAR ainda não iniciada. Sem prazo confiável, informar a
   incerteza explicitamente em vez de inventar um horário.
 - Conferir o tempo acumulado da tarefa interna durante a execução e ao retomar
-  contexto. Referência do último informe: `timeUsedSeconds=44010`, observado
-  em `2026-12-03T03:32:09Z`; próximo
-  checkpoint em aproximadamente `49410` segundos acumulados. Tempo restante
-  revisado comunicado: **10–16 horas de trabalho local, baixa confiança**,
+  contexto. Referência do último informe: `timeUsedSeconds=49381`, observado
+  em `2026-12-03T05:03:37Z`; próximo
+  checkpoint em aproximadamente `54781` segundos acumulados. Tempo restante
+  revisado comunicado: **12–20 horas de trabalho local, baixa confiança**,
   sem incluir espera por janela/aceite da VM. Relatórios,
-  custos, exportações grandes e reconstrução integral concentram a incerteza.
+  custos pais, exportações grandes e relatórios concentram a incerteza. Revisão
+  do prazo considera publicação coerente por partes e os consumidores ainda
+  não migrados; não ocultar a revisão apenas para manter a previsão anterior.
   Evidência transitória de cópia, captura estável, preparo/espelhamento,
   orçamento compartilhado, cancelamento/GC, flags, validação/cutover e CLI
   avançaram; custos e consumidores restantes ainda concentram a incerteza.
@@ -1506,3 +1508,68 @@ Hipótese técnica para a próxima etapa, ainda a implementar/testar:
 5. Integrar o custo publicado à variante `include_costs=true`, preservar o resumo
    sem custos, e completar versão/STALE/503/SSE no modal. Só então marcar esses
    leitores migrados. A prova integral/aceite da ferramenta continua posterior.
+
+### Continuação F4 — staging privado de documentos financeiros pais
+
+- Gerações/partes e correções duráveis em `console_cost_parent_builds`, sem
+  registro no startup/migração de produção, coordenador ou leitor HTTP ainda.
+  Escritor admitido fornece parcelas precificadas por wave e base financeira
+  verificada. Cursor, totais, partes e ack de correções commitam/revertem juntos.
+- Alterações atrás do cursor coalescem; acima serão vistas na próxima página,
+  salvo depois do EOF: nessa janela qualquer ID novo também vira correção.
+  EOF vazio cobra uma unidade. Candidata selada fica imutável; preparar outra
+  não muda os dados anteriores. `SEALED` não significa publicada/visível.
+- Escrita recusa namespace/base obsoletos, suspensão e baseline incompleto;
+  páginas de partes seladas são somente leitura, com cursor de PK, sem custo
+  recalculado. Corrupção não vira um total plausível nem aciona fallback.
+- Evidência local: grupo combinado **95/104,73s** e final de staging/índices
+  **57/72,43s**, nenhum ignorado, quatro avisos existentes. PostgreSQL/SQLite,
+  rollback/EOF/reparentamento, isolamento privado e leitura somente-leitura;
+  10 mil partes com seek natural de PK sem sort/seqscan/agregação/descarte amplo.
+  Grupos sobrepostos, não somar nem apresentar como leitor pai implementado.
+- Próximo: ligar a primitiva ao supervisor/driver do único consolidador e à
+  captura de mudanças, com savepoints/backoff e epoch de preço/pertencimento.
+  Expansão/incompletude do baseline deve invalidar a candidata: não ignorar
+  deltas silenciosamente enquanto ela não pode ser alterada. Deadline permite
+  avançar só o prefixo realmente processado da página selecionada, sem pular
+  waves que ainda faltam precificar. Arquitetura do cabeçalho/partes e leitor
+  coerente (inclusive cutover/GC), publicação, retenção/GC, migração e promoção
+  continuam pendentes antes de disponibilizar source/projeto pela nova família.
+
+#### Gate técnico antes de ligar o driver de custos pais
+
+- Não usar ingenuamente `View.cost_quantities` vivo com uma referência antiga:
+  o produtor reconcilia classes dos clocks no instante atual. Uma restauração
+  iniciada depois do começo de uma construção longa fica ativa no modelo vivo,
+  mas ainda era futura naquela referência; `CostClockPending` pode então impedir
+  a conclusão indefinidamente. Esse ponto foi identificado na leitura de
+  `cost_quantities.observed_byte_us` e `console_cost_units.quantities`; ainda é
+  uma restrição de implementação, não uma solução de runtime já testada.
+- O documento precisa de quantidades/metadados coerentes no mesmo ponto de
+  corte, sem revarrer objetos. Avaliar congelamento copy-on-write dos pequenos
+  insumos por wave (antes da primeira mutação do escopo), com parâmetros/preços
+  verificados e partes imutáveis, ou mecanismo equivalente que prove a mesma
+  propriedade. Nunca contornar o guard dos clocks passando um bound fictício.
+- Testes obrigatórios do driver: início de restore depois da referência,
+  transferência/expiração e novas waves durante a construção; recuo do relógio,
+  mudança de preço/parâmetro/pertencimento, falha e retomada; nenhuma repetição
+  de bootstrap por progresso normal nem dependência de a fila de objetos parar.
+- Leitor e validação também precisam desse ponto de corte: cabeçalho/partes
+  não podem misturar gerações durante cutover/GC. Promoção continua exigindo
+  comparação explícita; mera ausência de divergência em um teste pequeno não
+  substitui essa prova temporal e concorrente.
+
+### Regressão integral e compatibilidade dos defaults financeiros
+
+- Execução congelada `d53a5ee` terminou com **1 falha /1477 aprovações,
+  2809,17s**, interrompida no primeiro erro. Não é evidência verde: o consumidor
+  legado de grupos lógicos de waves calculava custos sem `RuntimeSettings`
+  salvo, usando os defaults anteriores; o leitor novo estava recusando esse caso.
+- Correção mantém quatro defaults financeiros iguais aos do modelo, em objeto
+  transitório sem id/timestamp inventados. Não reinstala INSERT/commit no GET.
+  A API pública de custo permanece 409/desabilitada sem configuração; grupos
+  lógicos mantêm o comportamento anterior. PostgreSQL READ ONLY cobre o caso.
+- Revalidação completa de contratos operacionais, preços/defaults e componentes
+  de custos pais: **417/147,96s**, nenhum ignorado, quatro avisos existentes.
+  Regressão integral congelada da revisão corrigida ainda precisa ser executada;
+  publicação do código não equivale à ferramenta toda pronta nem ao aceite da VM.

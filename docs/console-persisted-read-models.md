@@ -261,6 +261,29 @@ paginada pode compensar cópias concorrentes sem reiniciar seu cursor a cada
 objeto. Gerações/partes, publicação atômica, GC e leitores de source/projeto ainda
 estão pendentes. Esse módulo não ativa flags, muda GETs ou cria outro executor.
 
+### Documentos financeiros pais: staging privado, ainda sem ativação
+
+`console_cost_parent_builds` define gerações, parcelas/linhas públicas por wave
+e inbox coalescida de correções. Enumeração e compensações compartilham a
+transação do cursor e dos totais. Mudança atrás do cursor é corrigida; acima
+dele é observada na página seguinte. Após EOF, inclusive IDs novos maiores que
+o cursor entram nas correções, para não perder waves criadas antes do selo.
+Até uma página EOF vazia cobra uma unidade de orçamento.
+
+Estado `SEALED` é apenas preparação privada, não publicação. Partes seladas
+não são alteradas na preparação de outra candidata. Namespace/política errados
+e baseline suspenso/incompleto recusam escrita, inclusive com argumento de
+controle antigo. Leitura de partes já seladas pode continuar durante suspensão.
+As páginas retornam JSON previamente persistido, não recalculam valores e não
+leem objetos, fila ou tarifas; corrupção é erro, não zero fabricado.
+
+As tabelas ainda **não são registradas no startup ou na migração de produção**;
+os testes as criam apenas em bancos locais descartáveis. Faltam coordenador,
+driver admitido, invalidações de domínio, barreiras financeiras, publicação,
+retenção/GC e os leitores HTTP. Não promover source/projeto por essa primitiva.
+O futuro leitor de cabeçalho/partes precisa de um snapshot de leitura coerente
+também durante cutover/GC; não misturar cabeçalho de uma geração com outra lista.
+
 ### Troca explícita de geração — sobre schema 38
 
 - `start-rebuild`, `cancel-rebuild` e `promote-rebuild` são comandos CLI
@@ -1539,6 +1562,24 @@ Núcleo dos custos pais: **39/46,68s**, nenhum ignorado, PostgreSQL habilitado e
 quatro avisos existentes. Comparação independente com os contratos legados de
 source/projeto, com/sem tarifas; vazio/null/moedas, compensação, grandes inteiros,
 precisão e identidade de geração. Não cobre a futura persistência/leitor pai.
+
+Staging privado + núcleo: **95/104,73s**, seguido de fechamento de staging/índices
+**57/72,43s**, nenhum ignorado e quatro avisos existentes. Rollback de cursor,
+partes e ack; correções concorrentes/EOF; namespaces, suspensão, imutabilidade e
+recusa de corrupção. Seek PostgreSQL em 10 mil partes usa PK, sem forçar planner,
+sem sort/seqscan/agregação/descarte amplo. Grupos sobrepostos, não somar; não são
+prova da futura publicação/rota HTTP de source/projeto ou aceite na VM.
+
+A regressão integral congelada de `d53a5ee` terminou com **1 falha /1477
+aprovações em 2809,17s**, interrompida no primeiro erro: grupos lógicos de waves
+podem calcular estimativa antes de existir `RuntimeSettings`. O novo leitor
+recusava esse consumidor interno, que anteriormente utilizava defaults.
+Corrigido sem retornar ao INSERT/commit de leitura: os quatro defaults
+financeiros são obtidos do modelo em instância transitória. A API pública
+continua desabilitada (409) quando ainda não configurada. Suite de contratos
+operacionais, leitura de preços/defaults e componentes pais: **417/147,96s**,
+nenhum ignorado e quatro avisos existentes, incluindo PostgreSQL somente-leitura.
+A correção exige nova regressão integral; não chamar a execução anterior de verde.
 
 Pendências para encerrar o plano: inventário completo de índices/frequências,
 baseline representativo e aceite real da reconstrução por geração,
