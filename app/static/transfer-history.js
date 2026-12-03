@@ -1,0 +1,148 @@
+/* On-demand global telemetry chart. No object inventory reads or background polling. */
+(() => {
+  'use strict';
+  const modalId = '#transfer-history-modal';
+  const modal = document.querySelector(modalId);
+  const content = document.querySelector('#transfer-history-content');
+  const refresh = document.querySelector('#transfer-history-refresh');
+  if (!modal || !content || !refresh) return;
+  const locale = () => window.raijinLocale?.() || 'pt-BR';
+  const number = value => value.toLocaleString(locale(), {maximumFractionDigits: 2});
+  const time = value => new Date(value).toLocaleTimeString(locale(), {hour:'2-digit', minute:'2-digit', second:'2-digit'});
+  const stamp = value => new Date(value).toLocaleString(locale());
+  const node = (tag, text, className) => {
+    const element = document.createElement(tag);
+    if (text !== undefined) element.textContent = text;
+    if (className) element.className = className;
+    return element;
+  };
+  const svgNode = (tag, attributes, text) => {
+    const element = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, String(value));
+    if (text !== undefined) element.textContent = text;
+    return element;
+  };
+
+  function render(data) {
+    const start = Date.parse(data.window_start), end = Date.parse(data.window_end);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) throw new Error('Invalid window');
+    const points = (data.points || []).map(p => ({at: Date.parse(p.at), mbps: Number(p.mbps)}))
+      .filter(p => Number.isFinite(p.at) && Number.isFinite(p.mbps) && p.mbps >= 0 && p.at >= start && p.at <= end)
+      .sort((a,b) => a.at - b.at);
+    content.replaceChildren(node('p', `${stamp(start)} — ${stamp(end)} · ${number(points.length)} amostras`, 'hint'));
+    if (data.truncated) content.append(node('p', 'Limite de amostras atingido: apenas as mais recentes estão representadas. O início da janela pode estar incompleto.', 'warning'));
+    if (data.invalid_samples) content.append(node('p', 'Há amostras inválidas omitidas nesta janela.', 'warning'));
+    if (!points.length) {
+      content.append(node('p', 'Nenhuma amostra de taxa observada nas últimas 6 horas. Isso não comprova ausência de transferências.', 'hint'));
+      return;
+    }
+    const last = points[points.length - 1];
+    const peak = points.reduce((max, p) => Math.max(max, p.mbps), 0);
+    content.append(node('p', `Última amostra: ${number(last.mbps)} Mbps (${stamp(last.at)}) · Pico observado: ${number(peak)} Mbps`, 'hint'));
+    const wrap = node('div', undefined, 'transfer-history-chart-wrap');
+    const svg = svgNode('svg', {viewBox:'0 0 960 340', class:'transfer-history-chart', tabindex:0,
+      role:'img', 'aria-label':'Taxa de transferência observada em Mbps nas últimas seis horas',
+      'aria-describedby':'transfer-history-instructions transfer-history-reading'});
+    const left = 85, right = 935, top = 25, bottom = 290;
+    const ceiling = peak > 0 ? peak * 1.1 : 1;
+    const x = at => left + (at - start) / (end - start) * (right - left);
+    const y = rate => bottom - rate / ceiling * (bottom - top);
+    svg.append(svgNode('text', {x:left, y:15}, 'Mbps'));
+    for (let i = 0; i <= 4; i++) {
+      const rate = ceiling * i / 4, py = y(rate);
+      svg.append(svgNode('line', {x1:left, x2:right, y1:py, y2:py, class:'transfer-history-grid'}));
+      svg.append(svgNode('text', {x:left - 10, y:py + 4, 'text-anchor':'end'}, number(rate)));
+    }
+    for (let i = 0; i <= 6; i++) {
+      const at = start + (end - start) * i / 6, px = x(at);
+      svg.append(svgNode('line', {x1:px, x2:px, y1:top, y2:bottom, class:'transfer-history-grid'}));
+      svg.append(svgNode('text', {x:px, y:bottom + 25, 'text-anchor':i === 0 ? 'start' : i === 6 ? 'end' : 'middle'},
+        new Date(at).toLocaleTimeString(locale(), {hour:'2-digit', minute:'2-digit'})));
+    }
+    // Separate traces across gaps; no synthetic zeroes or carry-forward values.
+    const gap = Number(data.gap_seconds || 60) * 1000;
+    let path = '';
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i], previous = points[i - 1], next = points[i + 1];
+      path += `${!previous || p.at - previous.at > gap ? 'M' : 'L'}${x(p.at).toFixed(2)},${y(p.mbps).toFixed(2)} `;
+      if ((!previous || p.at - previous.at > gap) && (!next || next.at - p.at > gap)) {
+        svg.append(svgNode('circle', {cx:x(p.at), cy:y(p.mbps), r:3, class:'transfer-history-dot'}));
+      }
+    }
+    svg.append(svgNode('path', {d:path.trim(), class:'transfer-history-line'}));
+    const cursor = svgNode('line', {y1:top, y2:bottom, class:'transfer-history-cursor', visibility:'hidden'});
+    const dot = svgNode('circle', {r:4, class:'transfer-history-dot', visibility:'hidden'});
+    svg.append(cursor, dot);
+    wrap.append(svg);
+    const reading = node('p', 'Selecione uma amostra para ver a taxa e o horário.', 'hint');
+    reading.id = 'transfer-history-reading';
+    reading.setAttribute('aria-live', 'polite');
+    const instructions = node('p', 'Passe o mouse ou toque no gráfico. Pelo teclado, use as setas ← e → para percorrer as amostras.', 'hint');
+    instructions.id = 'transfer-history-instructions';
+    content.append(wrap, reading, instructions);
+    let selected = points.length - 1;
+    const show = index => {
+      selected = Math.max(0, Math.min(points.length - 1, index));
+      const p = points[selected], px = x(p.at);
+      cursor.setAttribute('x1', px); cursor.setAttribute('x2', px); cursor.setAttribute('visibility','visible');
+      dot.setAttribute('cx', px); dot.setAttribute('cy', y(p.mbps)); dot.setAttribute('visibility','visible');
+      reading.textContent = `${stamp(p.at)} · ${number(p.mbps)} Mbps · amostra ${selected + 1} de ${points.length}`;
+    };
+    svg.addEventListener('focus', () => show(selected));
+    svg.addEventListener('keydown', event => {
+      if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+      event.preventDefault();
+      show(event.key === 'Home' ? 0 : event.key === 'End' ? points.length - 1 : selected + (event.key === 'ArrowLeft' ? -1 : 1));
+    });
+    const pick = event => {
+      const position = new DOMPoint(event.clientX, event.clientY).matrixTransform(svg.getScreenCTM().inverse());
+      const at = start + (position.x - left) / (right - left) * (end - start);
+      let lo = 0, hi = points.length - 1;
+      while (lo < hi) {const mid = Math.floor((lo + hi) / 2); if (points[mid].at < at) lo = mid + 1; else hi = mid;}
+      show(lo > 0 && Math.abs(points[lo - 1].at - at) < Math.abs(points[lo].at - at) ? lo - 1 : lo);
+    };
+    svg.addEventListener('pointermove', pick);
+    svg.addEventListener('pointerdown', pick);
+  }
+
+  let request = 0;
+  async function load() {
+    const current = ++request;
+    refresh.disabled = true;
+    content.setAttribute('aria-busy', 'true');
+    content.replaceChildren(node('p', 'Carregando amostras persistidas…', 'hint'));
+    try {
+      const data = await api('/api/transfer-throughput-history');
+      if (current === request) render(data);
+    } catch (_) {
+      if (current === request) content.replaceChildren(node('p', 'Não foi possível carregar o histórico. Clique em Atualizar para tentar novamente.', 'warning'));
+    } finally {
+      if (current === request) {refresh.disabled = false; content.setAttribute('aria-busy', 'false');}
+    }
+  }
+  function enhance() {
+    // The third metric is the live-rate card in the existing activity renderer.
+    const card = document.querySelectorAll('#activity > .metric')[2];
+    if (!card || card.querySelector('.transfer-history-trigger')) return;
+    card.classList.add('transfer-history-card');
+    const button = node('button', undefined, 'transfer-history-trigger');
+    button.type = 'button';
+    button.setAttribute('aria-label', 'Ver histórico de transferência das últimas 6 horas');
+    button.setAttribute('aria-haspopup', 'dialog');
+    button.setAttribute('aria-controls', 'transfer-history-modal');
+    button.title = 'Ver histórico das últimas 6 horas';
+    button.addEventListener('click', () => {openModal(modalId); load();});
+    card.append(button, node('small', 'Ver histórico · 6h', 'transfer-history-link'));
+  }
+  const baseRender = window.renderActivity;
+  window.renderActivity = function(...args) {const result = baseRender.apply(this, args); enhance(); return result;};
+  refresh.addEventListener('click', load);
+  modal.addEventListener('keydown', event => {
+    if (event.key !== 'Tab') return;
+    const controls = [...modal.querySelectorAll('button:not(:disabled), [tabindex="0"]')];
+    const first = controls[0], last = controls[controls.length - 1];
+    if (event.shiftKey && document.activeElement === first) {event.preventDefault(); last.focus();}
+    else if (!event.shiftKey && document.activeElement === last) {event.preventDefault(); first.focus();}
+  });
+  enhance();
+})();

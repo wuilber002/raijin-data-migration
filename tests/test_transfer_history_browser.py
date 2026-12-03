@@ -1,0 +1,134 @@
+"""Opt-in Chromium checks using the real activity renderer, modal and chart."""
+from datetime import datetime, timedelta, timezone
+import os
+from pathlib import Path
+import re
+
+import pytest
+
+pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in isolated Chromium tests')
+
+
+def history(points=None):
+    end = datetime(2026, 12, 3, 20, tzinfo=timezone.utc)
+    start = end - timedelta(hours=6)
+    if points is None:
+        points = [(120, 100), (140, 1500), (18000, 500), (18020, 0)]
+    return {'window_start': start.isoformat(), 'window_end': end.isoformat(),
+            'points': [{'at': (start + timedelta(seconds=seconds)).isoformat(), 'mbps': rate}
+                       for seconds, rate in points], 'gap_seconds': 60, 'truncated': False}
+
+
+@pytest.fixture
+def page():
+    playwright = pytest.importorskip('playwright.sync_api')
+    html = Path('app/static/index.html').read_text()
+    styles = Path('app/static/operational-shell.css').read_text() + '\n' + '\n'.join(re.findall(r'<style[^>]*>([\s\S]*?)</style>', html))
+    modal = html[html.index('<div id="transfer-history-modal"'):html.index('<script src="/static/transfer-history.js">')]
+    renderer = next(line for line in html.splitlines() if line.startswith('function renderActivity(activity,resources={})')).split('const loadHealthWithActivity=')[0]
+    modal_helpers = next(line for line in html.splitlines() if line.startswith('const modalStack=[];'))
+    escape_handler = next(line for line in html.splitlines() if line.startswith("document.addEventListener('keydown',event=>{if(event.key!=='Escape')"))
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        current = browser.new_page(viewport={'width': 1440, 'height': 950})
+        current.set_content('<html><head><style>' + styles + '</style><style>' +
+                            Path('app/static/transfer-history.css').read_text() +
+                            '</style></head><body><div id="activity" class="grid activity-grid"></div><div id="activity-transfers"></div>' + modal + '</body></html>')
+        current.add_script_tag(content='''
+          window.$=s=>document.querySelector(s);
+          window.fmt=value=>String(value||0); window.bytes=fmt;window.duration=v=>`${v}s`;
+          window.escape=value=>String(value).replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;');
+          window.raijinLocale=()=> 'pt-BR';window.calls=[];
+          window.api=async path=>{calls.push(path);if(window.fail)throw new Error('secret internal failure');return window.historyData};
+        ''' + modal_helpers + renderer + escape_handler)
+        current.evaluate('(data)=>{window.historyData=data}', history())
+        current.add_script_tag(content=Path('app/static/transfer-history.js').read_text())
+        current.evaluate('renderActivity({transfer_live_mbps:1100})')
+        current.add_script_tag(content=Path('app/static/operational-shell.js').read_text())
+        current.evaluate('OperationalShell.enhanceCards()')
+        try:
+            yield current
+        finally:
+            browser.close()
+
+
+def test_click_real_card_six_hour_graph_gaps_tooltip_and_keyboard(page, tmp_path):
+    assert page.evaluate('calls') == []
+    assert page.locator('.transfer-history-trigger').count() == 1
+    assert 'Taxa atual (15s)' in page.locator('.transfer-history-card').inner_text()
+    page.locator('.transfer-history-card .operational-card-info').click()
+    assert page.evaluate('calls') == []
+    page.locator('.transfer-history-trigger').click(position={'x':10, 'y':10})
+    page.locator('.transfer-history-line').wait_for(state='attached')
+    assert page.evaluate('calls') == ['/api/transfer-throughput-history']
+    assert page.locator('.transfer-history-line').get_attribute('d').count('M') == 2
+    assert page.locator('.transfer-history-line').get_attribute('d').count('L') == 2
+    assert '1.500' in page.locator('#transfer-history-content').inner_text()
+    assert '4 amostras' in page.locator('#transfer-history-content').inner_text()
+    expected_end = page.evaluate("new Date(historyData.window_end).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})")
+    assert page.locator('.transfer-history-chart text').all_text_contents()[-1] == expected_end
+    chart = page.locator('.transfer-history-chart')
+    chart.focus()
+    chart.press('Home')
+    assert '100 Mbps' in page.locator('#transfer-history-reading').inner_text()
+    chart.press('ArrowRight')
+    assert '1.500 Mbps' in page.locator('#transfer-history-reading').inner_text()
+    chart.press('End')
+    assert '0 Mbps' in page.locator('#transfer-history-reading').inner_text()
+    box = chart.bounding_box()
+    page.mouse.move(box['x'] + box['width'] * .08, box['y'] + 50)
+    assert '100 Mbps' in page.locator('#transfer-history-reading').inner_text()
+    # Tab is contained in the modal; Escape returns focus to the card button.
+    chart.focus()
+    chart.press('Tab')
+    assert page.locator('#transfer-history-refresh').evaluate('(el)=>document.activeElement===el')
+    page.screenshot(path=str(tmp_path / 'transfer-history-desktop.png'))
+    page.keyboard.press('Escape')
+    assert page.locator('#transfer-history-modal').is_hidden()
+    assert page.locator('.transfer-history-trigger').evaluate('(el)=>document.activeElement===el')
+    # The normal dashboard renderer can replace its cards without losing the trigger.
+    page.evaluate('renderActivity({transfer_live_mbps:2000})')
+    page.locator('.transfer-history-trigger').focus()
+    page.keyboard.press('Enter')
+    page.locator('.transfer-history-line').wait_for(state='attached')
+    assert len(page.evaluate('calls')) == 2
+    page.set_viewport_size({'width':390, 'height':844})
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    assert page.locator('#transfer-history-modal .modal-close').is_visible()
+    page.screenshot(path=str(tmp_path / 'transfer-history-mobile.png'))
+
+
+def test_empty_error_retry_zero_and_partial_history(page):
+    page.evaluate('window.fail=true')
+    page.locator('.transfer-history-trigger').click()
+    page.locator('#transfer-history-content .warning').wait_for()
+    assert 'secret' not in page.locator('#transfer-history-content').inner_text()
+    assert not page.locator('#transfer-history-refresh').is_disabled()
+    page.evaluate('(data)=>{window.fail=false;window.historyData=data}', history([]))
+    page.locator('#transfer-history-refresh').click()
+    assert 'Nenhuma amostra' in page.locator('#transfer-history-content').inner_text()
+    assert page.locator('.transfer-history-chart').count() == 0
+    zero = history([(0,0), (20,0)])
+    zero['truncated'] = True
+    zero['invalid_samples'] = 1
+    page.evaluate('(data)=>window.historyData=data', zero)
+    page.locator('#transfer-history-refresh').click()
+    page.locator('.transfer-history-line').wait_for(state='attached')
+    assert 'Limite de amostras' in page.locator('#transfer-history-content').inner_text()
+    assert 'inválidas' in page.locator('#transfer-history-content').inner_text()
+    assert 'NaN' not in page.locator('.transfer-history-line').get_attribute('d')
+    assert 'Infinity' not in page.locator('.transfer-history-line').get_attribute('d')
+
+
+def test_slow_previous_request_cannot_overwrite_reopened_history(page):
+    page.evaluate('()=>{window.pending=[];window.api=path=>{calls.push(path);return new Promise(resolve=>pending.push(resolve))}}')
+    page.locator('.transfer-history-trigger').click()
+    assert page.locator('#transfer-history-refresh').is_disabled()
+    page.keyboard.press('Escape')
+    page.locator('.transfer-history-trigger').click()
+    page.evaluate('(data)=>pending[1](data)', history([(0,222)]))
+    page.locator('.transfer-history-chart').wait_for()
+    page.evaluate('(data)=>pending[0](data)', history([(0,999)]))
+    assert '222 Mbps' in page.locator('#transfer-history-content').inner_text()
+    assert '999 Mbps' not in page.locator('#transfer-history-content').inner_text()
+    assert page.locator('#transfer-history-content').get_attribute('aria-busy') == 'false'
