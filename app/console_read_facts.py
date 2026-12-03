@@ -98,7 +98,12 @@ def sync(connection, tenant, changes):
     rows, removed = [], []
     expanded = dict(changes)
     for (kind, identity), payload in changes.items():
-        if kind in auth_statistics.KINDS:
+        if kind == 'restore_object_results':
+            # Applied owner references / reason indexes own this growing
+            # history. Do not duplicate every Batch result as a timestamp-free
+            # row in the general recent-metadata index.
+            expanded[(kind, identity)] = None
+        elif kind in auth_statistics.KINDS:
             if kind in auth_statistics.CLOCKS:
                 expanded[(auth_statistics.CLOCKS[kind], identity)] = auth_statistics.clock(payload)
             # These entities need only a sparse due clock, not a second copy

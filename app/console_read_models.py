@@ -54,6 +54,7 @@ from app import console_cost_parent_state as cost_parents
 from app import console_cost_parent_driver as cost_parent_driver
 from app import console_report_statistics as report_statistics
 from app import console_report_vectors as report_vectors
+from app import console_batch_results as batch_results
 
 
 LOCK_ID = 818001605
@@ -651,6 +652,16 @@ def _payloads(connection, work):
         grouped[item["entity_type"]].append(item["entity_id"])
     result = {}
     for kind, identities in grouped.items():
+        if kind == batch_results.capture.RESULTS:
+            # Capture/bootstrap are not registered for this staged type yet.
+            # The private adapter still shares the eventual Root packet path,
+            # with bounded parent resolution and provider text at SQL source.
+            ordered = sorted(set(identities))
+            for offset in range(0, len(ordered), batch_results.MAX_PAGE):
+                result.update({(kind, identity): payload for identity, payload in
+                    batch_results.payloads(connection, state(connection),
+                        ordered[offset:offset+batch_results.MAX_PAGE]).items()})
+            continue
         if kind not in ENTITY_TABLES:
             raise ValueError("Unknown projection entity")
         pk = PK_NAMES.get(kind, "id")
@@ -759,6 +770,8 @@ def _metrics(payload):
 def _contributions(entity_type, payload):
     if not payload:
         return {}
+    if entity_type == batch_results.capture.RESULTS:
+        return batch_results.contributions(payload)
     if entity_type in auth_statistics.KINDS:
         return auth_statistics.contributions(payload)
     if entity_type == "task_heads":
@@ -817,9 +830,9 @@ def _apply(connection, current, entity_type, identity, payload, batch=None):
         if batch is not None and 'panel_scopes' in batch:
             batch['panel_scopes'].setdefault(None, set()).update(touched)
         return touched  # Receipt identities never become retained ledger/fact rows.
-    if entity_type in auth_statistics.KINDS and batch is None:
+    if (entity_type in auth_statistics.KINDS or entity_type == batch_results.capture.RESULTS) and batch is None:
         # Keep the internal single-entity adapter equivalent to the normal
-        # batched path, including identity-threshold rollups in the same TX.
+        # batch, including security thresholds / Batch owner refs in one TX.
         raw = connection.scalar(select(ledger.c.payload_json).where(ledger.c.tenant_id == current["tenant_id"],
             ledger.c.entity_type == entity_type, ledger.c.entity_id == identity))
         unit = {"previous": {(entity_type, identity): raw}, "deltas": {}, "ledger": {}, "history": {}}
@@ -882,7 +895,7 @@ def _apply(connection, current, entity_type, identity, payload, batch=None):
     if entity_type == "transfer_queue_items":
         touched.update(("project", int(data["project_id"])) for data in (previous, payload)
                        if data and data.get("project_id") is not None)
-    if entity_type not in {"objects", "transfer_queue_items", "task_heads"}:
+    if entity_type not in {"objects", "transfer_queue_items", "task_heads", batch_results.capture.RESULTS}:
         for data in (previous, payload):
             if data:
                 touched.update((scope, int(data[key])) for scope, key in
@@ -972,6 +985,7 @@ def _flush(connection, current, batch):
                 for identity, value in batch["history"].items()]
         _upsert(connection, history, rows, ("tenant_id", "source_id"), ("last_transfer_unix",), bulk_parameters=True)
     transfer_evidence.fold(connection, current, batch)
+    batch_results.sync_references(connection, current, batch['ledger'])
 
 
 def _publish(connection, current, scope, identity, version):

@@ -2188,10 +2188,11 @@ recontar em DescribeJob ou esconder motivos para apresentar a migração pronta.
 ### Captura e recuperação Batch preparadas, ainda não ativadas
 
 `console_batch_capture` fornece o SQL físico e `console_batch_recovery` fornece
-as transações de descoberta/reconciliação. São primitivas privadas em preparação:
-o Root, as migrações e os endpoints **não as instalam nem chamam**. O schema
-continua na versão 48; os tipos de resultados/avisos ainda não são aceitos pelo
-consumidor normal. Não executar `install_results` numa instalação operacional.
+as transações de descoberta/reconciliação. Captura e travessia de donos continuam
+privadas/em preparação: o Root, as migrações e os endpoints **não as ativam**.
+Há hooks condicionais de pacote/compensação/referência no Root, mas não registro
+de bootstrap/captura nem consumo dos avisos de dono. O schema continua na versão
+48. Não executar `install_results` numa instalação operacional.
 
 No piloto, o trigger resolve tentativa→wave→source para os resultados da coorte
 e enfileira apenas suas identidades. Para um dono externo/desconhecido, mantém
@@ -2243,13 +2244,43 @@ cobertura/generation e a integridade dos contadores ainda são gates separados.
 As referências deverão ser substituídas atomicamente com o ledger/células,
 nunca usadas como autorização operacional nem alimentadas pela pista de source.
 
-Falta integrar no Root o codec limitado e as contribuições compensáveis, a
-reserva justa de orçamento entre captura/bootstrap/recuperação, o gate de
+Na preparação inicial faltavam codec e substituição, implementados nos hooks
+condicionais descritos abaixo. Ainda faltam a reserva justa de orçamento entre
+captura/bootstrap/recuperação, o gate de
 cobertura, a expansão e o espelhamento de avisos para candidata. Também falta
 registrar as novas tabelas em uma revisão V10 da limpeza, sem redefinir V9,
 clone/validação e migração explícita. Só então ativar a captura. Índices de
 motivos/amostras, paginação dos históricos e publicação/comparação integral
 do relatório continuam pendentes; o fold operacional permanece autoritativo.
+
+### Pacotes Batch e substituição no Root, sem ativação
+
+`console_batch_results` agora atende o caminho pontual de `_payloads` em páginas
+de no máximo 512 IDs. A consulta traz somente campos permitidos e 512 caracteres
+de mensagem do provedor, suficientes para reconhecer o delimitador antes do
+corte semântico a 500. Não lê chaves de objeto, manifestos, report body ou toda
+a tentativa. O join de existência do objeto é preservado, mas o dono para a
+coorte vem da tentativa/wave, mesmo que o objeto legado pertença a outro dono.
+
+O pacote versionado identifica uma das quatro contribuições mutuamente
+exclusivas e a tupla/hash do motivo, sem usar o hash como evidência de apresentação. Pacotes
+incompletos, incompatíveis ou contraditórios falham explicitamente. Não substituir
+esse erro por contribuição zero. Novas políticas exigirão replay próprio.
+
+`_apply`/`_flush` usam as células globais privadas `batch-attempt:<id>` e o ledger
+já existentes para subtrair/adicionar contribuições, junto com as referências
+aplicadas de dono. A mesma transação desfaz tudo em rollback. Um lote Root de
+mil identidades divide a atualização de referências em duas páginas; não cria
+mil snapshots de inventário. O roteamento é exclusivo de relatório, sem acionar
+painéis de inventário/fila/segurança. O índice genérico de fatos não duplica
+cada resultado como uma linha sem timestamp: a recuperação já tem seu índice
+de pertencimento próprio, que também servirá a motivos/amostras.
+
+Isso integra a substituição privada, não a captura completa: o registry físico
+continua sem esse domínio, avisos de dono e compartilhamento de orçamento ainda
+precisam seu driver, e as novas tabelas não foram registradas no instalador/GC.
+O relatório público não lê essas células até o gate integral de cobertura,
+motivos, histórico paginado e geração ser implementado e validado.
 
 Direção da próxima integração, ainda não implementada: aproveitar a outbox,
 o ledger e a compensação de células do Root para cada identidade de resultado,

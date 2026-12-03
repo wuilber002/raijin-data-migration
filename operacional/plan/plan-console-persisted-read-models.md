@@ -2277,3 +2277,56 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   registro/migração próprios, preservando o contrato V9; só então instalar a
   captura no Root. Motivos/amostras, históricos paginados e composição integral
   do relatório continuam pendentes. Não iniciar CSV/cron/PAR nem promover main.
+- Checkpoint publicado somente na feature: `dfe06fa`. `main` e `origin/main`
+  permanecem em `74e6633`; a PAR/script local de download de bundles foi
+  atendida separadamente em arquivos ignorados, sem entrar nesse commit.
+- Informe periódico em `81848` segundos de trabalho: estimativa global
+  mantida em aproximadamente **73%**, baixa confiança, **12–24 horas ativas**
+  restantes. Próxima referência de 90 minutos: aproximadamente `87248`.
+  O checkpoint Batch não fecha um leitor; não aumentar o percentual só pelo
+  número de testes. Nenhuma intervenção na VM ou chamada cloud foi executada.
+
+### 03/12/2026 — pacote limitado e compensação Batch nos hooks do Root
+
+- `console_batch_results.py` fornece páginas pontuais de até 512 resultados,
+  resolvendo o dono atual por tentativa/wave e preservando o join de existência
+  do objeto. A source/wave do objeto legado pode ser diferente e não determina
+  a cobertura da tentativa. Nenhuma chave do objeto entra no pacote/consulta.
+- A mensagem é cortada no SQL a 512 caracteres, não bytes, conservando o
+  delimitador ` (Service:` quando começa antes da fronteira de 500. O núcleo
+  operacional compartilhado ainda decide sucesso/equivalente/falha/pendência.
+  Pacote versionado estrito, motivo exato e hash conferido; inconsistência ou
+  política antiga não são silenciosamente reinterpretadas como contribuição zero.
+- Hooks `_payloads`/`_contributions`/`_apply`/`_flush` reconhecem o tipo privado.
+  Ledger, quatro contadores por tentativa e referência aplicada são substituídos
+  atomicamente. Global privado não publica snapshot de inventário; roteamento
+  exclusivo de relatório, sem invalidar fila/segurança/cards. O índice geral
+  de fatos não duplica resultados sem timestamp. Um lote Root de mil entradas
+  atualiza as referências em duas páginas de no máximo 512.
+- Primeiro grupo de codec/Root: **20 aprovados/21,83s**, nenhum ignorado, quatro
+  avisos preexistentes; `/tmp/raijin-batch-packets-root-counters.xml`. Inclui
+  fronteiras Unicode, corpo grande limitado no SQL, dono legado misto,
+  compensação update/reparent/delete/reimport, idempotência e rollback real.
+  Alterações posteriores de adapter/facts, limites de HTTP e EXPLAIN não estão
+  presumidas nesse grupo inicial; validar separadamente e registrar abaixo.
+- Captura/bootstrap ainda **não registrados/ativados** no Root; schema 48
+  permanece. Não fechar F4 nem o plano por esses hooks. Próximo: índices de
+  motivos/amostras reaproveitando referências aplicadas, consumo durável dos
+  avisos e reserva de orçamento/ready/expansão, lifecycle V10 e migração.
+  Histórico/timeline paginados e publicação/comparação do relatório inteiro
+  continuam necessários antes de habilitar o leitor. Nenhum fallback HTTP.
+- Adapter pontual/facts e EXPLAIN real: **21 aprovados, 1 ignorado, 28,10s**,
+  quatro avisos preexistentes;
+  `/tmp/raijin-batch-point-adapter-and-root-final.xml`. O ignorado é a variante
+  SQLite da prova específica de PostgreSQL, efetivamente aprovada nesse banco.
+  Com dez mil resultados/objetos fora da seleção, a consulta real do adapter
+  executada em READ ONLY usa seeks nos dois domínios grandes, sem SORT/agregação,
+  descarte amplo ou muitos buffers. Não mede uma população de produção/F5.
+- Regressão intermediária dos hooks: **125 aprovados/565,44s**, nenhum ignorado,
+  quatro avisos preexistentes; `/tmp/raijin-batch-root-hooks-regression.xml`.
+  Cobre Root SQLite/PostgreSQL, segurança, roteamento e contadores existentes.
+  Rodada final incluindo dispatch/facts e a divisão de mil IDs em dois SELECTs:
+  **128 aprovados, 1 ignorado, 596,98s**, quatro avisos preexistentes;
+  `/tmp/raijin-batch-root-hooks-final-regression.xml`. O ignorado é a variante
+  SQLite da prova READ ONLY/EXPLAIN executada com sucesso em PostgreSQL.
+  Processo encerrado com código zero. Grupos sobrepostos, não somar.

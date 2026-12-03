@@ -13,6 +13,8 @@ AUDIT_PROGRESS = frozenset({"audit_started_at", "audit_bytes", "audit_mbps"})
 
 
 def progress_mode(kind, before, after):
+    if kind == 'restore_object_results':
+        return 'report'  # Private Batch counters never invalidate inventory/queue/security.
     if kind in AUTH_KINDS:
         return "security"  # Private global signals cannot affect inventory/queue cards.
     if kind in COST_KINDS:
