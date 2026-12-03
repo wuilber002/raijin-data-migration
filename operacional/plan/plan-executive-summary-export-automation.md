@@ -2,7 +2,7 @@
 
 **Criado em:** 02/12/2026, America/Sao_Paulo.
 
-**Status:** AUTORIZADO EM SEQUÊNCIA — implementação não iniciada; aguardando conclusão/aceite dos modelos de leitura persistidos.
+**Status:** PLANEJAMENTO — implementação não iniciada; execução prevista após aceite dos modelos de leitura persistidos.
 
 **Rodada atual:** R01 — tamanhos numéricos em GB e apresentação legível aprovados; sequenciamento dos planos e contrato consumidor registrados em 02/12/2026.
 
@@ -16,11 +16,8 @@ no Raijin. A exportação manual do resumo executivo deve usar o mesmo pipeline
 e o mesmo contrato CSV, independentemente da configuração do agendador e da PAR.
 
 Este documento é o registro de acompanhamento, decisões, fases e evidências.
-Em 02/12/2026 o operador autorizou implementar este plano autonomamente até sua
-conclusão ou decisão material, **depois** do plano de modelos persistidos. Criar
-nova tarefa interna quando o gate predecessor for atendido; por enquanto existe
-somente a tarefa ativa do primeiro plano. A autorização não inclui agendamentos
-reais, upload cloud, alteração de IAM ou intervenção na VM sem janela específica.
+A solicitação atual autoriza criar e publicar o plano; não iniciar código,
+migração, agendamentos reais, upload, alteração de IAM ou intervenção na VM.
 Não criar tarefas de restore/discovery para produzir relatórios.
 
 Dependência do [plano de resumos persistidos da console](plan-console-persisted-read-models.md).
@@ -28,8 +25,7 @@ A ordem de planejamento recomendada, a partir da proposta do operador em
 02/12/2026, é implementar, validar e aceitar os modelos de leitura primeiro;
 somente depois implementar esta automação. Este plano consome os resumos
 versionados já prontos, sem criar outro consolidador, outbox ou cálculo paralelo.
-O predecessor já tem implementação autorizada em andamento; esta automação ainda
-aguarda seu aceite F5 e não deve duplicar a fundação iniciada nele.
+A preparação do contrato consumidor agora não autoriza implementar nenhum dos planos.
 Respeitar o [modo de manutenção e atualização segura já aceito](ok/plan-ok-maintenance-mode-and-safe-updates.md).
 
 ## 2. Requisitos confirmados pelo operador

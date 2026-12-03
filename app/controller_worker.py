@@ -15,8 +15,6 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app import console_read_worker
-from app.main import engine
 from app.real_worker import request_worker_shutdown, run_once, safe_worker_error_summary, worker_loop_sleep_seconds, worker_shutdown_requested
 
 
@@ -47,27 +45,23 @@ def main() -> None:
     signal.signal(signal.SIGINT, request_worker_shutdown)
     failure_delay = 5
     write_heartbeat(state="STARTING")
-    close_consolidator = console_read_worker.start(engine)
-    try:
-        while not worker_shutdown_requested():
-            try:
-                run_once(ROLE)
-                failure_delay = 5
-                write_heartbeat(state="READY")
-            except Exception as error:
-                print(f"controller worker loop error: {safe_worker_error_summary(error)}", flush=True)
-                write_heartbeat(state="RETRYING")
-                if worker_shutdown_requested():
-                    break
-                # Keep the same bounded failure cadence as the generic worker,
-                # without retaining a reference to its internal event.
-                time.sleep(failure_delay)
-                failure_delay = min(60, failure_delay * 2)
-                continue
-            time.sleep(worker_loop_sleep_seconds(ROLE))
-    finally:
-        close_consolidator()
-        write_heartbeat(state="STOPPED")
+    while not worker_shutdown_requested():
+        try:
+            run_once(ROLE)
+            failure_delay = 5
+            write_heartbeat(state="READY")
+        except Exception as error:
+            print(f"controller worker loop error: {safe_worker_error_summary(error)}", flush=True)
+            write_heartbeat(state="RETRYING")
+            if worker_shutdown_requested():
+                break
+            # Keep the same bounded failure cadence as the generic worker,
+            # without retaining a reference to its internal event.
+            time.sleep(failure_delay)
+            failure_delay = min(60, failure_delay * 2)
+            continue
+        time.sleep(worker_loop_sleep_seconds(ROLE))
+    write_heartbeat(state="STOPPED")
     print("controller worker stopped after transaction boundary", flush=True)
 
 

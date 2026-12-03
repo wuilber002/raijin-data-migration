@@ -122,7 +122,7 @@ def test_real_schema_upgrade_and_worker_restart_preserve_external_restore_and_ba
     monkeypatch.setenv("POSTGRES_PASSWORD_FILE", str(password))
     from sqlalchemy.orm import sessionmaker
     from app import main, real_worker, restore_execution, discovery_execution, audit_execution, transfer_execution
-    from app.production_migrations import migrate, MIGRATION_DESCRIPTIONS, migration_checksum, PRODUCTION_SCHEMA_VERSION
+    from app.production_migrations import migrate, MIGRATION_DESCRIPTIONS, migration_checksum
     with postgres.begin() as connection:
         for table in ("tasks", "discovery_jobs", "transfer_queue_items", "runtime_settings"):
             connection.execute(text(f"DROP TABLE {table}"))
@@ -150,7 +150,7 @@ def test_real_schema_upgrade_and_worker_restart_preserve_external_restore_and_ba
             session.add(main.TransferQueueItem(source_id=source.id,wave_id=wave.id,object_id=obj.id,state="READY",size_bytes=1024))
         session.commit()
         task_id, wave_id = task.id, wave.id
-    assert migrate(postgres,main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    assert migrate(postgres,main.Base.metadata) == 19
     entered=m.enter(postgres,actor="supervised-cli",reason="first protocol installation")
     for module in (real_worker,restore_execution,discovery_execution,audit_execution,transfer_execution):
         monkeypatch.setattr(module,"SessionLocal",factory)

@@ -197,11 +197,6 @@ fi
       worker_runtime=(-e "RAIJIN_COMPONENT_HEARTBEAT_FILE=/run/platform-status/${worker_role}.json" -v "$runtime_root:/run/platform-status:rw,z")
       if [[ "$worker_role" == raikou-shin ]]; then
         worker_command=(python3 -m app.controller_worker)
-        worker_runtime+=(
-          -e "RAIJIN_CONSOLE_READ_BATCH_SIZE=${RAIJIN_CONSOLE_READ_BATCH_SIZE-200}"
-          -e "RAIJIN_CONSOLE_READ_BUDGET_SECONDS=${RAIJIN_CONSOLE_READ_BUDGET_SECONDS-2}"
-          -e "RAIJIN_CONSOLE_READ_IDLE_SECONDS=${RAIJIN_CONSOLE_READ_IDLE_SECONDS-5}"
-        )
       elif [[ "$worker_role" == raikou-sei ]]; then
         worker_command=(python3 -m app.restore_worker)
       elif [[ "$worker_role" == raikou-ko ]]; then
