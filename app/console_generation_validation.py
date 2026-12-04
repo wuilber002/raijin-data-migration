@@ -13,7 +13,7 @@ import math
 
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy import (BigInteger, Column, DateTime, Index, Integer, MetaData,
-                        String, Table, select, text, tuple_, update)
+                        String, Table, inspect, select, text, tuple_, update)
 
 metadata = MetaData()
 POLICY_VERSION = 1
@@ -30,6 +30,13 @@ control = Table('console_generation_validation_control', metadata,
     Column('created_at', DateTime(timezone=True), nullable=False),
     Column('ready_at', DateTime(timezone=True)),
     Column('last_compared_at', DateTime(timezone=True)))
+for _column in (
+    Column('report_policy_hash', String(64)), Column('report_reset_hash', String(64)),
+    Column('report_reset_cursor', BigInteger, nullable=False, server_default=text('0')),
+    Column('report_reset_ceiling', BigInteger, nullable=False, server_default=text('0')),
+    Column('report_policy_required', Integer, nullable=False, server_default=text('0')),
+):
+    control.append_column(_column)
 checks = Table('console_generation_validation_checks', metadata,
     Column('execution_id', String(32), primary_key=True),
     Column('scope_type', String(32), primary_key=True),
@@ -67,6 +74,9 @@ def _dirty_sql(owner, scope, identity):
 def install(connection):
     """Small metadata triggers only; no input enumeration or validation starts."""
     metadata.create_all(connection)
+    ensure_columns(connection)
+    from app import console_report_validation_tracking as report_tracking
+    report_tracking.note_base_gap(connection)
     pending = "('COHORT','PINNING','COPYING','BUILDING','VALIDATING','READY')"
     if connection.dialect.name == 'postgresql':
         exists = connection.scalar(text("SELECT EXISTS(SELECT 1 FROM pg_trigger WHERE "
@@ -136,6 +146,16 @@ def install(connection):
         raise ValueError('Unsupported validation database')
 
 
+def ensure_columns(connection):
+    """Expand only constant-size checkpoint metadata, never enumerate proofs."""
+    present = {column['name'] for column in inspect(connection).get_columns(control.name)}
+    for name, kind in (('report_policy_hash', 'VARCHAR(64)'), ('report_reset_hash', 'VARCHAR(64)'),
+            ('report_reset_cursor', 'BIGINT NOT NULL DEFAULT 0'), ('report_reset_ceiling', 'BIGINT NOT NULL DEFAULT 0'),
+            ('report_policy_required', 'INTEGER NOT NULL DEFAULT 0')):
+        if name not in present:
+            connection.execute(text(f'ALTER TABLE {control.name} ADD COLUMN {name} {kind}'))
+
+
 def _enroll(connection, execution_id, keys):
     from app import console_read_models as rm
     if not keys:
@@ -179,12 +199,26 @@ def seed(connection, job, limit):
             cursor_scope='' if done or not keys else keys[-1][0], cursor_id=0 if done or not keys else keys[-1][1])
     elif row['seed_phase'] == 'FLAGS':
         active = connection.execute(select(rm.control).where(rm.control.c.id == 1)).mappings().one()
-        keys = list(connection.execute(select(rm.routes.c.route, rm.routes.c.scope_id).where(
-            rm.routes.c.tenant_id == rm.route_owner(active), rm.routes.c.enabled.is_(True),
+        keys = list(connection.execute(select(rm.routes.c.route, rm.routes.c.scope_id, rm.routes.c.enabled).where(
+            rm.routes.c.tenant_id == rm.route_owner(active),
             tuple_(rm.routes.c.route, rm.routes.c.scope_id) > cursor)
             .order_by(rm.routes.c.route, rm.routes.c.scope_id).limit(limit)))
         scopes = []
-        for family, identity in keys:
+        report_policy_required = False
+        for family, identity, enabled in keys:
+            # Seek every PK row, then filter. A LIMIT after enabled=true can
+            # still scan an arbitrarily large disabled catalog in one turn.
+            if not enabled:
+                continue
+            if family in {'wave-report', 'wave-report-source'}:
+                # Source/global rows are inherited policy, NOT fake DTO #0.
+                # Full parent coverage is seeded from snapshots/frame intent.
+                if type(identity) is not int or identity < 0 or family == 'wave-report-source' and identity == 0:
+                    raise ValueError('Unsupported report policy scope')
+                if family == 'wave-report' and identity > 0:
+                    scopes.append(('ui/wave-report', identity))
+                report_policy_required = True
+                continue
             parent = family in {'source-cost', 'project-cost'} and type(identity) is int and identity > 0
             if (family == 'executive' and identity <= 0) or (family != 'executive' and not parent and not panels.valid_scope(family, identity)):
                 raise ValueError('Unsupported promoted validation scope')
@@ -192,6 +226,8 @@ def seed(connection, job, limit):
         _enroll(connection, job['execution_id'], scopes)
         values = dict(seed_phase='DONE' if len(keys) < limit else 'FLAGS',
             cursor_scope=keys[-1][0] if keys else cursor[0], cursor_id=keys[-1][1] if keys else cursor[1])
+        if report_policy_required:
+            values['report_policy_required'] = 1
     else:
         raise RuntimeError('Unknown validation seed phase')
     connection.execute(update(control).where(control.c.execution_id == job['execution_id']).values(**values))
@@ -219,6 +255,10 @@ def blocked(connection, at, *, batch_comparison=True):
     from app import console_generation_context as context, console_read_models as rm
     job = rm.generation_rebuild.current(connection)
     if job:
+        from app import console_report_validation_policy as report_policy
+        reason = report_policy.fence(connection, job)
+        if reason:
+            return reason
         reason = rm.batch_validation.fence(connection, job, comparison=batch_comparison)
         if reason:
             return reason
@@ -272,6 +312,10 @@ def advance(connection, job, limit):
     state = connection.execute(select(control).where(control.c.execution_id == job['execution_id'])).mappings().one()
     if state['policy_version'] != POLICY_VERSION:
         raise RuntimeError('Validation comparison policy changed')
+    from app import console_report_validation_policy as report_policy
+    reset = report_policy.advance(connection, job, limit)
+    if reset:
+        return reset
     stamp = rm.now()
     # An already frozen pair must keep making progress while new producer
     # traffic is applied. The common-input barrier is checked only at START,
@@ -335,6 +379,8 @@ def advance(connection, job, limit):
                 return 1
         return 0
     scope, identity = item['scope_type'], item['scope_id']
+    if scope == 'ui/wave-report':
+        return _report_result(connection, job, item, stamp)
     if scope in {'ui/source-cost', 'ui/project-cost'}:
         try:
             with connection.begin_nested():
@@ -381,6 +427,59 @@ def advance(connection, job, limit):
             retry_at=stamp+timedelta(seconds=min(300, 5*2**min(item['attempts'], 6))))
     connection.execute(update(checks).where(checks.c.execution_id == job['execution_id'],
         checks.c.scope_type == scope, checks.c.scope_id == identity).values(**values))
+    connection.execute(update(control).where(control.c.execution_id == job['execution_id']).values(
+        state='VALIDATING', comparisons=control.c.comparisons+1, last_compared_at=stamp, blocked_reason=None, ready_at=None))
+    connection.execute(update(rm.generation_rebuild.jobs).where(rm.generation_rebuild.jobs.c.id == 1).values(state='VALIDATING'))
+    return 1
+
+
+def _report_result(connection, job, item, stamp):
+    """Observe real complete parents without _store, version bumps or re-dating."""
+    from app import console_read_models as rm, console_generation_context as context
+    from app import console_report_generation_observation as observation
+    from app import console_report_validation_tracking as tracking
+    from app import console_wave_report_frames as frames
+    context.require_active()
+    frames._check(connection, rm.state(connection))
+    identity = item['scope_id']
+    before = connection.scalar(select(control.c.mutation_version).where(control.c.execution_id == job['execution_id']))
+    witness = tracking.fingerprint(connection)
+    values = dict(compared_at=stamp, attempts=item['attempts']+1, error_code=None,
+        active_hash=None, candidate_hash=None, retry_at=stamp)
+    def observe(current):
+        present = connection.scalar(select(rm.snapshots.c.scope_id).where(
+            rm.snapshots.c.tenant_id == current['tenant_id'], rm.snapshots.c.scope_type == 'ui/wave-report',
+            rm.snapshots.c.scope_id == identity))
+        if present is None:
+            # A settled, derived tombstone is different from a missing parent.
+            exists = connection.scalar(select(rm.ledger.c.entity_id).where(
+                rm.ledger.c.tenant_id == current['tenant_id'], rm.ledger.c.entity_type == 'waves',
+                rm.ledger.c.entity_id == identity))
+            if exists is not None:
+                raise rm.ProjectionUnavailable('Relatório publicado ainda indisponível.')
+            return None
+        return jsonable_encoder(observation.observe(connection, current, identity, stamp))
+    try:
+        with connection.begin_nested():
+            left = observe(rm.state(connection))
+            with context.candidate():
+                right = observe(rm.state(connection))
+            values.update(active_hash=hashlib.sha256(rm.dumps(left).encode()).hexdigest(),
+                candidate_hash=hashlib.sha256(rm.dumps(right).encode()).hexdigest())
+            equal = matches(left, right)  # Literal provider text, not generic ISO coercion.
+            values['status'] = 'MATCH' if equal else 'MISMATCH'
+            if not equal:
+                values.update(error_code='CONTENT_MISMATCH', retry_at=stamp+timedelta(seconds=60))
+    except Exception as error:
+        values.update(status='ERROR', error_code=type(error).__name__[:80],
+            retry_at=stamp+timedelta(seconds=min(300, 5*2**min(item['attempts'], 6))))
+    # Never overwrite an invalidation that committed during the observation.
+    version = select(control.c.execution_id).where(control.c.execution_id == job['execution_id'],
+        control.c.mutation_version == before).exists()
+    if witness != tracking.fingerprint(connection):
+        return 1  # Global fence schedules a finite reset on the next turn.
+    connection.execute(update(checks).where(checks.c.execution_id == job['execution_id'],
+        checks.c.scope_type == 'ui/wave-report', checks.c.scope_id == identity, version).values(**values))
     connection.execute(update(control).where(control.c.execution_id == job['execution_id']).values(
         state='VALIDATING', comparisons=control.c.comparisons+1, last_compared_at=stamp, blocked_reason=None, ready_at=None))
     connection.execute(update(rm.generation_rebuild.jobs).where(rm.generation_rebuild.jobs.c.id == 1).values(state='VALIDATING'))

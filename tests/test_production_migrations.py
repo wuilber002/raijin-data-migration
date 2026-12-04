@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from sqlalchemy import BigInteger, Column, Integer, MetaData, Table, create_engine, event, select, text
+from sqlalchemy import BigInteger, Column, Integer, MetaData, Table, create_engine, event, select, text, update
 from sqlalchemy.ext.compiler import compiles
 
 from app.main import Base
@@ -24,6 +24,26 @@ def sqlite_bigint(_type, _compiler, **_kwargs):
     # This module must work independently of another test module registering
     # SQLite's INTEGER autoincrement representation for production BIGINTs.
     return 'INTEGER'
+
+
+def _report_validation_ddl_allowed(sql):
+    """V65 rechecks derived triggers; never permit a raw-provider capture target."""
+    normalized = ' '.join(sql.lower().split())
+    base = re.match(r'create trigger if not exists console_validation_(snapshot|flags)_(insert|update|delete)\b', normalized)
+    if base:
+        table = 'console_read_snapshots' if base[1] == 'snapshot' else 'console_read_routes'
+        return re.search(r'\bon '+table+r'\b', normalized) is not None
+    tables = dict(frames='console_wave_report_frames', frame_heads='console_wave_report_frame_heads',
+        failure_groups='console_failure_groups', failure_heads='console_failure_group_heads',
+        archive_heads='console_archive_heads', archive_nodes='console_archive_nodes',
+        records='console_report_records', counts='console_read_cells', reasons='console_batch_reason_groups')
+    for family, table in tables.items():
+        name = 'console_report_validation_'+family+'_v1'
+        if normalized.startswith('create or replace function '+name+'()'):
+            return True
+        if re.match(r'create trigger (?:if not exists )?'+name+r'(?:_(?:insert|update|delete))?\b', normalized):
+            return re.search(r'\bon '+table+r'\b', normalized) is not None
+    return False
 
 
 def test_v34_keeps_capture_identity_and_snapshots_without_reading_domain_inventory():
@@ -86,6 +106,47 @@ def test_release_manifest_declares_current_production_schema_revision():
         "required_revision": PRODUCTION_SCHEMA_VERSION,
         "mode": "EXPAND_ONLY",
     }
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_v65_adds_constant_report_reset_checkpoint_without_enumerating_old_proofs(backend, request):
+    from app import console_read_models as models, console_generation_validation as validation
+    from app import console_report_validation_policy as policy, console_report_validation_tracking as tracking
+    engine = (create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite'
+        else request.getfixturevalue('pricing_postgres'))
+    migrate(engine, Base.metadata)
+    execution = 'f'*32
+    with engine.begin() as connection:
+        current = models.state(connection)
+        validation.prepare(connection, execution)
+        validation._enroll(connection, execution, [('ui/wave-report', 1)])
+        connection.execute(update(validation.control).where(validation.control.c.execution_id == execution)
+            .values(state='READY', seed_phase='DONE', ready_at=models.now()))
+        connection.execute(update(validation.checks).values(status='MATCH', active_hash='a'*64, candidate_hash='a'*64))
+        for name in ('report_policy_hash', 'report_reset_hash', 'report_reset_cursor', 'report_reset_ceiling', 'report_policy_required'):
+            connection.execute(text('ALTER TABLE console_generation_validation_control DROP COLUMN '+name))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=65'))
+    statements = []
+    def record(_c, _cu, sql, *_a): statements.append(' '.join(sql.lower().split()))
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    with engine.connect() as connection:
+        row = connection.execute(select(validation.control).where(validation.control.c.execution_id == execution)).mappings().one()
+        assert row['state'] == 'READY' and row['ready_at'] is not None
+        assert row['report_policy_hash'] is None and row['report_reset_hash'] is None
+        assert row['report_reset_cursor'] == row['report_reset_ceiling'] == 0
+        assert row['report_policy_required'] == 0
+        assert connection.execute(select(validation.checks.c.status, validation.checks.c.active_hash)).one() == ('MATCH', 'a'*64)
+        assert models.state(connection) == current and tracking.ready(connection)
+        assert policy.fence(connection, dict(execution_id=execution, active_tenant=current['tenant_id'],
+            candidate_tenant='candidate')) == 'REPORT_POLICY_PENDING'
+    assert not any(sql.startswith(('select', 'update', 'delete')) and re.search(
+        r'\b(?:from|join|update)\s+(?:objects|transfer_queue_items|waves|sources)\b', sql) for sql in statements)
+    assert not any(sql.startswith('update console_generation_validation_checks') for sql in statements)
 
 
 @pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
@@ -781,16 +842,17 @@ def test_v49_installs_empty_batch_metadata_without_capture_or_domain_reads(backe
         assert rows['batch-move']['cursor_json'] == '[7]'
         assert rows['batch-done']['table_contract'] == rows['batch-unknown']['table_contract'] == cleanup.V9_TABLE_CONTRACT
         assert capture.RESULTS not in models.ENTITY_TABLES
-    # Later v52/v63 install/recheck derived invalidations (SQLite also emits
+    # Later v52/v63/v65 install/recheck derived invalidations (SQLite emits
     # IF NOT EXISTS for unchanged count triggers) after the artificial DROP.
     # Only those derived metadata triggers/functions are allowed, never raw
     # provider capture or an operational-table read.
-    forbidden = [sql for sql in statements if re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items|restore_object_results|restore_attempts|waves)\b', sql)
+    forbidden = [sql for sql in statements if re.search(r'\b(?:from|join|update|into)\s+(?:objects|transfer_queue_items|restore_object_results|restore_attempts|waves)\b', sql)
         or sql.lstrip().startswith(('insert into console_batch_', 'update console_read_control ',
             'insert into console_read_changes '))
         or (sql.lstrip().startswith(('create trigger ', 'create or replace function '))
                 and not re.match(r'create trigger (?:if not exists )?(?:console_batch_validation_(?:counts|reasons|history|archive)|console_report_page_revision_(?:counts|reasons))(?:\s|_)'
-                        r'|create or replace function (?:console_batch_validation_(?:counts|reasons|history|archive)|console_report_page_revision_(?:counts|reasons))\(\)', sql.lstrip()))]
+                        r'|create or replace function (?:console_batch_validation_(?:counts|reasons|history|archive)|console_report_page_revision_(?:counts|reasons))\(\)', sql.lstrip())
+                and not _report_validation_ddl_allowed(sql))]
     assert not forbidden, forbidden
 
 
@@ -842,11 +904,12 @@ def test_v50_adds_only_physical_capture_metadata_and_orphan_cursors_without_acti
     # applied data/history; a repeated migrate must not issue it again.
     assert [sql for sql in statements if sql.startswith('update console_batch_')] == [
         'update console_batch_owner_bootstrap set references_cursor_id=0, references_ceiling_id=null, references_done=false']
-    assert not any(re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items|restore_object_results|restore_attempts|waves)\b', sql)
+    assert not any(re.search(r'\b(?:from|join|update|into)\s+(?:objects|transfer_queue_items|restore_object_results|restore_attempts|waves)\b', sql)
         or sql.startswith(('insert into console_batch_', 'update console_read_control ',
             'insert into console_read_changes ', 'create index '))
         or (sql.startswith(('create trigger ', 'create or replace function ')) and not re.match(
-            r'create trigger if not exists console_batch_validation_(?:counts|reasons|history|archive)_(?:insert|update|delete)\b', sql))
+            r'create trigger if not exists console_batch_validation_(?:counts|reasons|history|archive)_(?:insert|update|delete)\b', sql)
+            and not _report_validation_ddl_allowed(sql))
         for sql in statements)
 
 

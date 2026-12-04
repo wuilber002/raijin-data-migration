@@ -217,7 +217,7 @@ def test_real_rebuild_observes_different_publications_at_same_clock_without_rewr
         rm.consume(model, batch_size=40, budget_seconds=30)
         with model.connect() as connection:
             reason = validation.blocked(connection, rm.now(), batch_comparison=False)
-            if reason is None:
+            if reason is None and rm.generation_rebuild.current(connection)['state'] == 'READY':
                 break
     else:
         with model.connect() as connection:
@@ -234,10 +234,20 @@ def test_real_rebuild_observes_different_publications_at_same_clock_without_rewr
         left = observation.observe(connection, rm.state(connection), 1, at)
         with context.candidate():
             right = observation.observe(connection, rm.state(connection), 1, at)
-    assert reference.same(left, right)
+    assert reference.same(left, right, normalize_timestamps=False)
     rows = {row['tenant_id']: row for row in before if row['scope_id'] == 1}
     assert rows[job['active_tenant']]['computed_at'] != rows[job['candidate_tenant']]['computed_at']
     assert frames_snapshot(model) == before
+    # Proofs that were MATCH must still be fenced at the actual cutover.
+    from uuid import uuid4
+    from app import console_report_validation_tracking as tracking, console_generation_cutover as cutover
+    with model.begin() as connection:
+        report = connection.execute(select(validation.checks).where(validation.checks.c.scope_type == 'ui/wave-report',
+            validation.checks.c.scope_id == 1)).mappings().one()
+        assert report['status'] == 'MATCH' and report['active_hash'] == report['candidate_hash']
+        connection.execute(update(tracking.control).where(tracking.control.c.id == 1).values(generation=uuid4().hex))
+    with pytest.raises(rm.ProjectionUnavailable, match='REPORT_POLICY_PENDING'):
+        cutover.promote(model, job['execution_id'])
 
 
 def test_history_controls_become_proven_positions_not_dropped_fields(model):

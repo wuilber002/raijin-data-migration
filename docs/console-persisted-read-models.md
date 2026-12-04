@@ -4653,3 +4653,45 @@ checks de relatório pelo coordenador. Reinstalar um trigger e voltar a ter
 cutover e a integração do observador sem `_store` continuam sendo a próxima
 unidade, antes de políticas source/global e registro/CLI. Esta preparação
 privada não altera o schema 64 publicado nem representa fechamento de F1/F4/F5.
+
+### Coordenação completa das provas de relatório — schema 65, somente feature
+
+Esta unidade substitui as pendências de integração das duas seções anteriores,
+não os gates de registro público e de aceite operacional. O migrador e o
+instalador agora conectam as invalidações derivadas ao coordenador existente.
+
+- Cinco campos pequenos no controle da comparação guardam witness aplicado,
+  witness em reset, cursor, teto congelado e necessidade de política herdada.
+  Alteração de assinatura ou reparo de captura inicia um reset finito por PK,
+  limitado pelo orçamento do Root. Rotação durante uma passagem não reinicia
+  seu cursor: a passagem termina e outra é iniciada se ainda necessária.
+- A comparação de `ui/wave-report` observa os dois pais reais no mesmo relógio,
+  sem `_store`, mudança de versão, nova assinatura ou alteração da data de
+  publicação. Provas incluem CURRENT e SAVED completos, não só as prévias.
+  Texto arbitrário de provedor permanece literal. Ausência dos dois pais só é
+  tombstone se a metadata aplicada das duas waves também estiver ausente.
+- O reconhecimento de MATCH é condicionado à versão de invalidação e ao
+  witness anterior à observação. O cutover real revalida o fence mesmo depois
+  de READY; instalação/trigger saudável não torna um MATCH antigo confiável.
+- Triggers de pai e flags também fazem parte da disponibilidade da captura.
+  Um gap é registrado antes do reparo do instalador; triggers PG desativados e
+  protocolos futuros não são reabilitados/rebaixados silenciosamente.
+- Flags source/global representam política herdada, não relatório fictício
+  de wave zero. A semente percorre todas as linhas por PK com LIMIT e só então
+  filtra habilitadas, evitando varrer catálogo desabilitado fora do orçamento.
+
+Evidência local terminal: migrações completas SQLite/PostgreSQL **51 aprovados
+em 270,28s** (`/tmp/raijin-report-policy-migrations-final.xml`); paginação de
+flags/coordenação/Root **15 aprovados em 96,11s**
+(`/tmp/raijin-report-policy-bounded-flags.xml`). Complementos sobrepostos:
+política com cinco campos **24 aprovados/188,61s**; reconstrução real até READY
+e rejeição pelo cutover após rotação **2 aprovados/231,34s**; admissão Root e
+reconhecimento válido **6 aprovados/29,05s**. As duas primeiras coletas desses
+complementos antecedem a última guarda Root e a paginação de flags; não
+atribuí-las à regressão integral do estado final. A rodada ampla anterior de
+validação/cutover teve **100 aprovados/904,67s**, antes desses últimos ajustes.
+
+Permanecem registro/CLI e consumidores públicos, agrupamentos de projeto,
+conclusão de source, relógios de séries/flightboard, artefatos grandes,
+retenção e ensaios de escala/reinício/UX/F5. Não houve carga na VM, operação
+cloud ou promoção de read models à main. O CSV agendado não foi iniciado.

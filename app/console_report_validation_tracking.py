@@ -1,8 +1,8 @@
 """Private transactional invalidations for complete report comparisons.
 
-This is preparation for the generation coordinator, not rollout registration.
-Install is explicit until the complete policy/reseed fence is integrated. The
-inbox is the existing per-report validation check, not another history copy.
+Installed as derived metadata with the coordinator's durable policy/reset
+fence, not HTTP rollout registration. The inbox is the existing per-report
+validation check, not another history copy.
 """
 
 import hashlib
@@ -56,7 +56,34 @@ def ready(connection):
         return False
     row = connection.execute(select(control).where(control.c.id == 1)).mappings().first()
     return bool(row and row['protocol'] == VERSION and _hex(row['generation'])
-        and all(value == 'O' for *_, value in _states(connection)))
+        and base_ready(connection) and all(value == 'O' for *_, value in _states(connection)))
+
+
+def base_ready(connection):
+    """The parent/rollout inbox triggers are dependencies too, not just its children."""
+    if connection.dialect.name == 'postgresql':
+        return all(connection.scalar(text('SELECT tgenabled FROM pg_trigger WHERE '
+            'tgrelid=to_regclass(:table) AND tgname=:name AND NOT tgisinternal'),
+            dict(table=table, name=name)) == 'O' for table, name in (
+                ('console_read_snapshots', 'console_validation_dirty'),
+                ('console_read_routes', 'console_validation_flags_dirty')))
+    if connection.dialect.name == 'sqlite':
+        return all(connection.scalar(text("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' "
+            'AND tbl_name=:table AND name=:name)'), dict(table=table, name=name+'_'+operation))
+            for table, name in (('console_read_snapshots', 'console_validation_snapshot'),
+                ('console_read_routes', 'console_validation_flags'))
+            for operation in ('insert', 'update', 'delete'))
+    return False
+
+
+def note_base_gap(connection):
+    """Called BEFORE repairing parent/flag triggers: repair must not reuse an old MATCH."""
+    from app import console_read_models as rm
+    from app.console_report_page_tokens import _hex
+    metadata.create_all(connection)
+    row = connection.execute(select(control).where(control.c.id == 1)).mappings().first()
+    if row and row['protocol'] == VERSION and _hex(row['generation']) and not base_ready(connection):
+        connection.execute(control.update().where(control.c.id == 1).values(generation=uuid.uuid4().hex))
 
 
 def fingerprint(connection):

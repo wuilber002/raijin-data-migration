@@ -4068,3 +4068,39 @@ Próxima integração obrigatória, sem atalhos no cutover:
   pela tela de atualizações CURRENT. Isso não promove a feature. A saída da
   manutenção/retomada e a retentativa dos dois arquivos OCI são validações
   operacionais separadas; não marcar aceite deste plano com essas evidências.
+
+### Continuação F1/F2/F4 — prova completa ligada ao coordenador, schema 65
+
+- Unidade privada agora instalada pelo migrador/Root. Cinco campos constantes
+  guardam política aplicada/reset, cursor/teto finito e intenção source/global.
+  Reset paginado não reinicia sob rotação contínua; cutover verifica novamente
+  o witness e a saúde dos triggers. Gap de pai/flags é observado antes de reparar.
+- Comparação real CURRENT/SAVED usa os pais completos no relógio comum, sem
+  `_store`, redatar ou trocar recibos. ACK condicionado à versão de invalidação;
+  ausência de pai com wave aplicada falha fechada. Mesmo tombstones exigem
+  admissão pelo Root. Política herdada não produz DTO fictício de wave #0.
+- Catálogo FLAGS é percorrido por PK com LIMIT antes de filtrar desabilitadas;
+  orçamento não depende de quantas flags falsas precedem uma habilitada.
+- Resultados finais locais, sem VM/cloud: migrações completas **51 aprovados,
+  270,28s**, `/tmp/raijin-report-policy-migrations-final.xml`; paginação/seed/
+  coordenação/Root **15 aprovados, 96,11s**,
+  `/tmp/raijin-report-policy-bounded-flags.xml`. Complementos sobrepostos:
+  cinco campos **24 aprovados/188,61s**, reconstrução real READY e fence no
+  cutover **2 aprovados/231,34s**, guarda Root/ACK **6 aprovados/29,05s**.
+  As duas primeiras coletas precedem os últimos ajustes Root/FLAGS. Regressão
+  mais ampla anterior de validação/cutover: **100 aprovados/904,67s**. Não somar
+  sobreposições nem considerar F5 fechado com essas suítes específicas.
+- Migrações inicialmente tiveram três falhas em asserts legados que recusavam
+  DDL dos novos triggers derivados. Ajustada somente a allowlist das nove
+  famílias exatas, mantendo proibição de ler/escrever originais; complemento
+  **4 aprovados/47,36s**, seguido dos 51 aprovados acima. Teste novo inicialmente
+  sem import `update` foi corrigido; não é falha de migração em produção.
+- Correção operacional de cópia publicada separadamente na main `d8c6773`,
+  schema 19, e incorporada na feature em `9482607`. Revalidação nessa integração:
+  **52 aprovados, 1 ignorado/118,82s**. A validação do operador revelou depois
+  falha de envio JSON na interface do desbloqueio; diagnosticada, ainda pendente
+  de correção. Isso não comprova desbloqueio dos dois itens nem aceite F5.
+- Resumo periódico enviado em aproximadamente `156060s`: ~76% estimados,
+  20–35 horas técnicas + homologação, baixa confiança. Próximo checkpoint em
+  `161460s`. Continuar somente na feature; faltam registro/CLI, demais leitores,
+  artefatos/retenção e validação de escala/reinício/UX. Automação não iniciada.

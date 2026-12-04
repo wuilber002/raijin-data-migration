@@ -294,6 +294,8 @@ def install(connection, *, entities=None):
     failure_groups.metadata.create_all(connection)
     wave_report_frames.metadata.create_all(connection)
     archive_index.metadata.create_all(connection)
+    from app import console_report_validation_tracking
+    console_report_validation_tracking.install(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
         "(id,tenant_id,capture_tenant_id,capture_enabled,baseline_complete,state,generation,version,updated_at,consecutive_failures) "
