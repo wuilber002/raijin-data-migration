@@ -3316,3 +3316,31 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   Não é aceite UX/comparação da aplicação inteira nem F5.
 - Schema permanece 59; desenvolvimento somente na feature. main/VM/cloud
   inalterados, automação CSV/PAR não iniciada, plano integral continua ativo.
+
+### Continuação F4 — arquivos originais integrais, sem acumular em memória
+
+- Controles assinados dos três arquivos preservados e rota VIEWER com barreira
+  da publicação pai. Nomes `saved-report.json`, `saved-objects.json` e
+  `saved-manifest.csv` distinguem a captura original das prévias e do DTO atual;
+  o status interno pode ser anterior à recuperação, explicitado na interface.
+- Download usa somente fragmentos canônicos já persistidos: partes de até
+  8192 caracteres/32768 bytes e conexão curta liberada antes de enviar cada
+  trecho. PostgreSQL somente-leitura, timeout SQL 2s/lock 250ms por transação,
+  sem alterar settings persistentes. Nenhum inventário/blob original/cloud.
+- Content-Length exato; verifica SHA/tamanho por parte e cadeia/totais antes
+  de liberar a última. Falha produz stream incompleto, não arquivo truncado
+  declarado como completo. Identidade admitida imutável sobrevive ao progresso
+  Root. GC de namespace não remove esses insumos; nova retenção deve preservar
+  downloads em curso. Arquivo vazio não consulta partes; Range não suportado.
+- Chromium: **47 aprovados/46,04s**,
+  `/tmp/raijin-saved-files-and-pages-ux-final.xml`. Backend/locks/autorização:
+  **11 aprovados, 2 ignorados/172,81s**,
+  `/tmp/raijin-saved-archive-files-final.xml`: bytes exatos, integridade/arquivo
+  vazio, identidade estável, pool liberado, locks reais com timeout e HTTP
+  VIEWER. Além de SELECTs, somente política local de transação. Composição/
+  cursores em regressão final. Corpo ASGI validado em PostgreSQL; a fixture
+  SQLite em memória é restrita à thread e seus chunks são testados síncronos.
+- Isso entrega leitura de arquivos **já preservados**, não exportações novas
+  geradas do inventário/relatório atual. Conversão legada, publicação/comparação
+  integral da família, outros consumidores e F5 permanecem pendentes. Não
+  registra/promove `wave-report`; schema 59 e somente feature, sem main/VM/cloud.

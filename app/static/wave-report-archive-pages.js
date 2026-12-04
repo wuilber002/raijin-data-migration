@@ -44,7 +44,7 @@
     const heading = document.createElement('summary');
     heading.textContent = t('Evidência histórica: coleções e textos completos', 'Saved evidence: collections and full text'); root.append(heading);
     const note = document.createElement('p'); note.className = 'hint';
-    note.textContent = `${t('Evidência preservada em', 'Evidence preserved at')} ${info.computed_at}. ` + t(
+    note.textContent = `${t('Evidência histórica consolidada em', 'Saved evidence consolidated at')} ${info.computed_at}. ` + t(
       'As prévias não são o relatório completo. Consulte cada continuação explicitamente; a navegação não altera totais nem consulta tarefas atuais.',
       'Previews are not the complete report. Read each continuation explicitly; navigation does not change totals or read current tasks.');
     root.append(note);
@@ -52,6 +52,29 @@
     if (download) {
       download.textContent = t('Baixar prévia JSON (não é o relatório completo)', 'Download JSON preview (not the complete report)');
       download.title = note.textContent;
+    }
+    if (info.files !== undefined) {
+      const files = document.createElement('section'); files.className = 'wave-report-archive-files'; root.append(files);
+      const formats = {report_json: ['saved-report.json', 'application/json', t('Baixar JSON original preservado', 'Download original saved JSON')],
+        objects_json: ['saved-objects.json', 'application/json', t('Baixar objetos JSON preservados', 'Download saved objects JSON')],
+        manifest_csv: ['saved-manifest.csv', 'text/csv', t('Baixar manifesto CSV preservado', 'Download saved CSV manifest')]};
+      if (!Array.isArray(info.files) || info.files.length !== 3 || new Set(info.files.map(file => file?.field)).size !== 3 ||
+          info.files.some(file => !file || !own(formats, file.field) || !cursor(file.cursor) ||
+            file.filename !== `wave-${wave}-${formats[file.field][0]}` || file.media_type !== formats[file.field][1] ||
+            typeof file.size_bytes !== 'string' || !/^(0|[1-9][0-9]{0,18})$/.test(file.size_bytes))) {
+        files.textContent = t('Referências dos arquivos indisponíveis; reabra o relatório.', 'File references unavailable; reopen the report.');
+      } else {
+        const description = document.createElement('p'); description.className = 'hint';
+        description.textContent = t('Arquivos integrais, tal como preservados na captura. O status interno pode ser anterior à recuperação. O download não recalcula nem carrega o arquivo inteiro na console.',
+          'Complete files as preserved at capture. Their internal status may predate recovery. Downloads do not recalculate or load the entire file in the console.');
+        files.append(description);
+        for (const file of info.files) {
+          const line = document.createElement('p'), link = document.createElement('a');
+          link.href = `/api/waves/${wave}/report/archive/file?` + new URLSearchParams({cursor: file.cursor});
+          link.download = file.filename; link.target = '_blank'; link.rel = 'noopener noreferrer';
+          link.textContent = `${formats[file.field][2]} (${file.size_bytes} bytes)`; line.append(link); files.append(line);
+        }
+      }
     }
     const controls = document.createElement('div'); controls.className = 'row'; root.append(controls);
     const status = document.createElement('p'); status.setAttribute('role', 'status'); root.append(status);

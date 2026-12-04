@@ -3419,7 +3419,8 @@ A amostra histórica é aceita exclusivamente como `ARCHIVED_REPORT_SAMPLE` em
 rotula essa ordem como ID. A interface identifica nomes longos/prévias e o
 download JSON inicial explicitamente como **não completo**. Download de uma
 página também é rotulado como parcial; não substitui o download integral de
-JSON/manifesto, ainda pendente. Também faltam a normalização legada admitida,
+JSON/manifesto, tratado para a evidência original na unidade posterior abaixo.
+Também faltam a normalização legada admitida,
 publicação/comparação integral da família e demais consumidores/F5. Esta unidade
 não fecha o relatório público nem autoriza atualização de produção.
 
@@ -3442,3 +3443,56 @@ extenso: **2 aprovados/72,27s**,
 `/tmp/raijin-saved-archive-whole-nested-and-objects.xml`, nos dois bancos. São
 provas deste leitor, não comparação integral de todas as famílias/artefatos ou
 aceite F5; a família completa continua não promovida.
+
+### Download integral dos arquivos originais preservados (schema 59)
+
+`console_archive_files` serve os três documentos canônicos já persistidos:
+`wave-{id}-saved-report.json`, `wave-{id}-saved-objects.json` e
+`wave-{id}-saved-manifest.csv`. São os bytes UTF-8 originais da captura, não uma
+recomposição do DTO atual nem um JSON de prévias com nome de relatório completo.
+O status interno pode ser anterior à recuperação; a interface explica essa
+proveniência e mantém o download da prévia identificado separadamente.
+
+O compositor privado publica os três controles assinados junto à prévia. A
+rota GET `/api/waves/{id}/report/archive/file` exige VIEWER e publicação pai,
+depois admite um arquivo por identidade imutável verificada. Cursor de página
+não serve como cursor de arquivo e vice-versa; manifesto não vira posição JSON.
+Ausência/incompatibilidade retorna 503/409/400 sem converter blob legado, criar
+job, recalcular, varrer inventário ou chamar cloud. Essas leituras não promovem
+a família nem habilitam flags.
+
+A transação de metadados da requisição normal é encerrada antes da resposta.
+Cada parte física tem até 8192 caracteres/32768 bytes UTF-8 e sua própria conexão
+curta, devolvida ao pool antes de ceder o trecho ao cliente. Em PostgreSQL,
+transações somente-leitura usam statement_timeout=2s e lock_timeout=250ms,
+locais e revertidos no encerramento; não alteram configurações persistentes.
+A duração total do download é proporcional ao arquivo, por ação explícita;
+o arquivo inteiro não é acumulado no servidor nem no JavaScript da console.
+
+Cada parte verifica tamanho/SHA-256. Contagem total de caracteres/bytes e cadeia
+SHA-256 são conferidas antes de liberar a última parte. Content-Length exato é
+obrigatório; falha interrompe a resposta antes da entrega completa, sem substituir
+o conteúdo por zero/erro JSON com status de download bem-sucedido. A cadeia é
+identificada no header `X-Raijin-Artifact-Chain-SHA256`, não anunciada como o
+SHA-256 simples do arquivo. Arquivo vazio válido não precisa consultar partes.
+Não há retomada por Range; uma nova tentativa solicita o arquivo desde o início.
+
+A identidade admitida permanece estável durante o download, mesmo que Root
+avance/reconstrua. Fragmentos canônicos são imutáveis e não entram no GC de
+namespace; uma futura retenção desses insumos precisará preservar leitores em
+curso. Cancelamento não deixa conexão aberta durante a espera do cliente.
+Este consumidor de arquivos **já prontos** não substitui os jobs/artefatos ainda
+necessários às exportações geradas a partir do inventário/relatório atual.
+
+Chromium após inclusão dos links distintos original/prévia: **47 aprovados/
+46,04s**, `/tmp/raijin-saved-files-and-pages-ux-final.xml`. Arquivos/locks/HTTP:
+**11 aprovados, 2 ignorados/172,81s**,
+`/tmp/raijin-saved-archive-files-final.xml`: conteúdo exato dos três arquivos,
+cadeia inválida sem última parte, arquivo vazio, identidade congelada durante
+avanço Root, pool liberado entre trechos, timeout real por lock, publicação pai
+e corpo HTTP VIEWER. Configuração local de transação é a única operação além
+de SELECTs; não houve escrita de domínio/consolidação/exportação no download.
+Regressão compartilhada de composição/cursores ainda em execução. Fixture
+SQLite `:memory:` usa SingletonThreadPool: consulta/chunks síncronos cobrem os
+dois bancos; corpo ASGI em worker thread é validado em PostgreSQL, não falsamente
+declarado como cobertura entre threads do SQLite em memória.

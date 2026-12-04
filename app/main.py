@@ -18411,6 +18411,35 @@ def wave_archived_report_page(wave_id: int,cursor: str=Query(min_length=1,max_le
     return result
 
 
+@app.get('/api/waves/{wave_id}/report/archive/file')
+def wave_archived_report_file(wave_id: int,cursor: str=Query(min_length=1,max_length=2048),
+                              session: Session=Depends(get_session))->StreamingResponse:
+    from app import console_archive_files as files,console_archive_pages as pages
+    from sqlalchemy.exc import DBAPIError
+    if type(wave_id)is not int or not 1<=wave_id<2**63:
+        raise HTTPException(status_code=404,detail='Wave not found')
+    # Close our metadata transaction before streaming. Do not close/commit a
+    # caller-owned Session or retain a DB connection during a slow download.
+    bind=session.get_bind()
+    with Session(bind=bind)as reader:
+        try:
+            files.bound(reader.connection())
+            if reader.scalar(select(Wave.id).where(Wave.id==wave_id))is None:
+                raise HTTPException(status_code=404,detail='Wave not found')
+            current,_publication=published_wave_report_metadata(reader,wave_id)
+            resource=files.prepare(reader.connection(),current,wave_id,cursor)
+        except DBAPIError as error:
+            raise HTTPException(status_code=503,detail='Arquivo histórico temporariamente indisponível; nenhum cálculo foi iniciado.',
+                headers={'Retry-After':'5'})from error
+        except pages.PageChanged as error:
+            raise HTTPException(status_code=409,detail=str(error))from error
+        except console_read_models.ProjectionUnavailable as error:
+            raise HTTPException(status_code=503,detail=str(error),headers={'Retry-After':'5'})from error
+        except (ValueError,TypeError,RecursionError,OverflowError)as error:
+            raise HTTPException(status_code=400,detail='Referência de arquivo inválida; reabra o relatório.')from error
+    return StreamingResponse(resource.chunks(bind.engine),media_type=resource.media_type,headers=resource.headers)
+
+
 @app.get('/api/waves/{wave_id}/report/text/{kind}/{identity}/{field}')
 def wave_report_text_chunk(wave_id: int, kind: str, identity: int, field: str,
                              offset: int = Query(default=0, ge=0, le=2**31-2),

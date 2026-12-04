@@ -139,7 +139,7 @@ def compose(projection, wave, *, max_nodes=MAX_NODES, deadline=None):
                 path=['object_sample','items'],node_id=1,kind='array',total=root['items'],returned=len(sample),
                 after=page['next'],seen=page['seen'])
         from app import console_archive_pages
-        details,signer=console_archive_pages.descriptors(view,preview)
+        details,signer=console_archive_pages.descriptors(view,preview,include_files=True)
         report['archive_pages']=dict(protocol=VERSION,wave_id=wave,generation=view.publication['generation'],
             source_version=view.publication['source_version'],computed_at=rm.facts.timestamp(view.publication['computed_at']).isoformat(),
             root_node=1,**details)

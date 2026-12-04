@@ -47,6 +47,11 @@ class Signer:
             signing=self.signer['generation'])
 
     def position(self,kind,field,node,after,seen):
+        if kind=='file':
+            if (not isinstance(field,str)or field not in reads.source.FIELDS
+                    or node is not None or after is not None or seen is not None):
+                raise ValueError('Invalid archived file reference')
+            return self.view.document(field)
         if (not isinstance(field,str)or field not in {'report_json','objects_json'}
                 or not isinstance(kind,str)or kind not in {'children','text'}):
             raise ValueError('Invalid archived continuation kind')
@@ -107,14 +112,18 @@ class Signer:
             raise PageChanged('A referência de leitura mudou; reabra o relatório.')
 
 
-def descriptors(view,preview,*,signer=None):
+def descriptors(view,preview,*,signer=None,include_files=False):
     """Attach opaque controls; existing internal positions confer no access."""
     signer=signer or Signer(view)
     collections=[dict(item,cursor=signer.issue('children',item['field'],item['node_id'],
         after=item['after'],seen=item['seen']))for item in preview.collections.values()]
     texts=[dict(item,cursor=signer.issue('text',item['field'],item['node_id'],after=item['after']))
         for item in preview.texts.values()]
-    return dict(collections=collections,texts=texts),signer
+    result=dict(collections=collections,texts=texts)
+    if include_files:
+        from app import console_archive_files
+        result['files']=console_archive_files.descriptors(view,signer)
+    return result,signer
 
 
 def continuation(connection,current,wave,cursor,*,limit=None):
@@ -123,6 +132,8 @@ def continuation(connection,current,wave,cursor,*,limit=None):
     with reads.View(connection,current,wave)as view:
         signer=Signer(view)
         value=signer.resume(cursor)
+        if value['kind']=='file':
+            raise ValueError('Archived file token requires the file route')
         maximum=MAX_PAGE if value['kind']=='children'else reads.MAX_RAW
         minimum=1 if value['kind']=='children'else 12
         limit=(MAX_PAGE if value['kind']=='children'else reads.MAX_RAW)if limit is None else limit

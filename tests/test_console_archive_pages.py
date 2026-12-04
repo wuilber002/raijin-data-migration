@@ -266,11 +266,18 @@ def test_authenticated_viewer_can_read_frozen_pages_without_write_privilege(page
             path='/api/waves/1/report/archive/page'
             params=dict(cursor=collection(paged)['cursor'])
             anonymous=await client.get(path,params=params)
+            file_path='/api/waves/1/report/archive/file'
+            file_params=dict(cursor=paged.preview['archive_pages']['files'][0]['cursor'])
+            anonymous_file=await client.get(file_path,params=file_params)
             client.cookies.set(main.CONSOLE_SESSION_COOKIE,'saved-viewer-token')
-            return anonymous,await client.get(path,params=params),await client.get('/api/waves/999/report/archive/page',params=params)
-    try:anonymous,valid,missing=asyncio.run(requests())
+            return anonymous,await client.get(path,params=params),await client.get('/api/waves/999/report/archive/page',params=params),anonymous_file,await client.get(file_path,params=file_params)
+    try:anonymous,valid,missing,anonymous_file,valid_file=asyncio.run(requests())
     finally:
         main.app.dependency_overrides.clear();main.app.dependency_overrides.update(previous)
     assert anonymous.status_code==401 and missing.status_code==404
+    assert anonymous_file.status_code==401
     assert valid.status_code==200 and valid.json()['returned']==10
     assert valid.headers['Cache-Control']=='no-store'
+    assert valid_file.status_code==200 and valid_file.content==json.dumps(paged.saved,ensure_ascii=False).encode('utf-8')
+    assert valid_file.headers['Content-Length']==str(len(valid_file.content))
+    assert valid_file.headers['Content-Disposition']=='attachment; filename="wave-1-saved-report.json"'

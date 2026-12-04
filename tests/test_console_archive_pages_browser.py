@@ -153,6 +153,32 @@ def test_download_explicitly_contains_only_the_selected_page_not_full_report(pag
     assert len(saved['data'])==10 and page.evaluate('calls.length')==0
 
 
+@pytest.mark.parametrize('invalid',[False,True])
+def test_complete_saved_file_links_are_explicit_and_use_only_valid_signed_references(page,invalid):
+    page.evaluate('''invalid=>{
+      document.querySelector('.wave-report-archive-pages').remove();
+      data.archive_pages.files=[['report_json','saved-report.json','application/json'],['objects_json','saved-objects.json','application/json'],
+        ['manifest_csv','saved-manifest.csv','text/csv']].map(([field,suffix,media_type])=>({field,filename:'wave-64-'+suffix,
+          media_type,size_bytes:'1234567890123456789',cursor:'signed-'+field}));
+      if(invalid)data.archive_pages.files[0].cursor='x'.repeat(2049);
+      RaijinWaveReportArchivePages.attach(data);
+    }''',invalid)
+    page.locator('.wave-report-archive-pages > summary').click()
+    links=page.locator('.wave-report-archive-files a')
+    if invalid:
+        assert links.count()==0 and 'indisponíveis' in page.locator('.wave-report-archive-files').inner_text()
+    else:
+        assert links.count()==3
+        assert 'status interno pode ser anterior' in page.locator('.wave-report-archive-files').inner_text()
+        for link in links.all():
+            assert link.get_attribute('href').startswith('/api/waves/64/report/archive/file?cursor=signed-')
+            assert link.get_attribute('target')=='_blank'and 'noreferrer'in link.get_attribute('rel')
+        assert '1234567890123456789 bytes' in links.first.inner_text()
+    assert 'não é o relatório completo' in page.locator('a[download="wave-64-report.json"]').inner_text()
+    choose_tasks(page)
+    assert page.evaluate('calls.length')==0
+
+
 def test_initial_catalog_is_paged_and_prototype_paths_never_read_inherited_values(page):
     page.evaluate('''() => {
       document.querySelector('.wave-report-archive-pages').remove();
