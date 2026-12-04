@@ -4414,3 +4414,25 @@ Próxima integração obrigatória, sem atalhos no cutover:
   `.worktrees/test-env/completion-contexts-contract-final.xml`. Sobrepõe ensaios
   anteriores e precede os quatro casos adicionais de cobertura, cobertos pelo
   complemento de guards acima. Não somar nem tratar isso como aceite do DTO/F5.
+- Checkpoint `c3c6a8e` e merge `eb077f1` publicados somente na feature; o merge
+  incorpora o hotfix visual d3cce01. Chromium após merge: **2 aprovados/6,97s**.
+  Rodada de progresso periódica: estimativa aproximada **77%**, saldo **20–35h
+  técnicas + homologação**, baixa confiança; próximo checkpoint após mais 90min
+  de trabalho (contador da tarefa aproximadamente 172.340s).
+
+### Continuação F4 — dependências de restore por wave, sem novo DDL
+
+- O relatório original agrupa extrema de objetos por wave, sem restringir source
+  nem revisão atual. O contexto agora congela páginas por esse pertencimento,
+  unindo o índice `(wave,id)` com before-images. Captura inclui revisões antigas
+  de outro owner, mudanças posteriores de wave, exclusões e IDs tardios; a
+  paginação não recarrega dados atuais no lugar da evidência do ponto.
+- O consumidor deve persistir fold/cursor na mesma transação e concluir todas
+  as páginas antes de fechar o contexto; este helper não certifica fechamento
+  de dependências sozinho. Cohort parcial rejeita esse fecho estrangeiro, em vez
+  de assumir que objetos fora do cohort não existem. O índice da source continua
+  separando esses objetos estrangeiros dos próprios membros da source.
+- Testes das dependências, orçamento/rollback e seek por wave com 20 mil linhas:
+  **11 aprovados, 1 ignorado/27,44s**, `.worktrees/test-env/completion-wave-dependencies.xml`
+  (44 deselecionados; skip SQLite do EXPLAIN PG). Ainda falta o fold/manifesto
+  persistido dessas páginas no produtor completo da estatística.

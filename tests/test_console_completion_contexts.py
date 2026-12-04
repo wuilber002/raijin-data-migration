@@ -266,3 +266,62 @@ def test_partial_cohort_tombstone_only_proves_source_membership_not_foreign_abse
 
 
 VERSION_FUTURE = contexts.VERSION+1
+
+
+def test_wave_dependency_pages_include_foreign_historical_objects_at_the_same_point(context_model):
+    with root(context_model) as (connection, current):
+        mutate(connection, current, 'objects', 1000, payload('objects', 2, wave_id=1,
+            is_current_revision=False, restore_requested_at=None, restored_at=AT))
+    generation = begin(context_model)
+    with root(context_model) as (connection, current):
+        expected = contexts._read_live(connection, current, 'objects', [1, 2, 1000])
+        mutate(connection, current, 'objects', 1, None)
+        mutate(connection, current, 'objects', 2, payload('objects', wave_id=2))
+        mutate(connection, current, 'objects', 1000, payload('objects', 2, wave_id=2, restored_at=AT+timedelta(days=1)))
+        mutate(connection, current, 'objects', 7, payload('objects', wave_id=1))
+        mutate(connection, current, 'objects', 1001, payload('objects', wave_id=1))
+    if context_model.dialect.name == 'postgresql': context_model.dispose()
+    found, cursor = {}, 0
+    for _ in range(16):
+        with root(context_model) as (connection, current):
+            page = contexts.wave_objects(connection, current, generation, 1, after=cursor, limit=1)
+            assert page['processed'] == 1
+            cursor = page['after']
+            found.update(page['items'])
+            if page['done']: break
+    else: pytest.fail('Wave dependency membership did not finish')
+    assert {identity:value['completion_input'] for identity, value in found.items()} == {
+        identity:value['completion_input'] for identity, value in expected.items()}
+    finish(context_model, generation)
+    with root(context_model) as (connection, current):
+        source_members = contexts.page(connection, current, generation, 'objects')['items']
+        assert set(source_members) == {1, 2}
+        assert contexts.lookup(connection, current, generation, 'objects', [1000])[1000] == found[1000]
+        with pytest.raises(rm.ProjectionUnavailable, match='em captura'):
+            contexts.wave_objects(connection, current, generation, 1)
+
+
+@pytest.mark.parametrize('invalid', ['partial', 'foreign_wave', 'cursor'])
+def test_wave_dependencies_do_not_invent_partial_cohort_closure_or_cross_source_waves(context_model, invalid):
+    generation = begin(context_model)
+    with root(context_model) as (connection, current):
+        if invalid == 'partial': connection.execute(update(contexts.jobs).values(global_coverage=False))
+        before = list(connection.execute(select(contexts.copies)))
+        with pytest.raises((ValueError, rm.ProjectionUnavailable)):
+            contexts.wave_objects(connection, current, generation, 1000 if invalid == 'foreign_wave' else 1,
+                after=1001 if invalid == 'cursor' else 0, limit=1)
+        assert list(connection.execute(select(contexts.copies))) == before
+
+
+def test_wave_dependency_page_deadline_rolls_back_both_lookup_stages(context_model, monkeypatch):
+    generation = begin(context_model)
+    original = contexts._store
+    def expire(connection, current, generation, kind, values):
+        original(connection, current, generation, kind, values)
+        if kind == 'objects': connection.info['console_projection_budget'] = (connection.get_transaction(), 0)
+    monkeypatch.setattr(contexts, '_store', expire)
+    with root(context_model) as (connection, current):
+        before = list(connection.execute(select(contexts.copies)))
+        with pytest.raises(rm.ProjectionUnavailable, match='Orçamento'):
+            contexts.wave_objects(connection, current, generation, 1, limit=1)
+        assert list(connection.execute(select(contexts.copies))) == before

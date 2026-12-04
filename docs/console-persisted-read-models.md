@@ -5196,3 +5196,20 @@ Contratos/contextos/joins/pacotes: **124 aprovados, 1 ignorado/287,78s**,
 `.worktrees/test-env/completion-contexts-contract-final.xml`; os quatro casos
 adicionais de cobertura estão no complemento final de guards. Coletas
 sobrepostas, não somar. Não é aceite de relatório completo ou F5.
+
+Complemento sem DDL: `contexts.wave_objects` congela uma página de objetos pelo
+pertencimento original à wave, não pelo owner/revisão atual. Isso mantém o
+MIN(requested)/MAX(available) independente do relatório original, incluindo
+histórico de outro owner. Usa união de seeks `(wave,id)` e before-images; paga
+candidatos descartados, permite cursor retomável e reverte os dois lookups em
+caso de deadline. O consumidor deve persistir seu fold/cursor nessa transação,
+antes de `close`; a página sozinha não é uma prova de fechamento. Cohort parcial
+é recusado por não provar ausência de membros estrangeiros. O catálogo de membros
+da source não incorpora esses objetos estrangeiros indevidamente.
+
+Dependências/rollback/seek por wave: **11 aprovados, 1 ignorado/27,44s** em
+`.worktrees/test-env/completion-wave-dependencies.xml` (44 deselecionados; skip
+SQLite de EXPLAIN PG). Fold/manifesto persistido e consumidor completo continuam
+pendentes. Checkpoint schema69 `c3c6a8e` + merge estável `eb077f1` publicados
+somente na feature. O merge do hotfix visual passou **2 testes Chromium/6,97s**;
+main permaneceu em d3cce01, sem nenhum destes read models.

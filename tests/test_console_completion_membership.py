@@ -128,7 +128,8 @@ def test_source_enumeration_uses_natural_owner_index_not_foreign_history(model):
         for start in range(0, 20000, 1000):
             connection.execute(membership.rows.insert(), [dict(tenant_id=current['tenant_id'],
                 entity_type='objects', entity_id=identity+1, protocol=1, valid=True,
-                source_id=1 if identity == 0 else 2, wave_id=1) for identity in range(start, start+1000)])
+                source_id=1 if identity == 0 else 2, wave_id=1 if identity == 0 else 2)
+                for identity in range(start, start+1000)])
         connection.execute(text('ANALYZE console_completion_membership'))
         query = select(membership.rows.c.entity_id).where(membership.rows.c.tenant_id == current['tenant_id'],
             membership.rows.c.entity_type == 'objects', membership.rows.c.source_id == 1,
@@ -138,6 +139,12 @@ def test_source_enumeration_uses_natural_owner_index_not_foreign_history(model):
         encoded = json.dumps(plan)
         assert 'ix_console_completion_membership_source' in encoded
         assert 'Seq Scan' not in encoded
+        wave_query = select(membership.rows.c.entity_id).where(membership.rows.c.tenant_id == current['tenant_id'],
+            membership.rows.c.entity_type == 'objects', membership.rows.c.wave_id == 1,
+            membership.rows.c.entity_id > 0, membership.rows.c.entity_id <= 20000).order_by(membership.rows.c.entity_id).limit(10)
+        wave_plan = connection.scalar(text('EXPLAIN (FORMAT JSON) '+str(wave_query.compile(
+            dialect=connection.dialect, compile_kwargs={'literal_binds':True}))))
+        assert 'ix_console_completion_membership_wave' in json.dumps(wave_plan)
         connection.execute(text("SET LOCAL plan_cache_mode='force_generic_plan'"))
         connection.execute(text('PREPARE membership_invalid(text,text) AS SELECT entity_id '
             'FROM console_completion_membership WHERE tenant_id=$1 AND entity_type=$2 '

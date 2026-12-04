@@ -329,6 +329,47 @@ def close(connection, current, generation):
         frames._check(connection, current)
 
 
+def wave_objects(connection, current, generation, wave_id, *, after=0, limit=100):
+    """Freeze one restore-extrema dependency page, including foreign owners.
+
+The original report filters objects by wave, not source/current revision.
+The caller folds this page and persists the returned cursor atomically before
+closing the context. This helper alone is not a dependency-closure certificate.
+An incomplete capture cohort cannot certify missing foreign wave members.
+"""
+    from app import console_read_models as rm
+    if (type(wave_id) is not int or not 0 < wave_id < 2**63
+            or type(after) is not int or not 0 <= after < 2**63):
+        raise ValueError('Invalid completion wave dependency cursor')
+    frames._check(connection, current, limit)
+    with connection.begin_nested():
+        job = _get(connection, current, generation)
+        if job['state'] != 'CAPTURING':
+            raise rm.ProjectionUnavailable('Dependências de restore exigem contexto em captura.')
+        if not job['global_coverage']:
+            raise rm.ProjectionUnavailable('Cohort parcial não comprova pertencimento estrangeiro da wave.')
+        wave = lookup(connection, current, generation, 'waves', [wave_id])[wave_id]
+        if wave is None or wave['completion_input']['source_id'] != job['source_id']:
+            raise ValueError('Restore dependency wave does not belong to this source')
+        ceiling = job['frontiers']['objects']
+        if after > ceiling:
+            raise ValueError('Completion wave dependency cursor exceeds its frontier')
+        live = membership.rows
+        ids = list(connection.scalars(select(live.c.entity_id).where(live.c.tenant_id == current['tenant_id'],
+            live.c.entity_type == 'objects', live.c.wave_id == wave_id,
+            live.c.entity_id > after, live.c.entity_id <= ceiling).order_by(live.c.entity_id).limit(limit)))
+        old = list(connection.scalars(select(copies.c.entity_id).where(*_key(copies, current, generation),
+            copies.c.entity_type == 'objects', copies.c.wave_id == wave_id,
+            copies.c.entity_id > after, copies.c.entity_id <= ceiling).order_by(copies.c.entity_id).limit(limit)))
+        selected = sorted(set(ids+old))[:limit]
+        packets = lookup(connection, current, generation, 'objects', selected)
+        items = {identity:packet for identity, packet in packets.items()
+            if packet is not None and packet['completion_input']['wave_id'] == wave_id}
+        frames._check(connection, current, limit)
+        return dict(items=items, after=selected[-1] if selected else after,
+            done=len(selected) < limit, processed=max(1, len(selected)))
+
+
 def page(connection, current, generation, kind, *, after=0, limit=100):
     """Read frozen source members only, without loading unrelated before-images."""
     from app import console_read_models as rm
