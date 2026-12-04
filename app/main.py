@@ -18389,6 +18389,28 @@ def wave_report_history_page(wave_id: int, kind: str,
     return result
 
 
+@app.get('/api/waves/{wave_id}/report/archive/page')
+def wave_archived_report_page(wave_id: int,cursor: str=Query(min_length=1,max_length=2048),
+                              limit: int|None=Query(default=None,ge=1,le=8192),
+                              session: Session=Depends(get_session))->dict:
+    from app import console_archive_pages as pages
+    if type(wave_id)is not int or not 1<=wave_id<2**63:
+        raise HTTPException(status_code=404,detail='Wave not found')
+    if session.scalar(select(Wave.id).where(Wave.id==wave_id))is None:
+        raise HTTPException(status_code=404,detail='Wave not found')
+    current,publication=published_wave_report_metadata(session,wave_id)
+    try:
+        result=pages.continuation(session.connection(),current,wave_id,cursor,limit=limit)
+    except pages.PageChanged as error:
+        raise HTTPException(status_code=409,detail=str(error))from error
+    except console_read_models.ProjectionUnavailable as error:
+        raise HTTPException(status_code=503,detail=str(error),headers={'Retry-After':'5'})from error
+    except (ValueError,TypeError,RecursionError,OverflowError)as error:
+        raise HTTPException(status_code=400,detail='Cursor histórico inválido; reabra o relatório.')from error
+    result['report_publication']=publication
+    return result
+
+
 @app.get('/api/waves/{wave_id}/report/text/{kind}/{identity}/{field}')
 def wave_report_text_chunk(wave_id: int, kind: str, identity: int, field: str,
                              offset: int = Query(default=0, ge=0, le=2**31-2),

@@ -1,8 +1,9 @@
 """Private bounded preview of the *saved* wave report, not live task history.
 
-All continuations below are internal descriptors. Public signed cursors,
-authorization, UI, whole-history comparison and publication gates are separate
-requirements; this module does NOT register/promote a wave-report reader.
+Continuations include signed controls bound to the frozen index. HTTP routes
+still require authorization and the parent publication gate. Whole-history
+comparison and complete-file delivery are separate requirements; this module
+does NOT register/promote a wave-report reader.
 """
 
 import json
@@ -137,12 +138,17 @@ def compose(projection, wave, *, max_nodes=MAX_NODES, deadline=None):
             preview.collections['objects_json',('object_sample','items')]=dict(field='objects_json',
                 path=['object_sample','items'],node_id=1,kind='array',total=root['items'],returned=len(sample),
                 after=page['next'],seen=page['seen'])
+        from app import console_archive_pages
+        details,signer=console_archive_pages.descriptors(view,preview)
         report['archive_pages']=dict(protocol=VERSION,wave_id=wave,generation=view.publication['generation'],
             source_version=view.publication['source_version'],computed_at=rm.facts.timestamp(view.publication['computed_at']).isoformat(),
-            root_node=1,collections=list(preview.collections.values()),texts=list(preview.texts.values()))
+            root_node=1,**details)
         try:
             if len(json.dumps(report,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode('utf-8'))>MAX_BYTES:
                 raise ValueError('Archived preview exceeds its physical publication envelope')
         except (ValueError,TypeError,UnicodeError)as error:
             raise rm.ArchivePending('Prévia histórica incompatível; evidência original preservada.')from error
+        signer.finish()
+        if time.monotonic()>=deadline:
+            raise rm.ArchivePending('Orçamento da prévia histórica encerrado; publicação anterior preservada.')
         return report

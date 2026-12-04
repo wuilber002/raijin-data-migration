@@ -3348,7 +3348,8 @@ fora dessa unidade usa dois segundos por padrão. Estruturas conhecidas têm
 até 128 membros, listas iniciais até dez (motivos/amostras de motivo: três),
 textos até 256 caracteres brutos por prévia. Nada é apresentado como completo
 quando falta a cauda: metadados explicitam nó, posição, total e texto restante.
-São descritores INTERNOS, ainda sem a assinatura/rotas/UX públicas necessárias.
+Os descritores começaram internos; a unidade posterior abaixo acrescenta
+assinatura, rota protegida e navegação explícita, ainda sem promover a família.
 Formato não suportado, orçamento ou inconsistência conservam a publicação
 anterior, não acionam consulta do blob original nem geram totais zero.
 
@@ -3378,4 +3379,66 @@ Compositor/prazo nos dois bancos: **14 aprovados/218,21s**,
 com comparação integral do DTO pequeno, arquivos grandes com prévias e caudas
 recuperáveis, fidelidade histórica mesmo com tarefa atual diferente, limites,
 prazo compartilhado/reciclagem de conexão e isolamento de cursores antigos.
-Regressão do relatório privado atual/Batch em execução; sem promoção de leitor.
+Regressão do relatório privado atual/Batch: **45 aprovados, 1 ignorado/1044,90s**,
+`/tmp/raijin-report-entrypoint-private-regression.xml`. Não substitui a regressão
+da paginação posterior nem promove o leitor.
+
+### Continuações assinadas da evidência preservada (schema 59)
+
+`console_archive_pages` vincula cada cursor HMAC ao protocolo/política, namespace,
+geração Root, wave/dono, versão do índice, identidade dos três documentos e
+geração da assinatura. Não vincula o progresso global de outras transferências:
+copiar outro objeto não invalida uma página histórica inalterada. Assinatura não
+concede autorização; a rota GET `/api/waves/{id}/report/archive/page` exige
+autenticação VIEWER e a barreira de publicação do relatório pai, sem ler seu
+corpo. A família `wave-report` continua não registrada/não promovível.
+
+O envelope tem até 2048 caracteres e conjunto exato de campos/tipos. Rejeita
+alteração de assinatura, domínio/escopo/protocolo incompatíveis, chaves repetidas,
+posições e identidades inválidas; não expõe a chave. Controles de assinatura,
+dono, captura/geração e identidade do índice são verificados também ao final.
+400 indica cursor inválido, 404 wave ausente, 409 referência alterada e 503
+publicação/índice indisponível; nenhum desses erros inicia cálculo/reparo/carga.
+Cada resposta traz até dez registros com prévias limitadas e descritores das
+suas próprias caudas, ou até 8192 caracteres brutos decodificados por trecho;
+preserva o orçamento de dois segundos/um milhão de bytes. Leitura é SELECT-only.
+
+`wave-report-archive-pages.js` mantém o modo histórico separado dos históricos
+operacionais: abrir/expandir/selecionar uma prévia não busca páginas. Próxima
+página é explícita; listas aninhadas e textos de registros que só aparecem nas
+páginas seguintes continuam acessíveis. Mantém apenas uma página atual, a prévia
+inicial e até vinte referências de retorno; o catálogo mostra vinte controles
+por vez. Confere publicação, identidade, limites e progresso/EOF; não concatena
+históricos indefinidamente na tela. Colapso, troca de seleção, fechamento e
+substituição do relatório abortam a leitura e descartam respostas atrasadas.
+Conflito conserva a página anterior e exige reabrir; falha não dispara retry
+automático. Valores são texto/JSON escapado, nunca HTML interpretado.
+
+A amostra histórica é aceita exclusivamente como `ARCHIVED_REPORT_SAMPLE` em
+`SAVED_MANIFEST_ORDER`, com `archive_pages` compatível. Não chama `/objects` nem
+rotula essa ordem como ID. A interface identifica nomes longos/prévias e o
+download JSON inicial explicitamente como **não completo**. Download de uma
+página também é rotulado como parcial; não substitui o download integral de
+JSON/manifesto, ainda pendente. Também faltam a normalização legada admitida,
+publicação/comparação integral da família e demais consumidores/F5. Esta unidade
+não fecha o relatório público nem autoriza atualização de produção.
+
+Validação do backend antes da extensão de comparação aninhada: **26 aprovados/
+360,58s**, `/tmp/raijin-signed-saved-report-both.xml` (compositor+paginação, dois
+bancos). Autorização/fences adicionais: **5 aprovados, 1 ignorado/76,23s**,
+`/tmp/raijin-signed-archive-auth-fences.xml`; VIEWER real foi exercitado em
+PostgreSQL. Conjuntos se sobrepõem; não somar. Chromium: **45 aprovados/48,90s**,
+`/tmp/raijin-saved-archive-ux-regression.xml`, incluindo navegação histórica,
+relatório e controles operacionais preexistentes, idiomas, desktop/mobile,
+cancelamento, conflitos e downloads parciais. Capturas locais dos dois tamanhos
+inspecionadas; não são aceite UX da aplicação inteira. Sintaxe dos **21 scripts
+inline/20 assets** validada sem executar seus efeitos no Chromium (Node não
+disponível neste ambiente).
+
+Envelope/rotas/autorização finais: **19 aprovados, 1 ignorado/365,80s**,
+`/tmp/raijin-signed-archive-pages-final.xml`. Reconstrução integral das coleções
+aninhadas e textos, incluindo objetos além da amostra de vinte e nome de objeto
+extenso: **2 aprovados/72,27s**,
+`/tmp/raijin-saved-archive-whole-nested-and-objects.xml`, nos dois bancos. São
+provas deste leitor, não comparação integral de todas as famílias/artefatos ou
+aceite F5; a família completa continua não promovida.

@@ -86,8 +86,20 @@ def test_published_object_sample_uses_one_report_read_without_inventory_request(
     assert 'published-key' in page.locator('#wave-report-content').inner_text()
 
 
+def test_saved_object_sample_uses_manifest_order_and_never_requests_current_objects(page):
+    page.evaluate('''() => {payload={...payload,status:'SUPERSEDED',archive_pages:{protocol:1,wave_id:64},
+      object_sample:{reference:'ARCHIVED_REPORT_SAMPLE',order:'SAVED_MANIFEST_ORDER',total:2402,limit:20,offset:0,
+        items:[{id:12,key:'saved-key-preview',size_bytes:1,state:'RESTORED'}]}}}''')
+    page.evaluate('report(64)')
+    assert page.evaluate('calls')==['/api/waves/64/report']
+    content=page.locator('#wave-report-content').inner_text()
+    assert 'na ordem do manifesto' in content and 'nomes longos podem ser prévias' in content
+    assert 'saved-key-preview' in content
+
+
 @pytest.mark.parametrize('sample', [dict(items=[], total=0),
-    dict(reference='APPLIED_REPORT_SAMPLE', order='OBJECT_ID_ASC', items=[None], total=2402)])
+    dict(reference='APPLIED_REPORT_SAMPLE', order='OBJECT_ID_ASC', items=[None], total=2402),
+    dict(reference='ARCHIVED_REPORT_SAMPLE', order='SAVED_MANIFEST_ORDER', items=[], total=2402)])
 def test_invalid_published_sample_is_not_recomputed_through_legacy_endpoint(page, sample):
     page.evaluate('value=>{payload={...payload,object_sample:value}}', sample)
     page.evaluate('''async () => {

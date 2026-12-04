@@ -3283,4 +3283,36 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   integralmente DTO de recuperação real quando cabe inteiro; preserva caudas
   de coleções/textos grandes e dados salvos apesar de mutação de tarefa atual.
   Valida prazos, limites, conexões recicladas e cursores operacionais antigos.
-  Regressão do relatório privado atual/Batch em execução; não é aceite F5.
+  Regressão do relatório privado atual/Batch: **45 aprovados, 1 ignorado/1044,90s**,
+  `/tmp/raijin-report-entrypoint-private-regression.xml`; não cobre por si só a
+  paginação posterior nem representa aceite F5.
+
+### Continuação F4/F3 — páginas assinadas da evidência preservada
+
+- Cursores vinculam protocolo/política, namespace/geração, wave/dono, identidade
+  dos documentos/índice e geração da assinatura; não expiram por progresso de
+  outra transferência. Envelope estrito até 2048 caracteres, sem chave secreta.
+  Rota VIEWER exige publicação pai sem carregar o corpo; SELECT-only, dez linhas
+  por página/trechos até 8192 caracteres brutos, orçamento e identidade finais.
+- UX histórica independente dos históricos operacionais, com navegação explícita
+  de listas e textos aninhados, uma página visível, vinte referências de retorno
+  e catálogo limitado. Abrir não busca caudas. Aborta e descarta respostas
+  obsoletas; conflito mantém a evidência anterior e exige reabrir, sem recálculo.
+- Amostra preservada usa ordem do manifesto, sem consulta de objetos atuais.
+  Downloads da prévia e de páginas são rotulados como parciais; não mascaram
+  a pendência do JSON/manifesto integral. Não registrar/promover `wave-report`
+  antes da entrega integral, normalização legada admitida e comparação completa.
+- Compositor+paginação: **26 aprovados/360,58s** nos dois bancos,
+  `/tmp/raijin-signed-saved-report-both.xml`. Autorização/fences: **5 aprovados,
+  1 ignorado/76,23s**, `/tmp/raijin-signed-archive-auth-fences.xml` (VIEWER real
+  em PostgreSQL). Sobreposição entre suítes, não somar. Chromium: **45 aprovados/
+  48,90s**, `/tmp/raijin-saved-archive-ux-regression.xml`; navegação salva e
+  regressão dos controles operacionais, conflitos/cancelamento, desktop/mobile
+  inspecionados. Sintaxe de 21 scripts inline/20 assets válida no Chromium.
+  Envelope/rotas finais: **19 aprovados, 1 ignorado/365,80s**,
+  `/tmp/raijin-signed-archive-pages-final.xml`. Comparação de coleções aninhadas,
+  textos e objetos além da amostra (inclusive nome extenso): **2 aprovados/
+  72,27s**, `/tmp/raijin-saved-archive-whole-nested-and-objects.xml`, dois bancos.
+  Não é aceite UX/comparação da aplicação inteira nem F5.
+- Schema permanece 59; desenvolvimento somente na feature. main/VM/cloud
+  inalterados, automação CSV/PAR não iniciada, plano integral continua ativo.
