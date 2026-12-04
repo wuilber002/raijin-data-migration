@@ -47,7 +47,7 @@ def _key(table, current, generation):
 def _parent(connection, current, generation):
     from app import console_source_completion_builds as builds, console_read_models as rm
     parent = builds._get(connection, current, generation)
-    if (parent['state'] != 'BUILDING' or parent['phase'] not in {'AUTOSCALE_CURVE', 'COMPLETION_DOCUMENT'}
+    if (parent['state'] not in {'BUILDING', 'DONE'} or parent['phase'] not in {'AUTOSCALE_CURVE', 'COMPLETION_DOCUMENT'}
             or parent['context']['state'] != 'SEALED' or parent['context']['frame']['state'] != 'SEALED'):
         raise rm.ProjectionUnavailable('Curva aguarda o ponto completo e selado da conclusão.')
     return parent

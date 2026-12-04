@@ -17,6 +17,8 @@ def model(context_model):
         builds.metadata.create_all(connection)
         builds.series.metadata.create_all(connection)
         builds.curve.metadata.create_all(connection)
+        from app import console_source_completion_document as document
+        document.metadata.create_all(connection)
         builds.completion_events.metadata.create_all(connection)
         builds.completion_events.request(connection,current,limit=1)
         mutate(connection, current, 'waves', 1, payload('waves', restore_tier='BULK',

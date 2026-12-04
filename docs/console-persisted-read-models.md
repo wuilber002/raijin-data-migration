@@ -5832,3 +5832,82 @@ Ignorados são verificações EXPLAIN exclusivas do PostgreSQL na variante SQLit
 Resultados são dos relatórios terminais, não apenas progresso de processo.
 Não somar com rodadas anteriores sobrepostas. Próximo passo: documento completo
 e suas provas/publicação; este checkpoint não ativa leitores nem encerra F4/F5.
+
+### Documento privado completo de conclusão — schema 76
+
+O último passo pago do produtor monta `console_source_completion_documents`
+e confirma seu estado DONE na mesma transação/savepoint. A migração acrescenta
+somente essa tabela vazia e traduz GC27 conhecido ativo para GC28. Não inicia
+produtores, não enumera sources e não altera flags. Contexto selado e textos
+canônicos permanecem independentes da presença posterior dos registros vivos.
+
+O documento conserva todas as seções escalares do relatório legado:
+estimativa/base histórica, transferência/uso do link/overhead, restore,
+ociosidade por causa, fechamento/integridade/validação de destino, autoscaling,
+telemetria de retries/leases/payload repetido e contagem de janelas/waves.
+Arredondamentos/truncamentos são finais. `null` seleciona a configuração
+congelada; limite zero continua sem teto e usa somente o modelo de planejamento
+1100Mbps na ausência de previsão explícita. Uma estimativa persistida zero não
+é substituída pelo modelo. Contadores/bytes são inteiros antes da apresentação.
+
+O gate é o da rota completion-statistics: DISCOVERED, inventário atual não
+vazio e todos VERIFIED ou todos TRANSFERRED/VERIFIED e OCI_ACCEPTED. Validação
+de destino VALID, sozinha, não satisfaz esse gate, embora o resumo geral tenha
+esse outro contrato. Incompleto e concluído sem waves conservam as razões
+legadas de indisponibilidade, sem preencher números inexistentes com zero.
+
+A curva conserva até121 referências de textos integrais, não prévias. O
+documento privado ainda **não é o contrato HTTP**: faltam publicação/provas e
+UX/rota de texto, para apresentar todos os campos e caudas completas sem
+corpos ilimitados por GET. Seu teto deriva dos limites de entrada e de121
+cápsulas da curva mais16KiB escalares (1.312.000 caracteres); comporta a base
+de estimativa inteira aceita, inclusive o pior escape JSON, e descritores
+limitados. Os textos históricos não são cortados por esse teto.
+
+A leitura privada é somente leitura: duas chaves escalares congeladas, curva
+e série com limites constantes e checksums. Verifica identidade Root/source,
+versão/data do ponto, corpo e vínculo aos insumos selados. O checksum também
+vincula as datas/identidade, impedindo redatar isoladamente computed_at; ainda
+não substitui assinatura/frescor da futura publicação HTTP. Não consulta
+objects/backlog/eventos originais, não inicia/repara trabalho nem usa dados
+atuais para substituir insumo ausente/futuro. Partes de texto exigem primeiro
+um documento legível/autorizado. Namespace aposentado coleta o documento por
+PK/cursor JSON; não apaga canônicos ou evidência operacional.
+
+Primeira coleta SQLite **62 aprovados, 2 falhas, 52 ignorados/90,72s**,
+`.worktrees/test-env/completion-document-sqlite-first.xml`. As falhas eram da
+fixture: Float zero não normalizado e alteração de escopo por UPDATE sem linha
+inicial. Corrigidas as fixtures, sem relaxar guards de entrada/autorização.
+Diagnóstico isolado anterior à correção: **5 aprovados, 2 falhas/3,20s**.
+Coletas PostgreSQL/Root/SQL nativo/migração/GC em andamento, sem prontidão de
+atualização nem publicação em main/VM. Retenção por artefato, driver, frescor,
+publicação e leitores de toda a ferramenta continuam no escopo pendente.
+
+Resultados terminais do documento, sem somar rodadas sobrepostas:
+
+- Contrato conjunto inicial/curva/Root/SQL nativo: **117 aprovados,
+  1 ignorado/562,42s**, `.worktrees/test-env/completion-document-contract-first.xml`.
+  Anterior aos últimos guards de cabeçalho/versão e ampliação do limite.
+- SQLite com comparação integral nativa: **33 aprovados, 21 ignorados/36,07s**,
+  `.worktrees/test-env/completion-document-final-sqlite.xml`. Variantes PG foram
+  ignoradas nessa execução sem URL de PG; não é prova de PG nem do último guard.
+- Cabeçalho/checksum, contrato/SQL nativo, plano natural e migração76 selecionada:
+  **60 aprovados, 1 ignorado, 66 desmarcados/238,09s**,
+  `.worktrees/test-env/completion-document-final-point-metadata-plans.xml`.
+- Complemento admissão/atomicidade/versão Root/plano/limite: **11 aprovados,
+  1 ignorado, 42 desmarcados/40,76s**,
+  `.worktrees/test-env/completion-document-final-root-version-guards.xml`.
+- Limite derivado, base com65.000 emojis, guard Root e migração76 após o último
+  ajuste: **6 aprovados, 121 desmarcados/40,31s**,
+  `.worktrees/test-env/completion-document-bound-derived-final.xml`.
+
+Nos conjuntos com PG configurado, o skip é EXPLAIN PG na variante SQLite.
+Regressão integral de migração/GC continua em execução. Publicação HTTP/frescor,
+driver admitido, UX/textos e retenção ainda não estão concluídos por essas provas.
+
+Regressão integral schema76/GC28 encerrada: **237 aprovados/1060,78s**,
+`.worktrees/test-env/completion-document-schema76-gc28-full.xml`. Inclui a
+cadeia histórica, retomada e isolamento da limpeza. O ajuste final do teto
+derivado e seu DDL foram verificados também no complemento de6 casos acima.
+Checkpoint apto a publicação somente na feature; não é prontidão de atualização
+nem aceite F5, nem autorização para mudar main/VM/cloud.

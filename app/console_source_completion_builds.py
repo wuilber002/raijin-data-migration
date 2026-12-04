@@ -127,7 +127,7 @@ def _get(connection, current, generation):
     try:
         if (not job or job['protocol'] != JOB_VERSION or job['root_generation'] != current['generation']
                 or job['source_id'] != context['source_id'] or job['phase'] not in PHASES
-                or job['state'] not in {'BUILDING', 'ABORTED'}
+                or job['state'] not in {'BUILDING', 'DONE', 'ABORTED'}
                 or any(type(job[field]) is not int or not 0 <= job[field] <= windows.MAX_COUNT
                     for field in ('object_cursor', 'wave_cursor', 'queue_cursor', 'link_queue_cursor', 'link_segment_cursor', 'gap_cursor'))
                 or job['active_wave_id'] is not None and (
@@ -166,8 +166,9 @@ def _get(connection, current, generation):
                 raise ValueError('Source completion parent checkpoint lost its receipt')
         phase = PHASES.index(job['phase'])
         expected_context = ({'CAPTURING', 'SEALED'} if phase >= PHASES.index('SERIES_INPUTS') else {'CAPTURING'})
-        if (context['state'] not in (expected_context if job['state'] == 'BUILDING' else {'ABORTED'})
-                or job['state'] == 'BUILDING' and context['frame']['state'] == 'ABORTED'
+        if (context['state'] not in (expected_context if job['state'] in {'BUILDING', 'DONE'} else {'ABORTED'})
+                or job['state'] == 'DONE' and (job['phase'] != 'COMPLETION_DOCUMENT' or context['state'] != 'SEALED')
+                or job['state'] in {'BUILDING', 'DONE'} and context['frame']['state'] == 'ABORTED'
                 or phase > 0 and context['frame']['state'] != 'SEALED'
                 or phase > 1 and context['kind_index'] != len(contexts.KINDS)
                 or job['object_cursor'] > context['frontiers']['objects']
@@ -479,6 +480,7 @@ def advance(connection, current, generation, *, limit=100):
     frames._check(connection, current, limit)
     with connection.begin_nested():
         job = _get(connection, current, generation)
+        if job['state'] == 'DONE': return 0
         if job['state'] != 'BUILDING' or job['context']['state'] not in {'CAPTURING', 'SEALED'}:
             raise rm.ProjectionUnavailable('Produtor de conclusão não está em captura.')
         if PHASES.index(job['phase']) >= PHASES.index('SERIES_INPUTS') and job['context']['state'] == 'CAPTURING':
@@ -488,7 +490,8 @@ def advance(connection, current, generation, *, limit=100):
             frames._check(connection, current, limit)
             return 1
         if job['phase'] == 'COMPLETION_DOCUMENT':
-            return 0  # Private extension boundary; not scheduled/promoted/complete.
+            from app import console_source_completion_document as document
+            return document.produce(connection, current, generation)
         if job['phase'] == 'AUTOSCALE_CURVE':
             child = connection.execute(select(curve.jobs.c.state).where(*curve._key(curve.jobs, current, generation))).first()
             if child is None:

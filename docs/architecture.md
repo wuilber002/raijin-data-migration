@@ -130,7 +130,7 @@ concluído nem ativar carga na VM automaticamente. Ver
 [matriz, desenho e runbook](console-persisted-read-models.md).
 
 Atualização de desenvolvimento em 04/12/2026: a feature
-`feature/console-persisted-read-models` chegou ao schema 75, sem promoção à
+`feature/console-persisted-read-models` chegou ao schema 76, sem promoção à
 main ou à VM. A fundação já inclui reconstrução paralela, provas duráveis e
 troca de geração; custos e relatórios de wave têm produtores e leitores
 dedicados opt-in. O pai assinado de relatório CURRENT/SAVED publica evidência
@@ -157,9 +157,8 @@ independente de restore por wave e intervalos da lane, com união temporal
 retomável. O fecho reverso segmento→fila tem cobertura explícita e before-images;
 prefixos por disponibilidade classificam lacunas sem recontar histórico para
 cada uma. A série histórica da source já tem materializador privado retomável,
-com medições reais e reconstrução, no mesmo contexto congelado. Ainda para antes
-da telemetria/textos restantes e dos gates do relatório completo, sem acionamento
-automático nem promoção pública. O produtor privado v3 acrescenta estatísticas
+com medições reais e reconstrução, no mesmo contexto congelado. Não há
+acionamento automático nem promoção pública. O produtor privado v3 acrescentou estatísticas
 de decisões e libera a captura depois do fecho de dependências, antes da etapa
 pesada de séries; outra source pode congelar seu ponto enquanto a primeira
 materializa apenas cópias. Migração/GET/startup não iniciam esse processamento.
@@ -180,16 +179,20 @@ durável, reproduzindo stride e a igualdade dos valores originais do ponto final
 inclusive textos completos e sem usar IDs/arredondamentos como substitutos.
 Leituras são limitadas a 121 pontos e partes de texto, com referências verificadas
 contra o contexto congelado, sem reparação/consulta operacional. O produtor v4
-para em COMPLETION_DOCUMENT, ainda BUILDING; a estatística final pública da
-source não foi declarada migrada por essa fundação.
+original parava em COMPLETION_DOCUMENT, ainda BUILDING; a estatística final
+pública da source não foi declarada migrada por essa fundação.
 
 O contador de recuperação agora tem índice esparso e contadores compensáveis
 por owner direto do Event, antes da inferência de source pela wave. Namespaces
 existentes exigem preparação explícita de replay finito com recibos por ID;
 namespace novo só recebe certificado vazio na ativação explícita. Não espera
 a inbox global esvaziar. O produtor privado v5 congela o valor no mesmo ponto
-da configuração e geometria; ausência/incompatibilidade não vira zero. Ainda
-faltam documento completo, driver/gates e integração dos leitores públicos.
+da configuração e geometria; ausência/incompatibilidade não vira zero. O passo
+final privado agora persiste todas as seções escalares da conclusão e referências
+integrais da curva, confirmando documento+DONE na mesma transação. Leitura valida
+checksum/ponto/insumos selados e não reabre inventário/configuração atuais.
+Schema76 só cria sua tabela vazia e GC28 cobre o namespace aposentado. Ainda
+faltam driver, publicação assinada/frescor/retenção e integração HTTP/UX/leitores.
 
 ## Manutenção persistente e atualização segura (protocolo 1)
 

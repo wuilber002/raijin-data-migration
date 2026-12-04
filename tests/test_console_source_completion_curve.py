@@ -113,8 +113,9 @@ def test_whole_history_stride_thresholds_and_terminal_match_native_values(model,
     assert len(result['points']) <= 121
     assert full_curve(model, generation) == native(values)
     with root(model) as (connection, current):
+        assert builds.advance(connection, current, generation, limit=1) == 1
+        assert builds._get(connection, current, generation)['state'] == 'DONE'  # Private artifact, not a reader rollout.
         assert builds.advance(connection, current, generation, limit=1) == 0
-        assert builds._get(connection, current, generation)['state'] == 'BUILDING'  # Not a full public DTO.
         assert curve.advance(connection, current, generation, limit=1) == 0
 
 

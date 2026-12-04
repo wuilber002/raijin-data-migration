@@ -4848,3 +4848,67 @@ Próxima integração obrigatória, sem atalhos no cutover:
   Skips são EXPLAIN PG na variante SQLite; não somar com rodadas anteriores.
   Documento completo/provas/publicação continuam próximos, sem leitores ativos,
   aceite visual/operacional, alteração de main ou intervenção na VM.
+
+### Continuação F4 — documento privado completo de conclusão
+
+- Schema76/GC28: uma tabela de documento derivado e tradução apenas do cursor
+  GC27 ativo conhecido. Nada de backfill/intenção/flags por instalação/GET.
+- Produtor paga uma última unidade e grava documento+DONE atomicamente. Todas
+  as seções escalares e fórmulas legadas vêm do ponto selado, não de inventário
+  ou configuração posteriores. Gate exato da rota de conclusão, distinto do
+  resumo geral; null/zero de estimativa/limite preservados, sem zero inventado.
+- Corpo limitado pelos contratos de entrada/curva (1.312.000 caracteres)
+  inclui base histórica inteira e até121 descritores de textos
+  integrais congelados. Referência não substitui acesso ao texto: publicação
+  HTTP, provas/frescor e UX/rota de texto ainda precisam ser concluídas antes
+  de promover leitores. Não chamar documento privado de aceite final público.
+- Leitura privada valida corpo/identidade/ponto/insumos e apenas chaves e
+  conjuntos limitados congelados. Nenhuma consulta de histórico operacional,
+  nenhum fallback, reparação ou início de produtor pelo leitor. GC por namespace
+  não apaga canônicos, vizinhos, snapshots ativos nem domínio.
+- SQLite inicial **62 aprovados, 2 falhas, 52 ignorados/90,72s**,
+  `.worktrees/test-env/completion-document-sqlite-first.xml`: fixtures com zero
+  Float não normalizado e UPDATE de configuração sem linha prévia. Corrigidas
+  fixtures, sem relaxar guards. Diagnóstico isolado anterior:5 aprovados/2falhas.
+  Validação conjunta/SQL nativo/migração/GC segue em andamento. Sem main/VM/cloud;
+  driver, retenção, publicação, UX e restantes consumidores/F5 permanecem.
+
+Próxima unidade de integração (não substituir por outro checkpoint apenas de
+compatibilidade): preparar textos com admissão antes de congelar o novo ponto;
+conectar o produtor ao orçamento/manutenção do Root com invalidação relevante
+por source; publicar estatística final e séries com prova/frescor e habilitação
+explícita; integrar comparação/CLI e HTTP/UX sem fallback pesado. Acesso por
+partes aos textos deve validar um vínculo pequeno assinado ao pai/ponto, sem
+reler o documento inteiro por fragmento. Preparação posterior nunca conserta
+um contexto antigo. Cobrir retenção de gerações/artefatos e os leitores ainda
+restantes da ferramenta, mantendo F5 e o plano consumidor separados.
+O contrato de série continua aceitando24–360 buckets: ter somente a resolução
+privada180 não encerra esse requisito. Atualização de source ativa não pode
+repetir todo o histórico a cada heartbeat nem depender de pedido GET para
+enfileirar cálculo. Remover também o estado visual “Calculando” na migração do
+modal, mostrando data/versão/preparação e cancelando respostas de seleção antiga.
+
+Evidências terminais, sem somar coletas sobrepostas:
+
+- Contrato/curva/Root/SQL nativo inicial:117 aprovados/1 ignorado/562,42s,
+  `.worktrees/test-env/completion-document-contract-first.xml`, anterior aos
+  últimos guards de cabeçalho/versão e ao teto derivado.
+- SQLite nativo:33 aprovados/21 ignorados/36,07s,
+  `.worktrees/test-env/completion-document-final-sqlite.xml`; sem URL PG, não
+  apresentar como validação PG nem do último guard.
+- Contrato/cabeçalho/SQL nativo/plano/migração selecionada:60 aprovados/
+  1 ignorado/66 desmarcados/238,09s,
+  `.worktrees/test-env/completion-document-final-point-metadata-plans.xml`.
+- Complemento admissão/atomicidade/versão/plano/limite:11 aprovados/
+  1 ignorado/42 desmarcados/40,76s,
+  `.worktrees/test-env/completion-document-final-root-version-guards.xml`.
+- Último teto derivado,65.000 emojis/guard/migração76:6 aprovados/
+  121 desmarcados/40,31s,
+  `.worktrees/test-env/completion-document-bound-derived-final.xml`.
+- Migração/GC integral em acompanhamento; skips específicos EXPLAIN PG nas
+  variantes SQLite quando PG configurado. Não encerrar F4/F5 por esse checkpoint.
+- Resultado terminal integral: **237 aprovados/1060,78s**,
+  `.worktrees/test-env/completion-document-schema76-gc28-full.xml`, cobrindo
+  migrações históricas/limpeza/retomada/isolamento. DDL do último teto derivado
+  coberto pelo complemento de6 casos acima. Checkpoint somente na feature;
+  não promover flags, main ou VM, nem encerrar o plano por essa validação local.
