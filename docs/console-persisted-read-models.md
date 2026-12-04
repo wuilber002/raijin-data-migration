@@ -4883,3 +4883,96 @@ Não existe leitor público deste índice; os GETs correspondentes continuam
 legados. Provas de geração e invalidações do futuro produtor precisam incluir
 esses novos insumos antes de qualquer promoção. Não houve main/VM/cloud/F5,
 e a automação CSV continua não iniciada.
+
+### Continuação do replay no Root — schema 67, recibos finitos
+
+A etapa seguinte integra a continuação ao consolidador existente. Somente uma
+solicitação administrativa inicial cria os dois checkpoints; tick normal,
+status, GET e startup não iniciam replay ausente. Exemplo apenas para janela
+administrativa combinada, **não executado na VM**:
+
+```bash
+PYTHONPATH=. python3 scripts/console-read-models.py prepare-completion-geometry --confirm
+```
+
+A ação respeita manutenção, lock Root, baseline/captura e reconstrução ociosa.
+Não aceita seleção de outro projeto/source, `--all` nem opções de promoção.
+Segue o cohort já aprovado. É idempotente quando concluída e não habilita
+nenhum leitor. `status` mostra só os dois checkpoints limitados.
+
+O replay usa o saldo do orçamento de entidades do mesmo tick. Sob tráfego
+contínuo reserva uma oportunidade a cada 64 versões; a oportunidade também
+existe com batch-size 1. A aplicação da metadata e a enumeração contam no
+mesmo teto; transição EOF também paga uma unidade. Expiração do prazo desfaz
+o savepoint do replay e preserva cursor/outbox. Seu progresso isolado não
+força uma nova agregação de todos os projetos.
+
+Foi removida uma espera excessivamente ampla da primeira integração: concluir
+preparo não exige que toda a inbox do tipo fique vazia. Protocolo de replay 2
+guarda no máximo os 1.000 IDs da página corrente, limitados também no SELECT
+antes do driver. A substituição/exclusão do índice e seu recibo são atômicos
+na transação Root. Outra source, uma nova identidade acima do teto ou até uma
+mudança posterior do mesmo ID não anulam recibos já aplicados. A próxima página
+só é enumerada após seus antecessores receberem recibo. EOF sem recibos não é
+completude; metadata futura não recebe recibo falso. Checkpoint malformado é
+preservado e indisponível, sem giro de tentativas vazias no Root.
+
+A migração 67 acrescenta apenas `waiting_json`. Preparo v1 já concluído mantém
+seu cursor e torna-se protocolo 2. Preparo v1 conhecido ainda em andamento
+recomeça pelo zero **dentro do teto finito já congelado**, pois os recibos não
+existiam. Não enumera entradas na migração, não altera o domínio, não liga
+captura nem faz replay por startup. Protocolo futuro e cursor inválido não são
+reinterpretados. O formato do índice numérico continua protocolo 1; GC V20
+continua válido porque nenhuma tabela/PK foi acrescentada nessa revisão.
+
+Evidência intermediária terminal, ainda não regressão final desta integração:
+
+- CLI e Root básico antes dos recibos: **42 aprovados/23,33s**,
+  `/tmp/raijin-completion-replay-cli-root-regression.xml`.
+- Recibos/atomicidade/tráfego não relacionado/migração 67:
+  **22 aprovados/21,25s**, `/tmp/raijin-completion-receipts-focused.xml`;
+  anterior ao último limite SQL de leitura do checkpoint.
+- A regressão anterior de registros+GC encerrou com **47 aprovados,
+  1 ignorado e 1 falha/997,50s**: a igualdade da allowlist de teste não incluía
+  o novo dono `console_completion_geometry.metadata`. Corrigido o catálogo
+  explícito esperado; a implementação de GC já incluía as duas tabelas.
+  `/tmp/raijin-completion-geometry-records-cleanup.xml` não comprova regressão
+  completa de GC. Reexecução de GC, core final e integração real estão em curso.
+
+Não há publicação do relatório final/série da source, congelamento de todos
+os seus insumos, comparação administrativa ou promoção de leitor nessa ação.
+Essas entregas e seus fences/provas continuam pendentes, assim como F5.
+
+Encerramento dos testes desta integração, sem somar coletas sobrepostas:
+
+- Core, CLI, Root básico, recibos e migrações completas:
+  **117 aprovados/331,54s**, `/tmp/raijin-completion-receipts-final-core.xml`.
+  Coleta anterior ao guard adicional de tradução de v1 conhecido e ao
+  diagnóstico sanitizado; os complementos abaixo cobrem esses ajustes.
+- Integração real com recibos em SQLite/PostgreSQL:
+  **10 aprovados/328,73s**, `/tmp/raijin-completion-receipts-real-root.xml`.
+  Inclui cota unitária, pausa de manutenção, idempotência, timeout e proteção
+  de protocolo futuro. Não é ensaio de concorrência/escala da console inteira.
+- Guards finais de SQL limitado/tradução conservadora/migração:
+  **30 aprovados/41,95s**, `/tmp/raijin-completion-receipts-final-guards.xml`.
+- Diagnóstico final/CLI/recibos: **40 aprovados/12,70s**,
+  `/tmp/raijin-completion-receipts-diagnostics.xml`. O status não devolve o
+  Text do checkpoint: mostra estado explícito, quantidade e até 20 IDs.
+  INVALID_CHECKPOINT e INCOMPATIBLE não aparecem como zero pendente/READY.
+- Coleta anterior, ainda sem protocolo de recibos 2:
+  **36 aprovados, 1 ignorado/847,07s**,
+  `/tmp/raijin-completion-replay-real-root.xml`. O skip é EXPLAIN PG na
+  variante SQLite. Não usar essa coleta antiga como aprovação do protocolo 2.
+
+GC encerrou a reexecução com **159 aprovados e 1 falha/640,63s**,
+`/tmp/raijin-completion-receipts-cleanup-verified.xml`. Outro fixture histórico
+aplicava a cadeia só até V19 e tentava executar com o contrato corrente V20.
+Incluída a chamada explícita `migrate_v19_checkpoints`, mantendo o bloqueio de
+contrato na implementação. Complemento da cauda/allowlist: **6 aprovados,
+158 deselecionados/16,10s**, `/tmp/raijin-completion-receipts-cleanup-final-tail.xml`,
+incluindo as duas variantes do caso que falhou. A coleta total contém 164
+casos, mas não alegar uma coleta única com 164 aprovados: esses resultados
+são sobrepostos e uma nova coleta integral ainda será acompanhada.
+
+Não houve ativação de leitor, execução na VM, publicação de read models na main
+ou início da automação.

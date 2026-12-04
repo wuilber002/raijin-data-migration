@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 66
+PRODUCTION_SCHEMA_VERSION = 67
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -77,6 +77,7 @@ MIGRATION_DESCRIPTIONS = {
     64: "Validate complete recovery index node keys before switching console generations",
     65: "Track complete report proofs and durably reset them after signing or capture policy repair",
     66: "Index source-owned completion geometry without report Texts and track its bounded replay",
+    67: "Track exact finite replay receipts without waiting for unrelated transfer traffic",
 }
 
 
@@ -942,6 +943,13 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (66, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[66], 'checksum': migration_checksum(66, MIGRATION_DESCRIPTIONS[66])})
             revision = 66
+        if revision < 67:
+            from app.console_completion_geometry import install as install_completion_receipts
+            install_completion_receipts(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (67, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[67], 'checksum': migration_checksum(67, MIGRATION_DESCRIPTIONS[67])})
+            revision = 67
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

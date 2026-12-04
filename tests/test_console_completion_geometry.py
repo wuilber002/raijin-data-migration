@@ -118,15 +118,13 @@ def test_replay_is_explicit_bounded_and_preserves_future_protocol_and_bootstrap_
     assert not any(' from '+name+' ' in statement for name in ('objects', 'transfer_lane_segments', 'transfer_queue_items')
         for statement in sql)
     settle(report_model)
-    with pytest.raises(rm.ProjectionUnavailable): read(report_model)
-    with root(report_model) as (connection, current):
-        assert geometry.request_replay(connection, current, 'transfer_lane_segments', limit=1) == 1
-        assert geometry.request_replay(connection, current, 'transfer_dispatch_batches', limit=100) == 2
-    settle(report_model)
+    # After the explicit first page, Root owns the finite continuation.
+    # The other kind is still absent until explicitly requested.
+    assert len(read(report_model)['items']) == 2
     with root(report_model) as (connection, current):
         assert geometry.request_replay(connection, current, 'transfer_lane_segments', limit=1) == 0
-        assert geometry.request_replay(connection, current, 'transfer_dispatch_batches', limit=100) == 0
-    assert len(read(report_model)['items']) == 2
+        assert geometry.request_replay(connection, current, 'transfer_dispatch_batches', limit=100) == 2
+    settle(report_model)
     with pytest.raises(rm.ProjectionUnavailable, match='replay explícito'):
         read(report_model, kind='transfer_dispatch_batches')
     with report_model.connect() as connection:
@@ -263,3 +261,92 @@ def test_known_gc_checkpoints_translate_once_while_future_and_finished_are_prese
         assert all(after[name] == before[name] for name in ('done', 'future', 'bad'))
         assert cleanup._table('console_completion_geometry') is geometry.rows
         assert cleanup._table('console_completion_replays') is geometry.replays
+
+
+def test_explicit_prepare_resumes_in_real_root_without_exceeding_budget(report_model):
+    with report_model.begin() as connection:
+        connection.execute(delete(geometry.replays))
+        connection.execute(delete(geometry.rows))
+        before = rm.state(connection)
+        routes = list(connection.execute(select(rm.routes)))
+    geometry.prepare(report_model)
+    for _ in range(40):
+        result = rm.consume(report_model, batch_size=3, budget_seconds=30)
+        assert result['processed']+result['inventory_processed'] <= 3
+        with report_model.connect() as connection:
+            current = rm.state(connection)
+            if all(geometry.ready(connection, current, kind) for kind in geometry.KINDS):
+                break
+    else: pytest.fail('Root did not finish the explicitly requested replay')
+    assert len(read(report_model)['items']) == 2
+    with report_model.connect() as connection:
+        expected = geometry.diagnostics(connection, rm.state(connection))
+        assert rm.state(connection)['tenant_id'] == before['tenant_id']
+        assert list(connection.execute(select(rm.routes))) == routes
+    assert geometry.prepare(report_model) == expected
+
+
+def test_one_entity_turn_reserves_replay_progress_without_discarding_pending_input(report_model):
+    with report_model.begin() as connection:
+        connection.execute(delete(geometry.replays))
+    geometry.prepare(report_model)
+    # Pay/ack the two initially requested identities before requesting the
+    # next replay page. A reserved turn must not skip its predecessor receipts.
+    result = rm.consume(report_model, batch_size=2, budget_seconds=30)
+    assert result['processed'] == 2
+    with report_model.begin() as connection:
+        connection.execute(update(main.TransferLaneSegment).where(main.TransferLaneSegment.id == 2).values(bytes_transferred=1))
+        connection.execute(update(rm.control).where(rm.control.c.id == 1).values(version=32))
+        queued = list(connection.execute(select(rm.changes).order_by(rm.changes.c.entity_type, rm.changes.c.entity_id)))
+    result = rm.consume(report_model, batch_size=1, budget_seconds=30)
+    assert result['processed'] == 0 and result['completion_geometry_processed'] == 1
+    assert result['inventory_processed'] == 1
+    with report_model.connect() as connection:
+        row = geometry._control(connection, rm.state(connection), 'transfer_dispatch_batches')
+        assert row['cursor_id'] == 2 and not row['enumerated'] and not row['done']
+        after = list(connection.execute(select(rm.changes).order_by(rm.changes.c.entity_type, rm.changes.c.entity_id)))
+        assert all(item in after for item in queued)
+
+
+def test_replay_prepare_respects_maintenance_and_expired_unit_rolls_back(report_model, monkeypatch):
+    from app import maintenance
+    with report_model.begin() as connection:
+        connection.execute(delete(geometry.replays))
+        connection.execute(update(maintenance.control).where(maintenance.control.c.id == 1)
+            .values(active=True, state='QUIESCENT'))
+    with pytest.raises(rm.ProjectionUnavailable, match='manutenção'):
+        geometry.prepare(report_model)
+    with report_model.begin() as connection:
+        assert connection.execute(select(geometry.replays)).first() is None
+        connection.execute(update(maintenance.control).where(maintenance.control.c.id == 1).values(active=False, state='NORMAL'))
+    geometry.prepare(report_model)
+    with root(report_model) as (connection, current):
+        before = list(connection.execute(select(geometry.replays).order_by(geometry.replays.c.entity_type)))
+        queued = list(connection.execute(select(rm.changes).order_by(rm.changes.c.entity_type, rm.changes.c.entity_id)))
+        original = geometry.request_replay
+        def expired(*args, **kwargs):
+            original(*args, **kwargs)
+            raise rm.ProjectionUnavailable('Orçamento da unidade encerrado')
+        monkeypatch.setattr(geometry, 'request_replay', expired)
+        assert geometry.guarded_advance(connection, current, 1) == 0
+        assert list(connection.execute(select(geometry.replays).order_by(geometry.replays.c.entity_type))) == before
+        assert list(connection.execute(select(rm.changes).order_by(rm.changes.c.entity_type, rm.changes.c.entity_id))) == queued
+
+
+def test_idle_geometry_diagnostics_and_future_controls_never_start_or_overwrite_replay(report_model):
+    with report_model.begin() as connection:
+        connection.execute(delete(geometry.replays))
+    with root(report_model) as (connection, current):
+        assert not geometry.work_pending(connection, current)
+        assert geometry.guarded_advance(connection, current, 1) == 0
+        assert all(row is None for row in geometry.diagnostics(connection, current)['kinds'].values())
+    geometry.prepare(report_model)
+    with report_model.begin() as connection:
+        connection.execute(update(geometry.replays).values(protocol=geometry.REPLAY_VERSION+1))
+    with root(report_model) as (connection, current):
+        assert not geometry.work_pending(connection, current)
+        assert geometry.guarded_advance(connection, current, 1) == 0
+    with pytest.raises(rm.ProjectionUnavailable, match='incompatível'):
+        geometry.prepare(report_model)
+    with report_model.connect() as connection:
+        assert set(connection.scalars(select(geometry.replays.c.protocol))) == {geometry.REPLAY_VERSION+1}

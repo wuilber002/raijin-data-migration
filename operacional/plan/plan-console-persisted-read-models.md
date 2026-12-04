@@ -4247,3 +4247,47 @@ Próxima integração obrigatória, sem atalhos no cutover:
   classificação de lacunas, série e documento final completos, provas de
   geração, integração/CLI/leitor/UX e F5. Implementação só na feature, sem
   VM/cloud; não é conclusão do relatório da source nem início da automação CSV.
+
+### Continuação F4 — preparo explícito e continuação do replay, schema 67
+
+- CLI `prepare-completion-geometry --confirm` inicia somente os dois controles
+  do cohort já configurado; o Root continua com o saldo do mesmo orçamento e
+  reserva anti-inanição inclusive para batch-size 1. Status/GET/startup não
+  iniciam o trabalho, nem o preparo promove leitores. Manutenção impede a ação.
+- A primeira integração esperava a inbox global do tipo ficar vazia. Corrigida
+  para recibos dos IDs exatos de cada página: no máximo 1.000, teto finito,
+  captura de metadata/recibo/cursor transacionais. Outras sources podem seguir
+  produzindo. Protocolo futuro, corrupção e timeout preservam o checkpoint.
+- Schema 67 adiciona só waiting_json e traduz controle v1 conhecido. Concluído
+  mantém cursor; em andamento reinicia dentro do teto anterior para provar
+  recibos ausentes. Não faz carga nem liga captura na migração. GC permanece V20.
+- CLI/Root básico antes dos recibos: **42 aprovados/23,33s**,
+  `/tmp/raijin-completion-replay-cli-root-regression.xml`. Recibos+migração 67
+  antes do limite SQL final: **22 aprovados/21,25s**,
+  `/tmp/raijin-completion-receipts-focused.xml`. São coletas sobrepostas.
+- Registros+GC da etapa anterior: **47 aprovados, 1 ignorado e 1 falha/997,50s**,
+  `/tmp/raijin-completion-geometry-records-cleanup.xml`. O catálogo de donos
+  no teste de allowlist omitia as duas novas tabelas; corrigido explicitamente.
+  Regressões finais de GC, core e integração real continuam em execução.
+- A correção JSON estável 70668ba foi incorporada à feature pelo merge 6ee0b24.
+  O índice temporal inicial está no commit a8ee794. Não houve envio desta
+  refatoração à main/VM. O ajuste visual e92b24f está separado aguardando
+  autorização de publicação. O plano segue ativo, sem F5/automação CSV.
+- Testes terminais da continuação: core/CLI/Root/recibos/migrações
+  **117 aprovados/331,54s**, `/tmp/raijin-completion-receipts-final-core.xml`;
+  integração Root real **10 aprovados/328,73s**,
+  `/tmp/raijin-completion-receipts-real-root.xml`; guards finais/migração
+  **30 aprovados/41,95s**, `/tmp/raijin-completion-receipts-final-guards.xml`;
+  diagnóstico sanitizado/CLI/recibos **40 aprovados/12,70s**,
+  `/tmp/raijin-completion-receipts-diagnostics.xml`. Coletas sobrepostas;
+  core antecede os últimos guards e diagnóstico, cobertos pelos complementos.
+  Coleta anterior sem recibos 2 terminou com **36 aprovados, 1 ignorado/847,07s**
+  e não é evidência do protocolo final. GC ainda está em execução.
+- GC terminal: **159 aprovados e 1 falha/640,63s**,
+  `/tmp/raijin-completion-receipts-cleanup-verified.xml`. O fixture de cadeia
+  histórica parava antes de migrate_v19_checkpoints; a implementação recusou
+  corretamente executar outro contrato. Incluída a tradução explícita no teste.
+  Cauda/allowlist após correção: **6 aprovados, 158 deselecionados/16,10s**,
+  `/tmp/raijin-completion-receipts-cleanup-final-tail.xml`, incluindo SQLite/PG
+  do caso. São 164 casos coletados, mas não uma execução única toda verde.
+  Nova coleta integral será acompanhada sem contar processo ativo como aprovado.

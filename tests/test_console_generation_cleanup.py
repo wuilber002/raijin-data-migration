@@ -11,6 +11,7 @@ from app import console_generation_cleanup as cleanup, console_generation_rebuil
 from app import console_generation_context as context, console_read_models as rm
 from app import console_transfer_evidence as evidence, maintenance
 from app import console_generation_validation as validation
+from app import console_completion_geometry as completion_geometry
 from test_console_generation_rebuild import db, retained, prepare, step
 from test_console_read_models import engine, obj, settle
 from test_console_read_models_postgres import postgres
@@ -64,7 +65,7 @@ def test_allowlist_covers_derived_namespace_tables_but_never_domain_or_evidence(
         rm.batch_recovery.metadata, rm.batch_reasons.metadata, rm.batch_validation.metadata,
         rm.report_page_tokens.metadata, rm.report_records.metadata, rm.report_history_pages.metadata,
         rm.batch_diagnostics.metadata, rm.archive_index.metadata, rm.failure_groups.metadata,
-        rm.wave_report_frames.metadata)))-{
+            rm.wave_report_frames.metadata, completion_geometry.metadata)))-{
             'console_read_control','console_report_page_control','console_report_history_control'}
     assert set(cleanup.TABLES) == derived and len(cleanup.TABLES) == len(derived)
     assert next(iter(rm.cost_parents.comparisons.primary_key)).name == 'execution_id'
@@ -678,6 +679,7 @@ def test_cleanup_paginates_validation_proofs_then_retains_small_outcome(db):
         cleanup.migrate_v16_checkpoints(connection)
         cleanup.migrate_v17_checkpoints(connection)
         cleanup.migrate_v18_checkpoints(connection)
+        cleanup.migrate_v19_checkpoints(connection)
     assert clean_unit(db, 2) == 2
     with db.connect() as connection:
         assert list(connection.scalars(select(validation.checks.c.scope_id).order_by(validation.checks.c.scope_id))) == [3, 4, 5, 6, 7]

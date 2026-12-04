@@ -109,6 +109,43 @@ def test_release_manifest_declares_current_production_schema_revision():
 
 
 @pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_v67_adds_exact_receipts_and_restarts_only_known_unfinished_legacy_pages(backend, request):
+    from app import console_completion_geometry as geometry
+    engine = create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite' else request.getfixturevalue('pricing_postgres')
+    migrate(engine, Base.metadata)
+    with engine.begin() as connection:
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=67'))
+        for tenant, protocol, cursor, enumerated, done in (
+                ('working', 1, 7, False, False), ('done', 1, 10, True, True),
+                ('future', 99, 7, False, False), ('corrupt', 1, -1, False, False)):
+            connection.execute(geometry.replays.insert().values(tenant_id=tenant, entity_type='transfer_lane_segments',
+                protocol=protocol, root_generation='a'*32, cursor_id=cursor, ceiling_id=10,
+                enumerated=enumerated, done=done, waiting_json='[]'))
+        connection.execute(text('ALTER TABLE console_completion_replays DROP COLUMN waiting_json'))
+    sql = []
+    def capture(_c, _cu, statement, *_a): sql.append(' '.join(statement.lower().split()))
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        with engine.connect() as connection:
+            before = {row['tenant_id']:dict(row) for row in connection.execute(select(geometry.replays)).mappings()}
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    finally: event.remove(engine, 'before_cursor_execute', capture)
+    with engine.connect() as connection:
+        after = {row['tenant_id']:dict(row) for row in connection.execute(select(geometry.replays)).mappings()}
+    assert before == after
+    assert after['working']['protocol'] == geometry.REPLAY_VERSION
+    assert after['working']['cursor_id'] == 0 and not after['working']['enumerated'] and not after['working']['done']
+    assert after['done']['protocol'] == geometry.REPLAY_VERSION and after['done']['cursor_id'] == 10 and after['done']['done']
+    assert after['future']['protocol'] == 99 and after['future']['cursor_id'] == 7
+    assert after['corrupt']['protocol'] == 1 and after['corrupt']['cursor_id'] == -1
+    assert all(row['waiting_json'] == '[]' for row in after.values())
+    assert not any(re.search(r'\b(?:from|join|update|into)\s+(?:objects|transfer_queue_items|waves|sources|console_read_contributions|console_completion_geometry)\b', statement)
+        for statement in sql)
+    assert not any(statement.startswith(('insert into console_read_changes', 'update console_read_control')) for statement in sql)
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
 def test_v66_installs_empty_source_geometry_and_translates_only_known_gc_tail(backend, request):
     from app import console_read_models as models, console_completion_geometry as geometry
     from app import console_generation_cleanup as cleanup

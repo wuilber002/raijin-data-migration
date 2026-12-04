@@ -288,7 +288,7 @@ def install(connection, *, entities=None):
     report_page_tokens.install(connection)
     report_records.metadata.create_all(connection)
     from app import console_completion_geometry
-    console_completion_geometry.metadata.create_all(connection)
+    console_completion_geometry.install(connection)
     report_history_pages.install(connection)
     batch_diagnostics.install(connection)
     recovery_fragments.install(connection)
@@ -1303,6 +1303,7 @@ def projection_transaction(engine):
 
 
 def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _started=None, _scheduled=False):
+    from app import console_completion_geometry as completion_geometry
     if not 1 <= batch_size <= 1000 or not 0 < budget_seconds <= 30:
         raise ValueError("Invalid projection budget")
     started = time.monotonic() if _started is None else _started
@@ -1340,8 +1341,9 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             or batch_diagnostics.work_pending(connection, current, now()))
         archive_pending = archive_index.work_pending(connection, current, now())
         failure_pending = failure_groups.work_pending(connection, current, now())
+        geometry_pending = completion_geometry.work_pending(connection, current)
         reserve = min(max(1, batch_size // 4), batch_size - 1) if (
-            batch_pending or archive_pending or failure_pending or current["baseline_complete"] and (inventory.pending(connection, current["tenant_id"])
+            batch_pending or archive_pending or failure_pending or geometry_pending or current["baseline_complete"] and (inventory.pending(connection, current["tenant_id"])
                                              or not facts.ready(connection, current["tenant_id"])
                                              or panels.pending(connection, current["tenant_id"])
                                              or not membership.ready(connection, current["tenant_id"])
@@ -1371,6 +1373,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         if batch_size == 1 and archive_pending and int(current['version']) % 16 == 8:
             reserve = 1
         if batch_size == 1 and failure_pending and int(current['version']) % 32 == 16:
+            reserve = 1
+        if batch_size == 1 and geometry_pending and int(current['version']) % 64 == 32:
             reserve = 1
         selected = capture_namespace.fetch(connection, current, batch_size-reserve) if reserve < batch_size else []
         work = capture_namespace.compact(selected)
@@ -1428,8 +1432,14 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         batch_diagnostic_processed = 0
         archive_processed = 0
         failure_processed = 0
+        geometry_processed = 0
         cost_attempted = False
         remaining = batch_size - processed
+        if (remaining > 0 and geometry_pending and int(current['version']) % 64 == 32
+                and time.monotonic()-started < budget_seconds):
+            geometry_processed = completion_geometry.guarded_advance(connection, current, max(1, remaining//4))
+            inventory_processed += geometry_processed
+            remaining -= geometry_processed
         if (remaining > 0 and failure_pending and (remaining > 1 or int(current['version']) % 32 == 16)
                 and time.monotonic()-started < budget_seconds):
             failure_processed = failure_groups.guarded_advance(connection, current, now(), min(max(1, remaining//4), 512),
@@ -1569,10 +1579,16 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             remaining -= archive_processed
             if archive_processed:
                 version = int(current['version'])+1
+        if (remaining > 0 and not geometry_processed and geometry_pending and time.monotonic()-started < budget_seconds):
+            geometry_processed = completion_geometry.guarded_advance(connection, current, remaining)
+            inventory_processed += geometry_processed
+            remaining -= geometry_processed
+            if geometry_processed:
+                version = int(current['version'])+1
         for scope, identity in sorted(touched):
             _publish(connection, current, scope, identity, version)
         _publish_projects(connection, current, general_touched, version,
-            force=bool(inventory_processed-cost_processed-cost_publication_processed-cost_parent_processed-report_vector_processed-batch_processed-batch_diagnostic_processed-archive_processed-failure_processed))
+            force=bool(inventory_processed-cost_processed-cost_publication_processed-cost_parent_processed-report_vector_processed-batch_processed-batch_diagnostic_processed-archive_processed-failure_processed-geometry_processed))
         panels.publish(connection, current, general_touched, version)
         for mode, dirty in batch["panel_scopes"].items():
             if mode is not None:
@@ -1616,6 +1632,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 'archive_pending': archive_index.pending(connection, current),
                 'failure_group_processed': failure_processed,
                 'failure_group_due': failure_groups.work_pending(connection, current, now()),
+                'completion_geometry_processed': geometry_processed,
+                'completion_geometry_pending': completion_geometry.work_pending(connection, current),
                 "published": len(touched), "version": version}
 
 
@@ -1716,6 +1734,7 @@ def projection_health(connection, current, oldest):
 
 def status_report(connection):
     """Bounded diagnostics, not an inventory COUNT or a request to rebuild."""
+    from app import console_completion_geometry as completion_geometry
     current = connection.execute(select(control).where(control.c.id == 1)).mappings().first()
     if not current:
         return {"state": "UNINITIALIZED", "availability": "PREPARING",
@@ -1758,6 +1777,7 @@ def status_report(connection):
             'failure_artifacts': failure_artifacts.diagnostics(connection, current),
             'failure_groups': failure_groups.diagnostics(connection, current),
             'wave_report_frames': wave_report_frames.diagnostics(connection, current),
+            'completion_geometry': completion_geometry.diagnostics(connection, current),
             'report_pagination': report_page_tokens.diagnostics(connection),
             "generation_rebuild": generation_rebuild.diagnostics(connection),
             "cost_quantities": cost_units.diagnostics(connection, current),
