@@ -109,6 +109,66 @@ def test_release_manifest_declares_current_production_schema_revision():
 
 
 @pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_v71_adds_only_empty_queue_tables_and_constant_progress_columns_preserving_legacy_jobs(backend, request):
+    from app import console_source_completion_builds as builds, console_completion_queue_links as links
+    from app import console_read_models as models, console_generation_cleanup as cleanup
+    engine = create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite' else request.getfixturevalue('pricing_postgres')
+    migrate(engine, Base.metadata)
+    with engine.connect() as connection:
+        default = next(column['default'] for column in inspect(connection).get_columns(builds.jobs.name)
+            if column['name'] == 'link_parent_complete')
+        assert str(default).lower() in {'false', '0'}  # SQL boolean, not quoted text 'false'.
+    added = ('queue_cursor', 'link_queue_cursor', 'link_segment_cursor', 'link_parent_complete', 'prefix_cursor_at',
+        'prefix_cursor_id', 'prefix_max_at', 'gap_cursor')
+    old = len(cleanup.NAMESPACE_TABLES_V23)
+    with engine.begin() as connection:
+        links.metadata.drop_all(connection)
+        builds.queues.drop(connection)
+        for name in added: connection.execute(text(f'ALTER TABLE console_source_completion_builds DROP COLUMN {name}'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=71'))
+        before = models.state(connection)
+        for version, generation in ((1, 'c'*32), (9, 'd'*32)):
+            connection.execute(text("INSERT INTO console_source_completion_builds "
+                "(tenant_id,generation,protocol,root_generation,source_id,state,phase,object_cursor,wave_cursor,summary_json) "
+                "VALUES(:tenant,:generation,:version,:root,77,'BUILDING','CAPTURE_GEOMETRY',0,0,:summary)"),
+                dict(tenant=before['tenant_id'], generation=generation, version=version,
+                    root=before['generation'], summary='{"legacy_or_future":true}'))
+        original = list(connection.execute(text('SELECT * FROM console_source_completion_builds ORDER BY generation')).mappings())
+        for identity, state, contract, index, cursor in (
+                ('tail', 'WORKING', cleanup.V23_TABLE_CONTRACT, old+1, '[4]'),
+                ('done', 'DONE', cleanup.V23_TABLE_CONTRACT, old+1, '[4]'),
+                ('bad', 'WORKING', cleanup.V23_TABLE_CONTRACT, old+2, '[4]'),
+                ('future', 'WORKING', 'f'*64, old+1, '[4]')):
+            connection.execute(cleanup.checkpoints.insert().values(execution_id=identity, namespace='old-idle', purpose='RETIRED',
+                state=state, table_index=index, cursor_json=cursor, table_contract=contract,
+                not_before=models.now(), created_at=models.now(), updated_at=models.now()))
+    sql = []
+    def capture(_c, _cu, statement, *_a): sql.append(' '.join(statement.lower().split()))
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    finally: event.remove(engine, 'before_cursor_execute', capture)
+    with engine.connect() as connection:
+        assert models.state(connection) == before
+        actual = list(connection.execute(select(builds.jobs).order_by(builds.jobs.c.generation)).mappings())
+        for left, right in zip(original, actual):
+            assert dict(left) == {key:right[key] for key in left}
+            assert all(right[name] == 0 for name in ('queue_cursor', 'link_queue_cursor', 'link_segment_cursor', 'gap_cursor'))
+            assert right['link_parent_complete'] is False
+        assert all(connection.execute(select(table).limit(1)).first() is None for table in (*links.metadata.tables.values(), builds.queues))
+        checkpoints = {row['execution_id']:row for row in connection.execute(select(cleanup.checkpoints)).mappings()}
+        assert checkpoints['tail']['table_contract'] == cleanup.V24_TABLE_CONTRACT
+        assert checkpoints['tail']['table_index'] == len(cleanup.TABLES)+1
+        for identity in ('done', 'bad'): assert checkpoints[identity]['table_contract'] == cleanup.V23_TABLE_CONTRACT
+        assert checkpoints['future']['table_contract'] == 'f'*64
+    assert not any(re.search(r'\b(?:from|join|update|into)\s+(?:objects|transfer_queue_items|waves|sources|console_read_contributions|console_completion_geometry)\b', item)
+        for item in sql)
+    assert not any(item.startswith(('update console_source_completion_builds', 'insert into console_read_changes',
+        'update console_read_control', 'insert into console_completion_queue_replays')) for item in sql)
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
 def test_v70_installs_only_empty_private_source_fold_tables_and_translates_known_gc(backend, request):
     from app import console_read_models as models, console_source_completion_builds as builds
     from app import console_generation_cleanup as cleanup
@@ -146,8 +206,8 @@ def test_v70_installs_only_empty_private_source_fold_tables_and_translates_known
         checkpoints = {row['execution_id']:row for row in connection.execute(select(cleanup.checkpoints)).mappings()}
         for identity, _state, contract, index, cursor in samples:
             updated = identity in {'working', 'namespace'}
-            assert checkpoints[identity]['table_contract'] == (cleanup.V23_TABLE_CONTRACT if updated else contract)
-            assert checkpoints[identity]['table_index'] == index+(3 if identity == 'working' else 0)
+            assert checkpoints[identity]['table_contract'] == (cleanup.TABLE_CONTRACT if updated else contract)
+            assert checkpoints[identity]['table_index'] == index+(len(cleanup.TABLES)-old if identity == 'working' else 0)
             assert checkpoints[identity]['cursor_json'] == cursor
     assert not any(re.search(r'\b(?:from|join|update|into)\s+(?:objects|transfer_queue_items|waves|sources|console_read_contributions|console_completion_geometry)\b', statement)
         for statement in sql)
@@ -1093,7 +1153,7 @@ def test_v50_adds_only_physical_capture_metadata_and_orphan_cursors_without_acti
             for row in connection.execute(owners.bootstrap.select()))
         assert connection.execute(activation.control.select()).first() is None
         assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<50 ORDER BY version'))) == history
-        assert cleanup.TABLE_CONTRACT == contract == cleanup.V23_TABLE_CONTRACT
+        assert cleanup.TABLE_CONTRACT == contract == cleanup.V24_TABLE_CONTRACT
     # Latest upgrade also runs v51, whose only Batch write requests a replay
     # through these small checkpoints. It must not activate capture or touch
     # applied data/history; a repeated migrate must not issue it again.

@@ -1,6 +1,7 @@
-"""Persisted object/restore phases match the actual source report's SQL."""
+"""Persisted object/restore/lane/idle phases match the actual report's SQL."""
 from datetime import timedelta
 
+import pytest
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
@@ -68,9 +69,46 @@ def test_real_root_partial_fold_matches_native_source_counts_and_restore_statist
     assert summary['lane_segments'] == expected['telemetry']['lane_segments']
     assert summary['empty_lane_segments'] == expected['telemetry']['empty_lane_segments']
     assert max(0, summary['segment_bytes']-summary['current_bytes']) == expected['telemetry']['repeated_payload_bytes']
+    assert summary['items_with_retry'] == expected['telemetry']['items_with_retry']
+    assert summary['idle'] == {key:expected['idle'][key] for key in builds.IDLE}
     with report_model.connect() as connection:
         gap = connection.execute(select(builds.ranges).where(builds.ranges.c.generation == generation,
             builds.ranges.c.kind == 'actual_lane_gap')).mappings().one()
         assert windows._time(gap['started_at']) == AT+timedelta(seconds=3)
         assert windows._time(gap['completed_at']) == AT+timedelta(seconds=5)
     with root(report_model) as (connection, current): builds.abort(connection, current, generation)
+
+
+def test_reverse_prepare_is_explicit_maintenance_aware_and_shares_one_entity_root_budget(report_model):
+    from app import maintenance
+    from sqlalchemy import delete
+    links = builds.queue_links
+    with report_model.begin() as connection:
+        connection.execute(delete(links.replays))
+        connection.execute(delete(links.rows))
+        connection.execute(update(maintenance.control).where(maintenance.control.c.id == 1).values(active=True, state='QUIESCENT'))
+        routes = list(connection.execute(select(rm.routes)))
+    with pytest.raises(rm.ProjectionUnavailable, match='manutenção'): links.prepare(report_model)
+    with report_model.begin() as connection:
+        assert rm.status_report(connection)['completion_queue_links']['checkpoint'] is None
+        assert connection.execute(select(links.replays)).first() is None
+        connection.execute(update(maintenance.control).where(maintenance.control.c.id == 1).values(active=False, state='NORMAL'))
+    assert links.prepare(report_model)['readers_enabled'] is False
+    with report_model.begin() as connection:
+        connection.execute(update(rm.control).where(rm.control.c.id == 1).values(version=128))
+        connection.execute(update(main.TransferLaneSegment).where(main.TransferLaneSegment.id == 1).values(bytes_transferred=17))
+        before = list(connection.execute(select(rm.changes).order_by(rm.changes.c.entity_type, rm.changes.c.entity_id)))
+    result = rm.consume(report_model, batch_size=1, budget_seconds=30)
+    assert result['processed'] == 0
+    assert result['completion_queue_processed'] == result['inventory_processed'] == 1
+    with report_model.connect() as connection:
+        after = list(connection.execute(select(rm.changes).order_by(rm.changes.c.entity_type, rm.changes.c.entity_id)))
+        assert all(row in after for row in before)
+    for _ in range(60):
+        result = rm.consume(report_model, batch_size=3, budget_seconds=30)
+        assert result['processed']+result['inventory_processed'] <= 3
+        with report_model.connect() as connection:
+            if links.ready(connection, rm.state(connection)): break
+    else: pytest.fail('Root did not finish explicit reverse replay')
+    with report_model.connect() as connection:
+        assert list(connection.execute(select(rm.routes))) == routes

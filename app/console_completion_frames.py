@@ -240,6 +240,25 @@ def advance(connection, current, generation, *, limit=100):
         return max(1, len(identities))
 
 
+def first_at_or_after(connection, current, generation, kind, at):
+    """One immutable scheduler-decision seek, not a live-history fallback."""
+    from app import console_read_models as rm
+    _fields(kind)
+    stamp = windows._time(at)
+    if stamp is None: raise ValueError('Missing frozen temporal boundary')
+    _check(connection, current)
+    frame = _get(connection, current, generation)
+    if frame['state'] != 'SEALED' or not rm.scopes.source_allowed(connection, frame['source_id']):
+        raise rm.ProjectionUnavailable('Frame temporal ainda não foi selado.')
+    row = connection.execute(select(copies).where(*_key(copies, current, generation),
+        copies.c.entity_type == kind, copies.c.source_id == frame['source_id'], copies.c.present.is_(True),
+        copies.c.started_at >= stamp).order_by(copies.c.started_at, copies.c.entity_id).limit(1)).mappings().first()
+    if row is None: return None
+    _validate(row, kind)
+    _check(connection, current)
+    return dict(entity_id=row['entity_id'], started_at=windows._time(row['started_at']))
+
+
 def page(connection, current, generation, kind, *, after=None, limit=100):
     """Only sealed immutable inputs; no repair, fallback or publication here."""
     from app import console_read_models as rm

@@ -10,6 +10,7 @@ from app import console_completion_contexts as contexts, console_completion_fram
 from app import console_completion_inputs as inputs, console_completion_geometry as geometry
 from app import console_read_models as rm
 from app import console_completion_membership as membership
+from app import console_completion_queue_links as queue_links
 from test_console_completion_frames import frame_model, receipt_model, root, AT, pricing_postgres
 from test_console_completion_frames import apply as apply_geometry, finish as finish_geometry
 from test_console_completion_inputs import row
@@ -33,6 +34,7 @@ def mutate(connection, current, kind, identity, value):
                 bytes_transferred=data.get('bytes_transferred'))))
     if kind in frames.KINDS:
         apply_geometry(connection, current, kind, identity, value)
+        queue_links.sync(connection, current, {(kind, identity):value})
     else:
         key = (rm.ledger.c.tenant_id == current['tenant_id'], rm.ledger.c.entity_type == kind, rm.ledger.c.entity_id == identity)
         if value is None:
@@ -48,6 +50,7 @@ def context_model(frame_model):
     with root(frame_model) as (connection, current):
         contexts.metadata.create_all(connection)
         membership.metadata.create_all(connection)
+        queue_links.metadata.create_all(connection)
         for kind in contexts.KINDS:
             if kind in frames.KINDS:
                 for original in connection.execute(select(geometry.rows).where(geometry.rows.c.entity_type == kind)).mappings():

@@ -28,6 +28,11 @@ def model(context_model):
             restore_requested_at=AT+timedelta(seconds=5), restored_at=AT+timedelta(seconds=10)))
         mutate(connection, current, 'objects', 1000, payload('objects', 2, wave_id=1,
             is_current_revision=False, restore_requested_at=None, restored_at=AT+timedelta(seconds=30)))
+        builds.queue_links.request(connection, current)
+        for _ in range(20):
+            if builds.queue_links.ready(connection, current): break
+            assert builds.queue_links.guarded_advance(connection, current, 100) > 0
+        assert builds.queue_links.ready(connection, current)
     return context_model
 
 
@@ -35,7 +40,7 @@ def begin(engine):
     with root(engine) as (connection, current): return builds.begin(connection, current, 1)['generation']
 
 
-def drive(engine, generation, target='LANE_DEPENDENCIES', *, limit=1):
+def drive(engine, generation, target='SERIES_INPUTS', *, limit=1):
     for _ in range(200):
         with root(engine) as (connection, current):
             job = builds._get(connection, current, generation)
@@ -59,7 +64,8 @@ def test_same_point_fold_retains_large_bytes_independent_extrema_and_historical_
     finally: event.remove(model, 'before_cursor_execute', capture)
     expected = dict(current_objects=2, current_bytes=2**60+780, accepted_objects=1,
         verified_objects=1, transferred_objects=2, historical_objects=1, waves=2,
-        lane_segments=2, empty_lane_segments=1, segment_bytes=2**60+3, lane_gaps=1)
+        lane_segments=2, empty_lane_segments=1, segment_bytes=2**60+3, lane_gaps=1,
+        queue_items=2, items_with_retry=0)
     assert {field:job['summary'][field] for field in builds.COUNTERS} == expected
     assert windows.result(job['summary']['restore_actual'])['active_seconds'] == 30
     periods = [(AT, AT+timedelta(seconds=main.restore_service_window_seconds('BULK'))),
@@ -98,12 +104,14 @@ def test_fold_cursor_and_counters_rollback_together_after_write(model, monkeypat
         assert builds._get(connection, current, generation) == before
 
 
-@pytest.mark.parametrize('corruption', ['protocol', 'generation', 'summary', 'phase'])
+@pytest.mark.parametrize('corruption', ['protocol', 'generation', 'summary', 'phase', 'parent_cursor', 'prefix_cursor'])
 def test_future_or_corrupt_jobs_are_preserved_without_partial_result(model, corruption):
     generation = begin(model)
     with root(model) as (connection, current):
         values = (dict(protocol=9) if corruption == 'protocol' else dict(root_generation='b'*32)
             if corruption == 'generation' else dict(phase='RESTORE_ACTUAL') if corruption == 'phase'
+            else dict(link_queue_cursor=1, link_parent_complete=True) if corruption == 'parent_cursor'
+            else dict(prefix_cursor_id=1) if corruption == 'prefix_cursor'
             else dict(summary_json='['*10000))
         connection.execute(update(builds.jobs).values(**values))
         before = list(connection.execute(select(builds.jobs)))
@@ -153,7 +161,7 @@ def test_restart_pages_have_constant_summary_size_and_refuse_an_unsupported_coho
         with root(model) as (connection, current):
             job = builds._get(connection, current, generation)
             assert len(json.dumps(job['summary'])) < builds.MAX_SUMMARY
-            if job['phase'] == 'LANE_DEPENDENCIES':
+            if job['phase'] == 'SERIES_INPUTS':
                 builds.abort(connection, current, generation)
                 break
             assert builds.advance(connection, current, generation, limit=2) <= 2
@@ -243,3 +251,67 @@ def test_lane_freezes_foreign_links_and_preserves_inner_joins_zero_bytes_and_ope
     assert windows._time(actual['completed_at']) == AT+timedelta(seconds=2.5)
     assert (summary['lane_segments'], summary['empty_lane_segments'], summary['segment_bytes']) == (3, 1, 12)
     with root(model) as (connection, current): builds.abort(connection, current, generation)
+
+
+@pytest.mark.parametrize('mode,expected', [
+    ('awaiting', 'awaiting_restore_seconds'), ('worker', 'worker_unavailable_seconds'),
+    ('throttle', 'throttle_retry_seconds'), ('capacity', 'capacity_limited_seconds'),
+    ('dispatch', 'dispatch_or_lease_seconds'), ('zero_factor', 'dispatch_or_lease_seconds')])
+def test_idle_uses_frozen_reverse_foreign_history_and_exact_scheduler_precedence(model, mode, expected):
+    with root(model) as (connection, current):
+        mutate(connection, current, 'transfer_queue_items', 1, payload('transfer_queue_items',
+            object_id=1, wave_id=1, attempts=2, available_at=AT-timedelta(seconds=1)))
+        mutate(connection, current, 'transfer_queue_items', 2, payload('transfer_queue_items',
+            object_id=2, wave_id=1, available_at=AT+timedelta(seconds=100)))
+        for identity, start in ((1, 0), (2, 5)):
+            mutate(connection, current, 'transfer_lane_segments', identity, payload('transfer_lane_segments',
+                queue_item_id=identity, wave_id=1, started_at=AT+timedelta(seconds=start),
+                completed_at=AT+timedelta(seconds=start+2), bytes_transferred=1))
+        mutate(connection, current, 'transfer_lane_segments', 1000, payload('transfer_lane_segments', 2,
+            queue_item_id=1, wave_id=None, started_at=AT+timedelta(seconds=-5 if mode == 'awaiting' else 6),
+            completed_at=None, bytes_transferred=0))
+        mutate(connection, current, 'transfer_dispatch_batches', 1, payload('transfer_dispatch_batches',
+            wave_id=None, started_at=AT+timedelta(seconds=5), worker_target=0 if mode == 'worker' else 2,
+            host_capacity_factor=.5 if mode == 'capacity' else 0 if mode == 'zero_factor' else 1,
+            completion_throttle_retry=mode in {'worker', 'throttle'}, completion_marginal_gain=False))
+        mutate(connection, current, 'transfer_dispatch_batches', 2, payload('transfer_dispatch_batches',
+            wave_id=None, started_at=AT+timedelta(seconds=100), worker_target=0,
+            completion_throttle_retry=True, completion_marginal_gain=True))
+    generation = begin(model)
+    with root(model) as (connection, current):
+        mutate(connection, current, 'transfer_lane_segments', 1000, None)
+        mutate(connection, current, 'transfer_dispatch_batches', 1, None)
+        mutate(connection, current, 'transfer_queue_items', 1, payload('transfer_queue_items',
+            object_id=1, wave_id=1, available_at=AT+timedelta(seconds=100)))
+    job = drive(model, generation, limit=2)
+    idle = job['summary']['idle']
+    assert idle[expected] == 3
+    assert sum(value for key, value in idle.items() if key != 'initial_restore_wait_seconds') == 3
+    assert idle['initial_restore_wait_seconds'] == 1
+    assert job['summary']['items_with_retry'] == 1
+    with root(model) as (connection, current): builds.abort(connection, current, generation)
+
+
+def test_availability_ties_keep_prefix_maximum_across_a_queue_without_segments(model):
+    with root(model) as (connection, current):
+        for identity in (1, 2, 3):
+            mutate(connection, current, 'transfer_queue_items', identity, payload('transfer_queue_items',
+                object_id=identity, wave_id=1,
+                available_at=AT+timedelta(seconds=100 if identity == 3 else -1)))
+        for identity, queue, start in ((1, 1, 0), (2, 3, 5)):
+            mutate(connection, current, 'transfer_lane_segments', identity, payload('transfer_lane_segments',
+                queue_item_id=queue, wave_id=1, started_at=AT+timedelta(seconds=start),
+                completed_at=AT+timedelta(seconds=start+2), bytes_transferred=1))
+        mutate(connection, current, 'transfer_lane_segments', 1000, payload('transfer_lane_segments', 2,
+            queue_item_id=1, wave_id=None, started_at=AT+timedelta(seconds=6), completed_at=None, bytes_transferred=0))
+        mutate(connection, current, 'transfer_dispatch_batches', 1, payload('transfer_dispatch_batches',
+            wave_id=None, started_at=AT+timedelta(seconds=5), worker_target=2, host_capacity_factor=1,
+            completion_throttle_retry=False, completion_marginal_gain=False))
+    generation = begin(model)
+    job = drive(model, generation, limit=1)
+    assert job['summary']['idle']['dispatch_or_lease_seconds'] == 3
+    with root(model) as (connection, current):
+        row = connection.execute(select(builds.queues).where(builds.queues.c.queue_id == 2)).mappings().one()
+        assert row['max_segment_at'] is None
+        assert windows._time(row['prefix_max_segment_at']) == AT+timedelta(seconds=6)
+        builds.abort(connection, current, generation)

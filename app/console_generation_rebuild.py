@@ -158,6 +158,8 @@ def request(engine):
         membership.prepare(connection, tenant)
         from app import console_completion_membership
         console_completion_membership.prepare_empty(connection, candidate)
+        from app import console_completion_queue_links
+        console_completion_queue_links.prepare_empty(connection, candidate)
         execution = uuid.uuid4().hex
         connection.execute(jobs.insert().values(id=1, execution_id=execution,
             active_tenant=active['tenant_id'], candidate_tenant=tenant,

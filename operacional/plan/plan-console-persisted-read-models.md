@@ -4512,3 +4512,80 @@ Próxima integração obrigatória, sem atalhos no cutover:
   positiva/fim aberto e lacuna persistida: **2 aprovados/130,62s**,
   `.worktrees/test-env/source-completion-builds-real-lane-final.xml`. Sobrepõem-se,
   não somar. Migrações/GC V23 integrais continuam em execução.
+- Coleta integral schema70/GC23 encerrada: **225 aprovados/1.139,03s**,
+  `.worktrees/test-env/source-completion-builds-schema70-gc23-full.xml`.
+  Checkpoint `3bf9680` publicado somente na feature. Esta coleta precede o
+  índice reverso/prefixos da próxima unidade; não é prova de schema71/GC24.
+
+### Continuação F4 — fecho reverso e ociosidade, schema 71
+
+- Índice numérico reverso `(queue,id do segmento)` é mantido após a substituição
+  da geometria, na mesma transação Root. Cobertura antiga exige preparo explícito
+  e replay finito da geometria/ledger aplicada, sem esperar a inbox global ficar
+  vazia. Bootstrap/candidato realmente vazio recebem somente certificado vazio.
+  Pacotes exatos ausentes/futuros/incompatíveis não viram zero nem um horário EPOCH.
+- Marker reservado no início do contexto certifica o ponto e seu teto; antes da
+  troca live preserva-se a primeira imagem/ausência. Reparenting, exclusões e IDs
+  tardios são pagos e não alteram vínculos do ponto. Fecho depois de contexto
+  encerrado, marcador ausente ou controle futuro é recusado, nunca consulta live.
+- Produtor privado v2 congela fila própria, incluindo todos os estados, calcula
+  máximo horário de segmento por item (também de outro owner, sem filtro de
+  wave/bytes) e prefixo máximo por `(available_at,id)`. Uma lacuna usa seek do
+  último prefixo elegível e da primeira decisão Batch retomadora congelada.
+  Evita COUNT por lacuna, scans globais e arrays crescentes. Preserva NULL,
+  empates, espera inicial, truncamento por lacuna e precedência original,
+  inclusive host factor zero com `or 1`.
+- Source queues são congeladas em lotes; vínculos usam blocos de até 64 pais e
+  páginas estáveis `(queue,segment)`. Recibos de pai concluído são explícitos,
+  não um sentinel que exclua um ID BIGINT válido. Cursor, máximos, flags de
+  cobertura, contadores, prefixos e classificação são transacionais.
+- CLI `prepare-completion-queue-links --confirm` só prepara metadados do cohort
+  existente. Respeita manutenção, Root exclusivo e reconstrução administrativa;
+  Root continua com saldo do mesmo orçamento e turno reservado para lote 1.
+  Diagnóstico mostra preparo/pendência/incompatibilidade com amostra limitada,
+  sem reparar dados nem promover leitores. Prototipagens antigas sem pacote
+  exato exigem enriquecimento/reconstrução explícita; não inventar cobertura.
+- Schema 71 cria duas tabelas de vínculos/controle e uma de fila congelada,
+  e acrescenta somente progresso constante ao controle privado existente.
+  GC V24 traduz apenas V23 conhecido em andamento. Jobs v1 e futuros não são
+  reescritos/ativados; cancelar v1 conhecido pode liberar COW, sem tocar cloud.
+  Sem acionamento automático/CLI de builds completos: fronteira agora é
+  SERIES_INPUTS, ainda BUILDING. Série/textos, telemetria restante, retenção,
+  invalidação por dependências cruzadas, provas/publicação/leitores/UX/F5 pendentes.
+- Evidência terminal inicial: pipeline/CLI **79 aprovados, 1 ignorado/213,71s**,
+  `.worktrees/test-env/source-completion-idle-root-cli.xml`; precedência/COW
+  **12 aprovados/44,40s**, `.worktrees/test-env/source-completion-idle-precedence.xml`;
+  vínculos/rollback/planos PG **17 aprovados, 1 ignorado/31,99s**,
+  `.worktrees/test-env/source-completion-queue-links-guards.xml`; SQL real/manutenção
+  e orçamento Root **4 aprovados/144,63s**, `.worktrees/test-env/source-completion-idle-real-root-final.xml`;
+  migração/GC focados **7 aprovados/29,69s**, `.worktrees/test-env/source-completion-idle-migration-gc.xml`.
+  Sobrepõem-se, não somar; todos precedem o último recibo explícito de pai.
+- Recibo de pai: migração focada **2 aprovados/17,74s**,
+  `.worktrees/test-env/source-completion-idle-columns-final.xml` (97 deselecionados).
+  Primeira coleta contratual falhou **1 caso/2,46s** por default booleano SQLite
+  emitido como texto `'false'`. Corrigido para literal SQL e inicialização
+  explícita, preservando validação estrita. Nova coleta contratual, default
+  SQL, regressões amplas Root e schema71/GC24 continuam em execução.
+- Após a correção: contrato **76 aprovados, 2 ignorados/184,90s**,
+  `.worktrees/test-env/source-completion-idle-contract-corrected.xml`; default SQL
+  de instalação nova/upgrade **2 aprovados/17,17s**,
+  `.worktrees/test-env/source-completion-idle-ddl-boolean-final.xml` (61 deselecionados).
+  Os ignorados são EXPLAIN PG na variante SQLite; PostgreSQL passou. Coletas
+  integrais em curso foram iniciadas antes dessa correção do default; acompanhar
+  sua proveniência e complementar os casos afetados, sem declarar tudo verde.
+- Gate de frescor deve considerar dependências cruzadas, não só eventos diretos
+  da source (por exemplo segmento de outro owner referenciando sua fila).
+  Preservar snapshot antigo coerente não basta para declarar frescor atual;
+  também não voltar a depender da inbox global ociosa. Continua obrigatório.
+- Coleta ampla iniciada antes da correção terminou com **88 aprovados e 1 falha/400,51s**,
+  `.worktrees/test-env/source-completion-idle-root-regression.xml`: parou no
+  construtor SQLite com o mesmo default antigo já corrigido. Complemento
+  executado depois da correção: **40 aprovados/122,80s**,
+  `.worktrees/test-env/source-completion-idle-native-cli-corrected.xml`, incluindo
+  comparação SQL/manutenção/orçamento e CLI. Não chamar a coleta ampla antiga
+  de inteiramente verde.
+- Migração/schema71 e GC24 integrais encerrados: **227 aprovados/893,25s**,
+  `.worktrees/test-env/source-completion-idle-schema71-gc24-full.xml`.
+  A coleta foi iniciada antes da correção do default; o complemento DDL
+  posterior e os casos contratuais corrigidos acima documentam essa diferença.
+  Este checkpoint continua privado e incompleto, sem promoção de leitores.

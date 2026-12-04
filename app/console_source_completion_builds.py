@@ -1,26 +1,30 @@
 """Private resumable source-completion producer, never a partial public DTO.
 
-One paid Root page freezes inputs or advances a persisted fold. The lane,
-idle/series dependency closure is a subsequent phase, not an invented zero.
+One paid Root page freezes inputs or advances a persisted fold. Series/text
+production and complete publication gates remain subsequent phases, not zeros.
 No request/startup/automatic driver starts these builds before that integration.
 """
 import json
 from datetime import timedelta
 
-from sqlalchemy import (BigInteger, Column, DateTime, Float, Index, Integer,
-    MetaData, String, Table, Text, func, select, tuple_, update)
+from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Float, Index, Integer,
+    MetaData, String, Table, Text, func, inspect, literal_column, select, text, tuple_, update)
 
 from app import console_completion_contexts as contexts, console_completion_frames as frames
 from app import console_completion_inputs as inputs, console_completion_windows as windows
 from app import console_completion_resolve as resolve
+from app import console_completion_queue_links as queue_links
 
-VERSION = 1
+VERSION = 2
 MAX_SUMMARY = 8192
 PHASES = ('CAPTURE_GEOMETRY', 'CAPTURE_SOURCE', 'OBJECTS', 'WAVES',
-    'RESTORE_EXPECTED', 'RESTORE_ACTUAL', 'LANE_INTERVALS', 'LANE_DEPENDENCIES')
+    'RESTORE_EXPECTED', 'RESTORE_ACTUAL', 'LANE_INTERVALS', 'LANE_DEPENDENCIES',
+    'QUEUE_LINKS', 'QUEUE_PREFIX', 'IDLE_GAPS', 'SERIES_INPUTS')
 COUNTERS = ('current_objects', 'current_bytes', 'accepted_objects', 'verified_objects',
     'transferred_objects', 'historical_objects', 'waves', 'lane_segments', 'empty_lane_segments',
-    'segment_bytes', 'lane_gaps')
+    'segment_bytes', 'lane_gaps', 'queue_items', 'items_with_retry')
+IDLE = ('initial_restore_wait_seconds', 'awaiting_restore_seconds', 'dispatch_or_lease_seconds',
+    'worker_unavailable_seconds', 'throttle_retry_seconds', 'capacity_limited_seconds', 'unknown_seconds')
 metadata = MetaData()
 jobs = Table('console_source_completion_builds', metadata,
     Column('tenant_id', String(64), primary_key=True), Column('generation', String(32), primary_key=True),
@@ -29,6 +33,12 @@ jobs = Table('console_source_completion_builds', metadata,
     Column('phase', String(32), nullable=False), Column('object_cursor', BigInteger, nullable=False),
     Column('wave_cursor', BigInteger, nullable=False), Column('active_wave_id', BigInteger),
     Column('lane_cursor_at', DateTime(timezone=True)), Column('lane_cursor_id', BigInteger),
+    Column('queue_cursor', BigInteger, nullable=False, server_default='0'),
+    Column('link_queue_cursor', BigInteger, nullable=False, server_default='0'),
+    Column('link_segment_cursor', BigInteger, nullable=False, server_default='0'),
+    Column('link_parent_complete', Boolean, nullable=False, server_default=text('false')),
+    Column('prefix_cursor_at', DateTime(timezone=True)), Column('prefix_cursor_id', BigInteger),
+    Column('prefix_max_at', DateTime(timezone=True)), Column('gap_cursor', BigInteger, nullable=False, server_default='0'),
     Column('range_cursor_start', DateTime(timezone=True)), Column('range_cursor_end', DateTime(timezone=True)),
     Column('range_cursor_id', BigInteger), Column('summary_json', Text, nullable=False))
 wave_folds = Table('console_source_completion_waves', metadata,
@@ -45,6 +55,32 @@ ranges = Table('console_source_completion_ranges', metadata,
     Column('completed_at', DateTime(timezone=True), nullable=False),
     Index('ix_console_source_completion_ranges_time', 'tenant_id', 'generation', 'kind',
         'started_at', 'completed_at', 'entity_id'))
+queues = Table('console_source_completion_queues', metadata,
+    Column('tenant_id', String(64), primary_key=True), Column('generation', String(32), primary_key=True),
+    Column('queue_id', BigInteger, primary_key=True), Column('protocol', Integer, nullable=False),
+    Column('available_at', DateTime(timezone=True)), Column('attempts', BigInteger, nullable=False),
+    Column('links_done', Boolean, nullable=False), Column('max_segment_at', DateTime(timezone=True)),
+    Column('prefix_ready', Boolean, nullable=False), Column('prefix_max_segment_at', DateTime(timezone=True)),
+    Index('ix_completion_source_queue_availability', 'tenant_id', 'generation', 'available_at', 'queue_id'))
+QUEUE_BAD = (queues.c.protocol != literal_column(str(VERSION))) | queues.c.links_done.is_(False)
+Index('ix_completion_source_queue_bad', queues.c.tenant_id, queues.c.generation, queues.c.queue_id,
+    postgresql_where=QUEUE_BAD, sqlite_where=QUEUE_BAD)
+PREFIX_MISSING = queues.c.available_at.is_not(None) & queues.c.prefix_ready.is_(False)
+Index('ix_completion_source_queue_prefix_missing', queues.c.tenant_id, queues.c.generation, queues.c.queue_id,
+    postgresql_where=PREFIX_MISSING, sqlite_where=PREFIX_MISSING)
+
+
+def install(connection):
+    """Empty DDL/constant nullable/default columns only; no work activation."""
+    metadata.create_all(connection)
+    present = {column['name'] for column in inspect(connection).get_columns(jobs.name)}
+    for name in ('queue_cursor', 'link_queue_cursor', 'link_segment_cursor', 'link_parent_complete', 'prefix_cursor_at',
+            'prefix_cursor_id', 'prefix_max_at', 'gap_cursor'):
+        if name not in present:
+            column = jobs.c[name]
+            suffix = '' if column.nullable else ' NOT NULL DEFAULT '+('false' if isinstance(column.type, Boolean) else '0')
+            connection.execute(text(f'ALTER TABLE {jobs.name} ADD COLUMN {name} '
+                f'{column.type.compile(dialect=connection.dialect)}{suffix}'))
 
 
 def _key(table, current, generation):
@@ -55,7 +91,7 @@ def _summary(raw):
     if not isinstance(raw, str) or len(raw) > MAX_SUMMARY:
         raise ValueError('Invalid source completion fold size')
     value = json.loads(raw)
-    if (not isinstance(value, dict) or set(value) != {*COUNTERS, 'restore_expected', 'restore_actual', 'transfer_actual'}
+    if (not isinstance(value, dict) or set(value) != {*COUNTERS, 'restore_expected', 'restore_actual', 'transfer_actual', 'idle'}
             or any(type(value[field]) is not int or not 0 <= value[field] <= windows.MAX_COUNT
                 for field in COUNTERS if field not in {'current_bytes', 'segment_bytes'})
             or type(value['current_bytes']) is not int
@@ -65,7 +101,10 @@ def _summary(raw):
             or value['empty_lane_segments'] > value['lane_segments'] or value['lane_gaps'] > value['lane_segments']
             or any(value[field] > value['current_objects'] for field in (
                 'accepted_objects', 'verified_objects', 'transferred_objects'))
-            or value['current_objects']+value['historical_objects'] > windows.MAX_COUNT):
+            or value['current_objects']+value['historical_objects'] > windows.MAX_COUNT
+            or value['items_with_retry'] > value['queue_items']
+            or not isinstance(value['idle'], dict) or set(value['idle']) != set(IDLE)
+            or any(type(number) is not int or not 0 <= number <= windows.MAX_SECONDS for number in value['idle'].values())):
         raise ValueError('Invalid source completion fold counters')
     for field in ('restore_expected', 'restore_actual', 'transfer_actual'):
         value[field] = windows._checkpoint(value[field])
@@ -83,7 +122,7 @@ def _get(connection, current, generation):
                 or job['source_id'] != context['source_id'] or job['phase'] not in PHASES
                 or job['state'] not in {'BUILDING', 'ABORTED'}
                 or any(type(job[field]) is not int or not 0 <= job[field] <= windows.MAX_COUNT
-                    for field in ('object_cursor', 'wave_cursor'))
+                    for field in ('object_cursor', 'wave_cursor', 'queue_cursor', 'link_queue_cursor', 'link_segment_cursor', 'gap_cursor'))
                 or job['active_wave_id'] is not None and (
                     type(job['active_wave_id']) is not int or not job['wave_cursor'] < job['active_wave_id'] <= windows.MAX_COUNT)):
             raise ValueError('Invalid source completion producer checkpoint')
@@ -97,8 +136,26 @@ def _get(connection, current, generation):
                 or lane_cursor[1] is not None and (type(lane_cursor[1]) is not int
                     or not 0 < lane_cursor[1] <= context['frontiers']['transfer_lane_segments'])):
             raise ValueError('Invalid source completion lane cursor')
-        phase = PHASES.index(job['phase'])
         summary = _summary(job['summary_json'])
+        if ((job['prefix_cursor_at'] is None) != (job['prefix_cursor_id'] is None)
+                or job['prefix_cursor_id'] is not None and (type(job['prefix_cursor_id']) is not int
+                    or not 0 < job['prefix_cursor_id'] <= context['frontiers']['transfer_queue_items'])
+                or job['queue_cursor'] > context['frontiers']['transfer_queue_items']
+                or job['link_queue_cursor'] > context['frontiers']['transfer_queue_items']
+                or job['gap_cursor'] > summary['lane_gaps']):
+            raise ValueError('Invalid source completion queue/gap cursor')
+        if (type(job['link_parent_complete']) is not bool
+                or job['link_parent_complete'] and (job['link_queue_cursor'] == 0 or job['link_segment_cursor'] != 0)
+                or not job['link_parent_complete'] and (
+                    (job['link_queue_cursor'] == 0) != (job['link_segment_cursor'] == 0)
+                    or job['link_segment_cursor'] > context['frontiers']['transfer_lane_segments'])):
+            raise ValueError('Invalid source completion parent frontier')
+        if job['link_queue_cursor']:
+            parent = connection.execute(select(queues.c.protocol, queues.c.links_done).where(
+                *_key(queues, current, generation), queues.c.queue_id == job['link_queue_cursor'])).mappings().first()
+            if not parent or parent['protocol'] != VERSION or parent['links_done'] != job['link_parent_complete']:
+                raise ValueError('Source completion parent checkpoint lost its receipt')
+        phase = PHASES.index(job['phase'])
         if (context['state'] != ('CAPTURING' if job['state'] == 'BUILDING' else 'ABORTED')
                 or job['state'] == 'BUILDING' and context['frame']['state'] == 'ABORTED'
                 or phase > 0 and context['frame']['state'] != 'SEALED'
@@ -125,12 +182,17 @@ def begin(connection, current, source_id):
     with connection.begin_nested():
         if rm.scopes.configuration(connection)['source_ids'] is not None:
             raise rm.ProjectionUnavailable('Conclusão exige cobertura das dependências estrangeiras das waves.')
+        if not queue_links.ready(connection, current):
+            raise rm.ProjectionUnavailable('Conclusão aguarda cobertura dos vínculos reversos da fila.')
         context = contexts.begin(connection, current, source_id)
+        queue_links.bind(connection, current, context)
         summary = dict.fromkeys(COUNTERS, 0)
         summary.update(restore_expected=windows.empty(), restore_actual=windows.empty(), transfer_actual=windows.empty())
+        summary['idle'] = dict.fromkeys(IDLE, 0)
         connection.execute(jobs.insert().values(tenant_id=current['tenant_id'], generation=context['generation'],
             protocol=VERSION, root_generation=current['generation'], source_id=source_id,
-            state='BUILDING', phase=PHASES[0], object_cursor=0, wave_cursor=0, summary_json=rm.dumps(summary)))
+            state='BUILDING', phase=PHASES[0], object_cursor=0, wave_cursor=0,
+            link_parent_complete=False, summary_json=rm.dumps(summary)))
         frames._check(connection, current)
         return _get(connection, current, context['generation'])
 
@@ -273,6 +335,125 @@ def _lane(connection, current, job, limit):
     return max(1, len(segments))
 
 
+def _queues(connection, current, job, limit):
+    from app import console_read_models as rm
+    page = contexts.page(connection, current, job['generation'], 'transfer_queue_items', after=job['queue_cursor'], limit=limit)
+    output = []
+    for identity, packet in page['items'].items():
+        value = inputs.packet('transfer_queue_items', packet)
+        if value['source_id'] != job['source_id']: raise ValueError('Queue fold ownership changed')
+        output.append(dict(tenant_id=current['tenant_id'], generation=job['generation'], queue_id=identity,
+            protocol=VERSION, available_at=windows._time(value['available_at']), attempts=value['attempts'],
+            links_done=False, max_segment_at=None, prefix_ready=False, prefix_max_segment_at=None))
+        job['summary']['queue_items'] += 1
+        job['summary']['items_with_retry'] += int(value['attempts'] > 1)
+    if output: connection.execute(queues.insert(), output)
+    _save(connection, current, job, job['summary'], queue_cursor=max(page['items'], default=job['queue_cursor']),
+        phase='QUEUE_LINKS' if page['next_after'] is None else 'LANE_DEPENDENCIES')
+    return max(1, len(output))
+
+
+def _queue_bad(connection, current, generation):
+    return connection.execute(select(queues.c.queue_id).where(*_key(queues, current, generation), QUEUE_BAD).limit(1)).first() is not None
+
+
+def _links(connection, current, job, limit):
+    from app import console_read_models as rm
+    frontier = (queues.c.queue_id > job['link_queue_cursor']) if job['link_parent_complete'] else (queues.c.queue_id >= job['link_queue_cursor'])
+    parents = list(connection.execute(select(queues).where(*_key(queues, current, job['generation']),
+        frontier, queues.c.links_done.is_(False))
+        .order_by(queues.c.queue_id).limit(min(limit, queue_links.MAX_PARENTS))).mappings())
+    if not parents:
+        if _queue_bad(connection, current, job['generation']):
+            raise rm.ProjectionUnavailable('Vínculos incompletos/futuros; prefixo não será publicado.')
+        _save(connection, current, job, job['summary'], phase='QUEUE_PREFIX')
+        return 1
+    if any(row['protocol'] != VERSION for row in parents):
+        raise rm.ProjectionUnavailable('Fila congelada incompatível; dados preservados.')
+    point = queue_links.page(connection, current, job['generation'], [row['queue_id'] for row in parents],
+        after=(job['link_queue_cursor'], job['link_segment_cursor']), limit=limit)
+    output = {row['queue_id']:dict(row) for row in parents}
+    for item in point['items']:
+        row = output[item['queue_id']]
+        previous = windows._time(row['max_segment_at'])
+        row['max_segment_at'] = max(previous, item['started_at']) if previous is not None else item['started_at']
+    completed = 0
+    for identity, row in output.items():
+        if point['done'] or identity < point['after'][0]:
+            row['links_done'] = True
+            completed += 1
+    rm._upsert(connection, queues, list(output.values()), ('tenant_id', 'generation', 'queue_id'),
+        ('max_segment_at', 'links_done'), bulk_parameters=True)
+    cursor = (parents[-1]['queue_id'], 0) if point['done'] else point['after']
+    _save(connection, current, job, job['summary'], link_queue_cursor=cursor[0], link_segment_cursor=cursor[1],
+        link_parent_complete=point['done'])
+    return max(point['processed'], completed)
+
+
+def _prefix(connection, current, job, limit):
+    from app import console_read_models as rm
+    if _queue_bad(connection, current, job['generation']):
+        raise rm.ProjectionUnavailable('Fila congelada incompleta; prefixo preservado.')
+    after = ((queues.c.available_at, queues.c.queue_id), (job['prefix_cursor_at'], job['prefix_cursor_id']))
+    predicate = tuple_(*after[0]) > tuple_(windows._time(after[1][0]), after[1][1]) if after[1][1] is not None else True
+    page = list(connection.execute(select(queues).where(*_key(queues, current, job['generation']),
+        queues.c.available_at.is_not(None), predicate).order_by(queues.c.available_at, queues.c.queue_id).limit(limit)).mappings())
+    running = windows._time(job['prefix_max_at'])
+    output = []
+    for raw in page:
+        row = dict(raw)
+        if row['protocol'] != VERSION or row['links_done'] is not True:
+            raise rm.ProjectionUnavailable('Prefixo de fila incompatível; dados preservados.')
+        start = windows._time(row['max_segment_at'])
+        if start is not None: running = max(running, start) if running is not None else start
+        row.update(prefix_ready=True, prefix_max_segment_at=running)
+        output.append(row)
+    if output: rm._upsert(connection, queues, output, ('tenant_id', 'generation', 'queue_id'),
+        ('prefix_ready', 'prefix_max_segment_at'), bulk_parameters=True)
+    values = dict(prefix_max_at=running)
+    if page: values.update(prefix_cursor_at=page[-1]['available_at'], prefix_cursor_id=page[-1]['queue_id'])
+    if len(page) < limit:
+        if connection.execute(select(queues.c.queue_id).where(*_key(queues, current, job['generation']), PREFIX_MISSING).limit(1)).first():
+            raise rm.ProjectionUnavailable('Prefixo de disponibilidade ainda tem páginas ausentes.')
+        first = connection.scalar(select(queues.c.available_at).where(*_key(queues, current, job['generation']),
+            queues.c.available_at.is_not(None)).order_by(queues.c.available_at, queues.c.queue_id).limit(1))
+        beginning = windows._time(job['summary']['transfer_actual']['first_at'])
+        if first is not None and beginning is not None:
+            job['summary']['idle']['initial_restore_wait_seconds'] = max(0, int((beginning-windows._time(first)).total_seconds()))
+        values['phase'] = 'IDLE_GAPS'
+    _save(connection, current, job, job['summary'], **values)
+    return max(1, len(page))
+
+
+def _idle(connection, current, job):
+    from app import console_read_models as rm
+    if (_queue_bad(connection, current, job['generation']) or connection.execute(select(queues.c.queue_id)
+            .where(*_key(queues, current, job['generation']), PREFIX_MISSING).limit(1)).first()):
+        raise rm.ProjectionUnavailable('Prefixo de disponibilidade incompatível; lacunas preservadas.')
+    gap = connection.execute(select(ranges).where(*_key(ranges, current, job['generation']),
+        ranges.c.kind == 'actual_lane_gap', ranges.c.entity_id > job['gap_cursor'])
+        .order_by(ranges.c.entity_id).limit(1)).mappings().first()
+    if gap is None:
+        _save(connection, current, job, job['summary'], phase='SERIES_INPUTS')
+        return 1
+    if gap['protocol'] != VERSION: raise rm.ProjectionUnavailable('Lacuna incompatível; dados preservados.')
+    left, right = windows._time(gap['started_at']), windows._time(gap['completed_at'])
+    seconds = int(max(0, (right-left).total_seconds()))
+    if seconds:
+        maximum = connection.scalar(select(queues.c.prefix_max_segment_at).where(*_key(queues, current, job['generation']),
+            queues.c.available_at <= left, queues.c.prefix_ready.is_(True))
+            .order_by(queues.c.available_at.desc(), queues.c.queue_id.desc()).limit(1))
+        kind = 'awaiting_restore_seconds'
+        if maximum is not None and windows._time(maximum) >= right:
+            batch = frames.first_at_or_after(connection, current, job['generation'], 'transfer_dispatch_batches', right)
+            packet = contexts.lookup(connection, current, job['generation'], 'transfer_dispatch_batches',
+                [batch['entity_id']])[batch['entity_id']] if batch else None
+            kind = resolve.idle_kind(packet)
+        job['summary']['idle'][kind] += seconds
+    _save(connection, current, job, job['summary'], gap_cursor=gap['entity_id'])
+    return 1
+
+
 def advance(connection, current, generation, *, limit=100):
     """One bounded, transactional producer page. No whole-report claim."""
     from app import console_read_models as rm
@@ -281,7 +462,7 @@ def advance(connection, current, generation, *, limit=100):
         job = _get(connection, current, generation)
         if job['state'] != 'BUILDING' or job['context']['state'] != 'CAPTURING':
             raise rm.ProjectionUnavailable('Produtor de conclusão não está em captura.')
-        if job['phase'] == 'LANE_DEPENDENCIES':
+        if job['phase'] == 'SERIES_INPUTS':
             return 0  # Private extension boundary; not scheduled/promoted/complete.
         if job['phase'] == 'CAPTURE_GEOMETRY':
             frame = frames._get(connection, current, generation)
@@ -296,6 +477,10 @@ def advance(connection, current, generation, *, limit=100):
         elif job['phase'] == 'OBJECTS': used = _objects(connection, current, job, limit)
         elif job['phase'] == 'WAVES': used = _wave(connection, current, job, limit)
         elif job['phase'] == 'LANE_INTERVALS': used = _lane(connection, current, job, limit)
+        elif job['phase'] == 'LANE_DEPENDENCIES': used = _queues(connection, current, job, limit)
+        elif job['phase'] == 'QUEUE_LINKS': used = _links(connection, current, job, limit)
+        elif job['phase'] == 'QUEUE_PREFIX': used = _prefix(connection, current, job, limit)
+        elif job['phase'] == 'IDLE_GAPS': used = _idle(connection, current, job)
         else: used = _restore_ranges(connection, current, job, limit)
         frames._check(connection, current, limit)
         return used
@@ -312,7 +497,7 @@ def abort(connection, current, generation):
         context = contexts._get(connection, current, generation)
         job = connection.execute(select(jobs.c.protocol, jobs.c.root_generation, jobs.c.source_id, jobs.c.state)
             .where(*_key(jobs, current, generation))).mappings().first()
-        if (not job or job['protocol'] != VERSION or job['root_generation'] != current['generation']
+        if (not job or job['protocol'] not in {1, VERSION} or job['root_generation'] != current['generation']
                 or job['source_id'] != context['source_id'] or job['state'] not in {'BUILDING', 'ABORTED'}):
             raise rm.ProjectionUnavailable('Produtor futuro/incompatível preservado; cancelamento recusado.')
         if job['state'] == 'ABORTED': return

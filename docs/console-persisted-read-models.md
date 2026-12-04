@@ -5309,3 +5309,97 @@ casos estrangeiros complementares acima. O skip é EXPLAIN PG na variante SQLite
 Comparação final com SQL nativo, duração positiva/fim aberto/lacuna persistida:
 **2 aprovados/130,62s**, `.worktrees/test-env/source-completion-builds-real-lane-final.xml`.
 São coletas sobrepostas. Migrações/GC V23 integrais continuam em execução.
+
+Coleta integral schema70/GC23 encerrada: **225 aprovados/1.139,03s**,
+`.worktrees/test-env/source-completion-builds-schema70-gc23-full.xml`. Checkpoint
+`3bf9680` somente na feature; isso não prova o schema71/GC24 abaixo.
+
+### Fecho reverso e ociosidade persistida — schema 71
+
+`console_completion_queue_links` mantém só números e horários da geometria
+aplicada, com validação contra o pacote exato da ledger. Pacote ausente/futuro,
+ou horário não comprovado, é incompatibilidade — não EPOCH, zero ou ausência.
+O espaço LIVE não é um snapshot. No início do build, um marker de ID reservado
+zero certifica Root/generation/teto do contexto e habilita COW antes da troca
+live. A união por `(queue,id do segmento)` inclui primeira imagem antiga e
+ausência. Exclusão, reparenting e ID tardio não alteram a relação do ponto.
+Não se fabrica marker retroativamente; contexto encerrado/controle futuro ou
+marker ausente não podem buscar o estado live para preencher dependências.
+
+Preparo explícito para namespaces existentes, sem ampliar o cohort:
+
+```sh
+PYTHONPATH=/app python3 scripts/console-read-models.py prepare-completion-queue-links --confirm
+```
+
+Só inicia cobertura finita da geometria/ledger **aplicadas**, já consolidadas;
+não varre inventário nem espera todos os outros produtores pararem. Root paga
+páginas/EOF no mesmo orçamento e reserva lote de uma entidade em turno próprio.
+Manutenção, Root exclusivo e reconstrução administrativa são respeitados.
+Namespaces realmente vazios podem receber certificado vazio no bootstrap e
+na criação explícita do candidato; baseline/geometria ainda são obrigatórias.
+Campos exatos ausentes em prototipagens antigas exigem enriquecimento ou
+reconstrução explícita. Diagnóstico é limitado e não repara metadados nem inicia
+replay. Nenhuma flag de leitor é promovida por esse comando.
+
+O produtor privado v2 congela a fila da source em lotes e percorre vínculos em
+blocos de até 64 pais, com cursor estável `(queue,segment)`. Não restringe owner,
+wave nem bytes do segmento associado: o SQL original tampouco o faz. Máximo de
+início por queue e máximo prefixado por `(available_at,id)` transformam o teste
+de existência de pendência em um seek: último prefixo com disponibilidade até
+o fim da janela anterior, cujo máximo alcance o início da próxima. NULLs ficam
+fora do prefixo, empates usam ID, e uma queue sem segmentos ainda herda o máximo
+das anteriores. Não há COUNT por lacuna nem array sem limite no checkpoint.
+
+Cada lacuna paga uma unidade e usa a primeira decisão retomadora do frame
+imutável, inclusive Batch sem wave. Preserva espera inicial e truncamento por
+lacuna, não redistribui frações para fazer somas "fecharem", e mantém precedência
+worker→throttle/retry→capacidade→dispatch, inclusive o fator zero com `or 1`.
+Cursor/máximos/flags/counters/prefixos/classificação são transacionais. Recibo de
+pai concluído é booleano explícito mais a linha do pai; não usa um sentinel que
+colida com o maior ID BIGINT. Ainda não há acionamento automático de builds ou
+leitor público: a fronteira privada agora é SERIES_INPUTS, ainda BUILDING.
+
+Migração 71 cria links/replays/fila congelada vazios e acrescenta somente
+progresso constante ao controle de build. Não reescreve jobs v1/futuros nem os
+inicia; cancelar v1 conhecido libera COW sem interpretar seu resumo. GC V24
+acrescenta três tabelas e desloca só a cauda V23 conhecida em andamento,
+preservando cursores de namespace, DONE, futuro e posições inválidas.
+
+Evidência terminal inicial, sobreposta:
+
+- Pipeline/CLI **79 aprovados, 1 ignorado/213,71s**, `.worktrees/test-env/source-completion-idle-root-cli.xml`.
+- Precedência com histórico estrangeiro e COW **12 aprovados/44,40s**, `.worktrees/test-env/source-completion-idle-precedence.xml`.
+- Vínculos/rollback/protocolo/plano natural PG **17 aprovados, 1 ignorado/31,99s**, `.worktrees/test-env/source-completion-queue-links-guards.xml`.
+- SQL real/manutenção/orçamento de uma entidade **4 aprovados/144,63s**, `.worktrees/test-env/source-completion-idle-real-root-final.xml`.
+- Migração/allowlist/hash focados **7 aprovados/29,69s**, `.worktrees/test-env/source-completion-idle-migration-gc.xml`.
+
+Essas coletas precedem o último recibo explícito de pai. Migração desse recibo:
+**2 aprovados/17,74s**, `.worktrees/test-env/source-completion-idle-columns-final.xml`.
+A primeira coleta contratual parou em **1 falha/2,46s**,
+`.worktrees/test-env/source-completion-idle-contract-final.xml`: o SQLite tratava
+o default booleano emitido como texto `'false'` como verdadeiro. Corrigido para
+literal SQL e valor explícito no construtor, sem remover o guard. Contrato
+posterior **76 aprovados, 2 ignorados/184,90s**,
+`.worktrees/test-env/source-completion-idle-contract-corrected.xml`; instalação
+nova/upgrade do default SQL **2 aprovados/17,17s**,
+`.worktrees/test-env/source-completion-idle-ddl-boolean-final.xml` (61 deselecionados).
+Skips são variantes SQLite de EXPLAIN PG; os casos PostgreSQL passaram. Coletas
+integrais de Root e schema71/GC24 seguem em execução; não são aprovação final.
+
+Antes de publicar faltam séries/textos integrais, telemetria restante, retenção,
+provas/invalidação de dependências cruzadas (p.ex. segmento de outro owner que
+passa a referenciar uma queue desta source), integração do driver/leitores e
+UX/F5. Um ponto coerente antigo não pode ser certificado como fresco usando só
+mudanças diretas da source; também não se deve esperar inatividade global para
+publicar. Esses requisitos permanecem no gate, sem acesso à VM/cloud.
+
+Proveniência das regressões: a coleta ampla anterior à correção terminou com
+**88 aprovados, 1 falha/400,51s**, `.worktrees/test-env/source-completion-idle-root-regression.xml`,
+no mesmo construtor SQLite com default antigo. Complemento posterior à correção
+**40 aprovados/122,80s**, `.worktrees/test-env/source-completion-idle-native-cli-corrected.xml`,
+incluindo SQL real, manutenção, orçamento e CLI. A coleta antiga não é toda verde.
+Migração/schema71 e GC24 integrais encerrados: **227 aprovados/893,25s**,
+`.worktrees/test-env/source-completion-idle-schema71-gc24-full.xml`. Essa coleta
+iniciou antes da correção do default; os complementos DDL/contratuais posteriores
+acima são a evidência específica da correção. Não é aceite dos leitores restantes.

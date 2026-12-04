@@ -50,7 +50,7 @@ def settle(db):
             queued = connection.execute(select(rm.changes.c.entity_id).limit(1)).first()
         if result["state"] == "SHADOW" and not queued and not any(result.get(name) for name in (
                 "inventory_pending", "facts_pending", "panels_pending", 'cost_publication_pending', 'completion_geometry_pending',
-                'completion_membership_pending')):
+                'completion_membership_pending', 'completion_queue_pending')):
             return
     pytest.fail("Projection did not settle")
 
