@@ -178,6 +178,7 @@ def test_two_operators_do_not_unlock_twice(session):
 def test_real_dispatch_retries_then_blocks_only_401_item(session, monkeypatch):
     source, wave, obj, item = queued(session, "auth-loop")
     _, _, healthy, healthy_item = queued(session, "healthy-loop", source=source)
+    retry.save_policy(healthy_item, dict(protocol=1, oci_401_failures=2))
     settings, pending = main.runtime_settings(session), {}
     settings.continuous_transfer_batch_max_objects = 3
     class Executor:
@@ -218,4 +219,5 @@ def test_real_dispatch_retries_then_blocks_only_401_item(session, monkeypatch):
         assert retry.policy(item)["oci_401_failures"] == failure
         assert item.state == ("RETRY_WAIT" if failure < 4 else "FAILED")
         assert healthy_item.state == "TRANSFERRED"
+        assert retry.policy(healthy_item)["oci_401_failures"] == 0
         assert not session.scalar(select(main.TransferQueueItem.id).where(main.TransferQueueItem.state == "LEASED"))

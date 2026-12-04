@@ -58,9 +58,7 @@ voltar a responder. Se isso não ocorrer, não reenvie restores AWS: investigue
 Após a recuperação, execute **Validate OCI destination** nas sources com ondas
 concluídas e revise a fila antes de retomar qualquer wave.
 
-## Exercício obrigatório antes de produção
-
-### Retentativa seletiva de cópia pela interface
+## Retentativa seletiva de cópia pela interface
 
 Na lista de waves de uma source, abra **… → Retentar cópia com falha**.
 A mesma ação está no relatório da wave. Não use **Reprocessar** como substituto:
@@ -98,7 +96,7 @@ Eventos auditáveis: `COPY_RETRY_SCHEDULED`, `COPY_RETRY_BLOCKED` e
 **não comprova** que a autenticação ou permissão cloud já foi corrigida.
 `HEAD_BUCKET 200` também não comprova autorização para gravar um objeto.
 
-### Exercício de restauração
+## Exercício obrigatório antes de produção
 
 Em ambiente de teste, execute um `pg_dump` manual, faça uma alteração inofensiva
 na console, restaure o dump e confirme que o inventário, uma wave e o histórico
