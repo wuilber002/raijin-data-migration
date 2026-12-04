@@ -4436,3 +4436,7 @@ Próxima integração obrigatória, sem atalhos no cutover:
   **11 aprovados, 1 ignorado/27,44s**, `.worktrees/test-env/completion-wave-dependencies.xml`
   (44 deselecionados; skip SQLite do EXPLAIN PG). Ainda falta o fold/manifesto
   persistido dessas páginas no produtor completo da estatística.
+- Regressão Root/PG/reconstrução/contexto encerrada: **90 aprovados/743,42s**,
+  `.worktrees/test-env/completion-contexts-root-rebuild-final.xml`; é a coleta
+  ampla iniciada antes do helper de dependências por wave, validado acima.
+  Migrações/GC V22 integrais continuam em execução; não são declaradas concluídas.

@@ -5213,3 +5213,7 @@ SQLite de EXPLAIN PG). Fold/manifesto persistido e consumidor completo continuam
 pendentes. Checkpoint schema69 `c3c6a8e` + merge estável `eb077f1` publicados
 somente na feature. O merge do hotfix visual passou **2 testes Chromium/6,97s**;
 main permaneceu em d3cce01, sem nenhum destes read models.
+Regressão ampla Root/PG/reconstrução/contexto **90 aprovados/743,42s**,
+`.worktrees/test-env/completion-contexts-root-rebuild-final.xml`, anterior ao
+helper de dependências por wave (coberto pela coleta específica acima).
+Migrações/GC V22 integrais continuam em execução.
