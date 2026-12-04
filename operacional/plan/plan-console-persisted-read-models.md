@@ -3178,3 +3178,50 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   legada/normalizada e demais contratos operacionais SQLite: **312 aprovados/
   57,86s**, `/tmp/raijin-archive-operational-recovery-final.xml`.
   As suítes têm sobreposição; não somar nem chamar de aceite integral/F5.
+
+### Continuação F4 — leitura paginada de evidência e lista privada de waves
+
+- `console_archive_reads.View` consulta só índice/captura normalizados publicados.
+  Fences de baseline/fatos, geração, versão, dono/cohort e entrada aplicada antes
+  e depois; context manager obriga a conferência final no serializer consumidor.
+  Sem GET de reparo, recálculo, carregamento do Text original ou chamada cloud.
+- Até 50 nós por página com cardinalidade persistida, sem COUNT. Ordem e
+  duplicidade preservadas; lookup por nome aplica última ocorrência como no
+  legado. Continuação verifica cobertura/itens faltantes; não transforma lacuna
+  em fim do histórico. Posições internas ainda não são tokens HTTP/autorização.
+- Spans pequenos com decodificação limitada, tipo/comprimento conferidos; valores
+  grandes não são cortados e apresentados como completos. Leitura bruta até
+  8192 caracteres/duas partes físicas, cache LRU de quatro partes. Preserva
+  Unicode, inteiros acima de 2^53 e JSON/CSV completos mediante páginas.
+- Serializer privado da lista de waves usa apenas contadores históricos
+  necessários, sem JSON integral; mantém DTO, SUPERSEDED, ações e bloqueio de
+  exclusão. `ARCHIVE_PENDING` preserva publicação anterior datada, sem falso
+  zero/erro exponencial. Índice pronto/removido acorda o painel dentro do Root.
+- Não altera schema (59), não registra o relatório completo, não promove flags
+  nem muda main/VM/cloud. Rotas/cursors assinados/UX de arquivos, conversão
+  legada, materialização paginada de grupos grandes e demais itens/F5 pendentes.
+- Regressão congelada `f7c1f61` concluída: **575 aprovados, 2 ignorados/1075,96s**,
+  `/tmp/raijin-schema59-frozen-f7c1f61.xml`. Captura/indexação, Root,
+  migrações/GC e contrato operacional; não cobre a integração posterior desta
+  seção. Suítes parciais do novo leitor em validação, sem antecipar gate integral.
+- Resumo periódico comunicado: ~75%, baixa confiança; estimativa 15–30 horas
+  técnicas restantes + homologação. Ainda não é atualização completa pronta.
+- Leitores nos dois bancos: **26 aprovados/323,73s**,
+  `/tmp/raijin-archive-reads-final.xml`; integração/contexto e preservação:
+  **8 aprovados/108,85s**, `/tmp/raijin-archive-consumer-current.xml`, sobreposta.
+  Cobre JSON/CSV/Unicode, inteiros grandes, paginação completa/duplicidades,
+  lacunas, geração/captura/publicação, corrupção e serializer real sem Texts.
+- Probes reais PG READ ONLY com 40 mil nós adicionais: **1 aprovado,
+  1 ignorado/27,95s**, `/tmp/raijin-archive-reader-real-index-scale-2.xml`.
+  Ordenação de objetos ajustada ao prefixo existente (posição nula + ID),
+  dispensando sort, nova DDL ou hints. Três probes com índices naturais,
+  até quatro linhas/<30 blocos e sem filtros descartando linhas. Não é F5.
+- GET após promoção LOCAL validada consulta apenas snapshot final, sem árvore,
+  Texts originais, inventário ou writes: **2 aprovados/24,60s**,
+  `/tmp/raijin-archive-promoted-wave-reader.xml`, nos dois bancos.
+- Regressão ampliada esbarrou na restrição do executor, não num resultado de
+  aplicação: `asyncio.to_thread`/epoll reproduzido isoladamente no sandbox e
+  aprovado fora dele em **2,18s**, `/tmp/raijin-async-header-unsandboxed.xml`.
+  Processo local identificado foi interrompido explicitamente (35 aprovados,
+  suíte incompleta). Refazer fora dessa restrição, sem remover teste nem alterar
+  produto para contornar o executor. main/VM/cloud permanecem inalterados.

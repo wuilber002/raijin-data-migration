@@ -3265,3 +3265,55 @@ e antes de trocar referências: **2 aprovados/7,17s**,
 Captura compatível funciona mesmo com tabela Root registrada sem singleton.
 Contrato operacional SQLite: **312 aprovados/57,86s**,
 `/tmp/raijin-archive-operational-recovery-final.xml`. Escopos se sobrepõem.
+
+### Leitura limitada da evidência e integração com a lista de waves
+
+`console_archive_reads.View` lê somente um índice publicado e sua captura
+normalizada. Baseline/fatos, geração, versão, dono/cohort e evidência aplicada
+são conferidos antes/depois; o context manager descarta resultados misturados.
+Não cria job, não repara dados, não acessa cloud e não lê os Texts originais.
+Buscas de membro usam a última ocorrência (semântica de `json.loads`), enquanto
+as páginas preservam todas as ocorrências na ordem original, inclusive duplicadas.
+
+Páginas têm até 50 nós; os totais vêm da cardinalidade persistida pelo Root,
+sem COUNT. Continuação valida cobertura, tipos e contagem acumulada, detectando
+itens ausentes em vez de declarar EOF. Números/strings pequenos são decodificados
+de spans limitados; contêineres não são materializados e escalares grandes
+exigem páginas explícitas, nunca prefixo apresentado como valor completo.
+Cada leitura bruta retorna até 8192 caracteres, com no máximo duas partes
+físicas; cache LRU de quatro partes por view. JSON/CSV/Unicode são preservados.
+As posições são INTERNAS: não são tokens HTTP nem autorização. Ainda faltam
+rotas/cursors assinados/UX completos dos arquivos e a conversão legada admitida.
+
+O serializer privado de `waves` usa essa leitura para os quatro contadores
+históricos necessários, mantendo DTO, `SUPERSEDED` e bloqueio de exclusão.
+Ele deixou de carregar/decodificar o relatório inteiro só para montar a lista.
+Arquivo ainda não indexado gera `ARCHIVE_PENDING`, conserva a última publicação
+datada e não vira um zero. Publicação/remoção do índice acorda o job daquele
+painel na mesma transação Root, sem aguardar backoff nem outro navegador.
+Isso não fecha o trabalho restante de paginação/materialização de grupos muito
+grandes de waves nem a migração do relatório/manifesto/lista de objetos públicos.
+
+Schema permanece 59, sem promoção nova de leitor ou alteração de main/VM/cloud.
+Regressão congelada anterior `f7c1f61`: **575 aprovados, 2 ignorados/1075,96s**,
+`/tmp/raijin-schema59-frozen-f7c1f61.xml`; cobre captura/indexação, Root,
+migrações/GC e contrato operacional, não o leitor posterior desta seção/F5.
+
+Leitor nos dois bancos: **26 aprovados/323,73s**,
+`/tmp/raijin-archive-reads-final.xml`. Integração real/preservação de painel:
+**8 aprovados/108,85s**, `/tmp/raijin-archive-consumer-current.xml`, sobreposta.
+Probes das consultas reais com 40 mil nós adicionais: **1 aprovado,
+1 ignorado/27,95s**, `/tmp/raijin-archive-reader-real-index-scale-2.xml`;
+índices naturais, sem sort/scan/linhas descartadas e <30 blocos nos três probes.
+A ordenação de objetos inclui a coluna de posição nula para corresponder ao
+índice existente, sem nova DDL ou instrução para forçar o planejador.
+Após promoção LOCAL validada, GET de waves usa só o snapshot final, nem mesmo
+a árvore histórica: **2 aprovados/24,60s**,
+`/tmp/raijin-archive-promoted-wave-reader.xml`, incluindo PG READ ONLY.
+
+Regressão ampliada em validação. O ambiente restrito reteve `asyncio.to_thread`
+em epoll num teste de headers: caso isolado reproduziu a espera e passou em
+**2,18s** fora dessa restrição (`/tmp/raijin-async-header-unsandboxed.xml`).
+Ensaio restrito interrompido explicitamente após diagnóstico (35 aprovados,
+não uma suíte concluída). Não modificar a aplicação nem retirar o teste para
+mascarar essa limitação de execução. Ainda não é gate integral/F5.

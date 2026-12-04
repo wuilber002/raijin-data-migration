@@ -1721,6 +1721,10 @@ class ProjectionUnavailable(RuntimeError):
     pass
 
 
+class ArchivePending(ProjectionUnavailable):
+    """Recovery evidence awaits its bounded index, not a legacy blob fallback."""
+
+
 def route_owner(current):
     """Rollout/rollback flags belong to the stable logical capture namespace."""
     return current.get('capture_tenant_id') or current['tenant_id']

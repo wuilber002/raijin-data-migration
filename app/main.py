@@ -17752,9 +17752,18 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
             return "RESTORED"
         return wave.status
 
-    snapshots = {snapshot.wave_id: json.loads(snapshot.report_json) for snapshot in session.scalars(
-        select(WaveRecoverySnapshot).where(WaveRecoverySnapshot.wave_id.in_(wave_ids))
-    )} if wave_ids else {}
+    if projection is not None:
+        from app.console_archive_reads import View as ArchiveView
+        snapshots = {}
+        current = console_read_models.state(projection.connection)
+        for identity in session.scalars(select(WaveRecoverySnapshot.wave_id).where(
+                WaveRecoverySnapshot.wave_id.in_(wave_ids))) if wave_ids else ():
+            with ArchiveView(projection.connection, current, identity) as archive:
+                snapshots[identity] = archive.summary()
+    else:
+        snapshots = {snapshot.wave_id: json.loads(snapshot.report_json) for snapshot in session.scalars(
+            select(WaveRecoverySnapshot).where(WaveRecoverySnapshot.wave_id.in_(wave_ids))
+        )} if wave_ids else {}
     payload = [{"id": wave.id, "name": wave.name,
              "status": displayed_status(wave),
              "restore_tier": wave.restore_tier,

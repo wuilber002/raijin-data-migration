@@ -154,6 +154,17 @@ def _retire(connection, current, wave, identities, at):
             ('tenant_id','artifact_id'), ('wave_id',), bulk_parameters=True)
 
 
+def _wake_panel(connection, current, wave, at):
+    from app import console_read_models as rm, main
+    owner = connection.scalar(select(main.Wave.source_id).where(main.Wave.id == wave))
+    if owner is None or not rm.scopes.source_allowed(connection, owner):
+        return
+    rm._upsert(connection, rm.facts.panel_jobs, dict(tenant_id=current['tenant_id'], family='waves',
+        scope_id=owner, queued_at=at, due_at=at, attempts=0, error_code=None,
+        requested_version=int(current['version'])+1), ('tenant_id','family','scope_id'),
+        ('due_at','attempts','error_code','requested_version'))
+
+
 def _bundle(connection, current, wave):
     from app import console_read_models as rm, main
     # The generic input already exists. Resolve only applied owner/PK packets;
@@ -217,6 +228,7 @@ def _step(connection, current, job, at, limit, deadline):
         _retire(connection, current, job['wave_id'], _ids(_small(old)) if old else set(), at)
         if job['bundle_json']: _retire(connection,current,job['wave_id'],_ids(_small(job['bundle_json'])),at)
         connection.execute(delete(heads).where(heads.c.tenant_id == current['tenant_id'], heads.c.wave_id == job['wave_id']))
+        _wake_panel(connection,current,job['wave_id'],at)
         return 1, True
     _start_job(connection, current, job, bundle, at)
     field = source.FIELDS[job['field_index']]
@@ -272,6 +284,7 @@ def _step(connection, current, job, at, limit, deadline):
                 source_version=int(current['version'])+1,protocol=VERSION,bundle_json=rm.dumps(bundle),computed_at=at),
                 ('tenant_id','wave_id'),('generation','source_version','protocol','bundle_json','computed_at'))
             _retire(connection,current,job['wave_id'],(_ids(_small(old)) if old else set())-_ids(bundle),at)
+            _wake_panel(connection,current,job['wave_id'],at)
             return used,True
     return used,False
 

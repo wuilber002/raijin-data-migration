@@ -411,6 +411,7 @@ def read(session, family, identity=0):
                 "MEMBERSHIP_CHANGES_PENDING" if job["error_code"] == "MEMBERSHIP_PENDING" else
                 "EVENT_RECOVERY_PENDING" if job["error_code"] == "EVENT_RECOVERY_PENDING" else
                 'COST_INPUT_PENDING' if job['error_code'] == 'COST_PENDING' else
+                'ARCHIVE_PENDING' if job['error_code'] == 'ARCHIVE_PENDING' else
                 "PANEL_BUILD_ERROR" if job["error_code"] else "PANEL_LAG"]
         payload["read_model"]["reason_codes"] = list(dict.fromkeys(payload["read_model"]["reason_codes"]))
         if family == 'wave-cost':
@@ -593,6 +594,9 @@ def tick(connection, control, version, *, preferred_family=None):
     except models.event_recovery.RecoveryPending:
         connection.execute(update(facts.panel_jobs).where(condition).values(attempts=0,
             error_code="EVENT_RECOVERY_PENDING", due_at=models.now()+timedelta(seconds=1)))
+    except models.ArchivePending:
+        connection.execute(update(facts.panel_jobs).where(condition).values(attempts=0,
+            error_code='ARCHIVE_PENDING', due_at=models.now()+timedelta(seconds=1)))
     except models.ProjectionUnavailable as error:
         if family == 'wave-cost':
             connection.execute(update(facts.panel_jobs).where(condition).values(attempts=0,
