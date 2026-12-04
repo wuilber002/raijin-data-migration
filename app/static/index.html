@@ -2496,6 +2496,14 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
   // reason for the next decision first; individual Raiju rows remain an
   // opt-in drill-down because an empty instantaneous worker snapshot must not
   // obscure a full ready queue.
+  const transferLaneFailureState=lane=>{
+    const failed=Number(lane.failed_items||0);
+    if(!failed)return null;
+    const processable=Number(lane.available_items||0)+Number(lane.leased_items||0)+Number(lane.retry_items||0)>0;
+    return {processable,eta:processable?'PARCIAL':'PENDÊNCIAS',
+      title:processable?'Há arquivos com falha; a fila restante pode continuar.':'Há arquivos com falha aguardando correção.',
+      message:'A previsão de conclusão integral está indisponível. Consulte o relatório da wave e reprocesse os itens com falha somente após corrigir a causa.'};
+  };
   (()=>{
     const previousRenderer=renderTransferQueue;
     renderTransferQueue=function(queue){
@@ -2509,7 +2517,8 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
       const retry=Number(lane.retry_items||0),retryBytes=Number(lane.retry_bytes||0);
       const failed=Number(lane.failed_items||0),failedBytes=Number(lane.failed_bytes||0);
       const total=Math.max(1,readyBytes+leasedBytes+retryBytes),pct=value=>Math.max(0,100*value/total);
-      const rate=Number(lane.reference_mbps||0),rateBasis=String(lane.reference_mbps_basis||'CONFIGURED_LIMIT'),eta=failed?'BLOQUEADA':lane.backlog_eta_seconds==null?'—':duration(Number(lane.backlog_eta_seconds));
+      const failureState=transferLaneFailureState(lane);
+      const rate=Number(lane.reference_mbps||0),rateBasis=String(lane.reference_mbps_basis||'CONFIGURED_LIMIT'),eta=failureState?failureState.eta:lane.backlog_eta_seconds==null?'—':duration(Number(lane.backlog_eta_seconds));
       const next=lane.next_decision||{},diagnosis=lane.idle_diagnosis||{};
       const active=Number(lane.active_items||0),activeBytes=Number(lane.active_bytes||0),reserved=Number(lane.reserved_items||0),reservedBytes=Number(lane.reserved_bytes||0),reconciling=Number(lane.reconciliation_items||0),reconcilingBytes=Number(lane.reconciliation_bytes||0),capacity=Math.max(Number(lane.worker_capacity||0),active,5),free=Math.max(0,capacity-active);
       // The Raiju pool and link are one VM-wide lane.  Per-source autoscale
@@ -2533,12 +2542,11 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
         return `<span class="help" tabindex="0" data-help="${escape(improved[text]||text)}">i</span>`;
       };
       const rateBasisLabel=rateBasis==='ACTIVE_SNAPSHOT'?'taxa agregada das cópias ativas':rateBasis==='RECENT_DISPATCH_AVERAGE'?'média dos despachos recentes':'limite operacional configurado';
-      const nextText=failed
-        ? `<span class="lane-decision-title"><strong>Transferência bloqueada por falha permanente.</strong></span><span class="lane-decision-lines"><span>${fmt(failed)} objeto(s) / ${bytes(failedBytes)} exigem correção do operador; a estimativa de drenagem foi suspensa.</span><span>Abra o relatório da wave para consultar a evidência e reprocesse somente após corrigir a permissão ou configuração indicada.</span></span>`
-        : next.state==='READY_FOR_DISPATCH'
+      const operationalText=next.state==='READY_FOR_DISPATCH'
         ? `<span class="lane-decision-title"><strong>Próxima decisão: despacho elegível.</strong></span><span class="lane-decision-lines"><span>${bytes(next.size_bytes||0)} · prioridade ${fmt(next.priority_score)} (${escape(next.priority_band||'NORMAL')}).</span><span>${escape(next.source_name||'Source')} / #${fmt(next.wave_id)}: ${escape(next.wave_name||'wave')}</span><span>${escape(reasonLabel(next.reason))}.</span></span>`
         : `<span class="lane-decision-title"><strong>${escape(diagnosis.state||'LANE IDLE')}.</strong></span><span class="lane-decision-lines"><span>${escape(diagnosis.message||'Nenhum objeto elegível para transferência no momento.')}</span></span>`;
-      const decisionClass=failed?'state-error':String(diagnosis.state||'').includes('RETRY')?'state-retry':String(diagnosis.state||'').includes('RESTORE')?'state-awaiting':'';
+      const nextText=operationalText+(failureState?`<span class="lane-decision-title"><strong>${escape(failureState.title)}</strong></span><span class="lane-decision-lines"><span>${fmt(failed)} objeto(s) / ${bytes(failedBytes)} exigem revisão do operador; isso não bloqueia por si só os demais arquivos.</span><span>${escape(failureState.message)}</span></span>`:'');
+      const decisionClass=failureState&&!failureState.processable?'state-error':String(diagnosis.state||'').includes('RETRY')?'state-retry':String(diagnosis.state||'').includes('RESTORE')?'state-awaiting':'';
       const dispatchRows=(lane.recent_dispatches||[]).map(item=>`<tr><td>${item.at?new Date(item.at).toLocaleTimeString(raijinLocale()):'—'}</td><td>${fmt(item.items||0)} objeto(s) · ${bytes(item.bytes||0)}</td><td>${fmt(item.worker_target||0)}</td><td>${fmt(item.priority_score||0)} <small>${escape(item.priority_band||'NORMAL')}</small></td><td>${escape(dispatchStateLabel(item.state))}</td><td class="lane-dispatch-reason">${escape(reasonLabel(item.reason))}</td></tr>`).join('')||'<tr><td colspan="6" class="hint">Nenhuma decisão de despacho persistida ainda.</td></tr>';
       const workerRows=workers.map(worker=>`<tr><td><b>Raiju ${fmt(worker.slot)}</b><br><small>${worker.state==='TRANSFERRING'?'Em cópia':'Ocioso'}</small></td><td>${worker.source_name?`<b>${escape(worker.source_name)}</b><br>#${fmt(worker.wave_id)}: ${escape(worker.wave_name)}`:'—'}</td><td>${worker.object_key?`${escape(worker.object_key)}<br><small>${bytes(worker.total_bytes||0)}</small>`:'—'}</td><td>${worker.object_key?`${bytes(worker.progress_bytes||0)} / ${bytes(worker.total_bytes||0)}<br><small>${fmt(worker.rate_mbps||0)} Mbps · ${duration(worker.elapsed_seconds||0)}</small>`:'—'}</td><td>${escape(worker.priority_band||'—')}</td></tr>`).join('')||'<tr><td colspan="5" class="hint">Nenhum Raiju em cópia neste instante.</td></tr>';
       const controllerScope=autoscale.scope==='RUNTIME'?'controlador global da lane':'diagnóstico por source';

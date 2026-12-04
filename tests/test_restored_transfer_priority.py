@@ -273,7 +273,8 @@ def test_real_dispatch_loop_fills_then_finishes_its_cohort_and_hands_off(
 
 def test_handoff_probe_preserves_fairness_and_records_no_selection(session):
     source, _, _, current = queued(session, "current", restored=True, expires=True)
-    other, _, _, competitor = queued(session, "other", restored=True, expires=True)
+    other, other_wave, _, competitor = queued(session, "other", restored=True, expires=True)
+    session.add(main.Task(wave_id=other_wave.id, kind="TRANSFER_CONTINUOUS"))
     # Exact equal urgency: the durable source/project selection history, not
     # a new fake probe decision, must give the next source its fair turn.
     competitor.restore_expires_at = current.restore_expires_at
@@ -293,7 +294,8 @@ def test_handoff_probe_preserves_fairness_and_records_no_selection(session):
 
 def test_higher_priority_current_source_does_not_yield_to_a_losing_competitor(session):
     source, _, _, _ = queued(session, "high", restored=True, expires=True, score=90)
-    other, _, _, competitor = queued(session, "low", restored=True, expires=True, score=1)
+    other, other_wave, _, competitor = queued(session, "low", restored=True, expires=True, score=1)
+    session.add(main.Task(wave_id=other_wave.id, kind="TRANSFER_CONTINUOUS"))
     competitor.restore_expires_at += timedelta(days=1)
     session.commit()
     assert main.select_global_transfer_lane_candidate(session, {source.id, other.id}, record_decision=False).source_id == source.id
@@ -305,7 +307,9 @@ def test_handoff_probe_is_read_only_in_postgres(session):
     if session.bind.dialect.name != 'postgresql':
         pytest.skip('PostgreSQL READ ONLY enforcement')
     source, _, _, _ = queued(session, 'restored-reader', restored=True, expires=True)
-    queued(session, 'ordinary-reader', score=100)
+    _, other_wave, _, _ = queued(session, 'ordinary-reader', score=100)
+    session.add(main.Task(wave_id=other_wave.id, kind="TRANSFER_CONTINUOUS"))
+    session.commit()
     session.execute(text('SET TRANSACTION READ ONLY'))
     assert not worker.global_lane_has_competing_ready_item(session, source.id)
     assert not session.scalar(select(func.count(main.TransferLaneDecision.id)))
@@ -324,6 +328,7 @@ def test_restored_handoff_probe_never_orders_a_large_ordinary_backlog(session):
         pytest.skip('PostgreSQL bounded handoff execution plans')
     ordinary, wave, _, _ = queued(session, 'large-normal', score=100)
     restored, _, _, _ = queued(session, 'restored-winner', restored=True, expires=True, score=1)
+    session.add(main.Task(wave_id=wave.id, kind="TRANSFER_CONTINUOUS"))
     session.execute(main.ObjectRecord.__table__.insert(), [dict(id=i, source_id=ordinary.id,
         wave_id=wave.id, object_key=f'normal-{i}', size_bytes=1, state='RESTORED', storage_class='STANDARD')
         for i in range(1000, 11000)])
