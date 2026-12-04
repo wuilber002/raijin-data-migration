@@ -3317,3 +3317,19 @@ em epoll num teste de headers: caso isolado reproduziu a espera e passou em
 Ensaio restrito interrompido explicitamente após diagnóstico (35 aprovados,
 não uma suíte concluída). Não modificar a aplicação nem retirar o teste para
 mascarar essa limitação de execução. Ainda não é gate integral/F5.
+
+Continuação privada: `View.text` decodifica strings grandes por páginas de até
+8192 caracteres brutos, sem materializar o valor inteiro. Fronteiras respeitam
+escapes JSON e pares UTF-16 escapados; cardinalidade decodificada é conferida
+contra o valor persistido pelo Root. Mensagens longas não ficam presas ao limite
+de um escalar curto. Continuação interna guarda offset bruto/contagem decodificada;
+rotas futuras ainda devem assinar e vincular esse estado ao nó/publicação.
+Não é um novo endpoint nem a promoção do relatório completo.
+
+SQLite/PostgreSQL, texto grande com Unicode literal/escapado, continuidade e
+validação de posição: **6 aprovados/72,62s**,
+`/tmp/raijin-archive-string-pages-prototype.xml`. Primitiva comparada com
+`json.loads` em todas as resoluções 12–31 de uma coleção determinística de
+strings/escapes/pares completos e isolados: **1 aprovado/3,37s**,
+`/tmp/raijin-archive-string-token-boundaries.xml`. Não substitui a integração
+HTTP/UX, comparação integral de arquivos ou F5; schema permanece 59.

@@ -186,6 +186,65 @@ class View:
         except (ValueError, TypeError, RecursionError) as error:
             raise rm.ArchivePending('Valor histórico incompatível com seu índice.') from error
 
+    def text(self, field, identity, *, after=None, limit=MAX_RAW):
+        """Decode a bounded string page without splitting escapes/surrogate pairs.
+
+        ``after`` is an INTERNAL (raw offset, decoded count) continuation. A
+        future HTTP caller must sign/bind it to this publication and node.
+        """
+        from app import console_read_models as rm
+        if type(limit) is not int or not 12 <= limit <= MAX_RAW:
+            raise ValueError('Invalid archived string page limit')
+        node=self.node(field,identity)
+        if node['kind']!='string':raise ValueError('String paging requires a string node')
+        size=node['end']-node['start']-2
+        offset,seen=0,0
+        if after is not None:
+            if (not isinstance(after,(tuple,list)) or len(after)!=2
+                    or any(type(value)is not int for value in after)
+                    or not 0<=after[0]<=size or not 0<=after[1]<=node['chars']):
+                raise ValueError('Invalid archived string continuation')
+            offset,seen=after
+        if (self.raw(field,node['start'],limit=1)!='"'
+                or self.raw(field,node['end']-1,limit=1)!='"'):
+            raise rm.ArchivePending('Delimitadores de texto histórico incompatíveis.')
+        raw=self.raw(field,node['start']+1+offset,limit=min(limit,size-offset))if offset<size else ''
+        final=offset+len(raw)==size
+        cursor=0
+        try:
+            while cursor<len(raw):
+                if raw[cursor]!='\\':
+                    cursor+=1
+                    continue
+                if cursor+1>=len(raw):break
+                escape=raw[cursor+1]
+                if escape!='u':
+                    if escape not in '"\\/bfnrt':raise ValueError('Invalid string escape')
+                    cursor+=2
+                    continue
+                if cursor+6>len(raw):break
+                code=int(raw[cursor+2:cursor+6],16)
+                if 0xd800<=code<=0xdbff:
+                    # A high surrogate at a page edge must be reconsidered
+                    # together with the next token, never decoded separately.
+                    if not final and cursor+12>len(raw):break
+                    if cursor+12<=len(raw)and raw[cursor+6:cursor+8]=='\\u':
+                        low=int(raw[cursor+8:cursor+12],16)
+                        if 0xdc00<=low<=0xdfff:
+                            cursor+=12
+                            continue
+                cursor+=6
+            if cursor==0 and raw:raise ValueError('String page made no progress')
+            value=json.loads('"'+raw[:cursor]+'"')
+            complete=offset+cursor==size
+            if (complete and seen+len(value)!=node['chars']
+                    or not complete and seen+len(value)>=node['chars']):
+                raise ValueError('String coverage differs from its index')
+        except (ValueError, TypeError, RecursionError) as error:
+            raise rm.ArchivePending('Página de texto histórico sem cobertura íntegra.') from error
+        return dict(text=value,total_chars=node['chars'],read_chars=seen+len(value),
+            next=None if complete else [offset+cursor,seen+len(value)])
+
     def summary(self):
         from app import console_read_models as rm
         def counter(parent, name, *, required=False):

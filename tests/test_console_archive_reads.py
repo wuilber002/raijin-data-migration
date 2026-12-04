@@ -1,6 +1,8 @@
 """Published recovery reads and the real private waves serializer, no cloud."""
 
 import json
+import random
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import delete, event, select, text, update
@@ -264,3 +266,69 @@ def test_promoted_waves_get_uses_only_final_snapshot_not_even_archive_tree(index
     assert all(sql.startswith(('select ','pragma main.table_info(','pragma temp.table_info('))for sql in statements)
     assert not any(' from '+table+' 'in sql or ' join '+table+' 'in sql for sql in statements
         for table in ('wave_recovery_snapshots','objects','transfer_queue_items','console_archive_nodes','console_recovery_fragments'))
+
+
+@pytest.mark.parametrize('escaped',[False,True])
+def test_large_string_pages_decode_all_escapes_without_splitting_surrogate_pairs(indexed,escaped):
+    report=json.loads(indexed.bodies['report_json'])
+    if escaped:
+        bodies=dict(indexed.bodies,report_json=json.dumps(report,ensure_ascii=True))
+        with indexed.engine.begin() as connection:
+            connection.execute(update(main.WaveRecoverySnapshot).values(**bodies))
+            source.record(connection,1,bodies,rm.now())
+        finish(indexed)
+    with indexed.engine.begin() as connection, reads.View(connection,rm.state(connection),1) as view:
+        tasks=view.field('report_json',1,'tasks')
+        task=view.children('report_json',tasks['node_id'],limit=1)['items'][0]
+        error=view.field('report_json',task['node_id'],'error')
+        position,chunks=None,[]
+        for _ in range(1000):
+            page=view.text('report_json',error['node_id'],after=position,limit=257)
+            assert len(page['text'])<=257 and len(view._parts)<=reads.PART_CACHE
+            assert not any(0xd800<=ord(char)<=0xdfff for char in page['text'])
+            chunks.append(page['text'])
+            assert page['read_chars']==sum(map(len,chunks))
+            position=page['next']
+            if position is None:break
+        else:pytest.fail('String paging made no progress')
+        assert ''.join(chunks)==report['tasks'][0]['error']
+        assert page['total_chars']==page['read_chars']==len(report['tasks'][0]['error'])
+
+
+def test_string_paging_rejects_invalid_positions_and_incomplete_coverage(indexed):
+    with indexed.engine.begin() as connection, reads.View(connection,rm.state(connection),1) as view:
+        tasks=view.field('report_json',1,'tasks')
+        task=view.children('report_json',tasks['node_id'],limit=1)['items'][0]
+        node=view.field('report_json',task['node_id'],'error')
+        for position in ([True,0],[-1,0],[0,-1],['1',0],[0]):
+            with pytest.raises(ValueError):view.text('report_json',node['node_id'],after=position)
+        for limit in (True,0,11,reads.MAX_RAW+1):
+            with pytest.raises(ValueError):view.text('report_json',node['node_id'],limit=limit)
+        with pytest.raises(ValueError):view.text('report_json',1)
+        with pytest.raises(rm.ArchivePending):view.text('report_json',node['node_id'],
+            after=[node['end']-node['start']-2,node['chars']-1])
+
+
+def test_string_page_token_boundaries_match_stdlib_without_database_or_whole_value_state():
+    rng=random.Random(2026)
+    values=['','😀','a\\"\n\r\t\b\f/','\ud800','\udc00','\ud800\udc00','\ud800x\udc00',
+        '\ud800\ud800\udc00','a'*11+'😀'*3+'z'*19]
+    alphabet='abc0129\\"/\n\r\t😀é\b\f'
+    values += [''.join(rng.choice(alphabet)for _ in range(size))for size in (13,27,100,511)]
+    for value in values:
+        for escaped in (False,True):
+            raw=json.dumps(value,ensure_ascii=escaped)
+            expected=json.loads(raw)
+            view=SimpleNamespace(node=lambda *_:dict(kind='string',start=0,end=len(raw),chars=len(expected)),
+                raw=lambda _field,start=0,limit=reads.MAX_RAW:raw[start:start+limit])
+            for limit in range(12,32):
+                after,chunks=None,[]
+                for _ in range(len(raw)+1):
+                    page=reads.View.text(view,'report_json',1,after=after,limit=limit)
+                    chunks.append(page['text'])
+                    assert len(page['text'])<=limit
+                    assert page['read_chars']==sum(map(len,chunks))
+                    after=page['next']
+                    if after is None:break
+                else:pytest.fail('String decoder did not make bounded progress')
+                assert ''.join(chunks)==expected

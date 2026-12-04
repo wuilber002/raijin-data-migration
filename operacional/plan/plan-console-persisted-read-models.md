@@ -3225,3 +3225,22 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   Processo local identificado foi interrompido explicitamente (35 aprovados,
   suíte incompleta). Refazer fora dessa restrição, sem remover teste nem alterar
   produto para contornar o executor. main/VM/cloud permanecem inalterados.
+
+### Continuação F4 — páginas decodificadas de textos históricos grandes
+
+- `View.text` acessa até 8192 caracteres brutos de partes físicas limitadas,
+  sem reter o valor crescente. Fronteiras preservam escapes e pares Unicode,
+  inclusive UTF-16 escapado; contador decodificado é validado contra o índice.
+  Mantém conteúdo completo mediante continuação, não trunca texto como valor
+  definitivo nem usa o Text original para contornar um escalar grande.
+- Continuação interna guarda posição bruta/contagem decodificada. Não é token
+  HTTP/autorização: ainda precisa assinatura/vínculo a nó/publicação nas rotas
+  e UX futuros do relatório arquivado. Não registra/promove o relatório.
+- Texto grande, escapes/Unicode e entradas inválidas nos dois bancos:
+  **6 aprovados/72,62s**, `/tmp/raijin-archive-string-pages-prototype.xml`.
+  Fronteiras de tokens em resoluções 12–31, casos determinísticos e equivalência
+  com json.loads: **1 aprovado/3,37s**,
+  `/tmp/raijin-archive-string-token-boundaries.xml`. Esta última é primitiva
+  pura, não prova de banco/HTTP. Não somar com regressões sobrepostas.
+- Regressão ampliada congelada em `df57a83` em andamento fora da restrição
+  diagnosticada. Schema 59, main/VM/cloud e gate sequencial permanecem intactos.
