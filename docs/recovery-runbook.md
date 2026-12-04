@@ -60,6 +60,46 @@ concluídas e revise a fila antes de retomar qualquer wave.
 
 ## Exercício obrigatório antes de produção
 
+### Retentativa seletiva de cópia pela interface
+
+Na lista de waves de uma source, abra **… → Retentar cópia com falha**.
+A mesma ação está no relatório da wave. Não use **Reprocessar** como substituto:
+essa ação pertence ao fluxo de restore e pode exigir nova autorização AWS.
+
+A prévia lista até 100 itens `FAILED` por página. Selecione os itens elegíveis,
+confirme que corrigiu a causa e clique **Desbloquear e retentar cópia**.
+Nenhum item vem selecionado inicialmente. A validação do servidor é atômica:
+se algum item selecionado mudar desde a prévia, atualize a prévia antes de
+confirmar novamente. Operadores precisam de sessão autorizada e CSRF válido
+quando a autenticação web estiver habilitada. Manutenção ativa impede a ação.
+
+A ação mantém tentativas, erros anteriores, checkpoints multipart, jobs AWS e
+pausas/drenagens anteriores. Recoloca somente as cópias selecionadas em
+`READY`/`MULTIPART_RESUME`; `RESTORED` no objeto é o estado interno de
+disponibilidade, não um novo pedido de restore. A fila normal fará o despacho
+quando as políticas permitirem. Objetos entregues, revisões antigas, reservas
+ativas, waves históricas/pausadas e restores expirados ou sem evidência de
+validade não são desbloqueados por esta ação. Atualizar evidências e aprovar
+outro restore continuam sendo ações separadas, nunca implícitas.
+
+Novas falhas **HTTP 401 do SDK OCI durante a cópia**, após a recuperação do
+próprio SDK, recebem no máximo três retentativas duráveis por ciclo, com
+intervalos mínimos de **1, 5 e 15 minutos** a partir da falha anterior.
+Pausas, manutenção, prioridade e capacidade podem adiar a execução além
+desses intervalos. Se a terceira retentativa também falhar, o item passa a
+`FAILED` até correção e desbloqueio manual. O contador persiste entre processos,
+recálculos de prioridade e reinícios; uma entrega bem-sucedida zera a sequência.
+O desbloqueio manual autoriza um novo ciclo limitado. Itens já `FAILED` antes
+da atualização não são retomados automaticamente. HTTP 403, falhas de
+integridade e outras classes não recebem esta nova política de recuperação.
+
+Eventos auditáveis: `COPY_RETRY_SCHEDULED`, `COPY_RETRY_BLOCKED` e
+`SELECTIVE_COPY_RETRY_APPROVED`. A prévia usa apenas informações locais e
+**não comprova** que a autenticação ou permissão cloud já foi corrigida.
+`HEAD_BUCKET 200` também não comprova autorização para gravar um objeto.
+
+### Exercício de restauração
+
 Em ambiente de teste, execute um `pg_dump` manual, faça uma alteração inofensiva
 na console, restaure o dump e confirme que o inventário, uma wave e o histórico
 voltaram ao estado esperado. Registre data, operador, arquivo e resultado.
