@@ -2366,8 +2366,13 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
       const pause=find(element=>element.classList.contains('wave-pause-action')||/^(Pausar|Pause)$/.test(label(element)));
       const resume=find(element=>element.classList.contains('wave-resume-action')||/^(Retomar|Resume)$/.test(label(element)));
       const reprocess=find(element=>element.classList.contains('wave-reprocess-action')||/^(Reprocessar|Reprocess)$/.test(label(element)));
+      let copyRetry=find(element=>element.classList.contains('wave-copy-retry-action'));
+      if(!copyRetry&&report){
+        const id=report.getAttribute('onclick')?.match(/report\((\d+)\)/)?.[1];
+        if(id){copyRetry=document.createElement('button');copyRetry.type='button';copyRetry.className='secondary wave-copy-retry-action';copyRetry.onclick=()=>openCopyRetry(Number(id));actions.append(copyRetry)}
+      }
       const remove=find(element=>element.classList.contains('wave-remove-action')||/^(Excluir|Delete)$/.test(label(element)));
-      const visible=[pause,resume,reprocess].filter(Boolean),menuItems=[cost,report,manifest,audit,remove,queue].filter(Boolean);
+      const visible=[pause,resume,reprocess].filter(Boolean),menuItems=[cost,report,copyRetry,manifest,audit,remove,queue].filter(Boolean);
       const actionItems=[...visible,...menuItems];
       if(!actionItems.length)continue;
       actions.classList.add('wave-actions','wave-actions-cell');
@@ -2386,17 +2391,18 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
       setIcon(remove,'wave-remove-action','remove');
       const row=actions.closest('tr'),status=row?.dataset.waveStatus||row?.querySelector('.wave-status-cell')?.textContent||row?.children[2]?.textContent;
       if(status?.includes('SUPERSEDED')){
-        for(const control of [queue,audit,pause,resume,reprocess,remove].filter(Boolean)){
+        for(const control of [queue,audit,pause,resume,reprocess,copyRetry,remove].filter(Boolean)){
           control.disabled=true;
           control.dataset.waveDisabledReason='Wave histórica reassimilada; use a nova execução do pipeline.';
         }
       }
       const names=new Map([[cost,'Custo'],[report,'Relatório'],[pause,'Pausar'],[resume,'Retomar'],[reprocess,'Reprocessar'],[remove,'Excluir'],[manifest,'Manifest'],[queue,'Adicionar à fila'],[audit,'Auditoria profunda']]);
+      names.set(copyRetry,'Retentar cópia com falha');
       const descriptions=new Map([[cost,'Consultar estimativa detalhada da wave.'],[report,'Abrir relatório e linha do tempo da wave.'],[pause,'Pausar o processamento desta wave.'],[resume,'Retomar o processamento desta wave.'],[reprocess,'Reprocessar após revisar a causa da falha.'],[remove,'Excluir somente se ainda não houve processamento.'],[manifest,'Baixar manifesto CSV dos objetos da wave.'],[queue,'Enviar a wave planejada para a fila.'],[audit,'Reler objetos no OCI e comparar SHA-256; pode gerar custo.']]);
       for(const item of actionItems){
         const name=names.get(item);
         if(item.disabled&&!item.dataset.waveDisabledReason)item.dataset.waveDisabledReason=item.title||'Ação indisponível para esta wave.';
-        item.title=`${name} — ${item.disabled?item.dataset.waveDisabledReason:descriptions.get(item)}`;
+        item.title=`${name} — ${item.disabled?item.dataset.waveDisabledReason:item===copyRetry?'Selecionar e desbloquear somente cópias com falha, sem novo restore.':descriptions.get(item)}`;
         item.setAttribute('aria-label',name);
       }
       const current=children().filter(item=>actionItems.includes(item));
@@ -3160,4 +3166,11 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
   </div>
 </div>
 <script src="/static/transfer-history.js"></script>
+<div id="copy-retry-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="copy-retry-title">
+  <div class="modal-panel wide">
+    <div class="modal-header"><h2 id="copy-retry-title">Retentar cópia com falha</h2><button type="button" class="secondary modal-close" onclick="closeModal('#copy-retry-modal')">Fechar</button></div>
+    <div id="copy-retry-content" class="report-content" aria-live="polite"></div>
+  </div>
+</div>
+<script src="/static/copy-retry.js"></script>
 </body></html>

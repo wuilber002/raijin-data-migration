@@ -42,6 +42,7 @@ from qrcode.image.svg import SvgPathImage
 from pathlib import Path
 from app.read_pressure import BoundedReadCache, ReadSaturated
 from app import maintenance
+from app import copy_retry
 from app.maintenance_routes import MaintenanceRoute
 from app.aws_call_audit import audited_session
 from cryptography.fernet import Fernet, InvalidToken
@@ -3871,8 +3872,10 @@ def refresh_transfer_queue_priorities(session: Session, source_id: int | None = 
             previous_details = json.loads(item.priority_details_json or "{}")
         except (TypeError, ValueError):
             previous_details = {}
-        if isinstance(previous_details, dict) and "last_transfer_error" in previous_details:
-            details["last_transfer_error"] = previous_details["last_transfer_error"]
+        if isinstance(previous_details, dict):
+            for durable_key in ("last_transfer_error", "copy_retry"):
+                if durable_key in previous_details:
+                    details[durable_key] = previous_details[durable_key]
         if (item.priority_score, item.priority_band, item.decision_reason, item.priority_details_json) != (score, band, reason, json.dumps(details, sort_keys=True)):
             item.priority_score, item.priority_band, item.decision_reason = score, band, reason
             item.priority_details_json = json.dumps(details, sort_keys=True)
@@ -18264,6 +18267,21 @@ def queue_all_planned_waves(source_id: int, session: Session = Depends(get_sessi
         record_event(session, "WAVE_QUEUED", f"Wave '{wave.name}' added to the restore queue by operator", source_id=source.id, wave_id=wave.id)
     session.commit()
     return {"queued": len(waves)}
+
+
+@app.get("/api/waves/{wave_id}/copy-retry-preview")
+def copy_retry_preview(wave_id: int, after_id: int = 0, session: Session = Depends(get_session)) -> dict:
+    if after_id < 0:
+        raise HTTPException(422, "Cursor inválido.")
+    return copy_retry.preview(session, wave_id, after_id)
+
+
+@app.post("/api/waves/{wave_id}/retry-copy")
+def retry_failed_copy(wave_id: int, payload: copy_retry.RetryRequest, request: FastAPIRequest,
+                      session: Session = Depends(get_session)) -> dict:
+    principal = getattr(request.state, "console_principal", None)
+    return copy_retry.retry(session, wave_id, payload,
+                            actor=principal["id"] if principal else "local-console")
 
 
 @app.get("/api/waves/{wave_id}/reprocess-preview")
