@@ -3706,3 +3706,66 @@ Provas locais, não somar os conjuntos sobrepostos:
   **83 aprovados, 6 ignorados/79,47s**,
   `/tmp/raijin-archive-shared-admission-regression.xml`. Provas de PostgreSQL
   específicas não são atribuídas ao SQLite.
+
+### Metadados correntes da wave sem carregar Texts inteiros (schema 59)
+
+`console_wave_report_metadata.wave` é um adaptador do **compositor privado**,
+não um leitor HTTP. Seleciona uma lista fixa de escalares por PK da wave, com
+join por PK da source apenas para a data de conclusão do discovery. Não faz
+`Session.get(Wave)`, lazy load de Source nem lê seu `completion_estimate_json`.
+O cabeçalho continua responsável pela prontidão quantitativa; o adaptador
+confere namespace/cohort e o prazo compartilhado, sem preencher dados ausentes
+por uma consulta legada. Metadados VARCHAR fora do contrato são indisponíveis,
+não silenciosamente abreviados.
+
+`restore_reapproval_reason` é uma prévia de até 2048 caracteres, lida com um
+caractere de lookahead. Não executa `length` do Text nem inventa um tamanho
+total: `history_pages.waves.text_previews` contém
+`{truncated:true,preview_chars:2048}` para o campo, diferentemente dos tamanhos
+exatos já disponíveis nos demais históricos. `waves` nessa estrutura é um
+controle de texto de **um registro**, com `limit=1,next=null`; não foi adicionado
+a `console_report_records.KINDS`, não cria histórico/worker/DDL/cursores de lista.
+Os dois locais do motivo no DTO (reaprovação e diagnóstico) usam a mesma prévia;
+o original persistido e o serializador operacional/legado continuam completos.
+
+O detalhe `/api/waves/{wave}/report/text/waves/{wave}/restore_reapproval_reason`
+reutiliza autorização VIEWER e a barreira de publicação/cohort do relatório.
+Somente esse campo é permitido para `waves`; exige a mesma identidade da wave,
+com até 8192 caracteres por trecho e lookahead, sem trazer o ORM inteiro.
+Continua explicitamente `CURRENT_OPERATIONAL_TEXT`/`CURRENT_CHUNK_ONLY`:
+cada trecho é uma observação atual datada, **não um arquivo imutável montado
+por concatenação**. Não apresentar essas leituras como exportação congelada.
+PK/limite de saída não são prova de custo constante para todo TOAST/offset;
+artefatos completos e seus limites/retomada continuam no gate de exportações.
+
+O navegador oferece a prévia/ação na aba `Texto da wave`, sem buscar ao abrir
+ou selecionar. O clique solicita um trecho; mantém uma página e backtrail
+limitados, escapa conteúdo e confere wave/tipo/ID/campo da resposta. Fechamento,
+colapso, troca e substituição cancelam leituras e ignoram respostas atrasadas.
+O download JSON inicial permanece explicitamente parcial. A pequena tabela
+do motivo usa layout compacto, inclusive contra o `display:block` global de
+tabelas mobile; históricos largos continuam com seu próprio scroll horizontal.
+
+Provas locais (conjuntos sobrepostos; não somar):
+
+- Metadados/trechos, estado original preservado, escopo, campos, prazo e auth:
+  **36 aprovados, 2 ignorados/40,16s**,
+  `/tmp/raijin-wave-metadata-text-final.xml`. EXPLAIN real usa PKs naturais com
+  mais 10000 waves/2000 sources, sem Seq Scan/Sort/Aggregate ou plano forçado.
+  SQLite ignora esse EXPLAIN PostgreSQL; PostgreSQL ignora a corrupção VARCHAR
+  exclusiva do SQLite porque a rejeita já na gravação. Não são lacunas de auth.
+- Compositor completo contra DTO legado, incluindo motivo longo, reaprovação
+  e demais campos inalterados: **6 aprovados/159,29s**,
+  `/tmp/raijin-wave-text-full-compositor.xml`, nos dois bancos.
+- Regressão dos relatórios com evidência Batch importada, mais de dez tentativas
+  e histórico longo de tarefas: **8 aprovados/264,58s**,
+  `/tmp/raijin-wave-metadata-history-diagnostic-regression.xml`. Preserva totais,
+  polling fora da primeira página e diagnósticos antigos sem fold operacional.
+- Chromium final: **56 aprovados/57,91s**,
+  `/tmp/raijin-wave-metadata-ux-frozen.xml`; inclui relatórios/históricos correntes
+  e preservados, controles de texto, identidade, cancelamento, idiomas e tema
+  desktop/mobile. Capturas locais inspecionadas, não aceite integral de UX/VM.
+
+Não registra/promove `wave-report`, não altera execução, schema, pausas ou
+política de restore. Comparação/publicação corrente integral, limites dos Texts
+da amostra de falhas, artefatos gerados, demais consumidores e F5 seguem abertos.

@@ -18044,7 +18044,11 @@ def _calculate_wave_report(wave_id: int, session: Session) -> dict:
     or pagination flag can never become the source of recovery evidence.
     """
     projection = console_read_panels.current(session)
-    wave = wave_or_404(session, wave_id)
+    if projection is None:
+        wave = wave_or_404(session, wave_id)
+    else:
+        from app.console_wave_report_metadata import wave as report_wave_metadata
+        wave = report_wave_metadata(projection, wave_id)
     snapshot = None if projection is not None else session.get(WaveRecoverySnapshot, wave_id)
     if snapshot:
         report = json.loads(snapshot.report_json)
@@ -18336,6 +18340,8 @@ def _calculate_wave_report(wave_id: int, session: Session) -> dict:
                 WAVE_REPORT_ATTEMPT_PAGE_SIZE if kind == 'restore_attempts' else report_records.PAGE_SIZE,
             text_previews={str(item.id): item.report_text_lengths
             for item in body['items'] if item.report_text_lengths}) for kind, body in history_pages.items()}
+        if wave.report_text_previews:
+            details['waves'] = dict(next=None, limit=1, text_previews={str(wave_id): wave.report_text_previews})
         if latest_poll and latest_poll.report_text_lengths:
             # The latest poll can be older than the visible task page.
             details['tasks']['text_previews'][str(latest_poll.id)] = latest_poll.report_text_lengths

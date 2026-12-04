@@ -142,7 +142,7 @@ def test_tab_change_aborts_and_ignores_old_collection_response(page):
 def test_text_outside_visible_task_page_is_explicit_current_bounded_and_not_html(page):
     page.evaluate('''() => {api=async (path,options)=>{calls.push({path,signal:options.signal});
       const offset=Number(new URL(path,'http://test').searchParams.get('offset'));
-      return {offset,text:offset?'last chunk':'<img id="unsafe-text" src=x>',next_offset:offset?null:8192,
+      return {wave_id:64,entity_type:'tasks',entity_id:90,field:'error',offset,text:offset?'last chunk':'<img id="unsafe-text" src=x>',next_offset:offset?null:8192,
         reference:'CURRENT_OPERATIONAL_TEXT',consistency:'CURRENT_CHUNK_ONLY',observed_at:'2026-12-03T12:00:00Z'}}}''')
     page.get_by_role('button', name='Texto completo: #90 · error', exact=True).click()
     page.wait_for_function("document.querySelector('.wave-report-text-chunk pre')!==null")
@@ -154,6 +154,60 @@ def test_text_outside_visible_task_page_is_explicit_current_bounded_and_not_html
     assert page.locator('.wave-report-text-chunk pre').count() == 1
     assert page.evaluate("calls[1].path.endsWith('offset=8192&limit=8192')")
     assert page.locator('#totals').inner_text() == '63 falhas'
+
+
+def wave_text_fixture(page):
+    page.evaluate('''() => {
+      document.querySelector('.wave-report-history-pages').remove(); calls=[];
+      data={wave_id:64,restore_reapproval:{required:true,reason:'<img id="unsafe-wave-preview" src=x>prévia'},
+        history_pages:{waves:{limit:1,next:null,text_previews:{64:{restore_reapproval_reason:{truncated:true,preview_chars:2048}}}}}};
+      api=async (path,options)=>{calls.push({path,signal:options.signal});
+        const offset=Number(new URL(path,'http://test').searchParams.get('offset'));
+        return {wave_id:64,entity_type:'waves',entity_id:64,field:'restore_reapproval_reason',offset,
+          text:offset?'final do motivo':'<img id="unsafe-wave-text" src=x>motivo atual',next_offset:offset?null:8192,
+          reference:'CURRENT_OPERATIONAL_TEXT',consistency:'CURRENT_CHUNK_ONLY',observed_at:'2026-12-04T03:00:00Z'}};
+      RaijinWaveReportHistoryPages.attach(data);
+    }''')
+    page.locator('.wave-report-history-pages > summary').click()
+
+
+def test_wave_only_text_preview_has_explicit_chunks_no_history_fetch_and_partial_download_label(page):
+    wave_text_fixture(page)
+    assert page.evaluate('calls.length') == 0
+    assert page.get_by_role('button', name='Texto da wave', exact=True).is_visible()
+    assert 'Prévia' in page.locator('.wave-report-history-viewport').inner_text()
+    assert page.locator('#unsafe-wave-preview').count() == 0
+    assert 'páginas iniciais' in page.locator('a[download="wave-64-report.json"]').inner_text()
+    assert page.get_by_role('button', name='Próxima página', exact=True).is_disabled()
+    page.get_by_role('button', name='Texto completo: #64 · restore_reapproval_reason', exact=True).click()
+    page.locator('.wave-report-text-chunk pre').wait_for()
+    assert page.locator('#unsafe-wave-text').count() == 0
+    assert 'não um arquivo imutável' in page.locator('.wave-report-text-chunk').inner_text()
+    assert page.evaluate('calls[0].path') == '/api/waves/64/report/text/waves/64/restore_reapproval_reason?offset=0&limit=8192'
+    page.get_by_role('button', name='Próximo trecho', exact=True).click()
+    page.wait_for_function("document.querySelector('.wave-report-text-chunk pre').textContent==='final do motivo'")
+    assert page.locator('.wave-report-text-chunk pre').count() == 1 and page.evaluate('calls.length') == 2
+    assert page.get_by_role('button', name='Próximo trecho', exact=True).count() == 0
+
+
+@pytest.mark.parametrize('field,value', [('wave_id', 65), ('entity_type', 'tasks'), ('entity_id', 65), ('field', 'error')])
+def test_wave_text_other_identity_is_not_rendered_as_the_selected_reason(page, field, value):
+    wave_text_fixture(page)
+    page.evaluate('''([field,value]) => {const original=api;api=async (...args)=>({...await original(...args),[field]:value})}''', [field, value])
+    page.get_by_role('button', name='Texto completo: #64 · restore_reapproval_reason', exact=True).click()
+    page.wait_for_function("document.querySelector('.wave-report-history-pages [role=status]').textContent.includes('Trecho inválido')")
+    assert page.locator('.wave-report-text-chunk pre').count() == 0
+    assert 'prévia' in page.locator('.wave-report-history-viewport').inner_text()
+
+
+def test_wave_text_close_aborts_and_ignores_late_current_chunk(page):
+    wave_text_fixture(page)
+    page.evaluate('''() => {api=(path,options)=>new Promise(resolve=>{window.finish=resolve;window.signal=options.signal})}''')
+    page.get_by_role('button', name='Texto completo: #64 · restore_reapproval_reason', exact=True).click()
+    page.locator('#wave-report-modal').evaluate("node=>node.classList.add('hidden')")
+    page.wait_for_function('signal.aborted')
+    page.evaluate("finish({text:'late other reason'})")
+    assert page.locator('.wave-report-text-chunk pre').count() == 0
 
 
 def test_close_aborts_read_and_late_response_cannot_change_another_report(page):
@@ -215,6 +269,33 @@ def apply_theme(page, width, height):
       header.innerHTML='<h2>Relatório da onda #64</h2><button class="secondary modal-close">Fechar</button>';
       panel.append(header,content);modal.append(panel);
     }''')
+
+
+@pytest.mark.parametrize('width,height,name', [(1460, 960, 'desktop'), (390, 844, 'mobile')])
+def test_wave_reason_preview_and_current_text_fit_the_real_report_modal(page, width, height, name):
+    apply_theme(page, width, height)
+    wave_text_fixture(page)
+    page.get_by_role('button', name='Texto completo: #64 · restore_reapproval_reason', exact=True).click()
+    page.locator('.wave-report-text-chunk pre').wait_for()
+    assert page.locator('.wave-report-history-viewport').evaluate('node=>node.scrollWidth<=node.clientWidth+1')
+    assert page.locator('.wave-report-history-viewport table').evaluate("node=>getComputedStyle(node).display==='table' && node.scrollWidth<=node.clientWidth+1")
+    content = page.locator('#wave-report-content').bounding_box()
+    for node in page.locator('.wave-report-history-pages button').all():
+        if node.evaluate("node=>!!node.closest('table')"): continue
+        box = node.bounding_box()
+        assert box is not None and content['x']-1 <= box['x'] and box['x']+box['width'] <= content['x']+content['width']+1
+    page.screenshot(path=f'/tmp/raijin-wave-reason-{name}.png')
+    assert page.evaluate('calls.length') == 1
+
+
+def test_wave_reason_controls_are_localized_without_initial_detail_reads(page):
+    page.evaluate("window.raijinLocale=()=> 'en-US'")
+    page.add_script_tag(content=Path('app/static/wave-report-history-pages.js').read_text())
+    wave_text_fixture(page)
+    assert page.get_by_role('button', name='Wave text', exact=True).is_visible()
+    assert page.get_by_role('button', name='Full text: #64 · restore_reapproval_reason', exact=True).is_visible()
+    assert 'initial pages' in page.locator('a[download="wave-64-report.json"]').inner_text()
+    assert page.evaluate('calls.length') == 0
 
 
 @pytest.mark.parametrize('width,height,name', [(1460, 960, 'desktop'), (390, 844, 'mobile')])

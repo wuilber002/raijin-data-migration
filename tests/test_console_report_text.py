@@ -71,15 +71,55 @@ def test_text_owner_publication_and_allowlist_are_enforced(model):
     assert error.value.status_code == 503
 
 
+def test_reapproval_reason_reads_current_unicode_chunks_without_full_wave_or_source(model):
+    original = '😀'*10000+'end'
+    with model.engine.begin() as connection:
+        connection.execute(update(main.Wave).where(main.Wave.id == 1).values(restore_reapproval_reason=original))
+    statements, chunks, offset = [], [], 0
+    with model.engine.begin() as connection:
+        if connection.dialect.name == 'postgresql': connection.execute(text('SET TRANSACTION READ ONLY'))
+        def record(_c, _cu, sql, *_a): statements.append(' '.join(sql.lower().split()))
+        event.listen(connection, 'before_cursor_execute', record)
+        try:
+            with Session(bind=connection) as session:
+                while offset is not None:
+                    body = main.wave_report_text_chunk(1, 'waves', 1, 'restore_reapproval_reason',
+                        offset=offset, limit=8192, session=session)
+                    assert body['entity_type'] == 'waves' and body['entity_id'] == body['wave_id'] == 1
+                    assert body['reference'] == 'CURRENT_OPERATIONAL_TEXT' and len(body['text']) <= 8192
+                    chunks.append(body['text']); offset = body['next_offset']
+        finally: event.remove(connection, 'before_cursor_execute', record)
+    assert ''.join(chunks) == original and len(chunks) == 2
+    assert not any(token in sql for sql in statements for token in
+        ('length(', 'count(', 'sum(', ' from sources ', 'waves.status', 'waves.name', 'waves.restore_tier'))
+    reason_reads = [sql for sql in statements if 'substr(waves.restore_reapproval_reason,' in sql]
+    assert len(reason_reads) == 2 and all('where waves.id =' in sql for sql in reason_reads)
+
+
+def test_wave_text_rejects_other_wave_id_non_allowlisted_fields_and_missing_publication(model):
+    with Session(model.engine) as session:
+        with pytest.raises(HTTPException) as error:
+            main.wave_report_text_chunk(1, 'waves', 2, 'restore_reapproval_reason', offset=0, limit=10, session=session)
+        assert error.value.status_code == 404
+        with pytest.raises(HTTPException) as error:
+            main.wave_report_text_chunk(1, 'waves', 1, 'status', offset=0, limit=10, session=session)
+        assert error.value.status_code == 400
+    with model.engine.begin() as connection: connection.execute(delete(rm.routes))
+    with Session(model.engine) as session, pytest.raises(HTTPException) as error:
+        main.wave_report_text_chunk(1, 'waves', 1, 'restore_reapproval_reason', offset=0, limit=10, session=session)
+    assert error.value.status_code == 503
+
+
 @pytest.mark.parametrize('options', [dict(offset=-1), dict(offset=True), dict(limit=0), dict(limit=8193),
-    dict(identity=0), dict(kind='runtime_settings'), dict(field='password')])
+    dict(identity=0), dict(kind='runtime_settings'), dict(field='password'), dict(kind='waves', field='status')])
 def test_invalid_details_fail_before_database_access(options):
     values = dict(wave=1, kind='tasks', identity=1, field='error', offset=0, limit=25) | options
     with pytest.raises(ValueError): details.chunk(None, **values)
 
 
-def test_text_route_requires_viewer_authentication(monkeypatch):
-    path = '/api/waves/1/report/text/tasks/20/error'
+@pytest.mark.parametrize('path', ['/api/waves/1/report/text/tasks/20/error',
+    '/api/waves/1/report/text/waves/1/restore_reapproval_reason'])
+def test_text_route_requires_viewer_authentication(monkeypatch, path):
     assert main.auth_route_requirement(path, 'GET') == ConsoleRole.VIEWER
     monkeypatch.setattr(main, 'web_auth_settings', load_web_auth_settings({'RAIJIN_WEB_AUTH_MODE': 'local',
         'RAIJIN_WEB_BIND_HOST': '127.0.0.1', 'RAIJIN_WEB_AUTH_BOOTSTRAP_REQUIRED': 'false'}))

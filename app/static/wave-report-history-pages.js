@@ -3,7 +3,8 @@
   'use strict';
   const t = (pt, en) => window.raijinLocale?.() === 'en-US' ? en : pt;
   const names = {tasks: t('Tarefas', 'Tasks'), restore_attempts: t('Tentativas de restore', 'Restore attempts'),
-    transfer_lane_segments: t('Intervalos da transferência', 'Transfer intervals'), transfer_dispatch_batches: t('Lotes de despacho', 'Dispatch batches')};
+    transfer_lane_segments: t('Intervalos da transferência', 'Transfer intervals'), transfer_dispatch_batches: t('Lotes de despacho', 'Dispatch batches'),
+    waves: t('Texto da wave', 'Wave text')};
   const columns = {
     tasks: ['id', 'kind', 'state', 'attempts', 'error'],
     restore_attempts: ['id', 'job_id', 'aws_region', 'job_status', 'expected_objects', 'succeeded_objects',
@@ -12,7 +13,8 @@
     transfer_lane_segments: ['id', 'worker_slot', 'started_at', 'completed_at', 'bytes_transferred',
       'object_count', 'entry_reason', 'exit_reason', 'nearest_expiry_at'],
     transfer_dispatch_batches: ['id', 'state', 'priority_band', 'priority_score', 'object_limit', 'byte_limit',
-      'object_count', 'bytes_planned', 'worker_target', 'reason', 'preempted_batch_id', 'started_at', 'completed_at']};
+      'object_count', 'bytes_planned', 'worker_target', 'reason', 'preempted_batch_id', 'started_at', 'completed_at'],
+    waves: ['id', 'restore_reapproval_reason']};
   const labels = {id: 'ID', kind: t('Tipo', 'Kind'), state: t('Estado', 'State'), attempts: t('Tentativas', 'Attempts'),
     error: t('Erro', 'Error'), job_id: 'Batch job', aws_region: t('Região', 'Region'), job_status: t('Estado Batch', 'Batch state'),
     expected_objects: t('Objetos esperados', 'Expected objects'), succeeded_objects: t('Aceitos', 'Accepted'), failed_objects: t('Falhas', 'Failed'),
@@ -23,7 +25,8 @@
     object_count: t('Objetos', 'Objects'), entry_reason: t('Motivo de entrada', 'Entry reason'), exit_reason: t('Motivo de saída', 'Exit reason'),
     nearest_expiry_at: t('Expiração mais próxima', 'Nearest expiry'), priority_band: t('Faixa', 'Band'), priority_score: t('Prioridade', 'Priority'),
     object_limit: t('Limite de objetos', 'Object limit'), byte_limit: t('Limite em bytes', 'Byte limit'), bytes_planned: t('Bytes planejados', 'Planned bytes'),
-    worker_target: t('Meta de Raijus', 'Target Raijus'), reason: t('Motivo', 'Reason'), preempted_batch_id: t('Lote anterior', 'Previous batch')};
+    worker_target: t('Meta de Raijus', 'Target Raijus'), reason: t('Motivo', 'Reason'), preempted_batch_id: t('Lote anterior', 'Previous batch'),
+    restore_reapproval_reason: t('Motivo de reaprovação do restore', 'Restore reapproval reason')};
   function attach(data) {
     if (!data?.history_pages || !Number.isSafeInteger(data.wave_id)) return;
     const content = document.querySelector('#wave-report-content'), modal = document.querySelector('#wave-report-modal');
@@ -39,10 +42,12 @@
         completion_report_list_requests: item.request_metrics?.completion_report_list_requests,
         completion_report_get_requests: item.request_metrics?.completion_report_get_requests})),
       transfer_lane_segments: [...(data.continuous_lane?.segments || [])].reverse(),
-      transfer_dispatch_batches: [...(data.continuous_lane?.dispatch_batches || [])].reverse()};
+      transfer_dispatch_batches: [...(data.continuous_lane?.dispatch_batches || [])].reverse(),
+      waves: [{id: data.wave_id, restore_reapproval_reason: data.restore_reapproval?.reason}]};
     for (const kind of Object.keys(names)) {
       const info = data.history_pages[kind], items = originals[kind];
       if (!info || !Number.isInteger(info.limit) || info.limit < 1 || info.limit > 100 || items.length > info.limit) continue;
+      if (kind === 'waves' && (info.next !== null || info.limit !== 1)) continue;
       const first = {items: items.map(item => ({...item, report_text_lengths: info.text_previews?.[item.id] || {}})),
         after: null, next: info.next, number: 1};
       states[kind] = {first, current: first, history: [], changed: false, limit: info.limit, previews: info.text_previews || {}};
@@ -118,8 +123,13 @@
       status.textContent = `${names[selected]} · ${t('Página', 'Page')} ${current.number} · ${current.items.length} ${t('registro(s).', 'record(s).')}` +
         (current.next ? '' : t(' Última página.', ' Last page.'));
       const table = document.createElement('table'), head = table.createTHead().insertRow(), body = table.createTBody();
-      table.style.minWidth = selected === 'tasks' ? '720px' : '1100px';
-      for (const field of columns[selected]) { const cell = document.createElement('th'); cell.textContent = labels[field] || field; head.append(cell); }
+      table.style.minWidth = selected === 'waves' ? '0' : selected === 'tasks' ? '720px' : '1100px';
+      if (selected === 'waves') { table.style.display = 'table'; table.style.width = '100%'; table.style.tableLayout = 'fixed'; }
+      for (const field of columns[selected]) {
+        const cell = document.createElement('th'); cell.textContent = labels[field] || field;
+        if (selected === 'waves') { cell.style.whiteSpace = 'normal'; cell.style.overflowWrap = 'anywhere'; if (field === 'id') cell.style.width = '4rem'; }
+        head.append(cell);
+      }
       for (const item of current.items) {
         const row = body.insertRow();
         for (const field of columns[selected]) {
@@ -172,6 +182,7 @@
       const current = textState;
       request(`/api/waves/${wave}/report/text/${current.kind}/${current.id}/${current.field}?`+new URLSearchParams({offset, limit: 8192}), result => {
         if (result.reference !== 'CURRENT_OPERATIONAL_TEXT' || result.consistency !== 'CURRENT_CHUNK_ONLY' ||
+            result.wave_id !== wave || result.entity_type !== current.kind || result.entity_id !== current.id || result.field !== current.field ||
             result.offset !== offset || (result.text !== null && typeof result.text !== 'string') ||
             (typeof result.text === 'string' && Array.from(result.text).length > 8192) ||
             (result.next_offset !== null && (!Number.isSafeInteger(result.next_offset) || result.next_offset <= offset))) throw Error(t('Trecho inválido.', 'Invalid text chunk.'));

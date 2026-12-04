@@ -3451,3 +3451,41 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   corrente incluem comparação integral/publicação e verificação dos limites
   dos campos textuais da wave/amostra de falhas; não assumir que LIMIT de IDs
   limita o tamanho de Texts. F4/F5 e automação permanecem no estado anterior.
+
+### Continuação F4 — metadados limitados da wave e acesso ao motivo completo
+
+- `console_wave_report_metadata` seleciona escalares explícitos por PK e apenas
+  a data de discovery da source; retira o ORM Wave/Source do compositor corrente.
+  Confere namespace/cohort/prazo. Não carrega completion_estimate_json nem Texts
+  completos como efeito lateral de uma relação. Não é um produtor de GET.
+- Motivo da reaprovação: prévia 2048 + lookahead, sem length integral nem tamanho
+  total inventado. Metadado `history_pages.waves` de um registro indica
+  `{truncated:true,preview_chars:2048}` e oferece trechos atuais explícitos de
+  até 8192. Campo original e serializador operacional/legado permanecem completos.
+  VARCHAR malformado falha fechado; não é corte silencioso de outros metadados.
+- Texto completo reutiliza a rota VIEWER/barreira de publicação/cohort, com
+  allowlist de um campo e identidade da mesma wave. Não enumera waves nem as
+  inclui na captura de históricos. Texto por trecho segue atual, não exportação
+  imutável: PK/limite de resposta não comprovam custo constante de todo offset
+  de Text. Jobs/artefatos completos continuam requisito distinto, ainda aberto.
+- UX sem fetch inicial; leitura explícita datada, identificação de prévia/JSON
+  parcial, cancelamento/late response, validação de identidade e HTML escapado.
+  Inspeção das capturas desktop/mobile levou a corrigir o estilo global de tabela
+  mobile para não recortar o botão do motivo. Outros históricos mantêm scroll.
+- Metadados/trechos/escopo/prazo/auth e plano PostgreSQL natural com mais 10000
+  waves/2000 sources: **36 aprovados, 2 ignorados/40,16s**,
+  `/tmp/raijin-wave-metadata-text-final.xml`. Provas particulares de PG/SQLite
+  só são atribuídas ao banco aplicável. Composição corrente completa, motivo
+  longo e comparação legada: **6 aprovados/159,29s**,
+  `/tmp/raijin-wave-text-full-compositor.xml`.
+- Regressão com Batch importado, mais de dez tentativas e cauda longa de tarefas:
+  **8 aprovados/264,58s**,
+  `/tmp/raijin-wave-metadata-history-diagnostic-regression.xml`. Sem fold legado
+  na composição, preservando totais e polling fora da primeira página.
+- Chromium congelado: **56 aprovados/57,91s**,
+  `/tmp/raijin-wave-metadata-ux-frozen.xml`. Capturas locais inspecionadas, não
+  aceite F5; resultados sobrepostos, não somar. Schema 59, só feature.
+- Não registra/promove a família nem altera processamento. Próxima unidade:
+  limitar os Texts da amostra de falhas mantendo evidência e acesso completos,
+  fechar comparação/publicação do relatório corrente e depois os consumidores
+  restantes da auditoria F4. Main/VM/cloud e automação permanecem inalterados.

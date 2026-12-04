@@ -223,6 +223,42 @@ def test_retry_hint_advances_only_after_root_applies_pending_task_change(prepare
     assert hint() is False
 
 
+def test_private_report_wave_text_is_explicit_preview_with_full_detail_without_loading_source_blobs(prepared):
+    original = 'motivo 😀 ' * 10000
+    with prepared.begin() as connection:
+        connection.execute(update(main.Wave).where(main.Wave.id == 1).values(
+            batch_job_id='existing-batch', restore_reapproval_required=True, restore_reapproval_reason=original))
+        connection.execute(update(main.TransferQueueItem).where(main.TransferQueueItem.id == 1)
+            .values(state='REAPPROVAL_REQUIRED'))
+        connection.execute(update(main.Source).where(main.Source.id == 1)
+            .values(completion_estimate_json='ignored-source-text'*10000))
+    settle(prepared)
+    with Session(prepared) as session:
+        expected = main.wave_report(1, session)
+    statements = []
+    with prepared.begin() as connection:
+        def record(_c, _cu, sql, *_a): statements.append(' '.join(sql.lower().split()))
+        event.listen(connection, 'before_cursor_execute', record)
+        try:
+            with panels.building(connection, rm.state(connection)['tenant_id']) as view:
+                actual = main.wave_report(1, view.session)
+        finally: event.remove(connection, 'before_cursor_execute', record)
+    assert len(expected['restore_reapproval']['reason']) == len(original)
+    assert actual['restore_reapproval']['reason'] == original[:2048]
+    pages = actual.pop('history_pages')
+    assert pages.pop('waves') == dict(next=None, limit=1,
+        text_previews={'1': {'restore_reapproval_reason': dict(truncated=True, preview_chars=2048)}})
+    assert all(info['next'] is None and info['text_previews'] == {} for info in pages.values())
+    assert actual.pop('object_sample')['total'] == expected['objects']
+    expected['restore_reapproval']['reason'] = expected['restore_diagnosis']['reasons'][0]['message'] = original[:2048]
+    assert normalized(actual) == normalized(expected)
+    assert not any('completion_estimate_json' in sql or 'length(' in sql or 'waves.name' in sql for sql in statements)
+    wave_reads = [sql for sql in statements if ' from waves ' in sql]
+    assert len(wave_reads) == 1 and 'substr(waves.restore_reapproval_reason,' in wave_reads[0]
+    with prepared.connect() as connection:
+        assert connection.scalar(select(main.Wave.restore_reapproval_reason).where(main.Wave.id == 1)) == original
+
+
 def test_header_seeks_numeric_ranges_without_materializing_attempt_dimensions_or_caches(prepared, monkeypatch):
     with prepared.begin() as connection:
         tenant = rm.state(connection)['tenant_id']
