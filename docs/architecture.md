@@ -130,7 +130,7 @@ concluído nem ativar carga na VM automaticamente. Ver
 [matriz, desenho e runbook](console-persisted-read-models.md).
 
 Atualização de desenvolvimento em 04/12/2026: a feature
-`feature/console-persisted-read-models` chegou ao schema 74, sem promoção à
+`feature/console-persisted-read-models` chegou ao schema 75, sem promoção à
 main ou à VM. A fundação já inclui reconstrução paralela, provas duráveis e
 troca de geração; custos e relatórios de wave têm produtores e leitores
 dedicados opt-in. O pai assinado de relatório CURRENT/SAVED publica evidência
@@ -182,6 +182,14 @@ Leituras são limitadas a 121 pontos e partes de texto, com referências verific
 contra o contexto congelado, sem reparação/consulta operacional. O produtor v4
 para em COMPLETION_DOCUMENT, ainda BUILDING; a estatística final pública da
 source não foi declarada migrada por essa fundação.
+
+O contador de recuperação agora tem índice esparso e contadores compensáveis
+por owner direto do Event, antes da inferência de source pela wave. Namespaces
+existentes exigem preparação explícita de replay finito com recibos por ID;
+namespace novo só recebe certificado vazio na ativação explícita. Não espera
+a inbox global esvaziar. O produtor privado v5 congela o valor no mesmo ponto
+da configuração e geometria; ausência/incompatibilidade não vira zero. Ainda
+faltam documento completo, driver/gates e integração dos leitores públicos.
 
 ## Manutenção persistente e atualização segura (protocolo 1)
 

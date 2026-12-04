@@ -17,9 +17,10 @@ from app import console_completion_queue_links as queue_links
 from app import console_source_series as series
 from app import console_completion_batch_stats as batch_stats
 from app import console_source_completion_curve as curve
+from app import console_completion_events as completion_events
 
 VERSION = 2
-JOB_VERSION = 4  # Numeric child tables keep their independently valid v2 protocol.
+JOB_VERSION = 5  # Numeric child tables keep their independently valid v2 protocol.
 MAX_SUMMARY = 8192
 PHASES = ('CAPTURE_GEOMETRY', 'CAPTURE_SOURCE', 'OBJECTS', 'WAVES',
     'RESTORE_EXPECTED', 'RESTORE_ACTUAL', 'LANE_INTERVALS', 'LANE_DEPENDENCIES',
@@ -27,7 +28,7 @@ PHASES = ('CAPTURE_GEOMETRY', 'CAPTURE_SOURCE', 'OBJECTS', 'WAVES',
     'COMPLETION_DOCUMENT')
 COUNTERS = ('current_objects', 'current_bytes', 'accepted_objects', 'verified_objects',
     'transferred_objects', 'historical_objects', 'waves', 'lane_segments', 'empty_lane_segments',
-    'segment_bytes', 'lane_gaps', 'queue_items', 'items_with_retry')
+    'segment_bytes', 'lane_gaps', 'queue_items', 'items_with_retry', 'lease_recovery_events')
 IDLE = ('initial_restore_wait_seconds', 'awaiting_restore_seconds', 'dispatch_or_lease_seconds',
     'worker_unavailable_seconds', 'throttle_retry_seconds', 'capacity_limited_seconds', 'unknown_seconds')
 metadata = MetaData()
@@ -195,9 +196,11 @@ def begin(connection, current, source_id):
             raise rm.ProjectionUnavailable('Conclusão exige cobertura das dependências estrangeiras das waves.')
         if not queue_links.ready(connection, current):
             raise rm.ProjectionUnavailable('Conclusão aguarda cobertura dos vínculos reversos da fila.')
+        recoveries = completion_events.total(connection,current,source_id)
         context = contexts.begin(connection, current, source_id)
         queue_links.bind(connection, current, context)
         summary = dict.fromkeys(COUNTERS, 0)
+        summary['lease_recovery_events'] = recoveries
         summary.update(restore_expected=windows.empty(), restore_actual=windows.empty(), transfer_actual=windows.empty())
         summary['idle'] = dict.fromkeys(IDLE, 0)
         summary['batch_stats'] = batch_stats.empty()
@@ -555,7 +558,7 @@ def abort(connection, current, generation):
         context = contexts._get(connection, current, generation)
         job = connection.execute(select(jobs.c.protocol, jobs.c.root_generation, jobs.c.source_id, jobs.c.state)
             .where(*_key(jobs, current, generation))).mappings().first()
-        if (not job or job['protocol'] not in {1, VERSION, 3, JOB_VERSION} or job['root_generation'] != current['generation']
+        if (not job or job['protocol'] not in {1, VERSION, 3, 4, JOB_VERSION} or job['root_generation'] != current['generation']
                 or job['source_id'] != context['source_id'] or job['state'] not in {'BUILDING', 'ABORTED'}):
             raise rm.ProjectionUnavailable('Produtor futuro/incompatível preservado; cancelamento recusado.')
         if job['state'] == 'ABORTED': return

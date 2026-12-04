@@ -5737,3 +5737,98 @@ A curva é uma construção privada validada, não aceite visual nem conclusão 
 documento/família pública. Próxima dependência: recuperação de leases por owner
 direto e congelado do Event, sem inferir source da wave nem preencher ausência
 de cobertura com zero.
+
+### Recuperações com owner direto — schema 75, produtor privado v5
+
+`console_completion_events` acrescenta índice esparso, contador positivo por
+source e controle de replay por namespace. O pacote pequeno captura `kind` e
+`source_id` **originais**, no mesmo SELECT dos demais campos do Event e antes
+de preencher `payload.s` pela wave. `source_id=NULL` é evidência válida de que
+o evento não pertence diretamente a nenhuma source. Não substituir por `s`
+inferido, nem copiar mensagem/configuração/credencial para este índice.
+
+Só `CONTINUOUS_TRANSFER_LEASES_RECOVERED` contribui; não há janela de 24h/15min.
+Contagem segue a evidência retida, como o SQL legado: troca de kind/owner e
+exclusão compensam o valor. Repetição não duplica, e owner NULL não conta para
+a source da wave. Atualização de índice, contador e recibos pertence ao flush
+Root atômico. O índice guarda apenas recuperações e entradas incompatíveis,
+com busca parcial de incompatibilidade e busca por source. Contadores vazios
+são removidos; zero só é válido com cobertura e ausência de eventos indexados
+daquela source. Contador ausente com índice presente é indisponível, não zero.
+
+Instalação/migração não contam eventos, não criam intenção nem iniciam replay.
+Na ativação explícita de namespace realmente vazio, `prepare_empty` certifica
+esse ponto vazio, bloqueado para leitura até a baseline. Namespace existente
+exige comando local explícito, **não executar automaticamente na VM**:
+
+```sh
+PYTHONPATH=. python3 scripts/console-read-models.py prepare-completion-events --confirm
+```
+
+O comando admite manutenção, recusa reconstrução concorrente e fixa um teto de
+IDs da ledger aplicada. Root paga páginas por PK, enfileira os IDs exatos e
+aguarda seus recibos (inclusive exclusão), não o esvaziamento da inbox. Mudança
+posterior até do mesmo ID não reabre cobertura já concluída. Inserções novas,
+inclusive abaixo do cursor, são mantidas normalmente pelo flush. Nenhum leitor
+inicia/repara essa preparação. Um orçamento de uma entidade tem turno reservado
+`version % 512 == 256`, sem gastar simultaneamente a unidade na inbox ocupada.
+
+Dados auxiliares futuros/corrompidos são preservados. Protocolo/contador inválido
+que impede delta seguro coloca este modelo auxiliar em quarentena do namespace,
+sem busy loop e sem bloquear aplicação de outras famílias no Root. Não há reset
+silencioso de contador; revisão/reconstrução explícita é necessária. Pacotes
+inválidos conhecidos deixam índice incompatível e podem ser substituídos pela
+aplicação normal de metadados válidos. Diagnóstico e leituras são limitados,
+sem COUNT/SUM/histórico operacional.
+
+O pai sobe para v5, sem reinterpretar v4 nem trabalhos antigos; cancelamento
+privado conhecido continua possível. `lease_recovery_events` é lido **antes de
+abrir o contexto**, com cobertura comprovada, e persistido no summary na mesma
+transação Root do ponto escalar/geométrico. Novos eventos posteriores não mudam
+esse valor. A fronteira continua COMPLETION_DOCUMENT/BUILDING, sem documento
+final/família pública promovida. GC27 cobre as três tabelas e traduz somente
+GC26 ativo conhecido. Textos canônicos e domínio permanecem fora dessa coleta.
+
+Evidência inicial SQLite **56 aprovados, 1 ignorado/37,61s**,
+`.worktrees/test-env/completion-events-sqlite-first.xml` (inclui pai, antes dos
+casos adicionais e do guard de contador ausente). Primeira coleta conjunta
+**36 aprovados, 2 falhas/276,83s**, `.worktrees/test-env/completion-events-postgres-first.xml`:
+fixture de upgrade chamava `begin` sem orçamento Root admitido. A fixture foi
+corrigida, sem afrouxar a barreira. Contrato corrigido SQLite **24 aprovados /
+33,49s**, `.worktrees/test-env/completion-events-corrected-sqlite.xml`, anterior
+à ampliação do guard de contador ausente/índice por source. Rodadas finais,
+migração/GC e regressão do pai/reconstrução ainda em execução; não somar casos.
+
+Progresso periódico registrado em 04/12/2026, 18:38 BRT: aproximadamente **80%**
+do escopo integral, estimativa ampla de **18–32 horas técnicas mais homologação**.
+Referência da tarefa: 177.755s; próximo resumo após 183.155s de trabalho acumulado.
+Não é prontidão de atualização nem revisão de escopo. Sem main/VM/cloud.
+
+Ampliação do contrato: **43 aprovados, 1 ignorado/258,53s**,
+`.worktrees/test-env/completion-events-corrected-contract-plans.xml`, antes do
+guard de contador ausente/índice por source. Depois desse guard, **52 aprovados,
+1 falha, 1 ignorado/213,66s**, `.worktrees/test-env/completion-events-final-source-presence-plans.xml`:
+o plano PG preferiu Seq Scan na busca sem ordenação `LIMIT 1` quando outro
+namespace tinha muitas linhas incompatíveis. Diagnóstico isolado confirmou a
+falha (**1 falha, 1 ignorado/3,40s**, `.worktrees/test-env/completion-events-plan-diagnostic.xml`).
+Corrigida a busca de incompatibilidade para seek ordenado e constantes literais
+de protocolo/zero, sem forçar índice. Diagnóstico corrigido **1 aprovado,
+1 ignorado/2,63s**, `.worktrees/test-env/completion-events-ordered-plan-diagnostic.xml`.
+Nova rodada inclui o plano preparado genérico; migração/GC e pai/reconstrução
+ainda em andamento. Os ignorados são EXPLAIN específico PG no SQLite. Não
+somar coletas nem tratar os resultados anteriores como validação dessa correção.
+
+Validação terminal do checkpoint schema75/GC27/pai v5:
+
+- Contrato final, Root, plano natural/preparado genérico, CLI e GC preenchido:
+  **57 aprovados, 1 ignorado/270,37s**,
+  `.worktrees/test-env/completion-events-final-ordered-generic-gc.xml`.
+- Migrações e limpeza integrais: **235 aprovados/990,12s**,
+  `.worktrees/test-env/completion-events-schema75-gc27-full.xml`.
+- Pai v5, Root, curva e reconstrução: **191 aprovados, 2 ignorados/874,00s**,
+  `.worktrees/test-env/completion-events-parent-v5-rebuild-regression.xml`.
+
+Ignorados são verificações EXPLAIN exclusivas do PostgreSQL na variante SQLite.
+Resultados são dos relatórios terminais, não apenas progresso de processo.
+Não somar com rodadas anteriores sobrepostas. Próximo passo: documento completo
+e suas provas/publicação; este checkpoint não ativa leitores nem encerra F4/F5.

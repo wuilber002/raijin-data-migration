@@ -4792,3 +4792,59 @@ Próxima integração obrigatória, sem atalhos no cutover:
   `.worktrees/test-env/completion-curve-real-root-isolated-final.xml`.
   Sem mudança do lock de produção, sem main/VM/cloud. Próxima dependência:
   contador de recuperação por Event.source_id direto, com cobertura explícita.
+
+### Continuação F4 — recuperação por Event.source_id direto
+
+- Schema75: três tabelas derivadas (índice esparso, contadores positivos por
+  source, replay). Apenas DDL/índices e tradução GC26→GC27 conhecido ativo;
+  nenhuma contagem/backfill/intenção/flag por instalação/GET. Ativação explícita
+  de namespace realmente vazio certifica vazio; baseline ainda bloqueia leitura.
+- Pacote Root guarda owner original antes do fallback `payload.s` pela wave.
+  NULL direto não pertence à source da wave. Apenas o kind exato de recuperação
+  contribui, sem janela temporal; atualização/owner/kind/exclusão compensam.
+  Índice/contador/recibos atômicos, sem duplicar repetição. Zero exige cobertura
+  e ausência no índice da source; contador ausente com índice não vira zero.
+- CLI `prepare-completion-events --confirm` fixa teto finito da ledger, sem
+  ampliar escopo. Páginas por PK, recibos exatos inclusive de exclusão, sem
+  esperar inbox global vazia. Root paga EOF e reserva turno de uma unidade
+  `%512=256`. Tráfego novo, inclusive ID baixo, mantém o ponto aplicado.
+- Incompatibilidade auxiliar não aborta outras famílias Root nem repara futuro:
+  quarentena explícita deste modelo, sem busy loop. Produtor privado v5 congela
+  `lease_recovery_events` antes do contexto, junto dos demais insumos na Root TX.
+  v1/v2/v3/v4 antigos não são reinterpretados; cancelamento conhecido permanece.
+  Fronteira ainda COMPLETION_DOCUMENT/BUILDING. Documento/driver/leitores/gates
+  e retenção seguem pendentes; automação executiva não iniciada.
+- Primeiro SQLite **56 aprovados, 1 ignorado/37,61s**,
+  `.worktrees/test-env/completion-events-sqlite-first.xml`, antes dos novos
+  guards/casos. Primeira coleta conjunta **36 aprovados, 2 falhas/276,83s**,
+  `.worktrees/test-env/completion-events-postgres-first.xml`: fixture de upgrade
+  sem orçamento Root admitido; corrigida a fixture, sem afrouxar barreira.
+  SQLite corrigido **24 aprovados/33,49s**,
+  `.worktrees/test-env/completion-events-corrected-sqlite.xml`, antes do guard
+  de contador ausente/índice por source. Demais rodadas em execução, não somar.
+- Resumo periódico de 04/12/2026 18:38 BRT: aproximadamente **80%** do escopo
+  integral; **18–32 horas técnicas mais homologação**, estimativa ampla.
+  Próximo após mais90min de trabalho: referência183.155s da tarefa. Sem main,
+  VM/cloud, sem promover resultados parciais nem encerrar F5.
+- Ampliação **43 aprovados, 1 ignorado/258,53s**,
+  `.worktrees/test-env/completion-events-corrected-contract-plans.xml`, antes
+  do guard de resumo ausente. Após o guard **52 aprovados, 1 falha, 1 ignorado /
+  213,66s**, `.worktrees/test-env/completion-events-final-source-presence-plans.xml`:
+  PG escolheu Seq Scan para `LIMIT1` sem ordem com muitas linhas incompatíveis
+  em outro namespace. Diagnóstico **1 falha, 1 ignorado/3,40s**,
+  `.worktrees/test-env/completion-events-plan-diagnostic.xml`, confirmou risco.
+  Busca ordenada/literais corrigidos, sem forçar índice; diagnóstico corrigido
+  **1 aprovado, 1 ignorado/2,63s**,
+  `.worktrees/test-env/completion-events-ordered-plan-diagnostic.xml`.
+  Validação final com plano genérico, migração/GC e pai/reconstrução em curso.
+  Não somar coletas; skip EXPLAIN PG na variante SQLite. Sem publicação ainda.
+- Validação terminal: contrato/Root/planos natural e genérico/CLI/GC preenchido
+  **57 aprovados, 1 ignorado/270,37s**,
+  `.worktrees/test-env/completion-events-final-ordered-generic-gc.xml`;
+  migrações/GC integrais **235 aprovados/990,12s**,
+  `.worktrees/test-env/completion-events-schema75-gc27-full.xml`;
+  pai v5/Root/curva/reconstrução **191 aprovados, 2 ignorados/874,00s**,
+  `.worktrees/test-env/completion-events-parent-v5-rebuild-regression.xml`.
+  Skips são EXPLAIN PG na variante SQLite; não somar com rodadas anteriores.
+  Documento completo/provas/publicação continuam próximos, sem leitores ativos,
+  aceite visual/operacional, alteração de main ou intervenção na VM.

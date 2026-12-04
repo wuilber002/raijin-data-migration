@@ -17,6 +17,8 @@ def model(context_model):
         builds.metadata.create_all(connection)
         builds.series.metadata.create_all(connection)
         builds.curve.metadata.create_all(connection)
+        builds.completion_events.metadata.create_all(connection)
+        builds.completion_events.request(connection,current,limit=1)
         mutate(connection, current, 'waves', 1, payload('waves', restore_tier='BULK',
             planned_restore_at=None, predicted_restore_complete_seconds=0))
         mutate(connection, current, 'waves', 2, payload('waves', restore_tier='STANDARD',
@@ -67,7 +69,7 @@ def test_same_point_fold_retains_large_bytes_independent_extrema_and_historical_
     expected = dict(current_objects=2, current_bytes=2**60+780, accepted_objects=1,
         verified_objects=1, transferred_objects=2, historical_objects=1, waves=2,
         lane_segments=2, empty_lane_segments=1, segment_bytes=2**60+3, lane_gaps=1,
-        queue_items=2, items_with_retry=0)
+        queue_items=2, items_with_retry=0, lease_recovery_events=0)
     assert {field:job['summary'][field] for field in builds.COUNTERS} == expected
     assert windows.result(job['summary']['restore_actual'])['active_seconds'] == 30
     periods = [(AT, AT+timedelta(seconds=main.restore_service_window_seconds('BULK'))),
@@ -220,7 +222,7 @@ def test_ordered_dispatch_telemetry_uses_frozen_owner_and_full_history(model):
             started_at=AT+timedelta(days=5), worker_target=123, observed_lane_mbps=12345.))
         mutate(connection, current, 'transfer_dispatch_batches', 2, None)
     job = drive(model, generation, limit=1)
-    assert job['protocol'] == builds.JOB_VERSION == 4
+    assert job['protocol'] == builds.JOB_VERSION == 5
     value = job['summary']['batch_stats']
     assert value['batches'] == 3 and value['last_id'] == 10
     assert builds.batch_stats.result(value) == dict(samples=2, peak_workers=9, average_workers=7.,
@@ -228,7 +230,7 @@ def test_ordered_dispatch_telemetry_uses_frozen_owner_and_full_history(model):
     with root(model) as (connection, current): builds.abort(connection, current, generation)
 
 
-@pytest.mark.parametrize('protocol', [1, 2, 3])
+@pytest.mark.parametrize('protocol', [1, 2, 3, 4])
 def test_known_older_private_producer_is_not_reinterpreted_but_can_be_cancelled(model, protocol):
     generation = begin(model)
     with root(model) as (connection, current):
