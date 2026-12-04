@@ -1,0 +1,129 @@
+"""Unrunnable source backlog cannot repeatedly drain a healthy transfer lane."""
+
+from datetime import datetime, timedelta, timezone
+import json
+
+import oci
+import pytest
+from botocore.exceptions import ClientError
+from sqlalchemy import func, select
+
+from app import main, real_worker as worker
+from test_restored_transfer_priority import queued, session
+
+
+@pytest.mark.parametrize('state', ['absent', 'FAILED', 'PAUSED', 'CANCELLED', 'delayed'])
+@pytest.mark.parametrize('current_restored', [False, True])
+def test_backlog_without_executable_dispatcher_does_not_force_yield(session, state, current_restored):
+    current, _, _, current_item = queued(session, 'healthy', restored=current_restored, expires=current_restored)
+    competitor, wave, _, competitor_item = queued(session, 'invalid-credentials', restored=True, expires=True)
+    if current_restored:
+        competitor_item.restore_expires_at = current_item.restore_expires_at-timedelta(days=1)
+    task = None
+    if state != 'absent':
+        task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS',
+            state='READY' if state == 'delayed' else state,
+            available_at=datetime.now(timezone.utc)+timedelta(hours=1) if state == 'delayed'
+            else datetime.now(timezone.utc)-timedelta(seconds=1),
+            error='ClientError (HTTP 403 InvalidClientTokenId AssumeRole)')
+        session.add(task)
+        session.commit()
+    # Object readiness is deliberately unchanged. Restored precedence still
+    # wins global object selection, but there is no executable handoff yet.
+    assert main.select_global_transfer_lane_candidate(session, {current.id, competitor.id},
+        record_decision=False).id == competitor_item.id
+    assert not worker.global_lane_should_yield_after_fill(session, current.id, 8, 8)
+    # At the actual READY boundary normal restore precedence takes effect.
+    if task is None:
+        task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS')
+        session.add(task)
+    task.state, task.error = 'READY', None
+    task.available_at = datetime.now(timezone.utc)-timedelta(seconds=1)
+    session.commit()
+    assert worker.global_lane_should_yield_after_fill(session, current.id, 8, 8)
+
+
+def test_ready_task_on_another_wave_of_the_competing_source_is_executable(session):
+    current, _, _, _ = queued(session, 'healthy')
+    competitor, _, _, _ = queued(session, 'restored', restored=True, expires=True)
+    _, anchor, _, item = queued(session, 'anchor', source=competitor)
+    item.state = 'TRANSFERRED'
+    session.add(main.Task(wave_id=anchor.id, kind='TRANSFER_CONTINUOUS'))
+    session.commit()
+    assert worker.global_lane_has_competing_ready_item(session, current.id)
+
+
+@pytest.mark.parametrize('phase', ['aws', 'oci'])
+def test_real_dispatch_setup_failure_releases_only_unstarted_batch_and_keeps_source_backoff(session, monkeypatch, phase):
+    source, wave, obj, item = queued(session, 'setup-failure')
+    other, _, _, foreign = queued(session, 'other')
+    foreign.state, foreign.lease_owner = 'LEASED', 'different-worker'
+    foreign.lease_token = 'foreign-token'
+    foreign.lease_expires_at = datetime.now(timezone.utc)+timedelta(minutes=5)
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state='RUNNING',
+        worker_id=worker.WORKER_ID, attempts=1)
+    session.add(task)
+    session.commit()
+    allocation = dict(target=3, effective_worker_cap=3, observed_lane_mbps=0,
+        observed_per_raiju_mbps=0, host_capacity_factor=1, host_capacity_reason='test',
+        marginal_gain_mbps=0, reason='test')
+    monkeypatch.setattr(worker, '_continuous_raiju_worker_count', lambda *_a, **_k: dict(allocation))
+    monkeypatch.setattr(worker, 'ThreadPoolExecutor', lambda **_k: pytest.fail('Object executor started before preflight'))
+    error = (ClientError({'Error': {'Code': 'InvalidClientTokenId'},
+        'ResponseMetadata': {'HTTPStatusCode': 403}}, 'AssumeRole') if phase == 'aws'
+        else oci.exceptions.ServiceError(401, 'NotAuthenticated', {}, 'secret'))
+    def fail(*_a, **_k): raise error
+    monkeypatch.setattr(worker, 'aws_clients', fail if phase == 'aws' else lambda *_a: (None, None, None))
+    monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', lambda: None)
+    monkeypatch.setattr(worker, 'resolve_object_storage_namespace', fail)
+    with pytest.raises(type(error)):
+        worker.transfer_continuous(session, task, main.runtime_settings(session))
+    # Exercise the actual outer failure transition as run_once does.
+    worker.fail_permanently(session, task, worker.safe_worker_error_summary(error))
+    assert item.state == 'READY' and item.lease_owner is None and item.lease_token is None
+    assert item.lease_expires_at is None and obj.state == 'RESTORED'
+    assert foreign.state == 'LEASED' and foreign.lease_owner == 'different-worker'
+    assert foreign.lease_token == 'foreign-token'
+    batch = session.get(main.TransferDispatchBatch, item.dispatch_batch_id)
+    assert batch.state == 'FAILED' and batch.completed_at
+    assert session.scalar(select(func.count()).select_from(main.TransferLaneSegment)) == 0
+    assert session.scalar(select(func.count()).select_from(main.MultipartCheckpointPart)) == 0
+    assert not worker.ensure_transfer_task(session, wave)
+    assert not worker.global_lane_has_competing_ready_item(session, other.id)
+    # Another controller/process after restart sees the same durable hold.
+    session.expire_all()
+    assert not worker.ensure_transfer_task(session, session.get(main.Wave, wave.id))
+    task.available_at = datetime.now(timezone.utc)-timedelta(seconds=1)
+    session.commit()
+    assert worker.ensure_transfer_task(session, wave)
+    session.commit()
+    assert worker.global_lane_has_competing_ready_item(session, other.id)
+
+
+def test_oci_error_evidence_keeps_only_safe_correlation_fields():
+    error = oci.exceptions.ServiceError(401, 'NotAuthenticated',
+        {'opc-request-id': 'abc/123:retry-1', 'Authorization': 'secret-header'},
+        'token=secret-message patient=patient-id', operation_name='put_object',
+        request_endpoint='https://example.invalid/p/secret-par/o/private-object')
+    evidence = worker.oci_transfer_error_evidence(error)
+    assert evidence == dict(provider='OCI', http_status=401, error_code='NotAuthenticated',
+        operation='put_object', request_id='abc/123:retry-1')
+    item = main.TransferQueueItem(attempts=2, priority_details_json='{}')
+    worker._remember_transfer_error(item, worker.safe_worker_error_summary(error), evidence=evidence)
+    details = json.loads(item.priority_details_json)['last_transfer_error']
+    assert details['oci'] == evidence and 'aws' not in details
+    assert not any(secret in item.priority_details_json for secret in
+        ('secret-header', 'secret-message', 'patient-id', 'secret-par', 'private-object'))
+    # OCI's instance-principal client already refreshes/retries a 401 once.
+    # Persist a terminal error after that boundary, not an unlimited SDK/task
+    # retry cycle. Existing failed objects are not silently requeued.
+    assert worker.classify_task_error(error)[0] == 'failed'
+
+
+def test_hostile_oci_correlation_metadata_is_not_exported():
+    error = oci.exceptions.ServiceError(401, 'token=secret-code',
+        {'opc-request-id': 'bearer=secret-request'}, 'secret-message',
+        operation_name='https://example.invalid/p/secret-par')
+    assert worker.oci_transfer_error_evidence(error) == dict(provider='OCI', http_status=401)
+    assert worker.oci_transfer_error_evidence(RuntimeError('secret-message')) is None

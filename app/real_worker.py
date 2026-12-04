@@ -120,6 +120,10 @@ TRANSFER_FUTURE_STALL_SECONDS = 10 * 60
 # dispatcher closes its queue lease. Governance must not mistake that normal
 # settlement interval for a process interruption.
 CONTINUOUS_SETTLEMENT_GRACE_SECONDS = 30
+# Setup errors must not reserve copy capacity while credentials/configuration
+# await correction. Retain the existing five-minute recovery cadence durably
+# on the failed task, rather than on abandoned object leases.
+TRANSFER_SETUP_BACKOFF_SECONDS = 300
 # Critical streams keep the lane, while non-critical streams retain a small
 # progress floor so sockets and multipart transactions remain healthy.
 CONTINUOUS_NONCRITICAL_RATE_FLOOR_BYTES_PER_SECOND = 1024 * 1024
@@ -1222,6 +1226,12 @@ def ensure_transfer_task(session, wave: Wave, settings=None) -> bool:
         Source.archived_at.is_(None),
     ).limit(1))
     if live_lane is not None:
+        return False
+    setup_backoff = session.scalar(select(Task.id).join(Wave).where(
+        Wave.source_id == source.id, Task.kind == "TRANSFER_CONTINUOUS",
+        Task.state == TaskState.FAILED, Task.available_at > utcnow(),
+    ).limit(1))
+    if setup_backoff is not None:
         return False
     # Leases and retry delays are wall-clock concerns.  Deadline scoring uses
     # the source clock, used by a source execution.
@@ -3331,6 +3341,24 @@ def aws_transfer_error_evidence(error: Exception, source: Source, obj: ObjectRec
     return {key: value for key, value in evidence.items() if value not in (None, "")}
 
 
+def oci_transfer_error_evidence(error: Exception) -> dict | None:
+    """Keep provider correlation fields, never exception text, URLs or headers."""
+    if not isinstance(error, oci.exceptions.ServiceError):
+        return None
+    evidence = {"provider": "OCI"}
+    if type(error.status) is int and 100 <= error.status <= 599:
+        evidence["http_status"] = error.status
+    for name, attribute, pattern in (
+        ("error_code", "code", r"[A-Za-z][A-Za-z0-9_.-]{0,79}"),
+        ("operation", "operation_name", r"[A-Za-z][A-Za-z0-9_.-]{0,79}"),
+        ("request_id", "request_id", r"[A-Za-z0-9/_.:+-]{1,256}"),
+    ):
+        value = getattr(error, attribute, None)
+        if isinstance(value, str) and re.fullmatch(pattern, value):
+            evidence[name] = value
+    return evidence
+
+
 def _remember_transfer_error(item: TransferQueueItem, message: str, *, evidence: dict | None = None) -> None:
     """Persist failure evidence separately from mutable scheduling rationale."""
     try:
@@ -3345,7 +3373,8 @@ def _remember_transfer_error(item: TransferQueueItem, message: str, *, evidence:
         "attempt": int(item.attempts or 0),
     }
     if evidence:
-        details["last_transfer_error"]["aws"] = evidence
+        provider = "oci" if evidence.get("provider") == "OCI" else "aws"
+        details["last_transfer_error"][provider] = evidence
     item.priority_details_json = json.dumps(details, sort_keys=True)
 
 
@@ -3739,6 +3768,21 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
     and durable fairness policy, but never record a decision during a probe.
     """
     reference = now or utcnow()
+    # Queue eligibility alone is not executable competition. A source may
+    # have a failed dispatcher (invalid credentials), or a READY task waiting
+    # for its retry boundary. Draining a healthy cohort for either repeatedly
+    # empties the physical lane only to select the healthy source again.
+    # Use the same durable task boundary as claim_task; a newly restored
+    # source competes as soon as Raikou queues its runnable dispatcher.
+    runnable_sources = set(session.scalars(select(Wave.source_id).join(
+        Task, Task.wave_id == Wave.id
+    ).where(
+        Task.kind == "TRANSFER_CONTINUOUS", Task.state == TaskState.READY,
+        Task.available_at <= reference, Wave.status != "PAUSED",
+        Wave.source_id != source_id,
+    ).distinct()))
+    if not runnable_sources:
+        return False
     eligible = select(TransferQueueItem.id).join(Wave).join(Source).outerjoin(
         MigrationProject, Source.migration_project_id == MigrationProject.id
     ).where(
@@ -3752,7 +3796,7 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
         or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
         or_(MigrationProject.id.is_(None), MigrationProject.continuous_transfer_drain_requested.is_(False)),
     )
-    competing = session.scalar(eligible.where(TransferQueueItem.source_id != source_id).limit(1))
+    competing = session.scalar(eligible.where(TransferQueueItem.source_id.in_(runnable_sources)).limit(1))
     if competing is None:
         return False
     _, restored = prefer_restored_transfer_query(session,
@@ -3761,11 +3805,7 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
         return True  # Preserve the existing ordinary-source cohort fairness.
     # Enumerate only the small source catalog. The existing selector probes
     # each source's leading eligible queue item, not the whole inventory.
-    source_ids = set(session.scalars(select(Source.id).outerjoin(
-        MigrationProject, Source.migration_project_id == MigrationProject.id
-    ).where(Source.archived_at.is_(None), Source.continuous_transfer_drain_requested.is_(False),
-        or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
-        or_(MigrationProject.id.is_(None), MigrationProject.continuous_transfer_drain_requested.is_(False)))))
+    source_ids = runnable_sources | {source_id}
     winner = select_global_transfer_lane_candidate(session, source_ids, reference,
         record_decision=False, restored_only=True)
     return winner is not None and winner.source_id != source_id
@@ -4158,11 +4198,37 @@ def transfer_continuous(session, task: Task, settings) -> None:
     _return_unstarted_queue_items(session, deferred, "returned before execution; next priority evaluation")
     cycle_dispatched_items = 0
     multipart_part_size = int(settings.multipart_part_size_mib) * 1024 * 1024
-    s3, _, _ = aws_clients(settings, source.aws_region, source)
-    runtime = read_oci_runtime_config()
-    namespace, _ = resolve_object_storage_namespace(
-        oci.auth.signers.InstancePrincipalsSecurityTokenSigner(), runtime
-    )
+    setup_reservations = {item.id: item.lease_token for item in active}
+    try:
+        s3, _, _ = aws_clients(settings, source.aws_region, source)
+        runtime = read_oci_runtime_config()
+        namespace, _ = resolve_object_storage_namespace(
+            oci.auth.signers.InstancePrincipalsSecurityTokenSigner(), runtime
+        )
+    except Exception as error:
+        # No executor/object I/O exists yet. Return this batch's unstarted
+        # reservations immediately: a bad STS token must not consume five
+        # global Raiju slots until their leases expire. Do not release work
+        # from a different dispatcher or change object/multipart evidence.
+        owned = list(session.scalars(select(TransferQueueItem).where(
+            TransferQueueItem.id.in_(setup_reservations),
+            TransferQueueItem.lease_token.in_(set(setup_reservations.values())),
+            TransferQueueItem.lease_owner == WORKER_ID,
+            TransferQueueItem.state == TransferQueueState.LEASED,
+        ).with_for_update().execution_options(populate_existing=True)))
+        _return_unstarted_queue_items(session, owned, "Dispatcher setup failed before copy; retained for retry")
+        at = utcnow()
+        for batch_id in {item.dispatch_batch_id for item in initial if item.dispatch_batch_id}:
+            batch = session.get(TransferDispatchBatch, batch_id)
+            if batch and batch.state == "CLAIMED":
+                batch.state, batch.completed_at = "FAILED", at
+                batch.reason = "Dispatcher setup failed: " + safe_worker_error_summary(error)
+        task.available_at = at + timedelta(seconds=TRANSFER_SETUP_BACKOFF_SECONDS)
+        event(session, "CONTINUOUS_TRANSFER_SETUP_FAILED",
+              "Transfer setup failed before object I/O; reservations released, source retry deferred: "
+              + safe_worker_error_summary(error), source_id=source.id, wave_id=anchor.id)
+        session.commit()
+        raise
 
     # Future metadata carries the rate allocated when it was dispatched.
     # This permits adaptive Raiju expansion at the next free slot while
@@ -4380,7 +4446,8 @@ def transfer_continuous(session, task: Task, settings) -> None:
             disposition, summary = classify_task_error(error or RuntimeError("transfer did not complete"))
             if disposition == "failed":
                 reason = permanent_transfer_error_message(error or RuntimeError("transfer did not complete"), summary)
-                evidence = aws_transfer_error_evidence(error, source, obj) if isinstance(error, ClientError) else None
+                evidence = (aws_transfer_error_evidence(error, source, obj) if isinstance(error, ClientError)
+                            else oci_transfer_error_evidence(error))
                 mark_transfer_item_failed(session, item, obj, reason, evidence=evidence)
                 wave = session.get(Wave, item.wave_id)
                 if wave and not session.scalar(select(Event.id).where(
@@ -4393,7 +4460,10 @@ def transfer_continuous(session, task: Task, settings) -> None:
                     )
                 print(json.dumps({"event": "continuous_transfer_permanent_failure", "queue_item_id": item.id,
                                   "wave_id": item.wave_id, "source_id": item.source_id,
-                                  "reason": reason, "aws": evidence}, sort_keys=True), flush=True)
+                                  "reason": reason,
+                                  "aws": evidence if isinstance(error, ClientError) else None,
+                                  "oci": evidence if isinstance(error, oci.exceptions.ServiceError) else None},
+                                 sort_keys=True), flush=True)
                 if segment:
                     segment.exit_reason = "permanent transfer error; operator action required"
             else:
