@@ -41,8 +41,8 @@
         body.append(tr);
       }
       if (rows.length) content.append(table);
-      const label = node('label'), confirmed = node('input');
-      confirmed.type = 'checkbox'; label.append(confirmed, document.createTextNode(' Corrigi a causa e autorizo retentar somente os itens selecionados.'));
+      const label = node('label', undefined, 'copy-retry-confirmation'), confirmed = node('input');
+      confirmed.type = 'checkbox'; label.append(confirmed, node('span', 'Corrigi a causa e autorizo retentar somente os itens selecionados.'));
       confirmed.onchange = () => sync(); content.append(label);
       const status = node('p', '', 'hint'); status.setAttribute('role', 'status'); content.append(status);
       const submit = button('Desbloquear e retentar cópia', async () => {
