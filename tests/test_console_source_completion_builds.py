@@ -16,6 +16,7 @@ def model(context_model):
     with root(context_model) as (connection, current):
         builds.metadata.create_all(connection)
         builds.series.metadata.create_all(connection)
+        builds.curve.metadata.create_all(connection)
         mutate(connection, current, 'waves', 1, payload('waves', restore_tier='BULK',
             planned_restore_at=None, predicted_restore_complete_seconds=0))
         mutate(connection, current, 'waves', 2, payload('waves', restore_tier='STANDARD',
@@ -79,7 +80,9 @@ def test_same_point_fold_retains_large_bytes_independent_extrema_and_historical_
         assert windows._time(wave['requested_at']) == AT
         assert windows._time(wave['available_at']) == AT+timedelta(seconds=30)
         assert wave['object_count'] == 3
-        assert builds.advance(connection, current, generation) == 0
+        assert builds.advance(connection, current, generation) == 1  # Starts the private curve only.
+        with pytest.raises(rm.ProjectionUnavailable, match='históricos'):
+            builds.advance(connection, current, generation)  # Missing text refs are not invented NULLs.
         assert builds._get(connection, current, generation)['state'] == 'BUILDING'  # Not a complete public report.
         builds.abort(connection, current, generation)
         assert builds._get(connection, current, generation)['state'] == 'ABORTED'
@@ -217,7 +220,7 @@ def test_ordered_dispatch_telemetry_uses_frozen_owner_and_full_history(model):
             started_at=AT+timedelta(days=5), worker_target=123, observed_lane_mbps=12345.))
         mutate(connection, current, 'transfer_dispatch_batches', 2, None)
     job = drive(model, generation, limit=1)
-    assert job['protocol'] == builds.JOB_VERSION == 3
+    assert job['protocol'] == builds.JOB_VERSION == 4
     value = job['summary']['batch_stats']
     assert value['batches'] == 3 and value['last_id'] == 10
     assert builds.batch_stats.result(value) == dict(samples=2, peak_workers=9, average_workers=7.,
@@ -225,10 +228,11 @@ def test_ordered_dispatch_telemetry_uses_frozen_owner_and_full_history(model):
     with root(model) as (connection, current): builds.abort(connection, current, generation)
 
 
-def test_known_older_private_producer_is_not_reinterpreted_but_can_be_cancelled(model):
+@pytest.mark.parametrize('protocol', [1, 2, 3])
+def test_known_older_private_producer_is_not_reinterpreted_but_can_be_cancelled(model, protocol):
     generation = begin(model)
     with root(model) as (connection, current):
-        connection.execute(update(builds.jobs).values(protocol=2, summary_json='{"old_v2":true}'))
+        connection.execute(update(builds.jobs).values(protocol=protocol, summary_json='{"old_private":true}'))
         before = list(connection.execute(select(builds.jobs)))
         with pytest.raises(rm.ProjectionUnavailable): builds.advance(connection, current, generation, limit=1)
         assert list(connection.execute(select(builds.jobs))) == before

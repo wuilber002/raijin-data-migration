@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 73
+PRODUCTION_SCHEMA_VERSION = 74
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -84,6 +84,7 @@ MIGRATION_DESCRIPTIONS = {
     71: "Index exact reverse queue dependencies and persist bounded idle classification prefixes",
     72: "Persist resumable immutable source throughput series without activating public readers",
     73: "Track decision text revisions and admit immutable full completion text artifacts without reader rollout",
+    74: "Persist bounded resumable completion curves with frozen full-text references without activating readers",
 }
 
 
@@ -1012,6 +1013,15 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (73, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[73], 'checksum': migration_checksum(73, MIGRATION_DESCRIPTIONS[73])})
             revision = 73
+        if revision < 74:
+            from app.console_source_completion_curve import metadata as completion_curve_metadata
+            from app.console_generation_cleanup import migrate_v25_checkpoints
+            completion_curve_metadata.create_all(connection)
+            migrate_v25_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (74, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[74], 'checksum': migration_checksum(74, MIGRATION_DESCRIPTIONS[74])})
+            revision = 74
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

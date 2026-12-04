@@ -5635,3 +5635,105 @@ Coletas encerradas desta unidade (sobrepostas, não somar):
 Os resultados não são aceite de UX nem prova de prontidão global. Curva,
 preparação automática admitida, contador de eventos com owner direto, retenção
 e demais consumidores/gates do plano continuam pendentes, sem main/VM/cloud.
+
+### Curva durável da conclusão — schema 74, produtor privado v4
+
+`console_source_completion_curve` acrescenta duas tabelas derivadas por namespace
+e contexto: jobs e pontos. O total vem da telemetria já dobrada no mesmo frame,
+não de COUNT operacional. Páginas pagas seguem `(started_at,id)` no frame selado,
+com checkpoints e pontos na mesma transação. A cada página, até as decisões não
+selecionadas pagam orçamento. Não há OFFSET crescente nem cálculo iniciado por
+requisição/startup. Outro source pode capturar enquanto esta curva materializa;
+cancelar a antiga não libera o slot da nova.
+
+Preserva o algoritmo legado: até 120 decisões, todas; acima disso,
+stride `ceil(N/120)`, posições cronológicas e possível ponto final adicional.
+O ponto final só é adicionado se a tupla de valores **originais** diferir da
+última amostra. ID, wave e valores já arredondados não substituem a comparação.
+NULL versus zero, NULL versus texto vazio e caudas diferentes dos textos
+continuam distintos; `-0.0` e `0.0` continuam iguais numericamente. A identidade
+dos dois textos completos usa a assinatura do JSON canônico imutável; os corpos
+completos continuam preservados, não somente hashes/prévias.
+
+Pontos guardam somente o pacote escalar e o descritor de texto, ambos limitados
+e com checksum. O produtor verifica as referências canônicas das amostras e do
+terminal, inclusive quando o terminal é suprimido por igualdade; ausência ou
+protocolo futuro não vira NULL inventado. Texto não selecionado não é carregado
+para materializar a curva. Preparação posterior não corrige um contexto antigo
+sem referência: abortar trabalho privado conhecido e criar um novo ponto é o
+caminho explícito, sem esperar a inbox global esvaziar.
+
+`result` é privado e lê no máximo 122 linhas para validar até 121 pontos,
+suas posições/ordem/checksums, os pacotes congelados por chaves e as referências
+canônicas em lote. Campos de exibição mantêm os defaults e arredondamentos
+legados (`host_capacity_factor=0` é exibido como 1). Os textos são descritores,
+não strings arbitrariamente grandes embutidas no JSON. `text_part` valida um
+ponto e seu pai congelado antes de ler até 8.192 caracteres do artefato exato.
+O chamador ainda deve autorizar o pai/contexto: esses helpers não são uma rota
+HTTP nem autorização por ID adivinhado. Nenhum dos leitores prepara/repara
+dados nem consulta histórico operacional. Perda de ponto ou parte é erro
+explícito, não fallback atual.
+
+O pai sobe para protocolo 4, mantendo os filhos numéricos v2 e a série v1.
+Trabalhos privados v1/v2/v3 não são reinterpretados; cancelamento conhecido
+continua possível sem analisar summary inválido, e futuros permanecem protegidos.
+Depois da curva, a fronteira é **COMPLETION_DOCUMENT**, ainda BUILDING. Não há
+DTO final, promoção ou família pública nova; a rota legada de estatística final
+da source e sua UX ainda não foram migradas por esta unidade.
+
+Migração74 cria só as duas tabelas vazias. GC26 acrescenta seus nomes e traduz
+somente posições GC25 conhecidas em andamento; DONE/futuro/corrompido fica
+preservado. Os textos canônicos globais não entram na coleta de namespace.
+Isso não encerra retenção por contexto/artefato nem coleta canônica por referências.
+
+Evidência inicial: fixture com wave divergente foi recusada corretamente
+(**1 aprovado, 2 falhas/7,25s**, `.worktrees/test-env/completion-curve-sqlite-first.xml`);
+fixture corrigida sem afrouxar o vínculo. Contrato inicial SQLite **64 aprovados,
+1 ignorado/91,37s**, `.worktrees/test-env/completion-curve-sqlite-contract.xml`,
+incluindo produtor, antes dos novos checks de referências congeladas/canônicas.
+Primeira coleta nos dois bancos, incluindo normalização admitida/Root/SQL nativo:
+**58 aprovados/420,34s**, `.worktrees/test-env/completion-curve-postgres-first.xml`,
+também anterior aos checks finais e novos casos de isolamento/planos/GC.
+Complemento da troca de fase, após os checks finais: **2 aprovados/8,52s**,
+`.worktrees/test-env/completion-curve-parent-atomic-phase.xml`. Não somar coletas
+sobrepostas. Validações finais e regressões ainda em acompanhamento.
+
+Pendências preservadas: contador de recuperação com owner direto do Event,
+estimativas/fecho e publicação do documento completo, driver/preparação automática
+admitida, leitor/UX da curva com acesso integral aos textos, frescor/retenção e
+os demais consumidores/gates globais. Sem VM, cloud ou publicação na main.
+
+Coletas finais da curva, sem somar sobreposições:
+
+- **73 aprovados, 1 ignorado/459,61s**,
+  `.worktrees/test-env/completion-curve-final-frozen-plans-gc.xml`: contrato
+  final, pacotes congelados/referências canônicas, amostragem nativa, Source
+  estrangeira não preparada, wave NULL, tempos fora da ordem de ID/empatados,
+  retomada, corrupção, consulta 1/10, plano natural PG e GC das tabelas preenchidas
+  com cursor JSON, vizinho e canônicos preservados. Skip: EXPLAIN PG no SQLite.
+  A falha de troca de fase pai/última página foi acrescentada após essa coleta
+  e está no complemento de dois casos acima.
+- **81 aprovados, 1 ignorado/449,58s**,
+  `.worktrees/test-env/completion-curve-parent-v4-root-regression.xml`:
+  regressão do pai v4, pipeline e Root/SQL real, mais captura canônica real.
+  Skip: EXPLAIN PG no SQLite.
+- Migração/GC integrais iniciais: **228 aprovados, 2 falhas/966,97s**,
+  `.worktrees/test-env/completion-curve-schema74-gc26-regression.xml`. A fixture
+  que simula v37 chamava a cadeia apenas até a transição GC24→25; o guard GC26
+  corretamente recusou seu cursor antigo. A migração74 de produção já chama
+  GC25→26. A fixture foi completada, **sem relaxar o guard nem alterar código
+  de produção**. Reteste **7 aprovados/26,65s**,
+  `.worktrees/test-env/completion-curve-gc26-chain-corrected-tail.xml`: dois casos
+  corrigidos, três casos finais não executados e dois de migração74 repetidos.
+  Não apresentar a primeira coleta como verde integral.
+- Comparação SQL/normalizador/Root final, com advisory key isolada por schema de
+  teste e confirmação de NORMALIZED em cada batch selecionado: **2 aprovados /
+  123,78s**, `.worktrees/test-env/completion-curve-real-root-isolated-final.xml`.
+  Isolamento evita disputa artificial de chave global entre suítes do mesmo DB;
+  não altera o lock de produção. Valores continuam iguais ao SQL nativo mesmo
+  após edição/normalização posterior à captura.
+
+A curva é uma construção privada validada, não aceite visual nem conclusão do
+documento/família pública. Próxima dependência: recuperação de leases por owner
+direto e congelado do Event, sem inferir source da wave nem preencher ausência
+de cobertura com zero.

@@ -4735,3 +4735,60 @@ Próxima integração obrigatória, sem atalhos no cutover:
   Readiness deve ser por source e ponto aplicado; uma referência pendente num
   contexto antigo não pode ser corrigida com texto atual. Preparar antes de
   novo contexto, sem aguardar ociosidade global nem habilitar leitura parcial.
+
+### Continuação F4 — curva materializada do ponto selado
+
+- Schema74: duas tabelas derivadas de curva, vazias na migração. GC26 cobre
+  ambas e traduz apenas GC25 conhecido em andamento, sem canônicos/operacional.
+  Produtor privado v4 mantém filhos numéricos v2/série v1; v1/v2/v3 antigos não
+  são reinterpretados, mas cancelamento conhecido preserva a liberação segura.
+- Páginas cronológicas pagas, incluindo descartados da amostragem; total da
+  telemetria congelada, sem COUNT/OFFSET. Até120 decisões entram todas; acima,
+  stride ceil(N/120) e terminal só quando diferem os valores da tupla original.
+  IDs/wave/arredondamento/prévia não substituem igualdade; NULL/vazio/zero,
+  sinal de zero numérico e caudas completas dos textos têm os contratos legados.
+- Referências canônicas verificadas por página antes de confirmar progresso.
+  Leitor privado limita a121 pontos e verifica pacote/hash/posição/ordem,
+  cópia congelada e canônico exato. Texto integral por partes limitadas com
+  vínculo ao ponto; sem texto operacional, recálculo ou reparação por leitura.
+  Texto não amostrado não é carregado. Autorização HTTP/UX ainda pendente.
+- Outra source pode capturar enquanto a curva antiga materializa. Se uma
+  referência não existia no contexto, prepará-la depois não altera o passado:
+  só novo ponto privado preparado pode concluir. A fronteira do pai avança
+  para COMPLETION_DOCUMENT, ainda BUILDING; nenhum relatório público parcial.
+- Fixture inicial wave/texto inconsistente gerou **1 aprovado, 2 falhas/7,25s**,
+  `.worktrees/test-env/completion-curve-sqlite-first.xml`; corrigida a fixture,
+  sem relaxar validação. Contrato inicial SQLite **64 aprovados, 1 ignorado /
+  91,37s**, `.worktrees/test-env/completion-curve-sqlite-contract.xml`, antes
+  dos checks finais de referências e novos casos. Primeira coleta conjunta
+  **58 aprovados/420,34s**, `.worktrees/test-env/completion-curve-postgres-first.xml`,
+  inclui Root, normalizador admitido e SQL nativo; anterior aos checks finais.
+- Complemento final da transação pai/última página **2 aprovados/8,52s**,
+  `.worktrees/test-env/completion-curve-parent-atomic-phase.xml`. Coletas
+  principais finais e regressões schema/GC/pai ainda em acompanhamento.
+  Não somar coletas sobrepostas. Sem main/VM/cloud e sem alterar pausas operacionais.
+- Permanecem contador direto de recuperação, documento completo/provas/frescor,
+  driver/preparação admitida, retenção, UX/leitores e consumidores/gates de toda
+  a ferramenta. A automação executiva não foi iniciada e F5 não está encerrado.
+- Coleta final da curva **73 aprovados, 1 ignorado/459,61s**,
+  `.worktrees/test-env/completion-curve-final-frozen-plans-gc.xml`: amostragem,
+  referências congeladas/canônicas, Source estrangeira não preparada, wave NULL,
+  ordenação/tempos empatados, retomada, integridade, 1/10 leitores, plano PG e
+  GC preenchido com cursor JSON sem apagar canônicos/vizinhos. Complemento de
+  transação pai/última página acima foi acrescentado depois; não somar.
+- Regressão do pai v4/Root/SQL real **81 aprovados, 1 ignorado/449,58s**,
+  `.worktrees/test-env/completion-curve-parent-v4-root-regression.xml`.
+  Em ambas, skip é EXPLAIN específico do PG na variante SQLite.
+- Schema/GC inicial **228 aprovados, 2 falhas/966,97s**,
+  `.worktrees/test-env/completion-curve-schema74-gc26-regression.xml`.
+  Fixture histórica v37 simulava migração só até GC25; o novo guard GC26
+  recusou corretamente. Completada a cadeia da fixture, sem relaxar o guard
+  nem alterar migração/produção: complemento **7 aprovados/26,65s**,
+  `.worktrees/test-env/completion-curve-gc26-chain-corrected-tail.xml`, cobrindo
+  dois casos corrigidos, três finais não executados e dois de migração74
+  repetidos. Não reclassificar a primeira coleta como verde.
+- SQL nativo/normalizador/Root, última fixture isolada por chave de lock entre
+  schemas de teste, **2 aprovados/123,78s**,
+  `.worktrees/test-env/completion-curve-real-root-isolated-final.xml`.
+  Sem mudança do lock de produção, sem main/VM/cloud. Próxima dependência:
+  contador de recuperação por Event.source_id direto, com cobertura explícita.

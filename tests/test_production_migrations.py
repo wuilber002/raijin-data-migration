@@ -109,6 +109,52 @@ def test_release_manifest_declares_current_production_schema_revision():
 
 
 @pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_v74_adds_empty_curve_tables_without_work_and_translates_only_known_gc(backend, request):
+    from app import console_source_completion_curve as curve, console_generation_cleanup as cleanup
+    from app import console_read_models as models
+    engine = create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite' else request.getfixturevalue('pricing_postgres')
+    migrate(engine, Base.metadata)
+    old = len(cleanup.NAMESPACE_TABLES_V25)
+    samples = [('tail', 'WORKING', cleanup.V25_TABLE_CONTRACT, old+1, '[9]'),
+        ('namespace', 'PENDING', cleanup.V25_TABLE_CONTRACT, 2, '[9]'),
+        ('done', 'DONE', cleanup.V25_TABLE_CONTRACT, old+1, '[9]'),
+        ('future', 'WORKING', 'f'*64, old+1, '[9]'),
+        ('bad', 'WORKING', cleanup.V25_TABLE_CONTRACT, old+2, '[9]'),
+        ('bad-index', 'WORKING', cleanup.V25_TABLE_CONTRACT, old+len(cleanup.TAIL_V25), '[]')]
+    with engine.begin() as connection:
+        curve.metadata.drop_all(connection)
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=74'))
+        before = models.state(connection)
+        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
+        for identity, state, contract, index, cursor in samples:
+            connection.execute(cleanup.checkpoints.insert().values(execution_id=identity, namespace='old-curve', purpose='RETIRED',
+                state=state, table_index=index, cursor_json=cursor, table_contract=contract,
+                not_before=models.now(), created_at=models.now(), updated_at=models.now()))
+    sql = []
+    def capture(_c, _cu, statement, *_a): sql.append(' '.join(statement.lower().split()))
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    finally: event.remove(engine, 'before_cursor_execute', capture)
+    with engine.connect() as connection:
+        assert models.state(connection) == before
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<74 ORDER BY version'))) == history
+        assert all(connection.execute(select(table).limit(1)).first() is None for table in curve.metadata.tables.values())
+        checkpoints = {row['execution_id']:row for row in connection.execute(select(cleanup.checkpoints)).mappings()}
+        for identity in ('tail', 'namespace'):
+            assert checkpoints[identity]['table_contract'] == cleanup.V26_TABLE_CONTRACT
+        assert checkpoints['tail']['table_index'] == old+3
+        assert checkpoints['tail']['cursor_json'] == '[9]'
+        assert checkpoints['namespace']['table_index'] == 2
+        for identity in ('done', 'bad', 'bad-index'): assert checkpoints[identity]['table_contract'] == cleanup.V25_TABLE_CONTRACT
+        assert checkpoints['future']['table_contract'] == 'f'*64
+    assert not any(statement.startswith(('insert into console_source_completion_curve_',
+        'update console_read_control', 'insert into console_read_changes')) for statement in sql)
+    assert not any(re.search(r'\b(?:from|join)\s+(?:objects|waves|transfer_dispatch_batches|console_completion_context_rows)\b', statement) for statement in sql)
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
 def test_v73_adds_empty_full_text_artifacts_and_tracking_without_body_reads_or_activation(backend, request):
     from app import console_completion_texts as texts, console_read_models as models
     engine = create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite' else request.getfixturevalue('pricing_postgres')
@@ -175,8 +221,8 @@ def test_v72_adds_empty_series_tables_without_starting_work_and_translates_only_
         assert all(connection.execute(select(table).limit(1)).first() is None for table in series.metadata.tables.values())
         checkpoints = {row['execution_id']:row for row in connection.execute(select(cleanup.checkpoints)).mappings()}
         for identity in ('tail', 'namespace'):
-            assert checkpoints[identity]['table_contract'] == cleanup.V25_TABLE_CONTRACT
-        assert checkpoints['tail']['table_index'] == old+6
+            assert checkpoints[identity]['table_contract'] == cleanup.V26_TABLE_CONTRACT
+        assert checkpoints['tail']['table_index'] == old+8
         assert checkpoints['tail']['cursor_json'] == '[9]'
         assert checkpoints['namespace']['table_index'] == 2
         for identity in ('done', 'bad', 'bad-index'):
@@ -238,7 +284,7 @@ def test_v71_adds_only_empty_queue_tables_and_constant_progress_columns_preservi
             assert right['link_parent_complete'] is False
         assert all(connection.execute(select(table).limit(1)).first() is None for table in (*links.metadata.tables.values(), builds.queues))
         checkpoints = {row['execution_id']:row for row in connection.execute(select(cleanup.checkpoints)).mappings()}
-        assert checkpoints['tail']['table_contract'] == cleanup.V25_TABLE_CONTRACT
+        assert checkpoints['tail']['table_contract'] == cleanup.V26_TABLE_CONTRACT
         assert checkpoints['tail']['table_index'] == len(cleanup.TABLES)+1
         for identity in ('done', 'bad'): assert checkpoints[identity]['table_contract'] == cleanup.V23_TABLE_CONTRACT
         assert checkpoints['future']['table_contract'] == 'f'*64
@@ -1233,7 +1279,7 @@ def test_v50_adds_only_physical_capture_metadata_and_orphan_cursors_without_acti
             for row in connection.execute(owners.bootstrap.select()))
         assert connection.execute(activation.control.select()).first() is None
         assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<50 ORDER BY version'))) == history
-        assert cleanup.TABLE_CONTRACT == contract == cleanup.V25_TABLE_CONTRACT
+        assert cleanup.TABLE_CONTRACT == contract == cleanup.V26_TABLE_CONTRACT
     # Latest upgrade also runs v51, whose only Batch write requests a replay
     # through these small checkpoints. It must not activate capture or touch
     # applied data/history; a repeated migrate must not issue it again.

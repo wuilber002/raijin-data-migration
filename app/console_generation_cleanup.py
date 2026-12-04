@@ -198,6 +198,11 @@ TAIL_V25, CANONICAL_PROTECTED_V25 = TAIL_V24, CANONICAL_PROTECTED_V24
 V25_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version':25, 'tables':NAMESPACE_TABLES_V25,
     'tail':TAIL_V25, 'protected':sorted(CANONICAL_PROTECTED_V25)}, sort_keys=True).encode()).hexdigest()
 TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V25, TAIL_V25, CANONICAL_PROTECTED_V25, V25_TABLE_CONTRACT
+NAMESPACE_TABLES_V26 = NAMESPACE_TABLES_V25+('console_source_completion_curve_jobs', 'console_source_completion_curve_points')
+TAIL_V26, CANONICAL_PROTECTED_V26 = TAIL_V25, CANONICAL_PROTECTED_V25
+V26_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version':26, 'tables':NAMESPACE_TABLES_V26,
+    'tail':TAIL_V26, 'protected':sorted(CANONICAL_PROTECTED_V26)}, sort_keys=True).encode()).hexdigest()
+TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V26, TAIL_V26, CANONICAL_PROTECTED_V26, V26_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -237,6 +242,7 @@ def _table(name):
     from app import console_source_completion_builds
     from app import console_completion_queue_links
     from app import console_source_series
+    from app import console_source_completion_curve
     if name not in TABLES:
         raise ValueError('Unknown projection cleanup table')
     for owner in (rm.metadata, rm.inventory.metadata, rm.facts.metadata, rm.scopes.metadata,
@@ -248,7 +254,7 @@ def _table(name):
                   rm.batch_diagnostics.metadata, rm.archive_index.metadata, rm.failure_groups.metadata, rm.wave_report_frames.metadata,
                   console_completion_geometry.metadata, console_completion_frames.metadata, console_completion_contexts.metadata,
                   console_completion_membership.metadata, console_source_completion_builds.metadata, console_completion_queue_links.metadata,
-                  console_source_series.metadata):
+                  console_source_series.metadata, console_source_completion_curve.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -548,6 +554,19 @@ def migrate_v24_checkpoints(connection):
         (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
         .values(table_contract=V25_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+5),
+                else_=checkpoints.c.table_index)))
+
+
+def migrate_v25_checkpoints(connection):
+    """Only translate known active GC positions; canonical texts stay protected."""
+    context.require_active()
+    old_count = len(NAMESPACE_TABLES_V25)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract == V25_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING', 'WORKING')), checkpoints.c.table_index >= 0,
+        checkpoints.c.table_index < old_count+len(TAIL_V25),
+        (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
+        .values(table_contract=V26_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+2),
                 else_=checkpoints.c.table_index)))
 
 

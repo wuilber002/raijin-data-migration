@@ -1,7 +1,7 @@
 """Private resumable source-completion producer, never a partial public DTO.
 
-One paid Root page freezes inputs or advances a persisted fold. Full texts and
-complete publication gates remain subsequent phases, not zeros.
+One paid Root page freezes inputs or advances a persisted fold. The final
+document and publication gates remain subsequent phases, not zeros.
 No request/startup/automatic driver starts these builds before that integration.
 """
 import json
@@ -16,13 +16,15 @@ from app import console_completion_resolve as resolve
 from app import console_completion_queue_links as queue_links
 from app import console_source_series as series
 from app import console_completion_batch_stats as batch_stats
+from app import console_source_completion_curve as curve
 
 VERSION = 2
-JOB_VERSION = 3  # Numeric child tables keep their independently valid v2 protocol.
+JOB_VERSION = 4  # Numeric child tables keep their independently valid v2 protocol.
 MAX_SUMMARY = 8192
 PHASES = ('CAPTURE_GEOMETRY', 'CAPTURE_SOURCE', 'OBJECTS', 'WAVES',
     'RESTORE_EXPECTED', 'RESTORE_ACTUAL', 'LANE_INTERVALS', 'LANE_DEPENDENCIES',
-    'QUEUE_LINKS', 'QUEUE_PREFIX', 'IDLE_GAPS', 'SERIES_INPUTS', 'COMPLETION_TELEMETRY', 'AUTOSCALE_CURVE')
+    'QUEUE_LINKS', 'QUEUE_PREFIX', 'IDLE_GAPS', 'SERIES_INPUTS', 'COMPLETION_TELEMETRY', 'AUTOSCALE_CURVE',
+    'COMPLETION_DOCUMENT')
 COUNTERS = ('current_objects', 'current_bytes', 'accepted_objects', 'verified_objects',
     'transferred_objects', 'historical_objects', 'waves', 'lane_segments', 'empty_lane_segments',
     'segment_bytes', 'lane_gaps', 'queue_items', 'items_with_retry')
@@ -477,14 +479,23 @@ def advance(connection, current, generation, *, limit=100):
         if job['state'] != 'BUILDING' or job['context']['state'] not in {'CAPTURING', 'SEALED'}:
             raise rm.ProjectionUnavailable('Produtor de conclusão não está em captura.')
         if PHASES.index(job['phase']) >= PHASES.index('SERIES_INPUTS') and job['context']['state'] == 'CAPTURING':
-            # Resume known v3 work saved by an older private driver. A read
+            # Resume private work still retaining its capture slot. A read
             # never performs this transition; the owner pays a Root unit.
             contexts.close(connection, current, generation)
             frames._check(connection, current, limit)
             return 1
-        if job['phase'] == 'AUTOSCALE_CURVE':
+        if job['phase'] == 'COMPLETION_DOCUMENT':
             return 0  # Private extension boundary; not scheduled/promoted/complete.
-        if job['phase'] == 'CAPTURE_GEOMETRY':
+        if job['phase'] == 'AUTOSCALE_CURVE':
+            child = connection.execute(select(curve.jobs.c.state).where(*curve._key(curve.jobs, current, generation))).first()
+            if child is None:
+                curve.begin(connection, current, generation)
+                used = 1
+            else:
+                used = max(1, curve.advance(connection, current, generation, limit=limit))
+                if curve._get(connection, current, generation)['state'] == 'DONE':
+                    _save(connection, current, job, job['summary'], phase='COMPLETION_DOCUMENT')
+        elif job['phase'] == 'CAPTURE_GEOMETRY':
             frame = frames._get(connection, current, generation)
             used = frames.advance(connection, current, generation, limit=limit) if frame['state'] == 'CAPTURING' else 1
             if frames._get(connection, current, generation)['state'] == 'SEALED':
@@ -544,7 +555,7 @@ def abort(connection, current, generation):
         context = contexts._get(connection, current, generation)
         job = connection.execute(select(jobs.c.protocol, jobs.c.root_generation, jobs.c.source_id, jobs.c.state)
             .where(*_key(jobs, current, generation))).mappings().first()
-        if (not job or job['protocol'] not in {1, VERSION, JOB_VERSION} or job['root_generation'] != current['generation']
+        if (not job or job['protocol'] not in {1, VERSION, 3, JOB_VERSION} or job['root_generation'] != current['generation']
                 or job['source_id'] != context['source_id'] or job['state'] not in {'BUILDING', 'ABORTED'}):
             raise rm.ProjectionUnavailable('Produtor futuro/incompatível preservado; cancelamento recusado.')
         if job['state'] == 'ABORTED': return

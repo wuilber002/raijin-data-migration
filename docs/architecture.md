@@ -130,7 +130,7 @@ concluído nem ativar carga na VM automaticamente. Ver
 [matriz, desenho e runbook](console-persisted-read-models.md).
 
 Atualização de desenvolvimento em 04/12/2026: a feature
-`feature/console-persisted-read-models` chegou ao schema 73, sem promoção à
+`feature/console-persisted-read-models` chegou ao schema 74, sem promoção à
 main ou à VM. A fundação já inclui reconstrução paralela, provas duráveis e
 troca de geração; custos e relatórios de wave têm produtores e leitores
 dedicados opt-in. O pai assinado de relatório CURRENT/SAVED publica evidência
@@ -172,8 +172,16 @@ namespace: triggers apenas versionam atribuições, sem copiar/interpretar Texts
 O Root lê revisão e números no mesmo SELECT e fixa a referência imutável no
 contexto; normalização posterior não conserta um ponto antigo indisponível.
 Partes e metadados têm leituras limitadas e checksums. A preparação é explícita,
-não um efeito de GET/startup. Curva, produtor público completo, normalização
+não um efeito de GET/startup. Leitor/UX da curva, produtor público completo, normalização
 automática admitida e retenção por artefato ainda precisam de seus gates.
+
+A curva privada materializa páginas cronológicas desse ponto selado com cursor
+durável, reproduzindo stride e a igualdade dos valores originais do ponto final,
+inclusive textos completos e sem usar IDs/arredondamentos como substitutos.
+Leituras são limitadas a 121 pontos e partes de texto, com referências verificadas
+contra o contexto congelado, sem reparação/consulta operacional. O produtor v4
+para em COMPLETION_DOCUMENT, ainda BUILDING; a estatística final pública da
+source não foi declarada migrada por essa fundação.
 
 ## Manutenção persistente e atualização segura (protocolo 1)
 
