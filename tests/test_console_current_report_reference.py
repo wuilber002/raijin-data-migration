@@ -235,6 +235,9 @@ def test_invalid_resource_options_never_admit_a_process(wave, size, seconds, mon
 def test_only_timestamp_fields_normalize_utc_and_other_text_is_literal():
     utc, offset = '2026-12-04T03:00:00+00:00', '2026-12-04T00:00:00-03:00'
     assert comparison.same({'created_at': utc}, {'created_at': offset})
+    assert not comparison.same({'created_at': utc}, {'created_at': offset}, normalize_timestamps=False)
+    assert not comparison.same({'provider': [{'at': utc}]}, {'provider': [{'at': offset}]},
+        normalize_timestamps=False)
     assert not comparison.same({'error': utc}, {'error': offset})
     assert not comparison.same({'key': utc}, {'key': offset})
     assert not comparison.same({'count': True}, {'count': 1})

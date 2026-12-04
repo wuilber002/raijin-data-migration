@@ -43,11 +43,19 @@ def _date(value):
     return value
 
 
-def same(left, right, field=None):
+def same(left, right, field=None, *, normalize_timestamps=True):
+    """Compare typed contracts, or literal evidence with clock coercion off.
+
+    Provider JSON and preserved business content can use timestamp-shaped
+    field names without declaring them as report clocks. Their callers must
+    use literal comparison, not infer semantics from a key named ``at``.
+    """
     if type(left) is not type(right): return False
-    if isinstance(left, dict): return left.keys() == right.keys() and all(same(left[key], right[key], key) for key in left)
-    if isinstance(left, list): return len(left) == len(right) and all(same(a, b, field) for a, b in zip(left, right))
-    if isinstance(left, str) and field in TIMESTAMPS: return _date(left) == _date(right)
+    if isinstance(left, dict): return left.keys() == right.keys() and all(
+        same(left[key], right[key], key, normalize_timestamps=normalize_timestamps) for key in left)
+    if isinstance(left, list): return len(left) == len(right) and all(
+        same(a, b, field, normalize_timestamps=normalize_timestamps) for a, b in zip(left, right))
+    if normalize_timestamps and isinstance(left, str) and field in TIMESTAMPS: return _date(left) == _date(right)
     return left == right
 
 

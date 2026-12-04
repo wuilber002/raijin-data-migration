@@ -3941,3 +3941,73 @@ Próxima integração obrigatória, sem atalhos no cutover:
   durável e evidência OCI sanitizada. Não contém esta refatoração nem altera a
   VM. Incorporar essa correção na feature antes de prosseguir, sem promover a
   feature na main. As credenciais externas permanecem assunto operacional.
+
+### Continuação F1/F2/F4 — observação do pai real e preservação dos relógios
+
+- Hotfix `37c566e` incorporado na feature pelo merge `9117426`, publicado
+  somente nessa branch. Integração worker/prioridade/migrações: **150 aprovados,
+  3 ignorados/404,23s**, `/tmp/raijin-prm-main-hotfix-merge.xml`; casos específicos
+  de PostgreSQL não se aplicam à variante SQLite. A main permanece separada.
+- Observador privado exige transação/orçamento do Root. CURRENT confere o
+  pai assinado no seu próprio horário antes de compor no relógio comum, sem
+  `_store`, troca de revisão ou redatação. SAVED confere a publicação própria,
+  os controles assinados e todos os vínculos canônicos, inclusive manifest CSV.
+- Confere o catálogo completo de até 1.000 grupos e seus arquivos imutáveis;
+  metadata por consulta limitada, previews somente dos cinco itens iniciais.
+  Decoder puro compartilhado. Tokens são verificados antes de normalizar
+  apenas identidades físicas, sem normalizar textos de negócio arbitrários.
+- O fixture de reconstrução integral precisa da configuração operacional
+  que existe numa instalação real: sem ela o painel de auditoria corretamente
+  recusa preparar-se. Acrescentada essa entrada de domínio no ensaio; nenhuma
+  barreira foi relaxada para fazer a reconstrução avançar.
+- Ainda não ligado ao coordenador: completar invalidações duráveis de grupos,
+  frames, cabeças preservadas e política de assinatura, com revalidação após
+  MATCH/no cutover, antes de integrar o observador. Políticas source/global e
+  registro/CLI seguem obrigatórios. Nenhum gate marcado concluído por esta
+  unidade; demais consumidores/F5 abertos, schema 64, sem main/VM/cloud/PAR.
+- Regressão terminal do decoder/artefatos/referências assinadas: **67 aprovados,
+  2 ignorados/624,23s**, `/tmp/raijin-report-generation-artifacts-regression.xml`,
+  SQLite/PostgreSQL. Integração visual do hotfix na feature: **7 aprovados/14,30s**,
+  `/tmp/raijin-feature-main-hotfix-browser.xml`, Chromium local sem rede externa.
+- Complementos terminais do observador, sem somar sobreposições: **3 aprovados,
+  1 ignorado/115,71s**, `/tmp/raijin-report-generation-batch-plans.xml` (inclui
+  plano PG natural sobre 20 mil documentos/grupos alheios); **8 aprovados/177,17s**,
+  `/tmp/raijin-report-generation-final-fences.xml` (vínculos SAVED completos,
+  catálogo inteiro e invalidação dentro da unidade mesmo sem grupos).
+- As primeiras rodadas expuseram asserções inadequadas dos fixtures (seleção
+  de agrupamento aposentado, singleton operacional ausente e cursor Batch
+  corretamente retornado como tupla). Corrigidas sem enfraquecer o produtor
+  ou a barreira. A sessão da rodada integral final foi perdida após reinício
+  do ambiente local; handle ausente e XML temporário indisponível não são
+  evidência de aprovação. A suíte foi repetida por banco, sem depender do
+  processo anterior nem executar operações na VM; resultados abaixo.
+- Resumo periódico comunicado em `150506s` de trabalho acumulado: ~75%,
+  20–35 horas técnicas + homologação, baixa confiança. O observador é uma
+  etapa do pai completo, não fechamento do gate. Próximo checkpoint periódico
+  em aproximadamente `155906s`; continuar exclusivamente na feature.
+- Repetição terminal no novo ambiente, SQLite: **15 aprovados, 1 ignorado,
+  16 deselecionados/108,93s**, `/tmp/raijin-report-generation-observation-sqlite.xml`.
+  O caso ignorado exige plano natural PostgreSQL; os deselecionados são a
+  variante PostgreSQL, validada separadamente contra container descartável
+  em loopback. Não tratar esse resultado isolado como prova dos dois bancos.
+- Ensaio adversarial adicional reproduziu uma normalização indevida de texto
+  de provedor: evidência com chave `at` aceitava outra representação ISO do
+  mesmo instante após reassinar o pai no fixture. Teste primeiro falhou com
+  `DID NOT RAISE`, `/tmp/raijin-report-generation-literal-before.xml`.
+  Comparação literal tipada agora é explícita nos previews e no pai SAVED;
+  relógios reais do contrato mantêm a normalização UTC existente. A mudança
+  não altera os dados, a captura ou o recibo publicado. Suítes repetidas após
+  essa correção serão registradas separadamente da rodada anterior.
+- Repetição PostgreSQL da suíte coletada antes do modo literal: **16 aprovados,
+  16 deselecionados/525,29s**, `/tmp/raijin-report-generation-observation-postgres.xml`.
+  Inclui reconstrução real e plano natural com 20 mil documentos/grupos
+  alheios. Não atribuir a essa coleta a correção literal feita posteriormente.
+- Código final, complementos terminais sobrepostos: observador/referência em
+  SQLite, **35 aprovados, 2 ignorados, 47 deselecionados/216,19s**,
+  `/tmp/raijin-report-generation-observation-sqlite-literal.xml`; casos de
+  CURRENT/SAVED literais e SAVED válido nos dois bancos, **6 aprovados,
+  31 deselecionados/104,96s**, `/tmp/raijin-report-generation-literal-final.xml`;
+  contrato puro de tipos/normalização UTC/literal, **1 aprovado/2,58s**,
+  `/tmp/raijin-report-generation-literal-contract.xml`. O novo caso SAVED foi
+  acrescentado depois da coleta SQLite maior e é comprovado pelo complemento.
+  Não somar sobreposições nem chamar essas rodadas de regressão integral F5.

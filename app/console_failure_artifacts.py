@@ -196,14 +196,24 @@ def pinned_document(connection, artifact, identity, signature, *, wave_id, sourc
     Unlike document(), this must survive a newer failure or original deletion.
     An artifact ID alone is deliberately insufficient to bind the evidence.
     """
-    from app import console_read_models as rm
     columns = [column for column in documents.c if column.name not in {'preview_json', 'stamp_json'}]
     row = connection.execute(select(*columns, func.substr(documents.c.stamp_json, 1, 1025).label('stamp_json'))
         .where(documents.c.artifact_id == artifact)).mappings().first()
+    return decode_pinned_document(row, artifact, identity, signature, wave_id=wave_id, source_id=source_id)
+
+
+def decode_pinned_document(row, artifact, identity, signature, *, wave_id, source_id):
+    """Pure metadata decoder; callers must first prove the pinned parent.
+
+    The generation comparator can join a bounded group catalog to these same
+    immutable documents without doing one database round trip per group.
+    This is not an authorization boundary or a preview/body decoder.
+    """
+    from app import console_read_models as rm
     try:
         stamp = json.loads(row['stamp_json']) if row and isinstance(row['stamp_json'], str) and len(row['stamp_json']) <= 1024 else None
         if (not _hex(artifact) or not _hex(signature, 64) or row is None or row['protocol'] != VERSION
-                or row['item_id'] != identity or row['signature'] != signature or not isinstance(stamp, dict)
+                or row['artifact_id'] != artifact or row['item_id'] != identity or row['signature'] != signature or not isinstance(stamp, dict)
                 or set(stamp) != {'v', 'item_id', 'source_id', 'wave_id', 'tracking', 'revision'}
                 or stamp['v'] != VERSION or stamp['item_id'] != identity or stamp['wave_id'] != wave_id
                 or stamp['source_id'] != source_id or not _hex(stamp['tracking']) or not _hex(stamp['revision'])

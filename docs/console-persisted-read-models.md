@@ -4583,3 +4583,43 @@ Provas locais, sem somar sobreposições:
   **87 aprovados, 2 ignorados/1.188,76s**,
   `/tmp/raijin-archive-key-read-reference.xml`, ambos os bancos. Os casos
   específicos de PostgreSQL não são executados no SQLite.
+
+### Observação privada do pai de relatório antes da comparação de gerações
+
+`console_report_generation_observation.observe` exige a transação e o orçamento
+do Root. Não é um leitor HTTP, não está registrado em `panels.READERS` e ainda
+não autoriza a troca de geração. O coordenador só poderá usá-lo após completar
+as invalidações duráveis descritas abaixo.
+
+- Primeiro lê o pai real e verifica recibo, assinatura e sua revisão exata.
+  Para CURRENT, recompõe o esqueleto derivado no horário original e exige
+  equivalência de todos os campos, sem retirar textos de negócio desconhecidos.
+  Só depois compõe esse esqueleto no relógio comum de comparação. Não chama
+  `_store`, não atualiza a versão da candidata e não troca a data do relatório.
+- Confere todos os grupos do contrato de amostra (até 1.000), não apenas os
+  cinco visíveis. Uma consulta limitada, usando o índice do agrupamento e a PK
+  do documento global, carrega metadata/vínculos dos arquivos sem fragmentos
+  nem textos originais. O decoder puro de documento congelado é compartilhado
+  com o leitor. Previews são lidos somente para os cinco itens iniciais.
+- Verifica os tokens de arquivo/grupos e os controles de histórico/Batch
+  antes de substituir referências físicas por posições lógicas. Campos
+  desconhecidos de `failure_pages` não são descartados silenciosamente.
+  JSON de evidência e conteúdo preservado são comparados literalmente, com
+  tipos exatos: uma chave arbitrária `at` do provedor não autoriza normalizar
+  seu texto como se fosse um relógio do contrato do relatório.
+- SAVED é conferido contra a composição limitada do índice na sua própria
+  publicação. Verifica os controles de coleção/texto/arquivo antes de retirar
+  apenas geração, versão e horário físicos desse índice. Datas históricas do
+  conteúdo e recuperação permanecem. A prova V3 da árvore inteira continua
+  obrigatória; não se trata da conferência somente da prévia.
+- Os arquivos canônicos globais são imutáveis e compartilhados: comparar seu
+  vínculo/documento/checksum comprova a mesma evidência completa entre os dois
+  namespaces. Isto não substitui a referência administrativa independente
+  contra originais nem o verificador de integridade no download dos fragmentos.
+
+Falta ligar o observador ao coordenador com invalidação durável para alterações
+dos grupos, frames, cabeças do índice e política de assinatura; a barreira deve
+ser revalidada no cutover, inclusive após MATCH. Não utilizar o caminho genérico
+`fresh/_store` para esses pais. Também permanecem políticas source/global,
+registro/CLI, demais consumidores e F5. Schema da feature mantido em 64; nenhum
+endpoint, flag de produção, carga na VM ou operação cloud foi acionado.
