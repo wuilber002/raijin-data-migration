@@ -167,8 +167,11 @@ def sync(connection, current, changes):
     if not selected:
         return
     rm.failure_groups._owned(connection, current)
-    future = set(connection.execute(select(rows.c.entity_type, rows.c.entity_id).where(
-        rows.c.tenant_id == current['tenant_id'], rm.entity_predicate(rows, selected), rows.c.protocol != VERSION)))
+    previous = {(row['entity_type'], row['entity_id']):dict(row) for row in connection.execute(select(rows).where(
+        rows.c.tenant_id == current['tenant_id'], rm.entity_predicate(rows, selected))).mappings()}
+    future = {key for key, row in previous.items() if row['protocol'] != VERSION}
+    from app import console_completion_frames
+    console_completion_frames.observe(connection, current, selected, previous)
     controls = {kind:_control(connection, current, kind) for kind in KINDS}
     protected = {kind for kind, row in controls.items() if row and row['protocol'] != REPLAY_VERSION}
     output, removed = [], []

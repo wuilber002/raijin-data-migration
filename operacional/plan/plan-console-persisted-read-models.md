@@ -4291,3 +4291,41 @@ Próxima integração obrigatória, sem atalhos no cutover:
   `/tmp/raijin-completion-receipts-cleanup-final-tail.xml`, incluindo SQLite/PG
   do caso. São 164 casos coletados, mas não uma execução única toda verde.
   Nova coleta integral será acompanhada sem contar processo ativo como aprovado.
+- Coleta integral posterior do checkpoint schema 67/V20 encerrada:
+  **164 aprovados/678,95s**, `/tmp/raijin-completion-receipts-cleanup-full-final.xml`.
+  É anterior às três tabelas de frames da próxima unidade, não ensaio V21.
+
+### Continuação F4 — captura temporal imutável, schema 68
+
+- Frames privados por source preservam primeira before-image/ausência no hook
+  de substituição do índice, na transação Root. Exclusões, mudanças de source,
+  correções de horário, IDs antigos que só chegam depois e novos acima do teto
+  não alteram a evidência congelada. Falha auxiliar aborta só o artefato privado.
+- Pertencimento é preparado em páginas por ID da união live+before-images;
+  só depois de selado há paginação cronológica. Pagar candidatos descartados
+  evita um loop/filtro ilimitado, e o cursor não depende de horário mutável.
+  Prazo esgotado após copiar desfaz cursor e cópias. Leitura não inicia trabalho.
+- Migração 68 cria três tabelas vazias; GC V21 traduz somente o contrato V20
+  conhecido em andamento. Sem inventário/carga/ativação no startup.
+- Testes terminais: primeira rodada **39 aprovados, 1 ignorado/19,48s**;
+  Root real/migração **4 aprovados/78,62s**, antes dos últimos guards;
+  guards finais/imutabilidade/planos PG **13 aprovados, 1 ignorado/37,14s**;
+  catálogo/encadeamento GC V21 **3 aprovados/8,97s**. XMLs correspondentes no
+  desenho técnico; coletas sobrepostas, não somar. Core completo ainda em curso.
+- Limite explícito: SEALED cobre só geometria numérica. Ainda faltam contexto
+  e configuração congelados, vínculos para recuperar fim de segmentos abertos,
+  estatística completa/lacunas/série, invalidações/provas/retenção e produtor,
+  CLI/leitor/UX/F5. Não usar contexto capturado depois como se fosse do mesmo
+  ponto. Nenhuma rota foi simplificada/ocultada; implementação só na feature.
+- Atenção para a próxima integração: source_completion_statistics usa
+  MIN(restore_requested_at) e MAX(restored_at) independentes por wave. O alias
+  de fatos existente suprime restored_at sem pedido, e o atalho r/q da ledger
+  é convertido para segundos inteiros. Não reutilizar esses atalhos como se
+  preservassem o contrato completo/microssegundos desse relatório. Capturar
+  insumos exatos/versionados e contexto no mesmo ponto antes de montar o DTO.
+- Core encerrado: **140 aprovados, 1 ignorado/419,25s**,
+  `/tmp/raijin-completion-frames-core-final.xml`. Últimos guards/índice estão
+  nos 13 aprovados complementares acima. Reconexão PG entre páginas e índices
+  finais da migração: **4 aprovados/31,06s**,
+  `/tmp/raijin-completion-frames-reconnect-migration.xml`. Não somar coletas
+  sobrepostas; sem validação ainda da estatística completa nem aceite F5.

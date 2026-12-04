@@ -4976,3 +4976,80 @@ são sobrepostos e uma nova coleta integral ainda será acompanhada.
 
 Não houve ativação de leitor, execução na VM, publicação de read models na main
 ou início da automação.
+
+Fechamento posterior da coleta integral GC V20: **164 aprovados/678,95s**,
+`/tmp/raijin-completion-receipts-cleanup-full-final.xml`. Coletada antes dos
+frames schema 68/V21 a seguir: não é aprovação dos novos três armazenamentos.
+Checkpoint anterior publicado somente na feature em `cb5da54`.
+
+### Captura temporal imutável por source — schema 68, privada
+
+`console_completion_frames` preserva o ponto aplicado dos segmentos/decisões
+antes de calcular a estatística final. Uma captura por namespace pode estar
+ativa. Começa apenas no Root admitido, com baseline, fatos e geometria cobertos,
+source aplicada e cohort permitido. Não há comando público ou ativação automática.
+O campo `source_version` registra a revisão Root desse ponto, não um contador
+independente por source; `root_generation` impede usar outra geração física.
+
+A captura congela o teto de IDs de cada tipo na ledger. O hook da substituição
+numérica guarda a primeira imagem anterior de uma identidade antes de corrigi-la,
+movê-la ou apagá-la. Também guarda ausência para uma inserção atrasada abaixo do
+teto e o dono anterior de uma entrada que só depois mudou para essa source.
+IDs novos acima do teto não pertencem ao ponto congelado. Before-image, ledger,
+índice e fatos participam da mesma transação Root; falha auxiliar aborta só o
+frame privado e libera a captura, sem impedir a aplicação operacional normal.
+
+Enumerar pelo horário mutável permitiria perder ou repetir entradas. Por isso
+o preparo faz união de duas páginas de **IDs**: pertencimento aplicado atual
+e donos antigos preservados. Correções de horário não mudam o cursor. IDs que
+depois se mostram ausentes/de outro dono ainda pagam orçamento e avançam o
+cursor; não há um filtro em Python varrendo candidatos ilimitados. Cada página
+tem no máximo 1.000 IDs e EOF também paga uma unidade. Cursor/cópias/fase são
+atômicos; expiração após a escrita desfaz o savepoint inteiro.
+
+Só a cópia SEALED oferece seek cronológico `(início,id)` indexado e limitado.
+Leitura não congela, conserta, consulta históricos originais ou publica algo.
+Erros de checkpoint, geração ou protocolo não viram uma lista vazia. Cópias
+preservam finais abertos, bytes zero e inteiros exatos, inclusive decisões sem
+wave. Índice parcial por item positivo fechado prepara a seleção futura da
+última cópia por item, sem aplicar antecipadamente o filtro fim>início que
+mudaria a semântica da série. Ainda não há esse consumidor de série.
+
+A migração 68 cria três tabelas vazias: heads, frames e linhas numéricas.
+Não lê/copia inventário, não inicia captura e não altera rollout. GC V21
+acrescenta explicitamente essas tabelas e traduz só checkpoints V20 conhecidos
+em andamento, preservando o cursor/estágios anteriores. Casos DONE, protocolo
+futuro e posição inválida continuam sem reinterpretação.
+
+Evidência local terminal (coletas sobrepostas):
+
+- Primeira rodada de frames/recibos: **39 aprovados, 1 ignorado/19,48s**,
+  `/tmp/raijin-completion-frames-initial.xml`.
+- Root real + migração 68: **4 aprovados/78,62s**,
+  `/tmp/raijin-completion-frames-root-migration.xml`; anterior ao último guard
+  de existência da source e ao índice de itens positivos.
+- Guards finais/imutabilidade/rollback/deadline/planos naturais:
+  **13 aprovados, 1 ignorado/37,14s**,
+  `/tmp/raijin-completion-frames-final-guards.xml`. O skip é EXPLAIN PG na
+  variante SQLite; PostgreSQL validou seek natural com 20 mil linhas de outro
+  dono, sem linhas descartadas por filtro e menos de 40 buffers.
+- Catálogo GC e encadeamento histórico até V21: **3 aprovados/8,97s**,
+  `/tmp/raijin-completion-frames-gc.xml`. Core/migrações completas ainda em curso.
+
+SEALED comprova somente esse conjunto numérico temporal, não todos os insumos
+do relatório final. Antes de publicar faltam congelar contexto da source e
+configuração, vínculos fila/objeto/wave para os finais recuperados, estatística
+completa, classificação das lacunas, séries, invalidações/provas administrativas,
+retenção por frame e integração do produtor ao orçamento/CLI/leitor/UX. Não
+reutilizar uma captura antiga como ponto coerente de contexto capturado depois.
+Os GETs finais da source seguem legados; nenhuma informação existente foi
+suprimida para simular a conclusão dessa migração. Sem main/VM/cloud/F5/CSV.
+
+Core desta unidade encerrado: **140 aprovados, 1 ignorado/419,25s**,
+`/tmp/raijin-completion-frames-core-final.xml`, incluindo frames, recibos,
+migrações completas até 68, Root básico e CLI. A coleta começou antes do
+último guard da source aplicada e do índice por item; o complemento de 13
+aprovados acima cobre esses ajustes. Reconexão PostgreSQL entre páginas e
+asserção dos três índices da migração no estado final: **4 aprovados/31,06s**,
+`/tmp/raijin-completion-frames-reconnect-migration.xml`. Coletas sobrepostas,
+não somar; nenhum desses testes é aceite F5 ou validação da estatística completa.

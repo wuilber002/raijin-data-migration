@@ -289,6 +289,8 @@ def install(connection, *, entities=None):
     report_records.metadata.create_all(connection)
     from app import console_completion_geometry
     console_completion_geometry.install(connection)
+    from app import console_completion_frames
+    console_completion_frames.metadata.create_all(connection)
     report_history_pages.install(connection)
     batch_diagnostics.install(connection)
     recovery_fragments.install(connection)

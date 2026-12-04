@@ -8,7 +8,7 @@ import uuid
 import pytest
 from sqlalchemy import create_engine, select, update
 
-from app import console_completion_geometry as geometry, console_read_models as rm
+from app import console_completion_geometry as geometry, console_read_models as rm, console_completion_frames as frames
 from test_cost_pricing_reads_postgres import pricing_postgres
 
 KIND = 'transfer_lane_segments'
@@ -22,6 +22,7 @@ def receipt_model(request, monkeypatch):
     with engine.begin() as connection:
         rm.metadata.create_all(connection)
         geometry.install(connection)
+        frames.metadata.create_all(connection)
         connection.execute(rm.control.insert().values(id=1, tenant_id='receipts', capture_tenant_id='receipts',
             generation='a'*32, capture_enabled=True, baseline_complete=True, state='SHADOW', version=1, updated_at=AT))
         connection.execute(rm.ledger.insert(), [dict(tenant_id='receipts', entity_type=KIND, entity_id=identity,
