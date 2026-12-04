@@ -155,13 +155,18 @@ def chain(previous, ordinal, body, checksum):
     return hashlib.sha256((previous+':'+str(ordinal)+':'+str(len(body))+':'+str(len(encoded))+':'+checksum).encode()).hexdigest()
 
 
-def record(connection, wave, bodies, at):
+def record(connection, wave, bodies, at, *, check=None):
     """Capture known serialized evidence; caller owns the recovery transaction.
 
     Bounded write batches, not a converter that reads an original large Text.
     All three fields and their pointer swap must commit with the original row.
+    Explicit administrative conversion may pass a budget guard; ordinary
+    recovery capture keeps its caller's existing transaction semantics.
     """
     from app import console_read_models as rm
+    if check is not None and not callable(check):
+        raise ValueError('Invalid recovery capture budget guard')
+    if check is not None:check()
     if not isinstance(bodies, dict) or set(bodies) != set(FIELDS) or any(not isinstance(value, str) for value in bodies.values()):
         raise ValueError('Invalid recovery evidence fields')
     before = stamp(connection, wave)
@@ -172,6 +177,7 @@ def record(connection, wave, bodies, at):
         artifact, body = uuid.uuid4().hex, bodies[kind]
         buffer, total_bytes, checksum, count = [], 0, INITIAL_CHAIN, 0
         for start in range(0, len(body), PART_CHARS):
+            if check is not None:check()
             part = body[start:start+PART_CHARS]
             digest = hashlib.sha256(part.encode('utf-8')).hexdigest()
             checksum = chain(checksum, count, part, digest)
@@ -180,14 +186,17 @@ def record(connection, wave, bodies, at):
             count += 1
             if len(buffer) == 64:
                 connection.execute(fragments.insert(), buffer); buffer.clear()
+                if check is not None:check()
         if buffer:
             connection.execute(fragments.insert(), buffer)
+        if check is not None:check()
         connection.execute(documents.insert().values(artifact_id=artifact, wave_id=wave, kind=kind,
             protocol=VERSION, stamp_json=rm.dumps(before), chars=len(body), bytes=total_bytes, parts=count,
             checksum=checksum, created_at=at))
         selected[kind] = artifact
     if stamp(connection, wave) != before:
         raise rm.ProjectionUnavailable('Captura alterada durante a persistência dos fragmentos.')
+    if check is not None:check()
     rm._upsert(connection, heads, [dict(wave_id=wave, kind=kind, artifact_id=artifact) for kind, artifact in selected.items()],
         ('wave_id', 'kind'), ('artifact_id',), bulk_parameters=True)
     # A compatibility-only schema can contain the registered control table

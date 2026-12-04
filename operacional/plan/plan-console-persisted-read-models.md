@@ -3347,3 +3347,43 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   geradas do inventário/relatório atual. Conversão legada, publicação/comparação
   integral da família, outros consumidores e F5 permanecem pendentes. Não
   registra/promove `wave-report`; schema 59 e somente feature, sem main/VM/cloud.
+
+### Continuação F4 — conversão explícita dos históricos legados
+
+- `inspect-recovery-archive`/`normalize-recovery-archive` por `--wave-id` exato,
+  sem enumerar/converter ao abrir tela ou iniciar API. Inspeção/admissão usa
+  tamanhos UTF-8 por PK; só após limite positivo lê os três Texts uma vez.
+  Originais permanecem intactos e publicação dos três heads é atômica, incluindo
+  notificação da inbox. Checkpoint por wave: rollback integral antes do commit;
+  repetição depois dele usa só metadados, não duplica a captura.
+- Limite padrão 16 MiB de entrada, não RSS; custo extra de Unicode/driver/PG é
+  explícito no runbook. Guard de prazo por partes/lotes. Root mantém seu próprio
+  orçamento; janela administrativa maior só por `--archive-budget-seconds`
+  (.01..900s), confirmada e dimensionada. Não ajustar memória/paralelismo global.
+- Normalizadores são serializados e admitidos na barreira de manutenção. Prende
+  só a captura histórica, confere dono/revisão sem prender a wave operacional.
+  Falha/reparent/prazo não publica versão parcial. Protocolo futuro/referência
+  parcial não é sobrescrito. `rebuild-recovery-archive` explícito refaz espelho
+  V1 a partir do original, preservando todos os artefatos antigos.
+- Não cria scheduler/worker/DDL ou habilita flags/cohort. Entrada normalizada
+  não equivale a relatório publicado: Root ainda valida EOF/índices sob orçamento.
+  Rotina não interfere em restores, transferências, pausas ou parâmetros.
+- Conversão/CLI/reconstrução e administração: **151 aprovados, 4 ignorados/
+  68,56s**, `/tmp/raijin-legacy-normalize-and-rebuild-final.xml`. SIGKILL real
+  do filho de teste: **3 aprovados, 1 ignorado/13,25s**,
+  `/tmp/raijin-legacy-converter-process-crash.xml`: rollback/lock liberado e
+  manutenção conservadoramente pendente, sem reaper por heartbeat.
+- Admissão real com 2000 outras capturas e Texts TOAST 1/16/32 MB: uma linha por
+  PK, três blocos nos três tamanhos, sem forçar plano. Conversão de 8443915 bytes
+  em 0,7689s, pico incremental Python 42247943 bytes; não é RSS nem resultado
+  da VM. **2 aprovados, 2 ignorados/13,71s**,
+  `/tmp/raijin-legacy-normalizer-resource-measurements.xml`. Suítes sobrepostas,
+  não somar; detalhes/limites/comandos somente para janela R03 no runbook.
+- Regressão ampliada de captura/indexação/composição/gerações: **123 aprovados,
+  2 ignorados/781,58s**,
+  `/tmp/raijin-legacy-conversion-capture-generation-regression.xml`.
+  Rodada final da conversão, incluindo SIGKILL/TOAST/memória/flags finais:
+  **83 aprovados, 6 ignorados/79,80s**,
+  `/tmp/raijin-legacy-normalization-all-final.xml`; sobreposição, não somar.
+  Não fecha leitor `wave-report`, outros consumidores, artefatos gerados ou F5.
+  Schema 59, somente feature; main/VM/cloud inalterados, automação não iniciada.

@@ -3499,3 +3499,117 @@ Conjuntos se sobrepõem; não somar nem declarar regressão integral/F5. Fixture
 SQLite `:memory:` usa SingletonThreadPool: consulta/chunks síncronos cobrem os
 dois bancos; corpo ASGI em worker thread é validado em PostgreSQL, não falsamente
 declarado como cobertura entre threads do SQLite em memória.
+
+### Conversão administrativa de capturas legadas (schema 59, sem nova migração)
+
+`console_archive_normalize` converte **uma wave explicitamente selecionada**,
+sem invocação por GET, startup, migração de schema ou tick do Root. Os três Texts
+originais são preservados. A conversão só produz a representação física de
+entrada; não calcula indicadores, não habilita captura/leitores nem promove
+`wave-report`. `NORMALIZED` significa formato capturado, não relatório já pronto:
+o Root ainda verifica/indexa/publica em seu próprio orçamento.
+
+Inspeção lê PK/dono, versão e tamanhos. No PostgreSQL UTF-8, a consulta efetiva
+usa `octet_length(text)` por PK para obter os tamanhos armazenados, sem trazer o
+corpo ao Python nem percorrer offsets de substrings. UTF-8 é verificado antes
+da admissão; outro encoding/protocolo desconhecido não é convertido silenciosamente.
+O adaptador SQLite UTF-8 também é testado, mas sua função de tamanho não é
+apresentada como prova do custo físico de PostgreSQL.
+
+Uma operação `console-archive-normalizer` participa da barreira persistida de
+manutenção. Se manutenção já estiver ativa, não começa. Uma manutenção que
+começa durante a conversão aguarda a unidade admitida; não assume repouso por
+heartbeat. Um advisory lock próprio serializa conversores PostgreSQL sem tomar
+o lock do Root. A conversão segura apenas a linha histórica original com
+`FOR SHARE`; não prende a wave operacional/source/inventário. Versão e dono
+são conferidos antes/depois; reparent concorrente desfaz a conversão.
+
+Após conferir a admissão por tamanho, lê os três corpos originais **uma vez**.
+Esta leitura integral é intencional e restrita ao comando administrativo, não
+é prometida como leitura de memória fixa. O limite padrão soma **16 MiB UTF-8**
+nos três campos, não é teto de RSS: Unicode, driver/libpq e PostgreSQL precisam
+de margem adicional. Dimensionar valores maiores para a VM e janela aprovadas,
+não aumentá-los automaticamente ao receber uma recusa. Não muda memória,
+paralelismo ou armazenamento global do PostgreSQL.
+
+Partes/headers/checkpoint dos três arquivos e notificação do Root são gravados
+na mesma transação. Publicação completa dos três heads com stamp compatível é
+o **checkpoint durável por wave**. Interrupção antes do commit desfaz a wave
+inteira; a repetição recomeça essa unidade. Depois de commit, repetição normal
+usa só metadados e `changed=false`, sem reler corpos ou duplicar versões.
+Nada apaga a evidência antiga. `rebuild-recovery-archive` é a intenção explícita
+para refazer um espelho conhecido a partir dos originais, inclusive para corrigir
+um produtor V1 defeituoso; preserva versões anteriores e não contorna protocolo
+futuro/guard ausente/referência parcial. Não é reparo automático por acesso.
+
+O prazo padrão segue `--budget-seconds` (2s; orçamento Root continua <=30s).
+Somente a conversão explícita aceita uma janela diferente por
+`--archive-budget-seconds` (.01..900s). Essa opção não é aceita em outros comandos
+nem aumenta o orçamento do consolidador. Guards verificam o prazo ao codificar
+partes e entre lotes; PostgreSQL usa timeout de statement ajustado ao tempo
+restante e lock_timeout=250ms, locais à transação. Esgotar o prazo faz rollback,
+não publica metade da captura. O número máximo de bytes admitido tem teto físico
+dos três Texts; isso não é recomendação para alocar esse volume numa VM pequena.
+
+Exemplos **ilustrativos, não executados na VM**, para uma wave 10 que realmente
+possua `WaveRecoverySnapshot`; execução depende da janela R03 aprovada:
+
+```bash
+sudo podman exec raijin-app env PYTHONPATH=/app \
+  python3 scripts/console-read-models.py inspect-recovery-archive --wave-id 10
+
+sudo podman exec raijin-app env PYTHONPATH=/app \
+  python3 scripts/console-read-models.py normalize-recovery-archive --wave-id 10 --confirm
+```
+
+`inspect-recovery-archive` é somente leitura e não pede `--confirm`.
+`normalize-recovery-archive`/`rebuild-recovery-archive` exigem confirmação e ID
+exato; recusam `--all`, projeto/source/painel e demais opções de expansão.
+Somente esses dois writers aceitam `--max-archive-bytes` e a janela especial.
+Para uma necessidade maior **previamente dimensionada/aprovada**, por exemplo,
+`--max-archive-bytes 67108864 --archive-budget-seconds 120` admite até 64 MiB e
+120s por unidade, não uma carga global. Não executar esse exemplo como ajuste
+automático de desempenho. Campos/contents/provider details não são impressos.
+
+Estados/retorno: `LEGACY` na inspeção; `NORMALIZED` com `changed=true/false` após
+conversão/reuso; `ADMISSION_REQUIRED` com tamanhos/limite e exit 2, sem leitura do
+corpo; `BUSY` e exit 3 sem segundo conversor. Outros erros preservam o original
+e usam a sanitização do CLI. Com captura ativa, o commit notifica a inbox
+canônica existente e Root retoma a indexação. Com captura OFF, bootstrap futuro
+encontra a entrada pronta; o comando não altera esse estado.
+
+Em SIGKILL/falha sem reconhecimento final, a conexão desfaz a transação, mas o
+registro de manutenção permanece conservadoramente pendente. Não expirar nem
+remover esse registro apenas para destravar atualização: verificar processo,
+conexões/locks e checkpoint e seguir o protocolo de reconciliação de manutenção.
+O comando não cancela tarefas, leases, restores AWS ou a validade de cópias.
+Retenção dos insumos canônicos continua decisão R03; GC de namespace não os
+remove e esta unidade não introduz exclusões de evidência.
+
+Evidências locais (há sobreposição; não somar):
+
+- Conversão, reconstrução explícita, rollback/prazo, dono, concorrência,
+  manutenção, CLI e regressão da administração: **151 aprovados, 4 ignorados/
+  68,56s**, `/tmp/raijin-legacy-normalize-and-rebuild-final.xml`.
+- Rodada final da unidade incluindo SIGKILL, flags/opções finais, prova TOAST e
+  conversão multi-MB: **83 aprovados, 6 ignorados/79,80s**,
+  `/tmp/raijin-legacy-normalization-all-final.xml`. Não somar às rodadas anteriores.
+- Processo filho de teste morto durante a escrita: nenhum head/fragmento
+  parcial fica visível, lock original é liberado e operação de manutenção não
+  é reconhecida silenciosamente. Junto às opções/manutenção: **3 aprovados,
+  1 ignorado/13,25s**, `/tmp/raijin-legacy-converter-process-crash.xml`.
+- Fonte com mais 2000 capturas e corpos TOAST de 1/16/32 MB: consulta real por
+  PK, uma linha e **3 blocos** em todos os tamanhos, sem forçar plano. Inspeção
+  + recusa sem corpo: 0,2412/0,1044/0,1529s e pico Python adicional até 359606
+  bytes. Conversão admitida de **8443915 bytes: 0,7689s / pico adicional Python
+  42247943 bytes**, uma leitura original. **2 aprovados, 2 ignorados/13,71s**,
+  `/tmp/raijin-legacy-normalizer-resource-measurements.xml`. Memória Python não
+  representa RSS/libpq/PostgreSQL; não é benchmark da VM ou SLA.
+
+Os ignorados são provas específicas de locks/processos/TOAST em PostgreSQL;
+os fluxos de dados e atomicidade foram exercitados nos dois bancos. Regressão
+ampliada da captura/indexação/composição e geração: **123 aprovados, 2 ignorados/
+781,58s**, `/tmp/raijin-legacy-conversion-capture-generation-regression.xml`.
+Não é regressão integral de todas as famílias; não fecha
+F4/F5: relatório completo corrente/comparação/publicação, outros consumidores,
+artefatos de novas exportações, escala/UX integral e aceite operacional pendentes.

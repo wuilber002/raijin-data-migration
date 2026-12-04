@@ -8,6 +8,7 @@ import sys
 from app import console_read_models as models
 from app import console_generation_rebuild as rebuild, console_generation_cleanup as cleanup
 from app import console_generation_cutover as cutover
+from app import console_archive_normalize as archive_normalize
 from app.main import engine
 
 
@@ -20,11 +21,15 @@ def main():
                                            "validate-panel", "promote-panel", "demote-panel", "cancel-panel-validation",
                                            "enable-cost-documents", "disable-cost-documents",
                                            'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors',
-                                           'enable-batch-results', 'disable-batch-results'))
+                                           'enable-batch-results', 'disable-batch-results',
+                                           'inspect-recovery-archive', 'normalize-recovery-archive', 'rebuild-recovery-archive'))
     parser.add_argument("--panel", choices=sorted(models.panels.READERS))
     parser.add_argument("--scope-id", type=int)
     parser.add_argument("--project-id", type=int)
     parser.add_argument("--source-id", type=int)
+    parser.add_argument('--wave-id', type=int)
+    parser.add_argument('--max-archive-bytes', type=int)
+    parser.add_argument('--archive-budget-seconds', type=float)
     parser.add_argument("--execution-id")
     parser.add_argument("--grace-seconds", type=int)
     parser.add_argument("--batch-size", type=int, default=200)
@@ -32,6 +37,22 @@ def main():
     parser.add_argument("--confirm", action="store_true")
     parser.add_argument("--all", action="store_true", dest="all_sources")
     options = parser.parse_args()
+    archive_writers={'normalize-recovery-archive','rebuild-recovery-archive'}
+    archive_actions={'inspect-recovery-archive',*archive_writers}
+    if options.action in archive_actions:
+        if options.wave_id is None or not 0<options.wave_id<2**63:
+            parser.error('An exact positive --wave-id is required')
+        if any(value is not None for value in (options.project_id,options.source_id,options.scope_id,
+                options.panel,options.execution_id,options.grace_seconds))or options.all_sources:
+            parser.error('Archive input conversion uses only an explicit --wave-id, never a scope expansion')
+    elif options.wave_id is not None:
+        parser.error('--wave-id is only accepted for explicit archive inspection/conversion')
+    if options.max_archive_bytes is not None and (options.action not in archive_writers
+            or not 1<=options.max_archive_bytes<=archive_normalize.MAX_BYTES):
+        parser.error('--max-archive-bytes is only accepted for normalization and must fit the physical archive limit')
+    if options.archive_budget_seconds is not None and (options.action not in archive_writers
+            or not .01<=options.archive_budget_seconds<=archive_normalize.MAX_SECONDS):
+        parser.error('--archive-budget-seconds is only accepted for explicit normalization and must be .01..900')
     if options.action in {'enable-batch-results', 'disable-batch-results'} and (
             any(value is not None for value in (options.project_id, options.source_id, options.scope_id,
                 options.panel, options.execution_id, options.grace_seconds)) or options.all_sources):
@@ -44,7 +65,7 @@ def main():
             any(value is not None for value in (options.project_id, options.source_id, options.scope_id,
                 options.panel, options.execution_id, options.grace_seconds)) or options.all_sources):
         parser.error('Report producer follows the existing capture cohort; scope options are not accepted')
-    if options.action != "status" and not options.confirm:
+    if options.action not in {'status','inspect-recovery-archive'} and not options.confirm:
         parser.error("An administrative action requires --confirm (reference validation may scan inventory)")
     generation_actions = {'start-rebuild', 'cancel-rebuild', 'promote-rebuild'}
     if options.action in generation_actions:
@@ -122,10 +143,19 @@ def main():
         elif options.action in {'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors'}:
             result = models.report_vectors.configure_producer(engine,
                 enabled=options.action != 'disable-report-vectors', rebuild=options.action == 'rebuild-report-vectors')
+        elif options.action=='inspect-recovery-archive':
+            result=archive_normalize.inspect_archive(engine,options.wave_id)
+        elif options.action in archive_writers:
+            result=archive_normalize.normalize(engine,options.wave_id,
+                max_bytes=options.max_archive_bytes if options.max_archive_bytes is not None else archive_normalize.DEFAULT_MAX_BYTES,
+                budget_seconds=options.archive_budget_seconds if options.archive_budget_seconds is not None else options.budget_seconds,
+                rebuild=options.action=='rebuild-recovery-archive')
         else:
             with engine.connect() as connection:
                 result = models.status_report(connection)
         print(json.dumps(result, default=str))
+        if options.action in archive_writers and result.get('state')in{'ADMISSION_REQUIRED','BUSY'}:
+            return 2 if result['state']=='ADMISSION_REQUIRED'else 3
         return 0
     except models.ProjectionUnavailable as error:
         print(str(error), file=sys.stderr)
