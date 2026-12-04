@@ -62,7 +62,8 @@ def test_allowlist_covers_derived_namespace_tables_but_never_domain_or_evidence(
         rm.cost_parent_builds.metadata, rm.cost_frames.metadata, rm.cost_wave_frames.metadata,
         rm.cost_parents.metadata, rm.report_vectors.metadata,
         rm.batch_recovery.metadata, rm.batch_reasons.metadata, rm.batch_validation.metadata,
-        rm.report_page_tokens.metadata, rm.report_records.metadata, rm.report_history_pages.metadata)))-{
+        rm.report_page_tokens.metadata, rm.report_records.metadata, rm.report_history_pages.metadata,
+        rm.batch_diagnostics.metadata)))-{
             'console_read_control','console_report_page_control','console_report_history_control'}
     assert set(cleanup.TABLES) == derived and len(cleanup.TABLES) == len(derived)
     assert next(iter(rm.cost_parents.comparisons.primary_key)).name == 'execution_id'
@@ -600,6 +601,7 @@ def test_cleanup_paginates_validation_proofs_then_retains_small_outcome(db):
         cleanup.migrate_v12_checkpoints(connection)
         cleanup.migrate_v13_checkpoints(connection)
         cleanup.migrate_v14_checkpoints(connection)
+        cleanup.migrate_v15_checkpoints(connection)
     assert clean_unit(db, 2) == 2
     with db.connect() as connection:
         assert list(connection.scalars(select(validation.checks.c.scope_id).order_by(validation.checks.c.scope_id))) == [3, 4, 5, 6, 7]

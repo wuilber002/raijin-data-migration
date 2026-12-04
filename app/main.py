@@ -88,6 +88,7 @@ TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE = 256
 # JSON response.  The aggregate remains complete and the returned records are
 # the most recent operational evidence.
 WAVE_REPORT_LANE_HISTORY_PAGE_SIZE = 100
+WAVE_REPORT_ATTEMPT_PAGE_SIZE = 10
 # Changing lane accounting changes only mutable forecasts.  Submitted restore
 # requests and observed transfer evidence remain immutable.
 CONTINUOUS_LANE_FORECAST_VERSION = "v8-lane-capacity"
@@ -18055,7 +18056,8 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
         from app import console_report_records as report_records
         current = console_read_models.state(projection.connection)
         history_pages = {kind: report_records.page(projection.connection, current, wave_id, kind,
-            limit=WAVE_REPORT_LANE_HISTORY_PAGE_SIZE if kind in report_records.TEMPORAL else report_records.PAGE_SIZE)
+            limit=WAVE_REPORT_LANE_HISTORY_PAGE_SIZE if kind in report_records.TEMPORAL else
+                WAVE_REPORT_ATTEMPT_PAGE_SIZE if kind == 'restore_attempts' else report_records.PAGE_SIZE)
             for kind in report_records.KINDS}
         attempts = history_pages['restore_attempts']['items']
         tasks = list(reversed(history_pages['tasks']['items']))
@@ -18121,10 +18123,14 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
         max(0, int(((transfer_completed_at or now) - transfer_started_at).total_seconds())) if transfer_started_at else None)
     failed_tasks = header['summary']['failed_tasks'] if header is not None else sum(1 for task in tasks if task.state == TaskState.FAILED)
     timing = header['restore_timing'] if header is not None else restore_timing(session, wave_id)
-    attempt_diagnostics = {
-        attempt.id: restore_result_diagnostics(session, attempt.id) if attempt.report_manifest_key else None
-        for attempt in attempts
-    }
+    if projection is not None:
+        from app import console_batch_diagnostics as persisted_diagnostics
+        attempt_diagnostics = {attempt.id: persisted_diagnostics.read(projection.connection, current,
+            wave_id, attempt.id, require_fresh=True)['diagnosis'] if attempt.report_manifest_key else None
+            for attempt in attempts}
+    else:
+        attempt_diagnostics = {attempt.id: restore_result_diagnostics(session, attempt.id)
+            if attempt.report_manifest_key else None for attempt in attempts}
     latest_attempt = attempts[0] if attempts else None
     restore_diagnosis = attempt_diagnostics.get(latest_attempt.id) if latest_attempt else None
     if latest_attempt and restore_diagnosis is None and latest_attempt.failure_summary:
@@ -18293,7 +18299,8 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
         result['object_sample'] = report_object_sample(projection, wave_id, header)
         from app import console_report_history_pages as report_histories
         details = {kind: dict(next=report_histories.issue(projection.connection, current, wave_id, kind, body['next']),
-            limit=WAVE_REPORT_LANE_HISTORY_PAGE_SIZE if kind in report_records.TEMPORAL else report_records.PAGE_SIZE,
+            limit=WAVE_REPORT_LANE_HISTORY_PAGE_SIZE if kind in report_records.TEMPORAL else
+                WAVE_REPORT_ATTEMPT_PAGE_SIZE if kind == 'restore_attempts' else report_records.PAGE_SIZE,
             text_previews={str(item.id): item.report_text_lengths
             for item in body['items'] if item.report_text_lengths}) for kind, body in history_pages.items()}
         if latest_poll and latest_poll.report_text_lengths:
@@ -18369,6 +18376,26 @@ def wave_report_text_chunk(wave_id: int, kind: str, identity: int, field: str,
     except (ValueError, TypeError, OverflowError) as error:
         raise HTTPException(status_code=400, detail='Detalhe de texto inválido.') from error
     result['publication'] = publication
+    return result
+
+
+@app.get('/api/waves/{wave_id}/restore-attempts/{attempt_id}/diagnosis')
+def wave_restore_attempt_diagnosis(wave_id: int, attempt_id: int,
+                                    session: Session = Depends(get_session)) -> dict:
+    """Known historical publication, possibly stale, never a GET-time fold."""
+    if not 1 <= wave_id < 2**63 or not 1 <= attempt_id < 2**63:
+        raise HTTPException(status_code=404, detail='Restore attempt not found')
+    if session.scalar(select(Wave.id).where(Wave.id == wave_id)) is None:
+        raise HTTPException(status_code=404, detail='Wave not found')
+    if session.scalar(select(RestoreAttempt.wave_id).where(RestoreAttempt.id == attempt_id)) != wave_id:
+        raise HTTPException(status_code=404, detail='Restore attempt not found in this wave')
+    current, publication = published_wave_report_metadata(session, wave_id)
+    from app import console_batch_diagnostics as persisted_diagnostics
+    try:
+        result = persisted_diagnostics.read(session.connection(), current, wave_id, attempt_id)
+    except console_read_models.ProjectionUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error), headers={'Retry-After': '5'}) from error
+    result['report_publication'] = publication
     return result
 
 

@@ -37,6 +37,73 @@ def page():
 def status(page): return page.locator('.wave-report-history-pages [role="status"]')
 
 
+def diagnostic_fixture(page, *, stale=False):
+    page.add_script_tag(content=Path('app/static/wave-report-reason-pages.js').read_text())
+    page.evaluate('''stale => {
+      window.reason = code => ({code,http_status:403,count:1,message:'<img id="unsafe-diagnostic" src=x>',sample_keys:['<script>key</script>']});
+      window.diagnostic = {attempt_id:15,wave_id:64,state:'READY',freshness:{state:stale?'STALE':'READY'},
+        publication:{computed_at:'2026-12-03T12:00:00Z'},diagnosis:{summary:'Historical summary',recommended_action:'Review only',
+          effective_accepted:3,unexpected_failed:4,pending_evidence:0,reasons:[reason('Denied')],
+          reason_pagination:{attempt_id:15,limit:1,next:'reason-1',complete:false}}};
+      api=async(path,options)=>{calls.push({path,signal:options.signal});
+        return path.endsWith('/diagnosis')?diagnostic:{items:[reason('Later')],next:null}};
+    }''', stale)
+    page.get_by_role('button', name='Tentativas de restore', exact=True).click()
+
+
+def test_historical_diagnostic_is_explicit_dated_readonly_safe_and_reason_pages_are_bounded(page):
+    diagnostic_fixture(page)
+    assert page.evaluate('calls.length') == 0
+    page.get_by_role('button', name='Diagnóstico persistido', exact=True).click()
+    section = page.locator('.wave-report-historical-diagnosis')
+    section.wait_for()
+    assert 'Tentativa #15' in section.inner_text() and '2026-12-03T12:00:00Z' in section.inner_text()
+    assert 'Somente consulta' in section.inner_text() and 'Historical summary' in section.inner_text()
+    assert page.locator('#unsafe-diagnostic').count() == 0
+    assert '<img' in section.locator('tbody').inner_text()
+    assert page.evaluate('calls[0].path') == '/api/waves/64/restore-attempts/15/diagnosis'
+    assert section.locator('button').filter(has_text='Reprocessar').count() == 0
+    section.get_by_role('button', name='Próxima página de motivos').click()
+    page.wait_for_function("document.querySelector('.wave-report-reason-page-status').textContent.includes('Página 2')")
+    assert section.locator('tbody tr').count() == 1 and 'Later' in section.locator('tbody').inner_text()
+    assert section.get_by_role('button', name='Próxima página de motivos').is_disabled()
+    assert page.locator('#totals').inner_text() == '63 falhas'
+
+
+def test_stale_historical_diagnosis_keeps_date_but_never_pages_an_old_cursor(page):
+    diagnostic_fixture(page, stale=True)
+    page.get_by_role('button', name='Diagnóstico persistido', exact=True).click()
+    section = page.locator('.wave-report-historical-diagnosis')
+    section.wait_for()
+    assert 'Desatualizado' in section.inner_text() and '2026-12-03T12:00:00Z' in section.inner_text()
+    assert section.get_by_role('button', name='Próxima página de motivos').count() == 0
+    assert page.evaluate('calls.length') == 1
+
+
+def test_collapse_aborts_diagnosis_and_late_response_does_not_fill_reopened_history(page):
+    diagnostic_fixture(page)
+    page.evaluate('''() => {api=(path,options)=>new Promise(resolve=>{window.finish=resolve;window.signal=options.signal})}''')
+    page.get_by_role('button', name='Diagnóstico persistido', exact=True).click()
+    page.locator('.wave-report-history-pages > summary').click()
+    page.wait_for_function('signal.aborted')
+    page.locator('.wave-report-history-pages > summary').click()
+    page.evaluate('finish(diagnostic)')
+    assert page.locator('.wave-report-historical-diagnosis').count() == 0
+
+
+def test_historical_reason_request_aborts_and_ignores_late_response_after_tab_switch(page):
+    diagnostic_fixture(page)
+    page.get_by_role('button', name='Diagnóstico persistido', exact=True).click()
+    page.locator('.wave-report-historical-diagnosis').wait_for()
+    page.evaluate('''() => {api=(path,options)=>new Promise(resolve=>{window.finish=resolve;window.signal=options.signal})}''')
+    page.get_by_role('button', name='Próxima página de motivos').click()
+    page.get_by_role('button', name='Tarefas', exact=True).click()
+    page.wait_for_function('signal.aborted')
+    page.evaluate("finish({items:[reason('obsolete')],next:null})")
+    assert page.locator('.wave-report-historical-diagnosis').count() == 0
+    assert 'obsolete' not in page.locator('.wave-report-history-pages').inner_text()
+
+
 def test_opening_fetches_nothing_and_paging_keeps_summary_and_cached_first_page(page):
     assert page.evaluate('calls.length') == 0
     assert page.locator('.wave-report-history-pages tbody tr').count() == 2
@@ -136,8 +203,7 @@ def test_english_controls_follow_the_console_locale_without_fetching(page):
     assert page.evaluate('calls.length') == 0
 
 
-@pytest.mark.parametrize('width,height,name', [(1460, 960, 'desktop'), (390, 844, 'mobile')])
-def test_pager_controls_fit_real_console_modal_theme_without_horizontal_clipping(page, width, height, name):
+def apply_theme(page, width, height):
     styles = '\n'.join(re.findall(r'<style[^>]*>(.*?)</style>', Path('app/static/index.html').read_text(), re.S))
     page.add_style_tag(content=styles)
     page.set_viewport_size({'width': width, 'height': height})
@@ -149,6 +215,11 @@ def test_pager_controls_fit_real_console_modal_theme_without_horizontal_clipping
       header.innerHTML='<h2>Relatório da onda #64</h2><button class="secondary modal-close">Fechar</button>';
       panel.append(header,content);modal.append(panel);
     }''')
+
+
+@pytest.mark.parametrize('width,height,name', [(1460, 960, 'desktop'), (390, 844, 'mobile')])
+def test_pager_controls_fit_real_console_modal_theme_without_horizontal_clipping(page, width, height, name):
+    apply_theme(page, width, height)
     content = page.locator('#wave-report-content').bounding_box()
     for button in page.locator('.wave-report-history-pages button').all():
         if button.evaluate("node=>!!node.closest('table')"):
@@ -159,3 +230,48 @@ def test_pager_controls_fit_real_console_modal_theme_without_horizontal_clipping
     assert viewport['x']+viewport['width'] <= content['x']+content['width']+1
     page.screenshot(path=f'/tmp/raijin-history-pager-{name}.png')
     assert page.evaluate('calls.length') == 0
+
+
+@pytest.mark.parametrize('width,height,name', [(1460, 960, 'desktop'), (390, 844, 'mobile')])
+def test_historical_diagnosis_and_reason_controls_fit_real_modal_theme(page, width, height, name):
+    apply_theme(page, width, height)
+    diagnostic_fixture(page)
+    page.evaluate("diagnostic.diagnosis.summary='LongReasonWithoutSpaces'.repeat(18)")
+    page.get_by_role('button', name='Diagnóstico persistido', exact=True).click()
+    section = page.locator('.wave-report-historical-diagnosis')
+    section.wait_for(); section.scroll_into_view_if_needed()
+    content = page.locator('#wave-report-content').bounding_box()
+    for node in [section, *section.locator('button').all()]:
+        box = node.bounding_box()
+        assert box is not None and content['x']-1 <= box['x'] and box['x']+box['width'] <= content['x']+content['width']+1
+    assert section.evaluate('node=>node.scrollWidth<=node.clientWidth+1')
+    page.screenshot(path=f'/tmp/raijin-historical-diagnosis-{name}.png')
+
+
+def test_historical_reason_collapse_and_reopen_discards_old_pending_response(page):
+    diagnostic_fixture(page)
+    page.get_by_role('button', name='Diagnóstico persistido', exact=True).click()
+    section = page.locator('.wave-report-historical-diagnosis'); section.wait_for()
+    page.evaluate('''() => {api=(path,options)=>new Promise(resolve=>{window.finish=resolve;window.signal=options.signal})}''')
+    page.get_by_role('button', name='Próxima página de motivos').click()
+    page.locator('.wave-report-history-pages > summary').click()
+    page.wait_for_function('signal.aborted')
+    page.locator('.wave-report-history-pages > summary').click()
+    page.evaluate("finish({items:[reason('obsolete')],next:null})")
+    assert 'Denied' in section.locator('tbody').inner_text()
+    assert 'obsolete' not in section.inner_text()
+
+
+def test_preserved_diagnosis_keeps_its_cancellation_handle_after_a_refresh_failure(page):
+    diagnostic_fixture(page)
+    page.get_by_role('button', name='Diagnóstico persistido', exact=True).click()
+    page.locator('.wave-report-historical-diagnosis').wait_for()
+    page.evaluate("() => {api=async()=>{throw Object.assign(Error('offline'),{status:503})}}")
+    page.get_by_role('button', name='Diagnóstico persistido', exact=True).click()
+    page.wait_for_function("document.querySelector('.wave-report-history-pages [role=status]').textContent.includes('offline')")
+    page.evaluate('''() => {window.pending=[];api=(path,options)=>new Promise(resolve=>pending.push({path,signal:options.signal,resolve}))}''')
+    page.get_by_role('button', name='Próxima página de motivos').click()
+    page.get_by_role('button', name='Diagnóstico persistido', exact=True).click()
+    assert page.evaluate('pending[0].signal.aborted')
+    page.evaluate("pending[0].resolve({items:[reason('obsolete')],next:null})")
+    assert 'obsolete' not in page.locator('.wave-report-historical-diagnosis').inner_text()

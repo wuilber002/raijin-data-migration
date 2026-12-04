@@ -631,8 +631,8 @@ def test_v49_installs_empty_batch_metadata_without_capture_or_domain_reads(backe
         for table in (*owners.metadata.tables.values(), reasons.groups):
             assert connection.execute(table.select().limit(1)).first() is None
         rows = {row['execution_id']:row for row in connection.execute(cleanup.checkpoints.select()).mappings()}
-        assert rows['batch-move']['table_contract'] == cleanup.V15_TABLE_CONTRACT
-        assert rows['batch-move']['table_index'] == len(cleanup.NAMESPACE_TABLES_V15)
+        assert rows['batch-move']['table_contract'] == cleanup.V16_TABLE_CONTRACT
+        assert rows['batch-move']['table_index'] == len(cleanup.NAMESPACE_TABLES_V16)
         assert rows['batch-move']['cursor_json'] == '[7]'
         assert rows['batch-done']['table_contract'] == rows['batch-unknown']['table_contract'] == cleanup.V9_TABLE_CONTRACT
         assert capture.RESULTS not in models.ENTITY_TABLES
@@ -691,7 +691,7 @@ def test_v50_adds_only_physical_capture_metadata_and_orphan_cursors_without_acti
             for row in connection.execute(owners.bootstrap.select()))
         assert connection.execute(activation.control.select()).first() is None
         assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<50 ORDER BY version'))) == history
-        assert cleanup.TABLE_CONTRACT == contract == cleanup.V15_TABLE_CONTRACT
+        assert cleanup.TABLE_CONTRACT == contract == cleanup.V16_TABLE_CONTRACT
     # Latest upgrade also runs v51, whose only Batch write requests a replay
     # through these small checkpoints. It must not activate capture or touch
     # applied data/history; a repeated migrate must not issue it again.

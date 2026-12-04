@@ -3028,3 +3028,98 @@ Versão final com fence e escala: **18 aprovados, 1 ignorado/495,81s**,
 prova final da amostra o ensaio anterior de catorze casos; não somar execuções.
 Chromium com validação adicional dos itens publicados: **28 aprovados/44,96s**,
 `/tmp/raijin-report-sample-browser-final.xml` (substitui o ensaio de 27 casos).
+
+### Diagnósticos históricos persistidos de tentativas (schema 58)
+
+`console_batch_diagnostics` acrescenta documento por namespace/tentativa, fila
+coalescida e checkpoint de enumeração derivada. O Root existente, com a mesma
+admissão de manutenção, transação, limite de entidades e prazo, produz no máximo
+um documento por unidade dessa lane ou até cinquenta IDs do catálogo derivado.
+O seed só avança pelos IDs realmente enfileirados; EOF também é cobrado. As
+reservas incluem orçamento de uma entidade sob tráfego contínuo de cópia.
+
+Notificações vêm das revisões Batch e dos metadados de relatório já aplicados,
+nunca de um novo trigger em cada objeto original. O EOF da recuperação por
+tentativa também invalida o documento, cobrindo ativação tardia sem mudança de
+metadados. Novas notificações são imediatamente elegíveis, independentemente
+da diferença entre relógio SQL e relógio do Root. Retentativas têm prazo e
+índice parcial separados; ambas as lanes recebem preferência periodicamente.
+O catálogo administrativo tem seu próprio índice/limite de vinte itens e
+lookahead, não uma contagem ou sort da fila inteira.
+
+A composição reutiliza o kernel operacional somente depois da cobertura Batch
+completa. Persiste os totais globais exatos, resumo, primeira página de dez
+motivos e continuação assinada; não refaz fold no GET. O JSON tem limite de
+um milhão de caracteres mesmo com Unicode astral escapado e amostras longas,
+digest e leitura SQL limitada. Ausência de relatório importado é
+`NO_COMPLETION_REPORT`/diagnóstico nulo, não zero de aceitação inventado.
+Metadados e ledger precisam ter o mesmo digest/dono. Geração, política,
+revisão da tentativa e do checkpoint têm fences, inclusive depois da leitura.
+
+Falhas preservam documento anterior, gravam só classe sanitizada do erro e
+recuam a próxima tentativa. Um leitor pode servir esse último documento como
+STALE, com data real, sem enfileirar nada. O compositor do relatório privado
+exige documento atualizado. Sua página inicial de tentativas tem dez itens;
+todas as tentativas restantes continuam acessíveis por keyset, sem reduzir os
+totais nem eliminar histórico. A decisão operacional de reenviar restore
+continua usando sua validação real, não este cache.
+
+O GET `/api/waves/{wave}/restore-attempts/{attempt}/diagnosis` exige o mesmo
+fence de cohort/flag/publicação do relatório e valida o dono operacional por
+PK antes de ler o documento. VIEWER é suficiente; falta de publicação é 503,
+dono inexistente/movido é 404. Não lê o JSON inteiro do relatório, resultados
+originais, inventário ou AWS. A interface oferece consulta explícita na linha
+histórica, com data, estado e paginação de motivos. Diagnóstico antigo mantém
+a página conhecida, mas não usa seu cursor para misturar motivos de outra
+revisão; informa que as continuações aguardam consolidação. Não oferece ação
+de restore na tentativa histórica. Troca/fechamento/recolhimento aborta e
+descarta respostas atrasadas, inclusive se o histórico for reaberto depois.
+
+Migração 58 cria somente tabelas/índices/triggers derivados vazios e traduz
+checkpoints de GC conhecidos V15→V16. Jobs são removidos depois das fontes
+que os invalidam. Protocolo/política futuros e trigger PG desabilitado não são
+revertidos. Reparo de lacuna reseta só checkpoints compatíveis; o Root recupera
+o catálogo paginado depois, não durante startup/GET. Nenhuma ativação Batch,
+varredura de resultados ou promoção automática faz parte da migração.
+
+Esta unidade NÃO registra/promove `wave-report`. Continuam obrigatórios o
+tratamento de snapshots de recuperação, comparação integral dos novos
+documentos e de todas as caudas de histórico (não só páginas iniciais),
+publicação/invalidação/CLI do leitor completo, consumidores restantes e F5.
+As três novas tabelas têm ciclo de vida/GC próprios, não contam como prova
+implicitamente coberta pela comparação genérica dos snapshots atuais.
+
+Evidências locais iniciais: produtor/leitor **28 aprovados, 2 ignorados/256,33s**,
+`/tmp/raijin-diagnostic-current-both.xml`, anterior ao fence final/integração HTTP.
+Fences/protocolo nos dois bancos **6 aprovados/70,32s**,
+`/tmp/raijin-diagnostic-read-fences-both.xml`; prazo/fairness SQLite
+**2 aprovados, 2 ignorados/12,34s**, `/tmp/raijin-diagnostic-deadline-fairness.xml`.
+Chromium final **27 aprovados/41,82s**,
+`/tmp/raijin-history-diagnosis-browser-final.xml`, capturas desktop/mobile
+`/tmp/raijin-historical-diagnosis-{desktop,mobile}.png` revisadas; é UX do
+componente, não aceite F5. Migrações/GC SQLite **98 aprovados, 77 ignorados/91,70s**,
+`/tmp/raijin-schema58-migrations-gc-final.xml`; ignorados condicionais exigem PG.
+Regressão final do produtor/HTTP/índices ainda em execução; não antecipar aceite.
+
+Regressão final dessa unidade concluída: **39 aprovados, 3 ignorados/412,49s**,
+`/tmp/raijin-diagnostic-final-root-reader.xml`, SQLite/PostgreSQL; cobre VIEWER
+real, rollback, movimentação/exclusão, clock, backoff e planos naturais com
+20 mil documentos/retentativas adicionais. Os probes de fila nova, prazo e
+catálogo administrativo não usam sort/scan/linhas removidas por filtro;
+documento é uma PK, <20 blocos por consulta avaliada. Não é benchmark integral
+de rebuild ou 1 vs 10 consoles. Distinção entre backlog e trabalho elegível
+em backoff: **2 aprovados/19,63s**,
+`/tmp/raijin-diagnostic-backoff-intent-both.xml`.
+
+DTO completo e correção de relógio com índice parcial: **3 aprovados,
+1 ignorado/95,76s**, `/tmp/raijin-diagnostic-clock-skew-dto-scale.xml`;
+todas as quinze tentativas acessíveis apesar da página inicial de dez:
+**2 aprovados/103,96s**, `/tmp/raijin-diagnostic-all-historical-attempts.xml`,
+sem chamar o compositor durante a leitura. Ensaios têm sobreposição.
+Chromium com erro/atualização/cancelamento do diagnóstico preservado:
+**28 aprovados/52,04s**, `/tmp/raijin-history-diagnosis-browser-fault-final.xml`,
+substitui o ensaio anterior de 27 casos. A regressão congelada em schema 57
+permanece separada e em execução; não é aprovação da unidade 58 nem de F5.
+Fence final adicional do tracking do checkpoint: **2 aprovados/17,02s** nos
+dois bancos, `/tmp/raijin-diagnostic-final-seed-tracking-both.xml`; não aceitar
+tracking alterado só porque sua revisão permaneceu igual.

@@ -391,6 +391,9 @@ def advance(connection, current, at, limit, *, deadline):
         values.update(phase='derived', cursor_id=0, ceiling_id=None)
     elif finished:
         if job['requested_version'] == job['processing_version']:
+            if job['owner_type'] == 'attempt':
+                from app import console_batch_diagnostics
+                console_batch_diagnostics.request(connection, current, job['owner_id'], at)
             connection.execute(delete(jobs).where(*key))
             return max(1, len(page))
         values.update(phase='derived' if job['owner_type'] == 'object' else 'domain', cursor_id=0,

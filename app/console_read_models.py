@@ -64,6 +64,7 @@ from app import console_report_timeline as report_timeline
 from app import console_report_page_tokens as report_page_tokens
 from app import console_report_records as report_records
 from app import console_report_history_pages as report_history_pages
+from app import console_batch_diagnostics as batch_diagnostics
 
 
 LOCK_ID = 818001605
@@ -282,6 +283,7 @@ def install(connection, *, entities=None):
     report_page_tokens.install(connection)
     report_records.metadata.create_all(connection)
     report_history_pages.install(connection)
+    batch_diagnostics.install(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
         "(id,tenant_id,capture_tenant_id,capture_enabled,baseline_complete,state,generation,version,updated_at,consecutive_failures) "
@@ -1299,7 +1301,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         _enumerate(connection, current, batch_size)
         # Reserve a share for a pending generation even under continuous
         # object traffic. Both lanes still share the same per-unit entity cap.
-        batch_pending = batch_driver.work_pending(connection, current)
+        batch_pending = (batch_driver.work_pending(connection, current)
+            or batch_diagnostics.work_pending(connection, current, now()))
         reserve = min(max(1, batch_size // 4), batch_size - 1) if (
             batch_pending or current["baseline_complete"] and (inventory.pending(connection, current["tenant_id"])
                                              or not facts.ready(connection, current["tenant_id"])
@@ -1378,14 +1381,19 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         cost_parent_processed = 0
         report_vector_processed = 0
         batch_processed = 0
+        batch_diagnostic_processed = 0
         cost_attempted = False
         remaining = batch_size - processed
         if (remaining > 0 and batch_pending and int(current['version']) % 8 == 4
                 and time.monotonic()-started < budget_seconds):
             batch_processed = batch_driver.advance(connection, current, now(), min(remaining, batch_recovery.MAX_PAGE),
                 deadline=started+budget_seconds)
-            inventory_processed += batch_processed
-            remaining -= batch_processed
+            if not batch_processed:
+                batch_diagnostic_processed = batch_diagnostics.advance(connection, current, now(),
+                    min(remaining, batch_recovery.MAX_PAGE), deadline=started+budget_seconds)
+            used = batch_processed + batch_diagnostic_processed
+            inventory_processed += used
+            remaining -= used
         if (remaining > 0 and int(current['version']) % 4 == 2
                 and report_vectors.work_pending(connection, current, now())
                 and time.monotonic()-started < budget_seconds):
@@ -1478,17 +1486,21 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                     deadline=started+budget_seconds)
                 inventory_processed += report_vector_processed
                 remaining -= report_vector_processed
-        if (remaining > 0 and not batch_processed and batch_pending
+        if (remaining > 0 and not batch_processed and not batch_diagnostic_processed and batch_pending
                 and time.monotonic()-started < budget_seconds):
             batch_processed = batch_driver.advance(connection, current, now(), min(remaining, batch_recovery.MAX_PAGE),
                 deadline=started+budget_seconds)
-            inventory_processed += batch_processed
-            remaining -= batch_processed
+            if not batch_processed:
+                batch_diagnostic_processed = batch_diagnostics.advance(connection, current, now(),
+                    min(remaining, batch_recovery.MAX_PAGE), deadline=started+budget_seconds)
+            used = batch_processed + batch_diagnostic_processed
+            inventory_processed += used
+            remaining -= used
         version = int(current["version"]) + bool(processed or inventory_processed)
         for scope, identity in sorted(touched):
             _publish(connection, current, scope, identity, version)
         _publish_projects(connection, current, general_touched, version,
-            force=bool(inventory_processed-cost_processed-cost_publication_processed-cost_parent_processed-report_vector_processed-batch_processed))
+            force=bool(inventory_processed-cost_processed-cost_publication_processed-cost_parent_processed-report_vector_processed-batch_processed-batch_diagnostic_processed))
         panels.publish(connection, current, general_touched, version)
         for mode, dirty in batch["panel_scopes"].items():
             if mode is not None:
@@ -1525,6 +1537,9 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 'report_vector_pending': report_vectors.pending(connection, current, now()),
                 'batch_recovery_processed': batch_processed,
                 'batch_recovery_pending': batch_driver.pending(connection, current),
+                'batch_diagnostic_processed': batch_diagnostic_processed,
+                'batch_diagnostic_pending': batch_diagnostics.pending(connection, current),
+                'batch_diagnostic_due': batch_diagnostics.work_pending(connection, current, now()),
                 "published": len(touched), "version": version}
 
 
@@ -1662,6 +1677,7 @@ def status_report(connection):
             "membership_bootstrap": dict(membership_checkpoint) if membership_checkpoint else None,
             "event_recovery": event_recovery.diagnostics(connection, tenant),
             'batch_recovery': batch_driver.diagnostics(connection, current),
+            'batch_diagnostics': batch_diagnostics.diagnostics(connection, current),
             'report_pagination': report_page_tokens.diagnostics(connection),
             "generation_rebuild": generation_rebuild.diagnostics(connection),
             "cost_quantities": cost_units.diagnostics(connection, current),

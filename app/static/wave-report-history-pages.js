@@ -69,14 +69,14 @@
     viewport.tabIndex = 0; viewport.setAttribute('aria-label', t('Tabela de histórico com rolagem horizontal', 'Horizontally scrollable history table'));
     const extras = document.createElement('div'); extras.style.marginTop = '.5rem'; root.append(extras);
     const textBox = document.createElement('section'); textBox.className = 'wave-report-text-chunk'; root.append(textBox);
-    let busy = false, controller = null, ticket = 0, textState = null;
+    let busy = false, controller = null, ticket = 0, textState = null, reasonNavigation = null;
     const alive = () => root.isConnected && !modal?.classList.contains('hidden') && root.open;
     const button = (parent, label, action) => {
       const node = document.createElement('button'); node.type = 'button'; node.className = 'secondary';
       node.style.maxWidth = '100%'; node.style.whiteSpace = 'normal'; node.style.overflowWrap = 'anywhere';
       node.textContent = label; node.addEventListener('click', action); parent.append(node); return node;
     };
-    function cancel() { ticket++; controller?.abort(); controller = null; busy = false; }
+    function cancel() { ticket++; controller?.abort(); controller = null; busy = false; reasonNavigation?.cancel(); }
     for (const kind of Object.keys(states)) button(tabs, names[kind], () => {
       cancel(); selected = kind; textState = null; textBox.replaceChildren(); render();
     });
@@ -105,7 +105,7 @@
       previous.disabled = busy || state.changed || !state.history.length;
       next.disabled = busy || state.changed || !state.current.next;
       reopen.disabled = busy;
-      for (const child of textBox.querySelectorAll('button')) child.disabled = busy;
+      for (const child of textBox.querySelectorAll(':scope > button')) child.disabled = busy;
     }
     function textButton(parent, kind, id, field) {
       if (!columns[kind]?.includes(field) || !Number.isSafeInteger(id) || id < 1) return;
@@ -125,6 +125,8 @@
         for (const field of columns[selected]) {
           const cell = row.insertCell(); cell.textContent = item[field] == null ? '—' : String(item[field]);
           cell.style.maxWidth = '30rem'; cell.style.whiteSpace = 'pre-wrap'; cell.style.overflowWrap = 'anywhere';
+          if (selected === 'restore_attempts' && field === 'id') button(cell,
+            t('Diagnóstico persistido', 'Persisted diagnosis'), () => loadDiagnosis(item.id));
           if (item.report_text_lengths?.[field]) {
             const hint = document.createElement('small'); hint.textContent = t(' · Prévia. ', ' · Preview. '); cell.append(hint);
             textButton(cell, selected, item.id, field);
@@ -185,6 +187,52 @@
         button(textBox, t('Primeiro trecho', 'First chunk'), () => { current.history = []; loadText(0, 'first'); });
         if (current.history.length) button(textBox, t('Trecho anterior', 'Previous chunk'), () => loadText(current.history.at(-1), 'previous'));
         if (current.next !== null) button(textBox, t('Próximo trecho', 'Next chunk'), () => loadText(current.next, 'next'));
+      });
+    }
+    function loadDiagnosis(attempt) {
+      if (busy || !Number.isSafeInteger(attempt) || attempt < 1) return;
+      textState = null;
+      request(`/api/waves/${wave}/restore-attempts/${attempt}/diagnosis`, result => {
+        const diagnosis = result.diagnosis, reasonUI = window.RaijinWaveReportReasonPages;
+        if (result.attempt_id !== attempt || result.wave_id !== wave || !result.publication?.computed_at ||
+            !['READY', 'STALE'].includes(result.freshness?.state) ||
+            !['READY', 'NO_COMPLETION_REPORT'].includes(result.state) ||
+            (diagnosis == null) !== (result.state === 'NO_COMPLETION_REPORT') ||
+            (diagnosis && (!reasonUI || typeof diagnosis.summary !== 'string' || typeof diagnosis.recommended_action !== 'string' ||
+              !Array.isArray(diagnosis.reasons) || diagnosis.reasons.length > 10 ||
+              ![diagnosis.effective_accepted, diagnosis.unexpected_failed, diagnosis.pending_evidence].every(Number.isFinite) ||
+              diagnosis.reason_pagination?.attempt_id !== attempt))) throw Error(t('Diagnóstico inválido.', 'Invalid diagnosis.'));
+        const section = document.createElement('section'); section.className = 'restore-diagnosis wave-report-historical-diagnosis';
+        section.style.overflowWrap = 'anywhere'; section.style.minWidth = '0';
+        const title = document.createElement('h4'); title.textContent = `${t('Tentativa', 'Attempt')} #${attempt}`;
+        const provenance = document.createElement('p'); provenance.className = 'hint';
+        provenance.textContent = `${result.freshness.state === 'STALE' ? t('Desatualizado', 'Stale') : t('Persistido', 'Persisted')} · ${result.publication.computed_at}. `+
+          t('Somente consulta; não reenvia restore nem altera a operação.', 'Read only; does not resubmit restore or change operations.');
+        if (result.freshness.state === 'STALE') provenance.textContent += ' '+t(
+          'Motivos adicionais aguardam consolidação; consulte o diagnóstico novamente depois.',
+          'Additional reasons await consolidation; read this diagnosis again later.');
+        section.append(title, provenance);
+        if (!diagnosis) {
+          const absent = document.createElement('p'); absent.textContent = t('Sem relatório de conclusão importado.', 'No imported completion report.'); section.append(absent);
+        } else {
+          const summary = document.createElement('p'), recommendation = document.createElement('p'), counts = document.createElement('p');
+          summary.textContent = diagnosis.summary; recommendation.textContent = diagnosis.recommended_action;
+          counts.textContent = `${t('Aceitos', 'Accepted')}: ${diagnosis.effective_accepted} · ${t('Falhas', 'Failed')}: ${diagnosis.unexpected_failed} · ${t('Sem evidência', 'Pending evidence')}: ${diagnosis.pending_evidence}`;
+          section.append(summary, recommendation, counts);
+          const scroll = document.createElement('div'); scroll.style.overflowX = 'auto'; scroll.tabIndex = 0;
+          const table = document.createElement('table'), head = table.createTHead().insertRow();
+          table.style.minWidth = '720px';
+          for (const label of [t('Código', 'Code'), 'HTTP', t('Objetos', 'Objects'), t('Mensagem', 'Message'), t('Amostras', 'Samples')]) {
+            const cell = document.createElement('th'); cell.textContent = label; head.append(cell);
+          }
+          table.createTBody().append(reasonUI.reasonRows(diagnosis.reasons)); scroll.append(table); section.append(scroll);
+        }
+        textBox.replaceChildren(section);
+        reasonNavigation = null;
+        if (diagnosis && result.freshness.state === 'READY') reasonNavigation = reasonUI.attach({wave_id: wave, restore_diagnosis: diagnosis},
+          {root: section, content, modal, visibilityRoot: root, isVisible: () => alive() && !busy});
+        // A stale cursor cannot prove today's reason revision. Keep the dated
+        // first page, but never start paging into a different generation.
       });
     }
     const observer = new MutationObserver(() => {

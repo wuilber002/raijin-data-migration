@@ -171,6 +171,8 @@ def test_full_private_wave_report_with_imported_batch_evidence_never_uses_operat
         connection.execute(insert(main.RestoreObjectResult),[dict(packet(100,2),object_id=2,task_status='FAILED',
             error_code='RestoreAlreadyInProgress'),dict(packet(101,2),object_id=3,task_status='FAILED',error_code='AccessDenied')])
     finish(SimpleNamespace(engine=prepared,tenant=tenant))
+    from test_console_batch_diagnostics import finish as finish_diagnostics
+    finish_diagnostics(SimpleNamespace(engine=prepared,tenant=tenant))
     with Session(prepared) as session,panels.at_time(AT):expected=main.wave_report(1,session)
     statements=[]
     def record(_c,_cu,sql,*_):statements.append(' '.join(sql.lower().split()))
@@ -192,3 +194,31 @@ def test_full_private_wave_report_with_imported_batch_evidence_never_uses_operat
     assert points and all('where objects.id =' in sql and 'objects.wave_id =' in sql and 'substr(' in sql
         and not any(token in sql for token in ('count(', 'sum(', 'order by', ' offset ')) for sql in points)
     assert 'wave-report' not in panels.READERS  # Histories/UI/driver still need their full gate.
+
+
+def test_private_report_pages_ten_attempts_but_every_older_diagnosis_remains_readable(prepared, monkeypatch):
+    from app import console_batch_diagnostics as cached, console_report_history_pages as histories
+    from test_console_batch_diagnostics import finish as finish_diagnostics
+    with prepared.begin() as connection:
+        for table,columns in (('restore_object_results','attempt_id,id'),('restore_attempts','wave_id,id'),('waves','source_id,id')):
+            connection.execute(text('CREATE INDEX report_history_diagnostic_'+table+' ON '+table+'('+columns+')'))
+        tenant=rm.state(connection)['tenant_id']
+        connection.execute(insert(main.RestoreAttempt), [dict(id=i,wave_id=1,aws_region='us-east-1',
+            report_manifest_key='empty-completion-report-'+str(i)) for i in range(3,16)])
+    enable(SimpleNamespace(engine=prepared))
+    finish_diagnostics(SimpleNamespace(engine=prepared,tenant=tenant))
+    def forbidden(*_,**__):pytest.fail('A report read tried to compose a diagnosis')
+    monkeypatch.setattr(report,'page',forbidden)
+    with prepared.begin() as connection,panels.building(connection,tenant) as view,panels.at_time(AT):
+        first=main.wave_report(1,view.session)
+    assert [attempt['id'] for attempt in first['restore_attempts']]==list(range(15,5,-1))
+    cursor=first['history_pages']['restore_attempts']['next']
+    assert cursor and first['history_pages']['restore_attempts']['limit']==10
+    with prepared.connect() as connection:
+        current=rm.state(connection)
+        older=histories.continuation(connection,current,1,'restore_attempts',cursor,limit=10)
+        assert [attempt['id'] for attempt in older['items']]==[5,4,3,2,1] and older['next'] is None
+        for attempt in older['items']:
+            document=cached.read(connection,current,1,attempt['id'],require_fresh=True)
+            assert document['attempt_id']==attempt['id']
+            assert document['state']==('READY' if attempt['id']>=3 else 'NO_COMPLETION_REPORT')

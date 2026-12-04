@@ -164,8 +164,8 @@ def test_schema57_does_not_scan_or_rebuild_existing_enabled_generations_at_start
     def capture(_c, _cu, sql, *_): statements.append(' '.join(sql.lower().split()))
     event.listen(projected, 'before_cursor_execute', capture)
     try:
-        assert migrations.migrate(projected, main.Base.metadata) == 57
-        assert migrations.migrate(projected, main.Base.metadata) == 57
+        assert migrations.migrate(projected, main.Base.metadata) == migrations.PRODUCTION_SCHEMA_VERSION
+        assert migrations.migrate(projected, main.Base.metadata) == migrations.PRODUCTION_SCHEMA_VERSION
     finally: event.remove(projected, 'before_cursor_execute', capture)
     with projected.connect() as connection:
         for table in (rm.control, rm.ledger, vectors.heads, vectors.generations, vectors.cells): assert list(connection.execute(select(table))) == saved[table.name]

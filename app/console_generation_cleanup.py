@@ -136,6 +136,13 @@ CANONICAL_PROTECTED_V15 = CANONICAL_PROTECTED_V14
 V15_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 15, 'tables': NAMESPACE_TABLES_V15,
     'tail': TAIL_V15, 'protected': sorted(CANONICAL_PROTECTED_V15)}, sort_keys=True).encode()).hexdigest()
 TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V15, TAIL_V15, CANONICAL_PROTECTED_V15, V15_TABLE_CONTRACT
+NAMESPACE_TABLES_V16 = NAMESPACE_TABLES_V15+('console_batch_diagnostic_entries',
+    'console_batch_diagnostic_bootstrap', 'console_batch_diagnostic_jobs')
+TAIL_V16 = TAIL_V15
+CANONICAL_PROTECTED_V16 = CANONICAL_PROTECTED_V15
+V16_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 16, 'tables': NAMESPACE_TABLES_V16,
+    'tail': TAIL_V16, 'protected': sorted(CANONICAL_PROTECTED_V16)}, sort_keys=True).encode()).hexdigest()
+TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V16, TAIL_V16, CANONICAL_PROTECTED_V16, V16_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -175,7 +182,8 @@ def _table(name):
                   rm.cost_publications.metadata, rm.cost_parent_builds.metadata, rm.cost_frames.metadata,
                   rm.cost_wave_frames.metadata, rm.cost_parents.metadata, rm.report_vectors.metadata,
                   rm.batch_recovery.metadata, rm.batch_reasons.metadata, rm.batch_validation.metadata,
-                  rm.report_page_tokens.metadata, rm.report_records.metadata, rm.report_history_pages.metadata):
+                  rm.report_page_tokens.metadata, rm.report_records.metadata, rm.report_history_pages.metadata,
+                  rm.batch_diagnostics.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -346,6 +354,19 @@ def migrate_v14_checkpoints(connection):
         (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
         .values(table_contract=V15_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+1),
+                else_=checkpoints.c.table_index)))
+
+
+def migrate_v15_checkpoints(connection):
+    """Append diagnosis tables AFTER their invalidating sources; queue is last."""
+    context.require_active()
+    old_count = len(NAMESPACE_TABLES_V15)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract == V15_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING', 'WORKING')), checkpoints.c.table_index >= 0,
+        checkpoints.c.table_index < old_count+len(TAIL_V15),
+        (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
+        .values(table_contract=V16_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+3),
                 else_=checkpoints.c.table_index)))
 
 

@@ -31,20 +31,22 @@
     }
     return fragment;
   }
-  function attach(data) {
+  function attach(data, options = {}) {
     const pagination = data.restore_diagnosis?.reason_pagination;
     if (!pagination?.next) return;
     const wave = Number(data.wave_id), attempt = Number(pagination.attempt_id);
     const limit = Number(pagination.limit), initial = data.restore_diagnosis.reasons;
     if (!Number.isSafeInteger(wave) || wave < 1 || !Number.isSafeInteger(attempt) || attempt < 1 ||
       !Number.isInteger(limit) || limit < 1 || limit > 100 || !Array.isArray(initial) || initial.length > limit) return;
-    const content = document.querySelector('#wave-report-content');
-    const root = content?.querySelector('.restore-diagnosis');
-    const body = root?.querySelector('tbody'), modal = document.querySelector('#wave-report-modal');
+    const content = options.content || document.querySelector('#wave-report-content');
+    const root = options.root || content?.querySelector('.restore-diagnosis');
+    const body = root?.querySelector('tbody'), modal = options.modal || document.querySelector('#wave-report-modal');
+    const isVisible = () => visible(root, modal) && (!options.isVisible || options.isVisible());
     if (!body || root.dataset.reasonPages) return;
     root.dataset.reasonPages = 'true';
     const first = {items: initial, after: null, next: pagination.next, number: 1};
-    const state = {current: first, history: [], busy: false, changed: false, controller: null};
+    const state = {current: first, history: [], busy: false, changed: false, controller: null, ticket: 0};
+    function cancel() { state.ticket++; state.controller?.abort(); state.controller = null; state.busy = false; }
     const toolbar = document.createElement('div'); toolbar.className = 'row wave-report-reason-pages';
     const hint = document.createElement('p'); hint.className = 'hint wave-report-reason-page-status';
     hint.setAttribute('role', 'status');
@@ -103,7 +105,7 @@
       controls();
     }
     async function navigate(direction) {
-      if (state.busy || state.changed || !visible(root, modal)) return;
+      if (state.busy || state.changed || !isVisible()) return;
       const target = direction === 'previous' ? state.history.at(-1) :
         {after: state.current.next, number: state.current.number + 1};
       if (!target || direction === 'next' && !target.after) return;
@@ -111,12 +113,13 @@
         state.history.pop(); state.current = first; render(); return;
       }
       state.busy = true; state.controller = new AbortController(); controls();
+      const own = ++state.ticket;
       hint.textContent = text('Carregando página de motivos…', 'Loading reason page…');
       try {
         const query = new URLSearchParams({cursor: target.after, limit: String(limit)});
         const result = await api(`/api/waves/${wave}/restore-attempts/${attempt}/reasons?${query}`,
           {signal: state.controller.signal});
-        if (!visible(root, modal)) return;
+        if (own !== state.ticket || !isVisible()) return;
         if (!Array.isArray(result.items) || result.items.length > limit ||
           (result.next !== null && typeof result.next !== 'string')) throw Error(text('Página inválida.', 'Invalid page.'));
         const rows = reasonRows(result.items); // Validate before changing the current page or its history.
@@ -127,25 +130,29 @@
         }
         state.current = {...target, items: result.items, next: result.next}; render(rows);
       } catch (error) {
-        if (!visible(root, modal) || error.name === 'AbortError') return;
+        if (own !== state.ticket || !isVisible() || error.name === 'AbortError') return;
         state.changed = error.status === 409;
         hint.textContent = `${text('Página', 'Page')} ${state.current.number} · ` + error.message + (state.changed ?
           ` ${text('Reabra o relatório para consultar a nova evidência.', 'Reopen the report to read the new evidence.')}` : '');
       } finally {
-        const aborted = state.controller?.signal.aborted;
-        state.busy = false; state.controller = null;
-        if (root.isConnected) { if (aborted) render(); else controls(); }
+        if (own === state.ticket) {
+          const aborted = state.controller?.signal.aborted;
+          state.busy = false; state.controller = null;
+          if (root.isConnected) { if (aborted) render(); else controls(); }
+        }
       }
     }
     const observer = new MutationObserver(() => {
-      if (!visible(root, modal)) state.controller?.abort();
+      if (!isVisible()) { cancel(); if (root.isConnected) controls(); }
       if (!root.isConnected) observer.disconnect();
     });
     observer.observe(content, {childList: true, subtree: true});
     if (modal) observer.observe(modal, {attributes: true, attributeFilter: ['class']});
+    if (options.visibilityRoot) observer.observe(options.visibilityRoot, {attributes: true, attributeFilter: ['open']});
     render();
+    return {cancel};
   }
-  window.RaijinWaveReportReasonPages = {attach};
+  window.RaijinWaveReportReasonPages = {attach, reasonRows};
   const original = window.renderRestoreDiagnosis;
   if (typeof original === 'function') window.renderRestoreDiagnosis = function(data) { original(data); attach(data); };
 })();

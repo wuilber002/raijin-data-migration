@@ -84,6 +84,12 @@ def current(session):
     return value if value is not None and value.session is session else None
 
 
+def current_connection(connection):
+    """Internal transaction identity, not a caller-controlled reader flag."""
+    value = _active.get()
+    return value if value is not None and value.connection is connection else None
+
+
 class View:
     def __init__(self, connection, tenant, session):
         self.connection, self.tenant, self.session = connection, tenant, session

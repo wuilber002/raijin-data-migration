@@ -2995,3 +2995,71 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
 - Navegador final com itens malformados: **28 aprovados/44,96s**,
   `/tmp/raijin-report-sample-browser-final.xml`; sem chamada ao inventário
   quando a amostra vem publicada, inclusive no erro (nenhum fallback pesado).
+
+### Continuação F4/F3 — diagnóstico por tentativa histórica (schema 58)
+
+- Root mantém documento, fila coalescida e seed derivados por namespace.
+  Uma unidade produz até um diagnóstico ou cinquenta IDs derivados; todos os
+  IDs, EOF, erros e retentativas consomem o orçamento compartilhado. Seed
+  interrompido só avança pelos IDs realmente emitidos. Sem novo scheduler,
+  ativação no GET, chamada cloud ou trigger em cada objeto de transferência.
+- Invalidação por revisão Batch/metadado aplicado e EOF de owner cobre late
+  opt-in, correções, IDs antigos, movimentos e exclusões. Checkpoint tem
+  revisão; reparo conhecido obriga reconstrução limitada, nunca startup scan.
+  Protocolo/política futuros e trigger PG desabilitado permanecem protegidos.
+- Cada documento mantém totais completos e dez motivos, com continuação
+  assinada. Metadados/digest/dono, geração/política e revisão são verificados.
+  Falha preserva publicação anterior datada/STALE. Sem relatório importado é
+  ausência explícita, não confirmação zero. Parent privado exige atualização.
+- Tentativas iniciais do relatório privado: dez, com keyset para o restante;
+  totais não diminuem. GET histórico protegido por VIEWER e pelo fence do
+  relatório lê só publicação persistida/metadados limitados/PKs de dono.
+  Não carrega o JSON completo do parent, inventário, resultados ou faz fold.
+- Console oferece consulta histórica explícita e somente leitura, data e
+  continuidade de motivos. STALE não pagina usando um cursor antigo; explica
+  o motivo. Respostas atrasadas são abortadas/descartadas em troca, fechamento
+  e recolhimento/reabertura. Sem botão de operação sobre tentativa antiga.
+- Migração 58 só derivados vazios. GC V16 acrescenta três tabelas após fontes
+  invalidantes e remove jobs por último; preserva V15/traduz só cursores
+  conhecidos. Catálogo administrativo limitado e indexado, sem COUNT global.
+- Ensaios identificaram fixture que reutilizava ID existente, manifesto ainda
+  declarando schema 57 e teste direto SQLite fora do wrapper transacional
+  real (SAVEPOINT legado); corrigidos. A integração com relógio congelado
+  revelou fila nova condicionada ao relógio do banco: corrigido no produtor,
+  separando novos itens imediatamente elegíveis de retentativas com prazo,
+  índices parciais e atendimento alternado. Não mascarar com alteração do clock.
+- Produtor inicial nos dois bancos **28 aprovados, 2 ignorados/256,33s**,
+  `/tmp/raijin-diagnostic-current-both.xml`; anterior à integração HTTP/fences
+  finais. Fences/protocolo **6 aprovados/70,32s**,
+  `/tmp/raijin-diagnostic-read-fences-both.xml`; prazo/fairness SQLite
+  **2 aprovados, 2 ignorados/12,34s**,
+  `/tmp/raijin-diagnostic-deadline-fairness.xml`. Suítes se sobrepõem.
+- Migrações/GC SQLite **98 aprovados, 77 ignorados/91,70s**,
+  `/tmp/raijin-schema58-migrations-gc-final.xml`; ignorados sem PG nesse comando.
+  Chromium **27 aprovados/41,82s**,
+  `/tmp/raijin-history-diagnosis-browser-final.xml`; capturas desktop/mobile
+  revisadas, sem sobreposição e com tabelas roláveis. Não é UX/aceite F5.
+- Regressão final do produtor/HTTP/índices e regressão congelada schema 57 em
+  execução. Relatório público ainda não registrado. Recuperação histórica,
+  comparação/publicação integral (incluindo documentos e todas as caudas),
+  demais leitores e F5 continuam no plano. Nenhuma mudança em main/VM/cloud;
+  automação continua aguardando o gate sequencial.
+- Regressão final da unidade: **39 aprovados, 3 ignorados/412,49s**,
+  `/tmp/raijin-diagnostic-final-root-reader.xml`, nos dois bancos, incluindo
+  VIEWER real/rollback/escala. Probes naturais de nova fila, prazo e catálogo
+  administrativo e PK de documento com 20 mil registros adicionais, sem
+  sort/varredura sequencial/filtros removendo linhas e <20 blocos por consulta
+  avaliada. Backoff pendente sem reservar execução antecipada:
+  **2 aprovados/19,63s**, `/tmp/raijin-diagnostic-backoff-intent-both.xml`.
+- DTO/clock/índices: **3 aprovados, 1 ignorado/95,76s**,
+  `/tmp/raijin-diagnostic-clock-skew-dto-scale.xml`. Acesso a todas as quinze
+  tentativas com página inicial de dez e compositor proibido no read:
+  **2 aprovados/103,96s**, `/tmp/raijin-diagnostic-all-historical-attempts.xml`.
+  Não somar suítes sobrepostas. Chromium final com falha de atualização e
+  cancelamento posterior: **28 aprovados/52,04s**,
+  `/tmp/raijin-history-diagnosis-browser-fault-final.xml`, substitui 27 casos.
+- Resumo periódico comunicado: ~75%, baixa confiança; 15–30 horas técnicas
+  restantes + homologação. Gate integral/F5 não alcançado; não é release pronta.
+- Tracking final do checkpoint, inclusive revisão igual mas tracking alterado:
+  **2 aprovados/17,02s**, `/tmp/raijin-diagnostic-final-seed-tracking-both.xml`,
+  nos dois bancos. Catálogo/retentativa preservados sem cálculo no GET.
