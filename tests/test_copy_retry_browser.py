@@ -1,5 +1,6 @@
 """Opt-in real Chromium verification of copy recovery/menu without cloud access."""
 import os
+import json
 from pathlib import Path
 import re
 
@@ -65,4 +66,67 @@ def test_menu_selection_confirmation_and_stale_retry(tmp_path):
         page.get_by_text('Não foi possível confirmar', exact=False).wait_for()
         assert not errors
         assert all('restore' not in call['path'] for call in posts)
+        browser.close()
+
+
+def test_copy_retry_json_over_fetch_with_real_api_helper():
+    """Exercise the real API helper, not the window.api mock used above."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    shell = Path("app/static/index.html").read_text()
+    helper = shell[shell.index("function apiErrorMessage("):shell.index("const consolePresenceStorageKey=")]
+    modal = shell[shell.index('<div id="copy-retry-modal"'):shell.index('<script src="/static/copy-retry.js"')]
+    source = Path("app/static/copy-retry.js").read_text()
+    posts = []
+
+    def respond(route):
+        request = route.request
+        if request.url == "http://raijin.test/":
+            route.fulfill(content_type="text/html", body=f"<html><body>{modal}</body></html>")
+        elif request.method == "GET" and "/copy-retry-preview?" in request.url:
+            route.fulfill(json={"page_size":100, "items":[
+                {"queue_item_id":611237, "object_id":133624, "size_bytes":722,
+                 "eligible":True, "fingerprint":"a"*64},
+                {"queue_item_id":611240, "object_id":133627, "size_bytes":722,
+                 "eligible":True, "fingerprint":"b"*64}]})
+        elif request.method == "POST" and request.url == "http://raijin.test/api/waves/67/retry-copy":
+            posts.append({"headers":request.all_headers(), "body":json.loads(request.post_data)})
+            if len(posts) == 1:
+                route.fulfill(json={"requeued":1, "restore_submitted":False})
+            else:
+                route.fulfill(status=409, json={"detail":"Seleção mudou"})
+        else:
+            raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.route("**/*", respond)
+        page.goto("http://raijin.test/")
+        page.evaluate('''() => {
+          window.projectScopedPath=path=>path;
+          window.bytes=n=>n+' B';
+          window.openModal=id=>document.querySelector(id).classList.remove('hidden');
+          window.report=async()=>({wave_id:67});
+          sessionStorage.setItem('raijin_csrf','test-csrf');
+        }''')
+        page.add_script_tag(content=helper)
+        page.add_script_tag(content=source)
+        page.evaluate("openCopyRetry(67)")
+        for attempt in range(2):
+            if attempt:
+                page.get_by_role('button', name='Atualizar prévia', exact=True).click()
+            page.get_by_label('Selecionar item de fila 611237', exact=True).check()
+            page.get_by_label('Corrigi a causa', exact=False).check()
+            page.get_by_role('button', name='Desbloquear e retentar cópia', exact=True).click()
+            page.get_by_text('1 item(ns) devolvido(s)' if not attempt else
+                             'Não foi possível confirmar o desbloqueio: Seleção mudou', exact=False).wait_for()
+        assert len(posts) == 2
+        for post in posts:
+            assert post['headers']['content-type'] == 'application/json'
+            assert post['headers']['x-raijin-csrf-token'] == 'test-csrf'
+            assert post['body'] == {"confirmed":True, "items":[
+                {"queue_item_id":611237, "fingerprint":"a"*64}]}
+        assert not errors
         browser.close()

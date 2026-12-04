@@ -51,7 +51,7 @@
         content.querySelectorAll('input,button').forEach(item => { item.disabled = true; });
         status.textContent = 'Validando seleção e desbloqueando…';
         try {
-          const result = await api(`/api/waves/${currentWave}/retry-copy`, {method:'POST', body:JSON.stringify({confirmed:true,
+          const result = await api(`/api/waves/${currentWave}/retry-copy`, {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({confirmed:true,
             items:rows.filter(row => selected.has(row.queue_item_id)).map(row => ({queue_item_id:row.queue_item_id, fingerprint:row.fingerprint}))})});
           message(`${result.requeued} item(ns) devolvido(s) à fila de cópia. Nenhum restore solicitado. O processamento respeitará as pausas, drenagens e prioridades existentes.`);
           content.append(button('Atualizar prévia', () => load(0)));
