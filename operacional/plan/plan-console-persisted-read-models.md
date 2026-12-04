@@ -307,7 +307,7 @@ na VM são estados diferentes e devem constar no registro de execução.
 ### F4 — relatórios, gráficos e retirada dos caminhos caros
 
 - [ ] Séries temporais amostradas, custos e previsões acionados por mudanças relevantes.
-- [ ] Relatórios resumidos versionados; detalhes e históricos com paginação indexada.
+- [ ] Relatórios resumidos versionados; detalhes e históricos com paginação indexada: relatório completo de wave CURRENT/SAVED, referências independentes, invalidação/cutover e registro público/CLI opt-in implementados localmente; estatística final/encerramento de source e demais consumidores ainda pendentes. Registro não promove flags nem substitui F5.
 - [x] Migrar resumo executivo e leitura do CSV atual para snapshots coerentes, preservando formato público até o plano de automação: opt-in, último completo/OCI pela mesma revisão, testes locais; promoção/aceite na VM continuam em F5.
 - [x] Publicar contrato e testes para o futuro exportador: ausência, atraso, versão, cobertura, tiers, conta e timestamp em segundos; produtor compartilhado, sem iniciar cron/PAR.
 - [ ] Exportações grandes como jobs assíncronos, com artefatos e retenção definida.
@@ -4104,3 +4104,49 @@ Próxima integração obrigatória, sem atalhos no cutover:
   20–35 horas técnicas + homologação, baixa confiança. Próximo checkpoint em
   `161460s`. Continuar somente na feature; faltam registro/CLI, demais leitores,
   artefatos/retenção e validação de escala/reinício/UX. Automação não iniciada.
+
+### Continuação F3/F4 — registro público/CLI do relatório completo, sem ativação
+
+- Unidade anterior registrada/publicada só na feature em `8dd8311`. O schema
+  desta integração permanece 65; main e VM não receberam read models.
+- `wave-report` registrado em READERS, separado de FAMILIES e do compositor
+  genérico. GET usa o pai assinado CURRENT/SAVED; administração pública delega
+  ao gate original independente. Instalar/preparar/validar não habilita flags.
+- CLI reutiliza validate/promote/demote-panel com --panel wave-report, scope
+  positivo para wave e zero apenas para política global. Novos comandos
+  promote-report-source/demote-report-source recebem um único source-id.
+  Mantidos os gates de aprovação das waves existentes, cohort ALL, manutenção,
+  lock curto e proibição de alterações durante reconstrução. Limites explícitos
+  de bytes/prazo só são aceitos nas comparações de wave; falhas/admissão recusada
+  retornam código não zero. Política source não é cadastrada como DTO leitor.
+- Preparo informa registro disponível, não ativação. HTTP rejeita zero, negativo
+  e overflow com 404 antes de acessar bigint; wave #0 não é relatório global.
+  Pai ausente em rota promovida continua 503/Retry-After, sem fallback pesado.
+- SSE inclui geração e notifica somente o relatório correspondente. O modal
+  preserva versão e paginação abertas; oferece releitura explícita pelo botão
+  Atualizar relatório, sem GET de fundo. RESYNC de outra geração também oferece
+  releitura, inclusive se o número físico da versão diminuir. Modal fechado,
+  versão anterior e outra wave não trocam os dados. Falha preserva a tela.
+- Evidências locais terminais já disponíveis: CLI registrada e contratos
+  adjacentes **97 aprovados/4,60s**, antes dos últimos guards de identidade;
+  CLI administrativa existente **231 aprovados/7,94s**; Chromium de relatório/
+  aviso **19 aprovados/19,88s**; regressão de leitores/paginação/custos em
+  Chromium **65 aprovados/105,75s**. Troca real com relatório já habilitado passou
+  nos dois bancos; ensaio conjunto inicial teve **2 aprovados, 1 falha/134,25s**
+  por destination_bucket ausente no novo fixture HTTP. Corrigido o fixture:
+  HTTP **1 aprovado/13,93s**; complemento final de preparo sem ativação, IDs
+  inválidos e HTTP **7 aprovados/60,39s**, SQLite/PostgreSQL onde parametrizado.
+  Suítes integrais do gate e contratos derivados continuam em execução; não
+  atribuir aprovação a processo ainda ativo nem somar coletas sobrepostas.
+- Não houve VM/cloud/aceite de produção. Ainda faltam estatística final de
+  source, agrupamento de projeto, séries/flightboard, sessões ADMIN, artefatos,
+  escala/interferência/reinício/UX e F5. O plano de automação segue não iniciado.
+- Fechamento terminal da rodada de registro/CLI/gate: **84 aprovados,
+  12 deselecionados/618,46s**, `/tmp/raijin-report-registration-final.xml`.
+  Coleta anterior ao último guard de identidade/diagnóstico; o complemento
+  de 7 aprovados acima verifica esses ajustes. Contratos derivados afetados:
+  **36 aprovados, 537 deselecionados/578,22s**,
+  `/tmp/raijin-report-registration-dependent-contracts.xml`. Não são regressão
+  integral F5; a suíte maior de gate/publicação, iniciada antes do ajuste de
+  geração na notificação, permanece em execução e será registrada separadamente.
+  Arquitetura atualizada para distinguir desenvolvimento schema 65 da estável.

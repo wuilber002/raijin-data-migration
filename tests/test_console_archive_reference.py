@@ -45,7 +45,7 @@ def test_original_files_whole_tree_preview_and_signed_controls_match_without_reu
     monkeypatch.setattr(report.Preview,'value',only_real_page)
     result=compare(indexed,candidate)
     assert result['matches']and result['checked_nodes']>70 and result['checked_pages']>0 and not result['reason_codes']
-    assert 'wave-report'not in panels.READERS
+    assert 'wave-report' in panels.READERS and 'wave-report' not in panels.FAMILIES
 
 
 def test_full_tails_beyond_every_preview_are_compared_and_missing_index_node_cannot_pass(indexed):
@@ -158,7 +158,7 @@ def test_admitted_admin_compares_private_serializer_but_never_claims_or_promotes
     assert len([sql for sql in statements if sql.startswith('select wave_recovery_snapshots.report_json,')])==1
     assert not any(' from '+name+' 'in sql or ' join '+name+' 'in sql for sql in statements
         for name in('objects','transfer_queue_items','tasks','restore_attempts'))
-    assert 'wave-report'not in panels.READERS
+    assert 'wave-report' in panels.READERS and 'wave-report' not in panels.FAMILIES
 
 
 def test_admin_size_rejection_reads_no_original_and_never_composes_a_missing_reference(indexed,monkeypatch):

@@ -393,7 +393,7 @@ def test_detail_http_reads_only_existing_publication_and_current_owner(model, mo
     assert all(sql.startswith('select ') for sql in statements)
     assert not any('payload_json' in sql for sql in statements if ' from console_read_snapshots ' in sql)
     assert not any(token in sql for sql in statements for token in ('count(', 'sum(', ' from restore_object_results ', ' from objects '))
-    assert 'wave-report' not in panels.READERS
+    assert 'wave-report' in panels.READERS and 'wave-report' not in panels.FAMILIES
     with model.engine.begin() as connection:
         connection.execute(update(main.RestoreAttempt).where(main.RestoreAttempt.id == 1).values(wave_id=2))
     with Session(model.engine) as session:

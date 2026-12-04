@@ -142,7 +142,7 @@ def test_private_full_serializer_preserves_report_contract_without_inventory_que
     points = [sql for sql in statements if re.search(r'\bfrom\s+objects\b', sql)]
     assert points and all('where objects.id =' in sql and 'objects.wave_id =' in sql and 'substr(' in sql
         and not any(token in sql for token in ('count(', 'sum(', 'order by', ' offset ')) for sql in points)
-    assert 'wave-report' not in panels.READERS  # full migration is not ready yet
+    assert 'wave-report' in panels.READERS and 'wave-report' not in panels.FAMILIES
 
 
 def test_restore_reapproval_header_keeps_operational_diagnosis_and_counts(prepared):

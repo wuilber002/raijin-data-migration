@@ -34,7 +34,8 @@ ativo, SSE e preferência de atualização; não multiplicar cálculo por navega
 | Avisos operacionais, `/api/operational-alerts` | Última tarefa por wave, leases e cópias sem progresso | Snapshot global opt-in; contribuição compensável por wave e relógios derivados, sem varrer histórico no GET |
 | Auditorias profundas, `/api/deep-audits` | Carregava todos os objetos de até 25 waves | Contadores compensáveis, extremos e eventos por identidade; shadow/opt-in, sem alterar autorização/execução |
 | Relatório consolidado da source e seu CSV | Totais e extremos por wave | Mesmo snapshot publicado, extremos indexados de segmentos com payload; shadow/opt-in |
-| Relatório wave, final e encerramento | Totais, integridade, restores, histórico e validação; algumas leituras acionam atualização de caches | Projeções versionadas; comandos continuam validando domínio real; **pendente** |
+| Relatório de wave, `/api/waves/{id}/report` | Totais, integridade, restore e históricos crescentes | Pai CURRENT/SAVED completo e assinado, páginas limitadas de detalhes; leitor e CLI opt-in registrados. Leitura promovida não calcula nem usa fallback pesado; finalização de source permanece separada |
+| Relatório final/encerramento de source | Agregações de objetos, união de intervalos e histórico de uso da lane | Migração ainda **pendente**; comandos continuarão validando domínio real |
 | Custo por wave, `/api/waves/{id}/cost-estimate` | Antes carregava todos os objetos da wave | Snapshot financeiro `wave-cost` opt-in, com tarifas/quantidades versionadas, invalidação limitada e relógio de restauração aberta; GET promovido não calcula nem lê preços/inventário |
 | Custo de source/projeto, previews e previsões | Ainda enumera waves e medições; caminhos não promovidos continuam legados | Adaptador compartilhado disponível; publicação dos agregados pais, paginação, previews e previsões **pendentes** |
 | Objetos e eventos paginados | Cursor já presente no inventário/source e eventos; wave ainda tem OFFSET; filtros podem aumentar custo | Páginas indexadas limitadas, sem contagem global obrigatória; revisar índices/cursores |
@@ -4378,12 +4379,14 @@ versão. A validação sem promoção não desativa uma configuração já habil
 As notificações só saem após commit e identificam wave, source e projeto com
 o tópico `waves`; candidatas e waves revertidas permanecem silenciosas.
 
-**Controle ainda privado, sem comando operacional novo:** `wave-report`
-continua fora de `READERS`. A integração completa à validação entre gerações,
+**Situação histórica desta unidade, anterior ao schema 65:** `wave-report`
+permanecia fora de `READERS`, sem comando operacional. A integração completa à validação entre gerações,
 incluindo todas as páginas e a interpretação dos diferentes relógios de
 publicação, permanece obrigatória antes de registrar a promoção pública.
 Não substituir essa integração por um bloqueio permanente de reconstrução.
-Schema 62 preservado; nenhuma ativação na VM, cloud ou `main` nesta unidade.
+Schema 62 preservado naquela unidade; nenhuma ativação na VM, cloud ou `main`.
+Essas pendências são substituídas pelas seções de coordenação e registro
+público do schema 65 abaixo; não são uma proibição permanente do novo comando.
 
 #### Fase paginada de comparação de históricos, ainda não ligada ao cutover
 
@@ -4695,3 +4698,76 @@ Permanecem registro/CLI e consumidores públicos, agrupamentos de projeto,
 conclusão de source, relógios de séries/flightboard, artefatos grandes,
 retenção e ensaios de escala/reinício/UX/F5. Não houve carga na VM, operação
 cloud ou promoção de read models à main. O CSV agendado não foi iniciado.
+
+### Registro público dos relatórios e administração explícita — schema 65
+
+`wave-report` passa a integrar `panels.READERS`, mas **não** `FAMILIES`: não
+entra no serializador genérico, no seu job ou na sua comparação. A administração
+delega ao gate de referência independente já descrito; a leitura delega ao pai
+assinado unificado. Registro no código não habilita nenhuma flag. Os controles
+de preparo dos frames continuam sendo distintos da ativação por escopo.
+
+Comandos de exemplo para uma **janela administrativa previamente aprovada**,
+não instruções para executar carga na VM automaticamente:
+
+```bash
+PYTHONPATH=. python3 scripts/console-read-models.py validate-panel \
+  --panel wave-report --scope-id 64 --confirm
+PYTHONPATH=. python3 scripts/console-read-models.py promote-panel \
+  --panel wave-report --scope-id 64 --confirm
+PYTHONPATH=. python3 scripts/console-read-models.py demote-panel \
+  --panel wave-report --scope-id 64 --confirm
+```
+
+- `validate-panel` não promove nem desativa uma flag existente. A comparação
+  exata de wave aceita `--max-report-bytes` (1..1 GiB, padrão 16 MiB) e
+  `--report-budget-seconds` (0,01..900, padrão 30s); os mesmos limites são
+  aceitos em `promote-panel` para uma wave positiva. ADMISSION_REQUIRED/BUSY/
+  MISMATCH retornam código não zero, sem habilitar a leitura. Limites não
+  aplicáveis a reversão/política global/outro painel são recusados na CLI.
+- Após aprovar individualmente todas as waves existentes de uma source,
+  `promote-report-source --source-id 34 --confirm` habilita a herança para
+  futuras waves dela. `demote-report-source` reverte somente esse nível.
+  Nenhuma dessas ações recebe `--all`, projeto, wave ou scope-id adicional.
+- `validate-panel/promote-panel --panel wave-report --scope-id 0 --confirm`
+  verifica/ativa política global somente com cohort ALL e sources aprovadas.
+  Não cria relatório da wave #0, amplia piloto ou aprova originais implicitamente.
+  `demote-panel` com scope zero reverte a herança global, não os overrides
+  explícitos por source/wave. Para reverter uma wave específica, usar seu ID.
+- Toda ativação continua sujeita à manutenção, lock curto, identidade estável,
+  reconstrução ociosa e publicação coerente. Falta de pai em rota habilitada
+  retorna 503/Retry-After, nunca inventário original ou zeros fabricados.
+
+O modal mantém a publicação explicitamente aberta e suas paginações. SSE de
+`wave-report` ou RESYNC de outra geração apresenta apenas um aviso de versão
+mais nova, sem GET automático, perda de expansão, novo cálculo ou troca de
+dados por trás do operador. O botão **Atualizar relatório** relê a publicação;
+falha preserva a versão aberta e permite tentar a leitura novamente. Eventos
+de outra wave, versão anterior e modal fechado não alteram a tela. A emissão
+do evento inclui geração e continua acontecendo somente após commit; candidato
+e rollback permanecem silenciosos.
+
+Essa integração não conclui relatórios finais de source, projeto/flightboard,
+séries, sessões ADMIN, exportações grandes nem os ensaios de escala/UX/F5.
+
+Validação local terminal desta integração (coletas sobrepostas, não somar):
+
+- Registro/CLI/gate, troca real e HTTP: **84 aprovados/618,46s**,
+  `/tmp/raijin-report-registration-final.xml`. Coleta anterior ao último guard
+  de identidade e à atualização informativa do diagnóstico do preparo.
+- Complemento do estado final para esses dois ajustes e HTTP real:
+  **7 aprovados/60,39s**, `/tmp/raijin-report-registration-id-guard.xml`.
+- Contratos derivados com assert de registro separado do serializador:
+  **36 aprovados/578,22s**, `/tmp/raijin-report-registration-dependent-contracts.xml`.
+- CLI administrativa existente: **231 aprovados/7,96s**,
+  `/tmp/raijin-report-registration-cli-regression.xml`.
+- Chromium do relatório/avisos: **19 aprovados/19,88s**,
+  `/tmp/raijin-report-registration-browser.xml`; regressão dos outros leitores,
+  paginações e custos: **65 aprovados/105,75s**,
+  `/tmp/raijin-report-registration-ui-regression.xml`. Captura móvel revisada:
+  aviso e botão permanecem no fluxo, sem cobrir os totais existentes.
+
+O teste HTTP inicial omitiu `destination_bucket`, obrigatório no fixture da
+source; falhou antes de preparar o leitor e foi corrigido. Não tratar essa
+falha de dado sintético como migração/regressão operacional nem omiti-la da
+proveniência. A troca real com relatório habilitado passou nos dois bancos.

@@ -1202,6 +1202,8 @@ def _notify_publication(connection, scope, identity, version):
         project_id = connection.execute(text("SELECT migration_project_id FROM sources WHERE id=:id"),
                                         {"id": source_id}).scalar_one_or_none()
     provenance = {}
+    if family == 'wave-report':
+        provenance['generation'] = state(connection)['generation']
     if family in {'source-cost', 'project-cost'}:
         current = state(connection)
         scope = 'source' if family == 'source-cost' else 'project'

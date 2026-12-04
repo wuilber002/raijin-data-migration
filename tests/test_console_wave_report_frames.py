@@ -79,7 +79,7 @@ def test_actual_root_publishes_complete_parent_and_group_at_one_point(model):
             rm.snapshots.c.scope_id == 1)).mappings().one()
         assert json.loads(snapshot['payload_json']) == body
         assert rm.facts.timestamp(snapshot['computed_at']).isoformat() == body['data_as_of']['sampled_at']
-    assert 'wave-report' not in panels.READERS
+    assert 'wave-report' in panels.READERS and 'wave-report' not in panels.FAMILIES
 
 
 def test_parent_header_never_uses_newer_values_than_its_frozen_failures(model):

@@ -38,7 +38,7 @@ def test_producer_cli_dispatches_only_existing_cohort_intent(action, monkeypatch
     def invoke(db, **options):
         assert db is engine
         calls.append(options)
-        return dict(enabled=options['enable'], public_family_registered=False, state='CONFIGURED')
+        return dict(enabled=options['enable'], public_family_registered=True, state='CONFIGURED')
     monkeypatch.setattr(frames, 'configure', invoke)
     monkeypatch.setattr(sys, 'argv', ['console-read-models.py', action, '--confirm'])
     assert runpy.run_path('scripts/console-read-models.py')['main']() == 0

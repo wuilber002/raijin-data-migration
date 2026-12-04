@@ -187,7 +187,7 @@ def test_actual_root_publishes_three_fields_together_with_exact_spans_and_source
                 if node['kind']in{'object','array'}:assert node['items']==len(value)
         assert not index.pending(connection,current)
         assert source.bundle(connection,1)==bundle
-        assert 'wave-report'not in rm.panels.READERS
+        assert 'wave-report' in rm.panels.READERS and 'wave-report' not in rm.panels.FAMILIES
 
 
 def test_index_commit_rollback_preserves_head_and_queue_without_partial_publication(indexed):

@@ -18,9 +18,11 @@ def page():
         page.set_content('<div id="wave-report-content"><p id="totals">2.402 objetos · 5 TB</p></div>')
         page.add_style_tag(content=re.search(r'<style>(.*?)</style>', Path('app/static/index.html').read_text(), re.S).group(1))
         page.evaluate('''() => {
-          window.calls=[];window.report=async id=>{calls.push(id);return data};
+          window.calls=[];window.report=async id=>{calls.push(id);
+            if(window.replaceReport)document.querySelector('#wave-report-content').replaceChildren();return data};
           window.data={wave_id:64,report_publication:{protocol:1,wave_id:64,kind:'CURRENT',source_version:44,
-            sampled_at:'2026-12-04T03:00:00+00:00'},read_model:{availability:'AVAILABLE',reason_codes:[]}};
+            sampled_at:'2026-12-04T03:00:00+00:00'},read_model:{availability:'AVAILABLE',reason_codes:[],
+              version:44,generation:'a'.repeat(32)}};
           window.api=()=>{throw Error('Notice must not fetch')};
         }''')
         page.add_script_tag(content=Path('app/static/wave-report-publication.js').read_text())
@@ -65,3 +67,62 @@ def test_english_mobile_notice_remains_in_layout_and_visible_with_long_reason(pa
     assert 'last valid publication' in page.locator('.wave-report-publication-note').inner_text()
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     page.screenshot(path='/tmp/raijin-report-publication-mobile.png', full_page=True)
+
+
+def test_new_publication_offers_explicit_reread_without_losing_opened_details(page):
+    page.evaluate('RaijinWaveReportPublication.attach(data)')
+    page.evaluate('''() => {
+      for(const change of [
+        {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'wave-report',wave_id:65,version:50},
+        {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'wave-cost',wave_id:64,version:50},
+        {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'wave-report',wave_id:64,version:44}
+      ])RaijinWaveReportPublication.publication(change);
+    }''')
+    assert 'mais nova' not in page.locator('.wave-report-publication-note').inner_text()
+    page.evaluate('''() => {for(let i=0;i<10;i++)RaijinWaveReportPublication.publication({
+      kind:'CONSOLE_PROJECTION_PUBLISHED',family:'wave-report',wave_id:64,version:45,generation:'a'.repeat(32)})}''')
+    assert 'mais nova' in page.locator('.wave-report-publication-note').inner_text()
+    assert page.locator('.wave-report-publication-note').count() == 1
+    assert page.evaluate('calls.length') == 0
+    assert page.locator('#totals').inner_text() == '2.402 objetos · 5 TB'
+    page.evaluate('''() => {window.replaceReport=true;data.read_model.version=45;data.report_publication.source_version=45}''')
+    page.get_by_role('button', name='Atualizar relatório').click()
+    assert page.evaluate('calls') == [64]
+    assert 'Versão de origem: 45' in page.locator('.wave-report-publication-note').inner_text()
+    assert 'mais nova' not in page.locator('.wave-report-publication-note').inner_text()
+
+
+def test_generation_resync_offers_reread_even_with_lower_version_and_hidden_is_silent(page):
+    page.evaluate('''() => {const modal=document.createElement('div');modal.id='wave-report-modal';
+      document.body.append(modal);modal.append(document.querySelector('#wave-report-content'));
+      RaijinWaveReportPublication.attach(data);
+      RaijinWaveReportPublication.publication({kind:'RESYNC',generation:'a'.repeat(32)});
+    }''')
+    assert 'mais nova' not in page.locator('.wave-report-publication-note').inner_text()
+    page.evaluate("document.querySelector('#wave-report-modal').classList.add('hidden')")
+    page.evaluate("RaijinWaveReportPublication.publication({kind:'RESYNC',generation:'b'.repeat(32)})")
+    assert 'mais nova' not in page.locator('.wave-report-publication-note').inner_text()
+    page.evaluate("document.querySelector('#wave-report-modal').classList.remove('hidden')")
+    page.evaluate("RaijinWaveReportPublication.publication({kind:'RESYNC',generation:'b'.repeat(32),version:1})")
+    assert 'mais nova' in page.locator('.wave-report-publication-note').inner_text()
+    assert page.evaluate('calls.length') == 0
+
+
+def test_sse_dispatch_only_notifies_the_report_without_background_fetch(page):
+    page.evaluate('''() => {RaijinWaveReportPublication.attach(data);window.apiReadCache=new Map();
+      window.context={view:'migrations',projectId:3,sourceId:34};}''')
+    page.add_script_tag(content=Path('app/static/console-publication-refresh.js').read_text())
+    count = page.evaluate('''() => RaijinPublicationRefresh.refresh([{
+      kind:'CONSOLE_PROJECTION_PUBLISHED',family:'wave-report',wave_id:64,source_id:34,
+      migration_project_id:3,version:45,generation:'a'.repeat(32)}],context)''')
+    assert count == 0 and page.evaluate('calls.length') == 0
+    assert 'mais nova' in page.locator('.wave-report-publication-note').inner_text()
+
+
+def test_failed_manual_reread_keeps_the_previous_document_and_can_retry(page):
+    page.evaluate('''() => {RaijinWaveReportPublication.attach(data);
+      window.report=async()=>{throw Error('local test failure')};}''')
+    page.get_by_role('button', name='Atualizar relatório').click()
+    assert 'versão aberta preservada' in page.locator('.wave-report-publication-note').inner_text()
+    assert page.get_by_role('button', name='Atualizar relatório').is_enabled()
+    assert page.locator('#totals').inner_text() == '2.402 objetos · 5 TB'

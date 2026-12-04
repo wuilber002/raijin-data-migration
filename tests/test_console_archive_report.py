@@ -101,7 +101,7 @@ def test_invalid_or_expired_budget_reads_nothing_and_partial_frame_is_not_publis
             with pytest.raises(rm.ArchivePending):report.compose(projection,1,max_nodes=1)
         finally:event.remove(connection,'before_cursor_execute',capture)
         assert connection.execute(select(rm.snapshots.c.scope_id).where(rm.snapshots.c.scope_type=='ui/wave-report')).first()is None
-        assert 'wave-report'not in panels.READERS
+        assert 'wave-report' in panels.READERS and 'wave-report' not in panels.FAMILIES
 
 
 def test_actual_recovery_report_keeps_full_legacy_dto_when_no_preview_is_needed(session):

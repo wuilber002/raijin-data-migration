@@ -66,7 +66,7 @@ def test_complete_canonical_group_identity_unknown_fields_and_original_are_prese
     with model.connect() as connection:
         assert connection.scalar(select(main.TransferQueueItem.priority_details_json).where(main.TransferQueueItem.id == 1)) == original['priority_details_json']
         assert connection.scalar(select(func.count()).select_from(maintenance.operations)) == 0
-    assert 'wave-report' not in rm.panels.READERS
+    assert 'wave-report' in rm.panels.READERS and 'wave-report' not in rm.panels.FAMILIES
 
 
 def test_repeat_uses_only_metadata_and_readers_never_read_original_texts(model):

@@ -1805,6 +1805,7 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
     }).observe(sourceModal,{attributes:true,attributeFilter:['class']});
     const schedule=change=>{
       if(change.kind==='RESYNC')window.RaijinCostModal?.publication(change);
+      if(change.kind==='RESYNC')window.RaijinWaveReportPublication?.publication(change);
       if(change.kind==='CONSOLE_PROJECTION_PUBLISHED'){
         const key=JSON.stringify([change.family,change.source_id,change.wave_id,change.migration_project_id]);
         const previous=pending.publications.get(key);

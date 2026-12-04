@@ -318,7 +318,9 @@ def read(connection, current, wave):
 
 
 def diagnostics(connection, current):
+    from app import console_read_panels as panels
     row = connection.execute(select(control).where(control.c.tenant_id == current['tenant_id'])).mappings().first()
     return dict(protocol=row['protocol'] if row else VERSION,
         enabled=bool(row and row['protocol'] == VERSION and row['enabled']),
-        public_family_registered=False, mode='UNIFIED_REPORT_PREPARATION', max_body_chars=policy.MAX_BODY)
+        public_family_registered='wave-report' in panels.READERS,
+        mode='UNIFIED_REPORT_PREPARATION', max_body_chars=policy.MAX_BODY)

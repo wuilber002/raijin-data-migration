@@ -193,7 +193,7 @@ def test_full_private_wave_report_with_imported_batch_evidence_never_uses_operat
     points=[sql for sql in statements if ' from objects ' in sql]
     assert points and all('where objects.id =' in sql and 'objects.wave_id =' in sql and 'substr(' in sql
         and not any(token in sql for token in ('count(', 'sum(', 'order by', ' offset ')) for sql in points)
-    assert 'wave-report' not in panels.READERS  # Histories/UI/driver still need their full gate.
+    assert 'wave-report' in panels.READERS and 'wave-report' not in panels.FAMILIES
 
 
 def test_private_report_pages_ten_attempts_but_every_older_diagnosis_remains_readable(prepared, monkeypatch):

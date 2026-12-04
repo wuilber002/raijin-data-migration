@@ -108,7 +108,7 @@ def test_readonly_continuation_never_loads_document_or_operational_history_or_ru
         for kind in (*records.KINDS, 'objects', 'transfer_queue_items', 'restore_object_results'))
     assert not any('payload_json' in sql for sql in statements if ' from console_read_snapshots ' in sql)
     assert not any(token in sql for sql in statements for token in ('count(', 'sum(', 'group by'))
-    assert 'wave-report' not in panels.READERS
+    assert 'wave-report' in panels.READERS and 'wave-report' not in panels.FAMILIES
 
 
 @pytest.mark.parametrize('missing', ['route', 'publication'])

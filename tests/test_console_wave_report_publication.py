@@ -87,7 +87,7 @@ def test_current_route_serves_one_attested_persisted_parent_without_serializer_o
     assert not any(statement.startswith(('insert ', 'update ', 'delete ')) for statement in sql)
     bodies = [statement for statement in sql if 'body_json' in statement]
     assert len(bodies) == 1 and 'substr(' in bodies[0]
-    assert 'wave-report' not in panels.READERS
+    assert 'wave-report' in panels.READERS and 'wave-report' not in panels.FAMILIES
 
 
 def test_missing_parent_does_not_fall_back_and_unknown_wave_is_404(model, monkeypatch):

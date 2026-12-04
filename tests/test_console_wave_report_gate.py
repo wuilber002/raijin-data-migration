@@ -1,4 +1,4 @@
-"""Private report rollout gate; no CLI registration until generation proofs.
+"""Explicit report rollout gate, shared by public registration and CLI.
 
 Real Root publications and the original-data comparators exercise approval.
 Policy-only tests explicitly seed approvals to isolate inheritance semantics.
@@ -61,9 +61,8 @@ def test_actual_current_comparison_then_short_fenced_promotion_and_reversible_ro
     after, = flags(model)
     assert not after['enabled'] and after['verified_at'] == row['verified_at']
     assert after['verified_version'] == row['verified_version']
-    # Public registration is a separate gate: this unit does not silently
-    # enable operator promotion before generation replacement is supported.
-    assert 'wave-report' not in panels.READERS
+    # Public registration delegates here, never to the generic serializer.
+    assert 'wave-report' in panels.READERS and 'wave-report' not in panels.FAMILIES
 
 
 def test_saved_gate_compares_the_actual_published_parent_not_a_new_private_candidate(indexed, monkeypatch):
@@ -329,7 +328,8 @@ def test_inherited_report_publication_notifies_exact_wave_only_after_commit(mode
             rm._notify_publication(connection, 'ui/wave-report', 2, 903)
         assert receive() == []
         with model.begin() as connection:
+            generation = rm.state(connection)['generation']
             rm._notify_publication(connection, 'ui/wave-report', 1, 904)
             assert receive() == []
         assert receive() == [dict(kind='CONSOLE_PROJECTION_PUBLISHED', family='wave-report', version=904,
-            wave_id=1, source_id=1, migration_project_id=None, topics=['waves'])]
+            wave_id=1, source_id=1, migration_project_id=None, topics=['waves'], generation=generation)]

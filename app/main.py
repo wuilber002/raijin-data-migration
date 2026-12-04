@@ -18031,8 +18031,7 @@ def wave_operational_timeline(session: Session, wave: Wave, *, requires_restore:
 
 @app.get("/api/waves/{wave_id}/report")
 def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
-    from app import console_wave_report_publication as publication
-    published = publication.read(session, wave_id)
+    published = console_read_panels.read(session, 'wave-report', wave_id)
     if published is not None:
         return published
     projection = console_read_panels.current(session)

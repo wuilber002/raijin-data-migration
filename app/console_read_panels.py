@@ -26,7 +26,10 @@ FAMILIES = {"sources", "source-summary", "projects", "project-summary", "waves",
 # Parent reports have a paged producer/reference, NEVER a generic serializer
 # that walks an entire source/project inside one Root unit.
 PARENT_FAMILIES = frozenset({'source-cost', 'project-cost'})
-READERS = FAMILIES | PARENT_FAMILIES
+# Complete report parents have their own bounded publication and independent
+# comparison gate. Registration must never enroll the generic DTO builder.
+REPORT_FAMILIES = frozenset({'wave-report'})
+READERS = FAMILIES | PARENT_FAMILIES | REPORT_FAMILIES
 PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts", "operations", "observability"}), "audit": frozenset({"deep-audits"}),
                      "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations", "observability"}),
                      "security": frozenset({"console-security"}), 'cost': frozenset(), 'report': frozenset()}
@@ -35,6 +38,8 @@ PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alert
 def valid_scope(family, identity):
     if family not in READERS or type(identity) is not int or identity < 0:
         return False
+    if family in REPORT_FAMILIES:
+        return identity < 2**63  # zero selects inherited global policy, not DTO #0
     if family in {"operational-alerts", "observability", "console-security"}:
         return identity == 0
     if family in {"discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"}:
@@ -388,6 +393,9 @@ def read(session, family, identity=0):
     from fastapi import HTTPException
     if current(session) is not None or session.info.get("console_projection_validation"):
         return None
+    if family in REPORT_FAMILIES:
+        from app import console_wave_report_publication as publication
+        return publication.read(session, identity)
     if not models.route_enabled(session.connection(), family, identity, fallback_global=True):
         return None
     if family in {"source-summary", "waves", "source-report"} and session.connection().execute(
@@ -689,7 +697,8 @@ def _comparison_transaction(engine):
             yield connection
 
 
-def configure_reader(engine, family, identity, *, promote=False, demote=False):
+def configure_reader(engine, family, identity, *, promote=False, demote=False,
+                     max_report_bytes=None, report_budget_seconds=None):
     """Explicit reference comparison, NEVER called by an HTTP reader.
 
     The legacy scan is deliberate and statement-bounded. Production requires
@@ -700,6 +709,16 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False):
     models.generation_context.require_active()
     if not valid_scope(family, identity):
         raise ValueError("Invalid panel scope")
+    if family in REPORT_FAMILIES:
+        from app import console_wave_report_gate as gate
+        options = {}
+        if max_report_bytes is not None:
+            options['max_bytes'] = max_report_bytes
+        if report_budget_seconds is not None:
+            options['budget_seconds'] = report_budget_seconds
+        return gate.configure_reader(engine, identity, promote=promote, demote=demote, **options)
+    if max_report_bytes is not None or report_budget_seconds is not None:
+        raise ValueError('Report resource limits require the wave-report reader')
     if family in PARENT_FAMILIES:
         from app import console_cost_parent_reference as reference
         return reference.configure_reader(engine, family, identity, promote=promote, demote=demote)

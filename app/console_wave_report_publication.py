@@ -202,6 +202,10 @@ def read(session, wave):
     from app import console_read_models as rm, console_read_panels as panels
     if panels.current(session) is not None or session.info.get('console_projection_validation'):
         return None
+    # Zero is an administrative policy key, never a report identity. Reject
+    # invalid/overflowing HTTP IDs before a bigint lookup or global inheritance.
+    if type(wave) is not int or not 0 < wave < 2**63:
+        raise HTTPException(status_code=404, detail='Wave not found')
     # Explicitly uninstalled optional infrastructure is not a promoted route.
     # Once a route is enabled, missing bodies always fail closed below.
     if not inspect(session.connection()).has_table(rm.control.name):

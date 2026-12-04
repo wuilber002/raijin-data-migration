@@ -181,7 +181,7 @@ def test_route_requires_parent_fence_and_reads_no_parent_body_original_blob_or_i
         for table in ('objects','transfer_queue_items','tasks','restore_attempts'))
     original=[sql for sql in statements if ' from wave_recovery_snapshots 'in sql]
     assert original and not any(field in sql for sql in original for field in source.FIELDS)
-    assert 'wave-report'not in panels.READERS
+    assert 'wave-report' in panels.READERS and 'wave-report' not in panels.FAMILIES
 
 
 def test_route_distinguishes_malformed_changed_missing_and_oversized_identity(paged):

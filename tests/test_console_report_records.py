@@ -189,7 +189,7 @@ def test_full_private_report_uses_applied_pages_not_original_metadata_histories(
     assert actual.pop('object_sample')['total'] == expected['objects']
     assert normalized(actual) == normalized(expected)
     assert not any(' from '+kind+' ' in sql or ' join '+kind+' ' in sql for sql in statements for kind in records.KINDS)
-    assert 'wave-report' not in panels.READERS
+    assert 'wave-report' in panels.READERS and 'wave-report' not in panels.FAMILIES
 
 
 def test_long_task_history_does_not_change_global_failed_totals_or_polling(prepared):

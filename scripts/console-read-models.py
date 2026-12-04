@@ -29,6 +29,7 @@ def main():
                                            'enable-batch-results', 'disable-batch-results',
                                            'inspect-recovery-archive', 'normalize-recovery-archive', 'rebuild-recovery-archive',
                                            'compare-current-wave-report',
+                                           'promote-report-source', 'demote-report-source',
                                            'compare-recovery-report', 'normalize-failure-evidence', 'rebuild-failure-evidence'))
     parser.add_argument("--panel", choices=sorted(models.panels.READERS))
     parser.add_argument("--scope-id", type=int)
@@ -54,6 +55,16 @@ def main():
     archive_actions={'inspect-recovery-archive',*archive_work}
     failure_actions={'normalize-failure-evidence','rebuild-failure-evidence'}
     report_work={'compare-current-wave-report'}
+    panel_actions = {'validate-panel', 'promote-panel', 'demote-panel'}
+    report_panel = options.action in panel_actions and options.panel == 'wave-report'
+    report_comparison = options.action in {'validate-panel', 'promote-panel'} and report_panel and (
+        options.scope_id is not None and options.scope_id > 0)
+    report_source_actions = {'promote-report-source', 'demote-report-source'}
+    if options.action in report_source_actions and (
+            options.source_id is None or not 0 < options.source_id < 2**63
+            or any(value is not None for value in (options.project_id, options.scope_id, options.panel,
+                options.execution_id, options.grace_seconds)) or options.all_sources):
+        parser.error('Report source policy requires only an exact positive --source-id')
     if options.action in failure_actions:
         if options.item_id is None or not 0<options.item_id<2**63:
             parser.error('An exact positive --item-id is required')
@@ -76,12 +87,12 @@ def main():
             parser.error('Report/archive administration uses only an explicit --wave-id, never a scope expansion')
     elif options.wave_id is not None:
         parser.error('--wave-id is only accepted for explicit report/archive administration')
-    if options.max_report_bytes is not None and (options.action not in report_work
+    if options.max_report_bytes is not None and (options.action not in report_work and not report_comparison
             or not 1<=options.max_report_bytes<=wave_report_inputs.MAX_BYTES):
-        parser.error('--max-report-bytes is only accepted for explicit current report comparison within its resource limit')
-    if options.report_budget_seconds is not None and (options.action not in report_work
+        parser.error('--max-report-bytes requires an exact-wave report comparison within its resource limit')
+    if options.report_budget_seconds is not None and (options.action not in report_work and not report_comparison
             or not .01<=options.report_budget_seconds<=wave_report_inputs.MAX_SECONDS):
-        parser.error('--report-budget-seconds is only accepted for explicit current report comparison and must be .01..900')
+        parser.error('--report-budget-seconds requires an exact-wave report comparison and must be .01..900')
     if options.max_archive_bytes is not None and (options.action not in archive_work
             or not 1<=options.max_archive_bytes<=archive_normalize.MAX_BYTES):
         parser.error('--max-archive-bytes is only accepted for explicit archive work and must fit the physical archive limit')
@@ -133,7 +144,7 @@ def main():
         if options.panel is None or options.scope_id is None or options.scope_id < 0:
             parser.error("--panel and non-negative --scope-id are required")
         if not models.panels.valid_scope(options.panel, options.scope_id):
-            parser.error("Catalogs require scope-id 0; source/project panels require a positive ID")
+            parser.error("Invalid scope: catalogs use 0; wave-report accepts a wave ID or global policy 0")
         if options.action == 'cancel-panel-validation' and options.panel not in models.panels.PARENT_FAMILIES:
             parser.error('Only paged parent financial validations have a cancellable checkpoint')
     if options.action in {"promote-executive", "demote-executive"} and (not options.project_id or options.project_id <= 0):
@@ -166,8 +177,18 @@ def main():
             result = cutover.promote(engine, options.execution_id,
                 grace_seconds=options.grace_seconds if options.grace_seconds is not None else cutover.DEFAULT_GRACE_SECONDS)
         elif options.action in {"validate-panel", "promote-panel", "demote-panel"}:
+            report_options = {}
+            if report_panel:
+                if options.max_report_bytes is not None:
+                    report_options['max_report_bytes'] = options.max_report_bytes
+                if options.report_budget_seconds is not None:
+                    report_options['report_budget_seconds'] = options.report_budget_seconds
             result = models.panels.configure_reader(engine, options.panel, options.scope_id,
-                promote=options.action == "promote-panel", demote=options.action == "demote-panel")
+                promote=options.action == "promote-panel", demote=options.action == "demote-panel", **report_options)
+        elif options.action in report_source_actions:
+            from app import console_wave_report_gate as report_gate
+            result = report_gate.configure_source(engine, options.source_id,
+                demote=options.action == 'demote-report-source')
         elif options.action == 'cancel-panel-validation':
             from app import console_cost_parent_reference as reference
             result = reference.configure_reader(engine, options.panel, options.scope_id, cancel=True)
@@ -206,7 +227,7 @@ def main():
             with engine.connect() as connection:
                 result = models.status_report(connection)
         print(json.dumps(result, default=str))
-        if options.action in archive_work|failure_actions|report_work and result.get('state')in{'ADMISSION_REQUIRED','BUSY','MISMATCH'}:
+        if (options.action in archive_work|failure_actions|report_work or report_panel) and result.get('state')in{'ADMISSION_REQUIRED','BUSY','MISMATCH'}:
             return 2 if result['state']=='ADMISSION_REQUIRED'else 3
         return 0
     except models.ProjectionUnavailable as error:

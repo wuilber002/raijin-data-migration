@@ -179,7 +179,7 @@ def test_v62_adds_only_empty_current_frames_and_moves_known_cleanup_tail(backend
         assert row['table_contract'] == cleanup.V19_TABLE_CONTRACT
         assert row['table_index'] == len(cleanup.NAMESPACE_TABLES_V19)+1 and row['cursor_json'] == '[5]'
     assert not any(re.search(r'\b(?:from|join|update)\s+(?:objects|transfer_queue_items|waves|sources)\b', sql) for sql in statements)
-    assert 'wave-report' not in models.panels.READERS
+    assert 'wave-report' in models.panels.READERS and 'wave-report' not in models.panels.FAMILIES
 
 
 @pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
@@ -213,7 +213,7 @@ def test_v61_installs_empty_failure_groups_without_capture_or_original_reads(bac
         assert row['table_contract'] == cleanup.V19_TABLE_CONTRACT
         assert row['table_index'] == len(cleanup.NAMESPACE_TABLES_V19)+1 and row['cursor_json'] == '[5]'
     assert not any(re.search(r'\b(?:from|join|update)\s+(?:objects|transfer_queue_items|waves|sources)\b', sql) for sql in statements)
-    assert 'wave-report' not in models.panels.READERS
+    assert 'wave-report' in models.panels.READERS and 'wave-report' not in models.panels.FAMILIES
 
 
 @pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
@@ -246,7 +246,7 @@ def test_v60_installs_only_empty_failure_storage_preserving_projection_and_domai
         if sql.startswith(('select ', 'update ', 'insert ', 'delete ')):
             assert not any(' from '+name+' ' in sql or sql.startswith('update '+name+' ')
                 for name in ('objects', 'transfer_queue_items', 'waves', 'sources'))
-    assert 'wave-report' not in models.panels.READERS
+    assert 'wave-report' in models.panels.READERS and 'wave-report' not in models.panels.FAMILIES
 
 
 @pytest.mark.parametrize('backend', ['sqlite', 'postgres'])

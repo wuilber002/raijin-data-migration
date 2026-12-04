@@ -44,7 +44,7 @@ def test_actual_publication_matches_originals_without_reusing_root_serializer(mo
     result = compare(model)
     assert result['matches'] and result['state'] == 'MATCH', result
     assert result['checked_files'] == 1 and result['mode'] == 'PUBLISHED_PARENT'
-    assert calls == [1] and not result['promoted'] and 'wave-report' not in panels.READERS
+    assert calls == [1] and not result['promoted'] and 'wave-report' in panels.READERS and 'wave-report' not in panels.FAMILIES
 
 
 def test_genuinely_published_wrong_counter_with_valid_receipt_does_not_pass_original_reference(model, monkeypatch):

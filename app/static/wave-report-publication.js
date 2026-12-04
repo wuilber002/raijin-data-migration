@@ -1,6 +1,7 @@
-/* A static provenance notice; opening it never schedules or recalculates. */
+/* Keep the explicitly opened publication; newer versions only offer a reread. */
 (() => {
   'use strict';
+  let opened = null, pending = false;
   const t = (pt, en) => window.raijinLocale?.() === 'en-US' ? en : pt;
   function attach(data) {
     const point = data?.report_publication, health = data?.read_model;
@@ -29,9 +30,40 @@
       if (reasons.length) stale.title = reasons.join(', ');
       note.append(stale);
     }
-    content.prepend(note);
+    const status = document.createElement('p'); status.className = 'hint';
+    status.style.marginBottom = '.5rem';
+    const refresh = document.createElement('button'); refresh.type = 'button'; refresh.className = 'secondary';
+    refresh.textContent = t('Atualizar relatório', 'Refresh report');
+    refresh.onclick = async () => {
+      if (pending || !note.isConnected) return;
+      pending = true; refresh.disabled = true;
+      status.textContent = t('Lendo a publicação disponível…', 'Reading the available publication…');
+      try {
+        const result = await window.report(data.wave_id);
+        if (!result && note.isConnected) status.textContent = t(
+          'Não foi possível atualizar; versão aberta preservada.', 'Could not refresh; opened version retained.');
+      } catch (_error) {
+        if (note.isConnected) status.textContent = t(
+          'Não foi possível atualizar; versão aberta preservada.', 'Could not refresh; opened version retained.');
+      } finally { pending = false; refresh.disabled = false; }
+    };
+    note.append(status, refresh); content.prepend(note);
+    opened = {wave: data.wave_id, generation: health.generation, version: health.version, note, status};
   }
-  window.RaijinWaveReportPublication = {attach};
+  function publication(change) {
+    if (!opened?.note.isConnected) return;
+    const modal = document.querySelector('#wave-report-modal');
+    if (modal?.classList.contains('hidden')) return;
+    const generationChanged = typeof change.generation === 'string' && typeof opened.generation === 'string' &&
+      change.generation !== opened.generation;
+    if (change.kind === 'RESYNC') {
+      if (!generationChanged) return;
+    } else if (change.kind !== 'CONSOLE_PROJECTION_PUBLISHED' || change.family !== 'wave-report' ||
+        Number(change.wave_id) !== opened.wave || (!generationChanged && Number(change.version) <= opened.version)) return;
+    opened.status.textContent = t('Há uma publicação mais nova. Atualize para lê-la; a versão aberta foi preservada.',
+      'A newer publication is available. Refresh to read it; the opened version was retained.');
+  }
+  window.RaijinWaveReportPublication = {attach, publication};
   const original = window.report;
   if (typeof original === 'function') window.report = async function(...args) {
     const data = await original(...args); if (data) attach(data); return data;

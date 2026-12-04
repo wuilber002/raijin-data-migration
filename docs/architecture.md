@@ -129,6 +129,20 @@ abrangência confirmada pelo operador é a ferramenta toda. Não considerar o pl
 concluído nem ativar carga na VM automaticamente. Ver
 [matriz, desenho e runbook](console-persisted-read-models.md).
 
+Atualização de desenvolvimento em 04/12/2026: a feature
+`feature/console-persisted-read-models` chegou ao schema 65, sem promoção à
+main ou à VM. A fundação já inclui reconstrução paralela, provas duráveis e
+troca de geração; custos e relatórios de wave têm produtores e leitores
+dedicados opt-in. O pai assinado de relatório CURRENT/SAVED publica evidência
+coerente com detalhes paginados. Sua comparação não redata snapshots e o
+cutover revalida a política de captura/assinatura após MATCH. Registro público
+e CLI continuam distintos de ativação: preparar não habilita flags, e ler
+uma rota promovida sem publicação retorna preparação, nunca recálculo pesado.
+O modal conserva a versão aberta e SSE somente oferece a releitura explícita.
+Ainda faltam consumidores, relatórios finais de source, séries/flightboard,
+artefatos grandes e ensaios de escala/UX/operação; o gate F5 não foi encerrado
+e a automação de exportações ainda não foi iniciada.
+
 ## Manutenção persistente e atualização segura (protocolo 1)
 
 O [plano concluído de manutenção e atualização segura](../operacional/plan/ok/plan-ok-maintenance-mode-and-safe-updates.md)

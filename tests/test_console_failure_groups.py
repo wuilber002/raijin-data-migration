@@ -89,7 +89,7 @@ def test_actual_root_exact_grouping_and_one_entity_budget(model):
     assert actual == expected and result['sample_size'] == 2 and result['group_count'] == 1
     assert result['next_before'] is None and all(item['complete'] for item in result['items'])
     assert any(value['failure_group_processed'] for value in values)
-    assert 'wave-report' not in rm.panels.READERS
+    assert 'wave-report' in rm.panels.READERS and 'wave-report' not in rm.panels.FAMILIES
 
 
 def test_pinned_generation_survives_new_failure_body_and_original_deletion(model):
