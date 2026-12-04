@@ -36,6 +36,7 @@ from botocore.exceptions import ClientError, ParamValidationError
 from botocore.session import get_session as get_botocore_session
 from app.aws_call_audit import audited_session, redact_aws_message
 from app import maintenance
+from app import copy_retry
 from sqlalchemy import and_, case, delete, func, or_, select, update
 
 from app.duration_format import format_duration
@@ -3406,6 +3407,38 @@ def mark_transfer_item_failed(session, item: TransferQueueItem, obj: ObjectRecor
         obj.integrity_error = message[:8000]
 
 
+def schedule_oci_auth_copy_retry(session, item, obj, error) -> bool:
+    """Handle OCI 401 only: SDK refresh already failed; bound durable recovery.
+
+    Existing FAILED entries are never swept back into the queue automatically.
+    """
+    if not isinstance(error, oci.exceptions.ServiceError) or error.status != 401:
+        return False
+    now, previous = utcnow(), copy_retry.policy(item)
+    failures = max(0, int(previous.get("oci_401_failures", 0))) + 1
+    previous.update(protocol=1, oci_401_failures=failures, last_failure_at=now.isoformat())
+    copy_retry.save_policy(item, previous)
+    reason = copy_retry.availability_block(item, obj, now) if obj else "Object unavailable"
+    evidence = oci_transfer_error_evidence(error)
+    if failures > len(copy_retry.OCI_AUTH_DELAYS) or reason:
+        mark_transfer_item_failed(session, item, obj,
+            "OCI 401 retry budget exhausted; operator correction/unlock required" if not reason else reason,
+            evidence=evidence)
+        event(session, "COPY_RETRY_BLOCKED", f"Queue item {item.id}: OCI authentication recovery blocked; no new restore",
+              source_id=item.source_id, wave_id=item.wave_id)
+        return True
+    delay = copy_retry.OCI_AUTH_DELAYS[failures - 1]
+    item.state = TransferQueueState.RETRY_WAIT
+    item.retry_at = now + timedelta(seconds=delay)
+    item.lease_token = item.lease_owner = item.lease_expires_at = None
+    item.decision_reason = f"OCI 401: automatic copy retry {failures}/3 in {delay}s; no new restore"
+    obj.state = ObjectState.RESTORED
+    _remember_transfer_error(item, safe_worker_error_summary(error), evidence=evidence)
+    event(session, "COPY_RETRY_SCHEDULED", f"Queue item {item.id}: retry {failures}/3 scheduled in {delay}s after OCI 401",
+          source_id=item.source_id, wave_id=item.wave_id)
+    return True
+
+
 def quarantine_legacy_permanent_transfer_failures(session) -> int:
     """Stop retry storms left by releases that retried known IAM denials.
 
@@ -4363,6 +4396,10 @@ def transfer_continuous(session, task: Task, settings) -> None:
             )
             item.priority_score, item.priority_band = score, band
             item.predicted_transfer_seconds = predicted
+            previous_details = copy_retry.details(item)
+            for durable_key in ("last_transfer_error", "copy_retry"):
+                if durable_key in previous_details:
+                    details[durable_key] = previous_details[durable_key]
             item.priority_details_json = json.dumps(details, separators=(",", ":"))
             item.decision_reason = reason
             bandwidth_plan.update(obj.id, score)
@@ -4429,6 +4466,10 @@ def transfer_continuous(session, task: Task, settings) -> None:
         if error is None and obj and obj.state == ObjectState.TRANSFERRED:
             item.state, item.transferred_at = TransferQueueState.TRANSFERRED, utcnow()
             item.decision_reason = "OCI delivery accepted with cryptographic evidence"
+            retry_policy = copy_retry.policy(item)
+            if retry_policy:
+                retry_policy["oci_401_failures"] = 0
+                copy_retry.save_policy(item, retry_policy)
             if segment:
                 segment.exit_reason = "OCI delivery accepted with cryptographic evidence"
         elif isinstance(error, GracefulWorkerShutdown):
@@ -4444,7 +4485,13 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 segment.exit_reason = "restored copy unavailable; explicit new restore approval required"
         else:
             disposition, summary = classify_task_error(error or RuntimeError("transfer did not complete"))
-            if disposition == "failed":
+            if schedule_oci_auth_copy_retry(session, item, obj, error):
+                if segment:
+                    segment.exit_reason = item.decision_reason
+                disposition = "handled"
+            if disposition == "handled":
+                pass
+            elif disposition == "failed":
                 reason = permanent_transfer_error_message(error or RuntimeError("transfer did not complete"), summary)
                 evidence = (aws_transfer_error_evidence(error, source, obj) if isinstance(error, ClientError)
                             else oci_transfer_error_evidence(error))
