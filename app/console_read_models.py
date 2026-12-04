@@ -62,6 +62,7 @@ from app import console_batch_driver as batch_driver
 from app import console_batch_activation as batch_activation
 from app import console_report_timeline as report_timeline
 from app import console_report_page_tokens as report_page_tokens
+from app import console_report_records as report_records
 
 
 LOCK_ID = 818001605
@@ -278,6 +279,7 @@ def install(connection, *, entities=None):
     console_generation_validation.install(connection)
     batch_validation.install(connection)
     report_page_tokens.install(connection)
+    report_records.metadata.create_all(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
         "(id,tenant_id,capture_tenant_id,capture_enabled,baseline_complete,state,generation,version,updated_at,consecutive_failures) "
@@ -597,6 +599,7 @@ def _encode_payload(entity_type, row):
         result.update(cost_wave_metadata.encode(row))
     result.update(report_statistics.encode(entity_type, row))
     result.update(report_timeline.encode(entity_type, row))
+    result.update(report_records.encode(entity_type, row))
     result["detail_version"] = object_statistics.DETAIL_VERSION
     if entity_type in {"objects", "tasks", "events", "transfer_queue_items"}:
         result["queue_version"] = queue_index.VERSION
@@ -734,14 +737,14 @@ def _payloads(connection, work):
                 "source_id", "wave_id", "migration_project_id", "state", "status", "kind", "attempts",
                 "change_type", "reprocessed_object_id", "scheduled_restores", "detected_at", "started_at", "completed_at",
                 "bytes_transferred", "created_at", "available_at", "observed_at", "aggregate_mbps", "restore_submission_deadline_at"
-                ) if name in available and name != pk])
+                ) if name in available and name != pk and name not in report_records.FIELDS.get(kind, ())])
+            if kind in report_records.KINDS:
+                columns += ''.join(','+field for field in report_records.columns(kind, available))
             if kind == 'discovery_jobs' and 'mode' in available:
                 columns += ',mode'
             if kind == 'restore_attempts':
                 if 'manifest_key' in available:
                     columns += ",CASE WHEN manifest_key IS NOT NULL AND manifest_key<>'' THEN true ELSE false END AS report_manifest_present"
-                if 'job_id' in available:
-                    columns += ',substr(job_id,1,129) AS job_id'
             if kind in cost_inputs.FIELDS:
                 selected = set(columns.split(','))
                 columns += ''.join(','+field for field in cost_inputs.FIELDS[kind] if field in available and field not in selected)
@@ -750,7 +753,7 @@ def _payloads(connection, work):
                 columns += ''.join(','+field for field in report_statistics.FIELDS[kind]
                     if field in available and field not in selected)
             if kind == "tasks":
-                columns += "".join("," + name for name in ("failure_count", "error", "lease_expires_at") if name in available)
+                columns += "".join("," + name for name in ("failure_count", "lease_expires_at") if name in available)
             if kind == "events" and "message" in available:
                 columns += f",substr(message,1,{event_statistics.CATEGORY_PREFIX_LENGTH}) AS message"
         query = text(f"SELECT {columns} FROM {kind} WHERE {pk} IN :ids").bindparams(bindparam("ids", expanding=True))
@@ -863,7 +866,8 @@ def _apply(connection, current, entity_type, identity, payload, batch=None):
         if batch is not None and 'panel_scopes' in batch:
             batch['panel_scopes'].setdefault(None, set()).update(touched)
         return touched  # Receipt identities never become retained ledger/fact rows.
-    if (entity_type in auth_statistics.KINDS or entity_type == batch_results.capture.RESULTS) and batch is None:
+    if (entity_type in auth_statistics.KINDS or entity_type in report_records.KINDS
+            or entity_type == batch_results.capture.RESULTS) and batch is None:
         # Keep the internal single-entity adapter equivalent to the normal
         # batch, including security thresholds / Batch owner refs in one TX.
         raw = connection.scalar(select(ledger.c.payload_json).where(ledger.c.tenant_id == current["tenant_id"],
@@ -907,7 +911,7 @@ def _apply(connection, current, entity_type, identity, payload, batch=None):
         connection.execute(delete(ledger).where(predicate))
     else:
         _upsert(connection, ledger, dict(tenant_id=tenant, entity_type=entity_type, entity_id=identity,
-                                       payload_json=dumps(payload)), ("tenant_id", "entity_type", "entity_id"), ("payload_json",))
+                                       payload_json=dumps(report_records.ledger_payload(payload))), ("tenant_id", "entity_type", "entity_id"), ("payload_json",))
     if (entity_type == "objects" and payload and payload.get("x") is not None
             and (not previous or payload.get("x") != previous.get("x") or payload.get("s") != previous.get("s"))):
         # A historical success stays known after reprocessing/deleting an
@@ -1003,7 +1007,8 @@ def _flush(connection, current, batch):
     rows, empty = [], []
     for (kind, identity), payload in batch["ledger"].items():
         if payload:
-            rows.append(dict(tenant_id=tenant, entity_type=kind, entity_id=identity, payload_json=dumps(payload)))
+            rows.append(dict(tenant_id=tenant, entity_type=kind, entity_id=identity,
+                payload_json=dumps(report_records.ledger_payload(payload))))
         else:
             empty.append((kind, identity))
     if rows:
@@ -1011,6 +1016,7 @@ def _flush(connection, current, batch):
     if empty:
         connection.execute(delete(ledger).where(ledger.c.tenant_id == tenant,
             entity_predicate(ledger, empty)))
+    report_records.sync(connection, tenant, batch['ledger'])
     if batch["history"]:
         previous = dict(connection.execute(select(history.c.source_id, history.c.last_transfer_unix).where(
             history.c.tenant_id == tenant, history.c.source_id.in_(batch["history"]))).all())

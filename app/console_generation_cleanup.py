@@ -118,6 +118,12 @@ CANONICAL_PROTECTED_V12 = CANONICAL_PROTECTED_V11
 V12_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 12, 'tables': NAMESPACE_TABLES_V12,
     'tail': TAIL_V12, 'protected': sorted(CANONICAL_PROTECTED_V12)}, sort_keys=True).encode()).hexdigest()
 TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V12, TAIL_V12, CANONICAL_PROTECTED_V12, V12_TABLE_CONTRACT
+NAMESPACE_TABLES_V13 = NAMESPACE_TABLES_V12+('console_report_records',)
+TAIL_V13 = TAIL_V12
+CANONICAL_PROTECTED_V13 = CANONICAL_PROTECTED_V12
+V13_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 13, 'tables': NAMESPACE_TABLES_V13,
+    'tail': TAIL_V13, 'protected': sorted(CANONICAL_PROTECTED_V13)}, sort_keys=True).encode()).hexdigest()
+TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V13, TAIL_V13, CANONICAL_PROTECTED_V13, V13_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -156,7 +162,8 @@ def _table(name):
                   rm.queue_index.metadata, rm.membership.metadata, rm.event_recovery.metadata, rm.cost_units.metadata,
                   rm.cost_publications.metadata, rm.cost_parent_builds.metadata, rm.cost_frames.metadata,
                   rm.cost_wave_frames.metadata, rm.cost_parents.metadata, rm.report_vectors.metadata,
-                  rm.batch_recovery.metadata, rm.batch_reasons.metadata, rm.batch_validation.metadata, rm.report_page_tokens.metadata):
+                  rm.batch_recovery.metadata, rm.batch_reasons.metadata, rm.batch_validation.metadata,
+                  rm.report_page_tokens.metadata, rm.report_records.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -287,6 +294,19 @@ def migrate_v11_checkpoints(connection):
         checkpoints.c.table_index < old_count+len(TAIL_V11),
         (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
         .values(table_contract=V12_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+1),
+                else_=checkpoints.c.table_index)))
+
+
+def migrate_v12_checkpoints(connection):
+    """Append only the metadata record stage; preserve known namespace cursors."""
+    context.require_active()
+    old_count = len(NAMESPACE_TABLES_V12)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract == V12_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING', 'WORKING')), checkpoints.c.table_index >= 0,
+        checkpoints.c.table_index < old_count+len(TAIL_V12),
+        (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
+        .values(table_contract=V13_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+1),
                 else_=checkpoints.c.table_index)))
 

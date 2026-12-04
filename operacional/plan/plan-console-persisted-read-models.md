@@ -2840,3 +2840,41 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   Abrange cursores, Batch, timeline, cabeçalho/estatísticas, validação de geração,
   virada, limpeza e migrações. Quatro avisos FastAPI preexistentes. Não cobre
   este trabalho posterior nem é aceite integral F5.
+
+### Continuação F4 — históricos aplicados de metadados (schema 55)
+
+- Novo índice derivado por namespace/tipo/wave mantém metadados públicos
+  limitados de tentativas, tarefas, intervalos e lotes. O produtor limita texto
+  no SQL; ledger guarda apenas digest/versão, não duplica corpos. Campos secretos
+  e respostas SDK não fazem parte do contrato. Correções, mudança de dono e
+  exclusão usam a mesma transação de contribuição/ack do Root.
+- Compositor privado do relatório troca históricos originais por páginas
+  indexadas: até 50 tentativas/tarefas, até 100 intervalos/lotes, um lookahead
+  validado, keyset numérico ou `(started_at,id)`. Mantém zero bytes, empates,
+  ordem de apresentação e contadores globais. Último polling usa índice de
+  kind, mesmo fora da página visível. Prévias longas são identificadas.
+- Migração só cria tabela/índices vazios e pede replay dos quatro metadados;
+  não lê histórico nem recalcula/starta projeções. GC V13 inclui a tabela,
+  preserva contrato V12 e traduz só estados/posições conhecidos, idempotente.
+- Prova de escala/migração SQLite/PostgreSQL: **11 aprovados, 1 ignorado/65,97s**,
+  `/tmp/raijin-records-scale-and-migration.xml`. PostgreSQL READ ONLY com
+  20 mil registros, páginas por seeks naturais de seis linhas, sem sort/varredura sequencial,
+  sem linhas removidas por filtro e menos de quarenta blocos.
+- Migrações/GC SQLite: **98 aprovados, 77 ignorados/66,10s**,
+  `/tmp/raijin-schema55-migrations-gc-corrected.xml`. Os ignorados exigem PG
+  não configurado nesse comando. Ensaios anteriores falharam em expectativas
+  antigas do contrato de GC e em uma cadeia de migração do fixture ainda sem
+  a etapa V12→V13; atualizados explicitamente, sem reescrever contratos antigos.
+- Ainda não registrar `wave-report`: faltam continuações HTTP/UX/revisão das
+  coleções, acesso limitado a textos excedentes, objetos de amostra sem COUNT,
+  recuperação histórica, publicação/invalidação/comparação integral e demais
+  consumidores/aceite F5. Não transformar um compositor privado limitado em
+  declaração de que o relatório público inteiro já foi migrado.
+- Código atual, rollback/DTO/replay nos dois bancos: **9 aprovados/194,09s**,
+  `/tmp/raijin-records-current-atomic-dto.xml`. Preserva relatório curto inteiro,
+  rollback de contribuição/metadado/ack, totais de 63 falhas sobre página de
+  50 tarefas, polling antigo e replay de pacotes legados. Suítes se sobrepõem.
+- Ajuste final de prévia do polling fora da página e limite Unicode astral:
+  **3 aprovados/9,99s**, `/tmp/raijin-records-preview-final.xml` (SQLite/unidade).
+  Regressão maior de cabeçalho/históricos ainda em execução; não contabilizar
+  resultado parcial como aprovação integral.

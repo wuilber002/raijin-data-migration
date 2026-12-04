@@ -18050,13 +18050,24 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
                 func.max(ObjectRecord.integrity_verified_at),
             ).where(ObjectRecord.wave_id == wave_id)
         ).one()
-    attempts = list(session.scalars(select(RestoreAttempt).where(RestoreAttempt.wave_id == wave_id).order_by(RestoreAttempt.id.desc())))
-    # Relationships have no implicit SQL order. Fetch the durable task
-    # history explicitly so reports always tell the execution story in order.
-    tasks = list(session.scalars(select(Task).where(Task.wave_id == wave_id).order_by(Task.id)))
-    latest_poll = session.scalar(
-        select(Task).where(Task.wave_id == wave_id, Task.kind == "POLL_RESTORE").order_by(Task.id.desc())
-    )
+    history_pages = None
+    if projection is not None:
+        from app import console_report_records as report_records
+        current = console_read_models.state(projection.connection)
+        history_pages = {kind: report_records.page(projection.connection, current, wave_id, kind,
+            limit=WAVE_REPORT_LANE_HISTORY_PAGE_SIZE if kind in report_records.TEMPORAL else report_records.PAGE_SIZE)
+            for kind in report_records.KINDS}
+        attempts = history_pages['restore_attempts']['items']
+        tasks = list(reversed(history_pages['tasks']['items']))
+        polling = report_records.page(projection.connection, current, wave_id, 'tasks', record_kind='POLL_RESTORE', limit=1)
+        latest_poll = next(iter(polling['items']), None)
+    else:
+        attempts = list(session.scalars(select(RestoreAttempt).where(RestoreAttempt.wave_id == wave_id).order_by(RestoreAttempt.id.desc())))
+        # Relationships have no implicit SQL order. Preserve operational order.
+        tasks = list(session.scalars(select(Task).where(Task.wave_id == wave_id).order_by(Task.id)))
+        latest_poll = session.scalar(
+            select(Task).where(Task.wave_id == wave_id, Task.kind == "POLL_RESTORE").order_by(Task.id.desc())
+        )
     if header is not None:
         lane_segment_count, lane_segment_bytes, dispatch_batch_count = (header['lane_statistics'][field]
             for field in ('segments', 'bytes_transferred', 'dispatch_batches'))
@@ -18071,14 +18082,18 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
     # Query the most recent window first, then restore chronological order for
     # the report.  This preserves useful diagnostics without materializing the
     # complete immutable history on every page load.
-    lane_segments = list(reversed(list(session.scalars(select(TransferLaneSegment).where(
-        TransferLaneSegment.wave_id == wave_id
-    ).order_by(TransferLaneSegment.started_at.desc(), TransferLaneSegment.id.desc())
-     .limit(WAVE_REPORT_LANE_HISTORY_PAGE_SIZE)))))
-    dispatch_batches = list(reversed(list(session.scalars(select(TransferDispatchBatch).where(
-        TransferDispatchBatch.wave_id == wave_id
-    ).order_by(TransferDispatchBatch.started_at.desc(), TransferDispatchBatch.id.desc())
-     .limit(WAVE_REPORT_LANE_HISTORY_PAGE_SIZE)))))
+    if history_pages is not None:
+        lane_segments = list(reversed(history_pages['transfer_lane_segments']['items']))
+        dispatch_batches = list(reversed(history_pages['transfer_dispatch_batches']['items']))
+    else:
+        lane_segments = list(reversed(list(session.scalars(select(TransferLaneSegment).where(
+            TransferLaneSegment.wave_id == wave_id
+        ).order_by(TransferLaneSegment.started_at.desc(), TransferLaneSegment.id.desc())
+         .limit(WAVE_REPORT_LANE_HISTORY_PAGE_SIZE)))))
+        dispatch_batches = list(reversed(list(session.scalars(select(TransferDispatchBatch).where(
+            TransferDispatchBatch.wave_id == wave_id
+        ).order_by(TransferDispatchBatch.started_at.desc(), TransferDispatchBatch.id.desc())
+         .limit(WAVE_REPORT_LANE_HISTORY_PAGE_SIZE)))))
     if header is not None:
         transfer_started_at, transfer_completed_at, transferred_files, transferred_bytes, failed_objects = (
             header['summary'][field] for field in ('transfer_started_at', 'transfer_completed_at',
@@ -18194,7 +18209,7 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
         integrity_verified=int(integrity_verified or 0), integrity_failed=int(integrity_failed or 0),
         integrity_last_at=integrity_last_at,
     )
-    return {"wave_id": wave_id, "status": wave.status, "objects": total_objects, "bytes": total_bytes, "object_states": by_state,
+    result = {"wave_id": wave_id, "status": wave.status, "objects": total_objects, "bytes": total_bytes, "object_states": by_state,
             "timeline": timeline,
             "restore_requirement": {
                 "required": bool(archive_objects),
@@ -18273,6 +18288,17 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
                 "dispatch_batches_truncated": int(dispatch_batch_count or 0) > len(dispatch_batches),
             },
             "tasks": [{"id": t.id, "kind": t.kind, "state": t.state, "attempts": t.attempts, "error": t.error} for t in tasks]}
+    if history_pages is not None:
+        details = {kind: dict(next=body['next'], text_previews={str(item.id): item.report_text_lengths
+            for item in body['items'] if item.report_text_lengths}) for kind, body in history_pages.items()}
+        if latest_poll and latest_poll.report_text_lengths:
+            # The latest poll can be older than the visible task page.
+            details['tasks']['text_previews'][str(latest_poll.id)] = latest_poll.report_text_lengths
+        if any(body['next'] or body['text_previews'] for body in details.values()):
+            # Private until full reader/continuation UX is registered. Never
+            # silently label a bounded preview as the complete history.
+            result['history_pages'] = details
+    return result
 
 
 @app.get("/api/waves/{wave_id}/restore-attempts/{attempt_id}/reasons")

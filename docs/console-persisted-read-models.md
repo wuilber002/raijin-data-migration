@@ -2862,3 +2862,43 @@ duplicado durante a requisição. Chromium com esse caso: **13 aprovados/15,27s*
 `/tmp/raijin-reason-pages-browser-refresh.xml`. Regressão anterior congelada
 em `5f6ecc7`: **466 aprovados, 6 ignorados/1829,23s** nos dois bancos,
 `/tmp/raijin-schema54-frozen-5f6ecc7.xml`; não inclui esta unidade posterior.
+
+### Históricos aplicados do relatório (schema 55; compositor ainda privado)
+
+`console_report_records` conserva somente campos públicos allowlisted de tarefas,
+tentativas Batch, intervalos da lane e lotes de despacho. Root atualiza/removê-los
+na mesma transação de contribuição/ack, inclusive correções e mudança de wave.
+O ledger guarda versão e digest desses campos, não outra cópia dos textos. Isso
+mantém válidos os leitores estritos dos pequenos pacotes de timeline/Batch.
+
+A seleção por wave tem índice numérico e temporal `(order_at,id)`, com índice
+específico de kind para o último polling. Lê no máximo 100 registros mais uma
+linha de lookahead validada; a continuação é keyset, não OFFSET. Intervalos sem
+bytes e empates de horário continuam visíveis. A ordem pública cronológica é
+preservada dentro da página; os totais independentes não diminuem ao paginar.
+
+Textos têm limites no SELECT operacional do produtor, antes de atravessar o
+driver. Prévias longas trazem os campos/comprimentos explícitos, inclusive um
+polling fora da página de tarefas. Texto desconhecido ou registro inválido não
+vira histórico vazio. Acesso ao texto excedente, endpoints/UX das continuações
+e protocolo de revisão das coleções ainda são gates para o leitor público:
+`wave-report` NÃO está registrado/promovido nesta etapa. Metadados de continuação
+do compositor privado ainda não são uma API pública de autorização.
+
+A migração 55 instala tabela/índices derivados vazios e solicita replay limitado
+dos quatro tipos de metadados já capturados. Não consulta histórico original,
+não altera contribuições/controle, não inicia reconstrução e não repete o reset
+na segunda execução. GC V13 acrescenta só a nova tabela, mantendo V12 imutável e
+traduzindo explicitamente checkpoints conhecidos sem perder cursor/posição.
+
+Provas iniciais: **11 aprovados, 1 ignorado/65,97s**,
+`/tmp/raijin-records-scale-and-migration.xml`, incluindo PostgreSQL READ ONLY
+com 20 mil registros, seeks naturais de seis linhas e menos de quarenta blocos;
+SQLite migrações/limpeza **98 aprovados, 77 ignorados/66,10s**,
+`/tmp/raijin-schema55-migrations-gc-corrected.xml`. Registros ignorados nesse
+último comando exigem ambiente PostgreSQL não configurado para aquela execução.
+Não somar suítes sobrepostas nem tratar como aceite F5.
+Rollback/DTO/replay atuais: **9 aprovados/194,09s** nos dois bancos,
+`/tmp/raijin-records-current-atomic-dto.xml`. Prévia de polling fora da página
+e Unicode astral máximo: **3 aprovados/9,99s**, SQLite/unidade,
+`/tmp/raijin-records-preview-final.xml`. Regressão maior ainda em execução.
