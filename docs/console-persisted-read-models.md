@@ -3769,3 +3769,105 @@ Provas locais (conjuntos sobrepostos; não somar):
 Não registra/promove `wave-report`, não altera execução, schema, pausas ou
 política de restore. Comparação/publicação corrente integral, limites dos Texts
 da amostra de falhas, artefatos gerados, demais consumidores e F5 seguem abertos.
+
+### Evidência canônica de falhas de transferência (schema 60, entrada privada)
+
+`console_failure_codec` separa a **identidade completa do agrupamento** da prévia
+visual. A extração conserva a regra legada: dicionário `last_transfer_error`,
+inclusive vazio e campos desconhecidos; na ausência/incompatibilidade, mensagem
+de `decision_reason` ou fallback original. Não duplica os outros parâmetros de
+agendamento de `priority_details_json`. A identidade é SHA-256 do JSON canônico
+com a mesma ordenação, espaços e escapes ASCII da assinatura legada. Contagens
+nunca devem agrupar apenas por uma mensagem abreviada: caudas diferentes mantêm
+identidades diferentes, ainda que as prévias sejam iguais.
+
+A prévia tem orçamento global de 16 KiB de valores, 256 nós, profundidade 16,
+64 membros por objeto, 10 itens por array e texto de até 1024 caracteres. Campos
+operacionais visíveis têm preferência. Indica cortes/caminhos explicitamente,
+com até 32 descritores e caminhos pequenos; não transforma omissão em conteúdo
+completo. Pacote serializado <=64 KiB, com checksum próprio. Dados não finitos
+ou incompatíveis não são silenciosamente normalizados para outro grupo.
+
+`console_failure_artifacts` conserva o JSON canônico **completo**, em partes
+ASCII imutáveis de até 8192 caracteres, com hash por parte, cadeia e assinatura
+do documento. Metadados, prévia e troca de head são atômicos por item. O
+original permanece fonte de verdade; reconstrução faz um novo artefato e
+preserva os anteriores. Não são tabelas de namespace e não integram a lista
+destrutiva de GC/cancelamento de gerações. Retenção explícita continua em R03;
+nenhuma evidência é excluída automaticamente por esta unidade.
+
+Triggers filtrados mantêm apenas revisões pequenas por item quando estado,
+pertencimento ou os dois campos de evidência de um item FAILED mudam. Não copiam
+nem interpretam Texts. Progresso ordinário/lease fora de FAILED não executa o
+corpo do trigger; mudanças de prioridade numérica sem mudança da evidência não
+invalidam o artefato. Não criam uma linha compartilhada por wave no caminho dos
+writers de negócio, evitando uma nova aresta de bloqueio entre itens diferentes.
+Lacuna de trigger/guard gira tracking ao instalar; guarda
+desabilitada e protocolo futuro nunca são sobrescritos/reabilitados. Uma revisão
+desconhecida fecha a leitura atual em vez de entregar bytes de outro erro/wave.
+
+Schema 60 adiciona só armazenamento/metadados/guards vazios, sem converter
+originais, percorrer inventário, iniciar trabalho, habilitar flags ou mudar
+pausas. `status.failure_artifacts` é somente metadados e declara
+`automatic_normalization=false`: **o produtor de grupos ainda não foi ligado**.
+Esta unidade não substitui `failed_queue_sample`, não promove `wave-report`
+nem oferece ainda um endpoint de download/paginação de grupos. A entrega HTTP
+com autorização e identidade da publicação é a próxima camada, não permissão
+implícita por possuir um artifact ID.
+
+Normalização administrativa é por **ID do item de fila, não ID da wave**,
+confirmado e sem `--all`/source/projeto. Exemplos ilustrativos, **não executados
+na VM**, para um item que realmente esteja FAILED; dependem da janela R03:
+
+```bash
+sudo podman exec raijin-app env PYTHONPATH=/app \
+  python3 scripts/console-read-models.py normalize-failure-evidence --item-id 12345 --confirm
+
+sudo podman exec raijin-app env PYTHONPATH=/app \
+  python3 scripts/console-read-models.py rebuild-failure-evidence --item-id 12345 --confirm
+```
+
+Padrão: soma de 16 MiB UTF-8 dos dois Texts e 2s. Admissão verifica tamanhos
+antes de lê-los **uma única vez**. É um limite de entrada, não de RSS: árvore
+JSON, normalização, driver e escapes ASCII exigem margem adicional. Não aumentar
+automaticamente. Somente a operação explícita aceita `--max-failure-bytes` e
+`--failure-budget-seconds` (.01..900s), dimensionados na janela aprovada; não
+alteram o orçamento do Root. O serviço segura apenas o item ainda FAILED com
+FOR SHARE, nunca retém lock num item LEASED. Ajusta statement/lock timeout local
+e faz rollback integral em falha/prazo. Estado/leases/tarefas não são modificados.
+
+`console-failure-normalizer` participa da manutenção. Advisory lock próprio é
+compartilhado pelo ponto de entrada interno `capture_small`; disputa retorna
+BUSY, não bloqueia o Root por uma cópia administrativa longa. Esse ponto interno
+exige a transação/prazo admitidos e o contexto ativo, não uma candidata ou GET;
+tem teto fixo **64 KiB**, nunca usa a admissão maior do CLI. Grande entrada retorna
+ADMISSION_REQUIRED sem ler os corpos. Repetição normalizada lê só metadados.
+O capturador interno confere o cohort físico congelado antes de ler conteúdo;
+o CLI é uma operação administrativa explícita por item, não expansão do piloto.
+Não há invocação desse capturador no tick/GET/startup nesta etapa.
+
+Retornos: NORMALIZED (`changed=true/false`); ADMISSION_REQUIRED/exit 2 com
+tamanhos/limite; BUSY/exit 3. Reconstrução explícita não contorna protocolo
+futuro/referência desconhecida. Diagnósticos não incluem textos do provedor,
+credenciais ou parâmetros SQL. Falha/kill sem reconhecimento segue o protocolo
+conservador de manutenção já documentado, nunca timeout de heartbeat como prova
+de encerramento.
+
+Provas locais (há sobreposição; não somar):
+
+- Unidade canônica/codec/CLI e migrações: **128 aprovados, 1 ignorado/124,34s**,
+  `/tmp/raijin-failure-schema60-frozen.xml`. Migração vazia/idempotente sem mudar
+  flags, campos desconhecidos/caudas preservados, identidade completa, atômica
+  reconstrução/rollback, imutabilidade, reparent/delete, gaps, candidata,
+  manutenção e payload multi-MB com leitura original única. Dois escritores de
+  itens distintos da mesma wave avançam sem esperar uma revisão compartilhada;
+  essa prova roda em PostgreSQL e é ignorada no SQLite.
+- Rodada final da unidade com cerca do cohort e trava compartilhada:
+  **85 aprovados, 1 ignorado/35,35s**,
+  `/tmp/raijin-failure-canonical-scope-final.xml`. Não lê textos fora do piloto
+  e não amplia o teto automático quando há entrada grande/disputa administrativa.
+- Regressão ampliada de Root/contexto/limpeza/agrupamento legado:
+  **187 aprovados/386,70s**, `/tmp/raijin-failure-storage-foundation-regression.xml`.
+  Verificação final de Root/contrato legado: **34 aprovados/46,45s**,
+  `/tmp/raijin-failure-final-root-contract.xml`. Não constituem prova de escala
+  do futuro produtor de grupos nem aceite F5/VM.

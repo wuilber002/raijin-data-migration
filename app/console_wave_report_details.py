@@ -36,17 +36,23 @@ def failed_queue_sample(view, wave_id):
     return [items[identity] for identity in identities if identity in items]
 
 
+def evidence_for_item(item):
+    """One original item's evidence, without its unrelated scheduling fields."""
+    try:
+        details = json.loads(item['priority_details_json'] or '{}')
+    except (TypeError, ValueError):
+        details = {}
+    evidence = details.get('last_transfer_error') if isinstance(details, dict) else None
+    if not isinstance(evidence, dict):
+        evidence = {'message': item['decision_reason'] or 'Permanent transfer failure'}
+    return evidence
+
+
 def transfer_failure_groups(items):
     """Preserve the original report grouping and descending-ID sample order."""
     groups = {}
     for item in items:
-        try:
-            details = json.loads(item['priority_details_json'] or '{}')
-        except (TypeError, ValueError):
-            details = {}
-        evidence = details.get('last_transfer_error') if isinstance(details, dict) else None
-        if not isinstance(evidence, dict):
-            evidence = {'message': item['decision_reason'] or 'Permanent transfer failure'}
+        evidence = evidence_for_item(item)
         signature = json.dumps(evidence, sort_keys=True, default=str)
         group = groups.setdefault(signature, dict(evidence=evidence, objects=0, sample_queue_item_ids=[]))
         group['objects'] += 1

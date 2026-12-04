@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from sqlalchemy import BigInteger, Column, Integer, MetaData, Table, create_engine, event, text
+from sqlalchemy import BigInteger, Column, Integer, MetaData, Table, create_engine, event, select, text
 from sqlalchemy.ext.compiler import compiles
 
 from app.main import Base
@@ -86,6 +86,39 @@ def test_release_manifest_declares_current_production_schema_revision():
         "required_revision": PRODUCTION_SCHEMA_VERSION,
         "mode": "EXPAND_ONLY",
     }
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_v60_installs_only_empty_failure_storage_preserving_projection_and_domain_flags(backend, request):
+    from app import console_failure_artifacts as artifacts, console_read_models as models
+    engine = (create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite'
+        else request.getfixturevalue('pricing_postgres'))
+    migrate(engine, Base.metadata)
+    with engine.begin() as connection:
+        for operation in ('insert', 'update', 'delete'):
+            connection.execute(text(f'DROP TRIGGER IF EXISTS {artifacts.TRIGGER}_{operation}'+
+                (' ON transfer_queue_items' if backend == 'postgres' else '')))
+        artifacts.metadata.drop_all(connection)
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=60'))
+        before = models.state(connection)
+    statements = []
+    def record(_c, _cu, sql, *_a): statements.append(' '.join(sql.lower().split()))
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    finally: event.remove(engine, 'before_cursor_execute', record)
+    with engine.connect() as connection:
+        assert artifacts.ready(connection) and models.state(connection) == before
+        for table in artifacts.metadata.tables.values():
+            if table is artifacts.control: continue
+            assert connection.execute(select(table).limit(1)).first() is None
+        assert not artifacts.diagnostics(connection)['automatic_normalization']
+    for sql in statements:
+        if sql.startswith(('select ', 'update ', 'insert ', 'delete ')):
+            assert not any(' from '+name+' ' in sql or sql.startswith('update '+name+' ')
+                for name in ('objects', 'transfer_queue_items', 'waves', 'sources'))
+    assert 'wave-report' not in models.panels.READERS
 
 
 @pytest.mark.parametrize('backend', ['sqlite', 'postgres'])

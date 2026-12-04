@@ -10,6 +10,7 @@ from app import console_generation_rebuild as rebuild, console_generation_cleanu
 from app import console_generation_cutover as cutover
 from app import console_archive_normalize as archive_normalize
 from app import console_archive_reference as archive_reference
+from app import console_failure_artifacts as failure_artifacts
 from app.main import engine
 
 
@@ -24,12 +25,15 @@ def main():
                                            'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors',
                                            'enable-batch-results', 'disable-batch-results',
                                            'inspect-recovery-archive', 'normalize-recovery-archive', 'rebuild-recovery-archive',
-                                           'compare-recovery-report'))
+                                           'compare-recovery-report', 'normalize-failure-evidence', 'rebuild-failure-evidence'))
     parser.add_argument("--panel", choices=sorted(models.panels.READERS))
     parser.add_argument("--scope-id", type=int)
     parser.add_argument("--project-id", type=int)
     parser.add_argument("--source-id", type=int)
     parser.add_argument('--wave-id', type=int)
+    parser.add_argument('--item-id', type=int)
+    parser.add_argument('--max-failure-bytes', type=int)
+    parser.add_argument('--failure-budget-seconds', type=float)
     parser.add_argument('--max-archive-bytes', type=int)
     parser.add_argument('--archive-budget-seconds', type=float)
     parser.add_argument("--execution-id")
@@ -42,6 +46,21 @@ def main():
     archive_writers={'normalize-recovery-archive','rebuild-recovery-archive'}
     archive_work={*archive_writers,'compare-recovery-report'}
     archive_actions={'inspect-recovery-archive',*archive_work}
+    failure_actions={'normalize-failure-evidence','rebuild-failure-evidence'}
+    if options.action in failure_actions:
+        if options.item_id is None or not 0<options.item_id<2**63:
+            parser.error('An exact positive --item-id is required')
+        if any(value is not None for value in (options.wave_id,options.project_id,options.source_id,options.scope_id,
+                options.panel,options.execution_id,options.grace_seconds))or options.all_sources:
+            parser.error('Failure normalization accepts one item, not a wider scope')
+    elif options.item_id is not None:
+        parser.error('--item-id is only accepted for explicit failure evidence work')
+    if options.max_failure_bytes is not None and (options.action not in failure_actions
+            or not 1<=options.max_failure_bytes<=failure_artifacts.MAX_BYTES):
+        parser.error('--max-failure-bytes is only accepted for failure work within the physical Text limit')
+    if options.failure_budget_seconds is not None and (options.action not in failure_actions
+            or not .01<=options.failure_budget_seconds<=archive_normalize.MAX_SECONDS):
+        parser.error('--failure-budget-seconds is only accepted for explicit failure work and must be .01..900')
     if options.action in archive_actions:
         if options.wave_id is None or not 0<options.wave_id<2**63:
             parser.error('An exact positive --wave-id is required')
@@ -157,11 +176,16 @@ def main():
             result=archive_reference.compare_saved(engine,options.wave_id,
                 max_bytes=options.max_archive_bytes if options.max_archive_bytes is not None else archive_normalize.DEFAULT_MAX_BYTES,
                 budget_seconds=options.archive_budget_seconds if options.archive_budget_seconds is not None else options.budget_seconds)
+        elif options.action in failure_actions:
+            result=failure_artifacts.normalize(engine,options.item_id,
+                max_bytes=options.max_failure_bytes if options.max_failure_bytes is not None else failure_artifacts.DEFAULT_MAX_BYTES,
+                budget_seconds=options.failure_budget_seconds if options.failure_budget_seconds is not None else options.budget_seconds,
+                rebuild=options.action=='rebuild-failure-evidence')
         else:
             with engine.connect() as connection:
                 result = models.status_report(connection)
         print(json.dumps(result, default=str))
-        if options.action in archive_work and result.get('state')in{'ADMISSION_REQUIRED','BUSY','MISMATCH'}:
+        if options.action in archive_work|failure_actions and result.get('state')in{'ADMISSION_REQUIRED','BUSY','MISMATCH'}:
             return 2 if result['state']=='ADMISSION_REQUIRED'else 3
         return 0
     except models.ProjectionUnavailable as error:

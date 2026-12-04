@@ -473,8 +473,8 @@ Questões restantes / próxima revisão:
   plano; automação CSV/PAR ainda não iniciada. Sem prazo confiável, informar a
   incerteza explicitamente em vez de inventar um horário.
 - Conferir o tempo acumulado da tarefa interna durante a execução e ao retomar
-  contexto. Referência do último informe periódico: `timeUsedSeconds=123389`;
-  próximo checkpoint em aproximadamente `128789` segundos acumulados. Tempo restante
+  contexto. Referência do último informe periódico: `timeUsedSeconds=128808`;
+  próximo checkpoint em aproximadamente `134208` segundos acumulados. Tempo restante
   revisado comunicado: **20–35 horas de trabalho local, baixa confiança**,
   sem incluir espera por janela/aceite da VM. A comparação financeira entre
   gerações e os leitores ainda não migrados ampliaram a incerteza. Custos pais, séries,
@@ -3489,3 +3489,50 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   limitar os Texts da amostra de falhas mantendo evidência e acesso completos,
   fechar comparação/publicação do relatório corrente e depois os consumidores
   restantes da auditoria F4. Main/VM/cloud e automação permanecem inalterados.
+
+### Continuação F1/F4 — insumo canônico completo para falhas (schema 60)
+
+- `console_failure_codec`: identidade SHA-256 do JSON canônico completo com a
+  regra de agrupamento legada, não da prévia. Mantém campos desconhecidos e
+  caudas. Prévia explicitamente parcial com orçamento de valores/nós/estrutura,
+  descritores e checksum; pacote <=64 KiB. Extração legada apenas fatorada,
+  sem mudar o agrupamento que a console ainda utiliza.
+- `console_failure_artifacts`: fragmentos imutáveis de até 8192 caracteres,
+  hashes/cadeia, versão/pertencimento e troca atômica de head por item. Conteúdo
+  original preservado; reconstrução gera outro artefato. GC de namespaces não
+  possui essas tabelas. Revisões por item são metadados, nunca cópia de Text
+  por trigger; filtros evitam corpo em progresso ordinário fora de FAILED.
+  Não há linha de revisão compartilhada por wave nas transações dos workers,
+  para não introduzir contenção/deadlock entre itens de fila independentes.
+- Schema/manifesto 60: somente instalação vazia e guards; sem backfill/leitura
+  de originais, mudança de flags, pausas ou processamento. Protocolo futuro e
+  guarda desabilitada não são contornados. Status explicita que a normalização
+  automática ainda não foi ligada.
+- CLI `normalize-failure-evidence`/`rebuild-failure-evidence` por `--item-id`
+  confirmado, sem expansão. Admissão de entrada padrão 16 MiB/2s, não RSS;
+  originais lidos uma vez após tamanho, com checkpoint atômico/rollback.
+  Janela/bytes maiores somente explícitos/dimensionados em R03. Participa da
+  manutenção e serializa por advisory lock com o ponto interno futuro do Root.
+  Esse ponto exige transação/prazo/contexto ativo e teto fixo 64 KiB; item grande
+  fica pendente sem trazer os corpos. Não é uma chamada de GET ou de startup.
+- Unidade/migrações: **128 aprovados, 1 ignorado/124,34s**,
+  `/tmp/raijin-failure-schema60-frozen.xml`. Inclui captura multi-MB, identidades
+  diferentes com a mesma prévia, JSON equivalente com layout diferente,
+  imutabilidade, retry/rebuild/rollback, manutenção, candidata e estado original
+  preservado. Concorrência real de itens independentes é coberta em PostgreSQL
+  e ignorada no SQLite; não há linha quente compartilhada por wave.
+- Rodada final com cohort físico e trava compartilhada: **85 aprovados,
+  1 ignorado/35,35s**, `/tmp/raijin-failure-canonical-scope-final.xml`.
+  Texto fora do piloto não é lido pelo capturador interno. Regressão da fundação
+  (Root/contexto/limpeza/agrupamento): **187 aprovados/386,70s**,
+  `/tmp/raijin-failure-storage-foundation-regression.xml`. Contrato final do
+  Root/legado: **34 aprovados/46,45s**, `/tmp/raijin-failure-final-root-contract.xml`.
+  Conjuntos sobrepostos, não somar nem tratar como F5/regressão integral.
+- Ainda falta o produtor de grupos limitado/retomável no Root, integração dos
+  insumos aplicados, paginação/entrega integral autenticada e comparação completa
+  antes da troca de `failed_queue_sample` e promoção do relatório. Não confundir
+  armazenamento pronto com esse consumidor fechado. Demais F4/F5 permanecem
+  abertos; só feature, sem VM/cloud/main, automação não iniciada.
+- Resumo periódico: **~75%**, estimativa mantida **20–35 horas técnicas +
+  homologação**, baixa confiança. Base canônica ainda não equivale ao produtor
+  de grupos integrado; não pronto para atualização.

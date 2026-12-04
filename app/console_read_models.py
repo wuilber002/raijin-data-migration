@@ -67,6 +67,7 @@ from app import console_report_history_pages as report_history_pages
 from app import console_batch_diagnostics as batch_diagnostics
 from app import console_recovery_fragments as recovery_fragments
 from app import console_archive_index as archive_index
+from app import console_failure_artifacts as failure_artifacts
 
 
 LOCK_ID = 818001605
@@ -287,6 +288,7 @@ def install(connection, *, entities=None):
     report_history_pages.install(connection)
     batch_diagnostics.install(connection)
     recovery_fragments.install(connection)
+    failure_artifacts.install(connection)
     archive_index.metadata.create_all(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
@@ -1704,6 +1706,7 @@ def status_report(connection):
             'batch_recovery': batch_driver.diagnostics(connection, current),
             'batch_diagnostics': batch_diagnostics.diagnostics(connection, current),
             'recovery_archives': archive_index.diagnostics(connection, current),
+            'failure_artifacts': failure_artifacts.diagnostics(connection),
             'report_pagination': report_page_tokens.diagnostics(connection),
             "generation_rebuild": generation_rebuild.diagnostics(connection),
             "cost_quantities": cost_units.diagnostics(connection, current),
