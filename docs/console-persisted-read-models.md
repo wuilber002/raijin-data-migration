@@ -5486,3 +5486,58 @@ casos acima; não somar os resultados como cenários independentes.
 Regressão Root/PostgreSQL/reconstrução: **88 aprovados/528,09s**,
 `.worktrees/test-env/source-series-root-rebuild-regression.xml`. Não aciona o
 produtor completo nem substitui seus gates. Migração/GC integrais seguem vivos.
+
+Coletas integrais encerradas: schema72/migração/GC25 **229 aprovados/1.166,22s**,
+`.worktrees/test-env/source-series-schema72-gc25-full.xml`; esta coleta começou
+antes da correção de tipagem do cursor. Regressão GC posterior à correção:
+**164 aprovados/869,88s**, `.worktrees/test-env/source-series-gc25-typed-cursors-regression.xml`.
+Checkpoint `e2749a5` publicado apenas na feature, sem promover rotas/VM/main.
+
+### Telemetria numérica da conclusão — produtor privado v3
+
+`console_completion_batch_stats` mantém, em controle de tamanho fixo, contagem
+de decisões, amostras positivas de workers, soma inteira, pico e estatísticas
+positivas da taxa agregada da lane. Não substitui essa taxa pela taxa por
+objeto nem pela medição do gráfico. Páginas seguem `(started_at,id)`, com
+NULL/zero/negativos da taxa excluídos como no SQL original; média/pico de workers
+usam somente targets positivos. Entradas repetidas/fora de ordem, protocolos
+futuros e valores incompatíveis não são convertidos em zeros.
+
+O job privado sobe para protocolo 3, sem DDL adicional. Seus filhos numéricos
+permanecem no protocolo 2 e mantêm índices/predicados. Jobs antigos não são
+reinterpretados; cancelar v1/v2 conhecido libera a captura sem analisar summary
+danificado. Futuros permanecem protegidos. A fase COMPLETION_TELEMETRY paga a
+página congelada e persiste cursor/estatísticas juntos; a fronteira incompleta
+agora é AUTOSCALE_CURVE. Continua BUILDING, sem DTO público parcial.
+
+Depois de todas as dependências estrangeiras/filas/lacunas, o contexto é selado
+atomicamente antes das séries. Só cópias congeladas são usadas dali em diante:
+outra source pode capturar seu ponto, sem aguardar a materialização pesada da
+primeira. Cancelar o contexto selado antigo não remove a captura da nova source.
+Retomada de v3 privado que ainda mantinha captura faz a selagem em uma unidade
+Root paga, nunca numa leitura. Perda de dependência após selagem não volta ao live.
+
+Evidência inicial v3 **86 aprovados, 1 ignorado/552,43s**,
+`.worktrees/test-env/source-completion-dispatch-stats-v3.xml`, antes da liberação
+antecipada da captura. Complemento puro final **16 aprovados/7,24s**,
+`.worktrees/test-env/source-completion-dispatch-stats-pure-final.xml`; comparação
+SQL real com taxa/targets positivos e mutação posterior **2 aprovados/137,08s**,
+`.worktrees/test-env/source-completion-dispatch-positive-real-root.xml`, também
+anterior à selagem antecipada. Coleta conjunta com ciclo selado e duas sources
+em andamento, sem tratar essas coletas sobrepostas como aprovação final global.
+
+Próximos requisitos obrigatórios: curva completa (inclusive textos integrais
+do ponto), contador de recuperação de leases com owner direto do evento,
+construção/provas/frescor do documento completo, retenção e consumidores.
+O contador legado usa `Event.source_id` direto; não usar `payload.s` inferido
+da wave como substituto. Não preencher sua ausência com zero. A captura de
+texto não pode buscar o texto operacional atual depois e chamá-lo de histórico
+imutável; planejar versões/referências e leitura limitada, preservando NULL,
+texto vazio e conteúdo integral. Sem nova infraestrutura/cloud automática.
+
+Coleta conjunta final após selagem/liberação antecipada: **125 aprovados,
+1 ignorado/595,78s**, `.worktrees/test-env/source-completion-dispatch-final-sealed-contexts.xml`.
+Inclui estatísticas puras, pipeline, comparação com SQL real e contextos, com
+duas sources em fases diferentes e cancelamento sem soltar captura alheia.
+O ignorado continua sendo EXPLAIN PG na variante SQLite. Não é conclusão do
+relatório/escopo global; a fronteira continua AUTOSCALE_CURVE.

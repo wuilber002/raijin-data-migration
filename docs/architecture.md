@@ -159,7 +159,10 @@ prefixos por disponibilidade classificam lacunas sem recontar histórico para
 cada uma. A série histórica da source já tem materializador privado retomável,
 com medições reais e reconstrução, no mesmo contexto congelado. Ainda para antes
 da telemetria/textos restantes e dos gates do relatório completo, sem acionamento
-automático nem promoção pública. Migração/GET/startup não iniciam esse processamento.
+automático nem promoção pública. O produtor privado v3 acrescenta estatísticas
+de decisões e libera a captura depois do fecho de dependências, antes da etapa
+pesada de séries; outra source pode congelar seu ponto enquanto a primeira
+materializa apenas cópias. Migração/GET/startup não iniciam esse processamento.
 Ainda faltam consumidores, relatórios finais de source, séries/flightboard,
 artefatos grandes e ensaios de escala/UX/operação; o gate F5 não foi encerrado
 e a automação de exportações ainda não foi iniciada.

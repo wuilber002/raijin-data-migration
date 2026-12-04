@@ -15,12 +15,14 @@ from app import console_completion_inputs as inputs, console_completion_windows 
 from app import console_completion_resolve as resolve
 from app import console_completion_queue_links as queue_links
 from app import console_source_series as series
+from app import console_completion_batch_stats as batch_stats
 
 VERSION = 2
+JOB_VERSION = 3  # Numeric child tables keep their independently valid v2 protocol.
 MAX_SUMMARY = 8192
 PHASES = ('CAPTURE_GEOMETRY', 'CAPTURE_SOURCE', 'OBJECTS', 'WAVES',
     'RESTORE_EXPECTED', 'RESTORE_ACTUAL', 'LANE_INTERVALS', 'LANE_DEPENDENCIES',
-    'QUEUE_LINKS', 'QUEUE_PREFIX', 'IDLE_GAPS', 'SERIES_INPUTS', 'COMPLETION_TELEMETRY')
+    'QUEUE_LINKS', 'QUEUE_PREFIX', 'IDLE_GAPS', 'SERIES_INPUTS', 'COMPLETION_TELEMETRY', 'AUTOSCALE_CURVE')
 COUNTERS = ('current_objects', 'current_bytes', 'accepted_objects', 'verified_objects',
     'transferred_objects', 'historical_objects', 'waves', 'lane_segments', 'empty_lane_segments',
     'segment_bytes', 'lane_gaps', 'queue_items', 'items_with_retry')
@@ -92,7 +94,7 @@ def _summary(raw):
     if not isinstance(raw, str) or len(raw) > MAX_SUMMARY:
         raise ValueError('Invalid source completion fold size')
     value = json.loads(raw)
-    if (not isinstance(value, dict) or set(value) != {*COUNTERS, 'restore_expected', 'restore_actual', 'transfer_actual', 'idle'}
+    if (not isinstance(value, dict) or set(value) != {*COUNTERS, 'restore_expected', 'restore_actual', 'transfer_actual', 'idle', 'batch_stats'}
             or any(type(value[field]) is not int or not 0 <= value[field] <= windows.MAX_COUNT
                 for field in COUNTERS if field not in {'current_bytes', 'segment_bytes'})
             or type(value['current_bytes']) is not int
@@ -109,6 +111,7 @@ def _summary(raw):
         raise ValueError('Invalid source completion fold counters')
     for field in ('restore_expected', 'restore_actual', 'transfer_actual'):
         value[field] = windows._checkpoint(value[field])
+    value['batch_stats'] = batch_stats.decode(value['batch_stats'])
     return value
 
 
@@ -119,7 +122,7 @@ def _get(connection, current, generation):
         if column.name == 'summary_json' else column for column in jobs.c))
         .where(*_key(jobs, current, generation))).mappings().first()
     try:
-        if (not job or job['protocol'] != VERSION or job['root_generation'] != current['generation']
+        if (not job or job['protocol'] != JOB_VERSION or job['root_generation'] != current['generation']
                 or job['source_id'] != context['source_id'] or job['phase'] not in PHASES
                 or job['state'] not in {'BUILDING', 'ABORTED'}
                 or any(type(job[field]) is not int or not 0 <= job[field] <= windows.MAX_COUNT
@@ -138,6 +141,8 @@ def _get(connection, current, generation):
                     or not 0 < lane_cursor[1] <= context['frontiers']['transfer_lane_segments'])):
             raise ValueError('Invalid source completion lane cursor')
         summary = _summary(job['summary_json'])
+        if summary['batch_stats']['last_id'] is not None and summary['batch_stats']['last_id'] > context['frame']['batch_frontier']:
+            raise ValueError('Source completion dispatch cursor exceeds its frontier')
         if ((job['prefix_cursor_at'] is None) != (job['prefix_cursor_id'] is None)
                 or job['prefix_cursor_id'] is not None and (type(job['prefix_cursor_id']) is not int
                     or not 0 < job['prefix_cursor_id'] <= context['frontiers']['transfer_queue_items'])
@@ -157,7 +162,8 @@ def _get(connection, current, generation):
             if not parent or parent['protocol'] != VERSION or parent['links_done'] != job['link_parent_complete']:
                 raise ValueError('Source completion parent checkpoint lost its receipt')
         phase = PHASES.index(job['phase'])
-        if (context['state'] != ('CAPTURING' if job['state'] == 'BUILDING' else 'ABORTED')
+        expected_context = ({'CAPTURING', 'SEALED'} if phase >= PHASES.index('SERIES_INPUTS') else {'CAPTURING'})
+        if (context['state'] not in (expected_context if job['state'] == 'BUILDING' else {'ABORTED'})
                 or job['state'] == 'BUILDING' and context['frame']['state'] == 'ABORTED'
                 or phase > 0 and context['frame']['state'] != 'SEALED'
                 or phase > 1 and context['kind_index'] != len(contexts.KINDS)
@@ -167,6 +173,8 @@ def _get(connection, current, generation):
                     job['phase'] != 'WAVES' or job['active_wave_id'] > context['frontiers']['waves'])
                 or cursor[-1] is not None and job['phase'] not in {'RESTORE_EXPECTED', 'RESTORE_ACTUAL'}
                 or lane_cursor[1] is not None and phase < PHASES.index('LANE_INTERVALS')
+                or summary['batch_stats']['batches'] > context['frame']['batch_frontier']
+                or summary['batch_stats']['batches'] and phase < PHASES.index('COMPLETION_TELEMETRY')
                 or summary['restore_expected']['sealed'] != (phase >= PHASES.index('RESTORE_ACTUAL'))
                 or summary['restore_actual']['sealed'] != (phase >= PHASES.index('LANE_INTERVALS'))
                 or summary['transfer_actual']['sealed'] != (phase >= PHASES.index('LANE_DEPENDENCIES'))):
@@ -190,8 +198,9 @@ def begin(connection, current, source_id):
         summary = dict.fromkeys(COUNTERS, 0)
         summary.update(restore_expected=windows.empty(), restore_actual=windows.empty(), transfer_actual=windows.empty())
         summary['idle'] = dict.fromkeys(IDLE, 0)
+        summary['batch_stats'] = batch_stats.empty()
         connection.execute(jobs.insert().values(tenant_id=current['tenant_id'], generation=context['generation'],
-            protocol=VERSION, root_generation=current['generation'], source_id=source_id,
+            protocol=JOB_VERSION, root_generation=current['generation'], source_id=source_id,
             state='BUILDING', phase=PHASES[0], object_cursor=0, wave_cursor=0,
             link_parent_complete=False, summary_json=rm.dumps(summary)))
         frames._check(connection, current)
@@ -435,6 +444,10 @@ def _idle(connection, current, job):
         ranges.c.kind == 'actual_lane_gap', ranges.c.entity_id > job['gap_cursor'])
         .order_by(ranges.c.entity_id).limit(1)).mappings().first()
     if gap is None:
+        # All foreign dependency closures are complete now. Heavy numeric
+        # materialization only reads frozen rows and must not pin the single
+        # before-image capture slot while another source needs to freeze.
+        contexts.close(connection, current, job['generation'])
         _save(connection, current, job, job['summary'], phase='SERIES_INPUTS')
         return 1
     if gap['protocol'] != VERSION: raise rm.ProjectionUnavailable('Lacuna incompatível; dados preservados.')
@@ -461,9 +474,15 @@ def advance(connection, current, generation, *, limit=100):
     frames._check(connection, current, limit)
     with connection.begin_nested():
         job = _get(connection, current, generation)
-        if job['state'] != 'BUILDING' or job['context']['state'] != 'CAPTURING':
+        if job['state'] != 'BUILDING' or job['context']['state'] not in {'CAPTURING', 'SEALED'}:
             raise rm.ProjectionUnavailable('Produtor de conclusão não está em captura.')
-        if job['phase'] == 'COMPLETION_TELEMETRY':
+        if PHASES.index(job['phase']) >= PHASES.index('SERIES_INPUTS') and job['context']['state'] == 'CAPTURING':
+            # Resume known v3 work saved by an older private driver. A read
+            # never performs this transition; the owner pays a Root unit.
+            contexts.close(connection, current, generation)
+            frames._check(connection, current, limit)
+            return 1
+        if job['phase'] == 'AUTOSCALE_CURVE':
             return 0  # Private extension boundary; not scheduled/promoted/complete.
         if job['phase'] == 'CAPTURE_GEOMETRY':
             frame = frames._get(connection, current, generation)
@@ -482,6 +501,23 @@ def advance(connection, current, generation, *, limit=100):
         elif job['phase'] == 'QUEUE_LINKS': used = _links(connection, current, job, limit)
         elif job['phase'] == 'QUEUE_PREFIX': used = _prefix(connection, current, job, limit)
         elif job['phase'] == 'IDLE_GAPS': used = _idle(connection, current, job)
+        elif job['phase'] == 'COMPLETION_TELEMETRY':
+            stats = job['summary']['batch_stats']
+            cursor = (stats['last_at'], stats['last_id']) if stats['last_at'] is not None else None
+            page = frames.page(connection, current, generation, 'transfer_dispatch_batches', after=cursor, limit=limit)
+            frozen = contexts.lookup(connection, current, generation, 'transfer_dispatch_batches',
+                [row['entity_id'] for row in page['items']])
+            rows = []
+            for row in page['items']:
+                packet = frozen[row['entity_id']]
+                item = inputs.packet('transfer_dispatch_batches', packet)
+                if item['source_id'] != job['source_id'] or windows._time(item['started_at']) != row['started_at']:
+                    raise rm.ProjectionUnavailable('Telemetria e geometria não pertencem ao mesmo ponto.')
+                rows.append((row['entity_id'], packet))
+            job['summary']['batch_stats'] = batch_stats.fold(stats, rows)
+            _save(connection, current, job, job['summary'],
+                phase='AUTOSCALE_CURVE' if page['next_after'] is None else 'COMPLETION_TELEMETRY')
+            used = max(1, len(rows))
         elif job['phase'] == 'SERIES_INPUTS':
             child = connection.execute(select(series.jobs.c.phase).where(
                 *series._key(series.jobs, current, generation, 180))).first()
@@ -508,7 +544,7 @@ def abort(connection, current, generation):
         context = contexts._get(connection, current, generation)
         job = connection.execute(select(jobs.c.protocol, jobs.c.root_generation, jobs.c.source_id, jobs.c.state)
             .where(*_key(jobs, current, generation))).mappings().first()
-        if (not job or job['protocol'] not in {1, VERSION} or job['root_generation'] != current['generation']
+        if (not job or job['protocol'] not in {1, VERSION, JOB_VERSION} or job['root_generation'] != current['generation']
                 or job['source_id'] != context['source_id'] or job['state'] not in {'BUILDING', 'ABORTED'}):
             raise rm.ProjectionUnavailable('Produtor futuro/incompatível preservado; cancelamento recusado.')
         if job['state'] == 'ABORTED': return

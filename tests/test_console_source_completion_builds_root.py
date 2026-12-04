@@ -33,6 +33,10 @@ def test_real_root_partial_fold_matches_native_source_counts_and_restore_statist
             started_at=AT, completed_at=AT+timedelta(seconds=3), bytes_transferred=17))
         session.execute(update(main.TransferLaneSegment).where(main.TransferLaneSegment.id == 2).values(
             started_at=AT+timedelta(seconds=5), completed_at=None, bytes_transferred=0))
+        session.execute(update(main.TransferDispatchBatch).where(main.TransferDispatchBatch.id == 1).values(
+            started_at=AT+timedelta(seconds=4), worker_target=4, observed_lane_mbps=200.25))
+        session.execute(update(main.TransferDispatchBatch).where(main.TransferDispatchBatch.id == 2).values(
+            started_at=AT+timedelta(seconds=6), worker_target=8, observed_lane_mbps=400.75))
         session.commit()
     settle(report_model)
     with Session(report_model) as session:
@@ -50,6 +54,8 @@ def test_real_root_partial_fold_matches_native_source_counts_and_restore_statist
         connection.execute(update(main.TransferQueueItem).where(main.TransferQueueItem.id == 1).values(object_id=999))
         connection.execute(update(main.TransferLaneSegment).where(main.TransferLaneSegment.id == 1).values(
             started_at=AT-timedelta(minutes=1), completed_at=AT+timedelta(seconds=100)))
+        connection.execute(update(main.TransferDispatchBatch).where(main.TransferDispatchBatch.id == 1).values(
+            worker_target=123, observed_lane_mbps=12345.))
     settle(report_model)
     if report_model.dialect.name == 'postgresql': report_model.dispose()
     job = drive(report_model, generation, limit=2)
@@ -72,6 +78,10 @@ def test_real_root_partial_fold_matches_native_source_counts_and_restore_statist
     assert max(0, summary['segment_bytes']-summary['current_bytes']) == expected['telemetry']['repeated_payload_bytes']
     assert summary['items_with_retry'] == expected['telemetry']['items_with_retry']
     assert summary['idle'] == {key:expected['idle'][key] for key in builds.IDLE}
+    telemetry = builds.batch_stats.result(summary['batch_stats'])
+    assert telemetry['observed_link_mbps'] == expected['transfer']['observed_link_mbps']
+    for key in ('samples', 'peak_workers', 'average_workers'):
+        assert telemetry[key] == expected['autoscaling'][key]
     with root(report_model) as (connection, current):
         assert builds.series.result(connection, current, generation) == expected_series
     with report_model.connect() as connection:

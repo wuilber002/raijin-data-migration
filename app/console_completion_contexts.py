@@ -195,7 +195,7 @@ def abort(connection, current, generation, error):
     """Invalidate only this private work, never a published report or AWS job."""
     job = _get(connection, current, generation)
     connection.execute(update(jobs).where(*_key(jobs, current, generation), jobs.c.protocol == VERSION,
-        jobs.c.state == 'CAPTURING').values(state='ABORTED', error_code=type(error).__name__[:80]))
+        jobs.c.state.in_(('CAPTURING', 'SEALED'))).values(state='ABORTED', error_code=type(error).__name__[:80]))
     connection.execute(update(heads).where(heads.c.tenant_id == current['tenant_id'], heads.c.protocol == VERSION,
         heads.c.capturing_generation == generation).values(capturing_generation=None))
     frames._abort(connection, current, job['frame'], error)

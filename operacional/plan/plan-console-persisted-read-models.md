@@ -4644,3 +4644,37 @@ Próxima integração obrigatória, sem atalhos no cutover:
 - Resumo periódico ao operador, cerca de 78%; estimativa ampla de 20–35 horas
   técnicas mais homologação. Próximo resumo após mais 90 minutos de trabalho
   (referência da tarefa: aproximadamente 177.753 segundos acumulados).
+- Coletas integrais encerradas: **229 aprovados/1.166,22s**,
+  `.worktrees/test-env/source-series-schema72-gc25-full.xml`, iniciada antes da
+  correção do cursor; GC posterior **164 aprovados/869,88s**,
+  `.worktrees/test-env/source-series-gc25-typed-cursors-regression.xml`.
+  Checkpoint `e2749a5` publicado só na feature, sem main/VM/cloud.
+
+### Continuação F4 — telemetria e liberação da captura
+
+- Produtor privado de conclusão v3, sem nova migração/alteração dos filhos
+  numéricos v2. Estatísticas de decisões: amostras positivas, soma inteira e
+  pico de targets, e mínimo/média/máximo da taxa agregada observada. Ordem
+  cronológica com cursor durável, sem depender da ordem física do banco.
+  NULL/zero/negativo de taxa não cria amostra; workers zero não entram na média.
+- COMPLETION_TELEMETRY paga páginas congeladas e só então chega à fronteira
+  AUTOSCALE_CURVE, ainda BUILDING. Jobs v1/v2 não são reinterpretados; podem ser
+  cancelados explicitamente. Nenhum consumidor/flag recebe relatório parcial.
+- Após completar fechos estrangeiros e ociosidade, sela o contexto e libera
+  o slot de before-images antes da materialização pesada. Outra source pode
+  congelar seu ponto em paralelo; cancelar o antigo não libera o slot novo.
+  Nenhuma dependência ausente após fechar volta ao estado operacional atual.
+- Evidência anterior à selagem antecipada: **86 aprovados, 1 ignorado/552,43s**,
+  `.worktrees/test-env/source-completion-dispatch-stats-v3.xml`; puros finais
+  **16 aprovados/7,24s**, `.worktrees/test-env/source-completion-dispatch-stats-pure-final.xml`;
+  taxas/targets positivos contra SQL real com mutação após o ponto
+  **2 aprovados/137,08s**, `.worktrees/test-env/source-completion-dispatch-positive-real-root.xml`.
+  Coleta conjunta após selagem/duas sources em andamento; não somar sobrepostos.
+- Curva com textos integrais, recuperação de leases, retenção, gates e leitores
+  completos continuam pendentes. Recuperação exige owner **direto** do evento,
+  não o source inferido da wave em `payload.s`. Texto atual por chunk não prova
+  conteúdo histórico do ponto; preservar essa distinção na próxima unidade.
+- Coleta conjunta final após selagem e liberação: **125 aprovados, 1 ignorado/595,78s**,
+  `.worktrees/test-env/source-completion-dispatch-final-sealed-contexts.xml`.
+  Inclui helpers, pipeline, SQL real e contextos/duas sources/cancelamento.
+  Skip EXPLAIN PG na variante SQLite; não encerra consumidores nem F5.

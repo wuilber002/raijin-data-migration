@@ -41,7 +41,7 @@ def begin(engine):
     with root(engine) as (connection, current): return builds.begin(connection, current, 1)['generation']
 
 
-def drive(engine, generation, target='COMPLETION_TELEMETRY', *, limit=1):
+def drive(engine, generation, target='AUTOSCALE_CURVE', *, limit=1):
     for _ in range(600):
         with root(engine) as (connection, current):
             job = builds._get(connection, current, generation)
@@ -89,7 +89,7 @@ def test_same_point_fold_retains_large_bytes_independent_extrema_and_historical_
 
 
 @pytest.mark.parametrize('failure', ['crash', 'deadline'])
-@pytest.mark.parametrize('phase', ['OBJECTS', 'RESTORE_EXPECTED', 'LANE_INTERVALS'])
+@pytest.mark.parametrize('phase', ['OBJECTS', 'RESTORE_EXPECTED', 'LANE_INTERVALS', 'COMPLETION_TELEMETRY'])
 def test_fold_cursor_and_counters_rollback_together_after_write(model, monkeypatch, failure, phase):
     generation = begin(model)
     before = drive(model, generation, phase)
@@ -162,7 +162,7 @@ def test_restart_pages_have_constant_summary_size_and_refuse_an_unsupported_coho
         with root(model) as (connection, current):
             job = builds._get(connection, current, generation)
             assert len(json.dumps(job['summary'])) < builds.MAX_SUMMARY
-            if job['phase'] == 'COMPLETION_TELEMETRY':
+            if job['phase'] == 'AUTOSCALE_CURVE':
                 builds.abort(connection, current, generation)
                 break
             assert builds.advance(connection, current, generation, limit=2) <= 2
@@ -203,6 +203,58 @@ def test_zero_current_objects_preserve_planned_restore_without_claiming_completi
     assert windows.result(job['summary']['restore_expected'])['active_seconds'] == 12
     assert job['state'] == 'BUILDING'
     with root(model) as (connection, current): builds.abort(connection, current, generation)
+
+
+def test_ordered_dispatch_telemetry_uses_frozen_owner_and_full_history(model):
+    with root(model) as (connection, current):
+        for identity, owner, seconds, workers, rate in ((1,1,0,5,100.), (2,1,1,0,200.),
+                (10,1,2,9,-1.), (11,2,3,99,9999.)):
+            mutate(connection, current, 'transfer_dispatch_batches', identity, payload('transfer_dispatch_batches', owner,
+                started_at=AT+timedelta(seconds=seconds), worker_target=workers, observed_lane_mbps=rate))
+    generation = begin(model)
+    with root(model) as (connection, current):
+        mutate(connection, current, 'transfer_dispatch_batches', 1, payload('transfer_dispatch_batches', 2,
+            started_at=AT+timedelta(days=5), worker_target=123, observed_lane_mbps=12345.))
+        mutate(connection, current, 'transfer_dispatch_batches', 2, None)
+    job = drive(model, generation, limit=1)
+    assert job['protocol'] == builds.JOB_VERSION == 3
+    value = job['summary']['batch_stats']
+    assert value['batches'] == 3 and value['last_id'] == 10
+    assert builds.batch_stats.result(value) == dict(samples=2, peak_workers=9, average_workers=7.,
+        observed_link_mbps=dict(minimum=100., average=150., maximum=200., samples=2))
+    with root(model) as (connection, current): builds.abort(connection, current, generation)
+
+
+def test_known_older_private_producer_is_not_reinterpreted_but_can_be_cancelled(model):
+    generation = begin(model)
+    with root(model) as (connection, current):
+        connection.execute(update(builds.jobs).values(protocol=2, summary_json='{"old_v2":true}'))
+        before = list(connection.execute(select(builds.jobs)))
+        with pytest.raises(rm.ProjectionUnavailable): builds.advance(connection, current, generation, limit=1)
+        assert list(connection.execute(select(builds.jobs))) == before
+        builds.abort(connection, current, generation)
+        assert connection.scalar(select(builds.jobs.c.state)) == 'ABORTED'
+        assert builds.contexts._head(connection, current)['capturing_generation'] is None
+
+
+def test_heavy_series_and_telemetry_release_capture_slot_and_cancel_does_not_release_another_source(model):
+    generation = begin(model)
+    job = drive(model, generation, target='SERIES_INPUTS', limit=1)
+    assert job['context']['state'] == 'SEALED'
+    with root(model) as (connection, current):
+        assert builds.contexts._head(connection, current)['capturing_generation'] is None
+        other = builds.begin(connection, current, 2)['generation']
+        assert builds.contexts._head(connection, current)['capturing_generation'] == other
+        mutate(connection, current, 'transfer_lane_segments', 1, payload('transfer_lane_segments', 1,
+            started_at=AT-timedelta(days=10), completed_at=AT+timedelta(days=10), bytes_transferred=99999))
+    job = drive(model, generation, limit=1)
+    assert job['phase'] == 'AUTOSCALE_CURVE'
+    with root(model) as (connection, current):
+        assert builds.contexts._head(connection, current)['capturing_generation'] == other
+        builds.abort(connection, current, generation)
+        assert builds._get(connection, current, generation)['context']['state'] == 'ABORTED'
+        assert builds.contexts._head(connection, current)['capturing_generation'] == other
+        builds.abort(connection, current, other)
 
 
 def test_range_page_uses_its_natural_generation_time_index(model):
