@@ -4147,6 +4147,44 @@ Próxima integração obrigatória, sem atalhos no cutover:
   de 7 aprovados acima verifica esses ajustes. Contratos derivados afetados:
   **36 aprovados, 537 deselecionados/578,22s**,
   `/tmp/raijin-report-registration-dependent-contracts.xml`. Não são regressão
-  integral F5; a suíte maior de gate/publicação, iniciada antes do ajuste de
-  geração na notificação, permanece em execução e será registrada separadamente.
+  integral F5; a suíte maior de gate/publicação foi coletada antes do ajuste de
+  geração na notificação e seus resultados terminais estão registrados abaixo.
   Arquitetura atualizada para distinguir desenvolvimento schema 65 da estável.
+- Integração registrada/publicada somente na feature em `6776168`. Regressão
+  ampla encerrada: **126 aprovados, 1 ignorado/1.278,67s**,
+  `/tmp/raijin-report-registration-both-db.xml`. Coleta anterior ao campo de
+  geração do SSE/guards finais; complementos de 84 e 7 aprovados verificam
+  esses ajustes. Skip corresponde ao fixture ASGI SQLite em memória que
+  exige PostgreSQL entre threads, não à variante PG nem ao novo HTTP SQLite
+  em arquivo. Não há suíte desta unidade ainda em execução nem aceite F5.
+
+### Próxima unidade F4 — estatística final e série da source, contrato identificado
+
+- A leitura `source_completion_report` ainda conta objetos quatro vezes por
+  requisição. O critério original de conclusão é source DISCOVERED com objetos
+  correntes, todos VERIFIED ou todos TRANSFERRED/VERIFIED com OCI_ACCEPTED.
+  Preservar esse critério; não tratar entrega como auditoria profunda nem
+  substituir o teste operacional de comandos pela projeção.
+- `source_completion_statistics` ainda enumera waves/segmentos/decisões e
+  agrega inventário. União de intervalos, duração e ociosidade são não aditivas:
+  não somar duração de workers paralelos nem publicar somente a última wave.
+  Lacunas usam disponibilidade da fila, segmentos posteriores e a decisão de
+  retomada, inclusive causas worker/throttle/capacidade. Preservar estimativa
+  congelada da source, limite zero, tempos UTC e histórico sem inferir ausência
+  de evidência como zero.
+- `source_throughput_samples` limita apenas a saída; carrega toda a entrada.
+  Preservar buckets 24..360, seleção da última cópia positiva por item na
+  ordem started_at/id, prioridade das medições independentes sobre reconstrução,
+  limite congelado apenas para reconstrução e picos com fim antes de início
+  no mesmo instante. Não trocar silenciosamente toda a série por 180 amostras
+  nem reamostrar aproximações sem comprovar equivalência do contrato completo.
+- Próxima implementação deve congelar insumos derivados sob versão e produzir
+  em páginas com cursores duráveis no Root; troca atômica mantém o último
+  documento válido. Avaliar varredura temporal de eventos esparsos em vez de
+  manter uma lista inteira de intervalos/eventos em memória por source. A
+  referência administrativa continuará independente e fora do GET.
+- A série global de 6h é um caminho distinto: `transfer_throughput_history`
+  já consulta amostras persistidas por janela/index observed_at e LIMIT, sem
+  inventário. Confirmar plano/contrato no ensaio global antes de duplicar seu
+  armazenamento; isso não torna a série inteira da source automaticamente leve.
+  Esses achados são inventário de trabalho pendente, não entrega do novo produtor.

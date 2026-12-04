@@ -4771,3 +4771,13 @@ O teste HTTP inicial omitiu `destination_bucket`, obrigatório no fixture da
 source; falhou antes de preparar o leitor e foi corrigido. Não tratar essa
 falha de dado sintético como migração/regressão operacional nem omiti-la da
 proveniência. A troca real com relatório habilitado passou nos dois bancos.
+
+Regressão mais ampla de registro/gate/publicação encerrada:
+**126 aprovados, 1 ignorado/1.278,67s**,
+`/tmp/raijin-report-registration-both-db.xml`. A coleta começou antes do campo
+de geração da notificação e dos últimos guards de identidade/diagnóstico;
+os complementos de 84 e 7 aprovados acima cobrem esses ajustes. O único skip
+é a variante SQLite de um fixture ASGI de memória que exige PostgreSQL entre
+threads; sua variante PostgreSQL executou. O novo HTTP com SQLite em arquivo
+também passou no complemento. Não somar essas coletas sobrepostas nem usá-las
+como evidência de escala/concorrência da ferramenta inteira ou aceite F5.
