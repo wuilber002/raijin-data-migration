@@ -3063,3 +3063,45 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
 - Tracking final do checkpoint, inclusive revisão igual mas tracking alterado:
   **2 aprovados/17,02s**, `/tmp/raijin-diagnostic-final-seed-tracking-both.xml`,
   nos dois bancos. Catálogo/retentativa preservados sem cálculo no GET.
+- Regressões congeladas concluídas: `32d8c83` **94 aprovados, 4 ignorados/600,31s**,
+  `/tmp/raijin-schema58-frozen-32d8c83.xml`; `516d88c` **394 aprovados,
+  5 ignorados/3373,17s**, `/tmp/raijin-schema57-frozen-516d88c.xml`. Escopos se
+  sobrepõem e a revisão anterior não prova a unidade posterior. Não é F5.
+
+### Continuação F4 — indexação incremental dos arquivos históricos
+
+- Primitiva privada `console_archive_json`: até 8192 caracteres/512 nós por
+  passo, checkpoint retomável/validado até 131072 caracteres; nenhum corpo de
+  string/lista crescente é retido no checkpoint. IDs e spans preservam todas
+  as ocorrências de membros, sem sobrescrever nomes repetidos. Cardinalidades
+  de contêineres e comprimentos decodificados de strings calculados no produtor,
+  inclusive Unicode/surrogates, não no GET. Fechamento da raiz não substitui EOF.
+- Formato conhecido do Raijin: nomes até 128 caracteres/profundidade 64.
+  Incompatibilidade/corrupção é erro explícito; nunca descartar campos ou
+  apresentar zero. Evidência bruta deve permanecer acessível. Um nó de número
+  pode terminar sem consumir o delimitador: cobrar esse trabalho ao persistir.
+- Prova de fonte PostgreSQL READ ONLY com fragmentos físicos UTF-8 limitados
+  e 20 mil fragmentos adicionais: **1 aprovado/4,18s**,
+  `/tmp/raijin-archive-json-fragment-pk-source.xml`, PK natural, uma linha e
+  <20 blocos em início/fim/fora do documento; sem sort/scan/filtro descartando
+  linhas. Ainda não é a persistência nem a leitura HTTP do produto.
+- Encontrado custo escondido no formato Text legado: substring de fim de
+  campo UTF-8 com 9,6 milhões de caracteres cresceu de ~0,1ms para ~64ms sob
+  pglz. EXTERNAL isolado também não resolveu no ensaio (~0,23→67,33ms e
+  9→1220 blocos). Ambos retornavam uma linha por Index Scan. Não usar só
+  formato do plano/linhas para alegar orçamento limitado de IO/CPU.
+  Referência: documentação oficial PostgreSQL 16/TOAST, vinculada no runbook.
+- Próxima integração precisa persistir fragmentos de tamanho fixo e versão
+  de captura, vincular nós/checkpoint/cobrança ao Root, publicar só após EOF e
+  preservar os arquivos originais e todas as páginas/detalhes. Conversão de
+  capturas existentes terá caminho explícito/admitido, não GET/startup nem
+  regravação automática de grandes colunas. Não chamar esta primitiva de
+  migração concluída dos relatórios de waves.
+- Sem alteração de schema/rotas/ativação neste incremento. Leitor completo,
+  recuperação histórica integrada, comparação/publicação e todos os demais
+  itens F1/F3/F4/F5 continuam abertos. main/VM/cloud inalterados; automação não iniciada.
+- Parser final **179 aprovados/13,99s**, `/tmp/raijin-archive-json-final.xml`:
+  reinício entre quaisquer fronteiras de tokens, Unicode/controles/expoentes,
+  contagem de caracteres sem reter valores, corrupção/incompatibilidade e
+  EOF. Em string escapada de vários MB, checkpoint <2048 caracteres/pico
+  adicional tracemalloc <2 MB. Não é prova do armazenamento/Root futuro.

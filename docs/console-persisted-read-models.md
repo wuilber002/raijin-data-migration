@@ -3123,3 +3123,71 @@ permanece separada e em execução; não é aprovação da unidade 58 nem de F5.
 Fence final adicional do tracking do checkpoint: **2 aprovados/17,02s** nos
 dois bancos, `/tmp/raijin-diagnostic-final-seed-tracking-both.xml`; não aceitar
 tracking alterado só porque sua revisão permaneceu igual.
+
+Regressão congelada `32d8c83`: **94 aprovados, 4 ignorados/600,31s**,
+`/tmp/raijin-schema58-frozen-32d8c83.xml`, incluindo o produtor/leitor de
+diagnósticos, relatórios Batch e fundação Root. Regressão congelada anterior
+`516d88c`: **394 aprovados, 5 ignorados/3373,17s**,
+`/tmp/raijin-schema57-frozen-516d88c.xml`, cobrindo amostra/vetores/cabeçalho,
+históricos, migrações/GC e fundação. A segunda não cobre a unidade 58; ambas
+são verificações técnicas locais por escopo, não aceite de produção/F5.
+
+### Base incremental para evidência histórica arquivada (privada, schema inalterado)
+
+`console_archive_json` indexa posições de valores e contêineres no JSON
+imutável de recuperação, sem reter seus corpos nem decodificar listas
+crescentes. Cada unidade recebe até 8192 caracteres e emite até 512 nós;
+limites menores são aceitos. Checkpoint serializável/validado de até 131072
+caracteres, profundidade 64 e nomes de membros de até 128 caracteres, suficientes
+para o formato de relatório gerado pelo Raijin. Protocolo futuro/estado inválido,
+excesso desses limites ou JSON truncado/inválido são erro explícito, não corte
+silencioso. O texto original precisa continuar disponível como artefato.
+
+IDs seguem a abertura; nós completos são emitidos antes do respectivo pai.
+Guardam dono, membro/posição, tipo, início/fim e cardinalidade de contêineres.
+Strings guardam comprimento decodificado exato sem guardar seu valor, inclusive
+pares de surrogates escapados. Posições são caracteres Unicode, não bytes UTF-8.
+Ocorrências de membros repetidos ficam separadas, não somem em um dict de
+checkpoint. Cabe ao consumidor aplicar a semântica do formato preservando a
+evidência original. Finalizar um número pode emitir um nó sem consumir seu
+delimitador; isso exige cobrança de trabalho mesmo sem avanço de offset.
+Fechar a raiz não comprova EOF: todos os caracteres físicos finais devem ser
+vistos antes da publicação. Limites de caracteres/nós/prazo deixam prefixo
+retomável, sem modificar o checkpoint fornecido pelo chamador.
+
+**Restrição de armazenamento comprovada antes da integração:** o atual
+`WaveRecoverySnapshot` contém `report_json`, `objects_json` e `manifest_csv`
+como Texts potencialmente grandes. `substr` limita o texto que chega ao Python,
+mas não demonstra trabalho limitado no servidor em offsets crescentes.
+A [documentação TOAST do PostgreSQL 16](https://www.postgresql.org/docs/16/storage-toast.html)
+explica compressão e armazenamento externo e suas consequências para substrings.
+No ensaio local com 9,6 milhões de caracteres ASCII em banco UTF-8, uma PK
+retornava sempre uma linha: sob EXTENDED/pglz, início/fim custaram aproximadamente
+0,092/64,314ms; sob EXTERNAL, 0,230/67,325ms e 9/1220 blocos locais. São
+observações deste ensaio, não SLA nem benchmark de produção. Nem retirar a
+compressão, isoladamente, provou acesso constante nesse tipo/codificação.
+Não promover esse padrão com base apenas no nome Index Scan/uma linha retornada.
+
+Próximo incremento: fonte persistida em fragmentos físicos de tamanho fixo,
+versão imutável por captura, checkpoint/nós no mesmo commit do Root, cabeçalho
+publicado só após EOF e migração/conversão explícita e controlada das capturas
+legadas. Preservar JSON/CSV originais, acesso completo/paginado, dono/cohort,
+geração, última versão válida e GC/retencão. A conversão de textos antigos não
+pode ser um fallback no GET nem trabalho oculto de startup. Não alterar/regravar
+colunas grandes da VM sob a suposição de que SET STORAGE resolve o problema.
+
+Esta unidade é uma primitiva e prova da fonte, NÃO sua integração com Root,
+armazenamento definitivo, conversão legada ou leitor HTTP. Não muda schema,
+habilita captura nem registra `wave-report`. Os consumidores atuais ainda
+precisam deixar de carregar esses corpos integrais, inclusive na lista de waves.
+Teste PostgreSQL READ ONLY com fonte de fragmentos UTF-8 e 20 mil fragmentos
+adicionais: **1 aprovado/4,18s**, `/tmp/raijin-archive-json-fragment-pk-source.xml`;
+buscas de início/fim/fora do documento por PK natural, uma linha/<20 blocos e
+sem filtro removendo linhas. Prova da primitiva, não do job/reader futuro.
+Parser final: **179 aprovados/13,99s**,
+`/tmp/raijin-archive-json-final.xml`. Reinício após cada caractere/token,
+estados de escape/Unicode/expoente, EOF real, limites e corrupção, duplicidade
+preservada, contagem de caracteres conforme JSON e formas aleatórias
+determinísticas. Um valor escapado de vários megabytes mantém checkpoint
+<2048 caracteres e pico adicional medido pelo tracemalloc <2 MB. Isso prova
+o parser, não a leitura do Text original pelo PostgreSQL nem o fluxo completo.
