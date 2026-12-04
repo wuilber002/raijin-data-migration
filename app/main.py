@@ -16092,11 +16092,16 @@ def recover_import_pipeline(run_id: int, payload: PipelineRecoveryRequest,
             if obj.version_id:
                 row.append(obj.version_id)
             writer.writerow(row)
-        session.add(WaveRecoverySnapshot(
+        captured = WaveRecoverySnapshot(
             wave_id=wave.id, successor_run_id=successor.id,
             report_json=json.dumps(report, ensure_ascii=False),
             objects_json=json.dumps(rows, ensure_ascii=False), manifest_csv=content.getvalue(),
-        ))
+        )
+        session.add(captured)
+        session.flush()
+        from app import console_recovery_fragments
+        console_recovery_fragments.maybe_record(session.connection(), wave.id,
+            {field: getattr(captured, field) for field in console_recovery_fragments.FIELDS}, utcnow())
         for obj in objects:
             obj.wave_id, obj.state, obj.planned_transfer_seconds = None, ObjectState.DISCOVERED, 0
         wave.status = "SUPERSEDED"

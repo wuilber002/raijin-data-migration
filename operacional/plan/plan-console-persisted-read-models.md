@@ -3105,3 +3105,76 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   contagem de caracteres sem reter valores, corrupção/incompatibilidade e
   EOF. Em string escapada de vários MB, checkpoint <2048 caracteres/pico
   adicional tracemalloc <2 MB. Não é prova do armazenamento/Root futuro.
+
+### Continuação F4 — fragmentos persistidos e índice de recuperação no Root (schema 59)
+
+- Recuperação nova pode persistir a representação exata dos três arquivos já
+  serializados, na mesma transação da operação, preservando os Texts originais.
+  Partes físicas até 8192 caracteres, CHECK de tamanho, PK composta, SHA-256 e
+  checksum encadeado. Documentos/partes são imutáveis; nova versão usa novos IDs.
+  Captura opcional isolada em SAVEPOINT não cancela recuperação legada em caso
+  de falha; logs persistem classe, não corpos/SQL/credenciais.
+- Metadados/epoch/tracking vinculam a entrada à linha original, sem ler corpos.
+  Correções e lacunas fecham o caminho antigo. Migração só estruturas vazias,
+  sem conversão/enumeração de evidência. Trigger PG desabilitado e protocolo
+  futuro não são revertidos. A captura não escreve projeção candidata diretamente.
+- Root indexa JSON por partes físicas, valida CSV/checksums e publica os três
+  arquivos atomicamente após EOF e conferência do dono/cohort/entrada aplicada.
+  Checkpoint, nós e publicação compartilham a transação admitida, orçamento e
+  prazo das demais lanes. Trabalho sem nó e erros também são cobrados; reserva
+  de uma entidade evita starvation por progresso contínuo de cópia.
+- Nova fila não depende do relógio do produtor; retentativa tem prazo/índice
+  próprios. Erro/corrupção mantém último cabeçalho válido e diagnóstico pendente.
+  Cabeçalho futuro não é rebaixado. Metadados/checkpoints têm tamanho limitado
+  no schema/SQL; nós não contêm strings/arrays crescentes.
+- GC V17 acrescenta cinco tabelas derivadas e traduz apenas posições V16
+  conhecidas, preservando contratos/resultados históricos. Limpeza de namespace
+  ou substituição não apaga os fragmentos canônicos nem os arquivos originais.
+- Corrigidas falhas encontradas nos ensaios: materialização explícita de resultado
+  SQL limitado e colisão da coluna `items` com atributo da biblioteca SQL. O
+  helper de upsert usa indexação de colunas, inclusive para nomes reservados.
+- Continua privado: conversão de arquivos legados, leitores paginados completos,
+  comparação integral de todas as caudas/documentos e registro/promoção do
+  relatório permanecem pendentes. Demais consumidores e F5 continuam abertos.
+  Não habilita o segundo plano nem altera main/VM/cloud.
+- Regressão SQLite de Root/migrações/GC: **134 aprovados, 82 ignorados/112,38s**,
+  `/tmp/raijin-schema59-root-migrations-gc-local.xml`, antes dos CHECKs finais e
+  das provas adicionais PG. Ignorados condicionais sem URL PG; não é F5.
+- Fairness/clock nos dois bancos: **4 aprovados/104,96s**,
+  `/tmp/raijin-archive-root-fairness-both-2.xml`. Arquivo pequeno termina sob
+  tráfego contínuo com orçamento de uma entidade; não é benchmark de backfill.
+- Probes das tabelas reais, CHECK físico e PG READ ONLY:
+  **3 aprovados, 1 ignorado/30,19s**,
+  `/tmp/raijin-archive-actual-storage-pg.xml`. Com 20 mil registros sintéticos
+  adicionais, partes de início/fim, documento, filas nova/retry e catálogo usam
+  índices naturais, até 21 linhas/<30 blocos e sem filtros removendo linhas.
+- GC das cinco tabelas com cursor/reinício nos dois bancos:
+  **2 aprovados/22,17s**, `/tmp/raijin-archive-namespace-gc-both.xml`; somente
+  namespace privado removido, ativo e evidência íntegros. Suítes se sobrepõem.
+- Regressão final da captura/operação de recuperação e migração/ownership nos
+  dois bancos em execução. Ainda não é unidade aprovada para promoção pública.
+- Regressão da unidade/captura e contrato operacional concluída:
+  **354 aprovados, 2 ignorados/566,55s**,
+  `/tmp/raijin-schema59-archive-final.xml`, SQLite/PostgreSQL. Inclui captura
+  exata, Unicode/inteiros grandes, rollback, troca de versão, origem ausente,
+  manutenção/retomada, protocolos futuros, guards e probes físicos reais.
+  Os dois skips são específicos de PostgreSQL no adaptador SQLite. Esse comando
+  antecede somente o ajuste final de carga ociosa e seu teste, abaixo.
+- Regressão final SQLite de Root/migrações/GC: **134 aprovados,
+  83 ignorados/106,41s**, `/tmp/raijin-schema59-root-migrations-gc-final.xml`.
+  Migração 59 real e mudança de dono fora do cohort, nos dois bancos:
+  **4 aprovados/37,34s**, `/tmp/raijin-archive-migration-owner-both.xml`.
+- Lacuna do guard imutável também troca tracking; guard PG desabilitado não
+  é reabilitado. Provas finais de tracking/leitura/migração:
+  **8 aprovados/25,01s**, `/tmp/raijin-archive-tracking-gap-final.xml`.
+- Encontrados e corrigidos mais dois casos: tabela de controle registrada mas
+  sem singleton não pode impedir captura compatível; e preferência de turno
+  não pode fazer seed ocioso esperar por uma revisão que só ele fará avançar.
+  Instalação ociosa/ocupada e orçamento de uma entidade nos dois bancos:
+  **4 aprovados/90,27s**, `/tmp/raijin-archive-idle-and-busy-liveness.xml`.
+- Falha injetada depois das gravações de partes e antes da troca de referências
+  faz rollback integral da versão opcional: **2 aprovados/7,17s**,
+  `/tmp/raijin-archive-capture-atomic-fault-both.xml`. Operação de recuperação
+  legada/normalizada e demais contratos operacionais SQLite: **312 aprovados/
+  57,86s**, `/tmp/raijin-archive-operational-recovery-final.xml`.
+  As suítes têm sobreposição; não somar nem chamar de aceite integral/F5.

@@ -143,6 +143,13 @@ CANONICAL_PROTECTED_V16 = CANONICAL_PROTECTED_V15
 V16_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 16, 'tables': NAMESPACE_TABLES_V16,
     'tail': TAIL_V16, 'protected': sorted(CANONICAL_PROTECTED_V16)}, sort_keys=True).encode()).hexdigest()
 TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V16, TAIL_V16, CANONICAL_PROTECTED_V16, V16_TABLE_CONTRACT
+NAMESPACE_TABLES_V17 = NAMESPACE_TABLES_V16+('console_archive_nodes','console_archive_heads','console_archive_jobs',
+    'console_archive_bootstrap','console_archive_retired')
+TAIL_V17 = TAIL_V16
+CANONICAL_PROTECTED_V17 = CANONICAL_PROTECTED_V16
+V17_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version':17,'tables':NAMESPACE_TABLES_V17,
+    'tail':TAIL_V17,'protected':sorted(CANONICAL_PROTECTED_V17)},sort_keys=True).encode()).hexdigest()
+TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V17, TAIL_V17, CANONICAL_PROTECTED_V17, V17_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -183,7 +190,7 @@ def _table(name):
                   rm.cost_wave_frames.metadata, rm.cost_parents.metadata, rm.report_vectors.metadata,
                   rm.batch_recovery.metadata, rm.batch_reasons.metadata, rm.batch_validation.metadata,
                   rm.report_page_tokens.metadata, rm.report_records.metadata, rm.report_history_pages.metadata,
-                  rm.batch_diagnostics.metadata):
+                  rm.batch_diagnostics.metadata, rm.archive_index.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -368,6 +375,18 @@ def migrate_v15_checkpoints(connection):
         .values(table_contract=V16_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+3),
                 else_=checkpoints.c.table_index)))
+
+
+def migrate_v16_checkpoints(connection):
+    """Archive indexes are derived; canonical recovery evidence is not a GC target."""
+    context.require_active()
+    old_count=len(NAMESPACE_TABLES_V16)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract==V16_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING','WORKING')),checkpoints.c.table_index>=0,
+        checkpoints.c.table_index<old_count+len(TAIL_V16),
+        (checkpoints.c.table_index<old_count+2)|(checkpoints.c.cursor_json=='[]'))
+        .values(table_contract=V17_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index>=old_count,checkpoints.c.table_index+5),else_=checkpoints.c.table_index)))
 
 
 def _safe(active, job, row):

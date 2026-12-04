@@ -180,11 +180,16 @@ def test_import_pipeline_materializes_only_validated_list_items_and_leaves_other
         assert chosen[2].wave_id is None
 
 
-def test_failed_import_pipeline_recovery_preserves_history_and_replans_on_demand():
+@pytest.mark.parametrize('normalized', [False, True])
+def test_failed_import_pipeline_recovery_preserves_history_and_replans_on_demand(normalized):
     import app.main as main
 
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
+    if normalized:
+        from app import console_recovery_fragments
+        with engine.begin() as connection:
+            console_recovery_fragments.install(connection)
     with sessionmaker(bind=engine)() as session:
         source = Source(name="recover-import", s3_bucket="archive-bucket", aws_region="us-east-1",
                         destination_bucket="destination")
@@ -228,6 +233,13 @@ def test_failed_import_pipeline_recovery_preserves_history_and_replans_on_demand
         assert main.wave_report(waves[0].id, session)["objects"] == 1
         assert main.wave_report(waves[0].id, session)["status"] == "SUPERSEDED"
         assert main.wave_objects(waves[0].id, session=session)["total"] == 1
+        if normalized:
+            for wave in waves:
+                bundle = console_recovery_fragments.bundle(session.connection(), wave.id)
+                snapshot = session.get(main.WaveRecoverySnapshot, wave.id)
+                for field, document in bundle['fields'].items():
+                    assert ''.join(console_recovery_fragments.part(session.connection(), document, part)[0]
+                        for part in range(document['parts'])) == getattr(snapshot, field)
         # Historical waves have no attached objects after reassimilation. They
         # must never be mistaken for completed and audited transfers.
         for wave in waves:

@@ -3191,3 +3191,77 @@ preservada, contagem de caracteres conforme JSON e formas aleatórias
 determinísticas. Um valor escapado de vários megabytes mantém checkpoint
 <2048 caracteres e pico adicional medido pelo tracemalloc <2 MB. Isso prova
 o parser, não a leitura do Text original pelo PostgreSQL nem o fluxo completo.
+
+### Captura física e indexação de recuperação pelo Root (schema 59, privada)
+
+O produtor de recuperação preserva os três Texts originais e pode gravar, na
+mesma transação, sua representação normalizada em `console_recovery_documents`,
+`console_recovery_fragments` e `console_recovery_source_heads`. Ele usa as strings
+já serializadas da operação; não relê um Text crescente nem calcula indicadores
+da console. Cada parte contém até 8192 caracteres, com CHECK no armazenamento,
+checksum SHA-256 e chave `(artifact_id, part_id)`. Documentos/partes novos são
+imutáveis por trigger. Substituir uma captura cria novos IDs; não altera bytes
+antigos. Os cabeçalhos dos três campos mudam juntos. Falha na captura opcional
+fica isolada em SAVEPOINT, com diagnóstico de classe, sem cancelar a recuperação
+legada nem registrar seu conteúdo em logs.
+
+Revisões da linha original e tracking da instalação vinculam a representação
+à evidência. Alteração posterior/lacuna de trigger fecha o caminho normalizado;
+não reutiliza silenciosamente os bytes anteriores. Instalação conhecida repara
+trigger ausente e troca tracking, mas não reabilita trigger PG desabilitado nem
+rebaixa protocolo futuro. A migração cria apenas estruturas/índices/triggers
+vazios: não enumera capturas nem copia seus corpos. Capturas antigas aguardam
+conversão explícita, nunca fallback de GET/startup.
+
+`console_archive_index` integra-se à transação e admissão de manutenção do Root.
+Seed pagina IDs do ledger aplicado; jobs coalescem por wave, mantêm parser,
+prefixo de checksum e revisão solicitada/processada. Cada turno verifica uma
+parte física e persiste no máximo o orçamento restante de nós (teto 512),
+incluindo EOF, falha ou avanço sem nó. A lane divide o orçamento com as outras
+projeções e tem turno reservado inclusive com orçamento de uma entidade e
+tráfego contínuo de objetos. Novos jobs não dependem do relógio de quem enfileirou;
+retentativas têm prazo/índice separados. Não há outro scheduler ou chamada cloud.
+
+`console_archive_nodes` guarda spans, nomes/posições, tipos, cardinalidades e
+comprimentos; não duplica os valores dos corpos. `console_archive_heads` publica
+os três arquivos somente depois de EOF, conferência de todas as partes/bytes e
+checksum encadeado, e revalidação da entrada aplicada/dono/cohort. Checkpoint,
+nós e publicação compartilham commit/rollback. Falha preserva a publicação
+anterior e deixa trabalho/erro pendente. Protocolo de publicação/checkpoint
+incompatível não é sobrescrito. Texts de controle têm limites físicos no schema
+e são limitados no SQL antes de chegar ao produtor.
+
+GC V17 acrescenta cinco tabelas derivadas por namespace e traduz apenas cursores
+V16 conhecidos; conserva contratos futuros, resultados históricos e posições
+incompatíveis. Substituições limpam nós antigos por PK/cursor. A captura
+canônica e os fragmentos imutáveis NÃO pertencem à allowlist de descarte de uma
+geração. A política de retenção de evidência não é alterada por essa limpeza.
+
+Esta integração continua privada: não registra/promove `wave-report` nem muda
+os leitores públicos. Conversão legada admitida, leitores paginados completos,
+comparação/publicação integral e migração dos consumidores atuais de Texts
+grandes permanecem pendentes, assim como os demais itens F1/F3/F4/F5. Novas
+tabelas não passam a integrar automaticamente a prova genérica dos snapshots.
+Sem ativação/VM/cloud/main; automação ainda depende do gate sequencial.
+
+Evidências desta unidade são registradas também no plano; não somar suítes
+sobrepostas nem interpretar probes locais como benchmark integral/F5.
+
+Regressão da captura/Root e contrato operacional: **354 aprovados,
+2 ignorados/566,55s**, `/tmp/raijin-schema59-archive-final.xml`, nos dois bancos.
+Regressão final SQLite de Root/migrações/GC: **134 aprovados,
+83 ignorados/106,41s**, `/tmp/raijin-schema59-root-migrations-gc-final.xml`.
+Migração real e dono fora do cohort nos dois bancos: **4 aprovados/37,34s**,
+`/tmp/raijin-archive-migration-owner-both.xml`. Fonte/guards/tracking/migração:
+**8 aprovados/25,01s**, `/tmp/raijin-archive-tracking-gap-final.xml`.
+
+Ajuste posterior à primeira regressão: seed ocioso não espera uma revisão que
+só seu próprio trabalho pode fazer avançar; a preferência de turno admite
+fallback quando não existe outro job elegível. Liveness ociosa e sob tráfego
+contínuo/orçamento de uma entidade: **4 aprovados/90,27s**,
+`/tmp/raijin-archive-idle-and-busy-liveness.xml`. Falha depois de gravar partes
+e antes de trocar referências: **2 aprovados/7,17s**,
+`/tmp/raijin-archive-capture-atomic-fault-both.xml`; tudo revertido em SAVEPOINT.
+Captura compatível funciona mesmo com tabela Root registrada sem singleton.
+Contrato operacional SQLite: **312 aprovados/57,86s**,
+`/tmp/raijin-archive-operational-recovery-final.xml`. Escopos se sobrepõem.

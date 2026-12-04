@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 58
+PRODUCTION_SCHEMA_VERSION = 59
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -69,6 +69,7 @@ MIGRATION_DESCRIPTIONS = {
     56: "Install collection-local report history revisions and versioned namespace cleanup",
     57: "Add generation-bound wave object sample membership without startup inventory enumeration",
     58: "Persist bounded historical Batch diagnoses through admitted Root work and derived invalidations",
+    59: "Capture immutable recovery fragments and budget their namespaced Root span indexes",
 }
 
 
@@ -866,6 +867,17 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (58, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[58], 'checksum': migration_checksum(58, MIGRATION_DESCRIPTIONS[58])})
             revision = 58
+        if revision < 59:
+            from app.console_recovery_fragments import install as install_recovery_fragments
+            from app.console_archive_index import metadata as archive_index_metadata
+            from app.console_generation_cleanup import migrate_v16_checkpoints
+            install_recovery_fragments(connection)
+            archive_index_metadata.create_all(connection)
+            migrate_v16_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (59, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[59], 'checksum': migration_checksum(59, MIGRATION_DESCRIPTIONS[59])})
+            revision = 59
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

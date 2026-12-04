@@ -65,6 +65,8 @@ from app import console_report_page_tokens as report_page_tokens
 from app import console_report_records as report_records
 from app import console_report_history_pages as report_history_pages
 from app import console_batch_diagnostics as batch_diagnostics
+from app import console_recovery_fragments as recovery_fragments
+from app import console_archive_index as archive_index
 
 
 LOCK_ID = 818001605
@@ -229,7 +231,7 @@ def _upsert(connection, table, values, keys, updates, *, bulk_parameters=False):
     if not bulk_parameters:
         statement = statement.values(values)
     statement = statement.on_conflict_do_update(
-        index_elements=keys, set_={name: getattr(statement.excluded, name) for name in updates})
+        index_elements=keys, set_={name: statement.excluded[name] for name in updates})
     if bulk_parameters:
         connection.execute(statement, values)
     else:
@@ -284,6 +286,8 @@ def install(connection, *, entities=None):
     report_records.metadata.create_all(connection)
     report_history_pages.install(connection)
     batch_diagnostics.install(connection)
+    recovery_fragments.install(connection)
+    archive_index.metadata.create_all(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
         "(id,tenant_id,capture_tenant_id,capture_enabled,baseline_complete,state,generation,version,updated_at,consecutive_failures) "
@@ -1303,8 +1307,9 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         # object traffic. Both lanes still share the same per-unit entity cap.
         batch_pending = (batch_driver.work_pending(connection, current)
             or batch_diagnostics.work_pending(connection, current, now()))
+        archive_pending = archive_index.work_pending(connection, current, now())
         reserve = min(max(1, batch_size // 4), batch_size - 1) if (
-            batch_pending or current["baseline_complete"] and (inventory.pending(connection, current["tenant_id"])
+            batch_pending or archive_pending or current["baseline_complete"] and (inventory.pending(connection, current["tenant_id"])
                                              or not facts.ready(connection, current["tenant_id"])
                                              or panels.pending(connection, current["tenant_id"])
                                              or not membership.ready(connection, current["tenant_id"])
@@ -1331,6 +1336,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             reserve = 1
         if batch_size == 1 and batch_pending and int(current['version']) % 8 == 4:
             reserve = 1
+        if batch_size == 1 and archive_pending and int(current['version']) % 16 == 8:
+            reserve = 1
         selected = capture_namespace.fetch(connection, current, batch_size-reserve) if reserve < batch_size else []
         work = capture_namespace.compact(selected)
         payloads = _payloads(connection, work)
@@ -1350,6 +1357,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             consumed.append((item["entity_type"], item["entity_id"]))
             processed += 1
         _flush(connection, current, batch)
+        archive_index.observe(connection, current, batch['ledger'], previous, now())
         report_vectors.guarded_sync(connection, current, batch['ledger'], previous, now())
         cost_units.guarded_sync(connection, current, batch['ledger'], previous, now())
         cost_wave_frames.observe(connection, current, batch['ledger'], previous)
@@ -1382,8 +1390,15 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         report_vector_processed = 0
         batch_processed = 0
         batch_diagnostic_processed = 0
+        archive_processed = 0
         cost_attempted = False
         remaining = batch_size - processed
+        if (remaining > 0 and archive_pending and int(current['version']) % 16 == 8
+                and time.monotonic()-started < budget_seconds):
+            archive_processed = archive_index.guarded_advance(connection, current, now(), min(remaining, 512),
+                deadline=started+budget_seconds)
+            inventory_processed += archive_processed
+            remaining -= archive_processed
         if (remaining > 0 and batch_pending and int(current['version']) % 8 == 4
                 and time.monotonic()-started < budget_seconds):
             batch_processed = batch_driver.advance(connection, current, now(), min(remaining, batch_recovery.MAX_PAGE),
@@ -1497,10 +1512,17 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             inventory_processed += used
             remaining -= used
         version = int(current["version"]) + bool(processed or inventory_processed)
+        if (remaining > 0 and not archive_processed and archive_pending and time.monotonic()-started < budget_seconds):
+            archive_processed = archive_index.guarded_advance(connection, current, now(), min(remaining, 512),
+                deadline=started+budget_seconds)
+            inventory_processed += archive_processed
+            remaining -= archive_processed
+            if archive_processed:
+                version = int(current['version'])+1
         for scope, identity in sorted(touched):
             _publish(connection, current, scope, identity, version)
         _publish_projects(connection, current, general_touched, version,
-            force=bool(inventory_processed-cost_processed-cost_publication_processed-cost_parent_processed-report_vector_processed-batch_processed-batch_diagnostic_processed))
+            force=bool(inventory_processed-cost_processed-cost_publication_processed-cost_parent_processed-report_vector_processed-batch_processed-batch_diagnostic_processed-archive_processed))
         panels.publish(connection, current, general_touched, version)
         for mode, dirty in batch["panel_scopes"].items():
             if mode is not None:
@@ -1540,6 +1562,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 'batch_diagnostic_processed': batch_diagnostic_processed,
                 'batch_diagnostic_pending': batch_diagnostics.pending(connection, current),
                 'batch_diagnostic_due': batch_diagnostics.work_pending(connection, current, now()),
+                'archive_processed': archive_processed,
+                'archive_pending': archive_index.pending(connection, current),
                 "published": len(touched), "version": version}
 
 
@@ -1678,6 +1702,7 @@ def status_report(connection):
             "event_recovery": event_recovery.diagnostics(connection, tenant),
             'batch_recovery': batch_driver.diagnostics(connection, current),
             'batch_diagnostics': batch_diagnostics.diagnostics(connection, current),
+            'recovery_archives': archive_index.diagnostics(connection, current),
             'report_pagination': report_page_tokens.diagnostics(connection),
             "generation_rebuild": generation_rebuild.diagnostics(connection),
             "cost_quantities": cost_units.diagnostics(connection, current),
