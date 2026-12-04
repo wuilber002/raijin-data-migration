@@ -469,14 +469,13 @@ Questões restantes / próxima revisão:
   retomada. A política de branch acima prevalece sobre o objetivo histórico da
   tarefa interna que ainda menciona publicação em `main`.
 - Percentual é estimativa técnica do escopo inteiro, não razão de testes verdes
-  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 73%** do primeiro
+  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 75%** do primeiro
   plano; automação CSV/PAR ainda não iniciada. Sem prazo confiável, informar a
   incerteza explicitamente em vez de inventar um horário.
 - Conferir o tempo acumulado da tarefa interna durante a execução e ao retomar
-  contexto. Referência do último informe: `timeUsedSeconds=76383`, observado
-  em `2026-12-03T12:34:59Z`; próximo
-  checkpoint em aproximadamente `81783` segundos acumulados. Tempo restante
-  revisado comunicado: **12–24 horas de trabalho local, baixa confiança**,
+  contexto. Referência do último informe periódico: `timeUsedSeconds=123389`;
+  próximo checkpoint em aproximadamente `128789` segundos acumulados. Tempo restante
+  revisado comunicado: **20–35 horas de trabalho local, baixa confiança**,
   sem incluir espera por janela/aceite da VM. A comparação financeira entre
   gerações e os leitores ainda não migrados ampliaram a incerteza. Custos pais, séries,
   exportações grandes e relatórios concentram a incerteza. Revisão
@@ -3387,3 +3386,45 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   `/tmp/raijin-legacy-normalization-all-final.xml`; sobreposição, não somar.
   Não fecha leitor `wave-report`, outros consumidores, artefatos gerados ou F5.
   Schema 59, somente feature; main/VM/cloud inalterados, automação não iniciada.
+
+### Continuação F4 — comparação integral independente do relatório preservado
+
+- `console_archive_reference` verifica os originais admitidos contra os arquivos
+  fragmentados, todo o índice e o DTO limitado. Valores esperados usam stdlib e
+  caminhada estrutural independente, nunca o parser/fold do produtor como
+  oráculo. Inclui nós fora da prévia, EOF, tipos exatos, membros JSON repetidos,
+  arquivos byte a byte/hash/cadeia e Unicode nas fronteiras.
+- Executa e compara **todas as continuações reais**, inclusive caudas aninhadas
+  reveladas só por páginas seguintes. Confere valores/controles/progresso/EOF;
+  adulterar uma continuação não passa só porque a primeira página está correta.
+  Mantém páginas pequenas, profundidade limitada e candidato até 1 MB; originais
+  e escalar individual ainda exigem a admissão/margem de memória explícitas.
+- `compare-recovery-report --wave-id N --confirm` é administração, não GET nem
+  promoção. Compartilha admissão de bytes/janela e lock com conversão, participa
+  da manutenção, usa RR/READ ONLY e uma nova conexão para verificar a referência
+  depois. `read_originals` compartilhado mantém uma única leitura dos três
+  Texts após admissão; recusa não os lê nem compõe. Não varre inventário vivo.
+- Sem candidato fornecido: `PRIVATE_SERIALIZER`, não alegação de publicação.
+  Candidato fornecido: `PROVIDED_CANDIDATE`, sem substituí-lo pelo produtor.
+  Prova liga SHA-256 ao DTO destacado efetivamente comparado e stamp imutável;
+  mudanças de evidência/dono/guard/assinatura invalidam a prova. Diagnósticos
+  só contêm códigos fixos, nunca conteúdos históricos ou tokens/chaves.
+- `MATCH`/exit 0 não habilita nada; `MISMATCH` e `BUSY`/exit 3;
+  `ADMISSION_REQUIRED`/exit 2. Sempre `promoted=false`. Relatório corrente,
+  publicação/gate da família inteira, consumidores da auditoria F4, artefatos
+  gerados e F5 continuam abertos. Schema 59, somente feature; automação parada.
+- A rodada com rastreamento SQL administrativo confirmou leitura original
+  única e ausência de consultas a objects/queue/tasks/attempts:
+  **2 aprovados/22,05s**, `/tmp/raijin-reference-sql-trace-final.xml`.
+- Rodada integrada do comparador/comandos/DTO da recuperação real:
+  **80 aprovados, 1 ignorado/629,02s**,
+  `/tmp/raijin-archive-independent-reference-final.xml`. Corrida RR entre duas
+  conexões é coberta em PostgreSQL e ignorada no SQLite. Inclui adulterações
+  de prévias/arquivos/índices/continuações, Unicode e hash do candidato destacado.
+  Regressão da admissão compartilhada com o conversor: **83 aprovados,
+  6 ignorados/79,47s**, `/tmp/raijin-archive-shared-admission-regression.xml`.
+  Conjuntos se sobrepõem; não somar nem declarar regressão integral/F5.
+- Resumo de acompanhamento: **~75%**, baixa confiança; estimativa revisada
+  **20–35 horas técnicas + homologação**. A validação e integração completas
+  dos relatórios exigem mais trabalho que a previsão anterior. Não pronto
+  para atualização de produção.

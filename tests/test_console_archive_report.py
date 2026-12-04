@@ -133,6 +133,12 @@ def test_actual_recovery_report_keeps_full_legacy_dto_when_no_preview_is_needed(
     value=SimpleNamespace(engine=engine)
     finish(value,size=50)
     actual=compose(value)
+    from app import console_archive_reference as independent
+    with engine.connect()as connection:
+        originals=dict(connection.execute(select(*(main.WaveRecoverySnapshot.__table__.c[field]
+            for field in source.FIELDS)).where(main.WaveRecoverySnapshot.wave_id==wave.id)).mappings().one())
+        view=reads.View(connection,rm.state(connection),wave.id)
+        assert independent.compare(view,originals,actual,deadline=time.monotonic()+30)['matches']
     metadata=actual.pop('archive_pages');sample=actual.pop('object_sample')
     # Recovery metadata uses explicit UTC; compare the represented instant,
     # since the SQLite legacy serializer leaves its ISO string naive.

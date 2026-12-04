@@ -3420,8 +3420,9 @@ rotula essa ordem como ID. A interface identifica nomes longos/prévias e o
 download JSON inicial explicitamente como **não completo**. Download de uma
 página também é rotulado como parcial; não substitui o download integral de
 JSON/manifesto, tratado para a evidência original na unidade posterior abaixo.
-Também faltam a normalização legada admitida,
-publicação/comparação integral da família e demais consumidores/F5. Esta unidade
+Normalização legada admitida e comparação da evidência preservada são tratadas
+nas unidades posteriores abaixo. Ainda faltam publicação/comparação integral
+da família corrente e demais consumidores/F5. Esta unidade
 não fecha o relatório público nem autoriza atualização de produção.
 
 Validação do backend antes da extensão de comparação aninhada: **26 aprovados/
@@ -3543,7 +3544,7 @@ um produtor V1 defeituoso; preserva versões anteriores e não contorna protocol
 futuro/guard ausente/referência parcial. Não é reparo automático por acesso.
 
 O prazo padrão segue `--budget-seconds` (2s; orçamento Root continua <=30s).
-Somente a conversão explícita aceita uma janela diferente por
+Conversão e comparação históricas explícitas aceitam uma janela diferente por
 `--archive-budget-seconds` (.01..900s). Essa opção não é aceita em outros comandos
 nem aumenta o orçamento do consolidador. Guards verificam o prazo ao codificar
 partes e entre lotes; PostgreSQL usa timeout de statement ajustado ao tempo
@@ -3565,7 +3566,8 @@ sudo podman exec raijin-app env PYTHONPATH=/app \
 `inspect-recovery-archive` é somente leitura e não pede `--confirm`.
 `normalize-recovery-archive`/`rebuild-recovery-archive` exigem confirmação e ID
 exato; recusam `--all`, projeto/source/painel e demais opções de expansão.
-Somente esses dois writers aceitam `--max-archive-bytes` e a janela especial.
+Esses dois writers e `compare-recovery-report` aceitam `--max-archive-bytes`
+e a janela especial; os outros comandos não as aceitam.
 Para uma necessidade maior **previamente dimensionada/aprovada**, por exemplo,
 `--max-archive-bytes 67108864 --archive-budget-seconds 120` admite até 64 MiB e
 120s por unidade, não uma carga global. Não executar esse exemplo como ajuste
@@ -3613,3 +3615,77 @@ ampliada da captura/indexação/composição e geração: **123 aprovados, 2 ign
 Não é regressão integral de todas as famílias; não fecha
 F4/F5: relatório completo corrente/comparação/publicação, outros consumidores,
 artefatos de novas exportações, escala/UX integral e aceite operacional pendentes.
+
+### Comparação independente da evidência preservada (schema 59)
+
+`console_archive_reference` compara o relatório **preservado**, não o relatório
+corrente, com os três Texts originais de uma única wave admitida. Não é caminho
+de GET, fallback, produtor, reparador nem autorização de promoção. Não cadastra
+`wave-report` em `READERS`, não habilita flags, não altera processamento e não
+chama AWS/OCI. Comando ilustrativo, **não executado na VM**:
+
+```bash
+sudo podman exec raijin-app env PYTHONPATH=/app \
+  python3 scripts/console-read-models.py compare-recovery-report --wave-id 10 --confirm
+```
+
+Exige ID exato/confirmado, sem expansão de projeto/source/`--all`. A mesma
+admissão de entrada (padrão 16 MiB UTF-8, não RSS) e janela explícita da conversão
+se aplicam. A operação `console-report-reference` participa da manutenção e
+serializa com o conversor pelo mesmo advisory lock, sem bloquear o Root.
+Lê os três Texts uma única vez, somente depois da admissão; tamanho recusado
+não lê os corpos nem compõe o candidato. Originais/capturas e estado de domínio
+não são escritos. Não dimensionar automaticamente uma janela/entrada maior.
+
+A comparação não usa o parser incremental nem o `Preview` como oráculo dos
+valores. Percorre os originais com decodificação escalar da stdlib e verificação
+estrutural independente: posições, pais, ordem, tipos, tamanhos, todos os nós e
+EOF; inclui caudas invisíveis e membros JSON repetidos. Não materializa uma
+árvore JSON completa: retém páginas de até 50 nós, profundidade até 64 e prévia
+limitada; um escalar individual ainda pode ocupar memória proporcional ao seu
+tamanho dentro da admissão. Confere todos os fragmentos byte a byte, seus hashes
+e a cadeia dos três arquivos originais, não só igualdade semântica do JSON.
+
+Compara exatamente o DTO limitado, as substituições documentadas de
+status/recuperação, a amostra histórica e todos os controles assinados. Além da
+primeira página, **executa cada continuação real**, inclusive listas/textos
+aninhados que só aparecem nas páginas seguintes. Valores esperados vêm dos
+originais, não da recomposição do produtor. Verifica posições/progresso/EOF,
+metadados, cursores seguintes e arquivos completos oferecidos. Textos escapados
+e pares substitutos nas duas fronteiras são comparados sem cortar caracteres.
+Não acumula todo o histórico nem uma lista crescente de páginas anteriores.
+
+A prova usa uma transação de comparação repeatable-read/READ ONLY no PostgreSQL,
+com limites locais de statement/lock, seguida de nova conexão para conferir a
+identidade completa da evidência, dono, geração e controle de assinatura. Uma
+reconstrução/reparent/guard/chave alterada invalida o resultado. O hash SHA-256
+é do candidato JSON destacado e efetivamente comparado, não de um objeto mutável
+do chamador depois da comparação. Valores históricos/tokens/chaves não entram
+nos diagnósticos; só códigos estáveis e identidades de referência.
+
+Sem candidato explícito, a API interna compõe a prévia privada e retorna
+`mode=PRIVATE_SERIALIZER`: prova o serializador, **não uma publicação pública**.
+Com candidato explícito, retorna `PROVIDED_CANDIDATE` e nunca o substitui pelo
+produtor. Uma futura promoção terá de vincular hash/referência à publicação
+armazenada; este comando não realiza essa promoção, mesmo quando dá `MATCH`.
+Estados: `MATCH`/exit 0; `MISMATCH` ou `BUSY`/exit 3;
+`ADMISSION_REQUIRED`/exit 2. Todos retornam `promoted=false`; indisponibilidade
+ou evidência alterada nunca é convertida em sucesso. Exceções usam a sanitização
+administrativa existente. Não fecha o relatório corrente nem F4/F5.
+
+Provas locais, não somar os conjuntos sobrepostos:
+
+- Comparador completo, comandos e integração com a captura operacional real:
+  **80 aprovados, 1 ignorado/629,02s**,
+  `/tmp/raijin-archive-independent-reference-final.xml`. O ignorado é a corrida
+  entre conexões RR/fresca no SQLite; foi exercitada em PostgreSQL. Inclui
+  adulterações de valores/arquivos/índice/cursores e das continuações realmente
+  executadas, fronteiras Unicode e hashes de candidatos mutáveis.
+- Prova SQL administrativa final: **2 aprovados/22,05s**,
+  `/tmp/raijin-reference-sql-trace-final.xml`, leitura original única sem
+  objects/queue/tasks/attempts. O comparador de núcleo com entrada já admitida
+  não consulta os Texts originais.
+- Regressão do compartilhamento da admissão com o conversor:
+  **83 aprovados, 6 ignorados/79,47s**,
+  `/tmp/raijin-archive-shared-admission-regression.xml`. Provas de PostgreSQL
+  específicas não são atribuídas ao SQLite.

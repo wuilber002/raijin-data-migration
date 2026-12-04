@@ -9,6 +9,7 @@ from app import console_read_models as models
 from app import console_generation_rebuild as rebuild, console_generation_cleanup as cleanup
 from app import console_generation_cutover as cutover
 from app import console_archive_normalize as archive_normalize
+from app import console_archive_reference as archive_reference
 from app.main import engine
 
 
@@ -22,7 +23,8 @@ def main():
                                            "enable-cost-documents", "disable-cost-documents",
                                            'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors',
                                            'enable-batch-results', 'disable-batch-results',
-                                           'inspect-recovery-archive', 'normalize-recovery-archive', 'rebuild-recovery-archive'))
+                                           'inspect-recovery-archive', 'normalize-recovery-archive', 'rebuild-recovery-archive',
+                                           'compare-recovery-report'))
     parser.add_argument("--panel", choices=sorted(models.panels.READERS))
     parser.add_argument("--scope-id", type=int)
     parser.add_argument("--project-id", type=int)
@@ -38,7 +40,8 @@ def main():
     parser.add_argument("--all", action="store_true", dest="all_sources")
     options = parser.parse_args()
     archive_writers={'normalize-recovery-archive','rebuild-recovery-archive'}
-    archive_actions={'inspect-recovery-archive',*archive_writers}
+    archive_work={*archive_writers,'compare-recovery-report'}
+    archive_actions={'inspect-recovery-archive',*archive_work}
     if options.action in archive_actions:
         if options.wave_id is None or not 0<options.wave_id<2**63:
             parser.error('An exact positive --wave-id is required')
@@ -47,12 +50,12 @@ def main():
             parser.error('Archive input conversion uses only an explicit --wave-id, never a scope expansion')
     elif options.wave_id is not None:
         parser.error('--wave-id is only accepted for explicit archive inspection/conversion')
-    if options.max_archive_bytes is not None and (options.action not in archive_writers
+    if options.max_archive_bytes is not None and (options.action not in archive_work
             or not 1<=options.max_archive_bytes<=archive_normalize.MAX_BYTES):
-        parser.error('--max-archive-bytes is only accepted for normalization and must fit the physical archive limit')
-    if options.archive_budget_seconds is not None and (options.action not in archive_writers
+        parser.error('--max-archive-bytes is only accepted for explicit archive work and must fit the physical archive limit')
+    if options.archive_budget_seconds is not None and (options.action not in archive_work
             or not .01<=options.archive_budget_seconds<=archive_normalize.MAX_SECONDS):
-        parser.error('--archive-budget-seconds is only accepted for explicit normalization and must be .01..900')
+        parser.error('--archive-budget-seconds is only accepted for explicit archive work and must be .01..900')
     if options.action in {'enable-batch-results', 'disable-batch-results'} and (
             any(value is not None for value in (options.project_id, options.source_id, options.scope_id,
                 options.panel, options.execution_id, options.grace_seconds)) or options.all_sources):
@@ -150,11 +153,15 @@ def main():
                 max_bytes=options.max_archive_bytes if options.max_archive_bytes is not None else archive_normalize.DEFAULT_MAX_BYTES,
                 budget_seconds=options.archive_budget_seconds if options.archive_budget_seconds is not None else options.budget_seconds,
                 rebuild=options.action=='rebuild-recovery-archive')
+        elif options.action=='compare-recovery-report':
+            result=archive_reference.compare_saved(engine,options.wave_id,
+                max_bytes=options.max_archive_bytes if options.max_archive_bytes is not None else archive_normalize.DEFAULT_MAX_BYTES,
+                budget_seconds=options.archive_budget_seconds if options.archive_budget_seconds is not None else options.budget_seconds)
         else:
             with engine.connect() as connection:
                 result = models.status_report(connection)
         print(json.dumps(result, default=str))
-        if options.action in archive_writers and result.get('state')in{'ADMISSION_REQUIRED','BUSY'}:
+        if options.action in archive_work and result.get('state')in{'ADMISSION_REQUIRED','BUSY','MISMATCH'}:
             return 2 if result['state']=='ADMISSION_REQUIRED'else 3
         return 0
     except models.ProjectionUnavailable as error:

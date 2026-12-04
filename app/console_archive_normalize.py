@@ -110,6 +110,34 @@ def inspect_archive(engine,wave):
         return reference
 
 
+def read_originals(connection,wave,reference,*,max_bytes,check):
+    """Explicit admitted caller only. Returns None instead of reading over cap.
+
+    Writer holds the historical row; read-only reference holds an RR snapshot
+    and rechecks its proof after closing that snapshot. Never called by a GET.
+    """
+    _options(wave,max_bytes)
+    if not callable(check):raise ValueError('Original read requires a budget guard')
+    from app import main,console_read_models as rm
+    reference=_sizes(connection,wave,reference);check()
+    if reference['total_bytes']>max_bytes:return reference,None
+    table=main.WaveRecoverySnapshot.__table__
+    row=connection.execute(select(*(table.c[field]for field in source.FIELDS)).where(table.c.wave_id==wave)).mappings().one()
+    check()
+    if any(not isinstance(row[field],str)for field in source.FIELDS):
+        raise rm.ProjectionUnavailable('Conteúdo histórico incompatível; transação preservada.')
+    bodies=dict(row);actual={}
+    for field,body in bodies.items():
+        actual[field]=0
+        for start in range(0,len(body),source.PART_CHARS):
+            check();actual[field]+=len(body[start:start+source.PART_CHARS].encode('utf-8'))
+    check()
+    if actual!=reference['size_bytes']or sum(actual.values())>max_bytes:
+        raise rm.ProjectionUnavailable('Admissão histórica mudou; transação desfeita.')
+    _verify(connection,wave,reference)
+    return reference,bodies
+
+
 def normalize(engine,wave,*,max_bytes=DEFAULT_MAX_BYTES,budget_seconds=2.0,rebuild=False):
     """One explicitly admitted unit. No provider calls, automatic scheduling or DDL."""
     _options(wave,max_bytes,budget_seconds)
@@ -147,29 +175,9 @@ def normalize(engine,wave,*,max_bytes=DEFAULT_MAX_BYTES,budget_seconds=2.0,rebui
                 return dict(reference,changed=False)
             if reference['state']=='NORMALIZED':
                 reference=dict(wave_id=wave,source_id=reference['source_id'],state='LEGACY',stamp=reference['capture']['stamp'])
-            reference=_sizes(connection,wave,reference)
-            check()
-            if reference['total_bytes']>max_bytes:
+            reference,bodies=read_originals(connection,wave,reference,max_bytes=max_bytes,check=check)
+            if bodies is None:
                 return dict(reference,state='ADMISSION_REQUIRED',max_bytes=max_bytes,changed=False)
-            # Intentional one-time body read, ONLY after size/resource admission
-            # and the row lock. No JSON parsing/aggregation/offset rereads here.
-            row=connection.execute(select(*(table.c[field]for field in source.FIELDS)).where(table.c.wave_id==wave)).mappings().one()
-            check()
-            if any(not isinstance(row[field],str)for field in source.FIELDS):
-                raise rm.ProjectionUnavailable('Conteúdo histórico incompatível; transação preservada.')
-            bodies=dict(row)
-            # Encoding check has fixed part-sized buffers, not another whole
-            # encoded copy alongside the already-admitted Unicode strings.
-            actual={}
-            for field,body in bodies.items():
-                actual[field]=0
-                for start in range(0,len(body),source.PART_CHARS):
-                    check()
-                    actual[field]+=len(body[start:start+source.PART_CHARS].encode('utf-8'))
-            check()
-            if actual!=reference['size_bytes']or sum(actual.values())>max_bytes:
-                raise rm.ProjectionUnavailable('Admissão histórica mudou; transação desfeita.')
-            _verify(connection,wave,reference)
             source.record(connection,wave,bodies,rm.now(),check=check)
             check()
             captured=source.bundle(connection,wave)
