@@ -4819,3 +4819,67 @@ Permanecem congelamento dos insumos, indexação temporal/ordenação durável,
 classificação das lacunas, série/estatística completa, invalidações, migração,
 orçamento e retomada no Root real, referência administrativa, leitor/CLI/UX e
 F5. Schema continua 65 e os GETs de conclusão/série da source ainda são legados.
+
+### Geometria temporal aplicada por source — schema 66, privada
+
+`console_completion_geometry` mantém somente IDs, datas e bytes tipados de
+segmentos e decisões, na mesma transação da aplicação/compensação da ledger.
+O índice `(tenant, tipo, source, início, id)` permite seek cronológico limitado,
+inclusive correções, exclusões, reparent e empates. Não copia provider Texts,
+corpos de relatório ou credenciais. O vínculo numérico privado do segmento com
+a fila é capturado pelo mesmo lote Root; o DTO público dos registros não muda.
+
+Não foi ampliada `console_report_records`: ela exige uma wave, enquanto uma
+decisão `TransferDispatchBatch` pode ter `wave_id=NULL`. O índice independente
+preserva essas decisões da source sem fabricar wave #0 ou relatório inexistente.
+Essa alternativa substituiu, antes de commit, o protótipo de colunas adicionais
+na tabela dos relatórios.
+
+A leitura é exclusivamente interna ao Root admitido, com prazo, namespace e
+escopo conferidos. Requer cobertura inicial explícita por tipo/geração. O replay
+congela teto da ledger, enumera por PK em páginas de no máximo 1.000 e coloca os
+IDs na outbox normal, sem ler originais ou históricos Text. Cursor e enqueue
+compartilham a transação; o marcador bootstrap preexistente é preservado.
+EOF da enumeração não basta: o consumidor deve drenar os metadados admitidos
+antes de declarar cobertura. Depois disso, tráfego normal não reabre o replay
+nem bloqueia uma source por toda mudança de outra source; a futura publicação
+ainda precisará do seu próprio fence de revisão.
+
+Protocolo futuro não é sobrescrito, nem mesmo na exclusão. Metadados inválidos
+ou sem source não viram histórico vazio. Segmentos abertos e bytes zero são
+preservados: a recuperação de fim por duração/terminal da wave continua sendo
+responsabilidade do futuro produtor, não deste índice. Inteiros grandes não
+passam por float.
+
+A migração 66 cria duas tabelas vazias (`console_completion_geometry` e
+`console_completion_replays`), sem ativar captura, enumerar originais, executar
+replay no startup ou alterar a política Root. GC V20 acrescenta essas tabelas
+ao namespace; apenas checkpoints V19 conhecidos e em andamento são traduzidos,
+preservando PKs. DONE, protocolo/contrato futuro e posição inválida não são
+reinterpretados. A repetição da migração não reinicia cursores.
+
+Evidência local terminal (coletas sobrepostas, não somar):
+
+- Índice/Root/rollback/planos naturais: **24 aprovados, 1 ignorado/513,15s**,
+  `/tmp/raijin-completion-geometry-verified.xml`. Skip é EXPLAIN específico PG
+  na variante SQLite; a variante PostgreSQL executou com 20 mil linhas de
+  outra source, LIMIT, seek sem filtro descartado e menos de 40 buffers.
+- Complemento final do guard de replay/decisão sem wave/rollback do cursor/GC:
+  **6 aprovados/178,25s**, `/tmp/raijin-completion-geometry-extra.xml`.
+- Migração 66/65 e manifest: **5 aprovados/38,25s**,
+  `/tmp/raijin-completion-geometry-migration-verified.xml`.
+- Migrações completas, incluindo repetição e compatibilidade histórica:
+  **53 aprovados/240,65s**, `/tmp/raijin-completion-geometry-migrations-full.xml`.
+
+A primeira asserção SQL confundia o `OFFSET 0` emitido pelo dialeto SQLite
+para um LIMIT com paginação por deslocamento; corrigida para aceitar somente
+esse zero implícito. O primeiro teste da migração omitiu `inspect`; corrigido.
+As coletas antigas que falharam por essas duas causas não comprovam o estado
+final nem foram contabilizadas como regressões operacionais.
+
+Ainda não há configuração/CLI de ativação, replay acoplado ao loop, congelamento
+durável por relatório, classificação das lacunas ou DTO final/série da source.
+Não existe leitor público deste índice; os GETs correspondentes continuam
+legados. Provas de geração e invalidações do futuro produtor precisam incluir
+esses novos insumos antes de qualquer promoção. Não houve main/VM/cloud/F5,
+e a automação CSV continua não iniciada.

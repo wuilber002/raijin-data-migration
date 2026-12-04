@@ -287,6 +287,8 @@ def install(connection, *, entities=None):
     batch_validation.install(connection)
     report_page_tokens.install(connection)
     report_records.metadata.create_all(connection)
+    from app import console_completion_geometry
+    console_completion_geometry.metadata.create_all(connection)
     report_history_pages.install(connection)
     batch_diagnostics.install(connection)
     recovery_fragments.install(connection)
@@ -760,7 +762,8 @@ def _payloads(connection, work):
             columns = ",".join([pk] + [name for name in (
                 "source_id", "wave_id", "migration_project_id", "state", "status", "kind", "attempts",
                 "change_type", "reprocessed_object_id", "scheduled_restores", "detected_at", "started_at", "completed_at",
-                "bytes_transferred", "created_at", "available_at", "observed_at", "aggregate_mbps", "restore_submission_deadline_at"
+                "bytes_transferred", "created_at", "available_at", "observed_at", "aggregate_mbps", "restore_submission_deadline_at",
+                "queue_item_id"
                 ) if name in available and name != pk and name not in report_records.FIELDS.get(kind, ())])
             if kind in report_records.KINDS:
                 columns += ''.join(','+field for field in report_records.columns(kind, available))
@@ -1053,6 +1056,8 @@ def _flush(connection, current, batch):
         connection.execute(delete(ledger).where(ledger.c.tenant_id == tenant,
             entity_predicate(ledger, empty)))
     report_records.sync(connection, tenant, batch['ledger'])
+    from app import console_completion_geometry
+    console_completion_geometry.sync(connection, current, batch['ledger'])
     if batch["history"]:
         previous = dict(connection.execute(select(history.c.source_id, history.c.last_transfer_unix).where(
             history.c.tenant_id == tenant, history.c.source_id.in_(batch["history"]))).all())

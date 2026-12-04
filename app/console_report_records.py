@@ -109,8 +109,12 @@ def encode(kind, row):
     # The ordinary applied ledger retains a digest, not a second body copy.
     # Existing strict timeline/Batch ledger readers keep their small packets.
     raw = json.dumps(record, sort_keys=True, separators=(',', ':'), allow_nan=False)
-    return dict(report_record_version=VERSION, report_record=record,
+    result = dict(report_record_version=VERSION, report_record=record,
         report_record_digest=hashlib.sha256(raw.encode()).hexdigest())
+    if kind == 'transfer_lane_segments' and 'queue_item_id' in row:
+        queue_id = row['queue_item_id']
+        result['report_queue_item_id'] = queue_id if type(queue_id) is int and 0 < queue_id < 2**63 else None
+    return result
 
 
 def ledger_payload(payload):

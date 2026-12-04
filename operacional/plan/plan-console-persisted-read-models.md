@@ -4214,3 +4214,36 @@ Próxima integração obrigatória, sem atalhos no cutover:
   implementação somente na feature, sem VM/cloud. Ainda faltam congelar/indexar
   insumos, classificar lacunas, série e DTO completos, integração Root limitada,
   invalidações e provas de geração, leitor/administração/UX e aceite operacional.
+
+### Continuação F4 — índice temporal aplicado por source, schema 66
+
+- Novo índice privado numérico/temporal atualizado junto à ledger pelo Root.
+  Paginação por source/início/ID preserva empates, bytes zero, finais abertos,
+  correções, exclusões e reparent. Nenhum corpo/Text/credencial é duplicado.
+- Decisões sem wave são válidas na source. Foi descartado o protótipo que
+  adicionava colunas a registros wave-only: a tabela própria aceita wave NULL,
+  sem usar wave #0 ou eliminar decisões relevantes da estatística final.
+- Replay explícito tem teto finito, cursor durável, enqueue atômico e preserva
+  bootstrap/protocolos futuros. Só após enumeração e consumo dos IDs conhecidos
+  a leitura interna fica disponível. Não existe replay por GET ou startup;
+  ainda falta conectar configuração e orçamento ao loop do futuro produtor.
+- Migração 66 cria armazenamento vazio e GC V20. Checkpoints V19 conhecidos
+  em andamento mudam de contrato/posição preservando cursor; DONE, futuro e
+  inválido não são reinterpretados. Nenhuma flag é habilitada.
+- Evidência terminal local: índice/Root **24 aprovados, 1 ignorado/513,15s**,
+  `/tmp/raijin-completion-geometry-verified.xml`; complemento final de guard,
+  source-only, rollback e GC **6 aprovados/178,25s**,
+  `/tmp/raijin-completion-geometry-extra.xml`; migração 66/65/manifest
+  **5 aprovados/38,25s**, `/tmp/raijin-completion-geometry-migration-verified.xml`.
+  Coletas sobrepostas, não somar. O skip é plano PG na variante SQLite; o
+  PostgreSQL executou o seek natural com 20 mil registros de outra source.
+- Proveniência: corrigidos o teste que proibia até OFFSET 0 implícito SQLite
+  e o import inspect ausente no novo teste de migração. Não são bugs reportados
+  em produção. Regressões completas de migração/registros/GC ainda em execução.
+- Migrações completas encerradas: **53 aprovados/240,65s**,
+  `/tmp/raijin-completion-geometry-migrations-full.xml`. Registros/GC ainda em
+  execução; não atribuir resultado terminal a esse processo antecipadamente.
+- Continuam pendentes congelamento/fences, fallback dos finais abertos,
+  classificação de lacunas, série e documento final completos, provas de
+  geração, integração/CLI/leitor/UX e F5. Implementação só na feature, sem
+  VM/cloud; não é conclusão do relatório da source nem início da automação CSV.
