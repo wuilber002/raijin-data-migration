@@ -13,6 +13,7 @@ def page():
     playwright = pytest.importorskip('playwright.sync_api')
     source = Path('app/static/index.html').read_text()
     base = next(line for line in source.splitlines() if line.startswith('async function report(id)'))
+    closing = next(line for line in source.splitlines() if line.startswith('function closeWaveReportModal('))
     summary = next(line for line in source.splitlines() if line.startswith('const reportBeforeOperationalSummary=report;'))
     failure_start = source.index('  // Failure evidence is deliberately loaded from the durable wave report,')
     failure = source[failure_start:source.index('</script>', failure_start)]
@@ -26,6 +27,7 @@ def page():
           window.escape=v=>String(v).replaceAll('<','&lt;');window.fmt=String;window.bytes=String;
           window.duration=String;window.raijinLocale=()=> 'pt-BR';window.calls=[];window.sections=[];
           window.openModal=selector=>$(selector).classList.remove('hidden');
+          window.closeModal=selector=>$(selector).classList.add('hidden');
           for(const name of ['renderWaveReportSummary','renderRestoreDiagnosis','renderWaveTimeline',
               'renderWaveReportOverall','renderRestoreRequirement'])window[name]=d=>sections.push({name,data:d});
           window.payload={wave_id:64,status:'RESTORING',objects:2402,bytes:2**40,
@@ -36,7 +38,7 @@ def page():
           window.api=async path=>{calls.push(path);return path.endsWith('/report')?payload:
             {items:[{key:'object-one',size_bytes:1,state:'RESTORE_REQUESTED'}]}};
         }''')
-        page.add_script_tag(content=base+'\n'+summary+'\n'+failure)
+        page.add_script_tag(content=base+'\n'+closing+'\n'+summary+'\n'+failure)
         yield page
         browser.close()
 
@@ -55,6 +57,35 @@ def test_one_report_response_is_shared_by_summary_diagnosis_timeline_and_failure
     assert page.evaluate('calls.filter(path=>path.endsWith("/report")).length') == 2
     assert page.locator('.transfer-failure-evidence').count() == 0
     assert 'RESTORED' in page.locator('#wave-report-content').inner_text()
+
+
+def test_late_report_cannot_replace_a_newer_wave_or_render_its_wrapped_sections(page):
+    page.evaluate('''() => {
+      window.pending={};api=(path,options)=>new Promise(resolve=>pending[path]={resolve,signal:options.signal});
+      window.first=report(64);window.second=report(65);
+    }''')
+    assert page.evaluate("pending['/api/waves/64/report'].signal.aborted")
+    page.evaluate('''async () => {
+      pending['/api/waves/65/report'].resolve({...payload,wave_id:65});
+      pending['/api/waves/65/objects?limit=20'].resolve({items:[]});await second;
+      pending['/api/waves/64/report'].resolve(payload);
+      pending['/api/waves/64/objects?limit=20'].resolve({items:[]});window.obsolete=await first;
+    }''')
+    assert page.evaluate('obsolete===null && sections.length===5 && sections.every(item=>item.data.wave_id===65)')
+    assert page.locator('#wave-report-title').inner_text() == 'Relatório da onda #65'
+    assert page.locator('.transfer-failure-evidence').count() == 1
+
+
+def test_closing_modal_aborts_report_and_its_late_response_does_not_reopen_it(page):
+    page.evaluate('''async () => {await report(64)}''')
+    page.evaluate('''() => {
+      window.resolvers=[];api=(path,options)=>new Promise(resolve=>{resolvers.push(()=>resolve(path.endsWith('/report')?payload:{items:[]}));window.readSignal=options.signal});
+      window.reading=report(64);closeWaveReportModal();
+    }''')
+    assert page.evaluate('readSignal.aborted')
+    page.evaluate('''async () => {resolvers.forEach(resolve=>resolve());window.closedResult=await reading}''')
+    assert page.evaluate('closedResult===null && sections.length===5')
+    assert 'hidden' in page.locator('#wave-report-modal').get_attribute('class')
 
 
 def test_a_report_failure_is_not_retried_by_each_render_wrapper(page):

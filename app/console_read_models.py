@@ -63,6 +63,7 @@ from app import console_batch_activation as batch_activation
 from app import console_report_timeline as report_timeline
 from app import console_report_page_tokens as report_page_tokens
 from app import console_report_records as report_records
+from app import console_report_history_pages as report_history_pages
 
 
 LOCK_ID = 818001605
@@ -280,6 +281,7 @@ def install(connection, *, entities=None):
     batch_validation.install(connection)
     report_page_tokens.install(connection)
     report_records.metadata.create_all(connection)
+    report_history_pages.install(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
         "(id,tenant_id,capture_tenant_id,capture_enabled,baseline_complete,state,generation,version,updated_at,consecutive_failures) "

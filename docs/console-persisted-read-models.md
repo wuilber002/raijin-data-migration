@@ -2902,3 +2902,66 @@ Rollback/DTO/replay atuais: **9 aprovados/194,09s** nos dois bancos,
 `/tmp/raijin-records-current-atomic-dto.xml`. Prévia de polling fora da página
 e Unicode astral máximo: **3 aprovados/9,99s**, SQLite/unidade,
 `/tmp/raijin-records-preview-final.xml`. Regressão maior ainda em execução.
+
+### Continuação HTTP/UX dos históricos e texto excedente (schema 56)
+
+Cursores dos históricos são assinados com domínio criptográfico próprio e
+fixam namespace/geração, wave, tipo, revisão da coleção e posição do keyset.
+Não são autorização. O GET `/api/waves/{wave}/report/history/{kind}` exige
+VIEWER normal, cohort/flag e publicação compatível. Lê só uma página derivada,
+sem documento completo, fold, consolidação ou consulta de histórico original.
+Alteração real de um registro gira a revisão da coleção no mesmo commit;
+movimento invalida dono antigo e novo e exclusão mantém tombstone. Replay
+idêntico, outra coleção e progresso global de cópia não invalidam o cursor.
+Conferência antes/depois fecha corridas. Alteração é 409; falta de tracking ou
+publicação é 503; token inválido é 400. Não há fallback pesado.
+
+`console_report_history_control` é controle global protegido, sem chave própria:
+reutiliza a chave privada existente com separação de domínio. Triggers derivados
+mantêm `console_report_history_epochs`; reparar lacuna gira somente a geração
+desse rastreador sem varrer histórico. Não reativa trigger desabilitado nem
+rebaixa protocolo futuro. Migração 56 só cria metadados/triggers vazios; GC V14
+remove epochs DEPOIS dos registros para não ressuscitar tombstones na limpeza.
+Contrato V13 congelado; tradução explícita conserva posições/cursor conhecidos.
+
+O GET `/api/waves/{wave}/report/text/{kind}/{id}/{field}` permite só os campos
+públicos allowlisted e seu dono atual. Usa PK e `substr` com no máximo 8192
+caracteres + 1 de lookahead, sem `length(full_text)`, ORM completo ou contagem.
+Retorna `CURRENT_OPERATIONAL_TEXT`/`CURRENT_CHUNK_ONLY` e observação temporal:
+cada trecho é atual, não uma promessa de exportação imutável da concatenação.
+A publicação do resumo é identificada separadamente. Campo/dono/publicação
+inválidos não expõem texto; ambos os endpoints usam os controles normais de auth.
+
+O modal mantém as seções ricas e acrescenta controles explícitos recolhidos,
+sem GET extra ao abrir. Guarda uma página atual/inicial por coleção e até vinte
+cursores de retorno, sem DOM/histórico crescente. Textos têm um trecho por vez
+e posições limitadas; tabelas têm seu próprio scroll horizontal, sem sobrepor
+controles. Download de página é local/limitado e o JSON inicial é identificado
+como páginas iniciais. Idiomas PT/EN. Trocar coleção/relatório ou fechar cancela
+e descarta respostas antigas; o carregador principal também impede que uma
+resposta atrasada de outra wave substitua o modal atual.
+
+Evidências SQLite/PostgreSQL: **43 aprovados, 1 ignorado/155,31s**,
+`/tmp/raijin-history-pages-and-reasons.xml`; texto **14 aprovados/12,87s**,
+`/tmp/raijin-report-text-chunks.xml`; código atual/HTTP autenticado/DTO
+**45 aprovados, 2 ignorados/204,63s**,
+`/tmp/raijin-history-text-current-dto.xml`. Suítes se sobrepõem.
+Migração/limpeza específica **6 aprovados/17,91s**,
+`/tmp/raijin-history-migrations-cleanup.xml`; seek natural READ ONLY sobre
+20 mil coleções **1 aprovado, 1 ignorado/6,63s**,
+`/tmp/raijin-history-epochs-scale.xml` (até uma linha, menos de vinte blocos).
+Migrações/GC SQLite **98 aprovados, 77 ignorados/59,86s**,
+`/tmp/raijin-schema56-migrations-gc.xml`.
+
+Chromium final: **25 aprovados/28,87s**,
+`/tmp/raijin-report-pagers-layout-final.xml`, com PT/EN, texto, downloads,
+respostas fora de ordem e tema real em 1460×960/390×844. Capturas locais
+`/tmp/raijin-history-pager-desktop.png` e `/tmp/raijin-history-pager-mobile.png`
+revisadas; controles externos cabem e tabelas largas rolam dentro do quadro.
+Isso não substitui a homologação do produto completo.
+
+O relatório ainda NÃO é registrado/promovido: faltam amostra de objetos sem
+COUNT, diagnóstico acessível por tentativa histórica, recuperação histórica
+limitada e publicação/invalidação/comparação integral (inclusive registros fora
+da primeira página). A existência de cursores e testes privados não prova F5.
+O desenvolvimento continua só na feature; main/VM/cloud não são alterados.

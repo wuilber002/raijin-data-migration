@@ -206,9 +206,11 @@ def test_long_task_history_does_not_change_global_failed_totals_or_polling(prepa
     assert len(actual['polling']['error']) == records.TEXT_LIMIT
     assert actual['history_pages']['tasks']['text_previews']['90']['error'] > records.TEXT_LIMIT
     cursor = actual['history_pages']['tasks']['next']
-    older = page(prepared, 'tasks', after=cursor)
+    from app import console_report_history_pages as pages
+    with prepared.connect() as connection:
+        older = pages.continuation(connection, rm.state(connection), 1, 'tasks', cursor)
     assert len(older['items']) == 14 and older['next'] is None
-    assert {item.id for item in older['items']} | {item['id'] for item in actual['tasks']} == {90, 91, *range(100, 162)}
+    assert {item['id'] for item in older['items']} | {item['id'] for item in actual['tasks']} == {90, 91, *range(100, 162)}
 
 
 def test_record_upgrade_replays_only_legacy_metadata_packets_through_root(report_model):
@@ -271,11 +273,11 @@ def test_schema55_installs_empty_derived_indexes_without_history_or_startup_rebu
     def capture(_c, _cu, sql, *_): statements.append(' '.join(sql.lower().split()))
     event.listen(report_model, 'before_cursor_execute', capture)
     try:
-        assert migrations.migrate(report_model, main.Base.metadata) == 55
+        assert migrations.migrate(report_model, main.Base.metadata) == migrations.PRODUCTION_SCHEMA_VERSION
         with report_model.begin() as connection:
             assert not records.ready(connection, rm.state(connection))
             connection.execute(update(facts.checkpoint).where(facts.checkpoint.c.entity_type == 'tasks').values(cursor_id=7))
-        assert migrations.migrate(report_model, main.Base.metadata) == 55
+        assert migrations.migrate(report_model, main.Base.metadata) == migrations.PRODUCTION_SCHEMA_VERSION
     finally: event.remove(report_model, 'before_cursor_execute', capture)
     with report_model.connect() as connection:
         for table in (rm.control, rm.ledger, rm.cells): assert list(connection.execute(select(table))) == preserved[table.name]

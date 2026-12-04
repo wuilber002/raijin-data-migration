@@ -193,6 +193,14 @@ def page(connection, current, wave_id, kind, *, after=None, limit=PAGE_SIZE, rec
         raise ValueError('Invalid report metadata page')
     if not ready(connection, current) or not rm.scopes.covers_reader(connection, 'wave', wave_id):
         raise rm.ProjectionUnavailable('Históricos do relatório aguardando consolidação completa.')
+    return _page_rows(connection, current, wave_id, kind, after=after, limit=limit, record_kind=record_kind)
+
+
+def _page_rows(connection, current, wave_id, kind, *, after=None, limit=PAGE_SIZE, record_kind=None):
+    """Pure persisted page; public callers must prove signed coverage first."""
+    if (kind not in FIELDS or type(wave_id) is not int or wave_id < 1 or type(limit) is not int
+            or not 1 <= limit <= MAX_PAGE or (record_kind is not None and kind != 'tasks')):
+        raise ValueError('Invalid report metadata page')
     query = select(records.c.entity_id, records.c.wave_id, records.c.order_at,
         func.substr(records.c.payload_json, 1, MAX_PACKET+1).label('body')).where(
             records.c.tenant_id == current['tenant_id'], records.c.entity_type == kind, records.c.wave_id == wave_id)

@@ -2878,3 +2878,60 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   **3 aprovados/9,99s**, `/tmp/raijin-records-preview-final.xml` (SQLite/unidade).
   Regressão maior de cabeçalho/históricos ainda em execução; não contabilizar
   resultado parcial como aprovação integral.
+- Essa regressão anterior de históricos/cabeçalho terminou: **54 aprovados,
+  1087,68s**, `/tmp/raijin-report-records-integrated.xml`, nos dois bancos.
+  É anterior ao protocolo de continuação da unidade seguinte, não sua aprovação.
+
+### Continuação F4/F3 — navegação coerente e texto limitado (schema 56)
+
+- Cursores assinados com domínio próprio fixam namespace/geração/wave/tipo e
+  revisão da coleção. Triggers sobre registros derivados invalidam apenas
+  coleções alteradas; movimentos notificam donos antigo/novo, exclusão mantém
+  tombstone, replay idêntico/progresso de cópia não quebram navegação. Fence
+  antes/depois rejeita misturas. Reparo invalida cursores anteriores à lacuna
+  sem enumerar dados; protocolo futuro/desativação manual não são revertidos.
+- GET de continuação exige VIEWER, cohort/flag/publicação compatível e assinatura;
+  lê só metadados pequenos e página derivada. Não chama Root/fold/compositor nem
+  lê JSON completo do relatório. 400 para token inválido, 409 para revisão
+  alterada, 503 sem publicação/tracking; sem fallback nem zeros inventados.
+- Texto excedente tem GET explícito por PK/dono/campo allowlisted, até 8192
+  caracteres + lookahead, sem comprimento/contagem global ou ORM inteiro.
+  Referência atual por trecho é explícita, separada da publicação; não promete
+  que vários trechos de um campo mutável constituam um artefato imutável.
+- Console mantém as seções existentes e oferece históricos recolhidos, página
+  atual/inicial, vinte retornos e download local da página. Nenhum GET de detalhe
+  extra ao abrir. JSON inicial é identificado como páginas iniciais; texto
+  tem um trecho por vez. Controles PT/EN, tabelas roláveis sem sobreposição.
+  Troca/fechamento aborta/descarta resposta; carregador principal agora também
+  impede sobrescrita por uma wave antiga que responda atrasada.
+- Migração 56 apenas metadados/triggers derivados. GC V14 limpa epochs após
+  registros, protege controle global e preserva V13/tradução explícita.
+- Backend SQLite/PostgreSQL: **43 aprovados, 1 ignorado/155,31s**,
+  `/tmp/raijin-history-pages-and-reasons.xml`; texto **14 aprovados/12,87s**,
+  `/tmp/raijin-report-text-chunks.xml`. Revalidação atual com HTTP VIEWER real,
+  cursores temporais e DTO: **45 aprovados, 2 ignorados/204,63s**,
+  `/tmp/raijin-history-text-current-dto.xml`. Não somar grupos sobrepostos.
+- Migração/GC específica nos dois bancos: **6 aprovados/17,91s**,
+  `/tmp/raijin-history-migrations-cleanup.xml`. Escala de revisão READ ONLY com
+  20 mil coleções: **1 aprovado, 1 ignorado/6,63s**,
+  `/tmp/raijin-history-epochs-scale.xml`; seek de PK até uma linha/<20 blocos.
+  Migrações/GC SQLite: **98 aprovados, 77 ignorados/59,86s**,
+  `/tmp/raijin-schema56-migrations-gc.xml` (ignorados condicionais sem PG).
+- Chromium inicial: **22 aprovados/29,21s**,
+  `/tmp/raijin-all-report-pagers-browser.xml`; com idioma **23/32,84s**,
+  `/tmp/raijin-all-report-pagers-locale-final.xml`. Ensaios se sobrepõem.
+  Um ensaio anterior foi interrompido (130) por asserções movidas indevidamente
+  para fixture de promessa pendente; corrigido no teste. Revisão de tema móvel
+  distinguiu tabela deliberadamente rolável de controles externos; estes devem
+  caber no modal, não forçar uma tabela técnica inteira a caber sem scroll.
+- Situação real: leitor público ainda não registrado. Próximos gates incluem
+  objetos/amostra sem COUNT, diagnóstico por tentativa histórica, recuperação
+  histórica, publicação/invalidação/comparação completa de metadados (não só
+  página inicial), demais leitores e F5. Automação não iniciada.
+- Resumo periódico comunicado neste ciclo: ~74%, baixa confiança; 16–32 horas
+  técnicas restantes + homologação. Não é prazo garantido nem aceite de release.
+- Chromium final de navegação/tema: **25 aprovados/28,87s**,
+  `/tmp/raijin-report-pagers-layout-final.xml`; capturas desktop 1460×960 e
+  mobile 390×844 em `/tmp/raijin-history-pager-{desktop,mobile}.png`, revisadas.
+  Não substitui UX/aceite F5 da ferramenta completa. Regressão congelada em
+  `17be0f4` continua ativa; essa cópia não recebe as edições desta unidade.
