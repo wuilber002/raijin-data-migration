@@ -473,8 +473,8 @@ Questões restantes / próxima revisão:
   plano; automação CSV/PAR ainda não iniciada. Sem prazo confiável, informar a
   incerteza explicitamente em vez de inventar um horário.
 - Conferir o tempo acumulado da tarefa interna durante a execução e ao retomar
-  contexto. Referência do último informe periódico: `timeUsedSeconds=134208`;
-  próximo checkpoint em aproximadamente `139608` segundos acumulados. Tempo restante
+  contexto. Referência do último informe periódico: `timeUsedSeconds=139741`;
+  próximo checkpoint em aproximadamente `145141` segundos acumulados. Tempo restante
   revisado comunicado: **20–35 horas de trabalho local, baixa confiança**,
   sem incluir espera por janela/aceite da VM. A comparação financeira entre
   gerações e os leitores ainda não migrados ampliaram a incerteza. Custos pais, séries,
@@ -3731,3 +3731,47 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   integração à validação entre gerações. Os demais F1/F3/F4/F5 seguem abertos;
   automação só depois do aceite do primeiro plano. Não elevar percentual nem
   declarar pronta a atualização por esta integração intermediária.
+
+### Continuação F4/F2 — referência independente completa do relatório corrente
+
+- `console_current_report_inputs` mede/admite bytes e quantidade de linhas antes
+  dos Texts originais; 16 MiB padrão, opção explícita até 1 GiB, margem por linha
+  e teto de tempo. Não carrega campos irrelevantes/credenciais de Wave/Source.
+  Referência executa o serializer legado sem projeção, com o relógio do pai,
+  em RR/read-only, sem usar vetores/compositor Root como resultado esperado.
+- Compara corpo inteiro, todas as páginas de metadata e seus campos, textos
+  completos, objetos da amostra por ID, razões Batch inclusive tentativas fora
+  da página inicial e todos os grupos/bytes canônicos das falhas. Prévia parcial
+  só pode ser subconjunto/prefixo verdadeiro com omissões explícitas. Tipos e
+  valores são estritos; UTC normaliza só timestamps, não mensagens livres.
+- Nova conexão final verifica recibo/revisão/inboxes atuais, não a mesma visão
+  RR antiga. Advisory lock limita concorrência, SQL/loops obedecem orçamento e
+  writes (inclusive CTE) são recusados. Token de manutenção liberado em erro.
+- CLI `compare-current-wave-report --wave-id N --confirm`, limites explícitos
+  de bytes/tempo, códigos distintos para ausência de admissão e não match. Nunca
+  amplia o cohort, consolida, promove ou escreve flags. Resultado não contém
+  evidência original nem detalhes de provedor. Sem novo schema/DDL/cloud.
+- Corrigida compatibilidade UTC naive/aware no cálculo legado de duração,
+  encontrada pelo teste de transferência ainda em curso; mesma fórmula e base
+  temporal, sem alterar política de transferência/restore.
+- Rodadas iniciais: núcleo **18/210,02s**
+  (`/tmp/raijin-current-reference-core.xml`), caudas completas/Batch **8/124,65s**
+  (`/tmp/raijin-current-reference-complete-tails.xml`), ambos bancos. Guardas/
+  relógio **20 aprovados, 1 ignorado/125,89s**
+  (`/tmp/raijin-current-reference-guards-clock.xml`), com concorrência MVCC
+  PG ignorada no SQLite. CLI/regressão **68/2,96s**
+  (`/tmp/raijin-current-reference-cli.xml`). Não somar conjuntos.
+- Suíte final **47 aprovados, 1 ignorado/527,99s**
+  (`/tmp/raijin-current-reference-final.xml`), ambos DBs; o ignorado SQLite é
+  concorrência MVCC executada no PG. Inclui produtor de fato publicando valor
+  errado com recibo válido, que não passa a referência original. Cobertura final
+  de metadados, razões Batch e reaprovação em dois chunks: **6/96,00s**
+  (`/tmp/raijin-current-reference-final-coverage.xml`), ambos DBs.
+- Regressão legada/duração: **28 aprovados, 24 ignorados/223,52s**
+  (`/tmp/raijin-current-reference-legacy-regression.xml`), SQLite sem URL PG;
+  não extrapolar seus ignorados para PostgreSQL. Duração e comparador nos dois
+  bancos comprovados nas rodadas acima. Provas locais não são aceite F5.
+- Próxima unidade continua obrigatória: gate completo corrente/preservado,
+  registro da família/promoção/demotion, integração à validação entre gerações,
+  demais consumidores e F5. Sem main/VM/automação. Resumo periódico comunicado
+  em `139741s`: **~75%**, **20–35 horas técnicas + homologação**, baixa confiança.

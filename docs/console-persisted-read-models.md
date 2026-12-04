@@ -4246,3 +4246,101 @@ Provas locais desta continuação (conjuntos sobrepostos):
   Ignorados exigem trigger admission e prova de storage/buffers PostgreSQL no backend SQLite;
   não são falhas nem prova desses casos no SQLite. A rodada de revisão exata
   acima cobre o ajuste posterior de `published_version`. Não somar conjuntos.
+
+### Comparação original completa do relatório corrente (administração explícita)
+
+`console_wave_report_reference.compare_current` compara o pai realmente
+publicado com `_calculate_wave_report` executado **sem contexto de projeção**,
+sobre os originais, na transação de referência `REPEATABLE READ`. O relógio é o
+instante persistido do pai: `utcnow()` já respeita o contexto administrativo de
+referência. Não chama o Root para preparar/corrigir dados e não usa vetores,
+compositor privado ou codec de prévia como resultado esperado.
+
+`console_current_report_inputs` admite os dados **antes** de carregar Texts:
+até 16 MiB por padrão, limite administrativo explícito de 1 GiB, mais orçamento
+de tempo (2 segundos por padrão, opção explícita até 900 segundos). A medida
+conta bytes UTF-8 e uma margem fixa de 2.048 bytes por linha para metadados,
+incluindo todas as tasks/attempts/segmentos/batches, resultados Batch e chaves
+associadas, os mil FAILED selecionados, amostra de objetos e cardinalidade de
+estados. É limite de entrada, **não reserva nem previsão exata de RSS**: JSON,
+escapes e objetos Python têm amplificação. Aumentar a admissão exige avaliar
+memória e janela; tamanho TB/PB do bucket não é memória carregada pela referência.
+Campos irrelevantes da Wave/Source, configurações de conexão e credenciais não
+são carregados por relacionamentos ORM. Contagens numéricas sobre o inventário
+ficam apenas nesta ação administrativa admitida, nunca no GET ou no Root.
+
+`console_current_report_reference` confere o contrato inteiro:
+
+- Corpo, cabeçalho, timeline, totais, estados e diagnósticos comparados com o
+  serializer original. A política inicial é declarada independentemente:
+  10/2/10/10 registros, textos de 512 caracteres, duas razões e cinco falhas.
+  Só campos tipados como timestamp admitem normalização UTC; erros, chaves e
+  mensagens continuam literais. Booleano não equivale a inteiro.
+- Todos os históricos por paginação real e todos os campos da metadata de
+  cada registro, inclusive após a janela inicial. Cursores e comprimentos são
+  conferidos contra a posição/quantidade original. Textos grandes são comparados
+  por todos os chunks, não apenas pela prévia. A amostra de vinte objetos por
+  ID é conferida independentemente do endpoint antigo ordenado por chave.
+- Todos os motivos de todas as tentativas com completion report, inclusive
+  tentativas históricas fora das duas visíveis inicialmente. O fold operacional
+  sobre resultados originais é a referência; páginas persistidas são o sujeito
+  comparado, não seu próprio oráculo.
+- `console_current_failure_reference` verifica todos os grupos da amostra,
+  contagens/IDs, assinatura e **todos os bytes** da evidência canônica contra
+  o JSON completo original, incluindo campos desconhecidos/caudas grandes.
+  Preview parcial precisa ser prefixo/subconjunto verdadeiro com omissões
+  explícitas; preview completo precisa ser literal. Não agrupa por prévia.
+
+A conexão PostgreSQL é read-only, sem paralelismo e com lock timeout de 250ms;
+o statement timeout restante é atualizado antes de cada consulta. No SQLite,
+allowlist somente leitura recusa inclusive `WITH ... UPDATE`. Guardas de prazo
+também cercam loops de CPU/páginas/partes. Um advisory lock não bloqueante limita
+referências concorrentes; `BUSY` não carrega os originais. Admissão participa do
+protocolo de manutenção e libera seu token também em erro. Nada submete cloud.
+
+Após fechar a transação RR, uma conexão nova verifica recibo, revisão publicada
+e inboxes atuais da source, incluindo metadata de proprietário desconhecido.
+Uma alteração concorrente não pode ser aprovada por reler o mesmo snapshot
+antigo. O resultado contém códigos estáveis, contagens de históricos/páginas/
+arquivos/chunks, bytes admitidos e hash do pai sem o envelope variável de saúde;
+não inclui erros originais, chaves S3 ou detalhes de provedor.
+
+```text
+python3 scripts/console-read-models.py compare-current-wave-report --wave-id 64 --confirm --max-report-bytes 16777216 --report-budget-seconds 30
+```
+
+`MATCH` retorna sucesso; `MISMATCH`/`BUSY` retornam código não zero e admissão
+insuficiente retorna `ADMISSION_REQUIRED`, sem truncamento ou aprovação parcial.
+O comando exige uma wave exata, não aceita projeto/source/`--all`, não promove
+flags nem oferece modo de fornecer um candidato externo. A função interna tem
+`PROVIDED_CANDIDATE` para diagnóstico/testes; esse modo **não é prova de promoção**.
+`PUBLISHED_PARENT` identifica a comparação do corpo de fato publicado.
+
+O teste de transferência em andamento encontrou subtração entre datetime UTC
+naive/aware no serializer legado no SQLite. Normalizar ambos com `utc_timestamp`
+antes da diferença corrige a compatibilidade sem mudar a fórmula/relógio ou a
+política operacional. Nenhum novo schema, migração, writer de fundo ou fallback.
+
+**Gate ainda pendente:** comparação individual não registra/promove `wave-report`.
+Falta integrar a prova dos dois tipos ao gate administrativo atômico, demotion,
+validação entre gerações e rollout. F1/F3/F4 restantes e F5 continuam abertos.
+
+Provas locais da comparação corrente (conjuntos sobrepostos):
+
+- Rodada final completa: **47 aprovados, 1 ignorado/527,99s**,
+  `/tmp/raijin-current-reference-final.xml`, SQLite e PostgreSQL. Inclui contador
+  realmente publicado incorreto com recibo válido, escrita simples/CTE recusada,
+  liberação do token, alterações concorrentes após RR, admissão prévia, campos
+  literais e duração em andamento. Ignorado SQLite exige o writer MVCC PG;
+  esse caso foi executado no PostgreSQL.
+- Após reforçar os metadados de chunks/razões: **6 aprovados/96,00s**,
+  `/tmp/raijin-current-reference-final-coverage.xml`, ambos os bancos. Repete
+  históricos/Batch e inclui motivo de reaprovação com 9.000 emojis em dois
+  chunks, além de todas as caudas de evidência.
+- CLI nova e compatibilidade de administração existente: **68 aprovados/2,96s**,
+  `/tmp/raijin-current-reference-cli.xml`.
+- Contratos legados de relatório/duração em SQLite: **28 aprovados,
+  24 ignorados/223,52s**, `/tmp/raijin-current-reference-legacy-regression.xml`.
+  Essa rodada não recebeu URL PG; seus casos ignorados não são prova PostgreSQL.
+  A comparação e a duração em ambos os bancos estão nas rodadas acima. Nenhuma
+  rodada equivale à regressão integral da ferramenta, interferência ou aceite F5.

@@ -18172,7 +18172,7 @@ def _calculate_wave_report(wave_id: int, session: Session, *, _frame_policy=None
     # calendar for a migration.  Never compare physical object
     # timestamps with restore timestamps from the effective clock.
     transfer_elapsed_seconds = (header['summary']['transfer_elapsed_seconds'] if header is not None else
-        max(0, int(((transfer_completed_at or now) - transfer_started_at).total_seconds())) if transfer_started_at else None)
+        max(0, int((utc_timestamp(transfer_completed_at or now) - utc_timestamp(transfer_started_at)).total_seconds())) if transfer_started_at else None)
     failed_tasks = header['summary']['failed_tasks'] if header is not None else sum(1 for task in tasks if task.state == TaskState.FAILED)
     timing = header['restore_timing'] if header is not None else restore_timing(session, wave_id)
     if projection is not None:

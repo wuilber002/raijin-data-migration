@@ -11,6 +11,8 @@ from app import console_generation_cutover as cutover
 from app import console_archive_normalize as archive_normalize
 from app import console_archive_reference as archive_reference
 from app import console_failure_artifacts as failure_artifacts
+from app import console_wave_report_reference as wave_report_reference
+from app import console_current_report_inputs as wave_report_inputs
 from app.main import engine
 
 
@@ -26,6 +28,7 @@ def main():
                                            'enable-wave-reports', 'disable-wave-reports', 'rebuild-wave-reports',
                                            'enable-batch-results', 'disable-batch-results',
                                            'inspect-recovery-archive', 'normalize-recovery-archive', 'rebuild-recovery-archive',
+                                           'compare-current-wave-report',
                                            'compare-recovery-report', 'normalize-failure-evidence', 'rebuild-failure-evidence'))
     parser.add_argument("--panel", choices=sorted(models.panels.READERS))
     parser.add_argument("--scope-id", type=int)
@@ -37,6 +40,8 @@ def main():
     parser.add_argument('--failure-budget-seconds', type=float)
     parser.add_argument('--max-archive-bytes', type=int)
     parser.add_argument('--archive-budget-seconds', type=float)
+    parser.add_argument('--max-report-bytes', type=int)
+    parser.add_argument('--report-budget-seconds', type=float)
     parser.add_argument("--execution-id")
     parser.add_argument("--grace-seconds", type=int)
     parser.add_argument("--batch-size", type=int, default=200)
@@ -48,6 +53,7 @@ def main():
     archive_work={*archive_writers,'compare-recovery-report'}
     archive_actions={'inspect-recovery-archive',*archive_work}
     failure_actions={'normalize-failure-evidence','rebuild-failure-evidence'}
+    report_work={'compare-current-wave-report'}
     if options.action in failure_actions:
         if options.item_id is None or not 0<options.item_id<2**63:
             parser.error('An exact positive --item-id is required')
@@ -62,14 +68,20 @@ def main():
     if options.failure_budget_seconds is not None and (options.action not in failure_actions
             or not .01<=options.failure_budget_seconds<=archive_normalize.MAX_SECONDS):
         parser.error('--failure-budget-seconds is only accepted for explicit failure work and must be .01..900')
-    if options.action in archive_actions:
+    if options.action in archive_actions|report_work:
         if options.wave_id is None or not 0<options.wave_id<2**63:
             parser.error('An exact positive --wave-id is required')
         if any(value is not None for value in (options.project_id,options.source_id,options.scope_id,
                 options.panel,options.execution_id,options.grace_seconds))or options.all_sources:
-            parser.error('Archive input conversion uses only an explicit --wave-id, never a scope expansion')
+            parser.error('Report/archive administration uses only an explicit --wave-id, never a scope expansion')
     elif options.wave_id is not None:
-        parser.error('--wave-id is only accepted for explicit archive inspection/conversion')
+        parser.error('--wave-id is only accepted for explicit report/archive administration')
+    if options.max_report_bytes is not None and (options.action not in report_work
+            or not 1<=options.max_report_bytes<=wave_report_inputs.MAX_BYTES):
+        parser.error('--max-report-bytes is only accepted for explicit current report comparison within its resource limit')
+    if options.report_budget_seconds is not None and (options.action not in report_work
+            or not .01<=options.report_budget_seconds<=wave_report_inputs.MAX_SECONDS):
+        parser.error('--report-budget-seconds is only accepted for explicit current report comparison and must be .01..900')
     if options.max_archive_bytes is not None and (options.action not in archive_work
             or not 1<=options.max_archive_bytes<=archive_normalize.MAX_BYTES):
         parser.error('--max-archive-bytes is only accepted for explicit archive work and must fit the physical archive limit')
@@ -181,6 +193,10 @@ def main():
             result=archive_reference.compare_saved(engine,options.wave_id,
                 max_bytes=options.max_archive_bytes if options.max_archive_bytes is not None else archive_normalize.DEFAULT_MAX_BYTES,
                 budget_seconds=options.archive_budget_seconds if options.archive_budget_seconds is not None else options.budget_seconds)
+        elif options.action=='compare-current-wave-report':
+            result=wave_report_reference.compare_current(engine,options.wave_id,
+                max_bytes=options.max_report_bytes if options.max_report_bytes is not None else wave_report_inputs.DEFAULT_BYTES,
+                budget_seconds=options.report_budget_seconds if options.report_budget_seconds is not None else options.budget_seconds)
         elif options.action in failure_actions:
             result=failure_artifacts.normalize(engine,options.item_id,
                 max_bytes=options.max_failure_bytes if options.max_failure_bytes is not None else failure_artifacts.DEFAULT_MAX_BYTES,
@@ -190,7 +206,7 @@ def main():
             with engine.connect() as connection:
                 result = models.status_report(connection)
         print(json.dumps(result, default=str))
-        if options.action in archive_work|failure_actions and result.get('state')in{'ADMISSION_REQUIRED','BUSY','MISMATCH'}:
+        if options.action in archive_work|failure_actions|report_work and result.get('state')in{'ADMISSION_REQUIRED','BUSY','MISMATCH'}:
             return 2 if result['state']=='ADMISSION_REQUIRED'else 3
         return 0
     except models.ProjectionUnavailable as error:
