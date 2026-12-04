@@ -11,7 +11,7 @@ Não promover/mesclar em `main` nem atualizar VM sem nova autorização específ
 Os registros abaixo que citam commits históricos na `main` descrevem a situação
 anterior à separação; não são a política atual de publicação.
 
-**Rodada atual:** R01/D01 aprovada — último inventário completo e parcial separado; piloto em projeto pequeno concluído. F1 em andamento, sem janela de produção autorizada.
+**Rodada atual:** R01/D01 aprovada — último inventário completo e parcial separado; piloto em projeto pequeno concluído. F1–F4 em implementação e validação local; F5/aceite operacional pendente, sem janela de produção autorizada.
 
 **Abrangência confirmada em 02/12/2026:** aplicar à ferramenta inteira. O executivo
 é o primeiro consumidor, não o limite da entrega. Catálogos, fila rica, status,
@@ -4362,3 +4362,55 @@ Próxima integração obrigatória, sem atalhos no cutover:
   `.worktrees/test-env/completion-context-contract-final.xml`, incluindo insumos,
   resolvedor com wave NULL e união de janelas. Sobrepõe as coletas acima;
   regressão ampla do Root e coleta integral de GC V21 ainda em execução.
+
+### Continuação F4 — contexto no mesmo ponto e pertencimento completo, schema 69
+
+- Contexto privado inicia na mesma transação do frame numérico: congela source,
+  configuração e tetos dos seis tipos. Before-images preservam vínculos,
+  exclusões e inserções tardias, inclusive dependências estrangeiras solicitadas
+  antes do fechamento. Após o selo, uma dependência ausente não é buscada na
+  ledger atual. Cohort parcial não certifica ausência fora de sua cobertura.
+- A enumeração inicial pelos fatos temporais revelou omissão de objetos sem
+  timestamps. Corrigida com catálogo completo de pertencimento aplicado, sem
+  filtro de data, estado ou revisão. Não usar inventory.live (somente revisões
+  atuais) nem o índice da fila ativa como substitutos desse catálogo histórico.
+  Um índice inválido/futuro bloqueia a disponibilidade, não inventa zero.
+- Catálogo e aplicação normal compartilham a transação Root. Bootstrap frio e
+  candidato vazio recebem somente um certificado constante de namespace vazio;
+  a baseline ainda precisa terminar. Namespace existente exige
+  `prepare-completion-membership --confirm`; tetos finitos e páginas da ledger
+  aplicada são continuados pelo mesmo orçamento, com EOF pago e reserva para
+  batch-size 1. Não depende da inbox global ficar ociosa. Status não prepara.
+- Schema 69 cria cinco tabelas privadas vazias. GC V22 traduz somente o contrato
+  V21 conhecido em andamento, deslocando a cauda cinco posições; preserva DONE,
+  futuro e corrupção. Não altera contratos históricos, captura, flags ou rotas.
+- Evidência inicial terminal: contextos **22 aprovados/43,49s**,
+  `.worktrees/test-env/completion-contexts-complete-membership.xml`;
+  catálogo/Root **21 aprovados, 1 ignorado/109,54s**,
+  `.worktrees/test-env/completion-membership-and-root.xml`; migração focada
+  **5 aprovados/41,82s**, `.worktrees/test-env/completion-contexts-migration-final.xml`.
+  São coletas sobrepostas e anteriores aos últimos complementos de CLI/índice
+  preparado genérico; regressões finais estão em acompanhamento.
+- Resultados tardios do checkpoint anterior: Root/fatos **75 aprovados/737,94s**,
+  `.worktrees/test-env/completion-inputs-root-regression.xml`, e GC V21 integral
+  **164 aprovados/712,73s**, `.worktrees/test-env/completion-context-cleanup-v21-full.xml`.
+  A coleta inicial de migrações 69 (ainda com três tabelas, antes do catálogo)
+  encerrou com **59 aprovados/380,33s**, `.worktrees/test-env/completion-contexts-migrations.xml`.
+  Esses resultados não substituem os ensaios finais com as cinco tabelas V22.
+- Ainda não é o relatório completo: fechamento de dependências cruzadas,
+  estatística/restores/lacunas/série/textos integrais, produtor/publicação/provas,
+  retenção por contexto e integração dos leitores/UX/F5 continuam obrigatórios.
+  Nenhuma rota legada foi ocultada. A correção visual d3cce01 foi publicada
+  separadamente na main; nenhum read model foi enviado à main/VM/cloud.
+  Automação CSV permanece depois do gate F5.
+- Complementos terminais: CLI/Root/manutenção/orçamento de uma entidade e
+  captura de revisões antigas/sem datas **28 aprovados/256,15s**,
+  `.worktrees/test-env/completion-contexts-admin-root.xml`; guards finais de
+  cobertura/diagnóstico e plano genérico PG **15 aprovados, 1 ignorado/42,72s**,
+  `.worktrees/test-env/completion-contexts-final-guards.xml` (30 deselecionados).
+  O ignorado é a variante SQLite do EXPLAIN PG; o caso PostgreSQL passou.
+  Regressões integrais de Root/rebuild e schema69/GC22 seguem em execução.
+- Contratos/contextos/joins/pacotes encerrados: **124 aprovados, 1 ignorado/287,78s**,
+  `.worktrees/test-env/completion-contexts-contract-final.xml`. Sobrepõe ensaios
+  anteriores e precede os quatro casos adicionais de cobertura, cobertos pelo
+  complemento de guards acima. Não somar nem tratar isso como aceite do DTO/F5.

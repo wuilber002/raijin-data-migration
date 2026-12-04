@@ -35,6 +35,8 @@ FIELDS = {
     'runtime_settings': dict(max_throughput_mbps='count', continuous_transfer_min_marginal_gain_mbps='number?'),
     'transfer_lane_measurements': dict(source_id='id', observed_at='time', aggregate_mbps='number',
         active_workers='count'),
+    'transfer_lane_segments': dict(source_id='id', wave_id='id?', queue_item_id='id',
+        started_at='time', completed_at='time?', bytes_transferred='count'),
     'transfer_dispatch_batches': dict(source_id='id', wave_id='id?', started_at='time', worker_target='count',
         observed_lane_mbps='number?', observed_per_raiju_mbps='number?', host_capacity_factor='number?',
         marginal_gain_mbps='number?', completion_throttle_retry='bool', completion_marginal_gain='bool'),

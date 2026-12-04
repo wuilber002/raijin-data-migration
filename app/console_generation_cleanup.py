@@ -174,6 +174,12 @@ TAIL_V21, CANONICAL_PROTECTED_V21 = TAIL_V20, CANONICAL_PROTECTED_V20
 V21_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version':21, 'tables':NAMESPACE_TABLES_V21,
     'tail':TAIL_V21, 'protected':sorted(CANONICAL_PROTECTED_V21)}, sort_keys=True).encode()).hexdigest()
 TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V21, TAIL_V21, CANONICAL_PROTECTED_V21, V21_TABLE_CONTRACT
+NAMESPACE_TABLES_V22 = NAMESPACE_TABLES_V21+('console_completion_context_heads', 'console_completion_context_jobs',
+    'console_completion_context_rows', 'console_completion_membership', 'console_completion_membership_replays')
+TAIL_V22, CANONICAL_PROTECTED_V22 = TAIL_V21, CANONICAL_PROTECTED_V21
+V22_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version':22, 'tables':NAMESPACE_TABLES_V22,
+    'tail':TAIL_V22, 'protected':sorted(CANONICAL_PROTECTED_V22)}, sort_keys=True).encode()).hexdigest()
+TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V22, TAIL_V22, CANONICAL_PROTECTED_V22, V22_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -208,6 +214,8 @@ def _table(name):
     from app import console_read_models as rm
     from app import console_completion_geometry
     from app import console_completion_frames
+    from app import console_completion_contexts
+    from app import console_completion_membership
     if name not in TABLES:
         raise ValueError('Unknown projection cleanup table')
     for owner in (rm.metadata, rm.inventory.metadata, rm.facts.metadata, rm.scopes.metadata,
@@ -217,7 +225,8 @@ def _table(name):
                   rm.batch_recovery.metadata, rm.batch_reasons.metadata, rm.batch_validation.metadata,
                   rm.report_page_tokens.metadata, rm.report_records.metadata, rm.report_history_pages.metadata,
                   rm.batch_diagnostics.metadata, rm.archive_index.metadata, rm.failure_groups.metadata, rm.wave_report_frames.metadata,
-                  console_completion_geometry.metadata, console_completion_frames.metadata):
+                  console_completion_geometry.metadata, console_completion_frames.metadata, console_completion_contexts.metadata,
+                  console_completion_membership.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -465,6 +474,19 @@ def migrate_v20_checkpoints(connection):
         (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
         .values(table_contract=V21_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+3),
+                else_=checkpoints.c.table_index)))
+
+
+def migrate_v21_checkpoints(connection):
+    """Append context copies; preserve known namespace cursors and old tails."""
+    context.require_active()
+    old_count = len(NAMESPACE_TABLES_V21)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract == V21_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING', 'WORKING')), checkpoints.c.table_index >= 0,
+        checkpoints.c.table_index < old_count+len(TAIL_V21),
+        (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
+        .values(table_contract=V22_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+5),
                 else_=checkpoints.c.table_index)))
 
 

@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 68
+PRODUCTION_SCHEMA_VERSION = 69
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -79,6 +79,7 @@ MIGRATION_DESCRIPTIONS = {
     66: "Index source-owned completion geometry without report Texts and track its bounded replay",
     67: "Track exact finite replay receipts without waiting for unrelated transfer traffic",
     68: "Freeze source-owned temporal frames with bounded before-image capture and immutable time seeks",
+    69: "Freeze source completion scalar contexts and bounded point dependencies in the Root transaction",
 }
 
 
@@ -960,6 +961,17 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (68, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[68], 'checksum': migration_checksum(68, MIGRATION_DESCRIPTIONS[68])})
             revision = 68
+        if revision < 69:
+            from app.console_completion_contexts import metadata as completion_context_metadata
+            from app.console_completion_membership import metadata as completion_membership_metadata
+            from app.console_generation_cleanup import migrate_v21_checkpoints
+            completion_context_metadata.create_all(connection)
+            completion_membership_metadata.create_all(connection)
+            migrate_v21_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (69, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[69], 'checksum': migration_checksum(69, MIGRATION_DESCRIPTIONS[69])})
+            revision = 69
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

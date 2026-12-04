@@ -34,7 +34,7 @@ def test_fixed_packet_allowlist_has_no_credentials_or_unrelated_bodies(kind):
     assert set(packet['completion_input']) == set(inputs.FIELDS[kind])
     assert 'SECRET' not in json.dumps(packet)
     assert inputs.packet(kind, json.loads(json.dumps(packet))) == packet['completion_input']
-    assert inputs.encode('transfer_lane_segments', {}) == {}  # Geometry already owns these numeric fields.
+    assert inputs.encode('restore_attempts', {}) == {}  # Outside the completion context packet contract.
 
 
 def test_requested_and_available_are_independent_exact_utc_inputs_not_epoch_aliases():
@@ -154,6 +154,9 @@ def input_model(request):
             state='READY', size_bytes=2**60+3, available_at=AT, attempts=2))
         session.add(main.TransferLaneMeasurement(id=1, source_id=1, observed_at=AT,
             aggregate_mbps=1000.125, active_workers=7))
+        session.flush()
+        session.add(main.TransferLaneSegment(id=1, source_id=1, wave_id=1, queue_item_id=1,
+            started_at=AT, completed_at=None, bytes_transferred=0))
         session.add(main.TransferDispatchBatch(id=1, source_id=1, wave_id=None, started_at=AT,
             observed_lane_mbps=123.456, observed_per_raiju_mbps=61.728, host_capacity_factor=0,
             worker_target=2, autoscale_reason='ordinary dispatch', host_capacity_reason=None))

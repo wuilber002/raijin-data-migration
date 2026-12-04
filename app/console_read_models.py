@@ -292,6 +292,10 @@ def install(connection, *, entities=None):
     console_completion_geometry.install(connection)
     from app import console_completion_frames
     console_completion_frames.metadata.create_all(connection)
+    from app import console_completion_contexts
+    console_completion_contexts.metadata.create_all(connection)
+    from app import console_completion_membership
+    console_completion_membership.metadata.create_all(connection)
     report_history_pages.install(connection)
     batch_diagnostics.install(connection)
     recovery_fragments.install(connection)
@@ -489,6 +493,8 @@ def start_bootstrap(engine, *, project_id=None, source_id=None):
         facts.prepare(connection, current["tenant_id"], fresh=True)
         membership.prepare(connection, current["tenant_id"])
         transfer_evidence.prepare(connection, state(connection))
+        from app import console_completion_membership
+        console_completion_membership.prepare_empty(connection, state(connection))
         return state(connection)
 
 
@@ -1019,6 +1025,10 @@ def _apply(connection, current, entity_type, identity, payload, batch=None):
 
 def _flush(connection, current, batch):
     """Apply one delta per cell, not dozens of SQL writes per object."""
+    from app import console_completion_contexts
+    console_completion_contexts.observe(connection, current, batch['ledger'], batch.get('previous', {}))
+    from app import console_completion_membership
+    console_completion_membership.sync(connection, current, batch['ledger'])
     tenant = current["tenant_id"]
     threshold_key = ("global", 0, "auth-thresholds")
     if any(key[0] == "global" and key[1] == 0 and key[2].startswith("auth-attempt:") for key in batch["deltas"]):
@@ -1311,6 +1321,7 @@ def projection_transaction(engine):
 
 def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _started=None, _scheduled=False):
     from app import console_completion_geometry as completion_geometry
+    from app import console_completion_membership as completion_membership
     if not 1 <= batch_size <= 1000 or not 0 < budget_seconds <= 30:
         raise ValueError("Invalid projection budget")
     started = time.monotonic() if _started is None else _started
@@ -1349,8 +1360,9 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         archive_pending = archive_index.work_pending(connection, current, now())
         failure_pending = failure_groups.work_pending(connection, current, now())
         geometry_pending = completion_geometry.work_pending(connection, current)
+        completion_membership_pending = completion_membership.work_pending(connection, current)
         reserve = min(max(1, batch_size // 4), batch_size - 1) if (
-            batch_pending or archive_pending or failure_pending or geometry_pending or current["baseline_complete"] and (inventory.pending(connection, current["tenant_id"])
+            batch_pending or archive_pending or failure_pending or geometry_pending or completion_membership_pending or current["baseline_complete"] and (inventory.pending(connection, current["tenant_id"])
                                              or not facts.ready(connection, current["tenant_id"])
                                              or panels.pending(connection, current["tenant_id"])
                                              or not membership.ready(connection, current["tenant_id"])
@@ -1382,6 +1394,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         if batch_size == 1 and failure_pending and int(current['version']) % 32 == 16:
             reserve = 1
         if batch_size == 1 and geometry_pending and int(current['version']) % 64 == 32:
+            reserve = 1
+        if batch_size == 1 and completion_membership_pending and int(current['version']) % 128 == 64:
             reserve = 1
         selected = capture_namespace.fetch(connection, current, batch_size-reserve) if reserve < batch_size else []
         work = capture_namespace.compact(selected)
@@ -1440,8 +1454,14 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         archive_processed = 0
         failure_processed = 0
         geometry_processed = 0
+        completion_membership_processed = 0
         cost_attempted = False
         remaining = batch_size - processed
+        if (remaining > 0 and completion_membership_pending and int(current['version']) % 128 == 64
+                and time.monotonic()-started < budget_seconds):
+            completion_membership_processed = completion_membership.guarded_advance(connection, current, max(1, remaining//4))
+            inventory_processed += completion_membership_processed
+            remaining -= completion_membership_processed
         if (remaining > 0 and geometry_pending and int(current['version']) % 64 == 32
                 and time.monotonic()-started < budget_seconds):
             geometry_processed = completion_geometry.guarded_advance(connection, current, max(1, remaining//4))
@@ -1592,10 +1612,17 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             remaining -= geometry_processed
             if geometry_processed:
                 version = int(current['version'])+1
+        if (remaining > 0 and not completion_membership_processed and completion_membership_pending
+                and time.monotonic()-started < budget_seconds):
+            completion_membership_processed = completion_membership.guarded_advance(connection, current, remaining)
+            inventory_processed += completion_membership_processed
+            remaining -= completion_membership_processed
+            if completion_membership_processed:
+                version = int(current['version'])+1
         for scope, identity in sorted(touched):
             _publish(connection, current, scope, identity, version)
         _publish_projects(connection, current, general_touched, version,
-            force=bool(inventory_processed-cost_processed-cost_publication_processed-cost_parent_processed-report_vector_processed-batch_processed-batch_diagnostic_processed-archive_processed-failure_processed-geometry_processed))
+            force=bool(inventory_processed-cost_processed-cost_publication_processed-cost_parent_processed-report_vector_processed-batch_processed-batch_diagnostic_processed-archive_processed-failure_processed-geometry_processed-completion_membership_processed))
         panels.publish(connection, current, general_touched, version)
         for mode, dirty in batch["panel_scopes"].items():
             if mode is not None:
@@ -1641,6 +1668,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 'failure_group_due': failure_groups.work_pending(connection, current, now()),
                 'completion_geometry_processed': geometry_processed,
                 'completion_geometry_pending': completion_geometry.work_pending(connection, current),
+                'completion_membership_processed': completion_membership_processed,
+                'completion_membership_pending': completion_membership.work_pending(connection, current),
                 "published": len(touched), "version": version}
 
 
@@ -1742,6 +1771,7 @@ def projection_health(connection, current, oldest):
 def status_report(connection):
     """Bounded diagnostics, not an inventory COUNT or a request to rebuild."""
     from app import console_completion_geometry as completion_geometry
+    from app import console_completion_membership as completion_membership
     current = connection.execute(select(control).where(control.c.id == 1)).mappings().first()
     if not current:
         return {"state": "UNINITIALIZED", "availability": "PREPARING",
@@ -1785,6 +1815,7 @@ def status_report(connection):
             'failure_groups': failure_groups.diagnostics(connection, current),
             'wave_report_frames': wave_report_frames.diagnostics(connection, current),
             'completion_geometry': completion_geometry.diagnostics(connection, current),
+            'completion_membership': completion_membership.diagnostics(connection, current),
             'report_pagination': report_page_tokens.diagnostics(connection),
             "generation_rebuild": generation_rebuild.diagnostics(connection),
             "cost_quantities": cost_units.diagnostics(connection, current),

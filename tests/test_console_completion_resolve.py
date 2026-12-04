@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import timedelta
 
 import pytest
+from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from app import main, console_completion_inputs as inputs, console_completion_resolve as resolve
@@ -96,6 +97,7 @@ def test_malformed_or_unbounded_pages_are_rejected_without_partial_results(bad_p
 
 def test_page_join_plus_resumable_union_matches_the_full_original_source_report(input_model):
     with Session(input_model) as session:
+        session.execute(delete(main.TransferLaneSegment))
         for identity, start, end, size in ((1, 0, None, 0), (2, 1, 2, 100), (3, 3, 2, 0)):
             session.add(main.TransferLaneSegment(id=identity, source_id=1, wave_id=1, queue_item_id=1,
                 started_at=AT+timedelta(seconds=start), completed_at=AT+timedelta(seconds=end) if end is not None else None,

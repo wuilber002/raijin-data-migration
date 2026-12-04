@@ -5115,3 +5115,84 @@ independente por wave; estatística/ociosidade/série/DTO completos; textos
 históricos integrais da curva; prova de geração, leitor/UX e F5. Teste de join
 contra uma fixture estática não prova a cerca de concorrência desse futuro
 contexto. Não misturar esses insumos com contexto lido posteriormente ao frame.
+
+### Contextos no mesmo ponto e catálogo completo — schema 69, ainda privados
+
+`console_completion_contexts.begin` e o frame numérico iniciam no mesmo Root
+transaction/savepoint. Source e runtime_settings são congelados imediatamente;
+se faltarem ou forem incompatíveis, nem um head numérico órfão é deixado.
+Os seis tetos de IDs são finitos. O hook anterior à substituição da ledger
+preserva a primeira imagem antiga/ausência de cada ID até esses tetos, mesmo
+quando a geometria já selou e o contexto ainda congela dependências. Cada cópia
+contém apenas o pacote de insumos tipado, nunca metadados arbitrários de provider.
+
+O cursor de pertencimento não pode usar `console_read_facts`: esse índice omite
+deliberadamente objetos intocados sem datas. Tampouco pode usar inventory.live,
+que não inclui revisões antigas, ou posições da fila, que só cobrem itens ativos.
+O catálogo novo `console_completion_membership` cobre os seis tipos, todos os
+estados e revisões, e é atualizado na mesma transação Root de ledger/fatos.
+Tem seeks por `(tenant,tipo,source,id)` e `(tenant,tipo,wave,id)`, mais índice
+parcial para versões/owners inválidos. O predicado de protocolo é constante SQL
+para continuar usando esse índice em planos preparados genéricos PostgreSQL.
+
+Instalação/migração só criam cinco tabelas vazias: três de contexto e duas de
+catálogo/cobertura. Nenhum backfill/flag/captura/GET é iniciado. No bootstrap
+explicitamente autorizado e na criação do candidato, um namespace comprovadamente
+vazio recebe seis certificados vazios; a baseline continua obrigatória e o Root
+captura todas as entradas subsequentes. Namespace existente usa o comando explícito:
+
+```sh
+PYTHONPATH=/app python3 scripts/console-read-models.py prepare-completion-membership --confirm
+```
+
+Esse preparo não inicia frames nem promove leitores. Só congela tetos de seis
+intervalos da ledger aplicada; não varre tabelas de domínio. O Root os continua
+por cursor com páginas limitadas, sem aguardar outros produtores pararem. Até
+EOF paga uma unidade. Respeita admissão de manutenção, exclusão de reconstrução
+administrativa e o mesmo orçamento de entidades/prazo; batch-size 1 tem turno
+reservado. Cursor/indexação são atômicos. Checkpoints futuros, geração diferente
+e cursor inválido são preservados sem busy loop. Status lê seis chaves fixas e
+não prepara nada. Certificado de pertencimento não prova a versão de todos os
+pacotes: cada dependência selecionada ainda passa pela validação do contrato.
+
+Contexto enumera a união do catálogo aplicado com seus before-images antigos,
+pagando inclusive candidatos descartados por mudança de dono. Páginas do membro
+congelado usam índice parcial. Após `close`, uma chave nunca congelada é
+indisponibilidade, não consulta live. Ausência em cohort parcial não comprova
+ausência física estrangeira; tombstone só pode descartar candidato no próprio
+processo de enumeração. GC V22 inclui as cinco tabelas e desloca cinco posições
+da cauda V21 conhecida em andamento, sem reinterpretar DONE/protocolo futuro.
+
+Evidência inicial terminal: contextos **22 aprovados/43,49s**,
+`.worktrees/test-env/completion-contexts-complete-membership.xml`; catálogo/Root
+**21 aprovados, 1 ignorado/109,54s**, `.worktrees/test-env/completion-membership-and-root.xml`;
+migrações focadas **5 aprovados/41,82s**, `.worktrees/test-env/completion-contexts-migration-final.xml`.
+O skip é a variante SQLite do plano PostgreSQL. Essas coletas precedem os últimos
+complementos de CLI/plano genérico. Regressões finais estão em acompanhamento,
+não tratadas como aprovadas antecipadamente.
+
+Coletas anteriores encerradas: Root básico/PG/fatos/frame real **75 aprovados/737,94s**
+em `.worktrees/test-env/completion-inputs-root-regression.xml`, GC V21 integral
+**164 aprovados/712,73s** em `.worktrees/test-env/completion-context-cleanup-v21-full.xml`.
+Migração 69 inicial, ainda com três tabelas (antes do catálogo), terminou em
+**59 aprovados/380,33s** em `.worktrees/test-env/completion-contexts-migrations.xml`.
+Não são prova da configuração final com cinco tabelas/GC V22; coletas se sobrepõem.
+
+**Limite do selo:** cobre pertencimento da source e as dependências PK que seu
+dono pediu para congelar. Não certifica automaticamente fechamento de joins
+cruzados entre owners, todo o DTO, estatística/restores/idle, série last-positive,
+textos integrais, invalidações, retenção de contextos e gates de publicação.
+Essas etapas e os leitores finais/UX/F5 permanecem obrigatórios. Nenhuma rota
+foi substituída por um subconjunto silencioso, nem houve promoção à main/VM/cloud.
+
+Complementos terminais: CLI/Root/manutenção/orçamento de uma entidade, mantendo
+revisões antigas e objetos sem datas **28 aprovados/256,15s** em
+`.worktrees/test-env/completion-contexts-admin-root.xml`; guards finais de
+cobertura/diagnóstico e plano genérico PostgreSQL **15 aprovados, 1 ignorado/42,72s**
+em `.worktrees/test-env/completion-contexts-final-guards.xml` (30 deselecionados).
+O skip é a variante SQLite do EXPLAIN; PostgreSQL passou. Regressões integrais
+de Root/rebuild e schema69/GC22 ainda em execução, acompanhadas separadamente.
+Contratos/contextos/joins/pacotes: **124 aprovados, 1 ignorado/287,78s**,
+`.worktrees/test-env/completion-contexts-contract-final.xml`; os quatro casos
+adicionais de cobertura estão no complemento final de guards. Coletas
+sobrepostas, não somar. Não é aceite de relatório completo ou F5.

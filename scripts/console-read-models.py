@@ -26,7 +26,7 @@ def main():
                                            "enable-cost-documents", "disable-cost-documents",
                                            'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors',
                                            'enable-wave-reports', 'disable-wave-reports', 'rebuild-wave-reports',
-                                           'prepare-completion-geometry',
+                                           'prepare-completion-geometry', 'prepare-completion-membership',
                                            'enable-batch-results', 'disable-batch-results',
                                            'inspect-recovery-archive', 'normalize-recovery-archive', 'rebuild-recovery-archive',
                                            'compare-current-wave-report',
@@ -109,7 +109,8 @@ def main():
                 options.panel, options.execution_id, options.grace_seconds)) or options.all_sources):
         parser.error('Cost producer follows the existing capture cohort; scope options are not accepted')
     if options.action in {'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors',
-            'enable-wave-reports', 'disable-wave-reports', 'rebuild-wave-reports', 'prepare-completion-geometry'} and (
+            'enable-wave-reports', 'disable-wave-reports', 'rebuild-wave-reports', 'prepare-completion-geometry',
+            'prepare-completion-membership'} and (
             any(value is not None for value in (options.project_id, options.source_id, options.scope_id,
                 options.panel, options.execution_id, options.grace_seconds)) or options.all_sources):
         parser.error('Report producer follows the existing capture cohort; scope options are not accepted')
@@ -207,6 +208,9 @@ def main():
         elif options.action == 'prepare-completion-geometry':
             from app import console_completion_geometry
             result = console_completion_geometry.prepare(engine)
+        elif options.action == 'prepare-completion-membership':
+            from app import console_completion_membership
+            result = console_completion_membership.prepare(engine)
         elif options.action=='inspect-recovery-archive':
             result=archive_normalize.inspect_archive(engine,options.wave_id)
         elif options.action in archive_writers:
