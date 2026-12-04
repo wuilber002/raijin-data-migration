@@ -190,6 +190,32 @@ def preview(connection, doc):
         raise rm.ProjectionUnavailable('Prévia de falha incompatível; consulte a evidência completa.') from error
 
 
+def pinned_document(connection, artifact, identity, signature, *, wave_id, source_id):
+    """Immutable metadata after a caller has authorized its parent/sample.
+
+    Unlike document(), this must survive a newer failure or original deletion.
+    An artifact ID alone is deliberately insufficient to bind the evidence.
+    """
+    from app import console_read_models as rm
+    columns = [column for column in documents.c if column.name not in {'preview_json', 'stamp_json'}]
+    row = connection.execute(select(*columns, func.substr(documents.c.stamp_json, 1, 1025).label('stamp_json'))
+        .where(documents.c.artifact_id == artifact)).mappings().first()
+    try:
+        stamp = json.loads(row['stamp_json']) if row and isinstance(row['stamp_json'], str) and len(row['stamp_json']) <= 1024 else None
+        if (not _hex(artifact) or not _hex(signature, 64) or row is None or row['protocol'] != VERSION
+                or row['item_id'] != identity or row['signature'] != signature or not isinstance(stamp, dict)
+                or set(stamp) != {'v', 'item_id', 'source_id', 'wave_id', 'tracking', 'revision'}
+                or stamp['v'] != VERSION or stamp['item_id'] != identity or stamp['wave_id'] != wave_id
+                or stamp['source_id'] != source_id or not _hex(stamp['tracking']) or not _hex(stamp['revision'])
+                or any(type(row[field]) is not int or row[field] < 1 for field in ('chars', 'parts'))
+                or row['parts'] != (row['chars']+PART_CHARS-1)//PART_CHARS
+                or not _hex(row['checksum'], 64) or not _hex(row['preview_checksum'], 64)):
+            raise ValueError('Invalid pinned failure metadata')
+    except (ValueError, TypeError, KeyError, RecursionError) as error:
+        raise rm.ProjectionUnavailable('Evidência congelada incompatível; última versão preservada.') from error
+    return dict(row)
+
+
 def part(connection, doc, ordinal):
     from app import console_read_models as rm
     if type(ordinal) is not int or not 0 <= ordinal < doc['parts']: raise ValueError('Invalid failure part')
@@ -225,7 +251,7 @@ def _record(connection, identity, before, bodies, at, check):
     return dict(state='NORMALIZED', item_id=identity, artifact_id=artifact, changed=True, canonical_bytes=len(value['canonical']))
 
 
-def _normalize_item(connection, identity, *, max_bytes, check, rebuild=False, scope_guard=None):
+def _normalize_item(connection, identity, *, max_bytes, check, rebuild=False, scope_guard=None, skip_locked=False):
     from app import main, console_read_models as rm
     check()
     before = stamp(connection, identity)
@@ -244,8 +270,8 @@ def _normalize_item(connection, identity, *, max_bytes, check, rebuild=False, sc
     # The predicate cannot acquire a retained lock on a LEASED transfer even
     # when that state changes after the first metadata observation.
     if connection.scalar(select(table.c.id).where(table.c.id == identity, table.c.state == 'FAILED')
-            .with_for_update(read=True)) is None:
-        raise rm.ProjectionUnavailable('O item deixou de estar FAILED; nenhuma evidência substituída.')
+            .with_for_update(read=True, skip_locked=skip_locked)) is None:
+        raise rm.ProjectionUnavailable('Item FAILED alterado ou ocupado; nenhuma evidência substituída.')
     if stamp(connection, identity) != before: raise rm.ProjectionUnavailable('A revisão da falha mudou antes da leitura.')
     fields = ('priority_details_json', 'decision_reason')
     from sqlalchemy import LargeBinary
@@ -265,9 +291,9 @@ def _normalize_item(connection, identity, *, max_bytes, check, rebuild=False, sc
 
 
 def capture_small(connection, identity):
-    """Future Root caller only: fixed 64 KiB input, inherited TX/deadline.
+    """Root caller only: fixed 64 KiB input, inherited TX/deadline.
 
-    This module does not schedule work or enable the producer. Large input
+    This module does not schedule work or enable the report producer. Large input
     explicitly returns ADMISSION_REQUIRED instead of growing Root's budget.
     """
     from app import console_read_models as rm
@@ -282,14 +308,21 @@ def capture_small(connection, identity):
             text('SELECT pg_try_advisory_xact_lock(:key)'), dict(key=LOCK_ID)):
         return dict(state='BUSY', item_id=identity)
     return _normalize_item(connection, identity, max_bytes=65536, check=check,
-        scope_guard=lambda reference: rm.scopes.source_allowed(connection, reference['source_id']))
+        scope_guard=lambda reference: rm.scopes.source_allowed(connection, reference['source_id']), skip_locked=True)
 
 
-def diagnostics(connection):
+def diagnostics(connection, current=None):
     if not inspect(connection).has_table(control.name): return dict(installed=False, ready=False, automatic_normalization=False)
     row = connection.execute(select(control).where(control.c.id == 1)).mappings().first()
+    root_enabled = False
+    if current is not None:
+        from app import console_report_vectors
+        intent = console_report_vectors.head(connection, current['tenant_id'])
+        root_enabled = bool(intent and intent['enabled'] and current['capture_enabled']
+            and current['baseline_complete'] and current['state'] == 'SHADOW')
     return dict(installed=row is not None, ready=ready(connection), protocol=row['protocol'] if row else None,
-        tracking=row['tracking'] if row and _hex(row['tracking']) else None, automatic_normalization=False)
+        tracking=row['tracking'] if row and _hex(row['tracking']) else None,
+        automatic_normalization=root_enabled, root_capture_max_bytes=65536)
 
 
 def normalize(engine, identity, *, max_bytes=DEFAULT_MAX_BYTES, budget_seconds=2.0, rebuild=False):

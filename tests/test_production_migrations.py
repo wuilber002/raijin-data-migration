@@ -89,6 +89,40 @@ def test_release_manifest_declares_current_production_schema_revision():
 
 
 @pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_v61_installs_empty_failure_groups_without_capture_or_original_reads(backend, request):
+    from app import console_failure_groups as groups, console_read_models as models
+    from app import console_generation_cleanup as cleanup
+    engine = (create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite'
+        else request.getfixturevalue('pricing_postgres'))
+    migrate(engine, Base.metadata)
+    with engine.begin() as connection:
+        groups.metadata.drop_all(connection)
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=61'))
+        before = models.state(connection)
+        connection.execute(cleanup.checkpoints.insert().values(execution_id='f'*32, namespace='old-failure-test',
+            purpose='CANCEL', state='WORKING', table_index=len(cleanup.NAMESPACE_TABLES_V17)+1, cursor_json='[5]',
+            table_contract=cleanup.V17_TABLE_CONTRACT, not_before=datetime.now(timezone.utc),
+            created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc)))
+    statements = []
+    def record(_c, _cu, sql, *_a):
+        statements.append(' '.join(sql.lower().split()))
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    with engine.connect() as connection:
+        assert models.state(connection) == before
+        assert all(connection.execute(select(table).limit(1)).first() is None for table in groups.metadata.tables.values())
+        row = connection.execute(select(cleanup.checkpoints)).mappings().one()
+        assert row['table_contract'] == cleanup.V18_TABLE_CONTRACT
+        assert row['table_index'] == len(cleanup.NAMESPACE_TABLES_V18)+1 and row['cursor_json'] == '[5]'
+    assert not any(re.search(r'\b(?:from|join|update)\s+(?:objects|transfer_queue_items|waves|sources)\b', sql) for sql in statements)
+    assert 'wave-report' not in models.panels.READERS
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
 def test_v60_installs_only_empty_failure_storage_preserving_projection_and_domain_flags(backend, request):
     from app import console_failure_artifacts as artifacts, console_read_models as models
     engine = (create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite'
@@ -157,8 +191,8 @@ def test_v59_installs_empty_archive_storage_without_copying_legacy_texts(backend
         for table in (fragments.documents, fragments.fragments, fragments.heads, archive.nodes, archive.jobs, archive.heads):
             assert connection.execute(table.select().limit(1)).first() is None
         row = connection.execute(cleanup.checkpoints.select()).mappings().one()
-        assert row['table_contract'] == cleanup.V17_TABLE_CONTRACT
-        assert row['table_index'] == len(cleanup.NAMESPACE_TABLES_V17)
+        assert row['table_contract'] == cleanup.V18_TABLE_CONTRACT
+        assert row['table_index'] == len(cleanup.NAMESPACE_TABLES_V18)
     for statement in statements:
         if statement.startswith(('select ', 'update ', 'insert ', 'delete ')):
             assert not any(' from '+name+' ' in statement or statement.startswith('update '+name+' ')
@@ -709,8 +743,8 @@ def test_v49_installs_empty_batch_metadata_without_capture_or_domain_reads(backe
         for table in (*owners.metadata.tables.values(), reasons.groups):
             assert connection.execute(table.select().limit(1)).first() is None
         rows = {row['execution_id']:row for row in connection.execute(cleanup.checkpoints.select()).mappings()}
-        assert rows['batch-move']['table_contract'] == cleanup.V17_TABLE_CONTRACT
-        assert rows['batch-move']['table_index'] == len(cleanup.NAMESPACE_TABLES_V17)
+        assert rows['batch-move']['table_contract'] == cleanup.V18_TABLE_CONTRACT
+        assert rows['batch-move']['table_index'] == len(cleanup.NAMESPACE_TABLES_V18)
         assert rows['batch-move']['cursor_json'] == '[7]'
         assert rows['batch-done']['table_contract'] == rows['batch-unknown']['table_contract'] == cleanup.V9_TABLE_CONTRACT
         assert capture.RESULTS not in models.ENTITY_TABLES
@@ -769,7 +803,7 @@ def test_v50_adds_only_physical_capture_metadata_and_orphan_cursors_without_acti
             for row in connection.execute(owners.bootstrap.select()))
         assert connection.execute(activation.control.select()).first() is None
         assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<50 ORDER BY version'))) == history
-        assert cleanup.TABLE_CONTRACT == contract == cleanup.V17_TABLE_CONTRACT
+        assert cleanup.TABLE_CONTRACT == contract == cleanup.V18_TABLE_CONTRACT
     # Latest upgrade also runs v51, whose only Batch write requests a replay
     # through these small checkpoints. It must not activate capture or touch
     # applied data/history; a repeated migrate must not issue it again.

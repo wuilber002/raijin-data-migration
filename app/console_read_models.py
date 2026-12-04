@@ -68,6 +68,7 @@ from app import console_batch_diagnostics as batch_diagnostics
 from app import console_recovery_fragments as recovery_fragments
 from app import console_archive_index as archive_index
 from app import console_failure_artifacts as failure_artifacts
+from app import console_failure_groups as failure_groups
 
 
 LOCK_ID = 818001605
@@ -289,6 +290,7 @@ def install(connection, *, entities=None):
     batch_diagnostics.install(connection)
     recovery_fragments.install(connection)
     failure_artifacts.install(connection)
+    failure_groups.metadata.create_all(connection)
     archive_index.metadata.create_all(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
@@ -774,6 +776,16 @@ def _payloads(connection, work):
         query = text(f"SELECT {columns} FROM {kind} WHERE {pk} IN :ids").bindparams(bindparam("ids", expanding=True))
         for row in connection.execute(query, {"ids": identities}).mappings():
             result[(kind, row[pk])] = _encode_payload(kind, row)
+    # Error-only updates must remain observable even when all numeric Queue
+    # fields are equal. Carry only the opaque metadata revision, never Texts.
+    failed = [identity for (kind, identity), payload in result.items()
+        if kind == 'transfer_queue_items' and payload.get('t') == 'FAILED']
+    if failed:
+        failure_epochs = dict(connection.execute(select(failure_artifacts.epochs.c.item_id,
+            failure_artifacts.epochs.c.revision).where(failure_artifacts.epochs.c.item_id.in_(failed))).all())
+        tracking = connection.scalar(select(failure_artifacts.control.c.tracking).where(failure_artifacts.control.c.id == 1))
+        for identity in failed:
+            result[('transfer_queue_items', identity)]['failure_revision'] = str(tracking)+':'+failure_epochs.get(identity, failure_artifacts.ZERO)
     # Resolve task/attempt ownership through a bounded PK lookup, not a history
     # join at every reader. Wave ownership itself remains domain metadata.
     wave_ids = {value["w"] for (kind, _identity), value in result.items() if value.get("w") is not None
@@ -1311,8 +1323,9 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         batch_pending = (batch_driver.work_pending(connection, current)
             or batch_diagnostics.work_pending(connection, current, now()))
         archive_pending = archive_index.work_pending(connection, current, now())
+        failure_pending = failure_groups.work_pending(connection, current, now())
         reserve = min(max(1, batch_size // 4), batch_size - 1) if (
-            batch_pending or archive_pending or current["baseline_complete"] and (inventory.pending(connection, current["tenant_id"])
+            batch_pending or archive_pending or failure_pending or current["baseline_complete"] and (inventory.pending(connection, current["tenant_id"])
                                              or not facts.ready(connection, current["tenant_id"])
                                              or panels.pending(connection, current["tenant_id"])
                                              or not membership.ready(connection, current["tenant_id"])
@@ -1341,6 +1354,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             reserve = 1
         if batch_size == 1 and archive_pending and int(current['version']) % 16 == 8:
             reserve = 1
+        if batch_size == 1 and failure_pending and int(current['version']) % 32 == 16:
+            reserve = 1
         selected = capture_namespace.fetch(connection, current, batch_size-reserve) if reserve < batch_size else []
         work = capture_namespace.compact(selected)
         payloads = _payloads(connection, work)
@@ -1367,6 +1382,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         cost_parents.observe(connection, current, batch['ledger'], previous, now())
         cost_publications.observe(connection, current, batch['ledger'], previous)
         facts.sync(connection, current["tenant_id"], batch["ledger"])
+        failure_groups.observe(connection, current, batch['ledger'], previous, now())
         head_touched = task_statistics.sync_heads(connection, current, batch["ledger"], previous)
         touched.update(head_touched)
         queue_index.sync(connection, current["tenant_id"], batch["ledger"], now())
@@ -1394,8 +1410,15 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         batch_processed = 0
         batch_diagnostic_processed = 0
         archive_processed = 0
+        failure_processed = 0
         cost_attempted = False
         remaining = batch_size - processed
+        if (remaining > 0 and failure_pending and (remaining > 1 or int(current['version']) % 32 == 16)
+                and time.monotonic()-started < budget_seconds):
+            failure_processed = failure_groups.guarded_advance(connection, current, now(), min(max(1, remaining//4), 512),
+                deadline=started+budget_seconds)
+            inventory_processed += failure_processed
+            remaining -= failure_processed
         if (remaining > 0 and archive_pending and int(current['version']) % 16 == 8
                 and time.monotonic()-started < budget_seconds):
             archive_processed = archive_index.guarded_advance(connection, current, now(), min(remaining, 512),
@@ -1515,6 +1538,13 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             inventory_processed += used
             remaining -= used
         version = int(current["version"]) + bool(processed or inventory_processed)
+        if (remaining > 0 and not failure_processed and failure_pending and time.monotonic()-started < budget_seconds):
+            failure_processed = failure_groups.guarded_advance(connection, current, now(), min(remaining, 512),
+                deadline=started+budget_seconds)
+            inventory_processed += failure_processed
+            remaining -= failure_processed
+            if failure_processed:
+                version = int(current['version'])+1
         if (remaining > 0 and not archive_processed and archive_pending and time.monotonic()-started < budget_seconds):
             archive_processed = archive_index.guarded_advance(connection, current, now(), min(remaining, 512),
                 deadline=started+budget_seconds)
@@ -1525,7 +1555,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         for scope, identity in sorted(touched):
             _publish(connection, current, scope, identity, version)
         _publish_projects(connection, current, general_touched, version,
-            force=bool(inventory_processed-cost_processed-cost_publication_processed-cost_parent_processed-report_vector_processed-batch_processed-batch_diagnostic_processed-archive_processed))
+            force=bool(inventory_processed-cost_processed-cost_publication_processed-cost_parent_processed-report_vector_processed-batch_processed-batch_diagnostic_processed-archive_processed-failure_processed))
         panels.publish(connection, current, general_touched, version)
         for mode, dirty in batch["panel_scopes"].items():
             if mode is not None:
@@ -1567,6 +1597,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 'batch_diagnostic_due': batch_diagnostics.work_pending(connection, current, now()),
                 'archive_processed': archive_processed,
                 'archive_pending': archive_index.pending(connection, current),
+                'failure_group_processed': failure_processed,
+                'failure_group_due': failure_groups.work_pending(connection, current, now()),
                 "published": len(touched), "version": version}
 
 
@@ -1706,7 +1738,8 @@ def status_report(connection):
             'batch_recovery': batch_driver.diagnostics(connection, current),
             'batch_diagnostics': batch_diagnostics.diagnostics(connection, current),
             'recovery_archives': archive_index.diagnostics(connection, current),
-            'failure_artifacts': failure_artifacts.diagnostics(connection),
+            'failure_artifacts': failure_artifacts.diagnostics(connection, current),
+            'failure_groups': failure_groups.diagnostics(connection, current),
             'report_pagination': report_page_tokens.diagnostics(connection),
             "generation_rebuild": generation_rebuild.diagnostics(connection),
             "cost_quantities": cost_units.diagnostics(connection, current),

@@ -3809,8 +3809,9 @@ desconhecida fecha a leitura atual em vez de entregar bytes de outro erro/wave.
 Schema 60 adiciona só armazenamento/metadados/guards vazios, sem converter
 originais, percorrer inventário, iniciar trabalho, habilitar flags ou mudar
 pausas. `status.failure_artifacts` é somente metadados e declara
-`automatic_normalization=false`: **o produtor de grupos ainda não foi ligado**.
-Esta unidade não substitui `failed_queue_sample`, não promove `wave-report`
+`automatic_normalization=false` quando o produtor explícito do relatório está
+desabilitado; schema 61 acrescenta o consumidor privado limitado descrito abaixo.
+A entrada canônica não substitui `failed_queue_sample`, não promove `wave-report`
 nem oferece ainda um endpoint de download/paginação de grupos. A entrega HTTP
 com autorização e identidade da publicação é a próxima camada, não permissão
 implícita por possuir um artifact ID.
@@ -3844,7 +3845,8 @@ tem teto fixo **64 KiB**, nunca usa a admissão maior do CLI. Grande entrada ret
 ADMISSION_REQUIRED sem ler os corpos. Repetição normalizada lê só metadados.
 O capturador interno confere o cohort físico congelado antes de ler conteúdo;
 o CLI é uma operação administrativa explícita por item, não expansão do piloto.
-Não há invocação desse capturador no tick/GET/startup nesta etapa.
+O schema 60 não invocava esse capturador; schema 61 o integra somente ao Root
+com produtor de relatório explicitamente habilitado, nunca ao GET/startup.
 
 Retornos: NORMALIZED (`changed=true/false`); ADMISSION_REQUIRED/exit 2 com
 tamanhos/limite; BUSY/exit 3. Reconstrução explícita não contorna protocolo
@@ -3871,3 +3873,92 @@ Provas locais (há sobreposição; não somar):
   Verificação final de Root/contrato legado: **34 aprovados/46,45s**,
   `/tmp/raijin-failure-final-root-contract.xml`. Não constituem prova de escala
   do futuro produtor de grupos nem aceite F5/VM.
+
+### Grupos de falhas retomáveis no Root (schema 61, consumidor privado)
+
+`console_failure_groups` mantém a seleção legada dos **últimos 1.000 itens
+FAILED por ID decrescente**, não todas as falhas históricas de uma wave. O número
+de objetos de um grupo é referente a essa amostra; não substitui o contador
+integral do cabeçalho. A identidade continua sendo SHA-256 do JSON canônico
+**completo**, nunca da prévia. Representante, ordenação e primeiros cinco IDs
+de cada grupo preservam a regra anterior, inclusive quando duas mensagens têm
+a mesma prévia e caudas diferentes.
+
+A geração congela um manifesto de no máximo 256 KiB, com IDs e referências
+imutáveis, hash, versão de entrada e `sampled_at`. A seleção inicial faz buscas
+indexadas e limitadas nos fatos aplicados e no índice `(wave_id,state,id)` da
+fila. Os conjuntos precisam coincidir; a seleção também confere os eventos
+pendentes dos IDs selecionados e o pertencimento da wave. São leituras limitadas
+de metadados, não cargas de Texts ou contagens do inventário. O agrupamento
+subsequente cobra uma unidade por membro processado do mesmo orçamento de
+entidades/prazo do Root; controle, enrollment e GC também consomem esse orçamento.
+
+Cada lote confirma os grupos de staging e cursor juntos. Ao terminar, confere
+cobertura de membros/grupos e troca o head de forma atômica. Falha ou prazo
+mantém o último head válido e aplica backoff. Solicitações recebidas depois do
+congelamento ficam na próxima versão: não reiniciam continuamente o trabalho
+já admitido. Alteração ou remoção posterior do item não muda os bytes de sua
+evidência congelada. A página privada explicita a versão/data **da amostra**, não
+usa a data de publicação para fingir atualidade. Não combinar esse ponto com
+um cabeçalho mais novo sem a vinculação/comparação do relatório completo.
+
+O consumidor exige o produtor de vetores de relatório explicitamente habilitado
+e baseline/cobertura íntegros. Não há ativação em migração/startup nem trabalho
+por GET. No Root ativo, uma evidência pequena ainda ausente pode ser normalizada
+com teto fixo de **64 KiB de entrada**. Um item maior ou ocupado preserva o head
+anterior; o diagnóstico do job registra `blocked_item_id`, cursor, erro sanitizado
+e necessidade de admissão, sem textos do provedor. A normalização explícita por
+item já documentada permite preparar o conteúdo grande fora do orçamento do
+Root; retry posterior usa o artefato pronto. A candidata não normaliza o domínio
+compartilhado: só consome artefatos disponíveis, ou aguarda a geração ativa.
+As sondas de consistência incluem os IDs selecionados na inbox canônica estável,
+mesmo antes do espelhamento para a candidata; isso não autoriza consumir essa
+inbox pela candidata nem exige silêncio global/de outras waves. Reativação
+faz merge de três páginas indexadas/limitadas (waves atuais, heads e jobs),
+incluindo tombstones de waves removidas enquanto o produtor estava desligado.
+
+O capturador interno usa `FOR SHARE SKIP LOCKED` em item ainda FAILED. Isso evita
+inverter a ordem de locks entre a inbox retida pelo Root e um writer que já
+possui a linha da fila; a tarefa não espera por esse writer e pode avançar em
+outro item. Nenhum lease é concedido/alterado. A revisão opaca de evidência é
+aplicada junto ao pequeno payload da fila, portanto uma alteração só de Text
+não desaparece quando os números permanecem iguais. Mudanças apenas de
+prioridade ou status da wave não reagrupam erros inalterados.
+
+Páginas privadas têm até dez grupos por keyset, prévias de até 64 KiB por grupo,
+geração/escopo/pertencimento conferidos e nenhuma leitura de Text original ou
+escrita. Continuação de geração substituída é recusada, não misturada. GC apaga
+somente grupos derivados de gerações aposentadas, em lotes. As cinco tabelas
+namespaced integram o contrato de limpeza V18; a migração explícita aceita só
+posições V17 conhecidas e preserva cursores/DONE/futuros. Artefatos canônicos
+continuam fora desse GC. A validação de reconstrução considera também jobs
+em backoff, não só trabalho pronto, antes de permitir promoção.
+
+**Limite desta unidade:** produtor e páginas são privados. A família pública
+`wave-report` continua não registrada e `failed_queue_sample` ainda não foi
+substituído. Vincular/publicar/comparar o DTO inteiro, expor paginação/arquivo
+completo com autenticação e token do pai e validar a UX são próximas camadas.
+Os demais consumidores/artefatos e o aceite F5 continuam pendentes; não é uma
+release pronta nem liberação do plano de automação.
+
+Provas desta unidade (locais, sobrepostas; não somar nem chamar de F5):
+
+- Base de agrupamento/canônicos/codec/CLI: **123 aprovados, 2 ignorados/542,39s**,
+  `/tmp/raijin-failure-groups-schema61-final.xml`. Ignorados são verificações de
+  row locks PostgreSQL no backend SQLite. Inclui integridade, prévias iguais com
+  assinaturas diferentes, limites, readonly, admissão e atomicidade/retomada.
+- Migrações e lifecycle completo da limpeza: **201 aprovados/527,18s**,
+  `/tmp/raijin-failure-groups-migrations-lifecycle-final.xml`, ambos os bancos,
+  inclusive a cadeia histórica completa até V18 e ausência de carga/flags na
+  migração. Não é ensaio de escala/interferência da aplicação inteira.
+- Ajuste final do orçamento/reativação/diagnóstico: **8 aprovados/95,61s**,
+  `/tmp/raijin-failure-groups-final-fairness.xml`; cerca de espelhamento e ponto
+  congelado: **6 aprovados/57,97s**,
+  `/tmp/raijin-failure-groups-final-mirror-fence.xml`; enumeração/tombstone e
+  repetição final de orçamento: **8 aprovados/97,93s**,
+  `/tmp/raijin-failure-groups-final-enrollment.xml`. Essas rodadas complementam
+  os ajustes posteriores à primeira suíte, não ampliam seu escopo artificialmente.
+- Root/contexto/vetores/contrato legado em SQLite: **56 aprovados,
+  21 ignorados/126,54s**, `/tmp/raijin-failure-groups-root-regression-sqlite.xml`.
+  Essa rodada não tinha URL PostgreSQL; não alegar prova PG por seus ignorados.
+  As rodadas de grupos/lifecycle acima executaram o PostgreSQL isolado local.

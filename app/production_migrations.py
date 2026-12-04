@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 60
+PRODUCTION_SCHEMA_VERSION = 61
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -71,6 +71,7 @@ MIGRATION_DESCRIPTIONS = {
     58: "Persist bounded historical Batch diagnoses through admitted Root work and derived invalidations",
     59: "Capture immutable recovery fragments and budget their namespaced Root span indexes",
     60: "Track failed transfer evidence revisions and store resource-admitted immutable canonical fragments",
+    61: "Build restartable pinned failure sample groups within the admitted Root budget",
 }
 
 
@@ -886,6 +887,15 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (60, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[60], 'checksum': migration_checksum(60, MIGRATION_DESCRIPTIONS[60])})
             revision = 60
+        if revision < 61:
+            from app.console_failure_groups import metadata as failure_group_metadata
+            from app.console_generation_cleanup import migrate_v17_checkpoints
+            failure_group_metadata.create_all(connection)
+            migrate_v17_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (61, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[61], 'checksum': migration_checksum(61, MIGRATION_DESCRIPTIONS[61])})
+            revision = 61
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

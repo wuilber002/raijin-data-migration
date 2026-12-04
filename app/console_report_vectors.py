@@ -126,6 +126,9 @@ def configure_producer(engine, *, enabled, rebuild=False):
         if current['state'] != 'SHADOW' or not current['baseline_complete'] or not current['capture_enabled']:
             raise rm.ProjectionUnavailable('Baseline ainda em preparação; produtor de relatório não configurado.')
         row = head(connection, current['tenant_id'])
+        if enabled and (row is None or not row['enabled']):
+            from app import console_failure_groups
+            console_failure_groups.reenroll(connection, current)
         if rebuild and (row is None or not row['enabled']):
             raise rm.ProjectionUnavailable('Habilite explicitamente o produtor de vetores antes de reconstruí-lo.')
         if row is None:

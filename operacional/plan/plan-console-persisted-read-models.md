@@ -3536,3 +3536,56 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
 - Resumo periódico: **~75%**, estimativa mantida **20–35 horas técnicas +
   homologação**, baixa confiança. Base canônica ainda não equivale ao produtor
   de grupos integrado; não pronto para atualização.
+
+### Continuação F1/F4 — grupos de falhas em lotes no Root (schema 61)
+
+- Produtor privado `console_failure_groups`: amostra dos últimos 1.000 FAILED,
+  referência canônica completa, grupos pela assinatura integral, representante
+  e cinco IDs descendentes. Manifesto <=256 KiB com hash/versão/data congelados;
+  staging/cursor por lote e head atômico. Novos eventos solicitam o próximo
+  ponto sem invalidar o já congelado; preservar último resultado em falha.
+- Root compartilha limite de entidades/prazo entre normalização pequena,
+  agrupamento, enrollment, GC e os produtores já existentes. Uma seleção fixa
+  de metadados prepara vários itens por lote; cada captura canônica tem seu
+  próprio savepoint para um item grande/ocupado não descartar os anteriores.
+  Entrada >64 KiB não é lida; job informa `blocked_item_id`/ADMISSION_REQUIRED
+  e aguarda a operação administrativa explícita por item, com backoff.
+- Root usa FOR SHARE SKIP LOCKED em FAILED, evitando inversão de locks entre
+  inbox e writer da fila. Revisão opaca aplicada permite distinguir mudança
+  apenas de Text de mudança só de prioridade. Status ordinário da wave não
+  reagrupa evidência inalterada. Candidata não normaliza domínio compartilhado.
+- Paginação privada indexada <=10 grupos, prévia delimitada e referência
+  imutável vinculada a item/wave/source. Leitura não consulta Texts originais,
+  não cria trabalho e recusa geração substituída/pertencimento incompatível.
+  Contrato GC V18 inclui só cinco tabelas derivadas; canônicos ficam protegidos.
+  Migração V17 explícita preserva cursores, DONE e versões desconhecidas.
+- Produtor segue a habilitação explícita dos vetores do relatório, OFF por
+  padrão. Reativação reenumera as waves para cobrir alterações ocorridas
+  enquanto estava desligado. Readiness da reconstrução considera jobs em
+  backoff e guards de evidência, não somente tarefas executáveis agora.
+- Cerca da candidata considera a inbox canônica dos IDs selecionados mesmo
+  antes do espelhamento, sem consumir a inbox pela candidata nem bloquear por
+  tráfego alheio. Enrollment faz merge de três páginas indexadas/limitadas
+  (fatos/heads/jobs) para alcançar tombstones de waves removidas no intervalo OFF.
+- Evidências terminais locais: **123 aprovados, 2 ignorados/542,39s** na base
+  de grupos/canônicos/codec/CLI (`/tmp/raijin-failure-groups-schema61-final.xml`);
+  **201 aprovados/527,18s** em migrações/lifecycle
+  (`/tmp/raijin-failure-groups-migrations-lifecycle-final.xml`). Ambos os bancos;
+  os dois ignorados são testes de row locks PG no SQLite. Sem ensaio F5/VM.
+- Ajustes posteriores complementados por **8 aprovados/95,61s** em orçamento,
+  reativação e diagnóstico (`/tmp/raijin-failure-groups-final-fairness.xml`),
+  **6 aprovados/57,97s** em cerca de espelhamento/ponto congelado
+  (`/tmp/raijin-failure-groups-final-mirror-fence.xml`) e **8 aprovados/97,93s**
+  no enrollment final/tombstone/orçamento
+  (`/tmp/raijin-failure-groups-final-enrollment.xml`), nos dois bancos.
+  Root/contexto/vetores/legado somente SQLite: **56 aprovados,
+  21 ignorados/126,54s** (`/tmp/raijin-failure-groups-root-regression-sqlite.xml`).
+  Conjuntos sobrepostos; não somar. Protótipo corrigiu sombra no diagnóstico,
+  isolamento de advisory locks dos testes e cadeia histórica simulada do GC;
+  as rodadas citadas são terminais após as respectivas correções.
+  Nenhuma execução em VM/cloud ou alteração de main.
+- Ainda falta vincular/publicar/comparar o relatório inteiro no mesmo ponto e
+  oferecer continuações/arquivo completo com autorização do pai. Não substitui
+  `failed_queue_sample` nem registra/promove `wave-report` nesta unidade.
+  Restante F1/F3/F4/F5 e automação sequencial continuam no escopo anterior;
+  não declarar release pronta nem aumentar o percentual por primitivas privadas.
