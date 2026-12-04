@@ -296,6 +296,8 @@ def install(connection, *, entities=None):
     console_completion_contexts.metadata.create_all(connection)
     from app import console_completion_membership
     console_completion_membership.metadata.create_all(connection)
+    from app import console_source_completion_builds
+    console_source_completion_builds.metadata.create_all(connection)
     report_history_pages.install(connection)
     batch_diagnostics.install(connection)
     recovery_fragments.install(connection)

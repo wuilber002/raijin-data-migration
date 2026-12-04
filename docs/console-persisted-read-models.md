@@ -5217,3 +5217,95 @@ Regressão ampla Root/PG/reconstrução/contexto **90 aprovados/743,42s**,
 `.worktrees/test-env/completion-contexts-root-rebuild-final.xml`, anterior ao
 helper de dependências por wave (coberto pela coleta específica acima).
 Migrações/GC V22 integrais continuam em execução.
+Coleta integral posterior de contextos/catálogo **55 aprovados, 1 ignorado/83,89s**,
+`.worktrees/test-env/completion-contexts-wave-full.xml`, incluindo dependências
+por wave e guards finais. Sobrepõe a coleta específica. Próximo produtor deve
+persistir fold/manifesto; idle exige fecho reverso segmento→fila no mesmo ponto,
+inclusive histórico de outro owner. O catálogo atual não tem seek por queue_id:
+não contornar isso com scan global nem lookup no domínio vivo. Estatística,
+ociosidade, séries/textos, retenção/provas e leitor completo continuam pendentes.
+
+Regressão integral schema69/GC22 terminou: **223 aprovados/1.240,07s**,
+`.worktrees/test-env/completion-contexts-schema69-gc22-full.xml`. É anterior às
+três tabelas de produtor abaixo; não prova a nova configuração GC V23.
+
+### Produtor persistido de objetos e restores — schema 70, privado/incompleto
+
+`console_source_completion_builds` mantém o cursor e o fold na transação Root.
+Sua sequência atual é captura geométrica → pertencimento → objetos → waves →
+união esperada de restore → união real → intervalos da lane →
+**fecho reverso/classificação de lacunas ainda pendentes**.
+Não é um segundo consolidador nem um novo serviço. Ainda não é acionado pelo
+driver automático/CLI, não publica DTO, não habilita flags e não substitui GETs.
+Chegar à fronteira implementada mantém BUILDING, nunca um falso disponível.
+
+Contadores de objetos usam os membros congelados completos, distinguindo atual
+e histórico, bytes exatos, OCI_ACCEPTED, VERIFIED e TRANSFERRED/VERIFIED. Não
+adota presença OCI como timestamp de cópia. Cada wave possui extrema independente
+de pedido/disponibilidade, incluindo objetos de outro owner e revisões antigas.
+Ausência continua NULL. Planejamento preserva `planned_at or requested_at` e
+previsão zero usa a mesma janela de serviço do código original. Inversões de
+período são entregues ao mesmo kernel de união, não corrigidas arbitrariamente.
+
+Ranges imutáveis por `(kind,start,end,id)` permitem união paginada na ordem do
+relatório. O checkpoint de controle/resumo tem no máximo 8 KiB e não acumula
+arrays de objetos/waves. Cada página e EOF paga orçamento; cursor, filho de wave,
+contadores e união são atômicos, inclusive sob falha após escrita. Retomada PG
+não depende de conexão ou estado Python. Cancelar trabalho privado conhecido
+libera before-images mesmo após resumo ilegível ou falha numérica auxiliar;
+identidade/protocolo futuros são protegidos. Cohort parcial é recusado no início.
+
+Migração 70 cria builds/waves/ranges vazios e traduz a cauda GC V22 conhecida
+três posições para V23. DONE/futuro/posição inválida não são reinterpretados.
+Nenhuma ativação, enumeração de inventário ou novo agendamento no startup.
+
+Evidência terminal inicial: **14 aprovados/42,93s**,
+`.worktrees/test-env/source-completion-builds-initial.xml`; guards/retomada/rollback
+**28 aprovados/67,78s**, `.worktrees/test-env/source-completion-builds-guards.xml`;
+migração/allowlist/hash **7 aprovados/35,23s**,
+`.worktrees/test-env/source-completion-builds-migration-gc.xml` (218 deselecionados).
+Coletas se sobrepõem. Comparação contra SQL real do relatório e regressões
+integrais de schema70/GC23 e Root/reconstrução seguem em execução.
+
+Antes de iniciar/promover este produtor faltam fecho da lane (incluindo o seek
+reverso segmento→fila no mesmo ponto), classificação de lacunas, série/textos,
+telemetria, publicação/provas/retenção e leitor/UX completo. Abrir trabalho privado
+e deixá-lo esperando essa integração manteria COW global desnecessário; não há
+tal execução iniciada pela implementação na VM. Os ensaios de cancelamento
+validam a liberação da captura; outras falhas ficam só nas bases isoladas de teste.
+Comparação das fases implementadas com o SQL real do relatório, incluindo
+mudanças aplicadas pelo Root normal: **2 aprovados/96,29s**,
+`.worktrees/test-env/source-completion-builds-real-root.xml`. Confere contadores
+e restauração, não todos os campos da saída. Os testes usam bases descartáveis
+isoladas; nenhuma execução privada foi iniciada pela implementação na VM.
+
+Complemento de lane: as páginas geométricas congeladas resolvem PKs de fila,
+objeto e wave antes de avançar o fold. Preservam INNER JOIN de fila/wave e OUTER
+JOIN de objeto, sem impor igualdade de owners/vínculos que não existe no SQL
+original. Fim aberto/invertido usa elapsed positivo ou terminal da wave. Todos
+os segmentos da source contam na telemetria, inclusive bytes zero, wave NULL
+e fila ausente; só os que sobrevivem ao JOIN produzem duração. Cursor, união,
+contadores e lacunas persistidas são atômicos. Lacunas ocupam linhas indexadas
+`actual_lane_gap` no staging, nunca um array sem limite no checkpoint. Ainda
+falta classificá-las com o fecho reverso segmento→fila do mesmo ponto.
+
+Coleta complementar anterior à correção do teste de vazio:
+**32 aprovados, 1 falha/113,93s**, `.worktrees/test-env/source-completion-builds-final.xml`.
+Esperava-se previsão zero após esvaziar objetos, apesar do planejamento explícito
+de uma wave. O produtor preservou os 12s corretamente; o teste foi corrigido,
+sem transformar a source vazia em concluída. Nova coleta com lane está em curso.
+
+Complementos terminais: joins estrangeiros/fallback/fila ausente/wave NULL
+**2 aprovados/26,51s**, `.worktrees/test-env/source-completion-builds-foreign-lane.xml`;
+DDL dos cursores finais de lane **2 aprovados/28,49s**,
+`.worktrees/test-env/source-completion-builds-lane-ddl.xml` (61 deselecionados).
+Regressão Root/PG/rebuild **88 aprovados/506,58s**,
+`.worktrees/test-env/source-completion-builds-root-regression.xml`, iniciada antes
+da extensão de lane, sem acionar o produtor privado. Coletas finais da lane e
+migrações/GC V23 integrais continuam em acompanhamento, sem aprovação antecipada.
+Coleta conjunta com lane: **41 aprovados, 1 ignorado/245,86s**,
+`.worktrees/test-env/source-completion-builds-with-lane.xml`; antecede os dois
+casos estrangeiros complementares acima. O skip é EXPLAIN PG na variante SQLite.
+Comparação final com SQL nativo, duração positiva/fim aberto/lacuna persistida:
+**2 aprovados/130,62s**, `.worktrees/test-env/source-completion-builds-real-lane-final.xml`.
+São coletas sobrepostas. Migrações/GC V23 integrais continuam em execução.

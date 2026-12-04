@@ -130,7 +130,7 @@ concluído nem ativar carga na VM automaticamente. Ver
 [matriz, desenho e runbook](console-persisted-read-models.md).
 
 Atualização de desenvolvimento em 04/12/2026: a feature
-`feature/console-persisted-read-models` chegou ao schema 69, sem promoção à
+`feature/console-persisted-read-models` chegou ao schema 70, sem promoção à
 main ou à VM. A fundação já inclui reconstrução paralela, provas duráveis e
 troca de geração; custos e relatórios de wave têm produtores e leitores
 dedicados opt-in. O pai assinado de relatório CURRENT/SAVED publica evidência
@@ -152,6 +152,10 @@ Seu catálogo de pertencimento é completo, separado dos fatos temporais esparso
 inclui objetos sem timestamps e revisões antigas. A preparação de cobertura em
 namespaces existentes é explícita; o Root paga páginas finitas da ledger aplicada,
 sem aguardar a inbox global esvaziar. A migração cria apenas tabelas vazias.
+O produtor privado da conclusão já persiste contadores de objetos, extrema
+independente de restore por wave e intervalos da lane, com união temporal
+retomável. Ainda para no fecho reverso necessário à ociosidade: não é acionado automaticamente nem promovido como
+relatório completo. Migração/GET/startup não iniciam esse processamento.
 Ainda faltam consumidores, relatórios finais de source, séries/flightboard,
 artefatos grandes e ensaios de escala/UX/operação; o gate F5 não foi encerrado
 e a automação de exportações ainda não foi iniciada.

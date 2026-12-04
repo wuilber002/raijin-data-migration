@@ -1,0 +1,245 @@
+"""Durable object and restore folds resume without reopening live evidence."""
+from datetime import timedelta
+import json
+
+import pytest
+from sqlalchemy import event, select, text, update
+
+from app import console_source_completion_builds as builds, console_completion_windows as windows
+from app import console_read_models as rm, main
+from test_console_completion_contexts import context_model, frame_model, receipt_model, pricing_postgres
+from test_console_completion_contexts import mutate, payload, root, AT
+
+
+@pytest.fixture
+def model(context_model):
+    with root(context_model) as (connection, current):
+        builds.metadata.create_all(connection)
+        mutate(connection, current, 'waves', 1, payload('waves', restore_tier='BULK',
+            planned_restore_at=None, predicted_restore_complete_seconds=0))
+        mutate(connection, current, 'waves', 2, payload('waves', restore_tier='STANDARD',
+            planned_restore_at=AT+timedelta(days=3), predicted_restore_complete_seconds=12.345678))
+        mutate(connection, current, 'objects', 1, payload('objects', wave_id=1, size_bytes=2**60+3,
+            state='VERIFIED', restore_requested_at=AT, restored_at=None))
+        mutate(connection, current, 'objects', 2, payload('objects', wave_id=1,
+            is_current_revision=False, restored_at=AT+timedelta(seconds=20)))
+        mutate(connection, current, 'objects', 3, payload('objects', wave_id=2, size_bytes=777,
+            state='TRANSFERRED', delivery_integrity_status='OCI_ACCEPTED',
+            restore_requested_at=AT+timedelta(seconds=5), restored_at=AT+timedelta(seconds=10)))
+        mutate(connection, current, 'objects', 1000, payload('objects', 2, wave_id=1,
+            is_current_revision=False, restore_requested_at=None, restored_at=AT+timedelta(seconds=30)))
+    return context_model
+
+
+def begin(engine):
+    with root(engine) as (connection, current): return builds.begin(connection, current, 1)['generation']
+
+
+def drive(engine, generation, target='LANE_DEPENDENCIES', *, limit=1):
+    for _ in range(200):
+        with root(engine) as (connection, current):
+            job = builds._get(connection, current, generation)
+            if job['phase'] == target: return job
+            assert 1 <= builds.advance(connection, current, generation, limit=limit) <= limit
+    pytest.fail('Source completion fold did not reach its next phase')
+
+
+def test_same_point_fold_retains_large_bytes_independent_extrema_and_historical_foreign_objects(model):
+    generation = begin(model)
+    with root(model) as (connection, current):
+        mutate(connection, current, 'objects', 1, payload('objects', size_bytes=999, wave_id=2))
+        mutate(connection, current, 'objects', 1000, payload('objects', 2, wave_id=2,
+            restored_at=AT+timedelta(days=100)))
+        mutate(connection, current, 'waves', 1, payload('waves', planned_restore_at=AT+timedelta(days=100)))
+    if model.dialect.name == 'postgresql': model.dispose()
+    sql = []
+    def capture(_c, _cu, statement, *_a): sql.append(' '.join(statement.lower().split()))
+    event.listen(model, 'before_cursor_execute', capture)
+    try: job = drive(model, generation)
+    finally: event.remove(model, 'before_cursor_execute', capture)
+    expected = dict(current_objects=2, current_bytes=2**60+780, accepted_objects=1,
+        verified_objects=1, transferred_objects=2, historical_objects=1, waves=2,
+        lane_segments=2, empty_lane_segments=1, segment_bytes=2**60+3, lane_gaps=1)
+    assert {field:job['summary'][field] for field in builds.COUNTERS} == expected
+    assert windows.result(job['summary']['restore_actual'])['active_seconds'] == 30
+    periods = [(AT, AT+timedelta(seconds=main.restore_service_window_seconds('BULK'))),
+        (AT+timedelta(days=3), AT+timedelta(days=3, seconds=12.345678))]
+    assert windows.result(job['summary']['restore_expected'])['active_seconds'] == main._completion_window_seconds(main._completion_windows(periods))
+    assert windows.result(job['summary']['restore_expected'])['windows'] == 2
+    assert windows.result(job['summary']['transfer_actual'])['active_seconds'] == 4
+    with root(model) as (connection, current):
+        wave = connection.execute(select(builds.wave_folds).where(builds.wave_folds.c.wave_id == 1)).mappings().one()
+        assert windows._time(wave['requested_at']) == AT
+        assert windows._time(wave['available_at']) == AT+timedelta(seconds=30)
+        assert wave['object_count'] == 3
+        assert builds.advance(connection, current, generation) == 0
+        assert builds._get(connection, current, generation)['state'] == 'BUILDING'  # Not a complete public report.
+        builds.abort(connection, current, generation)
+        assert builds._get(connection, current, generation)['state'] == 'ABORTED'
+        assert builds.contexts._head(connection, current)['capturing_generation'] is None
+    assert not any(' from objects ' in statement or ' from waves ' in statement
+        or ' from transfer_queue_items ' in statement or 'count(' in statement or 'sum(' in statement for statement in sql)
+
+
+@pytest.mark.parametrize('failure', ['crash', 'deadline'])
+@pytest.mark.parametrize('phase', ['OBJECTS', 'RESTORE_EXPECTED', 'LANE_INTERVALS'])
+def test_fold_cursor_and_counters_rollback_together_after_write(model, monkeypatch, failure, phase):
+    generation = begin(model)
+    before = drive(model, generation, phase)
+    original = builds._save
+    def fail(connection, *args, **kwargs):
+        original(connection, *args, **kwargs)
+        if failure == 'crash': raise RuntimeError('crash after fold')
+        connection.info['console_projection_budget'] = (connection.get_transaction(), 0)
+    monkeypatch.setattr(builds, '_save', fail)
+    with root(model) as (connection, current):
+        with pytest.raises(RuntimeError if failure == 'crash' else rm.ProjectionUnavailable):
+            builds.advance(connection, current, generation, limit=1)
+        assert builds._get(connection, current, generation) == before
+
+
+@pytest.mark.parametrize('corruption', ['protocol', 'generation', 'summary', 'phase'])
+def test_future_or_corrupt_jobs_are_preserved_without_partial_result(model, corruption):
+    generation = begin(model)
+    with root(model) as (connection, current):
+        values = (dict(protocol=9) if corruption == 'protocol' else dict(root_generation='b'*32)
+            if corruption == 'generation' else dict(phase='RESTORE_ACTUAL') if corruption == 'phase'
+            else dict(summary_json='['*10000))
+        connection.execute(update(builds.jobs).values(**values))
+        before = list(connection.execute(select(builds.jobs)))
+        with pytest.raises(rm.ProjectionUnavailable): builds.advance(connection, current, generation, limit=1)
+        assert list(connection.execute(select(builds.jobs))) == before
+
+
+def test_failed_wave_creation_rolls_back_membership_counter_and_child_together(model, monkeypatch):
+    generation = begin(model)
+    before = drive(model, generation, 'WAVES')
+    original = builds._save
+    def fail(*args, **kwargs):
+        original(*args, **kwargs)
+        raise RuntimeError('crash after wave child')
+    monkeypatch.setattr(builds, '_save', fail)
+    with root(model) as (connection, current):
+        with pytest.raises(RuntimeError, match='wave child'):
+            builds.advance(connection, current, generation, limit=1)
+        assert builds._get(connection, current, generation) == before
+        assert connection.execute(select(builds.wave_folds)).first() is None
+        assert connection.execute(select(builds.ranges)).first() is None
+
+
+@pytest.mark.parametrize('broken', ['summary', 'numeric_frame', 'future_protocol'])
+def test_cancel_releases_known_broken_private_work_but_preserves_future_protocol(model, broken):
+    generation = begin(model)
+    with root(model) as (connection, current):
+        if broken == 'summary': connection.execute(update(builds.jobs).values(summary_json='invalid'))
+        elif broken == 'future_protocol': connection.execute(update(builds.jobs).values(protocol=9))
+        else:
+            frame = builds.frames._get(connection, current, generation)
+            builds.frames._abort(connection, current, frame, RuntimeError('numeric before-image lost'))
+        with pytest.raises(rm.ProjectionUnavailable): builds.advance(connection, current, generation, limit=1)
+        if broken == 'future_protocol':
+            with pytest.raises(rm.ProjectionUnavailable): builds.abort(connection, current, generation)
+            assert builds.contexts._head(connection, current)['capturing_generation'] == generation
+        else:
+            builds.abort(connection, current, generation)
+            assert builds.contexts._head(connection, current)['capturing_generation'] is None
+            assert connection.scalar(select(builds.jobs.c.state)) == 'ABORTED'
+
+
+def test_restart_pages_have_constant_summary_size_and_refuse_an_unsupported_cohort(model):
+    generation = begin(model)
+    for _ in range(100):
+        if model.dialect.name == 'postgresql': model.dispose()
+        with root(model) as (connection, current):
+            job = builds._get(connection, current, generation)
+            assert len(json.dumps(job['summary'])) < builds.MAX_SUMMARY
+            if job['phase'] == 'LANE_DEPENDENCIES':
+                builds.abort(connection, current, generation)
+                break
+            assert builds.advance(connection, current, generation, limit=2) <= 2
+    else: pytest.fail('Resumed completion fold did not reach dependency boundary')
+    with root(model) as (connection, current):
+        rm._upsert(connection, rm.scopes.activation, dict(tenant_id=current['tenant_id'], kind='SOURCE', identity=1),
+            ('tenant_id',), ('kind', 'identity'))
+        before = list(connection.execute(select(builds.jobs)))
+        with pytest.raises(rm.ProjectionUnavailable, match='estrangeiras'):
+            builds.begin(connection, current, 1)
+        assert list(connection.execute(select(builds.jobs))) == before
+
+
+@pytest.mark.parametrize('phase', ['WAVES', 'RESTORE_EXPECTED'])
+def test_future_child_protocol_is_not_folded_or_replaced(model, phase):
+    generation = begin(model)
+    drive(model, generation, phase)
+    with root(model) as (connection, current):
+        if phase == 'WAVES':
+            assert builds.advance(connection, current, generation, limit=1) == 1
+            table = builds.wave_folds
+        else: table = builds.ranges
+        connection.execute(update(table).values(protocol=9))
+        before = builds._get(connection, current, generation)
+        child = list(connection.execute(select(table)))
+        with pytest.raises(rm.ProjectionUnavailable): builds.advance(connection, current, generation, limit=1)
+        assert builds._get(connection, current, generation) == before
+        assert list(connection.execute(select(table))) == child
+
+
+def test_zero_current_objects_preserve_planned_restore_without_claiming_completion(model):
+    with root(model) as (connection, current):
+        for identity in (1, 2, 3, 1000): mutate(connection, current, 'objects', identity, None)
+    generation = begin(model)
+    job = drive(model, generation)
+    assert job['summary']['current_objects'] == job['summary']['current_bytes'] == 0
+    assert windows.result(job['summary']['restore_actual'])['windows'] == 0
+    assert windows.result(job['summary']['restore_expected'])['active_seconds'] == 12
+    assert job['state'] == 'BUILDING'
+    with root(model) as (connection, current): builds.abort(connection, current, generation)
+
+
+def test_range_page_uses_its_natural_generation_time_index(model):
+    if model.dialect.name != 'postgresql': pytest.skip('PostgreSQL planner evidence')
+    generation = begin(model)
+    with root(model) as (connection, current):
+        for start in range(0, 20000, 1000):
+            connection.execute(builds.ranges.insert(), [dict(tenant_id=current['tenant_id'], generation='b'*32,
+                kind='restore_expected', entity_id=identity+1, protocol=1,
+                started_at=AT, completed_at=AT+timedelta(seconds=1)) for identity in range(start, start+1000)])
+        connection.execute(builds.ranges.insert(), [dict(tenant_id=current['tenant_id'], generation=generation,
+            kind='restore_expected', entity_id=identity+1, protocol=1, started_at=AT+timedelta(seconds=identity),
+            completed_at=AT+timedelta(seconds=identity+1)) for identity in range(100)])
+        connection.execute(text('ANALYZE console_source_completion_ranges'))
+        query = select(builds.ranges).where(builds.ranges.c.tenant_id == current['tenant_id'],
+            builds.ranges.c.generation == generation, builds.ranges.c.kind == 'restore_expected')
+        query = query.order_by(builds.ranges.c.started_at, builds.ranges.c.completed_at, builds.ranges.c.entity_id).limit(1)
+        plan = connection.scalar(text('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+str(query.compile(
+            dialect=connection.dialect, compile_kwargs={'literal_binds':True}))))
+        encoded = json.dumps(plan)
+        assert 'ix_console_source_completion_ranges_time' in encoded and 'Seq Scan' not in encoded
+        builds.abort(connection, current, generation)
+
+
+def test_lane_freezes_foreign_links_and_preserves_inner_joins_zero_bytes_and_open_end_fallback(model):
+    with root(model) as (connection, current):
+        mutate(connection, current, 'objects', 1000, payload('objects', 2, wave_id=1, transfer_elapsed_seconds=2.5))
+        mutate(connection, current, 'waves', 1000, payload('waves', 2, restore_tier='BULK',
+            transfer_observed_completed_at=AT+timedelta(seconds=9)))
+        mutate(connection, current, 'transfer_lane_segments', 1, payload('transfer_lane_segments',
+            queue_item_id=1000, wave_id=1000, started_at=AT, completed_at=None, bytes_transferred=5))
+        mutate(connection, current, 'transfer_lane_segments', 2, payload('transfer_lane_segments',
+            queue_item_id=1, wave_id=None, started_at=AT+timedelta(seconds=5),
+            completed_at=AT+timedelta(seconds=10), bytes_transferred=0))
+        mutate(connection, current, 'transfer_lane_segments', 3, payload('transfer_lane_segments',
+            queue_item_id=999, wave_id=1, started_at=AT+timedelta(seconds=100),
+            completed_at=AT+timedelta(seconds=101), bytes_transferred=7))
+    generation = begin(model)
+    with root(model) as (connection, current):
+        mutate(connection, current, 'transfer_queue_items', 1000, payload('transfer_queue_items', 2, object_id=1))
+        mutate(connection, current, 'objects', 1000, payload('objects', 2, transfer_elapsed_seconds=99))
+        mutate(connection, current, 'waves', 1000, payload('waves', 2, transfer_observed_completed_at=AT+timedelta(seconds=99)))
+    job = drive(model, generation, limit=1)
+    summary = job['summary']
+    actual = windows.result(summary['transfer_actual'])
+    assert actual['active_seconds'] == 2 and actual['windows'] == 1
+    assert windows._time(actual['completed_at']) == AT+timedelta(seconds=2.5)
+    assert (summary['lane_segments'], summary['empty_lane_segments'], summary['segment_bytes']) == (3, 1, 12)
+    with root(model) as (connection, current): builds.abort(connection, current, generation)
