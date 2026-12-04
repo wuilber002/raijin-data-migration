@@ -4344,3 +4344,98 @@ Provas locais da comparação corrente (conjuntos sobrepostos):
   Essa rodada não recebeu URL PG; seus casos ignorados não são prova PostgreSQL.
   A comparação e a duração em ambos os bancos estão nas rodadas acima. Nenhuma
   rodada equivale à regressão integral da ferramenta, interferência ou aceite F5.
+
+### Controle privado de ativação dos relatórios — em integração
+
+`console_wave_report_gate` une as referências independentes corrente/preservada
+à publicação real. Não aceita DTO nem prova fornecida pelo operador: lê o pai
+persistido e seu recibo, compara com os originais sob admissão e relê recibo,
+revisão, hash e mudanças pendentes em uma conexão nova. A promoção repete essa
+barreira numa transação de no máximo dois segundos com o lock do Root, timeout
+SQL decrescente e lock timeout de 250 ms no PostgreSQL; nenhuma comparação
+integral é feita segurando esse lock. As etapas compartilham o prazo original, sem
+renová-lo ao trocar de comparador. Falta de admissão, mudança concorrente,
+manutenção ou reconstrução em andamento não habilitam nenhuma configuração.
+
+A resolução metadata-only da leitura e da notificação tem a precedência:
+
+1. Configuração explícita `wave-report/<wave-id>`, inclusive `false`.
+2. Política `wave-report-source/<source-id>`, inclusive `false`.
+3. Política global `wave-report/0`, se houver.
+
+A primeira aprovação de uma source exige aprovação individual de todas as suas
+waves existentes. A política então abrange waves futuras sem recalcular nada
+ao abri-las: enquanto não existir pai publicado, o leitor retorna preparação
+(503), nunca o relatório legado. Reativar uma política previamente aprovada
+não apaga reversões individuais nem modifica estados, leases, jobs AWS ou
+drenagens operacionais. A aprovação global exige captura ALL, políticas das
+sources existentes e ausência de entrada pendente; não amplia um piloto.
+Reverter um nível não remove aprovações explícitas dos níveis mais específicos.
+
+Uma reversão nova grava `verified_version=-1` e uma data obrigatória: não é
+prova de comparação. Uma reversão de aprovação existente preserva sua data e
+versão. A validação sem promoção não desativa uma configuração já habilitada.
+As notificações só saem após commit e identificam wave, source e projeto com
+o tópico `waves`; candidatas e waves revertidas permanecem silenciosas.
+
+**Controle ainda privado, sem comando operacional novo:** `wave-report`
+continua fora de `READERS`. A integração completa à validação entre gerações,
+incluindo todas as páginas e a interpretação dos diferentes relógios de
+publicação, permanece obrigatória antes de registrar a promoção pública.
+Não substituir essa integração por um bloqueio permanente de reconstrução.
+Schema 62 preservado; nenhuma ativação na VM, cloud ou `main` nesta unidade.
+
+#### Fase paginada de comparação de históricos, ainda não ligada ao cutover
+
+`console_report_history_comparison.advance` prepara a fase de metadata para o
+coordenador de validação entre gerações. Lê no máximo `2*(limit+1)` registros
+por chamada (`limit <= 8`), buscando pelo índice de namespace/tipo/wave/ID,
+com `substr` e envelope rígido antes de decodificar. Inclui as quatro coleções
+inteiras, campos, comprimentos dos textos, IDs, datas e índices auxiliares —
+não só as primeiras linhas exibidas. Datas são normalizadas apenas em campos
+de data conhecidos; um erro que parece ISO continua uma mensagem literal.
+
+O checkpoint V1 limitado a 16 KiB contém apenas vínculos de wave/namespaces,
+gerações, epochs, hashes, contadores e cursores; nunca mensagens históricas.
+Round-robin e revisão independente por coleção impedem que alterações na lane
+reiniciem todo o histórico de tarefas. Uma coleção alterada invalida sua prova,
+inclusive um MATCH anterior. Futuro protocolo, cursor/vínculo inválido, índice
+incoerente ou rastreamento incompleto recusam avanço sem modificar o checkpoint
+recebido. O chamador ainda deve persistir o retorno atomicamente e provar a
+cobertura, pai, relógio, falhas e arquivos; esta fase não promove nem aprova
+uma geração sozinha e ainda não é chamada pelo coordenador/cutover.
+
+Limite conhecido da fase: uma coleção que muda continuamente pode reiniciar
+antes de terminar sua própria varredura longa. O isolamento entre coleções
+evita reiniciar as outras, mas não resolve sozinho esse caso. A integração
+deve provar progresso com tráfego (por ponto congelado/COW ou recuperação
+limitada das chaves alteradas), não exigir pausa global nem remover a checagem
+de epochs para obter MATCH artificialmente.
+
+Prova local desta fase: **20 aprovados/33,24s**, SQLite e PostgreSQL,
+`/tmp/raijin-report-history-comparison.xml`. Cobre caudas fora da prévia,
+inserção/remoção, época alterada, retomada, dano de metadata, limite de leitura,
+prazo e protocolo incompatível. Não equivale à integração geracional final.
+
+Regressões desta unidade:
+
+- Gate final com orçamento do writer: **33 aprovados/376,46s**, SQLite e
+  PostgreSQL, `/tmp/raijin-report-gate-budget-final.xml`. Comparação/promoção
+  reais corrente/preservada, pai errado com recibo válido, dois pontos de
+  mudança concorrente, admissão, herança, novas waves/sources, manutenção,
+  reconstrução, rollback após gravar mas antes do commit por prazo esgotado e
+  notificação PostgreSQL apenas após commit.
+- Complemento de recusa de lock (resultado `_lock=False` simulado):
+  **2 aprovados/27,76s**, `/tmp/raijin-report-gate-root-contention.xml`.
+  Todos os tipos de writer preservam flags; não alegar que esta simulação
+  sozinha seja ensaio de dois consolidadores reais ou aceite de interferência.
+- Leitura/publicação dos relatórios e validador de gerações existentes:
+  **70 aprovados, 1 ignorado/570,03s**, `/tmp/raijin-report-gate-regression.xml`.
+  Ambos os bancos; o único ignorado é ASGI/SQLite por afinidade de threads,
+  com a correspondente execução PostgreSQL incluída. Nenhum caso ignorado
+  deve ser apresentado como prova de ASGI em SQLite.
+- CLI/compatibilidade de comandos (sem registrar a família nova):
+  **68 aprovados/2,16s**, `/tmp/raijin-report-gate-cli.xml`.
+- Prova inicial de notificação transacional/argumentos:
+  **3 aprovados/22,50s**, `/tmp/raijin-report-gate-sse.xml`, sobreposta à suíte
+  do gate. Não somar rodadas sobrepostas como cobertura distinta.

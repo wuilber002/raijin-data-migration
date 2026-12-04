@@ -1189,8 +1189,8 @@ def _notify_publication(connection, scope, identity, version):
         "source-report": ["sources"], "executive": ["sources"], "deep-audits": ["queue"],
         "active-operations": ["operations"], "transfer-queue": ["queue"],
         "operational-alerts": ["operations"], "operations": ["operations"], 'wave-cost': ['cost'],
-        'source-cost': ['cost'], 'project-cost': ['cost']}.get(family, ["operations"])
-    wave_id = identity if family == 'wave-cost' else None
+        'source-cost': ['cost'], 'project-cost': ['cost'], 'wave-report': ['waves']}.get(family, ["operations"])
+    wave_id = identity if family in {'wave-cost', 'wave-report'} else None
     source_id = identity if family in {"source-summary", "source-report", "waves", 'source-cost'} else None
     if wave_id:
         source_id = connection.execute(text('SELECT source_id FROM waves WHERE id=:id'), {'id': wave_id}).scalar_one_or_none()
@@ -1806,6 +1806,9 @@ def route_enabled(connection, route, identity, *, fallback_global=False):
     current = connection.execute(select(control).where(control.c.id == 1)).mappings().first()
     if not current:
         return False
+    if route == 'wave-report' and fallback_global:
+        from app import console_wave_report_gate as gate
+        return gate.enabled(connection, current, identity)
     query = select(routes.c.enabled).where(
         routes.c.tenant_id == route_owner(current), routes.c.route == route,
         routes.c.scope_id.in_([identity, 0]) if fallback_global else routes.c.scope_id == identity)

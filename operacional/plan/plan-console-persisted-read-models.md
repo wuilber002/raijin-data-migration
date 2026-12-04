@@ -3775,3 +3775,68 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   registro da família/promoção/demotion, integração à validação entre gerações,
   demais consumidores e F5. Sem main/VM/automação. Resumo periódico comunicado
   em `139741s`: **~75%**, **20–35 horas técnicas + homologação**, baixa confiança.
+
+### Continuação F4/F2 — controles privados de ativação e comparação dos históricos
+
+- `console_wave_report_gate` usa somente o pai efetivamente publicado e os
+  comparadores originais corrente/preservado. Sem aceitar DTO/prova externos;
+  nova conexão e nova barreira no writer conferem recibo/revisão/hash/entrada
+  pendente antes de gravar. Comparações originais fora do lock do Root;
+  transação final limitada a dois segundos, timeout SQL decrescente/lock 250 ms
+  no PostgreSQL. Manutenção e reconstrução em curso impedem a alteração.
+- Resolução unificada do leitor/detalhes e SSE: wave explícita > source >
+  global; `false` vence a herança. Primeira aprovação de source requer todas
+  as waves existentes aprovadas; depois novas waves recebem o leitor leve e
+  preparação/503 enquanto o pai não existir, sem fallback. Global exige ALL,
+  políticas das sources e entrada física vazia, sem ampliar o piloto.
+- Corrigida reversão sem aprovação anterior: data obrigatória e versão `-1`,
+  sem forjar prova. Reversão existente preserva proveniência. Validação pura
+  não desativa uma política já ligada; reativação da source preserva reversões
+  individuais. Nenhum estado de domínio, lease ou job externo é alterado.
+- `console_report_history_comparison` prepara comparação integral dos quatro
+  históricos por páginas de até oito pares, com prévia limitada no SQL,
+  índices/ordem/IDs/campos/comprimentos validados, hash e checkpoint <=16 KiB.
+  Coleções têm epochs independentes e atendimento alternado; mudança em uma
+  não reinicia a prova das demais. Contrato/escopo inválido ou orçamento
+  esgotado preservam o checkpoint anterior. Literal ISO em erro não é data.
+- Prova desta fase: **20 aprovados/33,24s**, ambos os bancos,
+  `/tmp/raijin-report-history-comparison.xml`. A persistência desse checkpoint
+  e sua integração ao coordenador ainda precisam ser implementadas, junto da
+  comparação do pai no relógio correto, grupos completos de falha e arquivos.
+- A família continua fora de `READERS`, sem novo comando de promoção. Não
+  tratar o gate privado como rollout pronto nem bloquear reconstruções para
+  sempre como substituto da comparação. Próximo passo é concluir essa
+  integração, registrar a família/CLI, então demais consumidores e F5.
+- Regressão dos leitores/publicação e validador existentes: **70 aprovados,
+  1 ignorado/570,03s**, `/tmp/raijin-report-gate-regression.xml`, ambos os bancos.
+  Ignorado ASGI/SQLite por thread; o caso PostgreSQL está incluído. CLI:
+  **68 aprovados/2,16s**, `/tmp/raijin-report-gate-cli.xml`, sem ampliar comandos.
+- Gate final: **33 aprovados/376,46s**, `/tmp/raijin-report-gate-budget-final.xml`,
+  ambos os bancos, incluindo publicação real corrente/preservada, mutação
+  concorrente, admissão, herança, manutenção, reconstrução, orçamento/rollback
+  e NOTIFY pós-commit. Recusa de lock simulada: **2 aprovados/27,76s**,
+  `/tmp/raijin-report-gate-root-contention.xml`; não é ensaio de interferência
+  entre processos reais. Rodadas iniciais sobrepostas não são somadas.
+- Schema 62 mantido; somente feature, sem main/VM/cloud/automação. Estimativa
+  global permanece ~75%, 20–35 horas técnicas + homologação, baixa confiança.
+
+Próxima integração obrigatória, sem atalhos no cutover:
+
+1. Persistir checkpoint limitado dos históricos no controle de validação;
+   preservar revisões independentes quando um novo pai invalidar o check.
+   A fase atual reinicia só a coleção alterada, mas uma coleção extensa e
+   continuamente mutável ainda pode não terminar: provar progresso com ponto
+   congelado/COW ou recuperação limitada por chave, sem exigir pausa global
+   nem apagar a invalidação para conseguir MATCH.
+2. Tratar `ui/wave-report` separadamente do `fresh/_store` genérico: o recibo
+   corrente está vinculado à versão/data exatas. Regravar ou redatar uma
+   candidata apenas porque seus campos coincidem invalida sua assinatura.
+3. Comparar pai e todos os grupos/arquivos, não só históricos. Verificar os
+   tokens antes de normalizar identidades físicas. Validar o próprio relógio
+   de cada publicação e usar um relógio comum na comparação entre gerações,
+   sem excluir silenciosamente campos temporais divergentes.
+4. Incluir políticas source/global na semente e no aceite como configuração,
+   sem inventar snapshots de dados para ID zero. Provar reconstrução, corte e
+   reversão com essas políticas e waves criadas depois da ativação.
+5. Só então registrar `wave-report` na CLI/READERS; manter o compositor pai
+   fora dos serializers genéricos e nenhum cálculo pesado nos GETs.
