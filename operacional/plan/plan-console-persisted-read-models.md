@@ -4967,3 +4967,11 @@ Evidências terminais, sem somar coletas sobrepostas:
   `.worktrees/test-env/source-completion-driver-root-regression-release-plan.xml`,
   já com RELEASING e fila vazia otimizada. Skip é EXPLAIN PG na variante SQLite.
   Suíte ampliada do driver ainda ativa; esse recorte não substitui seu terminal.
+- Terminal da suíte ampliada: **36 aprovados, 1 ignorado/1445,12s**,
+  `.worktrees/test-env/source-completion-driver-final-release-watermarks-plan.xml`.
+  Inclui SQLite/PostgreSQL, retomada, recibos, cancelamento, liberação paga e
+  plano natural com controles futuros. O caso de fila vazia adicionado depois
+  é coberto pela coleta separada já registrada; não somar conjuntos sobrepostos.
+  Checkpoint de código `aa4a581`, exclusivamente na feature. Próximo trabalho:
+  retenção individual de pontos substituídos/abortados, com cursor pago e
+  proteção de capturas e do último documento completo. F5 permanece pendente.

@@ -6015,3 +6015,10 @@ seleção RELEASING e fila vazia otimizada: **52 aprovados, 1 ignorado,
 `.worktrees/test-env/source-completion-driver-root-regression-release-plan.xml`.
 Skip é EXPLAIN PG na variante SQLite. A suíte ampliada completa do driver
 continua em execução; não substituir seu resultado por esse recorte.
+
+Terminal posterior da suíte ampliada do driver: **36 aprovados, 1 ignorado /
+1445,12s**, `.worktrees/test-env/source-completion-driver-final-release-watermarks-plan.xml`.
+Inclui as variantes SQLite/PostgreSQL e RELEASING/planos finais. O teste de fila
+vazia adicionado após a coleta tem resultado separado acima; não somar suítes.
+Código no checkpoint `aa4a581`, apenas na feature. A retenção por geração será
+integrada antes da inscrição/publicação ampla; HTTP/UX e F5 não estão concluídos.
