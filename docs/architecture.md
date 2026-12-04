@@ -130,7 +130,7 @@ concluído nem ativar carga na VM automaticamente. Ver
 [matriz, desenho e runbook](console-persisted-read-models.md).
 
 Atualização de desenvolvimento em 04/12/2026: a feature
-`feature/console-persisted-read-models` chegou ao schema 76, sem promoção à
+`feature/console-persisted-read-models` chegou ao schema 77, sem promoção à
 main ou à VM. A fundação já inclui reconstrução paralela, provas duráveis e
 troca de geração; custos e relatórios de wave têm produtores e leitores
 dedicados opt-in. O pai assinado de relatório CURRENT/SAVED publica evidência
@@ -191,8 +191,18 @@ da configuração e geometria; ausência/incompatibilidade não vira zero. O pas
 final privado agora persiste todas as seções escalares da conclusão e referências
 integrais da curva, confirmando documento+DONE na mesma transação. Leitura valida
 checksum/ponto/insumos selados e não reabre inventário/configuração atuais.
-Schema76 só cria sua tabela vazia e GC28 cobre o namespace aposentado. Ainda
-faltam driver, publicação assinada/frescor/retenção e integração HTTP/UX/leitores.
+Schema76 só cria sua tabela vazia e GC28 cobre o namespace aposentado. Essa
+etapa não promoveu a estatística final pública nem seus leitores.
+
+O driver privado agora continua pedidos administrativos de uma source no Root,
+com orçamento e barreira de manutenção compartilhados. Prepara somente os
+textos das decisões amostradas, sob admissão de bytes/tempo, espera recibos dos
+IDs aplicados e captura um novo ponto; não repara um contexto antigo. Não há
+enrollment automático por GET/startup nem promoção de leitores. Em erros
+repetidos, uma unidade paga libera somente sua captura antes do bloqueio.
+Schema77/GC29 acrescenta jobs e recibos derivados, vazios por instalação.
+Ainda faltam enrollment/invalidação relevante, publicação/frescor HTTP, UX/textos,
+retenção por geração/artefato e os demais consumidores/ensaios de toda a ferramenta.
 
 ## Manutenção persistente e atualização segura (protocolo 1)
 

@@ -1,8 +1,8 @@
 """Private resumable source-completion producer, never a partial public DTO.
 
-One paid Root page freezes inputs or advances a persisted fold. The final
-document and publication gates remain subsequent phases, not zeros.
-No request/startup/automatic driver starts these builds before that integration.
+One paid Root page freezes inputs or advances a persisted fold through the
+sealed final document. Explicit administrative jobs continue in the admitted
+Root driver; HTTP/startup never create work. Public rollout remains separate.
 """
 import json
 from datetime import timedelta

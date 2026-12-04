@@ -4912,3 +4912,58 @@ Evidências terminais, sem somar coletas sobrepostas:
   migrações históricas/limpeza/retomada/isolamento. DDL do último teto derivado
   coberto pelo complemento de6 casos acima. Checkpoint somente na feature;
   não promover flags, main ou VM, nem encerrar o plano por essa validação local.
+
+### Continuação F4 — execução durável de conclusão pelo Root
+
+- Schema77/GC29: jobs explícitos por source e recibos aplicados por batch, vazios
+  na migração; tradução apenas de GC28 ativo conhecido. Nenhum enrollment,
+  original/histórico lido por instalação nem flags públicas promovidas.
+- CLI build/cancel/status com source exata. Pedido só enfileira sob manutenção/
+  lock, exige cobertura preparada e não amplia cohort. O Root continua páginas
+  no orçamento existente, incluindo EOF/transições e turno1 `%1024=512`.
+- Preparação automática **do trabalho solicitado**, não varredura global:
+  até121 decisões amostradas/terminal, admissão16MiB original por unidade e
+  tempo restante, mesma serialização do normalizador. Espera recibos exatos
+  usando a ordem de commits Root, inclusive época posterior ainda pendente;
+  nunca espera inbox global vazia nem repara texto no contexto velho. Depois
+  prepara/captura outro ponto e conclui o documento privado.
+- Falha/admissão bloqueia o job sem alterar negócio. Captura ainda retida é
+  liberada em unidade paga RELEASING antes do bloqueio, com checagem de owner/
+  protocolo. Cancelamento conhecido libera até JSON de controle danificado;
+  futuro é preservado. Artefatos/cursor/refresh/recibos atômicos e manutenção
+  mantida; outra entidade Root pode confirmar na mesma TX de um erro auxiliar.
+- Ainda faltam enrollment/invalidação relevante/estrangeira, publicação assinada/
+  frescor/comparação HTTP/UX, séries ativas24–360, clone de intenção e retenção
+  por geração/artefato. GC atual da etapa privada é por namespace; não rodar
+  piloto grande na VM nem interpretar last_generation como leitor público pronto.
+- Inicial2 falhas/1 skip/35,33s: CursorResult precisava `.all()`; correção de
+  código. Diagnóstico1 falha/16,83s. Coleta corrigida10 aprovados/2 falhas/483,18s:
+  fixture usava MAINTENANCE_HELD, contrato correto PAUSED; corrigida fixture,
+  barreira intacta. SQLite intermediário16 aprovados/1 falha/11 skips/140,34s
+  carregou fixture anterior à correção. Não declarar esses conjuntos verdes.
+- Primeira regressão schema/GC interrompida deliberadamente após acrescentar
+  recibos:101 aprovados/648,47s,
+  `.worktrees/test-env/source-completion-driver-schema77-gc29-full.xml`.
+  Final atual em execução. Complemento isolamento/recibo futuro/CLI5 aprovados/
+  169,95s, `.worktrees/test-env/source-completion-driver-isolation-future-cli-final.xml`.
+  Plano inicial com10mil futuros1 aprovado/1 skip/64,53s,
+  `.worktrees/test-env/source-completion-driver-final-seek-plan.xml`, anterior
+  à seleção RELEASING; validar versão final separadamente e não somar coletas.
+- Resumo periódico na referência183.214s da tarefa: aproximadamente **81%**
+  do escopo integral, estimativa ampla de **16–30 horas técnicas mais
+  homologação**. Próximo após188.614s acumulados. Não é prontidão de atualização:
+  publicação/frescor HTTP, UX, retenção, demais consumidores e F5 ainda pendentes.
+- Rodadas terminais adicionais: fluxo Root/recibos/época posterior anterior à
+  liberação paga e últimos guards **28 aprovados/969,09s**,
+  `.worktrees/test-env/source-completion-driver-watermarks-final.xml`;
+  migração/GC final com jobs+recibos **239 aprovados/1019,01s**,
+  `.worktrees/test-env/source-completion-driver-schema77-gc29-watermarks-final.xml`;
+  fila vazia sem carregar cohort **1 aprovado/1,99s**,
+  `.worktrees/test-env/source-completion-driver-empty-queue-final.xml`.
+  Contrato final com RELEASING/Root/plano em execução, não somar coletas nem
+  apresentar como prontidão geral. Ainda sem publicação desta etapa/main/VM.
+- Root existente + complemento final de liberação/índice: **52 aprovados,
+  1 ignorado, 33 desmarcados/431,21s**,
+  `.worktrees/test-env/source-completion-driver-root-regression-release-plan.xml`,
+  já com RELEASING e fila vazia otimizada. Skip é EXPLAIN PG na variante SQLite.
+  Suíte ampliada do driver ainda ativa; esse recorte não substitui seu terminal.

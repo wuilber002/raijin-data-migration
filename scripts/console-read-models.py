@@ -28,7 +28,7 @@ def main():
                                            'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors',
                                            'enable-wave-reports', 'disable-wave-reports', 'rebuild-wave-reports',
                                            'prepare-completion-geometry', 'prepare-completion-membership', 'prepare-completion-queue-links',
-                                           'prepare-completion-events',
+                                           'prepare-completion-events', 'build-source-completion','cancel-source-completion','source-completion-status',
                                            'enable-batch-results', 'disable-batch-results',
                                            'inspect-recovery-archive', 'normalize-recovery-archive', 'rebuild-recovery-archive',
                                            'compare-current-wave-report',
@@ -61,6 +61,11 @@ def main():
     archive_actions={'inspect-recovery-archive',*archive_work}
     failure_actions={'normalize-failure-evidence','rebuild-failure-evidence'}
     text_work = options.action == 'normalize-completion-text'
+    source_build = options.action in {'build-source-completion','cancel-source-completion','source-completion-status'}
+    if source_build and (options.source_id is None or not 0 < options.source_id < 2**63
+            or any(value is not None for value in (options.project_id,options.scope_id,options.panel,options.execution_id,
+                options.grace_seconds,options.wave_id,options.item_id,options.batch_id)) or options.all_sources):
+        parser.error('Source completion work requires only an exact positive --source-id')
     if text_work:
         if options.batch_id is None or not 0 < options.batch_id < 2**63:
             parser.error('An exact positive --batch-id is required')
@@ -69,8 +74,9 @@ def main():
             parser.error('Completion text normalization accepts one exact batch, not a wider scope')
     elif options.batch_id is not None:
         parser.error('--batch-id is only accepted for explicit completion text normalization')
-    if options.max_text_bytes is not None and (not text_work or not 1 <= options.max_text_bytes <= completion_texts.MAX_BYTES):
-        parser.error('--max-text-bytes requires explicit completion text normalization within the physical limit')
+    if options.max_text_bytes is not None and (not (text_work or options.action == 'build-source-completion')
+            or not 1 <= options.max_text_bytes <= completion_texts.MAX_BYTES):
+        parser.error('--max-text-bytes requires explicit text normalization/source completion work within the physical limit')
     report_work={'compare-current-wave-report'}
     panel_actions = {'validate-panel', 'promote-panel', 'demote-panel'}
     report_panel = options.action in panel_actions and options.panel == 'wave-report'
@@ -130,7 +136,7 @@ def main():
             any(value is not None for value in (options.project_id, options.source_id, options.scope_id,
                 options.panel, options.execution_id, options.grace_seconds)) or options.all_sources):
         parser.error('Report producer follows the existing capture cohort; scope options are not accepted')
-    if options.action not in {'status','inspect-recovery-archive'} and not options.confirm:
+    if options.action not in {'status','inspect-recovery-archive','source-completion-status'} and not options.confirm:
         parser.error("An administrative action requires --confirm (reference validation may scan inventory)")
     generation_actions = {'start-rebuild', 'cancel-rebuild', 'promote-rebuild'}
     if options.action in generation_actions:
@@ -232,6 +238,14 @@ def main():
             result = console_completion_queue_links.prepare(engine)
         elif options.action == 'prepare-completion-events':
             result = models.completion_events.prepare(engine)
+        elif options.action == 'build-source-completion':
+            result=models.source_completion_driver.request(engine,options.source_id,
+                max_text_bytes=options.max_text_bytes if options.max_text_bytes is not None else completion_texts.DEFAULT_MAX_BYTES)
+        elif options.action == 'cancel-source-completion':
+            result=models.source_completion_driver.cancel(engine,options.source_id)
+        elif options.action == 'source-completion-status':
+            with engine.connect() as connection:
+                result=models.source_completion_driver.status(connection,models.state(connection),options.source_id)
         elif options.action=='inspect-recovery-archive':
             result=archive_normalize.inspect_archive(engine,options.wave_id)
         elif options.action in archive_writers:

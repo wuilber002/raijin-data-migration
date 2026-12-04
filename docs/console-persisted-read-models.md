@@ -5911,3 +5911,107 @@ cadeia histórica, retomada e isolamento da limpeza. O ajuste final do teto
 derivado e seu DDL foram verificados também no complemento de6 casos acima.
 Checkpoint apto a publicação somente na feature; não é prontidão de atualização
 nem aceite F5, nem autorização para mudar main/VM/cloud.
+
+### Trabalhos de conclusão no Root — schema 77, GC29 (em validação)
+
+`console_source_completion_driver` mantém um pedido explícito por source. Ele
+não inscreve todo o inventário automaticamente nem habilita a rota HTTP. CLI
+administrativa, **apenas em ambiente/janela autorizados**, com ID ilustrativo:
+
+```sh
+PYTHONPATH=. python3 scripts/console-read-models.py build-source-completion --source-id 1 --confirm
+PYTHONPATH=. python3 scripts/console-read-models.py source-completion-status --source-id 1
+PYTHONPATH=. python3 scripts/console-read-models.py cancel-source-completion --source-id 1 --confirm
+```
+
+O primeiro comando apenas enfileira. Exige cobertura global já preparada de
+baseline/geometria/pertencimento/fila/eventos e passa pela manutenção/lock Root.
+Não amplia o cohort. O tick/controller existente paga cada página, incluindo
+EOF/transições. Uma unidade reservada `%1024=512` garante progresso mesmo com
+orçamento1 e inbox ocupada; todos os consumidores dividem o mesmo limite. Fila
+vazia/futura não carrega o catálogo de sources nem inicia trabalho. Status lê
+somente metadados limitados, não corpo de relatório/textos ou histórico.
+
+Fluxo durável: QUEUED → BUILDING → TEXT_SCAN. A preparação escolhe os mesmos
+índices do stride da curva e também o terminal usado na comparação, até121
+decisões; não normaliza todo o histórico. Para cada texto faltante, paga uma
+unidade TEXT_NORMALIZE com limite padrão16MiB de UTF-8 original e o tempo
+restante do Root. O limite pode ser admitido explicitamente por
+`build-source-completion --source-id 1 --max-text-bytes 16777216 --confirm`;
+não equivale a ignorar orçamento/locks/limite físico. Compartilha a chave de
+serialização com o normalizador administrativo. Corpo só é lido após tamanho
+e owner conferidos; remoção/mudança de owner não normaliza a outra source.
+
+Canônico, refresh de metadados, recibo e cursor são atômicos. TEXT_RECEIPTS
+aguarda os IDs selecionados, não o esvaziamento da inbox. Watermarks por ID
+usam a ordem de commits do Root (writer único), não MAX de IDs operacionais.
+O normalizador grava `after_version=V+1`; só aplicação posterior do mesmo ID
+com versão maior confirma o recibo. Uma época posterior ainda sem texto é
+recibo válido de aplicação, não motivo para espera infinita: o ponto velho é
+abortado e um novo ponto é capturado/preparado. Esse protocolo não injeta um
+canônico criado depois no contexto antigo. Ausência de recibo não vira sucesso.
+
+Após DONE, o job conserva `last_generation`, sem chamar isso de publicação
+HTTP atual. Um novo pedido preserva o ponto anterior enquanto prepara outro.
+Insumos/orçamento indisponíveis têm retry30s e bloqueio após3 falhas; admissão
+de texto insuficiente bloqueia imediatamente. Se ainda retém captura, uma
+unidade RELEASING valida identidade/protocolo, aborta só esse ponto privado e
+libera seus heads antes do bloqueio. Pontos futuros não são abortados por código
+antigo. Cancelamento explícito também pode liberar controles conhecidos com
+JSON danificado, sem alterar tasks/waves/backlog, pausas, AWS ou OCI. Novo pedido
+após correção retoma checkpoint selado ou captura outro após um aborto seguro.
+
+Migração77 cria somente jobs/recibos vazios e traduz GC28 ativo conhecido para
+GC29. Root marca aplicação de metadados apenas em IDs já solicitados; não cria
+recibos de todo o histórico. Protocolos/namespaces futuros são preservados.
+Jobs conhecidos danificados entram em quarentena sem busy loop; erros auxiliares
+conhecidos não desfazem outra entidade aplicada na mesma transação Root.
+
+Não executar esse piloto grande na VM agora. **Permanecem pendentes**:
+enrollment/invalidação relevante (incluindo dependências estrangeiras), heads
+assinados/frescor/comparação e migração do HTTP/UX, séries24–360 para sources
+ativas, clone de intenção no rebuild e retenção por geração/artefato. Contextos
+velhos desta etapa privada só têm GC de namespace; retenção individual precisa
+ser concluída antes do rollout amplo. Nenhum consumidor público foi promovido.
+
+Evidências iniciais: SQLite2 falhas/1 skip/35,33s em
+`.worktrees/test-env/source-completion-driver-first-sqlite.xml`; a montagem
+de dicionário sobre CursorResult precisava `.all()` (correção de código).
+Diagnóstico isolado confirmou1 falha/16,83s. Contrato seguinte10 aprovados/
+2 falhas/483,18s: fixture esperava MAINTENANCE_HELD, mas o contrato existente
+correto retorna PAUSED. Corrigida a fixture, sem alterar a barreira. Rodada
+SQLite intermediária16 aprovados/1 falha/11 skips/140,34s carregou essa fixture
+antes da correção, não constitui verde final.
+
+Schema/GC inicial interrompido deliberadamente após a inclusão dos recibos:
+101 aprovados/648,47s, `.worktrees/test-env/source-completion-driver-schema77-gc29-full.xml`;
+não é regressão integral da versão final. Nova coleta final em andamento.
+Complemento de isolamento de falha, recibo futuro e CLI:5 aprovados/169,95s,
+`.worktrees/test-env/source-completion-driver-isolation-future-cli-final.xml`.
+Plano inicial com10mil trabalhos futuros:1 aprovado/1 skip/64,53s,
+`.worktrees/test-env/source-completion-driver-final-seek-plan.xml`, anterior à
+seleção RELEASING. Coletas finais cobrem também essa transição; não somar rodadas.
+
+Resumo periódico na referência183.214s de trabalho acumulado: aproximadamente
+**81%**, **16–30 horas técnicas mais homologação**, estimativa ampla. Próximo
+resumo após188.614s. Não autoriza main/VM nem representa prontidão do plano.
+
+Coletas terminais adicionais, sem somar conjuntos sobrepostos:
+
+- Fluxo Root/recibos/época posterior, antes da liberação RELEASING e últimos
+  guards: **28 aprovados/969,09s**,
+  `.worktrees/test-env/source-completion-driver-watermarks-final.xml`.
+- Schema77/GC29 final com as duas tabelas: **239 aprovados/1019,01s**,
+  `.worktrees/test-env/source-completion-driver-schema77-gc29-watermarks-final.xml`.
+- Fila vazia não carrega cohort nem cria trabalho: **1 aprovado/1,99s**,
+  `.worktrees/test-env/source-completion-driver-empty-queue-final.xml`.
+
+Contrato final com liberação/cancelamento/plano e regressão do Root ainda em
+execução. Sem publicação desta etapa e sem alterações de main/VM/cloud.
+
+Regressão final do Root existente e complemento de liberação/plano, já com
+seleção RELEASING e fila vazia otimizada: **52 aprovados, 1 ignorado,
+33 desmarcados/431,21s**,
+`.worktrees/test-env/source-completion-driver-root-regression-release-plan.xml`.
+Skip é EXPLAIN PG na variante SQLite. A suíte ampliada completa do driver
+continua em execução; não substituir seu resultado por esse recorte.
