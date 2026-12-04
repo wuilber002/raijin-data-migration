@@ -3492,7 +3492,10 @@ cadeia inválida sem última parte, arquivo vazio, identidade congelada durante
 avanço Root, pool liberado entre trechos, timeout real por lock, publicação pai
 e corpo HTTP VIEWER. Configuração local de transação é a única operação além
 de SELECTs; não houve escrita de domínio/consolidação/exportação no download.
-Regressão compartilhada de composição/cursores ainda em execução. Fixture
+Regressão compartilhada de composição/cursores com os controles de arquivos:
+**34 aprovados/442,29s** (autorização HTTP coberta na suíte anterior),
+`/tmp/raijin-saved-report-with-file-controls-regression.xml`, código `17b3ad9`.
+Conjuntos se sobrepõem; não somar nem declarar regressão integral/F5. Fixture
 SQLite `:memory:` usa SingletonThreadPool: consulta/chunks síncronos cobrem os
 dois bancos; corpo ASGI em worker thread é validado em PostgreSQL, não falsamente
 declarado como cobertura entre threads do SQLite em memória.

@@ -3338,7 +3338,10 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   `/tmp/raijin-saved-archive-files-final.xml`: bytes exatos, integridade/arquivo
   vazio, identidade estável, pool liberado, locks reais com timeout e HTTP
   VIEWER. Além de SELECTs, somente política local de transação. Composição/
-  cursores em regressão final. Corpo ASGI validado em PostgreSQL; a fixture
+  cursores: **34 aprovados/442,29s**,
+  `/tmp/raijin-saved-report-with-file-controls-regression.xml`, código `17b3ad9`.
+  Suítes se sobrepõem, não somar nem extrapolar para F5. Corpo ASGI validado em
+  PostgreSQL; a fixture
   SQLite em memória é restrita à thread e seus chunks são testados síncronos.
 - Isso entrega leitura de arquivos **já preservados**, não exportações novas
   geradas do inventário/relatório atual. Conversão legada, publicação/comparação
