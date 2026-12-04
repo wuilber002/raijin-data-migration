@@ -546,6 +546,17 @@ def page(connection, current, wave, *, generation=None, before=None, limit=PAGE_
             or not rm.scopes.covers_reader(connection, 'wave', wave)
             or connection.scalar(select(main.Wave.source_id).where(main.Wave.id == wave)) != head['source_id']):
         raise rm.ProjectionUnavailable('Agrupamento não disponível neste ponto/escopo; reabra o relatório.')
+    return _page_at(connection, current, wave, head, before=before, limit=limit)
+
+
+def _page_at(connection, current, wave, head, *, before=None, limit=PAGE_SIZE):
+    """Bounded rows for an already-authorized parent, possibly its pinned old generation.
+
+    Not an authorization boundary. Public callers must prove the signed parent
+    and ownership before/after this read; they cannot supply a naked descriptor.
+    """
+    if type(limit) is not int or not 1 <= limit <= PAGE_SIZE:
+        raise ValueError('Invalid failure page size')
     query = select(groups).where(groups.c.tenant_id == current['tenant_id'], groups.c.generation == head['generation'])
     if before is not None:
         if type(before) is not int or not 0 < before < 2**63:
@@ -560,7 +571,8 @@ def page(connection, current, wave, *, generation=None, before=None, limit=PAGE_
         result.append(dict(evidence=packet['evidence'], objects=row['objects'],
             sample_queue_item_ids=json.loads(row['sample_json']), artifact_id=row['artifact_id'],
             signature=row['signature'], complete=packet['complete'], details=packet['details'],
-            additional_details=packet['additional_details']))
+            additional_details=packet['additional_details'], representative_id=row['first_id'],
+            evidence_size_bytes=str(doc['chars'])))
     return dict(generation=head['generation'], source_version=head['source_version'], sampled_at=head['sampled_at'],
         sample_size=head['sample_size'], group_count=head['group_count'], items=result,
         next_before=rows[limit-1]['first_id'] if len(rows) > limit else None)

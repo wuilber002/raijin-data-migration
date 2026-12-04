@@ -44,10 +44,10 @@ def enabled(connection, current):
     return bool(row and row['protocol'] == VERSION and row['enabled'])
 
 
-def configure(engine, *, enable):
+def configure(engine, *, enable, rebuild=False):
     from app import console_read_models as rm, console_generation_admin as admin
     rm.generation_context.require_active()
-    if type(enable) is not bool:
+    if type(enable) is not bool or type(rebuild) is not bool or rebuild and not enable:
         raise ValueError('Frame producer enable must be an explicit boolean')
     with admin.admitted(engine), rm.projection_transaction(engine) as connection:
         if not rm._lock(connection):
@@ -63,7 +63,7 @@ def configure(engine, *, enable):
             raise rm.ProjectionUnavailable('Protocolo de frames desconhecido; não será sobrescrito.')
         rm._upsert(connection, control, dict(tenant_id=current['tenant_id'], protocol=VERSION, enabled=enable),
             ('tenant_id',), ('enabled',))
-        if enable and (not row or not row['enabled']):
+        if enable and (rebuild or not row or not row['enabled']):
             rm.failure_groups.reenroll(connection, current)
         return diagnostics(connection, current)
 
@@ -206,6 +206,7 @@ def _entry(connection, current, generation):
 
 def _decode(row, current, wave, phase):
     from app import console_read_models as rm
+    from app import console_failure_pages as failure_pages
     try:
         if (row is None or row['protocol'] != VERSION or row['root_generation'] != current['generation']
                 or row['wave_id'] != wave or row['phase'] != phase or not rm.failure_artifacts._hex(row['generation'])
@@ -224,7 +225,7 @@ def _decode(row, current, wave, phase):
             point = dict(root_generation=row['root_generation'], source_version=row['source_version'], sampled_at=at)
             page = payload.get('failure_pages')
             if (payload.get('data_as_of') != point or not isinstance(page, dict)
-                    or page.get('protocol') != VERSION or page.get('wave_id') != wave
+                    or page.get('protocol') != failure_pages.VERSION or page.get('wave_id') != wave
                     or page.get('generation') != row['generation'] or page.get('source_version') != row['source_version']
                     or page.get('sampled_at') != at or page.get('limit') != policy.FAILURE_LIMIT
                     or len(payload['transfer_failure_evidence']) > policy.FAILURE_LIMIT):
@@ -249,9 +250,11 @@ def complete(connection, current, job):
         raise rm.ProjectionUnavailable('Frame e agrupamento não pertencem ao mesmo ponto.')
     page = rm.failure_groups.page(connection, current, job['wave_id'],
         generation=job['generation'], limit=policy.FAILURE_LIMIT)
+    from app import console_failure_pages
+    page = console_failure_pages.initial(connection, current, row, page)
     payload['transfer_failure_evidence'] = page.pop('items')
     page['sampled_at'] = rm.facts.timestamp(page['sampled_at']).isoformat()
-    payload['failure_pages'] = jsonable_encoder(dict(page, protocol=VERSION, wave_id=job['wave_id'], limit=policy.FAILURE_LIMIT))
+    payload['failure_pages'] = jsonable_encoder(dict(page, wave_id=job['wave_id'], limit=policy.FAILURE_LIMIT))
     payload['data_as_of'] = dict(root_generation=row['root_generation'], source_version=row['source_version'],
         sampled_at=rm.facts.timestamp(row['sampled_at']).isoformat())
     raw = rm.dumps(payload)

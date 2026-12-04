@@ -4036,8 +4036,9 @@ pública ainda não está registrada.
 **Ainda não é o rollout de `wave-report`:** o compositor histórico preservado
 segue seu caminho próprio e não é reinterpretado como um relatório corrente
 com zero falhas. Faltam o publicador/contrato da família inteira, comparação
-independente completa, tokens/endpoints de falhas vinculados ao pai, streaming
-integral autenticado, integração UX e gates de promoção/rollback. O GET normal
+independente completa e gates de promoção/rollback. Tokens/endpoints de falhas,
+streaming integral autenticado e sua UX são descritos na continuação abaixo;
+não equivalem à integração da família inteira. O GET normal
 ainda usa o caminho anterior; esta unidade não registra/promove o novo leitor.
 Retenção/escala/interferência, consumidores restantes e aceite F5 continuam
 pendentes. Automação de CSV/PAR não iniciada.
@@ -4067,3 +4068,78 @@ Provas locais desta unidade (sobrepostas, não somar):
   Batch e repetição de exclusão: **4 aprovados/48,82s**,
   `/tmp/raijin-wave-report-frames-final-derived-dependency.xml`, ambos os bancos.
   Complementam os ajustes posteriores ao núcleo; não somar conjuntos.
+
+### Detalhes assinados das falhas do relatório corrente (contrato 2)
+
+`console_failure_pages` emite referências no mesmo commit do pai e dos grupos.
+O contrato `failure_pages.protocol=2` inclui wave, geração do pai, versão/data
+congeladas, tamanho da amostra, número de grupos e continuação assinada. Cada
+grupo inicial traz seu representante, SHA-256 integral e descritor do arquivo
+JSON canônico completo. O tamanho do arquivo é uma string decimal exata em
+bytes; não se converte um BIGINT para o número de ponto flutuante do navegador.
+
+Os tokens são HMAC com propósito separado, até 2.048 caracteres, vinculados ao
+namespace/geração Root, wave/source, geração do frame e ponto congelado. O tipo
+de referência distingue arquivo de página; não se aceita um ID de artefato
+avulso. Assinatura **não substitui autenticação**. Os dois endpoints GET exigem
+a autenticação normal da console, cobertura e promoção explícita do relatório:
+
+- `/api/waves/{id}/report/failures/page?cursor=…&limit=5`: até dez grupos por
+  consulta, seek indexado e previews limitadas, com prova do pai antes/depois.
+  Não lê `body_json` do pai, Texts operacionais ou inventário, não agrega nem
+  produz/repara snapshots. A continuação pode usar os grupos antigos pinados
+  pelo pai mesmo que um head de grupos independente já tenha avançado.
+- `/api/waves/{id}/report/failures/file?cursor=…`: valida metadados/pertencimento
+  antes dos headers e fecha sua própria transação de admissão. Stream lê cada
+  fragmento imutável por PK, no máximo 8.192 caracteres ASCII, com transação
+  curta read-only/timeout. Não mantém conexão enquanto o cliente consome.
+  Confere tamanho, digest por parte, cadeia e SHA-256 integral; só entrega o
+  último fragmento após validar o arquivo inteiro. `Content-Length` exato,
+  `no-store`, `nosniff` e nome numérico fixo. Um arquivo admitido mantém sua
+  identidade se o pai avançar durante o download; artefatos canônicos não são
+  removidos pelo GC de gerações derivadas.
+
+Troca do pai/namespace/proprietário ou assinatura incompatível impede misturar
+pontos. Substituição da versão do pai exige reabrir explicitamente (`409`); ausência de
+cobertura/publicação dá `503`, sem cálculo de contingência. Chave/protocolo
+futuro não é reparado pelo GET. O caminho mantém os campos desconhecidos e as
+caudas do erro original: prévia parcial não é o arquivo completo nem indica
+perda de evidência. A amostra continua sendo os últimos mil FAILED, não uma
+contagem de todas as falhas da wave.
+
+`wave-report-failure-pages.js` mostra cinco grupos na abertura do pai, data e
+limitação da amostra, indicação explícita da prévia parcial e links autenticados
+para o JSON completo. Paginação só por ação manual, sem polling/consultas ao
+abrir; primeira página preservada e no máximo três anteriores em cache. Fechar,
+recolher ou substituir o relatório aborta a chamada e ignora respostas tardias.
+Texto é renderizado com `textContent`, URLs são montadas localmente e os
+descritores são validados. Totais e estado do pai não mudam ao paginar. Relatórios
+legados sem o contrato novo mantêm sua renderização existente.
+
+Não há novo schema ou carga automática. Frames privados publicados no contrato
+1 são recusados pelo leitor novo; o administrador pode pedir a reconstrução
+limitada e explícita com `console_wave_report_frames.configure(engine,
+enable=True, rebuild=True)`, somente no contexto administrativo já admitido.
+Isso apenas solicita reenrolamento ao Root: não transforma GET/startup em
+backfill. O preparo continua OFF por padrão. **Família `wave-report` ainda não
+registrada/promovida:** faltam seu publicador/contrato/comparação completos,
+integração com relatórios preservados, gates operacionais e os demais
+consumidores F1/F3/F4/F5. Nenhuma automação CSV/PAR, main ou VM foi alterada.
+
+Provas locais sobrepostas desta continuação, sem extrapolar para F5:
+
+- Detalhes/arquivos, ambos bancos: **17 aprovados, 1 ignorado/211,67s**,
+  `/tmp/raijin-failure-details-initial.xml`. ASGI/SQLite ignorado por afinidade de
+  thread da fixture; autenticação/streaming HTTP executados no PostgreSQL.
+- Endpoints, reconstrução explícita, troca de pai/política/chave na última
+  barreira e payloads inválidos: **17 aprovados/143,29s**,
+  `/tmp/raijin-failure-details-final-fences.xml`, ambos bancos.
+- Regressão completa dos frames correntes com as referências assinadas:
+  **35 aprovados/413,36s**, `/tmp/raijin-failure-details-parent-regression.xml`,
+  SQLite e PostgreSQL. Inclui atomicidade/rollback, ownership, invalidações e
+  limites das janelas iniciais; não é regressão integral da ferramenta.
+- UX junto aos componentes existentes: **72 aprovados/81,31s**,
+  `/tmp/raijin-failure-pages-ux-regression.xml`, Chromium. Abertura real do
+  relatório/uma consulta: **1 aprovado/0,81s**,
+  `/tmp/raijin-failure-pages-wrapper-browser.xml`. Capturas desktop/celular
+  conferidas localmente com CSS da console.

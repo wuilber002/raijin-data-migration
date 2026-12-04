@@ -473,8 +473,8 @@ Questões restantes / próxima revisão:
   plano; automação CSV/PAR ainda não iniciada. Sem prazo confiável, informar a
   incerteza explicitamente em vez de inventar um horário.
 - Conferir o tempo acumulado da tarefa interna durante a execução e ao retomar
-  contexto. Referência do último informe periódico: `timeUsedSeconds=128808`;
-  próximo checkpoint em aproximadamente `134208` segundos acumulados. Tempo restante
+  contexto. Referência do último informe periódico: `timeUsedSeconds=134208`;
+  próximo checkpoint em aproximadamente `139608` segundos acumulados. Tempo restante
   revisado comunicado: **20–35 horas de trabalho local, baixa confiança**,
   sem incluir espera por janela/aceite da VM. A comparação financeira entre
   gerações e os leitores ainda não migrados ampliaram a incerteza. Custos pais, séries,
@@ -3635,3 +3635,46 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   pelo pai, UX e promoção. Restante F1/F3/F4/F5 continua aberto; automação parada.
 - Resumo periódico comunicado: **~75%**, **20–35 horas técnicas + homologação**,
   baixa confiança. Main/VM/cloud inalterados; nada pronto para atualizar ainda.
+
+### Continuação F4/F3 — detalhes assinados e arquivos completos das falhas
+
+- `failure_pages.protocol=2` vincula página/arquivo ao pai publicado e ao mesmo
+  namespace, geração Root, wave/source, versão/data e amostra. Referências HMAC
+  de até 2.048 caracteres separam o propósito de página/arquivo. O pai emite os
+  descritores na mesma transação de publicação; grupo novo independente não
+  invalida a geração antiga ainda pinada por esse pai.
+- Dois GETs autenticados, sujeitos à promoção/cobertura do relatório: páginas
+  por seek de até dez grupos e download do JSON canônico integral. GET não lê
+  Texts operacionais/corpo do pai, não agrega, normaliza ou dispara cálculo.
+  Troca do pai exige reabertura; ausência de publicação continua `503`.
+- Download mantém tamanho decimal exato, hash/cadeia/partes e `Content-Length`.
+  Cada parte usa conexão read-only curta, fechada antes do yield; último trecho
+  só é entregue após verificar tamanho, cadeia e SHA-256 integral. O arquivo
+  admitido não muda quando o Root publica outro pai. Campos desconhecidos e
+  caudas grandes continuam no arquivo, mesmo com prévia explicitamente parcial.
+- Componente `wave-report-failure-pages.js`: contexto/data da amostra, até cinco
+  grupos iniciais, navegação somente manual, cache limitado, links locais
+  autenticados e validação de descritores. Fechar/recolher/trocar a tela aborta
+  e descarta respostas tardias. Totais não mudam ao paginar. Compatibilidade da
+  renderização legada mantida; conferência de desktop/celular sem sobreposição
+  ou scroll horizontal. Teste com a abertura real comprova uma única consulta.
+- Sem DDL, schema continua 62. Contrato privado anterior é recusado até
+  reconstrução explícita `configure(enable=True, rebuild=True)` pelo caminho
+  administrativo admitido; nada inicia backfill em GET/startup. OFF por padrão,
+  sem registrar/promover a família `wave-report` nesta unidade.
+- Evidência inicial: **17 aprovados, 1 ignorado/211,67s**
+  (`/tmp/raijin-failure-details-initial.xml`), ambos DBs; o ignorado ASGI/SQLite
+  é coberto por ASGI/PostgreSQL real. UX/regressão: **72 aprovados/81,31s**
+  (`/tmp/raijin-failure-pages-ux-regression.xml`); abertura real adicional:
+  **1 aprovado/0,81s**, `/tmp/raijin-failure-pages-wrapper-browser.xml`.
+  Barreiras finais/endpoints/reconstrução explícita e payloads inválidos:
+  **17 aprovados/143,29s**, `/tmp/raijin-failure-details-final-fences.xml`, ambos
+  DBs. Regressão completa dos frames após a mudança: **35 aprovados/413,36s**,
+  `/tmp/raijin-failure-details-parent-regression.xml`, ambos DBs. Não é aceite
+  integral F5 nem prontidão para release. As provas se sobrepõem e não devem ser
+  somadas. As falhas intermediárias eram seleção incorreta de fixture com duas
+  waves e avaliação automática de uma função no teste Chromium; foram corrigidas
+  e repetidas nas rodadas finais acima.
+- Próximo gate: integrar/publicar/comparar a família completa (corrente e
+  preservada), concluir consumidores restantes, ensaios F1/F3/F4 e homologação
+  F5. Automação continua não iniciada; somente feature, sem main/VM/cloud.

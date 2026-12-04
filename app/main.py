@@ -18416,6 +18416,53 @@ def wave_report_history_page(wave_id: int, kind: str,
     return result
 
 
+@app.get('/api/waves/{wave_id}/report/failures/page')
+def wave_failure_report_page(wave_id: int, cursor: str = Query(min_length=1, max_length=2048),
+                             limit: int = Query(default=5, ge=1, le=10),
+                             session: Session = Depends(get_session)) -> dict:
+    from app import console_failure_pages as pages
+    if not 1 <= wave_id < 2**63 or session.scalar(select(Wave.id).where(Wave.id == wave_id)) is None:
+        raise HTTPException(status_code=404, detail='Wave not found')
+    current, publication = published_wave_report_metadata(session, wave_id)
+    try:
+        result = pages.continuation(session.connection(), current, wave_id, cursor, limit=limit)
+    except pages.PageChanged as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except console_read_models.ProjectionUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error), headers={'Retry-After': '5'}) from error
+    except (ValueError, TypeError, RecursionError, OverflowError) as error:
+        raise HTTPException(status_code=400, detail='Referência de falhas inválida; reabra o relatório.') from error
+    result['report_publication'] = publication
+    return result
+
+
+@app.get('/api/waves/{wave_id}/report/failures/file')
+def wave_failure_report_file(wave_id: int, cursor: str = Query(min_length=1, max_length=2048),
+                             session: Session = Depends(get_session)) -> StreamingResponse:
+    from app import console_failure_files as files, console_failure_pages as pages
+    from sqlalchemy.exc import DBAPIError
+    if not 1 <= wave_id < 2**63:
+        raise HTTPException(status_code=404, detail='Wave not found')
+    bind = session.get_bind()
+    with Session(bind=bind.engine) as reader:
+        try:
+            files.bound(reader.connection())
+            if reader.scalar(select(Wave.id).where(Wave.id == wave_id)) is None:
+                raise HTTPException(status_code=404, detail='Wave not found')
+            current, _publication = published_wave_report_metadata(reader, wave_id)
+            resource = files.prepare(reader.connection(), current, wave_id, cursor)
+        except DBAPIError as error:
+            raise HTTPException(status_code=503, detail='Evidência temporariamente indisponível; nenhum cálculo iniciado.',
+                headers={'Retry-After': '5'}) from error
+        except pages.PageChanged as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except console_read_models.ProjectionUnavailable as error:
+            raise HTTPException(status_code=503, detail=str(error), headers={'Retry-After': '5'}) from error
+        except (ValueError, TypeError, RecursionError, OverflowError) as error:
+            raise HTTPException(status_code=400, detail='Referência da evidência inválida; reabra o relatório.') from error
+    return StreamingResponse(resource.chunks(bind.engine), media_type=resource.media_type, headers=resource.headers)
+
+
 @app.get('/api/waves/{wave_id}/report/archive/page')
 def wave_archived_report_page(wave_id: int,cursor: str=Query(min_length=1,max_length=2048),
                               limit: int|None=Query(default=None,ge=1,le=8192),

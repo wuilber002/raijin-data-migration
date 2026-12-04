@@ -86,6 +86,25 @@ def test_published_object_sample_uses_one_report_read_without_inventory_request(
     assert 'published-key' in page.locator('#wave-report-content').inner_text()
 
 
+def test_signed_failures_attach_to_actual_report_wrapper_without_an_extra_request(page):
+    page.add_script_tag(content=Path('app/static/wave-report-failure-pages.js').read_text())
+    page.evaluate('''() => {
+      payload={...payload,object_sample:{reference:'APPLIED_REPORT_SAMPLE',order:'OBJECT_ID_ASC',total:2402,limit:20,offset:0,items:[]},
+        failure_pages:{protocol:2,wave_id:64,generation:'c'.repeat(32),source_version:44,
+          sampled_at:'2026-12-04T03:00:00+00:00',sample_size:2,group_count:1,limit:5,next:null},
+        transfer_failure_evidence:[{representative_id:12,objects:2,sample_queue_item_ids:[12,11],signature:'b'.repeat(64),
+          complete:false,evidence:{message:'bounded preview'},evidence_file:{cursor:'reference.'+'a'.repeat(64),
+            filename:'wave-64-failure-12.json',size_bytes:'12345',media_type:'application/json'}}]};
+    }''')
+    page.evaluate('report(64)')
+    assert page.evaluate('calls') == ['/api/waves/64/report']
+    assert page.locator('.transfer-failure-evidence').count() == 0
+    assert page.locator('.wave-report-failure-pages').count() == 1
+    assert 'bounded preview' in page.locator('.wave-report-failure-pages').inner_text()
+    assert page.locator('.wave-report-failure-pages a').get_attribute('download') == 'wave-64-failure-12.json'
+    assert page.locator('#wave-report-title').inner_text() == 'Relatório da onda #64'
+
+
 def test_saved_object_sample_uses_manifest_order_and_never_requests_current_objects(page):
     page.evaluate('''() => {payload={...payload,status:'SUPERSEDED',archive_pages:{protocol:1,wave_id:64},
       object_sample:{reference:'ARCHIVED_REPORT_SAMPLE',order:'SAVED_MANIFEST_ORDER',total:2402,limit:20,offset:0,
