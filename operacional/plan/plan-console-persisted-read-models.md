@@ -4188,3 +4188,29 @@ Próxima integração obrigatória, sem atalhos no cutover:
   inventário. Confirmar plano/contrato no ensaio global antes de duplicar seu
   armazenamento; isso não torna a série inteira da source automaticamente leve.
   Esses achados são inventário de trabalho pendente, não entrega do novo produtor.
+
+### Continuação F4 — união de janelas por página, preparação privada
+
+- Núcleo `console_completion_windows` consome intervalos ordenados em páginas
+  de até 1.000 entradas, com checkpoint JSON constante, sem lista de histórico
+  em memória. Devolve lacunas apenas da página para classificação posterior.
+  Paralelismo, adjacência, UTC/offsets, reinício JSON e descarte de intervalos
+  sem fim/sem duração mantêm a semântica da união original.
+- Cursor, checkpoint e lacunas devem ser gravados juntos pelo futuro produtor.
+  Erro preserva o argumento anterior; protocolo futuro e dados malformados não
+  são reescritos. Resultado só após selo de fim; EOF/fence é responsabilidade
+  do produtor, não alegado por uma função matemática sem acesso à entrada.
+- Preservadas soma float cronológica e truncagem final existentes, inclusive
+  fronteira binária de subsegundos. Não corrigir a precisão histórica como
+  efeito colateral de mover o cálculo para fora do GET.
+- Rodada inicial: **72 aprovados/4,57s**,
+  `/tmp/raijin-completion-windows-initial.xml`. Após guards/ensaio SQL final:
+  **78 aprovados/8,56s**, `/tmp/raijin-completion-windows-verified.xml`.
+  Compara com a referência original, 20 sementes, páginas/restarts e 20 mil
+  intervalos sem crescimento do checkpoint; rollback SQL após cursor/estado/
+  lacunas e retomada executados em SQLite/PostgreSQL de teste. São fixtures,
+  não integração comprovada do Root real nem regressão F5 da ferramenta toda.
+- Nenhuma migração/rota/flag foi alterada nesta preparação. Schema 65,
+  implementação somente na feature, sem VM/cloud. Ainda faltam congelar/indexar
+  insumos, classificar lacunas, série e DTO completos, integração Root limitada,
+  invalidações e provas de geração, leitor/administração/UX e aceite operacional.

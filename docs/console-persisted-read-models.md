@@ -4781,3 +4781,41 @@ os complementos de 84 e 7 aprovados acima cobrem esses ajustes. O único skip
 threads; sua variante PostgreSQL executou. O novo HTTP com SQLite em arquivo
 também passou no complemento. Não somar essas coletas sobrepostas nem usá-las
 como evidência de escala/concorrência da ferramenta inteira ou aceite F5.
+
+### Janelas do relatório final da source — núcleo retomável, privado
+
+`console_completion_windows` inicia a migração da estatística final, sem
+registrar outro leitor ou ativar um produtor. A entrada deve ser uma página
+de intervalos derivados congelados, ordenada por início. O núcleo guarda só
+a janela corrente, extremos, contadores e acumuladores; não mantém o histórico
+inteiro nem a lista de janelas fechadas no checkpoint.
+
+- Sobreposição, paralelismo e adjacência são unidos antes da duração: cinco
+  Raijus paralelos não viram cinco vezes o tempo de calendário. Inícios iguais
+  podem vir em qualquer ordem de fim/ID sem mudar a união.
+- Páginas têm no máximo 1.000 intervalos. Lacunas fechadas retornam somente
+  na página corrente, para futura classificação durável e orçada. O cursor de
+  entrada, o checkpoint e essas lacunas deverão compartilhar a transação do
+  produtor; a função pura nunca avança parcialmente o argumento em caso de erro.
+- O checkpoint é JSON constante, com protocolo explícito; conteúdo incompatível,
+  contadores inválidos, duração não finita ou entrada válida fora de ordem
+  falham fechados. Datas SQLite sem fuso são UTC; instantes com offset mantêm
+  seu significado após normalização. Resultado parcial não é publicável.
+- O fim só será selado pelo futuro produtor após EOF e fence da geração.
+  Preservada a ordem de soma em ponto flutuante e o truncamento final usados
+  pelo relatório original; truncar por janela/página mudaria os números.
+  Não é uma alteração silenciosa da precisão histórica dos segundos.
+
+Testes finais locais: **78 aprovados/8,56s**,
+`/tmp/raijin-completion-windows-verified.xml`. Incluem comparação independente
+com a união original, 20 sementes de sobreposições, divisões/restarts JSON,
+20 mil intervalos disjuntos com checkpoint inferior a 1 KiB e falha transacional
+após escrever cursor/checkpoint/lacunas, repetida em SQLite e PostgreSQL.
+Os testes SQL usam tabelas de fixture: comprovam a persistência do acumulador,
+não a existência de um produtor Root já integrado. A rodada inicial do núcleo
+teve 72 aprovados/4,57s antes dos guards e dos dois casos de banco.
+
+Permanecem congelamento dos insumos, indexação temporal/ordenação durável,
+classificação das lacunas, série/estatística completa, invalidações, migração,
+orçamento e retomada no Root real, referência administrativa, leitor/CLI/UX e
+F5. Schema continua 65 e os GETs de conclusão/série da source ainda são legados.
