@@ -4143,3 +4143,106 @@ Provas locais sobrepostas desta continuação, sem extrapolar para F5:
   relatório/uma consulta: **1 aprovado/0,81s**,
   `/tmp/raijin-failure-pages-wrapper-browser.xml`. Capturas desktop/celular
   conferidas localmente com CSS da console.
+
+### Publicação unificada corrente/preservada e leitor com proveniência
+
+`console_wave_report_publication` integra os dois produtores ao mesmo contrato
+de pai persistido. O campo `report_publication` contém protocolo, tipo
+`CURRENT`/`SAVED`, proprietário, namespace/geração Root, geração dos dados,
+versão/data de origem e geração de assinatura. SHA-256 do corpo e HMAC com
+propósito separado vinculam **todos os campos**, incluindo valores, textos e
+cursores, ao ponto publicado. Não é prova de equivalência com a fonte original:
+essa comparação independente continua sendo um gate separado obrigatório.
+
+- Corrente: recibo gerado antes da troca atômica do frame/grupos/snapshot; a
+  leitura usa um único corpo de frame limitado a dois milhões de caracteres
+  ASCII, mais metadados do snapshot. Não carrega outra cópia do pai do snapshot.
+  `published_version` assinado exige a revisão exata desse snapshot: outro
+  documento com timestamp igual não autoriza usar um frame anterior.
+- Preservado: quando o índice termina seus três arquivos, o mesmo savepoint
+  compõe/assina/armazena o pai **antes** de aposentar os nós antigos. Falha no
+  último store desfaz também o novo head do índice e a aposentadoria. Um índice
+  previamente completo pode publicar o pai durante o reenrolamento explícito.
+  Não existe intervalo entre commits com índice novo e DTO ainda antigo.
+- O dono e a distinção corrente/preservado são conferidos por PK. Dados de
+  recuperação não são reinterpretados como contadores correntes zerados.
+  Alteração do snapshot de recuperação também solicita trabalho no Root.
+
+O adaptador de `GET /api/waves/{id}/report` consulta a flag existente. Com flag
+desligada, mantém o caminho anterior; com flag ligada, corpo ausente ou inválido
+é `503`, **nunca fallback**. Não cria nem agenda dados. Lê corpos limitados,
+metadados e verificações criptográficas de tamanho fixo; não lê os Texts originais,
+inventário/backlog ou nós do índice histórico e não executa agregações. O recibo
+protege também contra corpo adulterado com checksum de armazenamento refeito.
+Troca de chave/política exige reconstrução explícita; reabrir não cria recibos.
+
+Última publicação válida permanece datada e `STALE` quando o processamento ou
+produtor está suspenso/desligado. Dados incompatíveis com proprietário, tipo,
+índice, namespace ou assinatura não são apresentados como válidos. A barreira
+final rejeita mudanças de publicação, dono, tipo ou chave durante a leitura.
+Trabalho pendente da **própria wave** aparece no envelope; backlog/GC de outra
+wave não cria artificialmente `REPORT_PUBLICATION_PENDING` neste relatório.
+O alias de cobertura `wave-report` resolve o proprietário da wave, não interpreta
+o número da wave como se fosse o ID de uma source.
+
+O aviso `wave-report-publication.js` fica no fluxo normal do modal, sem overlay,
+e distingue relatório persistido corrente de evidência histórica. Mostra data e
+versão de origem, com indicação explícita de última publicação válida quando
+desatualizada. Usa a resposta já carregada, sem polling, cálculo ou consulta
+adicional. Relatórios legados sem esse contrato continuam sem o novo aviso.
+
+Administração do **preparo**, sem ampliar o cohort nem promover leituras:
+
+```text
+python3 scripts/console-read-models.py enable-wave-reports --confirm
+python3 scripts/console-read-models.py disable-wave-reports --confirm
+python3 scripts/console-read-models.py rebuild-wave-reports --confirm
+```
+
+Dependem do baseline e dos vetores já preparados, admissão administrativa e
+checkpoint do Root. Reconstrução apenas solicita reenrolamento limitado; não
+faz backfill na CLI, migração, startup ou GET. Não aceitam seleção de source,
+projeto, wave, item ou `--all`; seguem o cohort previamente configurado. Sem
+DDL/schema novo, OFF por padrão. Frames privados anteriores sem recibo são
+recusados pelo adaptador novo até reconstrução explícita. Diagnóstico usa
+`UNIFIED_REPORT_PREPARATION`.
+
+**Ainda não há promoção da família:** `wave-report` permanece fora de `READERS`
+até completar o comparador/gate da família inteira, incluindo relatório corrente,
+continuações, política de retomada e integração à validação entre gerações.
+Testes exercitam a flag explicitamente em fixtures; não equivalem a habilitá-la
+por um comando público. F1/F3/F4 restantes, escala/interferência e F5 seguem
+abertos. Nenhuma mudança em main, VM, cloud ou automação de CSV/PAR.
+
+Provas locais desta continuação (conjuntos sobrepostos):
+
+- Núcleo corrente/preservado, rollback e barreiras finais: **20 aprovados/255,44s**,
+  `/tmp/raijin-report-publication-core.xml`, SQLite e PostgreSQL. Testes posteriores
+  complementam a vinculação exata de revisão e as políticas abaixo.
+- Protocolos futuros e cobertura por proprietário: **6 aprovados/64,65s**,
+  `/tmp/raijin-report-publication-policy-scope.xml`, ambos os bancos; pendência
+  somente da própria wave: **2 aprovados/24,32s**,
+  `/tmp/raijin-report-publication-local-lag.xml`.
+- Revisão exata do snapshot (inclusive timestamp coincidente), GET dos dois
+  tipos e repetição das barreiras finais: **12 aprovados/165,97s**,
+  `/tmp/raijin-report-publication-final-point.xml`, ambos os bancos; complementa
+  a alteração final de `published_version` sem extrapolar a prova do núcleo.
+- HTTP real: **1 aprovado, 1 ignorado/27,20s**,
+  `/tmp/raijin-report-publication-http.xml`. ASGI executado no PostgreSQL;
+  ignorado SQLite é afinidade de thread da fixture, não prova substituta.
+- Corpo preservado efetivamente publicado, comparado independentemente com os
+  três originais e todas as continuações: **2 aprovados/30,54s**,
+  `/tmp/raijin-report-publication-saved-reference.xml`, ambos os bancos. O
+  comparador não usa o compositor como resultado esperado e não promove nada.
+- CLI/preparo e compatibilidade dos comandos de vetores: **60 aprovados/2,36s**,
+  `/tmp/raijin-report-publication-cli.xml`. Contratos legados sem infraestrutura
+  de projeções: **3 aprovados/3,35s**,
+  `/tmp/raijin-report-publication-legacy-contract.xml`.
+- UX/abertura/falhas em Chromium: **31 aprovados/28,63s**,
+  `/tmp/raijin-report-publication-ux.xml`; aviso móvel conferido sem overlay ou
+  scroll horizontal. Não equivale à homologação operacional F5.
+- Regressão dos produtores de índice/frame: **81 aprovados, 2 ignorados/811,63s**,
+  `/tmp/raijin-report-publication-producers-regression.xml`, SQLite e PostgreSQL.
+  Ignorados exigem trigger admission e prova de storage/buffers PostgreSQL no backend SQLite;
+  não são falhas nem prova desses casos no SQLite. A rodada de revisão exata
+  acima cobre o ajuste posterior de `published_version`. Não somar conjuntos.

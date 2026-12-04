@@ -23,6 +23,7 @@ def main():
                                            "validate-panel", "promote-panel", "demote-panel", "cancel-panel-validation",
                                            "enable-cost-documents", "disable-cost-documents",
                                            'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors',
+                                           'enable-wave-reports', 'disable-wave-reports', 'rebuild-wave-reports',
                                            'enable-batch-results', 'disable-batch-results',
                                            'inspect-recovery-archive', 'normalize-recovery-archive', 'rebuild-recovery-archive',
                                            'compare-recovery-report', 'normalize-failure-evidence', 'rebuild-failure-evidence'))
@@ -83,7 +84,8 @@ def main():
             any(value is not None for value in (options.project_id, options.source_id, options.scope_id,
                 options.panel, options.execution_id, options.grace_seconds)) or options.all_sources):
         parser.error('Cost producer follows the existing capture cohort; scope options are not accepted')
-    if options.action in {'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors'} and (
+    if options.action in {'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors',
+            'enable-wave-reports', 'disable-wave-reports', 'rebuild-wave-reports'} and (
             any(value is not None for value in (options.project_id, options.source_id, options.scope_id,
                 options.panel, options.execution_id, options.grace_seconds)) or options.all_sources):
         parser.error('Report producer follows the existing capture cohort; scope options are not accepted')
@@ -165,6 +167,9 @@ def main():
         elif options.action in {'enable-report-vectors', 'disable-report-vectors', 'rebuild-report-vectors'}:
             result = models.report_vectors.configure_producer(engine,
                 enabled=options.action != 'disable-report-vectors', rebuild=options.action == 'rebuild-report-vectors')
+        elif options.action in {'enable-wave-reports', 'disable-wave-reports', 'rebuild-wave-reports'}:
+            result = models.wave_report_frames.configure(engine,
+                enable=options.action != 'disable-wave-reports', rebuild=options.action == 'rebuild-wave-reports')
         elif options.action=='inspect-recovery-archive':
             result=archive_normalize.inspect_archive(engine,options.wave_id)
         elif options.action in archive_writers:

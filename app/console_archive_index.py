@@ -283,6 +283,8 @@ def _step(connection, current, job, at, limit, deadline):
             rm._upsert(connection,heads,dict(tenant_id=current['tenant_id'],wave_id=job['wave_id'],generation=current['generation'],
                 source_version=int(current['version'])+1,protocol=VERSION,bundle_json=rm.dumps(bundle),computed_at=at),
                 ('tenant_id','wave_id'),('generation','source_version','protocol','bundle_json','computed_at'))
+            from app import console_wave_report_publication as publication
+            publication.publish_saved(connection,current,job['wave_id'])
             _retire(connection,current,job['wave_id'],(_ids(_small(old)) if old else set())-_ids(bundle),at)
             _wake_panel(connection,current,job['wave_id'],at)
             return used,True

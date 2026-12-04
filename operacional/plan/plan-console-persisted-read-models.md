@@ -3678,3 +3678,56 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
 - Próximo gate: integrar/publicar/comparar a família completa (corrente e
   preservada), concluir consumidores restantes, ensaios F1/F3/F4 e homologação
   F5. Automação continua não iniciada; somente feature, sem main/VM/cloud.
+
+### Continuação F4/F3 — publicação unificada e proveniência do relatório
+
+- Novo `console_wave_report_publication`: mesmo recibo de proveniência para
+  corrente/preservado, com HMAC do hash integral e ponto assinado (dono, tipo,
+  namespace, gerações, versão/data e política de assinatura). Recibo não substitui
+  comparação independente. Corrente continua atômico com seus grupos; preservado
+  agora publica DTO no mesmo savepoint do índice, antes do GC dos nós anteriores.
+  Rollback do último store mantém tanto pai quanto head antigo do índice.
+- GET com flag habilitada usa apenas corpos persistidos limitados e metadados.
+  Ausência/incompatibilidade vira `503`, nunca cálculo legado. O corpo corrente
+  é lido uma vez; preservado não lê os Texts originais nem nós históricos.
+  Validações finais cobrem dono/tipo/namespace/publicação/chave. Suspensão mantém
+  o último ponto válido como `STALE`, com data; protocolos futuros não sofrem
+  downgrade. Pendência é verificada por PK da própria wave, sem usar GC global.
+- Adaptador conectado à abertura real e aviso visual no fluxo do modal, com
+  origem corrente/histórica, versão/data e última publicação válida. Sem query,
+  polling ou overlay adicional. Autenticação Viewer/anônimo preservada.
+- CLI explícita `enable-wave-reports`, `disable-wave-reports`,
+  `rebuild-wave-reports`, sempre `--confirm`, seguindo apenas o cohort existente.
+  Preparo OFF por padrão, sem DDL/schema novo ou backfill no startup/GET.
+  Policy de corpo nova exige reconstrução explícita dos frames privados antigos.
+- Família ainda não registrada/promovível em `READERS`: integração do caminho
+  não dispensa comparador/gate completo, integração à validação entre gerações,
+  rollout e demais consumidores. Provas locais terminais registradas abaixo,
+  sem representar aceite geral. Nenhuma main/VM/cloud/automação.
+- Provas já terminais: núcleo **20/255,44s**
+  (`/tmp/raijin-report-publication-core.xml`); políticas/cohort **6/64,65s**
+  (`/tmp/raijin-report-publication-policy-scope.xml`); pendência local **2/24,32s**
+  (`/tmp/raijin-report-publication-local-lag.xml`), ambos bancos. HTTP PG:
+  **1 aprovado, 1 ignorado/27,20s** (`/tmp/raijin-report-publication-http.xml`),
+  com ASGI/SQLite ignorado por afinidade de thread. Comparação independente do
+  pai preservado realmente publicado com todos os originais/continuações:
+  **2/30,54s** (`/tmp/raijin-report-publication-saved-reference.xml`), ambos DBs.
+- CLI **60/2,36s** (`/tmp/raijin-report-publication-cli.xml`), contratos legados
+  **3/3,35s** (`/tmp/raijin-report-publication-legacy-contract.xml`) e UX Chromium
+  **31/28,63s** (`/tmp/raijin-report-publication-ux.xml`). Captura móvel
+  conferida. Não somar conjuntos sobrepostos nem extrapolar para F5.
+- Vínculo exato `published_version` entre frame e snapshot, inclusive datas
+  coincidentes, mais repetição de GET/barreiras: **12/165,97s**,
+  `/tmp/raijin-report-publication-final-point.xml`, ambos DBs.
+- Regressão dos produtores: **81 aprovados, 2 ignorados/811,63s**,
+  `/tmp/raijin-report-publication-producers-regression.xml`, ambos DBs; os
+  ignorados são trigger admission e prova de storage/buffers PostgreSQL
+  indisponíveis no SQLite. A prova
+  de revisão exata acima cobre a última alteração do recibo. Falhas
+  intermediárias eram helpers de teste tratando a espera `ArchivePending`
+  como defeito; fixture combinada corrigida, sem enfraquecer guardas do Root.
+- Próxima unidade obrigatória: referência independente do relatório corrente
+  completo, comparação/gate da família inteira, registro/CLI de promoção e
+  integração à validação entre gerações. Os demais F1/F3/F4/F5 seguem abertos;
+  automação só depois do aceite do primeiro plano. Não elevar percentual nem
+  declarar pronta a atualização por esta integração intermediária.

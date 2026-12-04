@@ -118,7 +118,7 @@ def observe(connection, current, changes, previous, at):
     from app import console_read_models as rm
     waves, reenroll = set(), False
     kinds = {'objects', 'waves', 'tasks', 'restore_attempts', 'transfer_lane_segments',
-        'transfer_dispatch_batches', 'events', 'sources', 'discovery_jobs'}
+        'transfer_dispatch_batches', 'events', 'sources', 'discovery_jobs', 'wave_recovery_snapshots'}
     for (kind, identity), payload in changes.items():
         if kind not in kinds:
             continue
@@ -131,7 +131,7 @@ def observe(connection, current, changes, previous, at):
         elif kind == 'discovery_jobs':
             if old != payload:
                 reenroll = True
-        elif kind == 'waves':
+        elif kind in {'waves', 'wave_recovery_snapshots'}:
             waves.add(identity)
         else:
             if kind == 'events' and not any(value and value.get('kind') in rm.report_timeline.EVENTS for value in (old, payload)):
@@ -180,6 +180,8 @@ def capture(connection, current, job):
     # Never reinterpret its historical evidence as a current empty grouping.
     if connection.scalar(select(main.WaveRecoverySnapshot.wave_id).where(
             main.WaveRecoverySnapshot.wave_id == job['wave_id'])) is not None:
+        from app import console_wave_report_publication as publication
+        publication.publish_saved(connection, current, job['wave_id'])
         return False
     _source_pending(connection, current, job['wave_id'], job['source_id'])
     with panels.building(connection, current['tenant_id']) as view, panels.at_time(job['sampled_at']):
@@ -257,6 +259,9 @@ def complete(connection, current, job):
     payload['failure_pages'] = jsonable_encoder(dict(page, wave_id=job['wave_id'], limit=policy.FAILURE_LIMIT))
     payload['data_as_of'] = dict(root_generation=row['root_generation'], source_version=row['source_version'],
         sampled_at=rm.facts.timestamp(row['sampled_at']).isoformat())
+    from app import console_wave_report_publication as publication
+    payload = publication.attest(connection, current, payload, source=row['source_id'], kind='CURRENT',
+        generation=row['generation'], version=row['source_version'], at=row['sampled_at'])
     raw = rm.dumps(payload)
     if len(raw) > policy.MAX_BODY:
         raise rm.ProjectionUnavailable('Relatório completo excede o envelope; head anterior preservado.')
@@ -316,4 +321,4 @@ def diagnostics(connection, current):
     row = connection.execute(select(control).where(control.c.tenant_id == current['tenant_id'])).mappings().first()
     return dict(protocol=row['protocol'] if row else VERSION,
         enabled=bool(row and row['protocol'] == VERSION and row['enabled']),
-        public_family_registered=False, mode='CURRENT_REPORT_PREPARATION', max_body_chars=policy.MAX_BODY)
+        public_family_registered=False, mode='UNIFIED_REPORT_PREPARATION', max_body_chars=policy.MAX_BODY)
