@@ -52,6 +52,24 @@ def test_menu_selection_confirmation_and_stale_retry(tmp_path):
         assert submit.is_disabled()
         page.get_by_label('Corrigi a causa', exact=False).check()
         assert submit.is_enabled()
+        for width in (1200, 390):
+            page.set_viewport_size({"width":width, "height":900})
+            layout = page.locator('.copy-retry-confirmation').evaluate('''label => {
+              const box=label.getBoundingClientRect(), input=label.querySelector('input').getBoundingClientRect(),
+                text=label.querySelector('span').getBoundingClientRect(), table=label.previousElementSibling.getBoundingClientRect(),
+                content=label.parentElement.getBoundingClientRect();
+              return {left:box.left,inputLeft:input.left,inputRight:input.right,textLeft:text.left,
+                textRight:text.right,right:box.right,top:box.top,tableBottom:table.bottom,contentLeft:content.left,
+                textAlign:getComputedStyle(label).textAlign};
+            }''')
+            assert layout['top'] > layout['tableBottom']
+            assert abs(layout['left']-layout['contentLeft']) <= 1
+            assert abs(layout['inputLeft']-layout['left']) <= 1
+            assert layout['textLeft'] >= layout['inputRight']+6
+            assert layout['textRight'] <= layout['right']+1
+            assert layout['textAlign'] == 'left'
+            page.screenshot(path=str(tmp_path/f'copy-retry-confirmation-{width}.png'))
+        page.set_viewport_size({"width":1200, "height":900})
         page.screenshot(path=str(tmp_path/'copy-retry-confirmation.png'))
         submit.click()
         page.get_by_text('1 item(ns) devolvido(s)', exact=False).wait_for()
