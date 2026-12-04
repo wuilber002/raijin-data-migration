@@ -4011,3 +4011,60 @@ Próxima integração obrigatória, sem atalhos no cutover:
   `/tmp/raijin-report-generation-literal-contract.xml`. O novo caso SAVED foi
   acrescentado depois da coleta SQLite maior e é comprovado pelo complemento.
   Não somar sobreposições nem chamar essas rodadas de regressão integral F5.
+
+### Continuação F1/F2/F4 — invalidações transacionais do pai, preparação privada
+
+- Observador completo publicado somente na feature em `42ab6bb`. A main e a
+  instalação da VM não receberam essa unidade. O atendimento operacional
+  posterior removeu cinco reservas vencidas da source #38/wave #57 pela rotina
+  existente, executada pelo operador; sem novo restore. O último diagnóstico
+  enviado comprova `quiescent=true` e nenhum bloqueio, mas ainda revisão
+  `7fb3e82`/resultado REJECTED anterior; nova instalação não foi comprovada.
+- Novo rastreador privado observa nove dependências derivadas do pai. Reusa
+  os checks por relatório; transação captura OLD/NEW e invalida READY sem
+  recontar inventário nem percorrer todos os relatórios. Lookup reverso de
+  metadados por PK/índice, incluindo documento imutável → wave.
+- OFF sem pai/prova/intenção não acumula checks órfãos quando apenas os
+  índices Batch/preservado são usados. Protocolo futuro permanece intacto;
+  no-op, namespace alheio e frame/grupo não fixado não reabrem a prova atual.
+- Testes iniciais antes dos últimos gates: SQLite **33 aprovados,
+  33 deselecionados/22,63s**, `/tmp/raijin-report-tracking-sqlite.xml`;
+  PostgreSQL **33 aprovados, 33 deselecionados/228,66s**,
+  `/tmp/raijin-report-tracking-postgres.xml`. Complementos posteriores de
+  gap/idempotência/owner/plano natural/trigger desativado: **10 aprovados,
+  2 ignorados, 62 deselecionados/50,56s**,
+  `/tmp/raijin-report-tracking-final-fences.xml`. Não somar sobreposições.
+- Instalação continua explícita em testes, sem migração/startup/Root/HTTP.
+  Witness global detecta gap e rotação da assinatura sem expor chave, mas
+  falta conectá-lo ao reset finito, durável e paginado das provas, revalidado
+  no cutover. `ready=true` após reparar trigger não reutiliza MATCH antigo.
+  Depois integrar o observador sem redatar o pai e resolver source/global,
+  registro/CLI, demais consumidores e F5. Schema permanece 64; nenhum gate
+  final fechado e a automação do CSV não foi iniciada.
+- A resolução de tentativa → wave passou a usar a metadata **aplicada no
+  namespace**, não a linha operacional mais nova. Ensaio dos caminhos afetados:
+  **20 aprovados, 56 deselecionados/112,48s**,
+  `/tmp/raijin-report-tracking-applied-owner.xml`, SQLite/PostgreSQL.
+  Incluído depois caso explícito de owner operacional movido sem aplicação.
+- Rodada integral intermediária: **3 falhas, 71 aprovados, 2 ignorados/307,37s**,
+  `/tmp/raijin-report-tracking-verified.xml`. Duas asserções classificavam o
+  SQL contido na definição de trigger como execução de query no instalador;
+  corrigidas para verificar somente statements realmente executados, mantendo
+  a proibição de enumerar as provas. A terceira recusava a introspecção
+  somente-leitura `PRAGMA ...table_info` do SQLite; permitido apenas esse
+  formato fixo, sem liberar PRAGMAs de configuração ou qualquer escrita.
+  Essa rodada não é aprovação integral: complementos e nova rodada final
+  ainda serão registrados após término verificado.
+- Complemento terminal após correção das asserções e lookup aplicado:
+  **7 aprovados, 1 ignorado, 70 deselecionados/45,28s**,
+  `/tmp/raijin-report-tracking-final-points.xml`. Rodada integral final com
+  código/testes estabilizados: **76 aprovados, 2 ignorados/309,94s**,
+  `/tmp/raijin-report-tracking-final-verified.xml`, SQLite/PostgreSQL. Somente
+  o SQLite ignora habilitação de trigger PG e planos naturais; exercitados
+  no PostgreSQL com 20 mil frames, documentos e históricos alheios.
+  Código SHA-256 `7c0a28a58e4b6a35e719057304fd2f46f533fa01bbe70a809b387b1e6d408931`;
+  testes `821ad3fb4bad3438a0fc60ff2f9e6a46f17cd96a41d1d6f145089bfdb83eb9c8`.
+- O operador confirmou depois a instalação estável `37c566e`, schema 19,
+  pela tela de atualizações CURRENT. Isso não promove a feature. A saída da
+  manutenção/retomada e a retentativa dos dois arquivos OCI são validações
+  operacionais separadas; não marcar aceite deste plano com essas evidências.

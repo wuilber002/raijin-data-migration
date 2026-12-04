@@ -4623,3 +4623,33 @@ ser revalidada no cutover, inclusive após MATCH. Não utilizar o caminho genér
 `fresh/_store` para esses pais. Também permanecem políticas source/global,
 registro/CLI, demais consumidores e F5. Schema da feature mantido em 64; nenhum
 endpoint, flag de produção, carga na VM ou operação cloud foi acionado.
+
+### Rastreamento privado de dependências do pai de relatório
+
+`console_report_validation_tracking` prepara invalidações por wave na fila de
+comparação já existente. Sua instalação ainda é explícita em testes: não foi
+ligado ao startup/migrador/Root, não registra leitores e não autoriza cutover.
+
+- Mudanças em frames/cabeças, agrupamentos de falhas, cabeças/nós preservados,
+  históricos aplicados e resumos Batch retornam somente o relatório afetado a
+  `PENDING` na mesma transação. Mudança de proprietário preserva as chaves OLD
+  e NEW; rollback desfaz dado, invalidação e retirada de READY conjuntamente.
+- Lookups reversos usam PKs/índices de metadata: geração fixada do frame,
+  documento canônico → wave e metadata aplicada da tentativa → wave. Não usam
+  a tentativa operacional mais nova que o namespace nem buscam por conteúdo de
+  JSON em catálogos crescentes, não leem fragmentos e não copiam históricos.
+- Atualização sem mudança e namespace alheio não invalidam. Frames/grupos
+  ainda não fixados não invalidam o pai atual. Índices compartilhados sozinhos,
+  sem pai/prova/intenção do produtor, não criam checks sem consumidor.
+- Protocolo futuro é preservado/recusado. Falha de trigger fecha a emissão do
+  fingerprint; reinstalação muda um witness global pequeno, sem percorrer os
+  checks. Trigger desativado não é reabilitado automaticamente.
+- Fingerprint privado incorpora a política de assinatura, mas retorna apenas
+  SHA-256, nunca chave/recibo/token. É somente leitura, sem reparo implícito.
+
+O witness diferente ainda exige um reset **durável, paginado e finito** dos
+checks de relatório pelo coordenador. Reinstalar um trigger e voltar a ter
+`ready=true` não valida provas MATCH anteriores ao gap. Esse reset, o fence de
+cutover e a integração do observador sem `_store` continuam sendo a próxima
+unidade, antes de políticas source/global e registro/CLI. Esta preparação
+privada não altera o schema 64 publicado nem representa fechamento de F1/F4/F5.
