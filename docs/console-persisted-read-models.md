@@ -3333,3 +3333,49 @@ validação de posição: **6 aprovados/72,62s**,
 strings/escapes/pares completos e isolados: **1 aprovado/3,37s**,
 `/tmp/raijin-archive-string-token-boundaries.xml`. Não substitui a integração
 HTTP/UX, comparação integral de arquivos ou F5; schema permanece 59.
+
+### Compositor privado do relatório salvo
+
+`console_archive_report` monta a prévia do JSON preservado, não um relatório
+recalculado a partir de tarefas/objetos que já mudaram de estado ou dono.
+Mantém os campos, totais, SUPERSEDED e referência de recuperação; quando nenhuma
+prévia é necessária, o DTO preservado coincide integralmente com o legado
+(timestamps de recuperação representam explicitamente UTC). Inclui amostra
+de até vinte objetos do arquivo preservado, sem inventário/COUNT no consumidor.
+
+Orçamento de até 2048 nós, um milhão de bytes de saída e prazo herdado do Root;
+fora dessa unidade usa dois segundos por padrão. Estruturas conhecidas têm
+até 128 membros, listas iniciais até dez (motivos/amostras de motivo: três),
+textos até 256 caracteres brutos por prévia. Nada é apresentado como completo
+quando falta a cauda: metadados explicitam nó, posição, total e texto restante.
+São descritores INTERNOS, ainda sem a assinatura/rotas/UX públicas necessárias.
+Formato não suportado, orçamento ou inconsistência conservam a publicação
+anterior, não acionam consulta do blob original nem geram totais zero.
+
+O prazo compartilhado fica vinculado ao objeto da transação na conexão; uma
+conexão reaproveitada do pool não herda o prazo de uma unidade encerrada.
+O ramo privado de `wave_report` verifica só PKs de existência/dono antes de usar
+o índice, inclusive sem carregar os campos longos do ORM Wave. Cursores
+operacionais eventualmente guardados no JSON não são reutilizados como
+cursores sobre a evidência congelada; o arquivo original permanece intacto.
+
+Separado `_calculate_wave_report` da entrada HTTP. A escrita de recuperação
+captura explicitamente a evidência operacional completa, nunca uma resposta
+pública paginada/cacheada após a futura promoção. Leitura pública continua no
+contrato anterior enquanto a família completa não estiver registrada/validada.
+Esta unidade não registra `wave-report`, não promove flags e não fecha F4/F5.
+
+Regressão congelada `df57a83` concluída: **155 aprovados, 3 ignorados/920,23s**,
+`/tmp/raijin-archive-readers-frozen-df57a83.xml`, fora da restrição assíncrona
+diagnosticada. Não cobre o compositor posterior desta seção. Contratos
+operacionais/separação da captura: **313 aprovados/57,04s**,
+`/tmp/raijin-operational-report-entrypoint-regression.xml` (inclui uma primitiva
+de fronteiras de strings); Root com o contexto de prazo: **30 aprovados/15,30s**,
+`/tmp/raijin-root-deadline-context-baseline.xml`. Resultados se sobrepõem.
+
+Compositor/prazo nos dois bancos: **14 aprovados/218,21s**,
+`/tmp/raijin-saved-report-shared-deadline-final.xml`. Inclui recuperação real
+com comparação integral do DTO pequeno, arquivos grandes com prévias e caudas
+recuperáveis, fidelidade histórica mesmo com tarefa atual diferente, limites,
+prazo compartilhado/reciclagem de conexão e isolamento de cursores antigos.
+Regressão do relatório privado atual/Batch em execução; sem promoção de leitor.

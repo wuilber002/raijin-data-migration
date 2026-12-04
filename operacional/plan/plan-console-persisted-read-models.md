@@ -3244,3 +3244,43 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   pura, não prova de banco/HTTP. Não somar com regressões sobrepostas.
 - Regressão ampliada congelada em `df57a83` em andamento fora da restrição
   diagnosticada. Schema 59, main/VM/cloud e gate sequencial permanecem intactos.
+
+### Continuação F4 — composição privada do relatório preservado
+
+- Compositor privado lê a evidência arquivada, não o estado atual dos objetos
+  reassociados/tarefas alteradas. Preserva DTO/contadores, SUPERSEDED, recuperação
+  e amostra preservada; sem Texts originais, inventário, COUNT ou chamadas cloud.
+- Até 2048 nós/um milhão de bytes de saída; prévias pequenas com descritores
+  de caudas/textos completos. Não confundir descritor interno com cursor HTTP:
+  assinatura, rotas/UX, comparação de todas as caudas e publicação continuam
+  obrigatórias antes de registrar/promover `wave-report`.
+- Prazo vem da unidade Root, vinculado à transação (não à conexão reciclada
+  pelo pool); fora dela, dois segundos por padrão. Erro/orçamento não publica
+  frame parcial nem inventa zero. Ramo privado evita até campos ORM longos da
+  wave quando só precisa da evidência preservada.
+- Captura de recuperação chama `_calculate_wave_report`, explicitamente
+  operacional/completa, separada da futura resposta HTTP cacheada/paginada.
+  Não permite que a promoção do leitor reduza a evidência salva por uma escrita.
+  Cursores operacionais salvos não são reutilizados como navegação atual;
+  evidência bruta permanece imutável e acessível ao futuro leitor completo.
+- Regressão congelada `df57a83`: **155 aprovados, 3 ignorados/920,23s**,
+  `/tmp/raijin-archive-readers-frozen-df57a83.xml`, fora da limitação assíncrona;
+  não cobre o compositor posterior. Captura sem entrada pública: **2 aprovados/
+  6,97s**, `/tmp/raijin-recovery-no-public-report.xml`. Regressão operacional
+  e primitiva de strings: **313 aprovados/57,04s**,
+  `/tmp/raijin-operational-report-entrypoint-regression.xml`.
+- Fundamento Root com prazo vinculado à transação: **30 aprovados/15,30s**,
+  `/tmp/raijin-root-deadline-context-baseline.xml`. Prova de não reutilização
+  de cursor antigo/evidência intacta nos dois bancos: **2 aprovados/34,55s**,
+  `/tmp/raijin-saved-operational-cursor-isolation.xml`. Suítes se sobrepõem.
+- Comparação do DTO real revelou referência PG mantendo transação de leitura
+  aberta antes do bootstrap/DDL explícito; fixture passou a encerrar essa
+  transação. Não foi necessário afrouxar lock timeout nem alterar o produto.
+  Validação final do compositor/prazo nos dois bancos em execução. Ainda não
+  fecha relatório público nem F4/F5; schema 59, main/VM/cloud inalterados.
+- Compositor/prazo final: **14 aprovados/218,21s**,
+  `/tmp/raijin-saved-report-shared-deadline-final.xml`, nos dois bancos. Compara
+  integralmente DTO de recuperação real quando cabe inteiro; preserva caudas
+  de coleções/textos grandes e dados salvos apesar de mutação de tarefa atual.
+  Valida prazos, limites, conexões recicladas e cursores operacionais antigos.
+  Regressão do relatório privado atual/Batch em execução; não é aceite F5.

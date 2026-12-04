@@ -16082,7 +16082,9 @@ def recover_import_pipeline(run_id: int, payload: PipelineRecoveryRequest,
     for wave in waves:
         objects = list(session.scalars(select(ObjectRecord).where(
             ObjectRecord.wave_id == wave.id).order_by(ObjectRecord.object_key).with_for_update()))
-        report = jsonable_encoder(wave_report(wave.id, session))
+        # Recovery captures operational evidence once, never a potentially
+        # stale/paged public console response after reader promotion.
+        report = jsonable_encoder(_calculate_wave_report(wave.id, session))
         rows = [{"id": obj.id, "key": obj.object_key, "size_bytes": obj.size_bytes,
                  "state": obj.state, "etag": obj.etag, "storage_class": obj.storage_class} for obj in objects]
         content = io.StringIO()
@@ -18026,15 +18028,30 @@ def wave_operational_timeline(session: Session, wave: Wave, *, requires_restore:
 
 @app.get("/api/waves/{wave_id}/report")
 def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
+    projection = console_read_panels.current(session)
+    if projection is not None and session.scalar(select(WaveRecoverySnapshot.wave_id).where(WaveRecoverySnapshot.wave_id==wave_id))is not None:
+        if session.scalar(select(Wave.id).where(Wave.id==wave_id))is None:
+            raise HTTPException(status_code=404,detail='Wave not found')
+        from app.console_archive_report import compose as compose_archived_report
+        return compose_archived_report(projection,wave_id)
+    return _calculate_wave_report(wave_id,session)
+
+
+def _calculate_wave_report(wave_id: int, session: Session) -> dict:
+    """Explicit serializer/reference, also used by the admitted recovery write.
+
+    Kept separate from the HTTP read entry point so a future public snapshot
+    or pagination flag can never become the source of recovery evidence.
+    """
+    projection = console_read_panels.current(session)
     wave = wave_or_404(session, wave_id)
-    snapshot = session.get(WaveRecoverySnapshot, wave_id)
+    snapshot = None if projection is not None else session.get(WaveRecoverySnapshot, wave_id)
     if snapshot:
         report = json.loads(snapshot.report_json)
         report["status"] = "SUPERSEDED"
         report["recovery"] = {"successor_run_id": snapshot.successor_run_id,
                               "reassimilated_at": snapshot.created_at.isoformat()}
         return report
-    projection = console_read_panels.current(session)
     header = None
     if projection is not None:
         from app.console_wave_report_header import compose

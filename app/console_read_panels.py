@@ -94,6 +94,8 @@ class View:
     def __init__(self, connection, tenant, session):
         self.connection, self.tenant, self.session = connection, tenant, session
         self.cache = {}
+        budget = connection.info.get('console_projection_budget')
+        self.deadline = budget[1] if budget and budget[0] is connection.get_transaction() else None
 
     def cost_quantities(self, scope, identity):
         """One shared as-of instant and exact quantities, never raw objects."""

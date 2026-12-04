@@ -181,7 +181,7 @@ def test_import_pipeline_materializes_only_validated_list_items_and_leaves_other
 
 
 @pytest.mark.parametrize('normalized', [False, True])
-def test_failed_import_pipeline_recovery_preserves_history_and_replans_on_demand(normalized):
+def test_failed_import_pipeline_recovery_preserves_history_and_replans_on_demand(normalized,monkeypatch):
     import app.main as main
 
     engine = create_engine("sqlite+pysqlite:///:memory:")
@@ -224,7 +224,10 @@ def test_failed_import_pipeline_recovery_preserves_history_and_replans_on_demand
         with pytest.raises(HTTPException) as confirmation:
             main.recover_import_pipeline(run.id, main.PipelineRecoveryRequest(confirmed=False), session)
         assert confirmation.value.status_code == 422
-        result = main.recover_import_pipeline(run.id, main.PipelineRecoveryRequest(confirmed=True), session)
+        with monkeypatch.context() as patch:
+            def no_public_report(*_,**__):pytest.fail('Recovery read the public cached/paged report')
+            patch.setattr(main,'wave_report',no_public_report)
+            result = main.recover_import_pipeline(run.id, main.PipelineRecoveryRequest(confirmed=True), session)
         successor_id = result["successor_run_id"]
         assert session.get(DynamicPipelineRun, run.id).status == "HISTORICAL"
         assert all(session.get(Wave, wave.id).status == "SUPERSEDED" for wave in waves)

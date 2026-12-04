@@ -1277,6 +1277,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         raise ValueError("Invalid projection budget")
     started = time.monotonic() if _started is None else _started
     with (projection_transaction(engine) if _connection is None else nullcontext(_connection)) as connection:
+        connection.info['console_projection_budget'] = (connection.get_transaction(), started+budget_seconds)
         if _connection is None and not _lock(connection):
             return {"state": "BUSY", "processed": 0}
         current = state(connection)
