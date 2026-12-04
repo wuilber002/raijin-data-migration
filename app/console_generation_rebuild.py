@@ -143,6 +143,7 @@ def request(engine):
         from app import console_cost_parent_validation as financial_validation
         financial_validation.clone_intent(connection, active, candidate)
         rm.report_vectors.clone_intent(connection, active, candidate)
+        rm.wave_report_frames.clone_intent(connection, active, candidate)
         rm.batch_driver.clone_intent(connection, active, candidate)
         cohort = scopes.configuration(connection)
         connection.execute(scopes.activation.insert().values(tenant_id=tenant,

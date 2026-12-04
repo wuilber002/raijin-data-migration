@@ -3962,3 +3962,108 @@ Provas desta unidade (locais, sobrepostas; não somar nem chamar de F5):
   21 ignorados/126,54s**, `/tmp/raijin-failure-groups-root-regression-sqlite.xml`.
   Essa rodada não tinha URL PostgreSQL; não alegar prova PG por seus ignorados.
   As rodadas de grupos/lifecycle acima executaram o PostgreSQL isolado local.
+
+### Frame corrente completo no ponto do agrupamento (schema 62, privado)
+
+O produtor `console_wave_report_frames` congela o restante do DTO **antes** de
+processar os membros do agrupamento. Cabeçalho, amostra de objetos, timeline,
+históricos e diagnósticos ficam vinculados à mesma geração/versão/data do
+manifesto de falhas. Ao terminar os grupos, o Root une a página inicial e troca
+os dois heads e o snapshot `ui/wave-report` na mesma transação. Uma falha na
+última escrita desfaz também a troca do head dos grupos. Novos eventos ficam
+no ponto seguinte; não se consulta um cabeçalho recente para completar grupos
+antigos. `data_as_of` e a data do snapshot usam o instante congelado, não a hora
+posterior da publicação. SQLite e PostgreSQL normalizam a mesma data UTC.
+
+Existem três tabelas derivadas novas: controle por namespace, frames e head do
+último pai completo por wave. A preparação é explicitamente habilitada por
+operação administrativa interna e depende de vetores de relatório já ativos;
+**OFF por padrão, sem CLI/rota de ativação pública nesta unidade**. A intenção
+é clonada para a candidata, mas política futura não é descartada/downgraded por
+uma reconstrução. O Root continua sendo o único executor, sob o mesmo token de
+manutenção, transação e orçamento. Não há novo scheduler/thread/escritor.
+
+`_calculate_wave_report` aceita uma política opaca só dentro do builder privado.
+Nesse modo, ela não lê os Texts da amostra de falhas: reserva seu lugar para a
+junção com os artefatos imutáveis. O serializer padrão e o gravador operacional
+de recuperação mantêm seu comportamento/conteúdo completo. Não existe parâmetro
+HTTP para escolher essa política ou para iniciar o cálculo de um frame.
+
+A página inicial é explícita: dez tasks, dois attempts, dez segmentos, dez
+dispatch batches, duas razões por diagnóstico e cinco grupos de falhas.
+Textos operacionais têm prévia de 512 caracteres e descritores com comprimento
+ou truncamento; a amostra de objetos continua com até vinte itens. Todos os
+históricos conservam a continuação assinada e o acesso aos textos completos.
+Diminuir de dez para duas razões **emite o cursor após a segunda**, não reaproveita
+o cursor da décima. Contadores/summary/recomendação continuam iguais ao diagnóstico
+persistido comprovado. Não há perda das razões intermediárias.
+
+O esqueleto tem teto de 1.600.000 caracteres ASCII serializados e o pai completo
+de 2.000.000. Incluem escapes Unicode, descritores e a página inicial de falhas;
+excesso bloqueia a nova publicação, não corta campos silenciosamente. São
+envelopes do relatório detalhado, não autorização para aumentar o orçamento do
+Root ou carregar todos os históricos. JSON entregue ao navegador pode usar UTF-8;
+os limites conservadores de armazenamento contam os escapes da representação
+canônica. Ensaios de custo/interferência representativos continuam em F2/F5.
+
+Uma geração de grupos pode avançar sem um frame novo, por exemplo ao concluir
+um job admitido antes de habilitar a preparação. O último pai válido tem head
+independente e **continua pinando seus grupos**. GC não os aposenta até trocar
+esse pai; a liberação então acontece em lotes, junto ao frame antigo. Nenhum
+artefato canônico é removido. Desligar a preparação entre captura/publicação
+não troca o pai. Exclusão ou mudança de proprietário da wave invalida o ponto
+antigo e descarta/reinicia o staging: um frame de outra source não bloqueia
+indefinidamente a geração sucessora nem é servido com autorização do novo dono.
+
+Hooks de objetos, waves, tasks, attempts, intervalos e eventos de timeline
+relevantes apenas solicitam trabalho. A data de discovery completo da source
+é um escalar do payload aplicado; mudar PAR/outros settings sem mudar esse
+escalar não recalcula o relatório. Alterações de source/discovery que exigem
+reenumeração usam uma solicitação coalescida: o sweep em curso chega ao fim
+antes do próximo, sem reiniciar seu cursor a cada atualização. O sinal também
+acorda um produtor ocioso. Sondas de pertencimento/source usam PKs na inbox
+canônica e física, incluindo o intervalo anterior ao espelhamento da candidata.
+O publicador de diagnósticos Batch também invalida o pai: corrigir resultados
+persistidos não precisa modificar a linha da tentativa para atualizar o frame.
+
+Schema 62 instala só tabelas/índices vazios e migra explicitamente cursores
+conhecidos V18 para V19. Não lê inventário, gera frames, ativa flags ou altera
+pausas no startup/migração. Cleanup por namespace inclui as três tabelas novas;
+os pins acima regem o GC operacional de gerações, não autorizam excluir o
+namespace ativo. Diagnóstico informa `CURRENT_REPORT_PREPARATION` e que a família
+pública ainda não está registrada.
+
+**Ainda não é o rollout de `wave-report`:** o compositor histórico preservado
+segue seu caminho próprio e não é reinterpretado como um relatório corrente
+com zero falhas. Faltam o publicador/contrato da família inteira, comparação
+independente completa, tokens/endpoints de falhas vinculados ao pai, streaming
+integral autenticado, integração UX e gates de promoção/rollback. O GET normal
+ainda usa o caminho anterior; esta unidade não registra/promove o novo leitor.
+Retenção/escala/interferência, consumidores restantes e aceite F5 continuam
+pendentes. Automação de CSV/PAR não iniciada.
+
+Provas locais desta unidade (sobrepostas, não somar):
+
+- Núcleo dos frames: **27 aprovados/284,19s**,
+  `/tmp/raijin-wave-report-frames-final-core.xml`, SQLite e PostgreSQL. Inclui
+  publicação atômica, versão/data consistentes, cabeçalho antigo sob novas
+  mudanças, readonly sem Text original/grupos ao ler o pai, pins de GC, parada
+  entre captura/publicação, política futura e Unicode com todas as caudas
+  históricas alcançáveis. Teste do serializer padrão conserva 30 tasks e seus
+  erros integrais; paginação menor de motivos conserva todas as doze razões.
+- Invalidação/wake-up após alterações e exclusão: **6 aprovados/80,36s**,
+  `/tmp/raijin-wave-report-frames-final-invalidation.xml`; exclusão/reatribuição
+  após congelar e repetição de wake-up: **6 aprovados/83,80s**,
+  `/tmp/raijin-wave-report-frames-final-ownership.xml`, ambos os bancos.
+- Migrações/lifecycle V19: **213 aprovados/468,50s**,
+  `/tmp/raijin-wave-report-frames-schema62-lifecycle.xml`, ambos os bancos;
+  contrato padrão/metadados/históricos em SQLite: **69 aprovados,
+  31 ignorados/132,62s**, `/tmp/raijin-wave-report-frames-default-contract.xml`.
+  A segunda rodada não tinha URL PostgreSQL e não prova seus casos ignorados.
+  Nenhuma rodada representa regressão integral da ferramenta ou aceite F5.
+- Regressão do agrupador anterior: **44 aprovados, 1 ignorado/466,07s**,
+  `/tmp/raijin-wave-report-frames-group-regression.xml`, ambos os bancos (o
+  ignorado exige row locks PG no backend SQLite). Hook de dependência derivada
+  Batch e repetição de exclusão: **4 aprovados/48,82s**,
+  `/tmp/raijin-wave-report-frames-final-derived-dependency.xml`, ambos os bancos.
+  Complementam os ajustes posteriores ao núcleo; não somar conjuntos.

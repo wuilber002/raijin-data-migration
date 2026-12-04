@@ -141,6 +141,7 @@ def _next(connection, current, at):
 
 
 def work_pending(connection, current, at):
+    from app import console_read_models as rm
     if not _eligible(connection, current):
         return False
     seed = _seed(connection, current)
@@ -151,7 +152,8 @@ def work_pending(connection, current, at):
     if seed is None or not seed['done'] or seed['tracking'] != connection.scalar(
             select(source.control.c.tracking).where(source.control.c.id == 1)):
         return True
-    return (_next(connection, current, at) is not None or connection.scalar(select(retired.c.generation)
+    return (rm.wave_report_frames.reenrollment_pending(connection, current)
+        or _next(connection, current, at) is not None or connection.scalar(select(retired.c.generation)
         .where(retired.c.tenant_id == current['tenant_id']).limit(1)) is not None)
 
 
@@ -166,6 +168,7 @@ def pending(connection, current):
     seed = _seed(connection, current)
     tracking = connection.scalar(select(source.control.c.tracking).where(source.control.c.id == 1))
     return bool(seed is None or seed['protocol'] != VERSION or not seed['done'] or seed['tracking'] != tracking
+        or rm.wave_report_frames.reenrollment_pending(connection, current)
         or connection.scalar(select(jobs.c.wave_id).where(jobs.c.tenant_id == current['tenant_id']).limit(1)) is not None)
 
 
@@ -261,6 +264,10 @@ def _freeze(connection, current, job, at, check):
     job.update(generation=uuid.uuid4().hex, manifest_json=raw,
         manifest_hash=hashlib.sha256(raw.encode('ascii')).hexdigest(), cursor_id=0, source_id=owner,
         source_version=int(current['version'])+1, sampled_at=at, processing_version=job['requested_version'])
+    rm.wave_report_frames.capture(connection, current, job)
+    check()
+    if _pending(connection, current, identities):
+        raise rm.ProjectionUnavailable('Amostra mudou durante o congelamento do relatório.')
     return 'FROZEN', None
 
 
@@ -297,7 +304,7 @@ def _add(connection, current, job, item):
 
 def _retire(connection, current, generation):
     from app import console_read_models as rm
-    if generation:
+    if generation and not rm.wave_report_frames.referenced(connection, current, generation):
         rm._upsert(connection, retired, dict(tenant_id=current['tenant_id'], generation=generation),
             ('tenant_id', 'generation'), ('generation',))
 
@@ -317,6 +324,7 @@ def _publish(connection, current, job, manifest, at):
         sample_size=len(manifest), group_count=count, sampled_at=job['sampled_at'], published_at=at)
     rm._upsert(connection, heads, value, ('tenant_id', 'wave_id'),
         tuple(name for name in value if name not in ('tenant_id', 'wave_id')))
+    rm.wave_report_frames.complete(connection, current, job)
     _retire(connection, current, old)
     if job['requested_version'] == job['processing_version']:
         connection.execute(delete(jobs).where(*_key(jobs, current, job['wave_id'])))
@@ -341,6 +349,8 @@ def _gc(connection, current, limit):
         connection.execute(delete(groups).where(groups.c.tenant_id == current['tenant_id'],
             groups.c.generation == generation, groups.c.signature.in_(signatures)))
     if len(signatures) < limit:
+        from app import console_read_models as rm
+        rm.wave_report_frames.discard_generation(connection, current, generation)
         connection.execute(delete(retired).where(retired.c.tenant_id == current['tenant_id'], retired.c.generation == generation))
     return max(1, len(signatures))
 
@@ -379,6 +389,31 @@ def _capture(connection, current, job, identities, at, limit, check, deadline):
     return max(1, used)
 
 
+def _discard_obsolete_point(connection, current, job):
+    """Ownership/deletion cannot make a frozen job block its successor forever."""
+    from app import main, console_read_models as rm
+    if type(job['source_id']) is not int or job['source_id'] < 1:
+        raise ValueError('Invalid frozen failure owner')
+    owner = connection.scalar(select(main.Wave.source_id).where(main.Wave.id == job['wave_id']))
+    allowed = owner is not None and rm.scopes.source_allowed(connection, owner)
+    if owner == job['source_id'] and allowed:
+        return False
+    old = connection.scalar(select(heads.c.generation).where(*_key(heads, current, job['wave_id'])))
+    rm.wave_report_frames.discard_wave(connection, current, job['wave_id'])
+    _retire(connection, current, old)
+    _retire(connection, current, job['generation'])
+    connection.execute(delete(heads).where(*_key(heads, current, job['wave_id'])))
+    if allowed:
+        job.update(generation=None, manifest_json=None, manifest_hash=None, cursor_id=0,
+            source_id=None, source_version=None, sampled_at=None, processing_version=0,
+            failures=0, retry_at=None, error_code=None, blocked_item_id=None,
+            last_served_version=int(current['version'])+1)
+        _save(connection, current, job)
+    else:
+        connection.execute(delete(jobs).where(*_key(jobs, current, job['wave_id'])))
+    return True
+
+
 def advance(connection, current, at, limit, *, deadline):
     from app import console_read_models as rm
     if type(limit) is not int or not 0 <= limit <= 512:
@@ -401,6 +436,8 @@ def advance(connection, current, at, limit, *, deadline):
         rm._upsert(connection, bootstrap, dict(tenant_id=current['tenant_id'], protocol=VERSION,
             tracking=tracking, cursor_id=0, done=False, failures=0, retry_at=None, error_code=None), ('tenant_id',),
             ('protocol', 'tracking', 'cursor_id', 'done', 'failures', 'retry_at', 'error_code'))
+        return 1
+    if rm.wave_report_frames.advance_reenrollment(connection, current, seed):
         return 1
     # Alternate enrollment/jobs, and periodically reclaim derived generations.
     if int(current['version']) % 8 == 6:
@@ -436,6 +473,7 @@ def advance(connection, current, at, limit, *, deadline):
                 state, missing = _freeze(connection, current, job, at, check)
                 if state == 'DELETED':
                     old = connection.scalar(select(heads.c.generation).where(*_key(heads, current, job['wave_id'])))
+                    rm.wave_report_frames.discard_wave(connection, current, job['wave_id'])
                     _retire(connection, current, old)
                     connection.execute(delete(heads).where(*_key(heads, current, job['wave_id'])))
                     connection.execute(delete(jobs).where(*_key(jobs, current, job['wave_id'])))
@@ -445,6 +483,8 @@ def advance(connection, current, at, limit, *, deadline):
                 job['blocked_item_id'] = None
                 job.update(last_served_version=int(current['version'])+1, failures=0, retry_at=None, error_code=None)
                 _save(connection, current, job)
+                return 1
+            if _discard_obsolete_point(connection, current, job):
                 return 1
             if not source._hex(job['manifest_hash'], 64):
                 raise ValueError('Missing failure manifest checksum')

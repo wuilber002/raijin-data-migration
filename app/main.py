@@ -18037,18 +18037,24 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
     return _calculate_wave_report(wave_id,session)
 
 
-def _calculate_wave_report(wave_id: int, session: Session) -> dict:
+def _calculate_wave_report(wave_id: int, session: Session, *, _frame_policy=None) -> dict:
     """Explicit serializer/reference, also used by the admitted recovery write.
 
     Kept separate from the HTTP read entry point so a future public snapshot
     or pagination flag can never become the source of recovery evidence.
     """
     projection = console_read_panels.current(session)
+    from app import console_wave_report_frame as frame_policy
+    if _frame_policy is not None and (_frame_policy is not frame_policy.ROOT or projection is None):
+        raise RuntimeError('A política de frame exige o compositor interno do Root.')
+    frozen_frame = _frame_policy is frame_policy.ROOT
     if projection is None:
         wave = wave_or_404(session, wave_id)
     else:
         from app.console_wave_report_metadata import wave as report_wave_metadata
         wave = report_wave_metadata(projection, wave_id)
+        if frozen_frame:
+            wave = frame_policy.wave(wave)
     snapshot = None if projection is not None else session.get(WaveRecoverySnapshot, wave_id)
     if snapshot:
         report = json.loads(snapshot.report_json)
@@ -18090,14 +18096,21 @@ def _calculate_wave_report(wave_id: int, session: Session) -> dict:
     if projection is not None:
         from app import console_report_records as report_records
         current = console_read_models.state(projection.connection)
-        history_pages = {kind: report_records.page(projection.connection, current, wave_id, kind,
-            limit=WAVE_REPORT_LANE_HISTORY_PAGE_SIZE if kind in report_records.TEMPORAL else
-                WAVE_REPORT_ATTEMPT_PAGE_SIZE if kind == 'restore_attempts' else report_records.PAGE_SIZE)
+        history_limits = {kind: frame_policy.HISTORY_LIMITS[kind] if frozen_frame else
+            WAVE_REPORT_LANE_HISTORY_PAGE_SIZE if kind in report_records.TEMPORAL else
+            WAVE_REPORT_ATTEMPT_PAGE_SIZE if kind == 'restore_attempts' else report_records.PAGE_SIZE
             for kind in report_records.KINDS}
+        history_pages = {kind: report_records.page(projection.connection, current, wave_id, kind,
+            limit=history_limits[kind]) for kind in report_records.KINDS}
+        if frozen_frame:
+            for body in history_pages.values():
+                body['items'] = [frame_policy.record(item) for item in body['items']]
         attempts = history_pages['restore_attempts']['items']
         tasks = list(reversed(history_pages['tasks']['items']))
         polling = report_records.page(projection.connection, current, wave_id, 'tasks', record_kind='POLL_RESTORE', limit=1)
         latest_poll = next(iter(polling['items']), None)
+        if frozen_frame and latest_poll is not None:
+            latest_poll = frame_policy.record(latest_poll)
     else:
         attempts = list(session.scalars(select(RestoreAttempt).where(RestoreAttempt.wave_id == wave_id).order_by(RestoreAttempt.id.desc())))
         # Relationships have no implicit SQL order. Preserve operational order.
@@ -18145,7 +18158,7 @@ def _calculate_wave_report(wave_id: int, session: Session) -> dict:
                 func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, 1), else_=0)), 0),
             ).where(ObjectRecord.wave_id == wave_id)
         ).one()
-    now = utcnow()
+    now = (console_read_panels.reference_time() or utcnow()) if frozen_frame else utcnow()
     worker_effort_seconds = header['summary']['worker_effort_seconds'] if header is not None else int(session.scalar(select(
         func.coalesce(func.sum(ObjectRecord.transfer_elapsed_seconds), 0)
     ).where(ObjectRecord.wave_id == wave_id)) or 0)
@@ -18163,6 +18176,9 @@ def _calculate_wave_report(wave_id: int, session: Session) -> dict:
         attempt_diagnostics = {attempt.id: persisted_diagnostics.read(projection.connection, current,
             wave_id, attempt.id, require_fresh=True)['diagnosis'] if attempt.report_manifest_key else None
             for attempt in attempts}
+        if frozen_frame:
+            attempt_diagnostics = {identity: frame_policy.diagnosis(projection, identity, value)
+                for identity, value in attempt_diagnostics.items()}
     else:
         attempt_diagnostics = {attempt.id: restore_result_diagnostics(session, attempt.id)
             if attempt.report_manifest_key else None for attempt in attempts}
@@ -18234,7 +18250,9 @@ def _calculate_wave_report(wave_id: int, session: Session) -> dict:
             ),
         }
     from app.console_wave_report_details import failed_queue_sample, transfer_failure_groups
-    if projection is not None:
+    if frozen_frame:
+        failed_queue_items = []  # Joined later to this exact frame's immutable grouping.
+    elif projection is not None:
         failed_queue_items = failed_queue_sample(projection, wave_id)
     else:
         failed_queue_items = session.execute(select(TransferQueueItem.id,
@@ -18336,8 +18354,7 @@ def _calculate_wave_report(wave_id: int, session: Session) -> dict:
         result['object_sample'] = report_object_sample(projection, wave_id, header)
         from app import console_report_history_pages as report_histories
         details = {kind: dict(next=report_histories.issue(projection.connection, current, wave_id, kind, body['next']),
-            limit=WAVE_REPORT_LANE_HISTORY_PAGE_SIZE if kind in report_records.TEMPORAL else
-                WAVE_REPORT_ATTEMPT_PAGE_SIZE if kind == 'restore_attempts' else report_records.PAGE_SIZE,
+            limit=history_limits[kind],
             text_previews={str(item.id): item.report_text_lengths
             for item in body['items'] if item.report_text_lengths}) for kind, body in history_pages.items()}
         if wave.report_text_previews:
@@ -18348,6 +18365,8 @@ def _calculate_wave_report(wave_id: int, session: Session) -> dict:
         if any(body['next'] or body['text_previews'] for body in details.values()):
             # Full reader stays private until continuation UX is accepted.
             result['history_pages'] = details
+    if frozen_frame:
+        result['frame_policy'] = frame_policy.description()
     return result
 
 

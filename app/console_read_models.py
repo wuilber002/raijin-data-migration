@@ -69,6 +69,7 @@ from app import console_recovery_fragments as recovery_fragments
 from app import console_archive_index as archive_index
 from app import console_failure_artifacts as failure_artifacts
 from app import console_failure_groups as failure_groups
+from app import console_wave_report_frames as wave_report_frames
 
 
 LOCK_ID = 818001605
@@ -291,6 +292,7 @@ def install(connection, *, entities=None):
     recovery_fragments.install(connection)
     failure_artifacts.install(connection)
     failure_groups.metadata.create_all(connection)
+    wave_report_frames.metadata.create_all(connection)
     archive_index.metadata.create_all(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
@@ -620,6 +622,9 @@ def _encode_payload(entity_type, row):
         result.update(cost_inputs.encode(entity_type, row))
     if entity_type == 'waves':
         result.update(cost_wave_metadata.encode(row))
+    if entity_type == 'sources':
+        stamp = facts.timestamp(row.get('discovery_completed_at'))
+        result['report_discovery_completed_at'] = stamp.isoformat() if stamp is not None else None
     result.update(report_statistics.encode(entity_type, row))
     result.update(report_timeline.encode(entity_type, row))
     result.update(report_records.encode(entity_type, row))
@@ -759,6 +764,8 @@ def _payloads(connection, work):
                 columns += ''.join(','+field for field in report_records.columns(kind, available))
             if kind == 'discovery_jobs' and 'mode' in available:
                 columns += ',mode'
+            if kind == 'sources' and 'discovery_completed_at' in available:
+                columns += ',discovery_completed_at'
             if kind == 'restore_attempts':
                 if 'manifest_key' in available:
                     columns += ",CASE WHEN manifest_key IS NOT NULL AND manifest_key<>'' THEN true ELSE false END AS report_manifest_present"
@@ -1383,6 +1390,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         cost_publications.observe(connection, current, batch['ledger'], previous)
         facts.sync(connection, current["tenant_id"], batch["ledger"])
         failure_groups.observe(connection, current, batch['ledger'], previous, now())
+        wave_report_frames.observe(connection, current, batch['ledger'], previous, now())
         head_touched = task_statistics.sync_heads(connection, current, batch["ledger"], previous)
         touched.update(head_touched)
         queue_index.sync(connection, current["tenant_id"], batch["ledger"], now())
@@ -1740,6 +1748,7 @@ def status_report(connection):
             'recovery_archives': archive_index.diagnostics(connection, current),
             'failure_artifacts': failure_artifacts.diagnostics(connection, current),
             'failure_groups': failure_groups.diagnostics(connection, current),
+            'wave_report_frames': wave_report_frames.diagnostics(connection, current),
             'report_pagination': report_page_tokens.diagnostics(connection),
             "generation_rebuild": generation_rebuild.diagnostics(connection),
             "cost_quantities": cost_units.diagnostics(connection, current),

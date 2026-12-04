@@ -3589,3 +3589,49 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   `failed_queue_sample` nem registra/promove `wave-report` nesta unidade.
   Restante F1/F3/F4/F5 e automação sequencial continuam no escopo anterior;
   não declarar release pronta nem aumentar o percentual por primitivas privadas.
+
+### Continuação F1/F4 — relatório corrente congelado com as falhas (schema 62)
+
+- `console_wave_report_frames` congela o DTO corrente completo no instante do
+  manifesto de falhas e publica pai/página inicial/heads no mesmo commit.
+  Contadores ou metadados mais novos não completam grupos antigos. Snapshot
+  preserva `data_as_of`/data congelados mesmo que publicado depois; falha na
+  última escrita mantém o pai e os grupos anteriores. O último pai completo
+  pina seus grupos enquanto um staging novo avança ou não produz um frame.
+- Política opaca exclusiva do builder Root: previews 512 caracteres,
+  10/2/10/10 registros nas quatro coleções, duas razões e cinco grupos de falhas
+  na abertura. Caudas mantidas por cursores/textos; o cursor de razões sai após
+  a segunda, sem pular as razões 3–10. Amostra de objetos continua até vinte.
+  Esqueleto <=1,6 milhão/caracteres ASCII serializados, pai <=2 milhões; excesso
+  bloqueia em vez de omitir. Serializer padrão/recovery continuam integrais.
+- OFF e interno por padrão, sem nova CLI/rota de ativação pública. Intenção
+  clonada à candidata e protocolo futuro protegido. Três tabelas derivadas,
+  migração vazia/idempotente, cleanup V19 via tradução V18 explícita. Root único,
+  sob manutenção/orçamento já existentes. Nenhuma carga automática na migração.
+- Hooks agendam mudanças relevantes sem montar DTO; escalar de discovery
+  completo aplicado evita recalcular por configuração irrelevante. Sweep
+  solicitado/coalescido não reinicia o cursor corrente, e acorda o produtor
+  ocioso. Exclusão/reparent após congelar descarta o ponto inválido e permite
+  processar o sucessor, sem deadlock lógico por proprietário antigo.
+- Provas: **27 aprovados/284,19s** no núcleo
+  (`/tmp/raijin-wave-report-frames-final-core.xml`); **6/80,36s** em invalidação
+  (`/tmp/raijin-wave-report-frames-final-invalidation.xml`) e **6/83,80s** em
+  ownership (`/tmp/raijin-wave-report-frames-final-ownership.xml`), ambos DBs.
+  Migrações/lifecycle: **213 aprovados/468,50s**
+  (`/tmp/raijin-wave-report-frames-schema62-lifecycle.xml`); contratos padrão/
+  metadados/históricos SQLite: **69 aprovados, 31 ignorados/132,62s**
+  (`/tmp/raijin-wave-report-frames-default-contract.xml`). Sem somar conjuntos,
+  extrapolar ignorados ou alegar F5. Regressão de grupos: **44 aprovados,
+  1 ignorado/466,07s** (`/tmp/raijin-wave-report-frames-group-regression.xml`),
+  ambos DBs; ignorado de row locks PG no SQLite. Invalidação por diagnóstico
+  Batch derivado sem modificar a tentativa, mais repetição de exclusão:
+  **4 aprovados/48,82s**
+  (`/tmp/raijin-wave-report-frames-final-derived-dependency.xml`), ambos DBs.
+- Publicador Batch solicita atualização do pai após mudar seu diagnóstico;
+  correção só de resultados não deixa um frame permanentemente antigo.
+- O GET normal não foi trocado: família `wave-report` ainda não registrada,
+  compositor salvo continua separado. Próximo: contrato/publicação/comparação da
+  família inteira, tokens/endpoints de falhas e arquivo completo autorizados
+  pelo pai, UX e promoção. Restante F1/F3/F4/F5 continua aberto; automação parada.
+- Resumo periódico comunicado: **~75%**, **20–35 horas técnicas + homologação**,
+  baixa confiança. Main/VM/cloud inalterados; nada pronto para atualizar ainda.

@@ -257,6 +257,8 @@ def blocked(connection, at, *, batch_comparison=True):
                 return prefix+'REPORT_VECTOR_PENDING'
             if rm.failure_groups.pending(connection, current):
                 return prefix+'FAILURE_GROUP_PENDING'
+            if rm.wave_report_frames.pending(connection, current):
+                return prefix+'REPORT_FRAME_PENDING'
     return None
 
 

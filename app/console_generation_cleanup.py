@@ -157,6 +157,13 @@ CANONICAL_PROTECTED_V18 = CANONICAL_PROTECTED_V17
 V18_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version':18, 'tables':NAMESPACE_TABLES_V18,
     'tail':TAIL_V18, 'protected':sorted(CANONICAL_PROTECTED_V18)}, sort_keys=True).encode()).hexdigest()
 TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V18, TAIL_V18, CANONICAL_PROTECTED_V18, V18_TABLE_CONTRACT
+NAMESPACE_TABLES_V19 = NAMESPACE_TABLES_V18+('console_wave_report_frames', 'console_wave_report_frame_heads',
+    'console_wave_report_frame_control')
+TAIL_V19 = TAIL_V18
+CANONICAL_PROTECTED_V19 = CANONICAL_PROTECTED_V18
+V19_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version':19, 'tables':NAMESPACE_TABLES_V19,
+    'tail':TAIL_V19, 'protected':sorted(CANONICAL_PROTECTED_V19)}, sort_keys=True).encode()).hexdigest()
+TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V19, TAIL_V19, CANONICAL_PROTECTED_V19, V19_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -197,7 +204,7 @@ def _table(name):
                   rm.cost_wave_frames.metadata, rm.cost_parents.metadata, rm.report_vectors.metadata,
                   rm.batch_recovery.metadata, rm.batch_reasons.metadata, rm.batch_validation.metadata,
                   rm.report_page_tokens.metadata, rm.report_records.metadata, rm.report_history_pages.metadata,
-                  rm.batch_diagnostics.metadata, rm.archive_index.metadata, rm.failure_groups.metadata):
+                  rm.batch_diagnostics.metadata, rm.archive_index.metadata, rm.failure_groups.metadata, rm.wave_report_frames.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -406,6 +413,19 @@ def migrate_v17_checkpoints(connection):
         (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
         .values(table_contract=V18_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+5),
+                else_=checkpoints.c.table_index)))
+
+
+def migrate_v18_checkpoints(connection):
+    """Append only derived current-frame stages; known V18 cursors retain PKs."""
+    context.require_active()
+    old_count = len(NAMESPACE_TABLES_V18)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract == V18_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING', 'WORKING')), checkpoints.c.table_index >= 0,
+        checkpoints.c.table_index < old_count+len(TAIL_V18),
+        (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
+        .values(table_contract=V19_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+3),
                 else_=checkpoints.c.table_index)))
 
 

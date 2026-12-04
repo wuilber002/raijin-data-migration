@@ -270,6 +270,7 @@ def _produce(connection, current, attempt, at, seed, deadline):
         policy_version=kernel.VERSION, record_digest=digest, stamp_json=rm.dumps(stamp),
         body_digest=hashlib.sha256(raw.encode()).hexdigest(), body_json=raw), ('tenant_id', 'attempt_id'),
         ('wave_id', 'generation', 'source_version', 'computed_at', 'policy_version', 'record_digest', 'stamp_json', 'body_digest', 'body_json'))
+    rm.wave_report_frames.diagnosis_changed(connection, current, record.wave_id, at)
 
 
 def advance(connection, current, at, limit, *, deadline):

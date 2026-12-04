@@ -63,7 +63,8 @@ def test_allowlist_covers_derived_namespace_tables_but_never_domain_or_evidence(
         rm.cost_parents.metadata, rm.report_vectors.metadata,
         rm.batch_recovery.metadata, rm.batch_reasons.metadata, rm.batch_validation.metadata,
         rm.report_page_tokens.metadata, rm.report_records.metadata, rm.report_history_pages.metadata,
-        rm.batch_diagnostics.metadata, rm.archive_index.metadata, rm.failure_groups.metadata)))-{
+        rm.batch_diagnostics.metadata, rm.archive_index.metadata, rm.failure_groups.metadata,
+        rm.wave_report_frames.metadata)))-{
             'console_read_control','console_report_page_control','console_report_history_control'}
     assert set(cleanup.TABLES) == derived and len(cleanup.TABLES) == len(derived)
     assert next(iter(rm.cost_parents.comparisons.primary_key)).name == 'execution_id'
@@ -260,6 +261,29 @@ def test_v61_translates_only_known_v17_positions_and_never_rewrites_done(db, pha
         connection.execute(update(cleanup.checkpoints).values(state='DONE', table_index=0, table_contract=cleanup.V17_TABLE_CONTRACT))
         cleanup.migrate_v17_checkpoints(connection)
         assert connection.scalar(select(cleanup.checkpoints.c.table_contract)) == cleanup.V17_TABLE_CONTRACT
+
+
+@pytest.mark.parametrize('phase,cursor,upgrade', [
+    ('table', '[7]', True), ('pins', '[7]', True), ('proof', '[]', True),
+    ('proof', '[7]', False), ('after', '[]', False)])
+def test_v62_translates_only_known_v18_positions_and_keeps_done(db, phase, cursor, upgrade):
+    requested = rebuild.request(db)
+    cleanup.cancel(db, requested['execution_id'])
+    count = len(cleanup.NAMESPACE_TABLES_V18)
+    position = {'table': 0, 'pins': count+1, 'proof': count+2, 'after': count+len(cleanup.TAIL_V18)}[phase]
+    with db.begin() as connection:
+        connection.execute(update(cleanup.checkpoints).values(table_index=position, cursor_json=cursor,
+            table_contract=cleanup.V18_TABLE_CONTRACT))
+        cleanup.migrate_v18_checkpoints(connection)
+        row = dict(connection.execute(select(cleanup.checkpoints)).mappings().one())
+        assert row['table_contract'] == (cleanup.V19_TABLE_CONTRACT if upgrade else cleanup.V18_TABLE_CONTRACT)
+        assert row['table_index'] == position+(3 if upgrade and position >= count else 0)
+        assert row['cursor_json'] == cursor
+        cleanup.migrate_v18_checkpoints(connection)
+        assert dict(connection.execute(select(cleanup.checkpoints)).mappings().one()) == row
+        connection.execute(update(cleanup.checkpoints).values(state='DONE', table_index=0, table_contract=cleanup.V18_TABLE_CONTRACT))
+        cleanup.migrate_v18_checkpoints(connection)
+        assert connection.scalar(select(cleanup.checkpoints.c.table_contract)) == cleanup.V18_TABLE_CONTRACT
 
 
 def test_cleanup_wait_and_maintenance_do_not_advance_checkpoint(db):
@@ -653,6 +677,7 @@ def test_cleanup_paginates_validation_proofs_then_retains_small_outcome(db):
         cleanup.migrate_v15_checkpoints(connection)
         cleanup.migrate_v16_checkpoints(connection)
         cleanup.migrate_v17_checkpoints(connection)
+        cleanup.migrate_v18_checkpoints(connection)
     assert clean_unit(db, 2) == 2
     with db.connect() as connection:
         assert list(connection.scalars(select(validation.checks.c.scope_id).order_by(validation.checks.c.scope_id))) == [3, 4, 5, 6, 7]
