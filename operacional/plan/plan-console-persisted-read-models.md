@@ -4678,3 +4678,60 @@ Próxima integração obrigatória, sem atalhos no cutover:
   `.worktrees/test-env/source-completion-dispatch-final-sealed-contexts.xml`.
   Inclui helpers, pipeline, SQL real e contextos/duas sources/cancelamento.
   Skip EXPLAIN PG na variante SQLite; não encerra consumidores nem F5.
+
+### Continuação F4 — textos completos vinculados ao ponto
+
+- Schema 73 acrescenta quatro tabelas de insumo canônico (controle, epochs,
+  documentos e partes). Nenhum backfill/flag/ativação/GET de normalização.
+  Triggers de revisão não comparam/copiam/interpretam os Texts. Atribuições aos
+  campos rastreados invalidam inclusive no-op; progresso numérico não invalida.
+- Normalização explícita de um batch com admissão de bytes UTF-8 e tempo,
+  integrada à manutenção. Padrão 16 MiB de entrada; recursos maiores exigem
+  escolha explícita, não truncamento. Lock compartilhado de uma linha durante
+  o writer, sem leases/restore/cloud. Unicode, NULL e vazio preservados.
+  Partes de até 8.192 caracteres com hashes/encadeamento e documento imutável.
+- Root lê epoch/tracking no mesmo SELECT dos números e só vincula a revisão
+  exata. A preparação notifica a inbox estável na mesma transação; atualização
+  de texto depois não pode entrar num ponto antigo. Contexto mantém descritor
+  do primeiro ponto, sem reparar ausência com um texto atual.
+- CLI `normalize-completion-text --batch-id ID --confirm`, com limites
+  explícitos; não aceita ampliação por source/projeto/`--all`. Diagnóstico
+  constante no status. Canônicos excluídos do GC por namespace, como os demais
+  insumos; retenção canônica ainda é pendência, não coberta por essa exclusão.
+- Casos locais iniciais revelaram uma dependência indevida de linha de controle
+  Root ausente na normalização isolada. Corrigida sem criar controle/ativar
+  captura implicitamente. Primeiro contrato SQLite corrigido **15 aprovados /
+  30,94s**, `.worktrees/test-env/completion-texts-sqlite-contract.xml`; ampliação
+  **19 aprovados / 4,15s**, `.worktrees/test-env/completion-texts-sqlite-extended.xml`.
+  Coletas sobrepostas; versão final e regressão schema/contextos em execução.
+- Ainda faltam curva consumidora/normalização automática admitida, contador
+  direto de recuperação, publicação/frescor/retenção e leitores do escopo
+  integral. Continua BUILDING na fronteira AUTOSCALE_CURVE e F5 pendente.
+  Nenhuma correção de autenticação do bundle foi misturada nesta unidade.
+- Primeira rodada nos dois bancos: **25 aprovados / 204,34s**,
+  `.worktrees/test-env/completion-texts-postgres-first.xml`, antes dos novos
+  casos de integridade/planos e do agrupamento posterior. Metadados do Root
+  passaram a uma busca limitada por página, não N+1 por batch; protocolo é
+  congelado junto de tracking/epoch/números no SELECT. Rodada dessa alteração
+  será registrada separadamente; não somar coletas sobrepostas.
+- Rodadas encerradas, sem somar sobrepostos: integridade/planos pré-agrupamento
+  **53 aprovados, 1 ignorado / 211,12s**,
+  `.worktrees/test-env/completion-texts-final-contract-plans.xml`; versão final
+  agrupada **55 aprovados, 1 ignorado / 214,46s**,
+  `.worktrees/test-env/completion-texts-batched-final-postgres.xml`. A última
+  cobre edição em outra transação PG enquanto o Root continua aberto e planos
+  naturais por chaves em histórico maior. Skip: EXPLAIN PG na variante SQLite.
+- Regressão schema/contextos/insumos/produtor **167 aprovados / 693,28s**,
+  `.worktrees/test-env/completion-texts-schema73-context-regression.xml`,
+  iniciada antes do agrupamento. Root/insumos SQLite pós-agrupamento
+  **81 aprovados / 23,51s**, `.worktrees/test-env/completion-texts-root-inputs-sqlite.xml`.
+- Revisão separou o ID do advisory lock do normalizador (`818001662`) do
+  comparador preexistente de relatórios. Complemento final, incluindo locks
+  independentes, manutenção e migração73 nos dois bancos: **6 aprovados,
+  1 ignorado / 25,62s**, `.worktrees/test-env/completion-texts-final-lock-schema73.xml`.
+  Skip: teste de advisory lock PG na variante SQLite. Nenhuma intervenção externa.
+- Próxima unidade: amostragem durável da curva, preservando stride/terminal e
+  igualdade dos valores originais (não IDs nem valores já arredondados).
+  Readiness deve ser por source e ponto aplicado; uma referência pendente num
+  contexto antigo não pode ser corrigida com texto atual. Preparar antes de
+  novo contexto, sem aguardar ociosidade global nem habilitar leitura parcial.

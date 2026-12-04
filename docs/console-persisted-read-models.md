@@ -5541,3 +5541,97 @@ Inclui estatísticas puras, pipeline, comparação com SQL real e contextos, com
 duas sources em fases diferentes e cancelamento sem soltar captura alheia.
 O ignorado continua sendo EXPLAIN PG na variante SQLite. Não é conclusão do
 relatório/escopo global; a fronteira continua AUTOSCALE_CURVE.
+
+### Textos históricos da conclusão — captura canônica, schema 73
+
+`console_completion_texts` mantém quatro tabelas globais de insumo: controle de
+rastreamento, epochs por batch, documentos canônicos e partes imutáveis. Somente
+`host_capacity_reason` e `autoscale_reason` são conteúdo autorizado; não copiar
+campos arbitrários, rotas, credenciais nem o restante do batch. NULL e string
+vazia são distintos. Unicode e caudas longas são preservados integralmente,
+serializados em JSON ASCII canônico com partes de até 8.192 caracteres, hash
+de cada parte, encadeamento e assinatura do documento completo.
+
+A instalação cria somente tabelas vazias, controle e triggers. Estes rotacionam
+epochs em INSERT/DELETE e atribuições aos campos de texto/identidade; não fazem
+cópia, parsing, comparação do corpo nem agregação. Uma atribuição sem mudança
+de texto também invalida a revisão; atualizações só de progresso numérico não.
+Reinstalação após lacuna rotaciona tracking, sem reabilitar trigger desativada
+pelo operador ou substituir protocolo futuro.
+
+A normalização é um writer explícito de **um batch**, admitido na barreira de
+manutenção. Primeiro verifica identidade/revisão e tamanho UTF-8; somente após
+admissão lê os dois Texts. Um lock compartilhado mantém essa linha estável
+durante a transação, sem reservar objetos, alterar fila ou chamar cloud. Padrão
+16 MiB de texto de entrada, com orçamento temporal; a serialização ASCII pode
+ser maior que a entrada. Não interpretar esse limite como teto da informação
+histórica: entrada maior retorna `ADMISSION_REQUIRED`, sem truncar. Um operador
+pode admitir explicitamente recursos maiores até os limites físicos dos Texts.
+Deadline/crash desfazem partes, documento e notificação juntos. Repetir uma
+revisão concluída consulta apenas metadados.
+
+Exemplo de administração **local, explícita e ainda não necessária na VM**:
+
+```sh
+PYTHONPATH=. python3 scripts/console-read-models.py normalize-completion-text \
+  --batch-id 123 --max-text-bytes 16777216 --budget-seconds 20 --confirm
+```
+
+O comando não inicia um backfill global, não habilita leitor nem troca flags.
+Exige um ID exato; não aceita projeto/source/`--all` como ampliação de escopo.
+Após persistir o canônico, notifica a inbox estável de captura habilitada na
+mesma transação. O Root continua sendo o único dono da ledger e dos contextos.
+`status` expõe diagnóstico constante de preparação, sem contar documentos.
+
+Na leitura de domínio do Root, números e protocolo/tracking/epoch são obtidos
+no **mesmo SELECT**. Cada página faz uma única busca de metadados por chaves
+compostas exatas e limite explícito (máximo 1.000 pontos), sem consulta por linha
+nem busca de todas as revisões de um batch. A busca usa essa revisão exata,
+não um head consultado mais
+tarde: edição concorrente não mistura números antigos e texto novo. Referência
+ausente permanece pendente. Contextos preservam o descritor do primeiro ponto,
+inclusive ausência explícita; preparação posterior não reescreve o passado.
+Descritores vinculam batch/source/wave, protocolo e hashes. Ler partes exige
+autorização prévia do pai congelado; ID de artefato sozinho não autoriza acesso.
+Leitura é por chave e tamanho limitado, com validação de checksum e de presença;
+nunca carrega Text operacional nem dispara normalização.
+
+Os artefatos sobrevivem à edição/exclusão do batch e à coleta de namespaces.
+**Não há ainda coleta canônica por referências/retenção**, e o produtor da curva
+e sua UX/leitor público ainda não estão completos. A normalização automática
+admitida será integrada ao driver, não a um GET. A fronteira da conclusão segue
+AUTOSCALE_CURVE; schema 73 não significa que o relatório ou F5 estão concluídos.
+
+Validação desta unidade em andamento no PostgreSQL local, com variantes SQLite,
+integração real do Root, captura concorrente, rollback, manutenção, paginação
+imutável, planos de índice e migração. Sem VM/cloud/main.
+
+Primeira coleta PostgreSQL/SQLite encerrada **25 aprovados/204,34s**,
+`.worktrees/test-env/completion-texts-postgres-first.xml`, antes da expansão de
+integridade/planos e do agrupamento de metadados por página. Não usar essa coleta
+como prova da versão agrupada posterior nem somar casos sobrepostos.
+
+Coletas encerradas desta unidade (sobrepostas, não somar):
+
+- Integridade/planos antes do agrupamento: **53 aprovados, 1 ignorado/211,12s**,
+  `.worktrees/test-env/completion-texts-final-contract-plans.xml`.
+- Versão agrupada final: **55 aprovados, 1 ignorado/214,46s**,
+  `.worktrees/test-env/completion-texts-batched-final-postgres.xml`. Inclui edição
+  por outra transação PostgreSQL com o Root aberto, revisão exata por página,
+  corpo completo, rollback, proteção de protocolos, leitura 1/10 e planos
+  naturais de índice em histórico maior. Skip: EXPLAIN PG na variante SQLite.
+- Migração/contextos/insumos/produtor, coleta iniciada antes do agrupamento:
+  **167 aprovados/693,28s**,
+  `.worktrees/test-env/completion-texts-schema73-context-regression.xml`.
+- Root/insumos SQLite após agrupamento: **81 aprovados/23,51s**,
+  `.worktrees/test-env/completion-texts-root-inputs-sqlite.xml`.
+- Revisão final encontrou ID de advisory lock compartilhado com o comparador
+  de relatórios. Separado para `818001662`, sem editar o comparador. Complemento
+  final com manutenção, independência real de locks e migração73 nos dois bancos:
+  **6 aprovados, 1 ignorado/25,62s**,
+  `.worktrees/test-env/completion-texts-final-lock-schema73.xml`.
+  Skip: advisory lock específico do PostgreSQL na variante SQLite.
+
+Os resultados não são aceite de UX nem prova de prontidão global. Curva,
+preparação automática admitida, contador de eventos com owner direto, retenção
+e demais consumidores/gates do plano continuam pendentes, sem main/VM/cloud.

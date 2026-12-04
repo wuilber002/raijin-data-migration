@@ -11,6 +11,7 @@ from app import console_generation_cutover as cutover
 from app import console_archive_normalize as archive_normalize
 from app import console_archive_reference as archive_reference
 from app import console_failure_artifacts as failure_artifacts
+from app import console_completion_texts as completion_texts
 from app import console_wave_report_reference as wave_report_reference
 from app import console_current_report_inputs as wave_report_inputs
 from app.main import engine
@@ -31,13 +32,16 @@ def main():
                                            'inspect-recovery-archive', 'normalize-recovery-archive', 'rebuild-recovery-archive',
                                            'compare-current-wave-report',
                                            'promote-report-source', 'demote-report-source',
-                                           'compare-recovery-report', 'normalize-failure-evidence', 'rebuild-failure-evidence'))
+                                           'compare-recovery-report', 'normalize-failure-evidence', 'rebuild-failure-evidence',
+                                           'normalize-completion-text'))
     parser.add_argument("--panel", choices=sorted(models.panels.READERS))
     parser.add_argument("--scope-id", type=int)
     parser.add_argument("--project-id", type=int)
     parser.add_argument("--source-id", type=int)
     parser.add_argument('--wave-id', type=int)
     parser.add_argument('--item-id', type=int)
+    parser.add_argument('--batch-id', type=int)
+    parser.add_argument('--max-text-bytes', type=int)
     parser.add_argument('--max-failure-bytes', type=int)
     parser.add_argument('--failure-budget-seconds', type=float)
     parser.add_argument('--max-archive-bytes', type=int)
@@ -55,6 +59,17 @@ def main():
     archive_work={*archive_writers,'compare-recovery-report'}
     archive_actions={'inspect-recovery-archive',*archive_work}
     failure_actions={'normalize-failure-evidence','rebuild-failure-evidence'}
+    text_work = options.action == 'normalize-completion-text'
+    if text_work:
+        if options.batch_id is None or not 0 < options.batch_id < 2**63:
+            parser.error('An exact positive --batch-id is required')
+        if any(value is not None for value in (options.item_id, options.wave_id, options.project_id,
+                options.source_id, options.scope_id, options.panel, options.execution_id, options.grace_seconds)) or options.all_sources:
+            parser.error('Completion text normalization accepts one exact batch, not a wider scope')
+    elif options.batch_id is not None:
+        parser.error('--batch-id is only accepted for explicit completion text normalization')
+    if options.max_text_bytes is not None and (not text_work or not 1 <= options.max_text_bytes <= completion_texts.MAX_BYTES):
+        parser.error('--max-text-bytes requires explicit completion text normalization within the physical limit')
     report_work={'compare-current-wave-report'}
     panel_actions = {'validate-panel', 'promote-panel', 'demote-panel'}
     report_panel = options.action in panel_actions and options.panel == 'wave-report'
@@ -229,6 +244,10 @@ def main():
             result=wave_report_reference.compare_current(engine,options.wave_id,
                 max_bytes=options.max_report_bytes if options.max_report_bytes is not None else wave_report_inputs.DEFAULT_BYTES,
                 budget_seconds=options.report_budget_seconds if options.report_budget_seconds is not None else options.budget_seconds)
+        elif text_work:
+            result=completion_texts.normalize(engine, options.batch_id,
+                max_bytes=options.max_text_bytes if options.max_text_bytes is not None else completion_texts.DEFAULT_MAX_BYTES,
+                budget_seconds=options.budget_seconds)
         elif options.action in failure_actions:
             result=failure_artifacts.normalize(engine,options.item_id,
                 max_bytes=options.max_failure_bytes if options.max_failure_bytes is not None else failure_artifacts.DEFAULT_MAX_BYTES,
@@ -238,7 +257,7 @@ def main():
             with engine.connect() as connection:
                 result = models.status_report(connection)
         print(json.dumps(result, default=str))
-        if (options.action in archive_work|failure_actions|report_work or report_panel) and result.get('state')in{'ADMISSION_REQUIRED','BUSY','MISMATCH'}:
+        if (options.action in archive_work|failure_actions|report_work or report_panel or text_work) and result.get('state')in{'ADMISSION_REQUIRED','BUSY','MISMATCH'}:
             return 2 if result['state']=='ADMISSION_REQUIRED'else 3
         return 0
     except models.ProjectionUnavailable as error:

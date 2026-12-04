@@ -69,6 +69,7 @@ from app import console_batch_diagnostics as batch_diagnostics
 from app import console_recovery_fragments as recovery_fragments
 from app import console_archive_index as archive_index
 from app import console_failure_artifacts as failure_artifacts
+from app import console_completion_texts as completion_texts
 from app import console_failure_groups as failure_groups
 from app import console_wave_report_frames as wave_report_frames
 
@@ -306,6 +307,7 @@ def install(connection, *, entities=None):
     batch_diagnostics.install(connection)
     recovery_fragments.install(connection)
     failure_artifacts.install(connection)
+    completion_texts.install(connection)
     failure_groups.metadata.create_all(connection)
     wave_report_frames.metadata.create_all(connection)
     archive_index.metadata.create_all(connection)
@@ -806,9 +808,20 @@ def _payloads(connection, work):
         if kind in completion_inputs.FIELDS:
             selected = set(columns.split(','))
             columns += ''.join(','+field for field in completion_inputs.columns(kind, available, selected))
+        text_capture = kind == 'transfer_dispatch_batches' and completion_texts.ready(connection)
+        if text_capture:
+            # The opaque text revision and numbers must share a SQL snapshot.
+            # A later canonical head must never be attached to an older batch.
+            columns += ','+','.join(completion_texts.columns())
         query = text(f"SELECT {columns} FROM {kind} WHERE {pk} IN :ids").bindparams(bindparam("ids", expanding=True))
-        for row in connection.execute(query, {"ids": identities}).mappings():
+        rows = connection.execute(query, {"ids": identities}).mappings()
+        if text_capture:
+            rows = list(rows)  # Bounded Root page, reused for one metadata seek.
+        for row in rows:
             result[(kind, row[pk])] = _encode_payload(kind, row)
+        if text_capture:
+            for identity, packet in completion_texts.packets(connection, rows).items():
+                result[(kind, identity)].update(packet)
     # Error-only updates must remain observable even when all numeric Queue
     # fields are equal. Carry only the opaque metadata revision, never Texts.
     failed = [identity for (kind, identity), payload in result.items()
@@ -1841,6 +1854,7 @@ def status_report(connection):
             'batch_diagnostics': batch_diagnostics.diagnostics(connection, current),
             'recovery_archives': archive_index.diagnostics(connection, current),
             'failure_artifacts': failure_artifacts.diagnostics(connection, current),
+            'completion_text_artifacts': completion_texts.diagnostics(connection),
             'failure_groups': failure_groups.diagnostics(connection, current),
             'wave_report_frames': wave_report_frames.diagnostics(connection, current),
             'completion_geometry': completion_geometry.diagnostics(connection, current),

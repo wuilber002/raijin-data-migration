@@ -132,6 +132,14 @@ def _store(connection, current, generation, kind, originals):
                 value = inputs.packet(kind, payload)
                 source, wave = value.get('source_id'), value.get('wave_id')
                 packet = dict(completion_input_version=inputs.VERSION, completion_input=value)
+                if kind == 'transfer_dispatch_batches' and 'completion_text_version' in payload:
+                    # Preserve the exact first-image descriptor, including an
+                    # explicitly pending reference. Do not repair it later.
+                    from app import console_completion_texts as texts
+                    reference = payload.get('completion_text_ref')
+                    if type(payload['completion_text_version']) is int and payload['completion_text_version'] == texts.VERSION:
+                        packet.update(completion_text_version=texts.VERSION,
+                            completion_text_ref=texts.descriptor(reference) if reference is not None else None)
             except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
                 valid = False  # Unrelated unknown metadata does not abort this source's frame.
         rows.append(dict(tenant_id=current['tenant_id'], generation=generation, entity_type=kind,

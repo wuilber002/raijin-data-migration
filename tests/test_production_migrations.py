@@ -109,6 +109,38 @@ def test_release_manifest_declares_current_production_schema_revision():
 
 
 @pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_v73_adds_empty_full_text_artifacts_and_tracking_without_body_reads_or_activation(backend, request):
+    from app import console_completion_texts as texts, console_read_models as models
+    engine = create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite' else request.getfixturevalue('pricing_postgres')
+    migrate(engine, Base.metadata)
+    with engine.begin() as connection:
+        # Revision triggers belong to the operational table, not artifact DDL.
+        for operation in ('insert', 'update', 'delete'):
+            connection.execute(text('DROP TRIGGER '+texts.TRIGGER+'_'+operation+
+                (' ON transfer_dispatch_batches' if backend == 'postgres' else '')))
+        texts.metadata.drop_all(connection)
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=73'))
+        before = models.state(connection)
+        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
+    sql = []
+    def capture(_c, _cu, statement, *_a): sql.append(' '.join(statement.lower().split()))
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
+    finally: event.remove(engine, 'before_cursor_execute', capture)
+    with engine.connect() as connection:
+        assert texts.ready(connection)
+        assert models.state(connection) == before
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<73 ORDER BY version'))) == history
+        for table in (texts.epochs, texts.documents, texts.fragments):
+            assert connection.execute(select(table).limit(1)).first() is None
+    assert not any(' from transfer_dispatch_batches ' in statement for statement in sql)
+    assert not any(statement.startswith(('insert into console_completion_text_documents',
+        'insert into console_completion_text_fragments', 'update console_read_control', 'insert into console_read_changes')) for statement in sql)
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
 def test_v72_adds_empty_series_tables_without_starting_work_and_translates_only_known_gc(backend, request):
     from app import console_source_series as series, console_generation_cleanup as cleanup
     from app import console_read_models as models
