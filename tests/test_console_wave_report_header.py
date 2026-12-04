@@ -133,8 +133,15 @@ def test_private_full_serializer_preserves_report_contract_without_inventory_que
             assert not view.session.new and not view.session.dirty and not view.session.deleted
     finally:
         event.remove(prepared, 'before_cursor_execute', capture)
+    for item in actual:
+        sample = item.pop('object_sample')
+        assert sample['total'] == item['objects'] and len(sample['items']) <= 20
+        assert sample['reference'] == 'APPLIED_REPORT_SAMPLE'
     assert normalized(actual) == normalized(expected)
-    assert not any(re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items)\b', sql) for sql in statements)
+    assert not any(re.search(r'\b(?:from|join)\s+transfer_queue_items\b', sql) for sql in statements)
+    points = [sql for sql in statements if re.search(r'\bfrom\s+objects\b', sql)]
+    assert points and all('where objects.id =' in sql and 'objects.wave_id =' in sql and 'substr(' in sql
+        and not any(token in sql for token in ('count(', 'sum(', 'order by', ' offset ')) for sql in points)
     assert 'wave-report' not in panels.READERS  # full migration is not ready yet
 
 
@@ -150,6 +157,7 @@ def test_restore_reapproval_header_keeps_operational_diagnosis_and_counts(prepar
         expected = main.wave_report(1, session)
     with prepared.begin() as connection, panels.building(connection, rm.state(connection)['tenant_id']) as view:
         actual = main.wave_report(1, view.session)
+    assert actual.pop('object_sample')['total'] == expected['objects']
     assert normalized(actual) == normalized(expected)
     assert actual['restore_reapproval']['affected_objects'] == 1
     assert actual['restore_reapproval']['affected_bytes'] == 123

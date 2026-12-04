@@ -266,8 +266,8 @@ def test_schema56_installs_only_empty_tracking_metadata_and_no_history_rebuild(m
     def capture(_c, _cu, sql, *_): statements.append(' '.join(sql.lower().split()))
     event.listen(model.engine, 'before_cursor_execute', capture)
     try:
-        assert migrations.migrate(model.engine, main.Base.metadata) == 56
-        assert migrations.migrate(model.engine, main.Base.metadata) == 56
+        assert migrations.migrate(model.engine, main.Base.metadata) == migrations.PRODUCTION_SCHEMA_VERSION
+        assert migrations.migrate(model.engine, main.Base.metadata) == migrations.PRODUCTION_SCHEMA_VERSION
     finally: event.remove(model.engine, 'before_cursor_execute', capture)
     with model.engine.connect() as connection:
         assert pages.ready(connection) and not connection.execute(select(pages.epochs)).first()

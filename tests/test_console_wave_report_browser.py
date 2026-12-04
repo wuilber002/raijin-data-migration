@@ -65,15 +65,36 @@ def test_late_report_cannot_replace_a_newer_wave_or_render_its_wrapped_sections(
       window.first=report(64);window.second=report(65);
     }''')
     assert page.evaluate("pending['/api/waves/64/report'].signal.aborted")
+    page.evaluate("pending['/api/waves/65/report'].resolve({...payload,wave_id:65})")
+    page.wait_for_function("pending['/api/waves/65/objects?limit=20']!==undefined")
     page.evaluate('''async () => {
-      pending['/api/waves/65/report'].resolve({...payload,wave_id:65});
       pending['/api/waves/65/objects?limit=20'].resolve({items:[]});await second;
       pending['/api/waves/64/report'].resolve(payload);
-      pending['/api/waves/64/objects?limit=20'].resolve({items:[]});window.obsolete=await first;
+      window.obsolete=await first;
     }''')
     assert page.evaluate('obsolete===null && sections.length===5 && sections.every(item=>item.data.wave_id===65)')
     assert page.locator('#wave-report-title').inner_text() == 'Relatório da onda #65'
     assert page.locator('.transfer-failure-evidence').count() == 1
+
+
+def test_published_object_sample_uses_one_report_read_without_inventory_request(page):
+    page.evaluate('''() => {payload={...payload,object_sample:{reference:'APPLIED_REPORT_SAMPLE',order:'OBJECT_ID_ASC',
+      total:2402,limit:20,offset:0,items:[{id:12,key:'published-key',size_bytes:1,state:'RESTORED'}]}}}''')
+    page.evaluate('report(64)')
+    assert page.evaluate('calls') == ['/api/waves/64/report']
+    assert 'Amostra persistida: 1 objeto(s), por ID' in page.locator('#wave-report-content').inner_text()
+    assert 'published-key' in page.locator('#wave-report-content').inner_text()
+
+
+@pytest.mark.parametrize('sample', [dict(items=[], total=0),
+    dict(reference='APPLIED_REPORT_SAMPLE', order='OBJECT_ID_ASC', items=[None], total=2402)])
+def test_invalid_published_sample_is_not_recomputed_through_legacy_endpoint(page, sample):
+    page.evaluate('value=>{payload={...payload,object_sample:value}}', sample)
+    page.evaluate('''async () => {
+      try{await report(64)}catch(error){window.sampleFailure=error.message}}''')
+    assert 'nenhum recálculo' in page.evaluate('sampleFailure')
+    assert page.evaluate('calls') == ['/api/waves/64/report']
+    assert page.evaluate('sections.length') == 0
 
 
 def test_closing_modal_aborts_report_and_its_late_response_does_not_reopen_it(page):

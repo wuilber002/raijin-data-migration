@@ -18289,6 +18289,8 @@ def wave_report(wave_id: int, session: Session = Depends(get_session)) -> dict:
             },
             "tasks": [{"id": t.id, "kind": t.kind, "state": t.state, "attempts": t.attempts, "error": t.error} for t in tasks]}
     if history_pages is not None:
+        from app.console_report_object_sample import compose as report_object_sample
+        result['object_sample'] = report_object_sample(projection, wave_id, header)
         from app import console_report_history_pages as report_histories
         details = {kind: dict(next=report_histories.issue(projection.connection, current, wave_id, kind, body['next']),
             limit=WAVE_REPORT_LANE_HISTORY_PAGE_SIZE if kind in report_records.TEMPORAL else report_records.PAGE_SIZE,

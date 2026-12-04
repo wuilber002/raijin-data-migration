@@ -130,6 +130,12 @@ CANONICAL_PROTECTED_V14 = CANONICAL_PROTECTED_V13
 V14_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 14, 'tables': NAMESPACE_TABLES_V14,
     'tail': TAIL_V14, 'protected': sorted(CANONICAL_PROTECTED_V14)}, sort_keys=True).encode()).hexdigest()
 TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V14, TAIL_V14, CANONICAL_PROTECTED_V14, V14_TABLE_CONTRACT
+NAMESPACE_TABLES_V15 = NAMESPACE_TABLES_V14+('console_report_vector_members',)
+TAIL_V15 = TAIL_V14
+CANONICAL_PROTECTED_V15 = CANONICAL_PROTECTED_V14
+V15_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version': 15, 'tables': NAMESPACE_TABLES_V15,
+    'tail': TAIL_V15, 'protected': sorted(CANONICAL_PROTECTED_V15)}, sort_keys=True).encode()).hexdigest()
+TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V15, TAIL_V15, CANONICAL_PROTECTED_V15, V15_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -326,6 +332,19 @@ def migrate_v13_checkpoints(connection):
         checkpoints.c.table_index < old_count+len(TAIL_V13),
         (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
         .values(table_contract=V14_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+1),
+                else_=checkpoints.c.table_index)))
+
+
+def migrate_v14_checkpoints(connection):
+    """Append report members without changing known V14 namespace/tail positions."""
+    context.require_active()
+    old_count = len(NAMESPACE_TABLES_V14)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract == V14_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING', 'WORKING')), checkpoints.c.table_index >= 0,
+        checkpoints.c.table_index < old_count+len(TAIL_V14),
+        (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
+        .values(table_contract=V15_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+1),
                 else_=checkpoints.c.table_index)))
 

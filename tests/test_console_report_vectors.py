@@ -86,6 +86,8 @@ def test_original_unknown_hint_queues_bounded_replay_and_does_not_cross_hole(mod
         assert head['error_code'] == 'ReportInputPending'
         gen = vectors._generation(connection, tenant, head['building_generation'])
         assert gen['cursor_id'] == 1
+        assert list(connection.scalars(select(vectors.members.c.object_id).where(
+            vectors.members.c.tenant_id == tenant, vectors.members.c.generation == gen['generation']))) == [1]
         queued = set(connection.scalars(select(rm.changes.c.entity_id).where(rm.changes.c.tenant_id == tenant,
             rm.changes.c.entity_type == 'objects')))
         assert queued == {2, 4}
@@ -180,6 +182,10 @@ def test_late_insert_below_builder_cursor_is_not_lost_or_double_counted(model):
         session.commit()
     finish(model, 1)
     assert read(model)['values'] == reference(model)
+    with model.connect() as connection:
+        assert connection.execute(select(vectors.members.c.object_id).where(
+            vectors.members.c.generation == read(model)['generation'], vectors.members.c.object_id == 2,
+            vectors.members.c.wave_id == 1)).first()
 
 
 def test_policy_change_keeps_frozen_old_semantics_until_atomic_new_generation(model, monkeypatch):

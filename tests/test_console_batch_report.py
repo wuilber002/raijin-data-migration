@@ -180,11 +180,15 @@ def test_full_private_wave_report_with_imported_batch_evidence_never_uses_operat
             actual=main.wave_report(1,view.session)
     finally:event.remove(prepared,'before_cursor_execute',record)
     assert actual['restore_diagnosis']['reason_pagination']['complete']
+    assert actual.pop('object_sample')['total']==expected['objects']
     def without_page(value):
         if isinstance(value,dict):return {key:without_page(item) for key,item in value.items() if key!='reason_pagination'}
         if isinstance(value,list):return [without_page(item) for item in value]
         return value
     assert without_page(normalized(actual))==normalized(expected)
     assert not any(' from '+name in sql or ' join '+name in sql for sql in statements
-        for name in ('objects','transfer_queue_items','restore_object_results'))
+        for name in ('transfer_queue_items','restore_object_results'))
+    points=[sql for sql in statements if ' from objects ' in sql]
+    assert points and all('where objects.id =' in sql and 'objects.wave_id =' in sql and 'substr(' in sql
+        and not any(token in sql for token in ('count(', 'sum(', 'order by', ' offset ')) for sql in points)
     assert 'wave-report' not in panels.READERS  # Histories/UI/driver still need their full gate.

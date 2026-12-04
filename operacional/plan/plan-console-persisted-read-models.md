@@ -2935,3 +2935,63 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   mobile 390×844 em `/tmp/raijin-history-pager-{desktop,mobile}.png`, revisadas.
   Não substitui UX/aceite F5 da ferramenta completa. Regressão congelada em
   `17be0f4` continua ativa; essa cópia não recebe as edições desta unidade.
+- Regressão congelada `17be0f4` concluída: **513 aprovados, 7 ignorados/2946,05s**,
+  `/tmp/raijin-schema55-frozen-17be0f4.xml`. Não cobre as unidades posteriores
+  schemas 56/57; não é aceite F5.
+
+### Continuação F4/F3 — amostra publicada, sem COUNT ao abrir (schema 57)
+
+- Índice mínimo de pertencimento compartilha geração, prefixo contabilizado,
+  checkpoint, compensação e transação dos vetores de relatório. Sem cópias de
+  chaves/corpos/estados. Progresso e estado sem reassociação não reescrevem o
+  índice. Política nova identifica sua cobertura; produtor OFF permanece OFF,
+  produtor habilitado usa reconstrução limitada existente, não backfill no GET.
+- Até vinte IDs da mesma geração dos totais; nomes/revisões/dono só por PK
+  selecionada, texto limitado, digest comum ao produtor. Estados/tamanhos do
+  ledger aplicado. Nome/revisão/dono ainda não aplicado impede nova publicação,
+  sem mistura/vazio fictício/fallback. Amostra é explicitamente por ID; não
+  altera a ordenação das listagens completas.
+- JSON publicado incorpora `object_sample`. Abrir usa um GET, sem pedir a
+  página legada de objetos/COUNT. Dado publicado inválido não dispara recálculo.
+  A rota não promovida preserva o comportamento antigo até o gate integral.
+- Migração 57 só tabela/índice derivados vazios. Geração numérica antiga é
+  reconhecida para compensar enquanto reconstrói, não como prova da amostra.
+  GC por geração ganha etapa de membros limitada; GC V15 preserva V14 e traduz
+  apenas posições/estados conhecidos sem reiniciar o cursor.
+- Testes: **14 aprovados/321,78s** nos dois bancos,
+  `/tmp/raijin-object-sample-exact-current.xml`, incluindo nomes/estados,
+  reassociação, exclusão, rollback conjunto, rebuild/GC e migração sem varredura.
+  Prototipagem anterior: fixture assumia objeto #7 numa wave embora fosse
+  não atribuído; outra asserção recusava OFFSET 0 emitido pelo dialect SQLite
+  para LIMIT. Corrigidos no teste, sem aceitar OFFSET de negócio.
+- Plano PostgreSQL natural inicialmente escolhia faixa+filtro para IN do
+  ledger. Corrigido para união fixa de PKs exatas nos pacotes e pontos de nome.
+  Prova final READ ONLY com 20 mil objetos extras: **1 aprovado, 1 ignorado/58,51s**,
+  `/tmp/raijin-object-sample-scale-exact-pk.xml`; três consultas de vinte linhas,
+  sem varredura sequencial/sort/agregação/filtro removendo linhas, <200 blocos.
+  Não é benchmark integral de reconstrução nem 1 vs 10 consoles.
+- DTO completo/Batch após PK exata: **2 aprovados/71,24s**,
+  `/tmp/raijin-sample-exact-full-batch-dto.xml`. Antes da troca de SQL, contrato
+  integrado **10 aprovados/276,17s**, `/tmp/raijin-report-sample-dto-integration.xml`.
+  Chromium final **27 aprovados/32,31s**,
+  `/tmp/raijin-report-embedded-sample-browser.xml`, um GET e sem fallback pesado.
+- Migrações/GC SQLite **98 aprovados, 77 ignorados/77,83s**,
+  `/tmp/raijin-schema57-migrations-gc.xml`; cursor/contrato V14
+  **1 aprovado/3,05s**, `/tmp/raijin-sample-cleanup-cursors.xml`.
+  Suítes se sobrepõem. Regressão completa dos vetores ainda em execução.
+- Não registrar `wave-report` ainda: diagnóstico por tentativa histórica,
+  recuperação histórica, comparação/publicação integral (incluindo caudas),
+  demais leitores e F5 ainda pendentes. Nenhuma mudança em main/VM/cloud.
+- Vetores e protótipo da amostra: **48 aprovados/1118,11s**,
+  `/tmp/raijin-report-object-sample-vectors.xml`. Execução carregou o adaptador
+  anterior à PK exata/fence final; prova da compensação/política dos vetores,
+  não da versão final desses detalhes. Fence quantitativo final confere geração
+  E revisão antes/depois, rejeitando desconhecida/alterada mesmo na referência.
+  Revalidação final da amostra em execução; não antecipar o resultado.
+- Revalidação final concluída, incluindo fence, corrida simulada e escala:
+  **18 aprovados, 1 ignorado/495,81s**,
+  `/tmp/raijin-object-sample-final-fenced.xml`, SQLite/PostgreSQL. É a evidência
+  final desta amostra, não somar com as anteriores nem chamar de aceite F5.
+- Navegador final com itens malformados: **28 aprovados/44,96s**,
+  `/tmp/raijin-report-sample-browser-final.xml`; sem chamada ao inventário
+  quando a amostra vem publicada, inclusive no erro (nenhum fallback pesado).

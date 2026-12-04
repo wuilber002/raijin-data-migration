@@ -186,6 +186,7 @@ def test_full_private_report_uses_applied_pages_not_original_metadata_histories(
         with prepared.begin() as connection, panels.building(connection, rm.state(connection)['tenant_id']) as view:
             actual = main.wave_report(1, view.session)
     finally: event.remove(prepared, 'before_cursor_execute', capture)
+    assert actual.pop('object_sample')['total'] == expected['objects']
     assert normalized(actual) == normalized(expected)
     assert not any(' from '+kind+' ' in sql or ' join '+kind+' ' in sql for sql in statements for kind in records.KINDS)
     assert 'wave-report' not in panels.READERS

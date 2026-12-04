@@ -572,6 +572,17 @@ def _epoch(value):
     return int(value)
 
 
+def object_revision_digest(row):
+    """Shared bounded point-evidence identity; never sum mutable revisions."""
+    modified = row.get('last_modified')
+    if modified is not None:
+        if isinstance(modified, str):
+            modified = datetime.fromisoformat(modified.replace('Z', '+00:00'))
+        modified = modified.replace(tzinfo=modified.tzinfo or timezone.utc).astimezone(timezone.utc).isoformat()
+    return hashlib.sha256(dumps([row.get('size_bytes'), row.get('etag'), row.get('version_id'),
+        modified, row.get('object_key'), row.get('destination_object_key')]).encode()).hexdigest()
+
+
 def _encode_payload(entity_type, row):
     fields = OBJECT_FIELDS if entity_type == "objects" else QUEUE_FIELDS if entity_type == "transfer_queue_items" else {}
     if not row:
@@ -656,13 +667,7 @@ def _encode_payload(entity_type, row):
         # Hash revision evidence; never duplicate object names, ETags or routes
         # into projection membership. Object ID alone cannot detect an in-place
         # rediscovery update of a not-yet-assigned revision.
-        modified = row.get("last_modified")
-        if modified is not None:
-            if isinstance(modified, str):
-                modified = datetime.fromisoformat(modified.replace("Z", "+00:00"))
-            modified = modified.replace(tzinfo=modified.tzinfo or timezone.utc).astimezone(timezone.utc).isoformat()
-        result["i"] = hashlib.sha256(dumps([row.get("size_bytes"), row.get("etag"), row.get("version_id"),
-            modified, row.get("object_key"), row.get("destination_object_key")]).encode()).hexdigest()
+        result["i"] = object_revision_digest(row)
     for name in ("x", "r", "q"):
         if name in result:
             result[name] = _epoch(result[name])

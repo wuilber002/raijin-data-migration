@@ -2965,3 +2965,66 @@ COUNT, diagnóstico acessível por tentativa histórica, recuperação históric
 limitada e publicação/invalidação/comparação integral (inclusive registros fora
 da primeira página). A existência de cursores e testes privados não prova F5.
 O desenvolvimento continua só na feature; main/VM/cloud não são alterados.
+
+### Amostra de objetos publicada com o relatório (schema 57)
+
+`console_report_vector_members` mantém só namespace/geração/objeto/wave. Não
+duplica chaves, estados ou outro corpo do inventário. Participa do MESMO prefixo
+contabilizado, transação, checkpoint e virada dos vetores quantitativos; um
+buraco de replay não permite publicar membros posteriores como completos.
+Inserção tardia abaixo do cursor, reassociação e exclusão usam a compensação
+normal. Progresso/estado sem mudança de pertencimento não reescreve esse índice.
+
+A política dos vetores agora identifica a cobertura de membros. Um produtor
+explicitamente habilitado reconstrói sua geração sob o orçamento existente;
+não habilita produtor OFF nem executa enumeração na migração/startup. A política
+numérica antiga continua reconhecida para compensação enquanto a nova constrói,
+mas não é usada para afirmar disponibilidade da amostra nova. GC de geração
+tem etapa limitada de membros antes de remover o marcador final; GC de namespace
+V15 acrescenta só essa tabela e conserva contrato/cursores V14 conhecidos.
+
+O compositor privado escolhe até vinte IDs em índice de wave da mesma geração
+dos totais e verifica pacotes aplicados/revisão/dono. Somente esses vinte PKs
+cruzam o adaptador de nomes/ETags, com texto limitado no SQL. É uma amostra
+explicitamente ordenada por ID, não uma mudança na ordenação das listagens
+completas. Alteração de nome, revisão ou dono antes do Root aplicar deixa a
+publicação aguardando; ausência não vira vazio nem dispara fallback. Os estados
+e tamanhos mostrados vêm do ledger aplicado, não do objeto operacional mais novo.
+
+A amostra verifica também a geração/revisão quantitativa antes e depois da
+leitura. Uma revisão ausente/alterada impede publicação, inclusive nas leituras
+de referência concorrentes; estar na mesma geração não basta para misturar
+contadores de um ponto e detalhes de outro.
+
+A prova de plano encontrou um IN-list resolvido como faixa do ledger seguida
+de filtro. Pacotes e metadados agora usam união fixa de até vinte buscas exatas
+de PK: não dependem de distribuição/correlação do namespace para limitar essa
+leitura. O navegador recebe `object_sample` no mesmo JSON e faz só um GET de
+relatório; não chama `/objects`/COUNT nessa rota publicada. Amostra inválida
+falha explicitamente, sem recalcular por endpoint legado. O legado não promovido
+preserva seu contrato/listagem até o gate do leitor integral.
+
+Evidências finais por escopo: amostra/rollback/rebuild/migração em SQLite e PG
+**14 aprovados/321,78s**, `/tmp/raijin-object-sample-exact-current.xml`;
+PostgreSQL READ ONLY com 20 mil objetos extras e índices derivados maiores
+**1 aprovado, 1 ignorado/58,51s**, `/tmp/raijin-object-sample-scale-exact-pk.xml`:
+três consultas de dados (além dos metadados de revisão), vinte linhas cada, sem Seq Scan/Sort/Aggregate ou linhas removidas
+por filtro e menos de duzentos blocos por consulta. Prova de custo de consulta,
+não de reconstrução integral/1 vs 10 consoles. Batch/DTO com PK exata
+**2 aprovados/71,24s**, `/tmp/raijin-sample-exact-full-batch-dto.xml`;
+Chromium **27 aprovados/32,31s**, `/tmp/raijin-report-embedded-sample-browser.xml`.
+Migrações/GC SQLite **98 aprovados, 77 ignorados/77,83s**,
+`/tmp/raijin-schema57-migrations-gc.xml`; contrato V14/cursor
+**1 aprovado/3,05s**, `/tmp/raijin-sample-cleanup-cursors.xml`.
+Não somar suítes sobrepostas. Relatório público ainda não registrado: recuperação,
+diagnóstico por tentativa histórica e comparação/publicação integral permanecem
+gates, além dos demais leitores e do aceite F5.
+Regressão dos vetores e protótipo da amostra: **48 aprovados/1118,11s**,
+`/tmp/raijin-report-object-sample-vectors.xml`; essa execução carregou o adaptador
+anterior à troca para PK exata e ao fence final. Não substitui a revalidação
+final da amostra; a política/compensação dos vetores permaneceu a mesma.
+Versão final com fence e escala: **18 aprovados, 1 ignorado/495,81s**,
+`/tmp/raijin-object-sample-final-fenced.xml`, nos dois bancos. Substitui como
+prova final da amostra o ensaio anterior de catorze casos; não somar execuções.
+Chromium com validação adicional dos itens publicados: **28 aprovados/44,96s**,
+`/tmp/raijin-report-sample-browser-final.xml` (substitui o ensaio de 27 casos).

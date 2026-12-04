@@ -163,6 +163,29 @@ class View:
         finally:
             _point_read.reset(token)
 
+    def report_object_details(self, identities, wave_id):
+        """At most twenty derived member IDs, fixed bounded revision metadata."""
+        from app import main
+        from app.console_report_object_sample import LIMIT, TEXT_BOUNDS
+        identities = sorted(set(identities))
+        if (current(self.session) is not self or type(wave_id) is not int or wave_id < 1
+                or len(identities) > LIMIT or any(type(identity) is not int or identity < 1 for identity in identities)):
+            raise ValueError('Invalid report sample point identities')
+        if not identities:
+            return []
+        from sqlalchemy import func, union_all
+        table = main.ObjectRecord.__table__
+        query = select(table.c.id, table.c.source_id, table.c.wave_id, table.c.size_bytes, table.c.last_modified,
+            *(func.substr(table.c[name], 1, limit+1).label(name) for name, limit in TEXT_BOUNDS.items()))
+        token = _point_read.set((self.connection, 'objects'))
+        try:
+            # Exact-PK branches keep work bounded even when a wave/namespace
+            # is small relative to another and planner estimates are skewed.
+            points = union_all(*(query.where(table.c.id == identity, table.c.wave_id == wave_id) for identity in identities))
+            return list(self.connection.execute(points).mappings())
+        finally:
+            _point_read.reset(token)
+
     def cell(self, scope, identity, dimension):
         """One exact PK, never all private historical global dimensions."""
         from app.console_read_models import cells

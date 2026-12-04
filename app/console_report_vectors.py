@@ -46,6 +46,11 @@ cells = Table('console_report_vector_cells', metadata,
     Column('tenant_id', String(64), primary_key=True), Column('generation', String(32), primary_key=True),
     Column('scope_type', String(16), primary_key=True), Column('scope_id', BigInteger, primary_key=True),
     Column('metrics_json', Text, nullable=False))
+members = Table('console_report_vector_members', metadata,
+    Column('tenant_id', String(64), primary_key=True), Column('generation', String(32), primary_key=True),
+    Column('object_id', BigInteger, primary_key=True), Column('wave_id', BigInteger, nullable=False),
+    Index('ix_console_report_members_wave', 'tenant_id', 'generation', 'wave_id', 'object_id'))
+MEMBERS_VERSION = 1
 
 
 def head(connection, tenant):
@@ -60,7 +65,7 @@ def _owned(connection, current):
 
 def policy():
     from app import main, console_read_models as rm
-    value = dict(version=kernel.VERSION, archive_classes=sorted(main.ARCHIVE_STORAGE_CLASSES),
+    value = dict(version=kernel.VERSION, object_membership_version=MEMBERS_VERSION, archive_classes=sorted(main.ARCHIVE_STORAGE_CLASSES),
         archive_statuses=sorted(main.INTELLIGENT_TIERING_ARCHIVE_STATUSES))
     raw = rm.dumps(value)
     return raw, hashlib.sha256(raw.encode()).hexdigest()
@@ -72,7 +77,10 @@ def _policy(raw, expected_hash=None):
     if expected_hash is not None and hashlib.sha256(raw.encode()).hexdigest() != expected_hash:
         raise ValueError('Report vector policy digest changed')
     value = json.loads(raw)
-    if (not isinstance(value, dict) or set(value) != {'version', 'archive_classes', 'archive_statuses'}
+    if (not isinstance(value, dict) or set(value) not in ({'version', 'archive_classes', 'archive_statuses'},
+            {'version', 'archive_classes', 'archive_statuses', 'object_membership_version'})
+            or ('object_membership_version' in value and (type(value['object_membership_version']) is not int
+                or value['object_membership_version'] != MEMBERS_VERSION))
             or type(value['version']) is not int or value['version'] <= 0
             or any(not isinstance(value[field], list) or len(value[field]) > 32 or
                 any(not isinstance(item, str) or len(item) > 128 for item in value[field])
@@ -199,6 +207,22 @@ def _flush(connection, current, row, deltas, at):
     return touched
 
 
+def sync_members(connection, tenant, generation, payloads):
+    """The same accounted prefix/transaction as numeric vectors; no key copies."""
+    from app import console_read_models as rm
+    rows, removed = [], []
+    for identity, payload in payloads.items():
+        if payload and payload.get('w') is not None:
+            rows.append(dict(tenant_id=tenant, generation=generation, object_id=identity, wave_id=payload['w']))
+        else:
+            removed.append(identity)
+    if rows:
+        rm._upsert(connection, members, rows, ('tenant_id', 'generation', 'object_id'), ('wave_id',), bulk_parameters=True)
+    if removed:
+        connection.execute(delete(members).where(members.c.tenant_id == tenant, members.c.generation == generation,
+            members.c.object_id.in_(removed)))
+
+
 def sync(connection, current, after, before, at):
     _owned(connection, current)
     row = head(connection, current['tenant_id'])
@@ -219,6 +243,7 @@ def sync(connection, current, after, before, at):
             if gen['state'] == 'READY':
                 continue  # Keep old published values identified as old-policy.
             raise
+        accounted = {}
         for object_id, payload in objects.items():
             if gen['state'] == 'BUILDING' and object_id > gen['cursor_id']:
                 continue
@@ -227,6 +252,10 @@ def sync(connection, current, after, before, at):
             for value, sign in ((old, -1), (payload, 1)):
                 if value:
                     _delta(deltas, gen['generation'], value, kernel.quantities(value, **kwargs), sign)
+            if (old or {}).get('w') != (payload or {}).get('w'):
+                accounted[object_id] = payload
+        if json.loads(gen['policy_json']).get('object_membership_version') == MEMBERS_VERSION:
+            sync_members(connection, current['tenant_id'], gen['generation'], accounted)
     touched = _flush(connection, current, row, deltas, at)
     if row['replay_object_id'] in objects:
         payload = objects[row['replay_object_id']]
@@ -306,7 +335,7 @@ def _bootstrap(connection, current, row, gen, at, limit, deadline):
     rows = connection.execute(select(rm.ledger.c.entity_id, func.substr(rm.ledger.c.payload_json, 1, MAX_PACKET+1))
         .where(rm.ledger.c.tenant_id == current['tenant_id'], rm.ledger.c.entity_type == 'objects',
             rm.ledger.c.entity_id > gen['cursor_id']).order_by(rm.ledger.c.entity_id).limit(limit)).all()
-    deltas, missing, used, cursor = {}, [], 0, gen['cursor_id']
+    deltas, missing, used, cursor, accounted = {}, [], 0, gen['cursor_id'], {}
     for identity, raw in rows:
         if used and time.monotonic() >= deadline:
             break
@@ -319,8 +348,11 @@ def _bootstrap(connection, current, row, gen, at, limit, deadline):
             continue
         if not missing:
             _delta(deltas, gen['generation'], payload, value, 1)
+            if payload.get('w') is not None:
+                accounted[identity] = payload
             cursor = identity
     _flush(connection, current, row, deltas, at)
+    sync_members(connection, current['tenant_id'], gen['generation'], accounted)
     connection.execute(update(generations).where(generations.c.tenant_id == current['tenant_id'],
         generations.c.generation == gen['generation']).values(cursor_id=cursor))
     if missing:
@@ -349,9 +381,24 @@ def _collect(connection, current, row, at, limit):
         return 0
     if identity in {row['active_generation'], row['building_generation']}:
         raise ValueError('Cannot collect a live report vector generation')
-    if (gen['gc_scope'] not in {'', 'source', 'wave'} or type(gen['gc_id']) is not int or gen['gc_id'] < 0
+    if (gen['gc_scope'] not in {'', 'source', 'wave', 'members'} or type(gen['gc_id']) is not int or gen['gc_id'] < 0
             or gen['gc_scope'] == '' and gen['gc_id'] != 0):
         raise ValueError('Invalid report vector collection checkpoint')
+    if gen['gc_scope'] == 'members':
+        condition = (members.c.tenant_id == current['tenant_id']) & (members.c.generation == identity)
+        keys = list(connection.scalars(select(members.c.object_id).where(condition, members.c.object_id > gen['gc_id'])
+            .order_by(members.c.object_id).limit(limit)))
+        if keys:
+            connection.execute(delete(members).where(condition, members.c.object_id.in_(keys)))
+        if len(keys) < limit:
+            connection.execute(delete(generations).where(generations.c.tenant_id == current['tenant_id'],
+                generations.c.generation == identity, generations.c.state == 'RETIRED'))
+        else:
+            connection.execute(update(generations).where(generations.c.tenant_id == current['tenant_id'],
+                generations.c.generation == identity).values(gc_id=keys[-1]))
+        connection.execute(update(heads).where(heads.c.tenant_id == current['tenant_id'])
+            .values(gc_error_code=None, gc_retry_at=None, gc_failures=0))
+        return max(1, len(keys))
     condition = (cells.c.tenant_id == current['tenant_id']) & (cells.c.generation == identity)
     keys = connection.execute(select(cells.c.scope_type, cells.c.scope_id).where(condition,
         tuple_(cells.c.scope_type, cells.c.scope_id) > (gen['gc_scope'], gen['gc_id']))
@@ -359,8 +406,8 @@ def _collect(connection, current, row, at, limit):
     if keys:
         connection.execute(delete(cells).where(condition, tuple_(cells.c.scope_type, cells.c.scope_id).in_(keys)))
     if len(keys) < limit:
-        connection.execute(delete(generations).where(generations.c.tenant_id == current['tenant_id'],
-            generations.c.generation == identity, generations.c.state == 'RETIRED'))
+        connection.execute(update(generations).where(generations.c.tenant_id == current['tenant_id'],
+            generations.c.generation == identity).values(gc_scope='members', gc_id=0))
     else:
         connection.execute(update(generations).where(generations.c.tenant_id == current['tenant_id'],
             generations.c.generation == identity).values(gc_scope=keys[-1][0], gc_id=keys[-1][1]))
