@@ -15,6 +15,7 @@ from test_console_completion_contexts import mutate, payload, root, AT
 def model(context_model):
     with root(context_model) as (connection, current):
         builds.metadata.create_all(connection)
+        builds.series.metadata.create_all(connection)
         mutate(connection, current, 'waves', 1, payload('waves', restore_tier='BULK',
             planned_restore_at=None, predicted_restore_complete_seconds=0))
         mutate(connection, current, 'waves', 2, payload('waves', restore_tier='STANDARD',
@@ -40,8 +41,8 @@ def begin(engine):
     with root(engine) as (connection, current): return builds.begin(connection, current, 1)['generation']
 
 
-def drive(engine, generation, target='SERIES_INPUTS', *, limit=1):
-    for _ in range(200):
+def drive(engine, generation, target='COMPLETION_TELEMETRY', *, limit=1):
+    for _ in range(600):
         with root(engine) as (connection, current):
             job = builds._get(connection, current, generation)
             if job['phase'] == target: return job
@@ -161,7 +162,7 @@ def test_restart_pages_have_constant_summary_size_and_refuse_an_unsupported_coho
         with root(model) as (connection, current):
             job = builds._get(connection, current, generation)
             assert len(json.dumps(job['summary'])) < builds.MAX_SUMMARY
-            if job['phase'] == 'SERIES_INPUTS':
+            if job['phase'] == 'COMPLETION_TELEMETRY':
                 builds.abort(connection, current, generation)
                 break
             assert builds.advance(connection, current, generation, limit=2) <= 2

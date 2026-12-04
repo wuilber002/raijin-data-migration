@@ -17,6 +17,7 @@ from app import console_completion_contexts as completion_contexts
 from app import console_completion_membership as completion_membership
 from app import console_source_completion_builds as completion_builds
 from app import console_completion_queue_links as completion_queue_links
+from app import console_source_series as source_series
 from test_console_generation_rebuild import db, retained, prepare, step
 from test_console_read_models import engine, obj, settle
 from test_console_read_models_postgres import postgres
@@ -71,7 +72,7 @@ def test_allowlist_covers_derived_namespace_tables_but_never_domain_or_evidence(
         rm.report_page_tokens.metadata, rm.report_records.metadata, rm.report_history_pages.metadata,
         rm.batch_diagnostics.metadata, rm.archive_index.metadata, rm.failure_groups.metadata,
             rm.wave_report_frames.metadata, completion_geometry.metadata, completion_frames.metadata, completion_contexts.metadata,
-            completion_membership.metadata, completion_builds.metadata, completion_queue_links.metadata)))-{
+            completion_membership.metadata, completion_builds.metadata, completion_queue_links.metadata, source_series.metadata)))-{
             'console_read_control','console_report_page_control','console_report_history_control'}
     assert set(cleanup.TABLES) == derived and len(cleanup.TABLES) == len(derived)
     assert next(iter(rm.cost_parents.comparisons.primary_key)).name == 'execution_id'
@@ -690,6 +691,7 @@ def test_cleanup_paginates_validation_proofs_then_retains_small_outcome(db):
         cleanup.migrate_v21_checkpoints(connection)
         cleanup.migrate_v22_checkpoints(connection)
         cleanup.migrate_v23_checkpoints(connection)
+        cleanup.migrate_v24_checkpoints(connection)
     assert clean_unit(db, 2) == 2
     with db.connect() as connection:
         assert list(connection.scalars(select(validation.checks.c.scope_id).order_by(validation.checks.c.scope_id))) == [3, 4, 5, 6, 7]

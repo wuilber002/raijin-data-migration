@@ -5403,3 +5403,86 @@ Migração/schema71 e GC24 integrais encerrados: **227 aprovados/893,25s**,
 `.worktrees/test-env/source-completion-idle-schema71-gc24-full.xml`. Essa coleta
 iniciou antes da correção do default; os complementos DDL/contratuais posteriores
 acima são a evidência específica da correção. Não é aceite dos leitores restantes.
+
+### Série histórica integral da source — schema 72, ainda privada
+
+`console_source_series` materializa o contrato numérico de
+`source_throughput_samples` fora de requisições. Consome apenas um contexto
+completo do mesmo ponto; não lê histórico original, não reabre configuração
+atual e não introduz uma janela de seis horas no gráfico de toda a transferência.
+O gráfico global de taxa atual continua sendo outro contrato.
+
+Protocolo 1 usa cinco tabelas privadas: controle, últimos segmentos positivos
+por fila, medições, acumuladores/pontos por bin e eventos de workers. Identidade
+inclui `(tenant,generation,resolution)`, com resolução inteira de 24 a 360.
+Não se troca silenciosamente um pedido de 24/360 por 180. Construção privada do
+relatório de conclusão solicita 180; outras resoluções podem ser materializadas
+explicitamente no mesmo contexto. Isso **não** resolve ainda a disponibilidade
+contínua de todas as resoluções da rota pública de sources ativas: o driver e
+seu gate devem resolver esse contrato antes da promoção, sem builds por GET
+nem reconstrução integral periódica por heartbeat.
+
+Fases duráveis: captura de segmentos, captura de medições, extrema/contagem dos
+intervalos escolhidos, inicialização de bins, sobreposições, agregação medida,
+picos de workers e selagem dos pontos. Cada página/cursor/acumulador é atômico.
+Uma sobreposição consome uma unidade, inclusive a borda sem duração; eventos
+são páginas por `(bin,at,delta,segment_id)`, com fins antes de inícios empatados.
+Não há arrays crescentes no controle. Acúmulo inteiro de workers não passa por
+float antes da média. Pontos têm checksum e limite individual; a leitura exige
+todos os bins selados e lê no máximo 361 linhas, sem iniciar/reparar trabalho.
+
+Filtros e aritmética preservados: último segmento positivo fechado por
+`(started_at,id)` **antes** de excluir intervalos invertidos/zerados; segmento
+aberto/zero bytes não suprime o anterior positivo. Integração proporcional,
+borda arredondada em microssegundos, seleção de bin e ordem de soma seguem o
+cálculo nativo. Medição positiva com workers positivos é autoritativa no bin;
+só reconstrução recebe o teto congelado. Zero permanece sem limite. Gaps sem
+evidência não viram pontos observados zero. Evento adjacente não cria um worker
+extra. Resultado vazio mantém exatamente o formato legado vazio.
+
+`console_source_completion_builds` agora avança SERIES_INPUTS pelo mesmo
+orçamento pago, até COMPLETION_TELEMETRY, permanecendo BUILDING. Não há driver
+automático público ou registro/promover de família nesse checkpoint. Retenção
+por contexto, invalidação cruzada, provas completas, telemetria/curva com textos
+integrais, integração de UX e F5 permanecem obrigatórios. O GC25 cobre as cinco
+tabelas na limpeza de namespace; isso não substitui a retenção por contexto.
+Schema 72 cria somente tabelas vazias e traduz apenas checkpoints GC24 conhecidos
+PENDING/WORKING, sem tocar estados futuros/DONE, domínio ou ativação.
+
+Proveniência inicial: uma comparação falhou por o helper de teste sobrescrever
+o owner estrangeiro com o owner padrão (**1 falha/2,80s**,
+`.worktrees/test-env/source-series-first.xml`); corrigido o helper, não o filtro
+do produtor. Contrato inicial **46 aprovados/107,64s**,
+`.worktrees/test-env/source-series-contract.xml`; extensão com resoluções
+efetivamente distintas, microssegundos, reinício e orçamento **50 aprovados/184,92s**,
+`.worktrees/test-env/source-series-contract-extended.xml`. Sobrepõem-se, não somar.
+Comparação Root/SQL real, planos PG, integridade final, perda de cursor, migração
+e regressões amplas estão em acompanhamento; não declarar o plano pronto.
+
+Comparação integrada com produtor e SQL real: **63 aprovados, 1 ignorado/313,01s**,
+`.worktrees/test-env/source-series-build-native-root.xml` (inclui core de
+conclusão; não somente série). Coleta final inicial das séries: **50 aprovados
+e 1 falha/200,21s**, `.worktrees/test-env/source-series-final-contract-plans.xml`;
+o teste esperava número idêntico de SELECTs em uma transação que já tinha cache
+de escopo. Corrigido para simular transações independentes; não remover cache.
+Essa reexecução e os planos PG seguem em acompanhamento.
+
+O ensaio adicional de GC encontrou defeito real: **1 aprovado e 1 falha/7,06s**,
+`.worktrees/test-env/source-series-event-cleanup.xml`. Após JSON/reinício, o
+timestamp da PK era inferido como VARCHAR no PostgreSQL. `_page` agora converte
+timestamps e usa binds com os tipos exatos das colunas. Complemento corrigido:
+**8 aprovados/30,47s**, `.worktrees/test-env/source-series-final-cursors-gc.xml`
+(56 deselecionados), incluindo isolamento, timestamps fracionários empatados,
+perda de insumo/bin parcial e cursor acima do ponto. A coleta integral de schema
+foi iniciada antes dessa correção; uma regressão de GC posterior está em curso.
+
+Coleta final corrigida: **61 aprovados, 1 ignorado/297,63s**,
+`.worktrees/test-env/source-series-final-corrected.xml`, incluindo três resoluções
+realmente distintas, aritmética nativa, integridade, leituras em transações
+independentes, guardas finais e planos de execução naturais no PostgreSQL.
+O ignorado é o EXPLAIN PG na variante SQLite; PostgreSQL passou. O ensaio de
+GC temporal foi acrescentado depois dessa coleta e está no complemento de oito
+casos acima; não somar os resultados como cenários independentes.
+Regressão Root/PostgreSQL/reconstrução: **88 aprovados/528,09s**,
+`.worktrees/test-env/source-series-root-rebuild-regression.xml`. Não aciona o
+produtor completo nem substitui seus gates. Migração/GC integrais seguem vivos.

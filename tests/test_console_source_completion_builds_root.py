@@ -37,6 +37,7 @@ def test_real_root_partial_fold_matches_native_source_counts_and_restore_statist
     settle(report_model)
     with Session(report_model) as session:
         expected = main.source_completion_statistics(session, session.get(main.Source, 1), completed=True)
+        expected_series = main.source_throughput_samples(1, buckets=180, session=session)
         expected_objects, expected_bytes = session.execute(select(func.count(main.ObjectRecord.id),
             func.sum(main.ObjectRecord.size_bytes)).where(main.ObjectRecord.source_id == 1,
                 main.ObjectRecord.is_current_revision.is_(True))).one()
@@ -71,6 +72,8 @@ def test_real_root_partial_fold_matches_native_source_counts_and_restore_statist
     assert max(0, summary['segment_bytes']-summary['current_bytes']) == expected['telemetry']['repeated_payload_bytes']
     assert summary['items_with_retry'] == expected['telemetry']['items_with_retry']
     assert summary['idle'] == {key:expected['idle'][key] for key in builds.IDLE}
+    with root(report_model) as (connection, current):
+        assert builds.series.result(connection, current, generation) == expected_series
     with report_model.connect() as connection:
         gap = connection.execute(select(builds.ranges).where(builds.ranges.c.generation == generation,
             builds.ranges.c.kind == 'actual_lane_gap')).mappings().one()

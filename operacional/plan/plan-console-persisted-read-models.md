@@ -4589,3 +4589,58 @@ Próxima integração obrigatória, sem atalhos no cutover:
   A coleta foi iniciada antes da correção do default; o complemento DDL
   posterior e os casos contratuais corrigidos acima documentam essa diferença.
   Este checkpoint continua privado e incompleto, sem promoção de leitores.
+
+### Continuação F4 — série integral da source, schema 72
+
+- Checkpoint anterior `e0a16a3` salvo/publicado exclusivamente na feature.
+- Materializador privado `console_source_series`, por contexto e resolução
+  inteira 24–360, sem consulta ao histórico original. Cursores duráveis para
+  insumos, extrema, sobreposições, medições, eventos e pontos. Preserva sequência
+  do último positivo antes de validar duração, reconstrução proporcional,
+  prioridade medida, teto somente reconstruído, microssegundos e pico sem
+  worker fictício em intervalos adjacentes. Zero permanece sem limite.
+- Resultado lê até 361 linhas de pontos limitados/selados com checksum. GET
+  não inicia nem repara. Controle de tamanho constante e soma inteira de workers;
+  futuras versões, trabalho parcial perdido ou cursor fora do ponto não podem
+  produzir zero aparente. Série vazia mantém contrato legado.
+- Produtor privado da conclusão agora paga SERIES_INPUTS e só para em
+  COMPLETION_TELEMETRY, ainda BUILDING. Não há ativação de família/driver público.
+  A rota legada da source ativa não foi declarada migrada: antes disso resolver
+  frescor e disponibilidade das resoluções, sem job iniciado por requisição ou
+  reconstrução global periódica. Não ocultar esse item sob o gráfico padrão 180.
+- Schema72: cinco tabelas vazias, sem backfill/ativação. GC25 traduz somente
+  GC24 conhecido em andamento e cobre tabelas derivadas, sem tocar domínio.
+  Retenção por contexto continua pendente, além da coleta de namespace.
+- Primeira coleta falhou por fixture sobrescrever owner estrangeiro
+  (**1 falha/2,80s**, `.worktrees/test-env/source-series-first.xml`). Helper
+  corrigido; contrato **46 aprovados/107,64s**,
+  `.worktrees/test-env/source-series-contract.xml`; ampliação **50 aprovados/184,92s**,
+  `.worktrees/test-env/source-series-contract-extended.xml`. Sobrepõem-se.
+  Coletas finais de integridade/planos PG, SQL real/Root, migração/GC e regressão
+  Root/rebuild em execução. Sem VM/cloud/main e sem encerrar F5.
+- Integração com produtor/SQL real: **63 aprovados, 1 ignorado/313,01s**,
+  `.worktrees/test-env/source-series-build-native-root.xml`. Coleta final inicial
+  da série: **50 aprovados e 1 falha/200,21s**,
+  `.worktrees/test-env/source-series-final-contract-plans.xml`: a expectativa de
+  SELECTs ignorava cache transacional de escopo. O teste passou a usar transações
+  independentes; nova coleta em curso, sem remover o cache correto.
+- GC adicional revelou falha real no PostgreSQL: cursor temporal persistido
+  voltava como VARCHAR (**1 aprovado, 1 falha/7,06s**,
+  `.worktrees/test-env/source-series-event-cleanup.xml`). Corrigida conversão e
+  binds pelos tipos da PK. Complemento **8 aprovados/30,47s**,
+  `.worktrees/test-env/source-series-final-cursors-gc.xml` (56 deselecionados),
+  com reinício JSON, timestamps fracionários empatados, isolamento e guards de
+  perda de parcial/cursor. Regressão de GC posterior em execução; a coleta
+  integral de schema foi iniciada antes dessa correção de execução.
+- Coleta final corrigida: **61 aprovados, 1 ignorado/297,63s**,
+  `.worktrees/test-env/source-series-final-corrected.xml`, com resoluções reais,
+  SQL/aritmética nativa, integridade, transações independentes, guards finais
+  e planos naturais de índice no PostgreSQL. O skip é EXPLAIN PG no SQLite;
+  PostgreSQL passou. O teste de GC temporal foi adicionado depois e consta no
+  complemento acima, que se sobrepõe aos guards (não somar).
+- Regressão Root/PG/reconstrução **88 aprovados/528,09s**,
+  `.worktrees/test-env/source-series-root-rebuild-regression.xml`. Migração e GC
+  integrais ainda em acompanhamento; o produtor completo não está promovido.
+- Resumo periódico ao operador, cerca de 78%; estimativa ampla de 20–35 horas
+  técnicas mais homologação. Próximo resumo após mais 90 minutos de trabalho
+  (referência da tarefa: aproximadamente 177.753 segundos acumulados).

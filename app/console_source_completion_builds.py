@@ -1,7 +1,7 @@
 """Private resumable source-completion producer, never a partial public DTO.
 
-One paid Root page freezes inputs or advances a persisted fold. Series/text
-production and complete publication gates remain subsequent phases, not zeros.
+One paid Root page freezes inputs or advances a persisted fold. Full texts and
+complete publication gates remain subsequent phases, not zeros.
 No request/startup/automatic driver starts these builds before that integration.
 """
 import json
@@ -14,12 +14,13 @@ from app import console_completion_contexts as contexts, console_completion_fram
 from app import console_completion_inputs as inputs, console_completion_windows as windows
 from app import console_completion_resolve as resolve
 from app import console_completion_queue_links as queue_links
+from app import console_source_series as series
 
 VERSION = 2
 MAX_SUMMARY = 8192
 PHASES = ('CAPTURE_GEOMETRY', 'CAPTURE_SOURCE', 'OBJECTS', 'WAVES',
     'RESTORE_EXPECTED', 'RESTORE_ACTUAL', 'LANE_INTERVALS', 'LANE_DEPENDENCIES',
-    'QUEUE_LINKS', 'QUEUE_PREFIX', 'IDLE_GAPS', 'SERIES_INPUTS')
+    'QUEUE_LINKS', 'QUEUE_PREFIX', 'IDLE_GAPS', 'SERIES_INPUTS', 'COMPLETION_TELEMETRY')
 COUNTERS = ('current_objects', 'current_bytes', 'accepted_objects', 'verified_objects',
     'transferred_objects', 'historical_objects', 'waves', 'lane_segments', 'empty_lane_segments',
     'segment_bytes', 'lane_gaps', 'queue_items', 'items_with_retry')
@@ -462,7 +463,7 @@ def advance(connection, current, generation, *, limit=100):
         job = _get(connection, current, generation)
         if job['state'] != 'BUILDING' or job['context']['state'] != 'CAPTURING':
             raise rm.ProjectionUnavailable('Produtor de conclusão não está em captura.')
-        if job['phase'] == 'SERIES_INPUTS':
+        if job['phase'] == 'COMPLETION_TELEMETRY':
             return 0  # Private extension boundary; not scheduled/promoted/complete.
         if job['phase'] == 'CAPTURE_GEOMETRY':
             frame = frames._get(connection, current, generation)
@@ -481,6 +482,16 @@ def advance(connection, current, generation, *, limit=100):
         elif job['phase'] == 'QUEUE_LINKS': used = _links(connection, current, job, limit)
         elif job['phase'] == 'QUEUE_PREFIX': used = _prefix(connection, current, job, limit)
         elif job['phase'] == 'IDLE_GAPS': used = _idle(connection, current, job)
+        elif job['phase'] == 'SERIES_INPUTS':
+            child = connection.execute(select(series.jobs.c.phase).where(
+                *series._key(series.jobs, current, generation, 180))).first()
+            if child is None:
+                series.begin(connection, current, generation)
+                used = 1
+            else:
+                used = max(1, series.advance(connection, current, generation, limit=limit))
+                if series._get(connection, current, generation, 180)['phase'] == 'DONE':
+                    _save(connection, current, job, job['summary'], phase='COMPLETION_TELEMETRY')
         else: used = _restore_ranges(connection, current, job, limit)
         frames._check(connection, current, limit)
         return used

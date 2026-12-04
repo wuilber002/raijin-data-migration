@@ -9,7 +9,7 @@ import json
 import hashlib
 
 from sqlalchemy import (Column, DateTime, Integer, MetaData, String, Table, Text,
-                        case, delete, select, tuple_, update)
+                        bindparam, case, delete, select, tuple_, update)
 
 from app import console_generation_context as context
 
@@ -192,6 +192,12 @@ TAIL_V24, CANONICAL_PROTECTED_V24 = TAIL_V23, CANONICAL_PROTECTED_V23
 V24_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version':24, 'tables':NAMESPACE_TABLES_V24,
     'tail':TAIL_V24, 'protected':sorted(CANONICAL_PROTECTED_V24)}, sort_keys=True).encode()).hexdigest()
 TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V24, TAIL_V24, CANONICAL_PROTECTED_V24, V24_TABLE_CONTRACT
+NAMESPACE_TABLES_V25 = NAMESPACE_TABLES_V24+('console_source_series_jobs', 'console_source_series_intervals',
+    'console_source_series_measurements', 'console_source_series_bins', 'console_source_series_events')
+TAIL_V25, CANONICAL_PROTECTED_V25 = TAIL_V24, CANONICAL_PROTECTED_V24
+V25_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version':25, 'tables':NAMESPACE_TABLES_V25,
+    'tail':TAIL_V25, 'protected':sorted(CANONICAL_PROTECTED_V25)}, sort_keys=True).encode()).hexdigest()
+TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V25, TAIL_V25, CANONICAL_PROTECTED_V25, V25_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -230,6 +236,7 @@ def _table(name):
     from app import console_completion_membership
     from app import console_source_completion_builds
     from app import console_completion_queue_links
+    from app import console_source_series
     if name not in TABLES:
         raise ValueError('Unknown projection cleanup table')
     for owner in (rm.metadata, rm.inventory.metadata, rm.facts.metadata, rm.scopes.metadata,
@@ -240,7 +247,8 @@ def _table(name):
                   rm.report_page_tokens.metadata, rm.report_records.metadata, rm.report_history_pages.metadata,
                   rm.batch_diagnostics.metadata, rm.archive_index.metadata, rm.failure_groups.metadata, rm.wave_report_frames.metadata,
                   console_completion_geometry.metadata, console_completion_frames.metadata, console_completion_contexts.metadata,
-                  console_completion_membership.metadata, console_source_completion_builds.metadata, console_completion_queue_links.metadata):
+                  console_completion_membership.metadata, console_source_completion_builds.metadata, console_completion_queue_links.metadata,
+                  console_source_series.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -530,6 +538,19 @@ def migrate_v23_checkpoints(connection):
                 else_=checkpoints.c.table_index)))
 
 
+def migrate_v24_checkpoints(connection):
+    """Append empty private series tables; preserve unknown and completed GC."""
+    context.require_active()
+    old_count = len(NAMESPACE_TABLES_V24)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract == V24_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING', 'WORKING')), checkpoints.c.table_index >= 0,
+        checkpoints.c.table_index < old_count+len(TAIL_V24),
+        (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
+        .values(table_contract=V25_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index >= old_count, checkpoints.c.table_index+5),
+                else_=checkpoints.c.table_index)))
+
+
 def _safe(active, job, row):
     if row['execution_id'] != job['execution_id']:
         raise RuntimeError('Cleanup execution mismatch')
@@ -594,7 +615,21 @@ def _page(connection, table, namespace, cursor, limit):
         raise RuntimeError('Invalid cleanup cursor')
     query = select(*keys if keys else [table.c.tenant_id]).where(table.c.tenant_id == namespace)
     if cursor:
-        query = query.where(tuple_(*keys) > tuple_(*cursor))
+        # A persisted JSON cursor no longer contains Python datetimes. Letting
+        # literal inference choose VARCHAR breaks timestamp comparisons on PG
+        # (and can order equal fractional timestamps incorrectly on SQLite).
+        from app.console_read_facts import timestamp
+        values = []
+        for column, value in zip(keys, cursor):
+            if isinstance(column.type, DateTime):
+                value = timestamp(value)
+                if value is None: raise RuntimeError('Missing cleanup timestamp cursor')
+            elif isinstance(column.type, Integer) and type(value) is not int:
+                raise RuntimeError('Invalid cleanup integer cursor')
+            elif isinstance(column.type, String) and not isinstance(value, str):
+                raise RuntimeError('Invalid cleanup text cursor')
+            values.append(bindparam(None, value, type_=column.type))
+        query = query.where(tuple_(*keys) > tuple_(*values))
     page = list(connection.execute(query.order_by(*keys).limit(limit)))
     if page:
         condition = table.c.tenant_id == namespace

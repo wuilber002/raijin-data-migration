@@ -130,7 +130,7 @@ concluído nem ativar carga na VM automaticamente. Ver
 [matriz, desenho e runbook](console-persisted-read-models.md).
 
 Atualização de desenvolvimento em 04/12/2026: a feature
-`feature/console-persisted-read-models` chegou ao schema 71, sem promoção à
+`feature/console-persisted-read-models` chegou ao schema 72, sem promoção à
 main ou à VM. A fundação já inclui reconstrução paralela, provas duráveis e
 troca de geração; custos e relatórios de wave têm produtores e leitores
 dedicados opt-in. O pai assinado de relatório CURRENT/SAVED publica evidência
@@ -156,8 +156,10 @@ O produtor privado da conclusão já persiste contadores de objetos, extrema
 independente de restore por wave e intervalos da lane, com união temporal
 retomável. O fecho reverso segmento→fila tem cobertura explícita e before-images;
 prefixos por disponibilidade classificam lacunas sem recontar histórico para
-cada uma. Ainda para antes das séries/textos, sem acionamento automático nem
-promoção como relatório completo. Migração/GET/startup não iniciam esse processamento.
+cada uma. A série histórica da source já tem materializador privado retomável,
+com medições reais e reconstrução, no mesmo contexto congelado. Ainda para antes
+da telemetria/textos restantes e dos gates do relatório completo, sem acionamento
+automático nem promoção pública. Migração/GET/startup não iniciam esse processamento.
 Ainda faltam consumidores, relatórios finais de source, séries/flightboard,
 artefatos grandes e ensaios de escala/UX/operação; o gate F5 não foi encerrado
 e a automação de exportações ainda não foi iniciada.

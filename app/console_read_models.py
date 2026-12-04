@@ -300,6 +300,8 @@ def install(connection, *, entities=None):
     console_source_completion_builds.install(connection)
     from app import console_completion_queue_links
     console_completion_queue_links.metadata.create_all(connection)
+    from app import console_source_series
+    console_source_series.metadata.create_all(connection)
     report_history_pages.install(connection)
     batch_diagnostics.install(connection)
     recovery_fragments.install(connection)
