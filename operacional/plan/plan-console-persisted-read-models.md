@@ -3898,3 +3898,46 @@ Próxima integração obrigatória, sem atalhos no cutover:
 - Resumo periódico comunicado em `145040s`: ~75%, 20–35 horas técnicas +
   homologação, baixa confiança. Frente atual: histórico durável por chave;
   faltam pai completo, leitores restantes e F5. Sem decisão material nova.
+
+### Continuação F1/F2/F4 — todos os nós do índice preservado, schema 64
+
+- Protocolo compartilhado passa a V3 com `family=archive`: compara a árvore
+  derivada inteira, inclusive caudas fora das prévias. Fronteira finita pela
+  PK `(tenant,artifact_id,node_id)`; invalidações por chave transacionais,
+  atendimento limitado e ack no Root. Não duplica artefatos canônicos globais.
+- Decoder estrito de metadata compartilhado pelo leitor/prova: spans, pais,
+  nomes, tipos e cardinalidades inteiros; apenas tenant físico normalizado.
+  Nome limitado no SQL antes do driver; nenhuma leitura/reconstrução dos
+  Texts originais ou fragmentos na prova. Nó unilateral/ausente/futuro bloqueia.
+- Intenção do índice preservado ativa a prova sem exigir Batch ou frames.
+  Cutover aguarda publicação/aposentadoria do índice, sem exigir checkpoint
+  artificial quando o namespace não tem insumo preservado.
+- Schema 64 aditivo, dois tetos constantes/triggers; sem novo storage/PK/GC.
+  V1/V2 mantidos no startup e atualizados apenas pelo Root admitido, com
+  contadores preservados. Política futura e barreira de schema da candidata
+  mantidas. Manifesto alinhado; somente feature, sem main/VM/cloud.
+- Validação terminal do índice completo: **20 aprovados/644,33s**,
+  `/tmp/raijin-archive-key-validation-expanded.xml`, ambos os bancos, inclui
+  Root/corte reais e captura após promoção local. Compatibilidade/migração:
+  **4 aprovados/140,40s**, `/tmp/raijin-archive-key-compatibility.xml`.
+- Regressão de históricos/Batch/migrações: **143 aprovados, 2 ignorados/713,60s**,
+  `/tmp/raijin-archive-key-regression.xml`; casos PG específicos ignorados
+  somente em SQLite. Não somar rodadas sobrepostas ou tratá-las como F5.
+- O atendimento ao incidente do bundle `20261204T121128Z` foi somente leitura:
+  identificou alerta global enganoso por duas falhas OCI e ciclos com source
+  concorrente que falha autenticação AWS. Sem correção/alteração de produção.
+- Próxima unidade obrigatória permanece o pai inteiro corrente/preservado:
+  comparar recibos/tokens verificados, relógios de publicação e comum, grupos
+  e arquivos completos; políticas source/global e registro/CLI só depois.
+  Demais F1/F3/F4/F5 abertos, estimativa ~75% mantida e automação não iniciada.
+- Verificação terminal adicional: planos PG naturais/rollback de ack,
+  **3 aprovados/66,85s**, `/tmp/raijin-archive-key-plans-rollback-verified.xml`;
+  leitor/referência original preservados, **87 aprovados, 2 ignorados/1.188,76s**,
+  `/tmp/raijin-archive-key-read-reference.xml`. A primeira tentativa de planos
+  encontrou restrição de conexão do sandbox; refeita com PG local autorizado.
+- Em atendimento posterior autorizado ao incidente, hotfix separado publicado
+  na main em `37c566e`, schema 19: aviso de falhas parciais, handoff apenas para
+  dispatcher executável, liberação das reservas em falha de setup com backoff
+  durável e evidência OCI sanitizada. Não contém esta refatoração nem altera a
+  VM. Incorporar essa correção na feature antes de prosseguir, sem promover a
+  feature na main. As credenciais externas permanecem assunto operacional.

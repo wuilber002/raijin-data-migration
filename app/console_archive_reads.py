@@ -21,6 +21,41 @@ class ValueTooLarge(ValueError):
     """Use bounded raw pages/metadata, never truncate a value into a fake one."""
 
 
+def decode_node(row, document):
+    """Pure strict index validation shared by reads and generation proofs.
+
+    This validates metadata only, not publication/authorization. HTTP callers
+    still require View's coverage, immutable bundle and final fences.
+    """
+    from app import console_read_models as rm
+    try:
+        if (row is None or type(row['node_id']) is not int or not 0 < row['node_id'] < 2**63
+                or row['kind'] not in {'object', 'array', 'string', 'number', 'boolean', 'null'}
+                or any(type(row[key]) is not int for key in ('start', 'end'))
+                or not 0 <= row['start'] < row['end'] <= document['chars']
+                or (row['parent_id'] is None) != (row['node_id'] == 1)
+                or row['node_id'] == 1 and (row['key_json'] is not None or row['member_index'] is not None)
+                or row['node_id'] != 1 and (row['key_json'] is None) == (row['member_index'] is None)
+                or row['parent_id'] is not None and (type(row['parent_id']) is not int or not 0 < row['parent_id'] < row['node_id'])
+                or row['member_index'] is not None and (type(row['member_index']) is not int or row['member_index'] < 0)):
+            raise ValueError('Invalid archived node')
+        if row['kind'] in {'object', 'array'}:
+            if type(row['items']) is not int or row['items'] < 0 or row['chars'] is not None:
+                raise ValueError('Invalid container cardinality')
+        elif row['kind'] == 'string':
+            if type(row['chars']) is not int or row['chars'] < 0 or row['items'] is not None:
+                raise ValueError('Invalid archived string length')
+        elif row['items'] is not None or row['chars'] is not None:
+            raise ValueError('Invalid scalar metadata')
+        key = row['key_json']
+        if key is not None and (not isinstance(key, str) or len(key) > 1538
+                or not isinstance(json.loads(key), str) or len(json.loads(key)) > 128):
+            raise ValueError('Invalid archived member name')
+    except (ValueError, TypeError, KeyError, RecursionError) as error:
+        raise rm.ArchivePending('Índice histórico indisponível; evidência original preservada.') from error
+    return dict(row)
+
+
 class View:
     def __init__(self, connection, current, wave):
         from app import console_read_models as rm, console_read_panels as panels
@@ -62,32 +97,10 @@ class View:
     def _node(self, row, field):
         from app import console_read_models as rm
         try:
-            doc = self.document(field)
-            if (row is None or type(row['node_id']) is not int or not 0 < row['node_id'] < 2**63
-                    or row['kind'] not in {'object', 'array', 'string', 'number', 'boolean', 'null'}
-                    or any(type(row[key]) is not int for key in ('start', 'end'))
-                    or not 0 <= row['start'] < row['end'] <= doc['chars']
-                    or (row['parent_id'] is None) != (row['node_id'] == 1)
-                    or row['node_id'] == 1 and (row['key_json'] is not None or row['member_index'] is not None)
-                    or row['node_id'] != 1 and (row['key_json'] is None) == (row['member_index'] is None)
-                    or row['parent_id'] is not None and (type(row['parent_id']) is not int or not 0 < row['parent_id'] < row['node_id'])
-                    or row['member_index'] is not None and (type(row['member_index']) is not int or row['member_index'] < 0)):
-                raise ValueError('Invalid archived node')
-            if row['kind'] in {'object', 'array'}:
-                if type(row['items']) is not int or row['items'] < 0 or row['chars'] is not None:
-                    raise ValueError('Invalid container cardinality')
-            elif row['kind'] == 'string':
-                if type(row['chars']) is not int or row['chars'] < 0 or row['items'] is not None:
-                    raise ValueError('Invalid archived string length')
-            elif row['items'] is not None or row['chars'] is not None:
-                raise ValueError('Invalid scalar metadata')
-            key = row['key_json']
-            if key is not None and (not isinstance(key, str) or len(key) > 1538
-                    or not isinstance(json.loads(key), str) or len(json.loads(key)) > 128):
-                raise ValueError('Invalid archived member name')
+            document = self.document(field)
         except (ValueError, TypeError, KeyError, RecursionError) as error:
             raise rm.ArchivePending('Índice histórico indisponível; evidência original preservada.') from error
-        return dict(row)
+        return decode_node(row, document)
 
     def node(self, field, identity=1):
         if field == 'manifest_csv' or type(identity) is not int or not 0 < identity < 2**63:

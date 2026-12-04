@@ -789,8 +789,8 @@ def test_v49_installs_empty_batch_metadata_without_capture_or_domain_reads(backe
         or sql.lstrip().startswith(('insert into console_batch_', 'update console_read_control ',
             'insert into console_read_changes '))
         or (sql.lstrip().startswith(('create trigger ', 'create or replace function '))
-                and not re.match(r'create trigger (?:if not exists )?(?:console_batch_validation_(?:counts|reasons|history)|console_report_page_revision_(?:counts|reasons))(?:\s|_)'
-                        r'|create or replace function (?:console_batch_validation_(?:counts|reasons|history)|console_report_page_revision_(?:counts|reasons))\(\)', sql.lstrip()))]
+                and not re.match(r'create trigger (?:if not exists )?(?:console_batch_validation_(?:counts|reasons|history|archive)|console_report_page_revision_(?:counts|reasons))(?:\s|_)'
+                        r'|create or replace function (?:console_batch_validation_(?:counts|reasons|history|archive)|console_report_page_revision_(?:counts|reasons))\(\)', sql.lstrip()))]
     assert not forbidden, forbidden
 
 
@@ -846,7 +846,7 @@ def test_v50_adds_only_physical_capture_metadata_and_orphan_cursors_without_acti
         or sql.startswith(('insert into console_batch_', 'update console_read_control ',
             'insert into console_read_changes ', 'create index '))
         or (sql.startswith(('create trigger ', 'create or replace function ')) and not re.match(
-            r'create trigger if not exists console_batch_validation_(?:counts|reasons|history)_(?:insert|update|delete)\b', sql))
+            r'create trigger if not exists console_batch_validation_(?:counts|reasons|history|archive)_(?:insert|update|delete)\b', sql))
         for sql in statements)
 
 

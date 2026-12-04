@@ -1,4 +1,4 @@
-"""Exact, incrementally invalidated Batch/history equality between namespaces.
+"""Exact, incrementally invalidated Batch/history/archive namespace equality.
 
 The finite baseline visits both derived PKs, never operational result history.
 Transactional triggers retain every changed key, including below the frontier
@@ -14,10 +14,10 @@ from sqlalchemy import (BigInteger, Column, DateTime, Index, Integer, MetaData,
 
 from app import console_batch_results as results, console_batch_reasons as reasons
 
-VERSION = 2
+VERSION = 3
 MAX_PAGE = 512
 HISTORY_PAGE = 8
-FAMILIES = ('counts', 'reasons', 'history')
+FAMILIES = ('counts', 'reasons', 'history', 'archive')
 metadata = MetaData()
 control = Table('console_batch_validation_control', metadata,
     Column('tenant_id', String(64), primary_key=True),
@@ -35,6 +35,8 @@ control = Table('console_batch_validation_control', metadata,
     Column('reasons_ceiling_key', String(128), nullable=False),
     Column('history_ceiling_attempt', BigInteger, nullable=False, server_default=text('0')),
     Column('history_ceiling_key', String(128), nullable=False, server_default=text("''")),
+    Column('archive_ceiling_attempt', BigInteger, nullable=False, server_default=text('0')),
+    Column('archive_ceiling_key', String(128), nullable=False, server_default=text("''")),
     Column('turn', BigInteger, nullable=False),
     Column('service_turn', BigInteger, nullable=False),
     Column('comparisons', BigInteger, nullable=False))
@@ -61,6 +63,9 @@ def _source(family):
         # Existing proof storage names are retained: attempt_id holds the
         # history entity ID, row_key its kind. No duplicate per-key MATCH rows.
         return records.records, records.records.c.entity_id, records.records.c.entity_type
+    if family == 'archive':
+        from app import console_archive_index as archive
+        return archive.nodes, archive.nodes.c.node_id, archive.nodes.c.artifact_id
     raise ValueError('Unknown Batch comparison family')
 
 
@@ -75,7 +80,7 @@ def _keys(tenant, family):
 def _order(family, identity, key):
     # Histories use their real (tenant,kind,id) PK, not an unindexed id-first
     # sweep over mixed history kinds. Stored key tuples remain (id,kind).
-    return (key, identity) if family == 'history' else (identity, key)
+    return (key, identity) if family in {'history', 'archive'} else (identity, key)
 
 
 def _identity(connection, job):
@@ -103,8 +108,8 @@ def get(connection, job):
 
 def _check(connection, job, row, *, legacy=False):
     expected = _identity(connection, job)
-    if legacy and row is not None and row['policy_version'] == 1:
-        expected['policy_version'] = 1
+    if legacy and row is not None and row['policy_version'] in (1, 2):
+        expected['policy_version'] = row['policy_version']
     if row is None or any(row[name] != value for name, value in expected.items()):
         raise ValueError('Batch comparison identity or policy changed')
 
@@ -189,6 +194,9 @@ def _value(connection, tenant, family, identity, key):
             func.substr(table.c.payload_json, 1, records.MAX_PACKET+1).label('body')).where(
                 table.c.tenant_id == tenant, table.c.entity_type == key, table.c.entity_id == identity)).mappings().first()
         return histories.decode_record(key, row) if row is not None else None
+    if family == 'archive':
+        from app import console_archive_key_comparison as archive_comparison
+        return archive_comparison.value(connection, tenant, key, identity)
     if family != 'reasons':
         raise ValueError('Unknown Batch comparison family')
     table = reasons.groups
@@ -256,7 +264,7 @@ def pending(connection, job):
         return True
     _check(connection, job, row, legacy=True)
     if row['policy_version'] != VERSION:
-        return True  # Known V1 requires an admitted finite reseed, not reuse.
+        return True  # Known older proof requires an admitted reseed, not reuse.
     return row['phase'] != 'DONE' or connection.execute(select(dirty.c.attempt_id).where(_where(dirty, job)).limit(1)).first() is not None
 
 
@@ -277,10 +285,12 @@ def _batch_configured(connection, job):
 
 
 def configured(connection, job):
-    """Either Batch or report intent requires the shared exact-key proof."""
-    from app import console_wave_report_frames as frames
+    """Batch, current frames or saved index intent requires the shared proof."""
+    from app import console_wave_report_frames as frames, console_archive_index as archive
     return _batch_configured(connection, job) or connection.execute(select(frames.control.c.tenant_id).where(
-        frames.control.c.tenant_id.in_((job['active_tenant'], job['candidate_tenant']))).limit(1)).first() is not None
+        frames.control.c.tenant_id.in_((job['active_tenant'], job['candidate_tenant']))).limit(1)).first() is not None or connection.execute(
+            select(archive.bootstrap.c.tenant_id).where(archive.bootstrap.c.tenant_id.in_(
+                (job['active_tenant'], job['candidate_tenant']))).limit(1)).first() is not None
 
 
 def fence(connection, job, *, comparison=True):
@@ -291,6 +301,9 @@ def fence(connection, job, *, comparison=True):
     if len(rows) != 2:
         return 'BATCH_GENERATION_PENDING'
     batch_configured = _batch_configured(connection, job)
+    from app import console_archive_index as archive, console_recovery_fragments as archive_source
+    archive_configured = connection.execute(select(archive.bootstrap.c.tenant_id).where(
+        archive.bootstrap.c.tenant_id.in_((job['active_tenant'], job['candidate_tenant']))).limit(1)).first() is not None
     from contextlib import nullcontext
     from app import console_generation_context as context, console_report_records as records, console_report_history_pages as pages
     for current in rows:
@@ -304,6 +317,16 @@ def fence(connection, job, *, comparison=True):
         with context.candidate() if current['id'] == 2 else nullcontext():
             if not records.ready(connection, current):
                 return prefix+'REPORT_HISTORY_PENDING'
+            if archive_configured:
+                checkpoint = archive._seed(connection, current)
+                if checkpoint and checkpoint['protocol'] != archive.VERSION:
+                    return prefix+'ARCHIVE_PROTOCOL_PENDING'
+                if not archive_source.ready(connection):
+                    return 'ARCHIVE_CAPTURE_PENDING'
+                # No checkpoint and no saved inputs is a legitimate empty
+                # candidate; a retained empty old checkpoint is not intent.
+                if archive.pending(connection, current):
+                    return prefix+'ARCHIVE_INPUT_PENDING'
     if not pages.ready(connection):
         return 'REPORT_HISTORY_TRACKING_PENDING'
     if not triggers_ready(connection):
@@ -315,7 +338,7 @@ def fence(connection, job, *, comparison=True):
 
 def triggers_ready(connection):
     for family, table in (('counts', 'console_read_cells'), ('reasons', 'console_batch_reason_groups'),
-                          ('history', 'console_report_records')):
+                          ('history', 'console_report_records'), ('archive', 'console_archive_nodes')):
         name = 'console_batch_validation_'+family
         if connection.dialect.name == 'postgresql':
             if not connection.scalar(text("SELECT EXISTS(SELECT 1 FROM pg_trigger WHERE "
@@ -341,7 +364,8 @@ def _history_guard():
     return """AND (EXISTS(SELECT 1 FROM console_batch_validation_control c
       WHERE c.tenant_id=j.candidate_tenant AND c.execution_id=j.execution_id)
       OR EXISTS(SELECT 1 FROM console_batch_owner_bootstrap b WHERE b.tenant_id IN (j.active_tenant,j.candidate_tenant))
-      OR EXISTS(SELECT 1 FROM console_wave_report_frame_control f WHERE f.tenant_id IN (j.active_tenant,j.candidate_tenant)))"""
+      OR EXISTS(SELECT 1 FROM console_wave_report_frame_control f WHERE f.tenant_id IN (j.active_tenant,j.candidate_tenant))
+      OR EXISTS(SELECT 1 FROM console_archive_bootstrap a WHERE a.tenant_id IN (j.active_tenant,j.candidate_tenant)))"""
 
 
 def _notification(alias, family, attempt, key):
@@ -352,7 +376,7 @@ def _notification(alias, family, attempt, key):
       WHERE j.id=1 AND j.state IN ('COHORT','PINNING','COPYING','BUILDING','VALIDATING','READY')
         AND {alias}.tenant_id IN (j.active_tenant,j.candidate_tenant)
         {f"AND {alias}.scope_type='batch-attempt'" if family == 'counts' else ''}
-        {_history_guard() if family == 'history' else ''}
+        {_history_guard() if family in {'history', 'archive'} else ''}
       ON CONFLICT(tenant_id,execution_id,family,attempt_id,row_key) DO UPDATE
         SET retry_at=CURRENT_TIMESTAMP,error_code=NULL;"""
 
@@ -362,11 +386,15 @@ def install(connection):
     metadata.create_all(connection)
     from app import console_report_records as records
     records.metadata.create_all(connection)
+    from app import console_archive_index as archive
+    archive.metadata.create_all(connection)
     # Additive constant-default metadata only; old proofs are reseeded by
     # prepare under Root admission, never scanned or upgraded at startup.
     columns = {column['name'] for column in inspect(connection).get_columns(control.name)}
     for name, declaration in (('history_ceiling_attempt', 'BIGINT NOT NULL DEFAULT 0'),
-                              ('history_ceiling_key', "VARCHAR(128) NOT NULL DEFAULT ''")):
+                              ('history_ceiling_key', "VARCHAR(128) NOT NULL DEFAULT ''"),
+                              ('archive_ceiling_attempt', 'BIGINT NOT NULL DEFAULT 0'),
+                              ('archive_ceiling_key', "VARCHAR(128) NOT NULL DEFAULT ''")):
         if name not in columns:
             connection.execute(text(f'ALTER TABLE {control.name} ADD COLUMN {name} {declaration}'))
     invalidation = """UPDATE console_generation_validation_control SET
@@ -382,17 +410,18 @@ def install(connection):
         if connection.execute(text("""SELECT c.execution_id FROM console_generation_rebuild j
           JOIN console_batch_validation_control c ON c.tenant_id=j.candidate_tenant AND c.execution_id=j.execution_id
           WHERE j.id=1 AND j.state IN ('COHORT','PINNING','COPYING','BUILDING','VALIDATING','READY')
-            AND c.policy_version IN (1,:policy) LIMIT 1"""), dict(policy=VERSION)).first() is None:
+            AND c.policy_version IN (1,2,:policy) LIMIT 1"""), dict(policy=VERSION)).first() is None:
             return
         connection.execute(text("""UPDATE console_batch_validation_control SET phase='RESEED'
-          WHERE policy_version IN (1,:policy) AND (tenant_id,execution_id) IN (SELECT candidate_tenant,execution_id
+          WHERE policy_version IN (1,2,:policy) AND (tenant_id,execution_id) IN (SELECT candidate_tenant,execution_id
             FROM console_generation_rebuild WHERE id=1 AND state IN
             ('COHORT','PINNING','COPYING','BUILDING','VALIDATING','READY'))"""), dict(policy=VERSION))
         connection.execute(text(invalidation.split(';')[0]))
         connection.execute(text("UPDATE console_generation_rebuild SET state='VALIDATING' WHERE id=1 AND state='READY'"))
     for family, table, attempt, key in (('counts','console_read_cells','scope_id','dimension'),
                                        ('reasons','console_batch_reason_groups','attempt_id','reason_id'),
-                                       ('history','console_report_records','entity_id','entity_type')):
+                                       ('history','console_report_records','entity_id','entity_type'),
+                                       ('archive','console_archive_nodes','node_id','artifact_id')):
         old, new = _notification('OLD', family, attempt, key), _notification('NEW', family, attempt, key)
         name = 'console_batch_validation_'+family
         if connection.dialect.name == 'postgresql':
@@ -424,7 +453,7 @@ def install(connection):
                     source = _source(family)[0]
                     # SQLite lacks row IS DISTINCT FROM, retain NULL semantics.
                     scope += ' AND NOT ('+' AND '.join(f'OLD.{c.name} IS NEW.{c.name}' for c in source.c)+')'
-                if family == 'history': scope += ' '+_history_guard()
+                if family in {'history', 'archive'}: scope += ' '+_history_guard()
                 connection.execute(text(f"""CREATE TRIGGER IF NOT EXISTS {name}_{operation.lower()}
                   AFTER {operation} ON {table} WHEN EXISTS
                   (SELECT 1 FROM console_generation_rebuild j JOIN console_generation_validation_control v ON v.execution_id=j.execution_id

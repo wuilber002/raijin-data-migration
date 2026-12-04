@@ -4531,3 +4531,55 @@ Provas locais desta unidade (não somar execuções sobrepostas):
   **2 aprovados/6,10s**, `/tmp/raijin-history-key-schema-fence-verified.xml`,
   SQLite e PostgreSQL. Não confundir suporte ao protocolo V1 com autorização
   para reaproveitar uma candidata criada em outro schema.
+
+### Índice preservado completo na prova entre gerações — schema 64
+
+O mesmo protocolo por chave passa a V3, acrescentando `family=archive`.
+Compara todos os nós de `console_archive_nodes`, não apenas campos/páginas
+lidos pela prévia do relatório. A fronteira finita usa a PK real
+`(tenant,artifact_id,node_id)`; na fila administrativa existente, `row_key`
+contém o artefato e `attempt_id` contém o nó, não uma tentativa AWS.
+
+Cada par lê metadata por PK com limite SQL de 1.539 caracteres para o nome
+codificado, validado pelo mesmo decoder estrito do leitor. Compara os campos
+inteiros, inclusive spans, parentesco, ordenação e cardinalidades; somente o
+namespace físico difere. Documento canônico ausente/futuro, nó unilateral,
+exclusão e caudas fora da amostra impedem MATCH. Documentos/fragmentos canônicos
+são globais e imutáveis: não são copiados nem reconstruídos nesta conferência.
+
+Triggers derivados invalidam e reenfileiram chaves na transação produtora;
+comparação/ack são atômicos no Root. Mudanças após EOF não reiniciam a fronteira.
+O checkpoint do índice preservado também ativa a prova, sem exigir Batch ou
+frames correntes. A barreira final espera captura/índices/aposentadoria de nós;
+um namespace sem checkpoint nem evidência preservada é legitimamente vazio.
+
+A migração 64 acrescenta apenas dois tetos com defaults constantes e triggers,
+sem ler textos originais, fragmentos ou inventário. V1/V2 continuam antigas no
+startup e exigem reseed admitido no Root para V3, com contadores preservados.
+Política futura continua recusada sem sobrescrita. Sem novas tabelas/PKs nem
+mudança de GC V19. Manifesto da feature exige schema 64; a barreira que recusa
+candidata criada em outro schema continua obrigatória.
+
+Isso fecha a conferência de todos os nós derivados, não o gate de `wave-report`
+inteiro: faltam pai assinado/relógios/grupos completos, políticas source/global,
+registro/CLI e os demais consumidores/F5. Nenhuma promoção na main ou na VM.
+
+Provas locais, sem somar sobreposições:
+
+- Índice completo, cauda além de 300 nós, drift/reparo, progresso com inserções
+  tardias, gap de trigger, Root/cutover reais e captura posterior:
+  **20 aprovados/644,33s**, `/tmp/raijin-archive-key-validation-expanded.xml`,
+  SQLite e PostgreSQL.
+- Compatibilidade V2 e migração 63→64 idempotente/sem leitura de corpos:
+  **4 aprovados/140,40s**, `/tmp/raijin-archive-key-compatibility.xml`, ambos.
+- Históricos/Batch/migrações: **143 aprovados, 2 ignorados/713,60s**,
+  `/tmp/raijin-archive-key-regression.xml`; ignorados SQLite são os casos de
+  planos/row-lock PostgreSQL, executados nesse banco.
+- Rollback de ack e planos naturais por PK sobre 20.000 nós alheios:
+  **3 aprovados/66,85s**, `/tmp/raijin-archive-key-plans-rollback-verified.xml`.
+  A primeira execução em sandbox falhou ao abrir conexão PG (não um defeito
+  da prova); rodada verificada executada com acesso ao PostgreSQL local.
+- Leitor preservado e referência original independente após extrair o decoder:
+  **87 aprovados, 2 ignorados/1.188,76s**,
+  `/tmp/raijin-archive-key-read-reference.xml`, ambos os bancos. Os casos
+  específicos de PostgreSQL não são executados no SQLite.

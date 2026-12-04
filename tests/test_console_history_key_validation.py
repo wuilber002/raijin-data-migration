@@ -158,7 +158,7 @@ def test_v1_proof_upgrades_only_under_admitted_advance_and_future_policy_is_pres
         assert proof.get(connection, pair.job)['comparisons'] == 50
     finish(pair, size=2)
     with pair.engine.begin() as connection:
-        assert proof.get(connection, pair.job)['policy_version'] == 2
+        assert proof.get(connection, pair.job)['policy_version'] == proof.VERSION
         assert proof.get(connection, pair.job)['comparisons'] == 52
         connection.execute(update(proof.control).values(policy_version=999))
         before = dict(proof.get(connection, pair.job))
@@ -279,8 +279,8 @@ def test_schema63_adds_only_metadata_and_defers_old_proof_reseed_work_to_root(pa
     def record(_c, _cu, statement, *_a): sql.append(' '.join(statement.lower().split()))
     event.listen(pair.engine, 'before_cursor_execute', record)
     try:
-        assert migrations.migrate(pair.engine, MetaData()) == 63
-        assert migrations.migrate(pair.engine, MetaData()) == 63
+        assert migrations.migrate(pair.engine, MetaData()) == migrations.PRODUCTION_SCHEMA_VERSION
+        assert migrations.migrate(pair.engine, MetaData()) == migrations.PRODUCTION_SCHEMA_VERSION
     finally: event.remove(pair.engine, 'before_cursor_execute', record)
     assert not any(' from '+table+' ' in statement for statement in sql for table in (
         'objects', 'tasks', 'console_report_records', 'restore_object_results'))
@@ -291,7 +291,7 @@ def test_schema63_adds_only_metadata_and_defers_old_proof_reseed_work_to_root(pa
         assert proof.triggers_ready(connection) and proof.pending(connection, pair.job)
     advance(pair, size=2, turns=15)
     with pair.engine.connect() as connection:
-        assert proof.get(connection, pair.job)['policy_version'] == 2
+        assert proof.get(connection, pair.job)['policy_version'] == proof.VERSION
         assert proof.pending(connection, pair.job)
         assert connection.scalar(select(proof.dirty.c.error_code)) == 'CONTENT_MISMATCH'
 
