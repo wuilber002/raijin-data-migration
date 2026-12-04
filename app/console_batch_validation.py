@@ -1,4 +1,4 @@
-"""Exact, incrementally invalidated Batch equality between private namespaces.
+"""Exact, incrementally invalidated Batch/history equality between namespaces.
 
 The finite baseline visits both derived PKs, never operational result history.
 Transactional triggers retain every changed key, including below the frontier
@@ -10,13 +10,14 @@ admitted, locked transaction may advance this proof; no HTTP helper does so.
 from datetime import timedelta
 
 from sqlalchemy import (BigInteger, Column, DateTime, Index, Integer, MetaData,
-                        String, Table, delete, select, text, tuple_, update)
+                        String, Table, delete, func, inspect, select, text, tuple_, update)
 
 from app import console_batch_results as results, console_batch_reasons as reasons
 
-VERSION = 1
+VERSION = 2
 MAX_PAGE = 512
-FAMILIES = ('counts', 'reasons')
+HISTORY_PAGE = 8
+FAMILIES = ('counts', 'reasons', 'history')
 metadata = MetaData()
 control = Table('console_batch_validation_control', metadata,
     Column('tenant_id', String(64), primary_key=True),
@@ -32,6 +33,8 @@ control = Table('console_batch_validation_control', metadata,
     Column('counts_ceiling_key', String(128), nullable=False),
     Column('reasons_ceiling_attempt', BigInteger, nullable=False),
     Column('reasons_ceiling_key', String(128), nullable=False),
+    Column('history_ceiling_attempt', BigInteger, nullable=False, server_default=text('0')),
+    Column('history_ceiling_key', String(128), nullable=False, server_default=text("''")),
     Column('turn', BigInteger, nullable=False),
     Column('service_turn', BigInteger, nullable=False),
     Column('comparisons', BigInteger, nullable=False))
@@ -53,6 +56,11 @@ def _source(family):
         return rm.cells, rm.cells.c.scope_id, rm.cells.c.dimension
     if family == 'reasons':
         return reasons.groups, reasons.groups.c.attempt_id, reasons.groups.c.reason_id
+    if family == 'history':
+        from app import console_report_records as records
+        # Existing proof storage names are retained: attempt_id holds the
+        # history entity ID, row_key its kind. No duplicate per-key MATCH rows.
+        return records.records, records.records.c.entity_id, records.records.c.entity_type
     raise ValueError('Unknown Batch comparison family')
 
 
@@ -62,6 +70,12 @@ def _keys(tenant, family):
     if family == 'counts':
         query = query.where(table.c.scope_type == results.SCOPE)
     return query, attempt, key
+
+
+def _order(family, identity, key):
+    # Histories use their real (tenant,kind,id) PK, not an unindexed id-first
+    # sweep over mixed history kinds. Stored key tuples remain (id,kind).
+    return (key, identity) if family == 'history' else (identity, key)
 
 
 def _identity(connection, job):
@@ -87,8 +101,10 @@ def get(connection, job):
     return connection.execute(select(control).where(_where(control, job))).mappings().first()
 
 
-def _check(connection, job, row):
+def _check(connection, job, row, *, legacy=False):
     expected = _identity(connection, job)
+    if legacy and row is not None and row['policy_version'] == 1:
+        expected['policy_version'] = 1
     if row is None or any(row[name] != value for name, value in expected.items()):
         raise ValueError('Batch comparison identity or policy changed')
 
@@ -98,8 +114,8 @@ def prepare(connection, job):
     context.require_active()
     row = get(connection, job)
     if row is not None:
-        _check(connection, job, row)
-        if row['phase'] != 'RESEED':
+        _check(connection, job, row, legacy=True)
+        if row['phase'] != 'RESEED' and row['policy_version'] == VERSION:
             return row
     values = _identity(connection, job)
     for family in FAMILIES:
@@ -108,10 +124,10 @@ def prepare(connection, job):
         pages = []
         for tenant in (job['active_tenant'], job['candidate_tenant']):
             query, attempt, key = _keys(tenant, family)
-            pages.append(query.order_by(attempt.desc(), key.desc()).limit(1).subquery())
+            pages.append(query.order_by(*(column.desc() for column in _order(family, attempt, key))).limit(1).subquery())
         merged = select(pages[0]).union_all(select(pages[1])).subquery()
-        last = connection.execute(select(merged).order_by(merged.c.attempt_id.desc(),
-            merged.c.row_key.desc()).limit(1)).first()
+        last = connection.execute(select(merged).order_by(*(column.desc() for column in
+            _order(family, merged.c.attempt_id, merged.c.row_key))).limit(1)).first()
         values[family+'_ceiling_attempt'], values[family+'_ceiling_key'] = tuple(last) if last else (0, '')
     values.update(phase='counts', cursor_attempt=0, cursor_key='')
     if row is None:
@@ -142,14 +158,16 @@ def _seed(connection, job, row, limit):
     pages = []
     for tenant in (job['active_tenant'], job['candidate_tenant']):
         query, attempt, key = _keys(tenant, family)
-        pages.append(query.where(tuple_(attempt, key) > cursor, tuple_(attempt, key) <= ceiling)
-            .order_by(attempt, key).limit(limit).subquery())
+        order = _order(family, attempt, key)
+        pages.append(query.where(tuple_(*order) > _order(family, *cursor), tuple_(*order) <= _order(family, *ceiling))
+            .order_by(*order).limit(limit).subquery())
     merged = select(pages[0]).union(select(pages[1])).subquery()
-    keys = list(connection.execute(select(merged).order_by(merged.c.attempt_id, merged.c.row_key).limit(limit)))
+    keys = list(connection.execute(select(merged).order_by(*_order(family, merged.c.attempt_id, merged.c.row_key)).limit(limit)))
     _enroll(connection, job, family, keys)
     values = dict(cursor_attempt=keys[-1][0] if keys else cursor[0], cursor_key=keys[-1][1] if keys else cursor[1])
     if len(keys) < limit:
-        values.update(phase='reasons' if family == 'counts' else 'DONE', cursor_attempt=0, cursor_key='')
+        index = FAMILIES.index(family)+1
+        values.update(phase=FAMILIES[index] if index < len(FAMILIES) else 'DONE', cursor_attempt=0, cursor_key='')
     connection.execute(update(control).where(_where(control, job)).values(**values))
     return max(1, len(keys))
 
@@ -162,6 +180,15 @@ def _value(connection, tenant, family, identity, key):
         if key != results.DIMENSION:
             raise ValueError('Unexpected Batch comparison counter dimension')
         return results.counts(connection, tenant, identity)
+    if family == 'history':
+        from app import console_report_records as records, console_report_history_comparison as histories
+        if key not in records.KINDS:
+            raise ValueError('Unknown report history kind')
+        table = records.records
+        row = connection.execute(select(table.c.entity_id, table.c.wave_id, table.c.record_kind, table.c.order_at,
+            func.substr(table.c.payload_json, 1, records.MAX_PACKET+1).label('body')).where(
+                table.c.tenant_id == tenant, table.c.entity_type == key, table.c.entity_id == identity)).mappings().first()
+        return histories.decode_record(key, row) if row is not None else None
     if family != 'reasons':
         raise ValueError('Unknown Batch comparison family')
     table = reasons.groups
@@ -188,9 +215,18 @@ def advance(connection, job, limit):
     connection.execute(update(control).where(_where(control, job)).values(turn=control.c.turn+1))
     if row['phase'] != 'DONE' and row['turn'] % 2 == 0:
         return _seed(connection, job, row, limit)
-    page = list(connection.execute(select(dirty).where(_where(dirty, job), dirty.c.retry_at <= stamp)
+    # Keep the existing due-time prefix seek: filtering out a family before
+    # LIMIT could scan unbounded ready history keys. Fetch bounded IDs, then
+    # cap the large-body portion without reducing numeric-only throughput.
+    work = list(connection.execute(select(dirty).where(_where(dirty, job), dirty.c.retry_at <= stamp)
         .order_by(dirty.c.retry_at, dirty.c.family, dirty.c.attempt_id, dirty.c.row_key)
         .limit(limit).with_for_update()).mappings())
+    page, history_count = [], 0
+    for item in work:
+        if item['family'] == 'history':
+            if history_count == HISTORY_PAGE: break
+            history_count += 1
+        page.append(item)
     for item in page:
         where = _where(dirty, job) & (dirty.c.family == item['family']) & (
             dirty.c.attempt_id == item['attempt_id']) & (dirty.c.row_key == item['row_key'])
@@ -198,9 +234,9 @@ def advance(connection, job, limit):
         try:
             left = _value(connection, job['active_tenant'], item['family'], item['attempt_id'], item['row_key'])
             right = _value(connection, job['candidate_tenant'], item['family'], item['attempt_id'], item['row_key'])
-            if left != right:
+            if rm.dumps(left) != rm.dumps(right):
                 error = 'CONTENT_MISMATCH'
-        except (ValueError, TypeError) as problem:
+        except (ValueError, TypeError, rm.ProjectionUnavailable) as problem:
             error = type(problem).__name__
         if error:
             connection.execute(update(dirty).where(where).values(error_code=error, retry_at=stamp+timedelta(seconds=30)))
@@ -218,7 +254,9 @@ def pending(connection, job):
     row = get(connection, job)
     if row is None:
         return True
-    _check(connection, job, row)
+    _check(connection, job, row, legacy=True)
+    if row['policy_version'] != VERSION:
+        return True  # Known V1 requires an admitted finite reseed, not reuse.
     return row['phase'] != 'DONE' or connection.execute(select(dirty.c.attempt_id).where(_where(dirty, job)).limit(1)).first() is not None
 
 
@@ -232,11 +270,17 @@ def diagnostics(connection, job):
             items=[dict(item) for item in work[:20]]))
 
 
-def configured(connection, job):
-    """Either side opting in requires an exact two-sided coverage proof."""
+def _batch_configured(connection, job):
     from app import console_batch_recovery as recovery
     return connection.execute(select(recovery.bootstrap.c.tenant_id).where(
         recovery.bootstrap.c.tenant_id.in_((job['active_tenant'], job['candidate_tenant']))).limit(1)).first() is not None
+
+
+def configured(connection, job):
+    """Either Batch or report intent requires the shared exact-key proof."""
+    from app import console_wave_report_frames as frames
+    return _batch_configured(connection, job) or connection.execute(select(frames.control.c.tenant_id).where(
+        frames.control.c.tenant_id.in_((job['active_tenant'], job['candidate_tenant']))).limit(1)).first() is not None
 
 
 def fence(connection, job, *, comparison=True):
@@ -246,14 +290,22 @@ def fence(connection, job, *, comparison=True):
     rows = list(connection.execute(select(rm.control).where(rm.control.c.id.in_((1, 2)))).mappings())
     if len(rows) != 2:
         return 'BATCH_GENERATION_PENDING'
+    batch_configured = _batch_configured(connection, job)
+    from contextlib import nullcontext
+    from app import console_generation_context as context, console_report_records as records, console_report_history_pages as pages
     for current in rows:
         prefix = 'ACTIVE_' if current['id'] == 1 else 'CANDIDATE_'
-        if driver.checkpoint(connection, current) is None:
+        if batch_configured and driver.checkpoint(connection, current) is None:
             return prefix+'BATCH_INTENT_PENDING'
-        if not activation.ready(connection, current):
+        if batch_configured and not activation.ready(connection, current):
             return prefix+'BATCH_CAPTURE_PENDING'
-        if driver.pending(connection, current):
+        if batch_configured and driver.pending(connection, current):
             return prefix+'BATCH_INPUT_PENDING'
+        with context.candidate() if current['id'] == 2 else nullcontext():
+            if not records.ready(connection, current):
+                return prefix+'REPORT_HISTORY_PENDING'
+    if not pages.ready(connection):
+        return 'REPORT_HISTORY_TRACKING_PENDING'
     if not triggers_ready(connection):
         return 'BATCH_INVALIDATION_PENDING'
     if comparison and pending(connection, job):
@@ -262,7 +314,8 @@ def fence(connection, job, *, comparison=True):
 
 
 def triggers_ready(connection):
-    for family, table in (('counts', 'console_read_cells'), ('reasons', 'console_batch_reason_groups')):
+    for family, table in (('counts', 'console_read_cells'), ('reasons', 'console_batch_reason_groups'),
+                          ('history', 'console_report_records')):
         name = 'console_batch_validation_'+family
         if connection.dialect.name == 'postgresql':
             if not connection.scalar(text("SELECT EXISTS(SELECT 1 FROM pg_trigger WHERE "
@@ -280,6 +333,17 @@ def triggers_ready(connection):
     return True
 
 
+def _history_guard():
+    # Ordinary rebuilds without either optional producer must not accumulate
+    # an unserviced history inbox in the candidate that later becomes active.
+    # An explicitly prepared proof also captures changes (CLI/tests), even
+    # when the ordinary producer policy is still off.
+    return """AND (EXISTS(SELECT 1 FROM console_batch_validation_control c
+      WHERE c.tenant_id=j.candidate_tenant AND c.execution_id=j.execution_id)
+      OR EXISTS(SELECT 1 FROM console_batch_owner_bootstrap b WHERE b.tenant_id IN (j.active_tenant,j.candidate_tenant))
+      OR EXISTS(SELECT 1 FROM console_wave_report_frame_control f WHERE f.tenant_id IN (j.active_tenant,j.candidate_tenant)))"""
+
+
 def _notification(alias, family, attempt, key):
     return f"""INSERT INTO console_batch_validation_dirty
       (tenant_id,execution_id,family,attempt_id,row_key,retry_at,error_code)
@@ -288,6 +352,7 @@ def _notification(alias, family, attempt, key):
       WHERE j.id=1 AND j.state IN ('COHORT','PINNING','COPYING','BUILDING','VALIDATING','READY')
         AND {alias}.tenant_id IN (j.active_tenant,j.candidate_tenant)
         {f"AND {alias}.scope_type='batch-attempt'" if family == 'counts' else ''}
+        {_history_guard() if family == 'history' else ''}
       ON CONFLICT(tenant_id,execution_id,family,attempt_id,row_key) DO UPDATE
         SET retry_at=CURRENT_TIMESTAMP,error_code=NULL;"""
 
@@ -295,6 +360,15 @@ def _notification(alias, family, attempt, key):
 def install(connection):
     """Metadata only. Triggers observe derived rows, not provider history."""
     metadata.create_all(connection)
+    from app import console_report_records as records
+    records.metadata.create_all(connection)
+    # Additive constant-default metadata only; old proofs are reseeded by
+    # prepare under Root admission, never scanned or upgraded at startup.
+    columns = {column['name'] for column in inspect(connection).get_columns(control.name)}
+    for name, declaration in (('history_ceiling_attempt', 'BIGINT NOT NULL DEFAULT 0'),
+                              ('history_ceiling_key', "VARCHAR(128) NOT NULL DEFAULT ''")):
+        if name not in columns:
+            connection.execute(text(f'ALTER TABLE {control.name} ADD COLUMN {name} {declaration}'))
     invalidation = """UPDATE console_generation_validation_control SET
         state=CASE WHEN state='READY' THEN 'VALIDATING' ELSE state END,
         ready_at=NULL,mutation_version=mutation_version+1 WHERE execution_id IN
@@ -307,16 +381,18 @@ def install(connection):
         # in its admitted unit. Existing dirty keys/backoff and counters survive.
         if connection.execute(text("""SELECT c.execution_id FROM console_generation_rebuild j
           JOIN console_batch_validation_control c ON c.tenant_id=j.candidate_tenant AND c.execution_id=j.execution_id
-          WHERE j.id=1 AND j.state IN ('COHORT','PINNING','COPYING','BUILDING','VALIDATING','READY') LIMIT 1""")).first() is None:
+          WHERE j.id=1 AND j.state IN ('COHORT','PINNING','COPYING','BUILDING','VALIDATING','READY')
+            AND c.policy_version IN (1,:policy) LIMIT 1"""), dict(policy=VERSION)).first() is None:
             return
         connection.execute(text("""UPDATE console_batch_validation_control SET phase='RESEED'
-          WHERE (tenant_id,execution_id) IN (SELECT candidate_tenant,execution_id
+          WHERE policy_version IN (1,:policy) AND (tenant_id,execution_id) IN (SELECT candidate_tenant,execution_id
             FROM console_generation_rebuild WHERE id=1 AND state IN
-            ('COHORT','PINNING','COPYING','BUILDING','VALIDATING','READY'))"""))
+            ('COHORT','PINNING','COPYING','BUILDING','VALIDATING','READY'))"""), dict(policy=VERSION))
         connection.execute(text(invalidation.split(';')[0]))
         connection.execute(text("UPDATE console_generation_rebuild SET state='VALIDATING' WHERE id=1 AND state='READY'"))
     for family, table, attempt, key in (('counts','console_read_cells','scope_id','dimension'),
-                                       ('reasons','console_batch_reason_groups','attempt_id','reason_id')):
+                                       ('reasons','console_batch_reason_groups','attempt_id','reason_id'),
+                                       ('history','console_report_records','entity_id','entity_type')):
         old, new = _notification('OLD', family, attempt, key), _notification('NEW', family, attempt, key)
         name = 'console_batch_validation_'+family
         if connection.dialect.name == 'postgresql':
@@ -348,6 +424,7 @@ def install(connection):
                     source = _source(family)[0]
                     # SQLite lacks row IS DISTINCT FROM, retain NULL semantics.
                     scope += ' AND NOT ('+' AND '.join(f'OLD.{c.name} IS NEW.{c.name}' for c in source.c)+')'
+                if family == 'history': scope += ' '+_history_guard()
                 connection.execute(text(f"""CREATE TRIGGER IF NOT EXISTS {name}_{operation.lower()}
                   AFTER {operation} ON {table} WHEN EXISTS
                   (SELECT 1 FROM console_generation_rebuild j JOIN console_generation_validation_control v ON v.execution_id=j.execution_id

@@ -473,8 +473,8 @@ Questões restantes / próxima revisão:
   plano; automação CSV/PAR ainda não iniciada. Sem prazo confiável, informar a
   incerteza explicitamente em vez de inventar um horário.
 - Conferir o tempo acumulado da tarefa interna durante a execução e ao retomar
-  contexto. Referência do último informe periódico: `timeUsedSeconds=139741`;
-  próximo checkpoint em aproximadamente `145141` segundos acumulados. Tempo restante
+  contexto. Referência do último informe periódico: `timeUsedSeconds=145040`;
+  próximo checkpoint em aproximadamente `150440` segundos acumulados. Tempo restante
   revisado comunicado: **20–35 horas de trabalho local, baixa confiança**,
   sem incluir espera por janela/aceite da VM. A comparação financeira entre
   gerações e os leitores ainda não migrados ampliaram a incerteza. Custos pais, séries,
@@ -3840,3 +3840,61 @@ Próxima integração obrigatória, sem atalhos no cutover:
    reversão com essas políticas e waves criadas depois da ativação.
 5. Só então registrar `wave-report` na CLI/READERS; manter o compositor pai
    fora dos serializers genéricos e nenhum cálculo pesado nos GETs.
+
+### Continuação F1/F2/F4 — históricos com fronteira finita e recuperação por chave, schema 63
+
+- A implementação resolve o limite de reinício contínuo do helper privado:
+  o coordenador reaproveita `console_batch_validation` V2 para a família
+  `history`. Varredura inicial finita da união dos PKs reais `(tipo,id)`;
+  triggers enfileiram chaves modificadas antes/depois da fronteira, inclusive
+  inserção após EOF e exclusão. MATCH por chave é descartado da fila, sem
+  reter uma linha MATCH por registro nem copiar o histórico novamente.
+- Compara metadata inteira das quatro coleções, tipos/IDs/wave/índice/datas e
+  comprimentos de texto, com limite SQL antes do driver. Não converter erro
+  literal ISO em timestamp nem pular tipo desconhecido. Janela numérica segue
+  o orçamento anterior; corpos históricos limitados a oito pares por chamada.
+  O seek global de trabalho continua por prazo, sem filtro que exija varrer
+  toda uma família para descobrir que outra não tem itens.
+- Fase já ligada ao coordenador e à barreira de cutover; avança sob tráfego,
+  com comparação e ack atômicos e mudanças abaixo do cursor reenfileiradas.
+  Captura de relatórios sozinha não exige habilitar Batch. Produtores OFF sem
+  uma prova preparada não acumulam trabalho sem consumidor.
+- Migração 62→63 aditiva: apenas dois campos de teto no controle e triggers
+  derivados. Provas V1 continuam V1 no startup; Root admitido faz reseed finito
+  e passa para V2. Contrato futuro preservado/recusado, gap de trigger exige
+  reseed. Sem leitura de inventário/histórico original no migrador; sem novas
+  tabelas/PKs/contrato GC. Manifesto da feature alinhado ao schema 63.
+- A barreira existente de schema da reconstrução não foi relaxada: candidata
+  criada no schema 62 é recusada após atualizar para 63, sem afetar a ativa;
+  cancelar/limpar/recriar. Não atualizar `schema_revision` via SQL para pular
+  essa proteção. Migração do protocolo da prova não substitui esse gate.
+- A sugestão anterior de persistir checkpoint JSON/usar COW para esta metadata
+  foi substituída por esse protocolo já durável por chave. O helper de páginas
+  estáveis permanece privado; não é o critério de cutover sob tráfego.
+- Ainda não fecha `wave-report`: pai inteiro/relógios/grupos/arquivos e
+  políticas source/global continuam obrigatórios, sem `_store` genérico no
+  pai assinado. Depois: registro/CLI, consumidores restantes e F5. Sem main,
+  VM/cloud ou automação; objetivo permanece ativo e estimativa ~75%.
+- Rodada de históricos/Batch: **88 aprovados, 2 ignorados/304,81s**,
+  `/tmp/raijin-history-key-validation-final.xml`, ambos os bancos. SQLite
+  ignora apenas planos naturais/row-lock PG, exercitados no PostgreSQL.
+  Após o gate de interesse, complemento final **9 aprovados/85,82s**,
+  `/tmp/raijin-history-key-interest-final.xml`: OFF sem fila órfã, relatório
+  sem Batch, migração e cutover reais/captura posterior/concorrência PG.
+- Migrações/helper estável: **69 aprovados/163,65s**,
+  `/tmp/raijin-history-key-migrations-verified.xml`; migrador final após gate
+  de interesse: **49 aprovados/136,19s**,
+  `/tmp/raijin-history-key-migrations-interest.xml`. Não somar sobreposições.
+- Regressão ampliada geração/frames/limpeza: **236 aprovados/899,28s**,
+  `/tmp/raijin-history-key-lifecycle-regression.xml`, ambos os bancos, terminal
+  verificado. Coleta anterior ao gate de interesse, coberto pelo complemento
+  de nove casos acima. Nenhum teste/processo dessa rodada ficou em execução.
+- Proteção final de prova futura durante gap de trigger, migração V1 e
+  reseed conhecido: **8 aprovados/19,26s**, ambos os bancos,
+  `/tmp/raijin-history-key-future-gap.xml`. Mesmo com trigger ausente, install
+  não muda fase/cursor/contadores de política desconhecida.
+- Barreira de schema e ativa preservada: **2 aprovados/6,10s**,
+  `/tmp/raijin-history-key-schema-fence-verified.xml`, SQLite e PostgreSQL.
+- Resumo periódico comunicado em `145040s`: ~75%, 20–35 horas técnicas +
+  homologação, baixa confiança. Frente atual: histórico durável por chave;
+  faltam pai completo, leitores restantes e F5. Sem decisão material nova.

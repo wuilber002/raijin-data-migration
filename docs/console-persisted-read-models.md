@@ -4439,3 +4439,95 @@ Regressões desta unidade:
 - Prova inicial de notificação transacional/argumentos:
   **3 aprovados/22,50s**, `/tmp/raijin-report-gate-sse.xml`, sobreposta à suíte
   do gate. Não somar rodadas sobrepostas como cobertura distinta.
+
+### Validação durável dos históricos por chave — schema 63
+
+A fase de históricos usada pelo coordenador agora compartilha o validador
+exato já existente em `console_batch_validation` (política V2). Não usa o
+reinício por epoch do helper privado acima, nem cria outra cópia dos dados.
+Uma varredura inicial finita visita a união das chaves dos dois namespaces;
+triggers transacionais enfileiram somente chaves alteradas, inclusive atrás
+do cursor, após EOF e acima do teto inicial. Uma chave igual sai da fila e
+sua prova continua válida até a próxima alteração. Atualizar uma lane não
+reinicia tarefas nem a própria varredura inicial de lanes.
+
+As quatro coleções são comparadas integralmente, com PKs, wave, campos,
+comprimentos das prévias, índice auxiliar e datas tipadas. Erros com aparência
+ISO permanecem literais. A fronteira usa a ordem real `(tenant,kind,id)` e a
+colação do banco, não o maior ID global nem uma ordenação Python. As consultas
+de corpo usam PK e `substr` antes de decodificar. IDs de trabalho mantêm o seek
+por prazo já indexado; cada chamada compara no máximo oito pares de corpos de
+histórico, preservando o limite maior das páginas exclusivamente numéricas.
+Não filtrar famílias antes do LIMIT nesse índice: isso poderia percorrer uma
+fila extensa para encontrar uma família ausente.
+
+Comparação e ack pertencem à mesma transação do Root. Correções concorrentes
+recriam a chave pendente após o ack; rollback preserva trabalho e cursor.
+Mismatches/dados inválidos usam backoff, invalidam READY na transação produtora
+e não carregam mensagem de provedor no diagnóstico. A varredura inicial e as
+chaves pendentes recebem atendimento alternado. O coordenador já avança essa
+fase sob tráfego, antes da barreira final de entrada vazia exigida no cutover.
+
+O protocolo é opcional: intenção Batch ou de frames ativa a conferência
+compartilhada. Um relatório sozinho não exige ativar o produtor Batch. Sem
+qualquer desses produtores e sem prova explicitamente preparada, alterações
+de metadata não criam uma fila sem consumidor. No diagnóstico administrativo,
+`batch_comparison` passa a incluir `family=history`; por compatibilidade,
+`attempt_id` é o ID do registro e `row_key` é o tipo da coleção nesse caso,
+**não** o número de uma tentativa AWS.
+
+A migração 63 acrescenta dois campos de teto com default constante no pequeno
+controle de prova e instala os triggers derivados; não lê nem reescreve
+históricos operacionais. Provas V1 permanecem V1 no startup, indisponíveis para
+aceite: somente o próximo avanço admitido pelo Root captura tetos e as atualiza
+para V2, preservando contadores. Gap de trigger marca RESEED, sem varredura no
+install. Política futura é recusada sem sobrescrever evidência. Nenhuma tabela,
+PK ou cursor de limpeza mudou: contrato de GC V19 preservado. O manifesto da
+feature exige schema 63; isso não publica uma atualização em `main`.
+
+Isso não muda a barreira de schema da reconstrução integral: uma candidata
+criada no schema 62 continua sendo recusada com `REBUILD_INPUT_SCHEMA_CHANGED`
+após atualizar para 63, preservando a geração ativa. Cancele/limpe essa candidata
+e solicite uma nova; não altere `schema_revision` manualmente. A compatibilidade
+V1→V2 da prova só se aplica quando o job também passa por essa barreira, não
+autoriza reaproveitar implicitamente uma candidata de outro schema.
+
+**Limite desta entrega:** fecha a comparação durável da metadata, não a do
+relatório pai completo. Ainda faltam pai corrente/preservado com relógios
+coerentes, todos os grupos/arquivos, políticas source/global e registro público
+da família. Não regravar/redatar snapshot candidato para fabricar igualdade:
+isso quebra o recibo assinado. `wave-report` permanece fora de `READERS`; F4/F5,
+demais leitores e homologação continuam abertos. Automação CSV/PAR não iniciada.
+
+Provas locais desta unidade (não somar execuções sobrepostas):
+
+- Históricos + regressão Batch: **88 aprovados, 2 ignorados/304,81s**,
+  `/tmp/raijin-history-key-validation-final.xml`, SQLite e PostgreSQL. Inclui
+  quatro tipos, fronteira finita sob tráfego, correção fora da prévia, chave
+  movida, tipos desconhecidos, limite de oito pares, rollback, planos PG
+  naturais sobre 15.000 registros e corrida real entre atualização/ack.
+  Ignorados SQLite exigem planos/row-lock PostgreSQL, executados nesse banco.
+- Após acrescentar o gate de interesse ao trigger, complemento final:
+  **9 aprovados/85,82s**, `/tmp/raijin-history-key-interest-final.xml`, ambos os
+  bancos (concorrência específica apenas PG). Produtores OFF não acumulam
+  dívida, relatório sem Batch, migração 62→63, reconstrução/cutover reais e
+  captura após a troca. Não é a prova do pai `wave-report` inteiro.
+- Migrações + helper estável: **69 aprovados/163,65s**,
+  `/tmp/raijin-history-key-migrations-verified.xml`; após o gate de interesse,
+  migrações completas novamente: **49 aprovados/136,19s**,
+  `/tmp/raijin-history-key-migrations-interest.xml`. Manifesto da feature e
+  lista estrita de triggers derivados atualizados; proibição de leituras/
+  escritas operacionais mantida. Não interpretar isso como ensaio em escala.
+- Regressão ampliada de geração/frames/GC: **236 aprovados/899,28s**,
+  `/tmp/raijin-history-key-lifecycle-regression.xml`, ambos os bancos. Coletada
+  antes do gate final de interesse; o complemento de nove casos acima cobre
+  a alteração posterior. Não equivale à regressão integral/escala da ferramenta.
+- Proteção final de checkpoint futuro em gap de trigger, migração V1 e
+  reseed conhecido: **8 aprovados/19,26s**,
+  `/tmp/raijin-history-key-future-gap.xml`, ambos os bancos. Install não altera
+  fase/cursor/contadores de política desconhecida, mesmo com trigger ausente.
+  A família permanece não registrada, sem promoção na VM/liberação de produção.
+- Barreira de candidata incompatível preservando processamento ativo:
+  **2 aprovados/6,10s**, `/tmp/raijin-history-key-schema-fence-verified.xml`,
+  SQLite e PostgreSQL. Não confundir suporte ao protocolo V1 com autorização
+  para reaproveitar uma candidata criada em outro schema.

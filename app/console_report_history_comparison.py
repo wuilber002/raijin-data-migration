@@ -87,17 +87,28 @@ def _page(connection, current, wave, kind, after, limit, deadline):
     result = []
     for row in rows:
         _check(deadline)
-        item = vars(records._decode(kind, row))
-        if (type(item['id']) is not int or not 0 < item['id'] < 2**63
-                or type(item['wave_id']) is not int or item['wave_id'] != wave
-                or row['record_kind'] != (item.get('kind') if kind == 'tasks' else None)):
-            raise rm.ProjectionUnavailable('Identidade/índice do histórico incompatível; geração não aprovada.')
-        for field in DATE_FIELDS:
-            if item.get(field) is not None: item[field] = records.facts.timestamp(item[field]).isoformat()
-        item['order_at'] = records.facts.timestamp(row['order_at']).isoformat()
-        item['record_kind'] = row['record_kind']
+        item = decode_record(kind, row)
+        if item['wave_id'] != wave:
+            raise rm.ProjectionUnavailable('Histórico pertence a outra wave; geração não aprovada.')
         result.append(item)
     return result[:limit], len(rows) > limit
+
+
+def decode_record(kind, row):
+    """Strict typed metadata shared by paged and dirty-key comparisons."""
+    from app import console_read_models as rm
+    if kind not in records.KINDS:
+        raise ValueError('Unknown report history kind')
+    item = vars(records._decode(kind, row))
+    if (type(item['id']) is not int or not 0 < item['id'] < 2**63
+            or type(item['wave_id']) is not int or not 0 < item['wave_id'] < 2**63
+            or row['record_kind'] != (item.get('kind') if kind == 'tasks' else None)):
+        raise rm.ProjectionUnavailable('Identidade/índice do histórico incompatível; geração não aprovada.')
+    for field in DATE_FIELDS:
+        if item.get(field) is not None: item[field] = records.facts.timestamp(item[field]).isoformat()
+    item['order_at'] = records.facts.timestamp(row['order_at']).isoformat()
+    item['record_kind'] = row['record_kind']
+    return item
 
 
 def _hash(previous, items):
