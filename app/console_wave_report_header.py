@@ -28,7 +28,7 @@ def _groups(view, wave_id):
     # Separate PK ranges, not an owner-only scan followed by a Python filter.
     # A wave may have a growing number of attempt:<id> dimensions, none of
     # which belongs in its fixed-size numeric header.
-    for prefix in ('all:', 'meta:tasks:FAILED:'):
+    for prefix in ('all:', 'meta:tasks:FAILED:', 'meta:tasks:READY:', 'meta:tasks:RUNNING:'):
         # Linguistic PostgreSQL collations do not order ':' before ';' the
         # same way SQLite's binary collation does. Bound on the last LETTER
         # instead, then check the fixed reserved prefix inside that PK range.
@@ -76,14 +76,20 @@ def compose(view, wave_id, at):
     groups = _groups(view, wave_id)
     totals = defaultdict(int)
     by_state = defaultdict(int)
-    failed_tasks = 0
+    failed_tasks = pending_tasks = pending_restore_tasks = 0
     for dimension, metrics in groups.items():
         if dimension.startswith('all:') and metrics.get('objects'):
             by_state[dimension.split(':', 2)[1]] += metrics['objects']
             for field, value in metrics.items():
                 totals[field] += value
-        elif dimension.startswith('meta:tasks:FAILED:'):
-            failed_tasks += metrics.get('objects', 0)
+        elif dimension.startswith('meta:tasks:'):
+            _, _, state, kind = dimension.split(':', 3)
+            if state == 'FAILED':
+                failed_tasks += metrics['objects']
+            elif state in {'READY', 'RUNNING'}:
+                pending_tasks += metrics['objects']
+                if kind in {'SUBMIT_BATCH_RESTORE', 'POLL_RESTORE'}:
+                    pending_restore_tasks += metrics['objects']
     if (sum(by_state.values()) != values['objects'] or totals['bytes'] != values['bytes']):
         raise rm.ProjectionUnavailable('Cabeçalho do relatório aguarda a mesma revisão dos contadores.')
     edge = lambda field, last=False: facts.edge(view.connection, view.tenant,
@@ -117,4 +123,5 @@ def compose(view, wave_id, at):
             completion_report_get_requests=attempts['completion_report_get_requests']),
         lane_statistics=dict(segments=segments['objects'], bytes_transferred=segments['bytes_transferred'],
             dispatch_batches=batches['objects']),
+        pending_tasks=pending_tasks, pending_restore_tasks=pending_restore_tasks,
         quantitative_generation=quantitative['generation'], quantitative_version=quantitative['version'])

@@ -774,6 +774,23 @@ por faixa e 16 KiB por pacote; excesso é indisponibilidade explícita, nunca so
 parcial. O futuro driver do relatório não deve usar essa proteção como licença
 para esconder históricos ou promover uma composição incompleta.
 
+Além de `all:`/tarefas FAILED, o cabeçalho privado lê duas faixas limitadas para
+READY e RUNNING. Compõe dois contadores: qualquer tarefa pendente da wave e
+apenas SUBMIT_BATCH_RESTORE/POLL_RESTORE pendentes. A indicação
+`can_retry_evidence` preserva os predicados distintos do contrato legado:
+diagnóstico comum bloqueia diante de qualquer tarefa pendente; reaprovação
+considera apenas as duas tarefas de restore. Não enumera o histórico nem
+consulta a tabela `tasks` durante a composição para responder essas perguntas.
+Uma alteração só muda o indicador depois de aplicada pelo Root, mantendo a
+mesma revisão dos demais contadores. Isso não é autorização de execução:
+comandos operacionais continuam validando o estado real antes de agir.
+Matriz de diagnóstico/reaprovação, tipos/estados pendentes e isolamento por wave:
+**22 aprovados/572,98s**, `/tmp/raijin-report-pending-task-hints.xml`, incluindo
+EXPLAIN real das quatro faixas no PostgreSQL com 10000 dimensões de tentativas
+que não pertencem ao cabeçalho; sem forçar plano nem enumerá-las. Prova de
+avanço somente após consumo pelo Root: **2 aprovados/72,42s**,
+`/tmp/raijin-report-hint-applied-revision.xml`. Não é aceite do leitor completo.
+
 A amostra fixa existente de até mil falhas usa o índice derivado por wave/estado
 e detalhes por PK em lotes de no máximo 512. Preserva ordem descendente de ID,
 agrupamento e até cinco referências por motivo; não copia texto de provedor para

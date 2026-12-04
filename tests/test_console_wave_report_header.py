@@ -165,6 +165,64 @@ def test_restore_reapproval_header_keeps_operational_diagnosis_and_counts(prepar
     assert actual['restore_diagnosis']['reasons'][0]['code'] == 'RESTORE_REAPPROVAL_REQUIRED'
 
 
+@pytest.mark.parametrize('reapproval', [False, True])
+@pytest.mark.parametrize('kind,state', [('TRANSFER_CONTINUOUS', 'READY'), ('POLL_RESTORE', 'READY'),
+    ('SUBMIT_BATCH_RESTORE', 'RUNNING'), ('POLL_RESTORE', 'SUCCEEDED'), (None, None)])
+def test_restore_retry_hint_uses_only_applied_pending_tasks_and_keeps_legacy_predicates(prepared, reapproval, kind, state):
+    with Session(prepared) as session:
+        wave = session.get(main.Wave, 1)
+        wave.batch_job_id = 'existing-batch'
+        wave.restore_reapproval_required = reapproval
+        wave.restore_reapproval_reason = 'Expired temporary copy' if reapproval else None
+        session.get(main.RestoreAttempt, 2).failure_summary = 'Completion evidence not imported'
+        # Keep the pre-existing poll FAILED and complete the ordinary task;
+        # the explicit matrix below is the only pending work in this wave.
+        session.get(main.Task, 91).state = 'SUCCEEDED'
+        session.get(main.TransferQueueItem, 1).state = 'REAPPROVAL_REQUIRED'
+        if kind:
+            session.add(main.Task(id=500, wave_id=1, kind=kind, state=state))
+        # Pending work in another wave cannot disable this wave's hint.
+        session.add(main.Task(id=501, wave_id=2, kind='POLL_RESTORE', state='READY'))
+        session.commit()
+    settle(prepared)
+    with Session(prepared) as session:
+        expected = main.wave_report(1, session)
+    queries = []
+    with prepared.begin() as connection:
+        def record(_c, _cu, sql, *_a):
+            queries.append(' '.join(sql.lower().split()))
+        event.listen(connection, 'before_cursor_execute', record)
+        try:
+            with panels.building(connection, rm.state(connection)['tenant_id']) as view:
+                actual = main.wave_report(1, view.session)
+        finally:
+            event.remove(connection, 'before_cursor_execute', record)
+    assert actual.pop('object_sample')['total'] == expected['objects']
+    assert normalized(actual) == normalized(expected)
+    blocking = state in {'READY', 'RUNNING'} and (not reapproval or kind in {'POLL_RESTORE', 'SUBMIT_BATCH_RESTORE'})
+    assert actual['restore_diagnosis']['can_retry_evidence'] is (not blocking)
+    assert not any(re.search(r'\b(?:from|join)\s+tasks\b', sql) for sql in queries)
+
+
+def test_retry_hint_advances_only_after_root_applies_pending_task_change(prepared):
+    with Session(prepared) as session:
+        wave = session.get(main.Wave, 1)
+        wave.batch_job_id, wave.restore_reapproval_required = 'existing-batch', True
+        session.get(main.TransferQueueItem, 1).state = 'REAPPROVAL_REQUIRED'
+        session.add(main.Task(id=500, wave_id=1, kind='POLL_RESTORE', state='SUCCEEDED'))
+        session.commit()
+    settle(prepared)
+    def hint():
+        with prepared.begin() as connection, panels.building(connection, rm.state(connection)['tenant_id']) as view:
+            return main.wave_report(1, view.session)['restore_diagnosis']['can_retry_evidence']
+    assert hint() is True
+    with prepared.begin() as connection:
+        connection.execute(update(main.Task).where(main.Task.id == 500).values(state='READY'))
+    assert hint() is True  # No synchronous live-history query to refresh it.
+    settle(prepared)
+    assert hint() is False
+
+
 def test_header_seeks_numeric_ranges_without_materializing_attempt_dimensions_or_caches(prepared, monkeypatch):
     with prepared.begin() as connection:
         tenant = rm.state(connection)['tenant_id']
@@ -185,7 +243,7 @@ def test_header_seeks_numeric_ranges_without_materializing_attempt_dimensions_or
         finally:
             event.remove(connection, 'before_cursor_execute', capture)
         assert ('wave', 1) not in view.cache
-        assert len(queries) == 2
+        assert len(queries) == 4
         if connection.dialect.name == 'postgresql':
             def nodes(plan):
                 return [plan]+[child for part in plan.get('Plans', []) for child in nodes(part)]

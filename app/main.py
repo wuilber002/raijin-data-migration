@@ -18177,11 +18177,13 @@ def _calculate_wave_report(wave_id: int, session: Session) -> dict:
             "pending_evidence": 0,
         }
     if restore_diagnosis is not None:
+        # A persisted report's hint belongs to its applied counters, not a
+        # second live task-history query. Restore commands still revalidate.
         restore_diagnosis["can_retry_evidence"] = bool(
             wave.batch_job_id and latest_attempt and not latest_attempt.report_manifest_key
-            and not session.scalar(select(Task.id).where(
+            and not (header['pending_tasks'] if header is not None else session.scalar(select(Task.id).where(
                 Task.wave_id == wave.id, Task.state.in_([TaskState.READY, TaskState.RUNNING])
-            ))
+            )))
         )
     # A completed restore can still become unavailable before the copy worker
     # consumes it (for example after its temporary restore window expires).
@@ -18220,11 +18222,11 @@ def _calculate_wave_report(wave_id: int, session: Session) -> dict:
             "can_retry_evidence": bool(
                 wave.batch_job_id
                 and reapproval_count
-                and not session.scalar(select(Task.id).where(
+                and not (header['pending_restore_tasks'] if header is not None else session.scalar(select(Task.id).where(
                     Task.wave_id == wave.id,
                     Task.kind.in_(["SUBMIT_BATCH_RESTORE", "POLL_RESTORE"]),
                     Task.state.in_([TaskState.READY, TaskState.RUNNING]),
-                ))
+                )))
             ),
         }
     from app.console_wave_report_details import failed_queue_sample, transfer_failure_groups

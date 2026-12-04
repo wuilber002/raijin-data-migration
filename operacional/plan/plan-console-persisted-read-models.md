@@ -3428,3 +3428,26 @@ com a automação CSV/PAR do segundo plano, que continua aguardando o gate F5.
   **20–35 horas técnicas + homologação**. A validação e integração completas
   dos relatórios exigem mais trabalho que a previsão anterior. Não pronto
   para atualização de produção.
+
+### Continuação F4 — indicação de nova tentativa sem consultar tarefas vivas
+
+- O cabeçalho privado passa a ler faixas reservadas READY/RUNNING, com o mesmo
+  limite por faixa/pacote e erro explícito de corrupção/excesso. Produz os
+  contadores de tarefas pendentes e de restore pendente na própria wave.
+- O relatório corrente usa esses números em `can_retry_evidence`, eliminando
+  duas consultas diretas ao histórico de tarefas. Preserva a distinção legada:
+  diagnóstico comum considera qualquer tarefa pendente; reaprovação considera
+  só SUBMIT_BATCH_RESTORE/POLL_RESTORE. Tarefa de outra wave não interfere.
+  Não altera validação de comandos, política de restore ou processamento.
+- Prova de revisão aplicada: mudança pendente não altera o indicador até o
+  Root consumi-la; depois ele avança sem consulta síncrona ao histórico.
+  **2 aprovados/72,42s**, `/tmp/raijin-report-hint-applied-revision.xml`.
+- Matriz de tipos/estados e ambos os diagnósticos comparada com o DTO legado
+  completo, mais seeks das quatro faixas: **22 aprovados/572,98s**,
+  `/tmp/raijin-report-pending-task-hints.xml`. EXPLAIN PostgreSQL real com
+  10000 dimensões de tentativas não usadas, sem forçar plano; nenhuma consulta
+  de tarefas vivas na composição. Testes locais dos dois bancos; não é F5.
+- Não registra/promove a família pública. Próximos requisitos do relatório
+  corrente incluem comparação integral/publicação e verificação dos limites
+  dos campos textuais da wave/amostra de falhas; não assumir que LIMIT de IDs
+  limita o tamanho de Texts. F4/F5 e automação permanecem no estado anterior.
