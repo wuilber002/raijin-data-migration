@@ -49,6 +49,7 @@ from app import console_cost_publications as cost_publications
 from app import console_cost_parent_builds as cost_parent_builds
 from app import console_cost_frames as cost_frames
 from app import cost_wave_metadata
+from app import console_completion_inputs as completion_inputs
 from app import console_cost_wave_frames as cost_wave_frames
 from app import console_cost_parent_state as cost_parents
 from app import console_cost_parent_driver as cost_parent_driver
@@ -634,6 +635,7 @@ def _encode_payload(entity_type, row):
     result.update(report_statistics.encode(entity_type, row))
     result.update(report_timeline.encode(entity_type, row))
     result.update(report_records.encode(entity_type, row))
+    result.update(completion_inputs.encode(entity_type, row))
     result["detail_version"] = object_statistics.DETAIL_VERSION
     if entity_type in {"objects", "tasks", "events", "transfer_queue_items"}:
         result["queue_version"] = queue_index.VERSION
@@ -787,6 +789,9 @@ def _payloads(connection, work):
                 columns += "".join("," + name for name in ("failure_count", "lease_expires_at") if name in available)
             if kind == "events" and "message" in available:
                 columns += f",substr(message,1,{event_statistics.CATEGORY_PREFIX_LENGTH}) AS message"
+        if kind in completion_inputs.FIELDS:
+            selected = set(columns.split(','))
+            columns += ''.join(','+field for field in completion_inputs.columns(kind, available, selected))
         query = text(f"SELECT {columns} FROM {kind} WHERE {pk} IN :ids").bindparams(bindparam("ids", expanding=True))
         for row in connection.execute(query, {"ids": identities}).mappings():
             result[(kind, row[pk])] = _encode_payload(kind, row)

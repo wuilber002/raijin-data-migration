@@ -5053,3 +5053,65 @@ aprovados acima cobre esses ajustes. Reconexão PostgreSQL entre páginas e
 asserção dos três índices da migração no estado final: **4 aprovados/31,06s**,
 `/tmp/raijin-completion-frames-reconnect-migration.xml`. Coletas sobrepostas,
 não somar; nenhum desses testes é aceite F5 ou validação da estatística completa.
+
+### Insumos exatos da conclusão da source — captura privada, sem novo DDL
+
+`console_completion_inputs` acrescenta um pacote v1 à ledger ordinária para
+objetos, fila, waves, source, configuração global, medições independentes e
+decisões de despacho. A captura acontece nos mesmos SELECTs de IDs conhecidos
+e na mesma transação Root; não instala outro leitor, agenda replay, promove
+projeção ou cria trabalho no startup/GET. O schema permanece 68.
+
+- Pedido/disponibilidade de restore são preservados independentemente e com
+  microssegundos UTC. Os aliases históricos r/q continuam em segundos e os
+  fatos de restore continuam condicionando disponibilidade à presença de
+  pedido: não mudar esses outros contratos para atender ao relatório final.
+- Vínculos fila→objeto e segmento→wave, tempo observado terminal da wave,
+  duração do objeto, tentativas, medições e atributos numéricos de autoscaling
+  ficam disponíveis como insumos tipados. Preservados decisões source-only,
+  bytes inteiros grandes, NULL, zero e limite global zero.
+- Estimativa da source é integral dentro do contrato público conhecido, com
+  limite SQL de 65.536 caracteres antes do driver e validação estrutural.
+  Campos desconhecidos/futuros, tipo inválido ou texto maior invalidam só esse
+  pacote; nunca viram prévia silenciosa, configuração atual ou zero. Não são
+  serializadas configurações PAR, endpoints, erros ou credenciais da source.
+- Dois flags numéricos classificam os motivos completos do despacho em SQL,
+  inclusive termos além da prévia de 2.048 caracteres e a expressão
+  “marginal gain” formada entre campos. Não baixar os Texts completos para
+  classificá-los. Isso ainda não congela os textos da curva de autoscaling.
+- Protocolo ausente/futuro exige preparo administrativo explícito futuro;
+  pacote v1 inválido é conhecido inválido, não um replay infinito. Esta
+  captura nova não certifica cobertura de versões antigas da ledger.
+
+`console_completion_resolve` liga uma página de até 1.000 segmentos aos
+pacotes já congelados de fila/objeto/wave, sem SQL. Preserva INNER JOIN da fila
+e wave, OUTER JOIN do objeto e vínculos históricos entre owners diferentes.
+Chave não carregada é trabalho pendente, não evidência de ausência. Fim aberto
+ou invertido usa primeiro duração positiva do objeto e depois o terminal da
+wave. Segmentos sem payload também participam da duração; não aplicar a seleção
+last-positive da série de throughput a esse relatório. Classificador privado
+preserva precedência worker→throttle/retry→capacidade→dispatch e a semântica
+histórica de host factor zero (`or 1`).
+
+Validação local já encerrada dos insumos: **58 aprovados/74,62s**,
+`.worktrees/test-env/completion-inputs-final.xml`. Comparação inicial do
+resolvedor com relatório original e casos adversos: **22 aprovados/8,07s**,
+`.worktrees/test-env/completion-resolve-initial.xml`, antes do último caso de
+wave NULL. Coleta conjunta final encerrada: **159 aprovados/94,43s**,
+`.worktrees/test-env/completion-context-contract-final.xml`, incluindo insumos,
+resolvedor com wave NULL e união de janelas. As coletas se sobrepõem; não somar.
+Regressão ampla do Root e coleta integral de GC V21 ainda em execução.
+
+Após reinício do ambiente local, os XMLs antigos em `/tmp` deixaram de existir.
+Os resultados terminais históricos acima continuam registros da execução,
+não links para arquivos atualmente disponíveis. Reexecutados frames/recibos:
+**41 aprovados, 1 ignorado/25,62s**, agora em
+`.worktrees/test-env/completion-frames-restarted.xml` (skip da variante SQLite
+para EXPLAIN PostgreSQL). Nenhuma VM foi acessada para essa recuperação local.
+
+**Ainda não entregue:** congelamento durável desses contextos no mesmo ponto
+do frame numérico; cobertura/replay limitado das versões antigas; agregação
+independente por wave; estatística/ociosidade/série/DTO completos; textos
+históricos integrais da curva; prova de geração, leitor/UX e F5. Teste de join
+contra uma fixture estática não prova a cerca de concorrência desse futuro
+contexto. Não misturar esses insumos com contexto lido posteriormente ao frame.

@@ -4329,3 +4329,36 @@ Próxima integração obrigatória, sem atalhos no cutover:
   finais da migração: **4 aprovados/31,06s**,
   `/tmp/raijin-completion-frames-reconnect-migration.xml`. Não somar coletas
   sobrepostas; sem validação ainda da estatística completa nem aceite F5.
+
+### Continuação F4 — contexto temporal exato e joins do relatório final
+
+- Root passa a capturar insumos privados tipados de objeto/fila/wave/source,
+  configuração, medições e decisões. Preservados microssegundos e extrema
+  independente de disponibilidade, sem alterar r/q ou o contrato condicionado
+  dos fatos existentes. Limite zero/NULL, bytes grandes e decisões sem wave
+  permanecem distintos; dados inválidos/futuros não são publicados como zero.
+- Estimativa pública completa tem orçamento SQL/estrutural e contrato fechado;
+  nenhuma configuração de PAR/endpoint/credencial é copiada. Flags de motivo
+  usam o texto completo no SQL, sem baixar um Text arbitrário ou classificar
+  somente sua prévia. Textos integrais da curva ainda precisam de tratamento.
+- Resolução de dependências em páginas mantém INNER/OUTER JOINs originais,
+  contexto ausente versus ainda não carregado, fallback de segmentos abertos,
+  reservas de zero bytes e precedência original dos motivos de ociosidade.
+  Comparada à rotina original sem alterá-la. Ainda é consumidor privado de
+  insumos: não certifica que contextos vindos de momentos diferentes são iguais.
+- Sem novo DDL, schema 68, sem replay/ativação por GET/startup. A cobertura
+  temporal anterior não certifica os novos pacotes: preparar sua cobertura e
+  congelá-los no mesmo ponto do frame continua tarefa obrigatória antes de
+  expor o relatório. Não trocar o GET para uma implementação parcial.
+- Insumos: **58 aprovados/74,62s**; resolvedor inicial: **22 aprovados/8,07s**
+  (antes do caso final de wave NULL). XMLs persistentes, limites e regressões
+  em andamento no desenho técnico. Frames/recibos reexecutados após reinício
+  local: **41 aprovados, 1 ignorado/25,62s**. Os antigos XMLs em `/tmp` foram
+  perdidos nesse reinício; seus resultados anteriores são registros históricos.
+- Correção visual `e92b24f` da main incorporada à feature. Nenhum read model
+  foi enviado à main, nenhuma VM/cloud acessada e automação CSV não iniciada.
+  Permanecem escopo integral, gates e autorização operacional anteriores.
+- Rodada conjunta final: **159 aprovados/94,43s**,
+  `.worktrees/test-env/completion-context-contract-final.xml`, incluindo insumos,
+  resolvedor com wave NULL e união de janelas. Sobrepõe as coletas acima;
+  regressão ampla do Root e coleta integral de GC V21 ainda em execução.
