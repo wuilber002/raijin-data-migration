@@ -9,13 +9,25 @@ import pytest
 pytestmark = pytest.mark.skipif(os.getenv("RAIJIN_TEST_BROWSER") != "1", reason="Opt-in Chromium tests")
 
 
+def production_styles(shell):
+    """Preserve stylesheet order, including the global label column layout."""
+    parts = []
+    for match in re.finditer(r'<style[^>]*>(.*?)</style>|<link\b[^>]*rel="stylesheet"[^>]*>', shell, re.S):
+        if match.group(1) is not None:
+            parts.append(match.group(1))
+        else:
+            href = re.search(r'href="([^"]+)"', match.group()).group(1)
+            parts.append(Path('app' + href.split('?', 1)[0]).read_text())
+    return '\n'.join(parts)
+
+
 def test_menu_selection_confirmation_and_stale_retry(tmp_path):
     playwright = pytest.importorskip("playwright.sync_api")
     shell = Path("app/static/index.html").read_text()
     controls = shell[shell.index("function waveActionButtons("):shell.index("function renderWaveHeads(")]
     normalizer = shell[shell.index("  function normalizeWaveActions(){"):shell.index("  document.addEventListener('click',event=>{for(const menu")]
     modal = shell[shell.index('<div id="copy-retry-modal"'):shell.index('<script src="/static/copy-retry.js"')]
-    styles = ''.join(re.findall(r'<style[^>]*>(.*?)</style>', shell, re.S))
+    styles = production_styles(shell)
     source = Path("app/static/copy-retry.js").read_text()
     with playwright.sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -60,15 +72,19 @@ def test_menu_selection_confirmation_and_stale_retry(tmp_path):
                 content=label.parentElement.getBoundingClientRect();
               return {left:box.left,inputLeft:input.left,inputRight:input.right,textLeft:text.left,
                 textRight:text.right,right:box.right,top:box.top,tableBottom:table.bottom,contentLeft:content.left,
-                textAlign:getComputedStyle(label).textAlign};
+                inputTop:input.top,textTop:text.top,inputBottom:input.bottom,
+                direction:getComputedStyle(label).flexDirection,textAlign:getComputedStyle(label).textAlign};
             }''')
+            page.screenshot(path=str(tmp_path/f'copy-retry-confirmation-{width}.png'))
             assert layout['top'] > layout['tableBottom']
             assert abs(layout['left']-layout['contentLeft']) <= 1
             assert abs(layout['inputLeft']-layout['left']) <= 1
             assert layout['textLeft'] >= layout['inputRight']+6
+            assert layout['direction'] == 'row'
+            assert layout['textTop'] < layout['inputBottom']
+            assert abs(layout['textTop']-layout['inputTop']) <= 6
             assert layout['textRight'] <= layout['right']+1
             assert layout['textAlign'] == 'left'
-            page.screenshot(path=str(tmp_path/f'copy-retry-confirmation-{width}.png'))
         page.set_viewport_size({"width":1200, "height":900})
         page.screenshot(path=str(tmp_path/'copy-retry-confirmation.png'))
         submit.click()
@@ -94,12 +110,13 @@ def test_copy_retry_json_over_fetch_with_real_api_helper():
     helper = shell[shell.index("function apiErrorMessage("):shell.index("const consolePresenceStorageKey=")]
     modal = shell[shell.index('<div id="copy-retry-modal"'):shell.index('<script src="/static/copy-retry.js"')]
     source = Path("app/static/copy-retry.js").read_text()
+    styles = production_styles(shell)
     posts = []
 
     def respond(route):
         request = route.request
         if request.url == "http://raijin.test/":
-            route.fulfill(content_type="text/html", body=f"<html><body>{modal}</body></html>")
+            route.fulfill(content_type="text/html", body=f"<html><head><style>{styles}</style></head><body>{modal}</body></html>")
         elif request.method == "GET" and "/copy-retry-preview?" in request.url:
             route.fulfill(json={"page_size":100, "items":[
                 {"queue_item_id":611237, "object_id":133624, "size_bytes":722,
