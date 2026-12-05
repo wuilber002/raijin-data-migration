@@ -7076,3 +7076,48 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   são variantes SQLite de concorrência exercitadas no PostgreSQL. Ensaios de
   EOF/ponto usam produtor sintético, não certificação de dados reais do Raijin.
   Rodadas anteriores/limites detalhados no runbook; sem fechamento F4/F5.
+
+### Continuação F4 — primeiro insumo nativo para jobs de exportação
+
+- Iniciada ligação do núcleo à publicação real `ui/source-report` do Root:
+  cópia atômica corpo/cabeçalho, frame por job, normalização/indexação retomável,
+  cadeias/EOF/cobertura/proprietário e guardas de imutabilidade. Novo schema96
+  instala somente estruturas vazias; não inscreve worker nem copia dados.
+  Histórico1..95 e contrato de GC42 permanecem preservados, sem remapeamento.
+- Adapter privado do relatório consolidado preserva16 colunas, datas UTC,
+  CRLF/QUOTE_MINIMAL, ordem, NULL e precisão inteira. Cursor final da intenção
+  governa replay, mesmo com orçamento maior na unidade seguinte. Nenhum CSV
+  público foi redirecionado; Root/VM/main continuam sem essa ativação.
+- O normalizador temporário admite8MiB por frame e16MiB lógicos por unidade,
+  cobrando releituras/escritas. Não é prova de escala nem solução final para
+  inventários/Textos grandes ou relatórios acima do teto. Escopo integral dos
+  seis exports permanece: source/projeto, relatório, manifesto, tarefas/eventos.
+- Resultados intermediários/contrato no runbook. Há testes nativos SQLite/PG
+  e teste de caminho domínio→produtor real do Root→arquivo. Migração/rodada
+  ampliada em execução, sem declarar aprovação antes de observar término.
+  Faltam quota/espaço, integração com lane/orçamento/manutenção, demais
+  produtores, retenção/download leases, mount, autorização/API e UX. F4/F5
+  seguem abertos; não iniciar automação executiva/PAR nem atualizar VM.
+- Informe de90min entregue na referência248371s da tarefa:88–90% estimados,
+  14–26h técnicas + homologação, confiança baixa. Próximo informe a partir
+  de253771s; estimativa não é prontidão ou aceite de atualização.
+- Rodada ampliada nativa/migrações:69 aprovados/137,83s. Regressão com main21
+  congelada→96, core/store/encoder e baseline:321 aprovados/2 skips/244,64s
+  antes do ajuste final de ordem lock→estado do Root. Teste desse ajuste:
+  2 aprovados/65 desmarcados/2,92s. Regressão única do código endurecido está
+  em andamento; não converter os resultados anteriores em aprovação presumida
+  dela. Hashes das duas fixtures congeladas main21 permanecem inalterados.
+- Limite adicional explícito: o builder genérico de source-report ainda monta
+  o array completo de waves e também precisa ser migrado. O adapter não prova
+  orçamento desse produtor nem escala da família toda. Prova de domínio real
+  é SQLite; PG cobre publicação/captura/índices/arquivo nativos. Nenhuma delas
+  substitui carga representativa ou aceite na VM.
+- Regressão após fence lock→estado terminou:323 aprovados/2 skips/245,72s,
+  `prm-export-native-schema96-locked-final.xml`. Último ajuste limita SHA256
+  antes do driver no SQLite; suíte nativa inteira repetida no código final:
+  69 aprovados/65,99s, `prm-export-native-final-driver-bounds.xml`.
+- Auditoria de identidades substituiu os67 nativos anteriores pelos69 finais:
+  327 casos exigidos,325 com aprovação observada/2 skips SQLite, sem ausências.
+  Cobertura composta explícita, não soma de rodadas sobrepostas nem regressão
+  global do repositório. Artefatos/limites no runbook. Compilação/diff conferidos;
+  checkpoint pronto para commit exclusivamente na feature, sem fechar F4/F5.

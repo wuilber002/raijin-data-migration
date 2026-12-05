@@ -8258,3 +8258,99 @@ Evidências locais:
   na rodada anterior. As rodadas intermediárias do núcleo e contratos foram
   preservadas em `.worktrees/test-env/`, sem somar aprovações sobrepostas nem
   transformar esse conjunto numa homologação do plano inteiro.
+
+### Primeiro insumo/adapter nativo de exportação (schema96; ainda sem endpoint)
+
+`console_export_inputs` liga o núcleo a uma publicação real `ui/source-report`.
+`console_export_source_report` produz as partes do CSV consolidado a partir
+desse insumo. Isso NÃO é a automação do executivo nem completa F4: inventários
+de source/projeto, manifesto, tarefas e eventos ainda precisam dos seus
+produtores completos; os seis endpoints legados não foram redirecionados.
+
+Contrato privado implementado:
+
+- Um frame por job, com dono lógico separado do namespace/geração/versão do
+  Root. Captura exige unidade paga da transação atual, lease válido, Root
+  SHADOW completo/captura ativa, lock e guardas íntegros. Não lê domínio nem
+  executa o serializer legado. Um INSERT..SELECT copia corpo, versão e data
+  de uma única publicação. Probe de tamanho é metadata-only; o INSERT repete
+  a condição de admissão contra corrida entre statements. Retentar um job
+  nunca substitui seus dados por publicação mais recente.
+- O frame é independente do namespace depois da cópia; alteração/remoção da
+  publicação e reconstrução do Root não mudam os bytes que serão exportados.
+  `sampled_at` mantém a data da publicação, não a data do pedido/processamento.
+- Normalização temporária admite até8MiB de corpo e16MiB lógicos por unidade,
+  cobrando a releitura integral admitida a CADA unidade e as escritas. Não há
+  json.loads do array/corpo crescente, nem substr com offset crescente sobre
+  o TOAST. Fragmentos de8192 caracteres são persistidos antes de descartar o
+  corpo temporário. Esse normalizador é limitado/temporário para o primeiro
+  adapter: não prova desempenho de inventários/Textos grandes nem atendimento
+  final a relatórios acima do teto. Não truncar nem fazer fallback ao ultrapassar
+  admissão; completar o produtor escalável antes de trocar esses endpoints.
+  O builder genérico atual de `ui/source-report` também monta a lista completa
+  de waves: esta cópia congelada não torna esse builder paginado/orçado. Essa
+  migração permanece necessária; não certificar a família inteira pela prova
+  de captura/serialização do adapter.
+- Indexação JSON reiniciável usa um fragmento fixo, checkpoint limitado e
+  orçamento de nós/bytes/deadline. Verifica cadeia, bytes, cobertura dos nós,
+  raiz, source proprietária, array de waves e EOF físico, inclusive whitespace
+  após fechamento da raiz. Chaves JSON duplicadas falham por unique constraint;
+  campo ausente/JSON truncado não vira zero. Guarda desabilitada falha fechada.
+- Frames selados e todos os fragmentos/nós são imutáveis no banco. Schema96
+  instala apenas tabelas/índices/guardas vazios; não cria pedidos/arquivos,
+  captura publicações, inscreve lane ou muda flags. Protocolos futuros existentes
+  são preservados. As tabelas pertencem à retenção dos jobs (a implementar),
+  não ao GC42 de namespaces. RETIRING é reservado, sem coleta automática.
+- O adapter faz apenas seeks de nós/escalares tipados e fragmentos fixos;
+  cache de no máximo4 fragmentos. Preserva16 colunas, ordenação por wave.id,
+  QUOTE_MINIMAL, CRLF, Unicode/quotes/newlines, NULL, inteiros exatos (inclusive
+  SUM(bigint) acima de64bits) e datas UTC com a grafia do serializer atual.
+- Plano/commit são unidades externas distintas. Replay usa o cursor final
+  já planejado, não o orçamento novo: unidade maior não acrescenta linhas à
+  mesma parte. Rollback após fsync reproduz a intenção original sem duplicar.
+  EOF exige header emitido e todas as waves; fonte sem waves gera só o header.
+
+Não há ativação implícita, config de armazenamento em runtime, GET que prepara
+arquivo ou acesso AWS/OCI. O adapter é interno: pedido/status/download ainda
+precisam de RBAC, quota/espaço agregados, lane justa sob orçamento/manutenção do
+Root, renovação de lease, download leases, retenção física e UX. Não apresentar
+esta etapa como feature utilizável/publicada em main ou aceite operacional.
+
+Ensaios intermediários preservados: SQLite inicial27 aprovados/7,85s;
+SQLite/PG inicial2 falhas/2 aprovados/3,93s por `rowcount` indeterminado no
+INSERT..SELECT do psycopg, corrigido com RETURNING da identidade exata;
+rodada seguinte54 aprovados/43,59s. Ampliação60 aprovados/1 falha/59,18s
+encontrou erro apenas na coleta assíncrona do corpo esperado do teste real;
+corrigido o helper para materializar a compreensão async. Rodada final e
+upgrade main21→96 ainda não presumidos aprovados a partir dessas rodadas.
+
+Complementos observados: `prm-native-source-report-and-schema96.xml`,69
+aprovados/137,83s, incluindo o caminho real e migrações95/96;
+`prm-export-native-schema96-sealed-final.xml`,321 aprovados/2 skips/244,64s,
+regressão ampliada com main21 congelada→96, core/store/encoder e baseline.
+Essa última antecede o endurecimento da ordem lock→estado do Root. O teste
+da fronteira de mudança de política passou nas duas bases (2 aprovados/
+65 desmarcados/2,92s, `prm-native-source-report-lock-order.xml`); a execução
+única com o endurecimento ainda está em andamento. Os skips são variantes
+SQLite de concorrência exercitadas no PostgreSQL, não gates ignorados de VM.
+O ensaio domínio→Root→arquivo usa SQLite; as variantes PostgreSQL exercitam a
+publicação real de `rm._store`, captura, índices e artefato, não o mesmo setup
+completo de domínio. Isso não equivale a homologação na VM nem ensaio de escala.
+
+Validação observada do checkpoint96:
+
+- `prm-export-native-schema96-locked-final.xml`:323 aprovados/2 skips/245,72s
+  em execução única após o fence lock→estado. Inclui migrações95/96,
+  preservação integral da main21 congelada, baseline/manifest e guarda v50.
+- Último endurecimento adicional limita também o SHA256 do fragmento com
+  substr em SQL (VARCHAR não limita SQLite). O corpo já era limitado.
+  `prm-export-native-final-driver-bounds.xml`:69 aprovados/65,99s, repetindo
+  TODA a suíte nativa no código final, inclusive os2 novos casos de checksum
+  corrompido. Não somar69 aos323 como se fossem testes diferentes.
+- Auditoria por identidade dos casos: substituídos os67 casos nativos da
+  execução maior pelos69 finais;327 casos no conjunto exigido,325 aprovações
+  observadas/2 skips, sem ausências/falhas. Evidência COMPOSTA, não nova execução
+  única de327 casos nem regressão de todo o repositório. Os demais caminhos
+  não foram alterados pelo último substr. XMLs retidos em `.worktrees/test-env/`.
+- Compilação/diff e hashes main21 conferidos. Nenhuma ativação/publicação em
+  main/VM, migração de endpoint ou aceite F4/F5 decorre desses resultados.

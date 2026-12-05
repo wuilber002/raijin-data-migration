@@ -56,6 +56,7 @@ from app import console_cost_parent_driver as cost_parent_driver
 from app import console_report_statistics as report_statistics
 from app import console_report_vectors as report_vectors
 from app import console_export_jobs as export_jobs
+from app import console_export_inputs as export_inputs
 from app import console_batch_results as batch_results
 from app import console_batch_recovery as batch_recovery
 from app import console_batch_reasons as batch_reasons
@@ -226,7 +227,8 @@ def register_tables(target):
     for table in cost_publications.metadata.sorted_tables:
         table.to_metadata(target)
     for owner in (cost_parent_builds.metadata, cost_frames.metadata, cost_wave_frames.metadata,
-            cost_parents.metadata, cost_parents.comparison_metadata, report_vectors.metadata, export_jobs.metadata):
+            cost_parents.metadata, cost_parents.comparison_metadata, report_vectors.metadata, export_jobs.metadata,
+            export_inputs.metadata):
         for table in owner.sorted_tables:
             table.to_metadata(target)
 
@@ -337,6 +339,7 @@ def install(connection, *, entities=None):
     failure_groups.metadata.create_all(connection)
     wave_report_frames.metadata.create_all(connection)
     archive_index.metadata.create_all(connection)
+    export_inputs.install(connection)
     from app import console_report_validation_tracking
     console_report_validation_tracking.install(connection)
     from app import console_source_generation
