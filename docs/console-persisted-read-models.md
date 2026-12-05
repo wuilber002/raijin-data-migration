@@ -6506,3 +6506,59 @@ alterações ainda não aplicadas e relações estrangeiras, inclusive transaç�
 REPEATABLE READ iniciadas antes da inscrição do interesse; uma consulta a
 interesses recém-criados dentro do snapshot antigo não comprova essa cobertura.
 Não substituir isso por teto de IDs ou exigir inbox global ocioso.
+
+### Classificação independente do idle original
+
+`console_source_reference_idle` acrescenta unidades pagas após TEXTS, usando
+somente o journal original já capturado. Não lê ORM de domínio, texto vivo,
+ledger, classificador do produtor ou serializer do relatório. Não há DDL,
+worker, inscrição automática, endpoint nem flag nova. A captura existente de
+textos continua integral; o novo cálculo não a troca por previews.
+
+As filas próprias com `available_at` formam os candidatos. Uma passagem pelos
+segmentos capturados acumula por PK o maior `started_at` ligado a cada fila,
+**incluindo segmentos de outro owner e sem depender da wave/objeto ou do
+`transferred_at`**. Um prefixo cronológico persistido permite decidir pending
+por uma única busca indexada: última disponibilidade <= fim da janela anterior,
+com máximo de segmento >= começo da próxima. Não usa COUNT/JOIN ou varredura
+de backlog por gap. Disponibilidade nula não vira um timestamp inventado.
+
+Razões são processadas em partes, na ordem nativa autoscale/host/reason e com
+um espaço somente entre campos não vazios. Mantém apenas12 caracteres de cauda
+e flags de keywords, reconhecendo palavras partidas entre fragmentos ou o
+`marginal gain` atravessando campos, sem juntar `re`/`try` indevidamente. Confere
+offsets, IDs estritos, bytes UTF-8, EOF, NULL/vazio e metadados do batch. Cauda
+ausente ou truncada, mesmo com checksum recalculado, bloqueia sem reler o texto
+original vivo ou marcar a razão como completa. O texto integral permanece no
+journal original para a comparação completa posterior.
+
+Cada gap positivo usa a prioridade compatível com o relatório nativo: sem
+pending é espera por restore; com pending, primeiro batch por `(at,id)` que
+retoma depois do gap. Worker target<=0 vence; depois throttle/retry; depois
+fator de capacidade ou marginal gain; caso contrário despacho/lease. Ausência
+de batch é despacho, não prova de falta de worker. Fator zero conserva o
+fallback nativo `or 1`. A classificação trunca **cada gap** antes de somar,
+distintamente do total de idle geométrico, que trunca só a soma final. Não
+distribui essa diferença artificialmente entre categorias.
+
+Prefixo, progresso de texto, totais e cursores confirmam no mesmo savepoint.
+Falhas retomam a unidade, com backoff/quarentena existentes; não repetem o que
+foi confirmado. Sem janelas de cópia, o resultado nativo zero exige um controle
+selado válido, não ausência de dados. `captured_idle` lê uma PK com checksum,
+escopo e protocolo conhecidos; capturas antigas sem esse artefato não recebem
+zero/fallback nem aprovação automática. A retirada do pedido anterior valida
+também os protocolos internos de fila, razão e controle antes de apagar a
+página; futuro/desconhecido permanece preservado.
+
+Isso ainda **não é MATCH**. Faltam fence operacional independente, folds de
+batches/curva/série e confronto integral do pai/textos, além dos demais gates e
+consumidores do plano. `validate/promote` permanece fechado; main/VM/cloud não
+foram alteradas por esta continuação.
+
+Validação final:107 aprovados e2 skips em551,54s, registro
+`.worktrees/test-env/source-reference-idle-complete-current.xml`. Engloba
+SQLite/PostgreSQL, geometria, captura, Root e comparação com o relatório nativo,
+incluindo plano natural dos dois probes sobre20 mil registros derivados. Os
+skips correspondem somente às variantes SQLite de EXPLAIN PostgreSQL; as
+variantes PostgreSQL passaram. O resultado terminal foi conferido no JUnit;
+não há processo dessa bateria pendente e não é necessário reiniciá-la.

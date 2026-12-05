@@ -5357,3 +5357,48 @@ Evidências terminais, sem somar coletas sobrepostas:
   explícito do operador, sem promover este desenvolvimento; reconciliar a
   migração20 de autenticação antes da futura promoção da feature permanece
   obrigatório. Não iniciar automação CSV/PAR antes do gate F5.
+
+### Continuação F4 — referência independente de idle
+
+- `console_source_reference_idle` integrado após TEXTS em unidades pagas do
+  Root, sem DDL/migração, outro worker, endpoint ou mudança de flag. Usa apenas
+  journal original e suas dependências, não o classificador do produtor, ORM
+  vivo ou serializer como oráculo.
+- Filas próprias com disponibilidade + segmentos de qualquer proprietário
+  ligados a elas mantêm MAX(started_at) por PK e prefixo cronológico durável.
+  Pending por gap é uma busca indexada, não COUNT/JOIN/scan por gap. Independente
+  de transferred_at, proprietário da wave ou término da cópia. Disponibilidade
+  nula não inventa elegibilidade; falta de batch é despacho, não worker ausente.
+- Razões completas em streaming na ordem nativa autoscale/host/reason: cauda
+  fixa12, keywords que atravessam partes/campos, espaços corretos entre campos
+  não vazios. Bytes UTF-8, offsets, IDs, NULL/vazio e EOF conferidos. Cauda ausente
+  ou truncada, inclusive com checksum válido, bloqueia sem fallback vivo.
+- Prioridade de causas e fator zero compatíveis; classificação trunca cada gap
+  antes da soma, enquanto a geometria trunca só a soma final. Não ajustar causas
+  artificialmente para esconder a diferença. Espera inicial separada; sem
+  janela de cópia, zeros somente com controle selado válido.
+- Checkpoints/totais/cursor no mesmo savepoint; retomada após falha não duplica
+  contagem. Leitura interna por uma PK validada, sem zero por ausência.
+  Limpeza tipada preserva protocolos internos futuros mesmo com checksum válido.
+- Primeira coleta SQLite:8 aprovados/8 desmarcados/20,68s,
+  `source-reference-idle-first-sqlite.xml`. Contratos estritos de checkpoints e
+  fragmentos:17 aprovados/30 desmarcados/4,28s,
+  `source-reference-idle-strict-checkpoints.xml`. Casos ampliados de idle,
+  geometria/captura e Root com comparação nativa concluídos:89 aprovados,
+  1 skip/543,15s em `source-reference-idle-geometry-root-contracts.xml`.
+  Bateria final, incluindo contratos estritos e EXPLAIN natural com20 mil
+  registros derivados:107 aprovados,2 skips/551,54s em
+  `.worktrees/test-env/source-reference-idle-complete-current.xml`.
+  Os dois skips são variantes SQLite dos testes de plano PostgreSQL; as
+  variantes PostgreSQL foram executadas. Não somar essas coletas sobrepostas.
+- Este avanço não conclui a referência integral nem o plano. Ainda faltam cerca
+  operacional (inclusive RR anterior ao interesse e relações estrangeiras),
+  batches/curva/série e comparação completa do pai/textos; depois os demais
+  consumidores, rebuild/escala e gates F5. Nenhuma aprovação de leitor implícita.
+- Main, VM e cloud intocados nesta continuação. Mantida publicação só na feature;
+  automação executiva continua aguardando o aceite do primeiro plano.
+- Publicação separada autorizada de configurações de waves na main terminou em
+  `69dc6a2`, com migração21, sem este desenvolvimento. Antes da promoção futura
+  desta feature, reconciliar as revisões de autenticação20 e configurações21,
+  preservando checksums de produção. Não tratar a autorização daquela entrega
+  independente como autorização de merge desta refatoração.

@@ -59,6 +59,7 @@ def test_real_root_resumes_bounded_original_capture_preserves_flags_and_holds_du
             original.c.source_id==1,original.c.is_current_revision.is_(True))).one()
         assert job['summary']['current_objects']==count and job['summary']['current_bytes']==size
         geometry = reference.captured_windows(connection, current, job)
+        classified_idle = reference.captured_idle(connection, current, job)
         assert list(connection.execute(select(rm.routes)))==flags
         assert reference.next_due(connection,current) is None
     with Session(model) as session:
@@ -70,6 +71,7 @@ def test_real_root_resumes_bounded_original_capture_preserves_flags_and_holds_du
     assert geometry['transfer_actual']['idle_seconds'] == native['idle']['transfer_lane_seconds']
     assert geometry['restore_actual']['windows'] == native['evidence']['restore_windows']
     assert geometry['transfer_actual']['windows'] == native['evidence']['transfer_windows']
+    assert classified_idle == {name: native['idle'][name] for name in reference.reference_idle.CATEGORIES}
     assert any(' from objects ' in statement and 'limit' in statement for statement in statements)
     assert not any(statement.startswith(('update objects ','delete from objects ','insert into objects ',
         'update waves ','insert into tasks ')) for statement in statements)
