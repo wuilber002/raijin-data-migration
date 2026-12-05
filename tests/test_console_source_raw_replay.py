@@ -1,0 +1,229 @@
+"""Explicit laboratory installation drains through the real, admitted Root."""
+import json
+import time
+
+import pytest
+from sqlalchemy import delete,event,select,text,update
+
+from app import main,maintenance,console_read_models as rm
+from app import console_source_raw_epochs as raw
+from app import console_source_raw_replay as replay
+from app import console_generation_context as context
+from test_console_report_statistics import report_model
+from test_console_cost_adapter import cost_model
+from test_cost_pricing_reads_postgres import pricing_postgres
+
+
+@pytest.fixture
+def model(report_model):
+    if report_model.dialect.name!='postgresql':pytest.skip('Explicit PostgreSQL-only raw kernel')
+    with report_model.begin() as connection:
+        connection.info['console_projection_budget']=(connection.get_transaction(),time.monotonic()+30)
+        raw.prepare(connection)
+        raw.prime_groups(connection,[('wave-objects',1),('wave-objects',2),('wave-objects',3),('queue-segments',1)])
+        raw.install(connection)
+        raw.enroll(connection,1,[])
+    return report_model
+
+
+def packet(engine,identity=1):
+    with engine.connect() as connection:
+        current=rm.state(connection)
+        value=connection.scalar(select(rm.ledger.c.payload_json).where(rm.ledger.c.tenant_id==current['tenant_id'],
+            rm.ledger.c.entity_type=='objects',rm.ledger.c.entity_id==identity))
+        return json.loads(value) if value is not None else None
+
+
+def mutate_without_generic_wakeup(engine,*,remove=False,identity=1):
+    with engine.begin() as connection:
+        if remove:connection.execute(delete(main.ObjectRecord).where(main.ObjectRecord.id==identity))
+        else:connection.execute(update(main.ObjectRecord).where(main.ObjectRecord.id==identity).values(
+            size_bytes=main.ObjectRecord.size_bytes+7))
+        # Deliberately remove only this known wakeup to prove raw input reaches
+        # the ordinary pipeline; this is not a production repair command.
+        connection.execute(delete(rm.changes).where(rm.changes.c.entity_type=='objects',rm.changes.c.entity_id==identity))
+
+
+def tick(engine,limit=8):
+    result=rm.consume(engine,batch_size=limit,budget_seconds=30)
+    assert result['processed']+result['inventory_processed']<=limit,result
+    return result
+
+
+def drain(engine,limit=8):
+    total=0
+    for _ in range(40):
+        total+=tick(engine,limit)['source_raw_processed']
+        with engine.connect() as connection:
+            if connection.execute(select(raw.changes).limit(1)).first() is None:return total
+    pytest.fail('Raw signals did not drain through Root')
+
+
+def test_raw_wakeup_without_generic_inbox_runs_full_root_compensation(model):
+    before=packet(model)
+    with model.connect() as connection:stamp=raw.snapshot(connection,1)
+    mutate_without_generic_wakeup(model)
+    assert drain(model)==1
+    assert packet(model)['b']==before['b']+7
+    with model.connect() as connection:
+        assert not raw.pending(connection,1) and not raw.unchanged(connection,stamp)
+        assert connection.execute(select(rm.routes).where(rm.routes.c.enabled.is_(True))).first() is None
+
+
+def test_fanout_receipts_share_apply_and_count_against_one_root_budget(model):
+    before=packet(model)
+    with model.begin() as connection:
+        connection.info['console_projection_budget']=(connection.get_transaction(),time.monotonic()+30)
+        for source in (2,3):raw.enroll(connection,source,[('objects',1)])
+    mutate_without_generic_wakeup(model)
+    assert drain(model,limit=3)==3
+    assert packet(model)['b']==before['b']+7
+    with model.connect() as connection:
+        current=rm.state(connection)
+        # Exactly the same native packet/counters as a repeated generic replay.
+        expected=rm.scope_payload(connection,current,'source',1)
+    with model.begin() as connection:rm.enqueue(connection,rm.state(connection),'objects',1)
+    tick(model,limit=3)
+    with model.connect() as connection:
+        assert rm.scope_payload(connection,rm.state(connection),'source',1)==expected
+
+
+def test_raw_deletion_uses_root_tombstone_not_zero_or_stale_packet(model):
+    # Object1 is referenced by the fixture's queue FK. Use the independent
+    # native object8; do not weaken real FK constraints to manufacture a test.
+    assert packet(model,8) is not None
+    mutate_without_generic_wakeup(model,remove=True,identity=8)
+    assert drain(model)==1
+    assert packet(model,8) is None
+
+
+def test_failure_after_ack_rolls_back_epoch_ledger_and_receipt_together(model,monkeypatch):
+    before=packet(model)
+    with model.connect() as connection:stamp=raw.snapshot(connection,1)
+    mutate_without_generic_wakeup(model)
+    original=raw.acknowledge
+    def fail(connection,receipts):
+        assert original(connection,receipts)['acknowledged']==1
+        raise RuntimeError('injected after raw ACK')
+    monkeypatch.setattr(raw,'acknowledge',fail)
+    with pytest.raises(RuntimeError,match='injected after raw ACK'):tick(model)
+    assert packet(model)==before
+    with model.connect() as connection:
+        assert raw.pending(connection,1)
+        assert connection.scalar(select(raw.epochs.c.cookie).where(raw.epochs.c.source_id==1))==stamp['source_cookie']
+    monkeypatch.setattr(raw,'acknowledge',original)
+    assert drain(model)==1 and packet(model)['b']==before['b']+7
+
+
+def test_commit_between_raw_selection_and_native_read_cannot_ack_a_newer_token(model,monkeypatch):
+    before=packet(model)
+    mutate_without_generic_wakeup(model)
+    original=rm._payloads
+    fired=[]
+    def after_selection(connection,work):
+        if not fired and any(row['entity_type']=='objects' and row['entity_id']==1 for row in work):
+            fired.append(True)
+            mutate_without_generic_wakeup(model)
+        return original(connection,work)
+    monkeypatch.setattr(rm,'_payloads',after_selection)
+    result=tick(model)
+    assert fired and result['source_raw_processed']==0
+    assert packet(model)['b']==before['b']+14
+    with model.connect() as connection:assert raw.pending(connection,1)
+    assert drain(model)==1
+    assert packet(model)['b']==before['b']+14
+
+
+def test_future_aggregate_preserves_signal_but_does_not_rollback_healthy_root_apply(model):
+    before=packet(model)
+    mutate_without_generic_wakeup(model)
+    with model.begin() as connection:
+        connection.execute(update(raw.epochs).where(raw.epochs.c.source_id==1).values(protocol=99))
+    result=tick(model)
+    assert result['source_raw_processed']==0 and packet(model)['b']==before['b']+7
+    with model.connect() as connection:
+        assert raw.pending(connection,1)
+        assert connection.scalar(select(raw.epochs.c.protocol).where(raw.epochs.c.source_id==1))==99
+
+
+def test_maintenance_prevents_raw_selection_and_ack(model,monkeypatch):
+    mutate_without_generic_wakeup(model)
+    state=maintenance.enter(model,actor='test-only',reason='raw Root maintenance barrier')
+    assert state['active']
+    def forbidden(*_args,**_kwargs):raise AssertionError('Paused Root must not select raw inputs')
+    monkeypatch.setattr(replay,'fetch',forbidden)
+    assert rm.consume(model,batch_size=8,budget_seconds=30)==dict(state='PAUSED',processed=0)
+    with model.connect() as connection:assert raw.pending(connection,1)
+
+
+def test_candidate_context_never_drains_canonical_raw_queue(model):
+    mutate_without_generic_wakeup(model)
+    with model.begin() as connection,context.candidate():
+        connection.info['console_projection_budget']=(connection.get_transaction(),time.monotonic()+30)
+        receipts,state=replay._page(connection,{},8)
+        assert receipts==[] and state=='OFF'
+    with model.connect() as connection:assert raw.pending(connection,1)
+
+
+def test_one_entity_turn_eventually_services_raw_under_continuous_generic_wakeups(model):
+    before=packet(model)
+    mutate_without_generic_wakeup(model)
+    for _ in range(40):
+        with model.begin() as connection:rm.enqueue(connection,rm.state(connection),'objects',2)
+        result=tick(model,limit=1)
+        if result['source_raw_processed']:break
+    else:pytest.fail('A one-entity Root starved its raw signal')
+    assert packet(model)['b']==before['b']+7
+
+
+def test_raw_wakeup_is_mirrored_before_ack_when_replacement_is_being_prepared(model):
+    requested=rm.generation_rebuild.request(model)
+    mutate_without_generic_wakeup(model)
+    # Explicit already-admitted Root TX, before preparation can enumerate the
+    # native object. The wakeup must come from raw replay, not baseline copying.
+    with model.begin() as connection:
+        assert rm._lock(connection)
+        connection.info['console_projection_budget']=(connection.get_transaction(),time.monotonic()+30)
+        result=rm._consume(model,batch_size=8,budget_seconds=30,_connection=connection,_scheduled=True)
+        assert result['source_raw_processed']==1
+        assert connection.execute(select(rm.changes.c.entity_id).where(
+            rm.changes.c.tenant_id==requested['candidate_tenant'],rm.changes.c.entity_type=='objects',
+            rm.changes.c.entity_id==1)).first() is not None
+        assert not raw.pending(connection,1)
+
+
+@pytest.mark.parametrize('damaged',['control','disabled-trigger','receipt','control-type'])
+def test_incompatible_raw_metadata_never_acks_but_keeps_ordinary_root_work_available(model,damaged):
+    before=packet(model)
+    mutate_without_generic_wakeup(model)
+    with model.begin() as connection:
+        if damaged=='control':connection.execute(update(raw.control).values(protocol=99))
+        elif damaged=='receipt':connection.execute(update(raw.changes).values(protocol=99))
+        elif damaged=='control-type':
+            connection.execute(text('ALTER TABLE console_source_raw_epoch_control ALTER COLUMN tracking TYPE text'))
+            connection.execute(text("UPDATE console_source_raw_epoch_control SET tracking=repeat('x',1000000)"))
+        else:connection.execute(text('ALTER TABLE objects DISABLE TRIGGER console_original_epoch_objects'))
+        rm.enqueue(connection,rm.state(connection),'objects',1)
+    queries=[]
+    def record(_c,_cu,statement,*_a):queries.append(' '.join(statement.lower().split()))
+    event.listen(model,'before_cursor_execute',record)
+    try:result=tick(model)
+    finally:event.remove(model,'before_cursor_execute',record)
+    assert result['source_raw_processed']==0 and packet(model)['b']==before['b']+7
+    if damaged=='control-type':
+        assert not any(' from console_source_raw_epoch_control ' in sql for sql in queries)
+    with model.connect() as connection:
+        assert raw.pending(connection,1)
+        with pytest.raises(raw.Unavailable):raw.snapshot(connection,1)
+
+
+def test_finite_cohort_cannot_ack_foreign_inputs_as_global_coverage(model):
+    mutate_without_generic_wakeup(model)
+    with model.begin() as connection:
+        current=rm.state(connection)
+        connection.execute(update(rm.scopes.activation).where(
+            rm.scopes.activation.c.tenant_id==current['tenant_id']).values(kind='source',identity=1))
+        connection.info.pop('console_activation_scope',None)
+        receipts,state=replay._page(connection,current,8)
+        assert receipts==[] and state=='GLOBAL_COVERAGE_REQUIRED'
+        assert raw.pending(connection,1)

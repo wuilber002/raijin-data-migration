@@ -3,7 +3,8 @@
 An explicitly admitted laboratory/admin transaction can prepare this kernel.
 It is not a complete source-reference fence: closure/enrollment, pending-event
 drain, generation integration, performance acceptance and rollout remain gates.
-No public reader or route flag calls this module. PostgreSQL implementation;
+No public reader or route flag calls this module. Root may drain explicitly
+installed signals through its ordinary apply path. PostgreSQL implementation;
 unsupported engines fail closed rather than use a weaker notification model.
 """
 import json
@@ -54,7 +55,8 @@ changes = Table('console_source_raw_changes',metadata,
     Column('queue_seq',BigInteger,Identity(always=True),nullable=False),
     CheckConstraint('source_id>=0 AND identity_id>0',name='ck_source_raw_change_identity'),
     Index('ix_source_raw_change_due','source_id','queue_seq','kind','identity_id'),
-    Index('ix_source_raw_change_entity','kind','identity_id','source_id'))
+    Index('ix_source_raw_change_entity','kind','identity_id','source_id'),
+    Index('ix_source_raw_change_root_due','queue_seq','source_id','kind','identity_id'))
 
 
 class Unavailable(ValueError): pass
@@ -384,11 +386,60 @@ def install(connection,*,kinds=None):
     return dict(installed=all_kinds,tracking=current['tracking'],matches=False)
 
 
+def _physical_ready(connection):
+    """Fixed catalog envelopes, before any metadata body or pending queue read.
+
+    A dropped/changed index must not turn a bounded LIMIT into a full-history
+    sort. A future TEXT column must not bypass the declared VARCHAR envelope.
+    Canonical signals cannot be unlogged or disappear on server restart.
+    """
+    tables=list(metadata.tables.values());names=[table.name for table in tables]
+    expected={(table.name,column.name):(20 if isinstance(column.type,BigInteger)
+        else 23 if isinstance(column.type,Integer) else 1043,
+        column.type.length+4 if isinstance(column.type,String) else -1,
+        not column.nullable,'a' if column.identity is not None else '')
+        for table in tables for column in table.c}
+    query=text('SELECT c.relname,a.attname,a.atttypid,a.atttypmod,a.attnotnull,a.attidentity,'
+        'a.attgenerated,c.relpersistence,c.relkind FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid '
+        'JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() '
+        'AND c.relname IN :tables AND a.attname IN :columns AND a.attnum>0 AND NOT a.attisdropped LIMIT :bound')
+    query=query.bindparams(bindparam('tables',expanding=True),bindparam('columns',expanding=True))
+    rows=list(connection.execute(query,dict(tables=names,columns=sorted({key[1] for key in expected}),bound=len(expected)+1)))
+    if (len(rows)!=len(expected) or any((row[0],row[1]) not in expected
+            or tuple(row[2:6])!=expected[(row[0],row[1])] or tuple(row[6:])!=('','p','r') for row in rows)):return False
+    indexes={(table.name,table.name+'_pkey'):(True,tuple(column.name for column in table.primary_key.columns))
+        for table in tables}
+    indexes.update({(table.name,index.name):(False,tuple(column.name for column in index.columns))
+        for table in tables for index in table.indexes})
+    query=text('SELECT t.relname,x.relname,i.indisvalid,i.indisready,i.indislive,i.indisunique,i.indisprimary,'
+        'i.indpred IS NULL,i.indexprs IS NULL,am.amname,i.indnkeyatts,i.indnatts,i.indoption::smallint[], '
+        'ARRAY(SELECT a.attname::text FROM unnest(i.indkey) WITH ORDINALITY k(attnum,n) '
+        'LEFT JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.attnum ORDER BY k.n),'
+        'NOT EXISTS(SELECT 1 FROM unnest(i.indclass) k(opclass) JOIN pg_opclass o ON o.oid=k.opclass WHERE NOT o.opcdefault),'
+        'i.indcollation::oid[],ARRAY(SELECT a.attcollation FROM unnest(i.indkey) WITH ORDINALITY k(attnum,n) '
+        'LEFT JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.attnum ORDER BY k.n) '
+        'FROM pg_index i JOIN pg_class t ON t.oid=i.indrelid JOIN pg_class x ON x.oid=i.indexrelid '
+        'JOIN pg_namespace n ON n.oid=t.relnamespace JOIN pg_am am ON am.oid=x.relam '
+        'WHERE n.nspname=current_schema() AND t.relname IN :tables AND x.relname IN :indexes LIMIT :bound')
+    query=query.bindparams(bindparam('tables',expanding=True),bindparam('indexes',expanding=True))
+    rows=list(connection.execute(query,dict(tables=names,indexes=[key[1] for key in indexes],bound=len(indexes)+1)))
+    if len(rows)!=len(indexes):return False
+    for row in rows:
+        known=indexes.get((row[0],row[1]))
+        if known is None:return False
+        primary,columns=known;size=len(columns)
+        if (tuple(row[2:10])!=(True,True,True,primary,primary,True,True,'btree')
+                or tuple(row[10:12])!=(size,size) or row[12]!=[0]*size
+                or row[13]!=list(columns) or row[14] is not True or row[15]!=row[16]):return False
+    return True
+
+
 def ready(connection,*,require_all=True):
     """Bounded catalog/PK metadata only; no domain scan or repair."""
     if connection.dialect.name!='postgresql':return False
     try:
         if any(not inspect(connection).has_table(table.name) for table in (control,keys,epochs,changes)):return False
+        if not _physical_ready(connection):return False
         current=_read_control(connection);schema=_schema(connection)
         kinds=current['installed']
         if not kinds or require_all and kinds!=sorted(TRACKED):return False
@@ -431,15 +482,17 @@ def unchanged(connection,stamp):
             or not originals._integer(stamp['source_id'],minimum=1)
             or any(not _hex(stamp[key]) for key in ('tracking','source_cookie','settings_cookie'))):
         raise Unavailable('RAW_EPOCH_STAMP_INCOMPATIBLE')
-    if pending(connection,stamp['source_id']):return False
-    return snapshot(connection,stamp['source_id'])==stamp
+    try:return snapshot(connection,stamp['source_id'])==stamp
+    except Unavailable as error:
+        if str(error)=='RAW_EPOCH_PENDING':return False
+        raise
 
 
 def pending(connection,source):
     """Two indexed prefix probes; never globally empty or COUNT(history)."""
     if not originals._integer(source,minimum=1):raise ValueError('Exact original source required')
     for scope in (0,source):
-        if connection.execute(select(changes.c.identity_id).where(changes.c.source_id==scope).limit(1)).first():return True
+        if connection.execute(select(1).select_from(changes).where(changes.c.source_id==scope).limit(1)).first():return True
     return False
 
 

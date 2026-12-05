@@ -485,6 +485,44 @@ def test_global_settings_pk_move_queues_only_the_observable_identity(model):
         assert not raw.unchanged(connection,before)
 
 
+@pytest.mark.parametrize('ddl',[
+    'DROP INDEX ix_source_raw_change_root_due',
+    'ALTER TABLE console_source_raw_changes ALTER COLUMN kind TYPE text',
+    'ALTER TABLE console_source_raw_changes SET UNLOGGED',
+    'DROP INDEX ix_source_raw_change_entity; CREATE INDEX ix_source_raw_change_entity '
+        'ON console_source_raw_changes(source_id,kind,identity_id)',
+])
+def test_drifted_physical_envelopes_or_indexes_are_unavailable_not_repaired(model,ddl):
+    engine,_=model
+    with engine.begin() as connection:
+        connection.exec_driver_sql(ddl)
+    with admitted(engine) as connection:
+        assert not raw.ready(connection)
+        with pytest.raises(raw.Unavailable):raw.snapshot(connection,1)
+        with pytest.raises(raw.Unavailable):raw.install(connection)
+        assert not raw.ready(connection)
+
+
+def test_unchanged_checks_physical_envelopes_before_reading_any_pending_body(model):
+    engine,tables=model
+    before=stamp(engine)
+    with engine.begin() as connection:
+        connection.execute(tables['objects'].update().where(tables['objects'].c.id==1).values(size_bytes=21))
+        connection.execute(text('ALTER TABLE console_source_raw_changes ALTER COLUMN cookie TYPE text'))
+        connection.execute(text("UPDATE console_source_raw_changes SET cookie=repeat('x',1000000)"))
+    queries=[]
+    def record(_c,_cu,statement,*_a):queries.append(' '.join(statement.lower().split()))
+    with engine.connect() as connection:
+        event.listen(connection,'before_cursor_execute',record)
+        with pytest.raises(raw.Unavailable,match='GUARDS_NOT_READY'):raw.unchanged(connection,before)
+        assert not any(' from console_source_raw_changes ' in sql for sql in queries)
+        # Standalone pending needs only a literal existence result, never the
+        # identity/body of a potentially incompatible future row.
+        queries.clear()
+        assert raw.pending(connection,1)
+        assert all('select 1' in sql for sql in queries)
+
+
 @pytest.mark.parametrize('fanout',[0,8])
 def test_local_write_cost_and_natural_signal_read_plans(model,record_property,fanout):
     """Local cost evidence, NOT production throughput/performance acceptance.
@@ -535,6 +573,8 @@ def test_local_write_cost_and_natural_signal_read_plans(model,record_property,fa
             'pending_empty_global':select(raw.changes.c.identity_id).where(raw.changes.c.source_id==0).limit(1),
             'oldest_page':select(raw.changes).where(raw.changes.c.source_id==2)
                 .order_by(raw.changes.c.queue_seq,raw.changes.c.kind,raw.changes.c.identity_id).limit(3),
+            'root_oldest_page':select(raw.changes).order_by(raw.changes.c.queue_seq,raw.changes.c.source_id,
+                raw.changes.c.kind,raw.changes.c.identity_id).limit(3),
             'entity_subscribers':select(raw.changes).where(raw.changes.c.kind=='objects',raw.changes.c.identity_id==1000).limit(20),
         }
         def nodes(plan):

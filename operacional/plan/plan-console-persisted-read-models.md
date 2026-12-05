@@ -5671,3 +5671,92 @@ tem evidência local para o próximo experimento, não autorização de MATCH.
   aceitação de custo representativa e consumidores/gates restantes. Nada
   autoriza MATCH, promoção de leitor ou instalação na VM. Main intocada;
   automação CSV/PAR não iniciada.
+
+### Continuação F4 — aplicação dos sinais raw no Root existente
+
+- `console_source_raw_replay` conecta a instalação **explicitamente preparada**
+  ao `_consume` existente. Não cria outro consolidador, instala triggers,
+  enumera originais ou libera rotas. Sem instalação, há só probe pequeno de
+  catálogo em PostgreSQL; em SQLite e contexto candidato nem esse caminho é
+  executado. Piloto de cohort finito não pode dar ACK como se cobrisse todos
+  os owners estrangeiros: o replay raw exige captura global nesta etapa.
+- Reserva limitada para sinais mais antigos por sequência, com índice global
+  próprio e sem watermark. Inbox normal preservado; alternância também no
+  orçamento de uma entidade. Recipients duplicados contam no orçamento e o
+  mesmo native ID só passa uma vez por apply/flush naquela unidade.
+- Reutiliza `_payloads/_apply/_flush` e todos os syncs normais: compensação de
+  células, ledger, fatos, membership, custos e frames. Só depois dá ACK dos
+  receipts realmente consumidos; token mudado depois do fetch não é apagado.
+  Espelha wakeups para uma geração em preparação antes do ACK na mesma TX,
+  com owner conservadoramente desconhecido, não o subscriber como owner falso.
+- Erro depois do ACK desfaz também epoch/ledger/receipt no rollback externo.
+  Metadata raw futura/incompatível fica preservada e impede esse ACK; trabalho
+  normal do Root ainda pode aplicar sua própria página. Manutenção continua
+  bloqueando o Root inteiro na admissão existente.
+- Readiness agora inclui catálogo físico limitado: tipos/VARCHAR/nullability/
+  identity, tabelas permanentes e todos os PKs/índices esperados, válidos,
+  prontos, btree/default opclasses, ordem/colunas/collations sem predicate ou
+  expressão. Não aceitar LIMIT global sem o índice, nem carregar Text futuro
+  como se ainda estivesse protegido pelo envelope VARCHAR. Não reparar drift.
+- Primeira integração:9 aprovados e1 falha de fixture/367,89s em
+  `source-raw-root-first.xml`. A falha tentou excluir object1 referenciado por
+  queue1; passou a excluir object8 independente, sem remover a FK. Remoção e
+  guards ampliados:5 aprovados/181,72s em `source-raw-root-guards.xml`.
+  Essas rodadas antecedem o reforço físico final e não são a validação final.
+- Compatibilidade sem instalação:40 aprovados,3 skips,3 desmarcados/28,50s,
+  `source-raw-root-sqlite-compatibility.xml`; skips PostgreSQL sem URL nessa
+  rodada SQLite, não falhas omitidas. Coletas sobrepostas não devem ser somadas.
+- Kernel corrente com os contratos físicos/índice de Root:54 aprovados,
+  zero skips/falhas/erros,55,755s; handle86422 terminal, XML
+  `source-raw-signals-physical-root-index-final.xml` conferido. O probe global
+  real dá Limit→Index Scan,3 buffers,0,036–0,043ms sobre2500/22500 sinais,
+  sem planner forçado. Inclui drift de índice/tipo/tabela unlogged recusado.
+  Com o índice global adicional, os inserts custaram481,9/788,3ms e
+  2,45/15,09MB WAL sem/com8 subscribers; sinais884KB/8,56MB. Não extrapolar
+  esse ensaio para throughput ou aceite de produção.
+  Integração+regressões do produtor concluídas:18 aprovados,14 desmarcados,
+  zero skips/falhas/erros,854,125s, handle17693 terminal,
+  `source-raw-root-current-final.xml` conferido. Sem reiniciar o processo
+  durante esperas. Os14 desmarcados são as variantes SQLite do kernel raw
+  deliberadamente PostgreSQL-only, não falhas ignoradas.
+- Ajuste posterior de leitura: `unchanged` valida antes do pending e pending
+  retorna literal1, não o corpo/ID; nova bateria sem repetir benchmark:
+  53 aprovados,2 desmarcados/59,02s, handle24692 terminal,
+  `source-raw-signals-guards-final.xml`. Uma rodada anterior parou com48
+  aprovados/1 falha de fixture: tentar mudar identity_id para Text violava
+  o CHECK nativo. Passou a usar cookie Text futuro com1MB, sem remover o CHECK.
+  Baterias sobrepostas, não somar. Guard final de envelope no Root (incluindo
+  controle Text futuro de1MB) foi separado após antecipar o readiness ao
+  primeiro fetch do controle; o ACK/pipeline validado não foi alterado.
+  Resultado:2 aprovados,28 desmarcados/77,71s; handle59410 terminal e XML
+  `source-raw-root-envelope-current.xml` conferido. SQL observado confirma
+  que o controle incompatível não foi carregado; caminho normal repetido
+  também passou. Um caso sobrepõe a bateria de18, portanto não somar como20.
+- Referência original real em SQLite+encoder na revisão desta integração:
+  29 aprovados/26,92s, zero skips/falhas/erros, handle77387 terminal,
+  `source-raw-root-original-reference-sqlite.xml`. Confronto completo dos
+  valores/textos continua sem certificar MATCH ou habilitar leitores.
+- Ainda **não** é o fence completo da referência: falta inscrição de toda a
+  closure, relay dos pendentes anteriores às inscrições (inclusive grupos
+  estrangeiros), vínculo ao ponto e autorização de comparação independente.
+  Warmup, reconciliação de migrações/GC, custo representativo e demais itens
+  do plano permanecem obrigatórios. `matches=False` e leitores fechados;
+  nenhuma instalação em VM/main nem automação CSV/PAR.
+- Próximo hardening obrigatório antes de instalação real: o fetch raw atual
+  não bloqueia receipts, logo um native ID continuamente alterado entre fetch
+  e ACK pode permanecer no começo e impedir outros sinais com orçamento1.
+  Também um receipt desconhecido no começo recusa a página inteira. Isso é
+  uma lacuna de fairness/quarentena, não autorização para esvaziar o inbox
+  global ou certificar uma source sem aplicar seu pending. O teste atual de
+  orçamento1 cobre tráfego **genérico**, não esse adversário raw contínuo.
+  Acrescentar prova determinística de source fria avançando com outra quente
+  e metadata de outra source incompatível. Avaliar locks por receipt antes
+  do inbox normal (ordem contra deadlock), SKIP LOCKED e defer/quarentena
+  pagos, preservando todos os tokens futuros; não reintroduzir lock exclusivo
+  por source/grupo. Gates permanecem fechados até a correção/prova.
+
+Resumo periódico (estimativa, não gate): em05/12/2026, aproximadamente85%
+implementado/refatorado e18–30 horas técnicas restantes, mais homologação, com
+baixa confiança. Comunicado no consumo acumulado próximo de210461 segundos;
+próximo resumo em215861 segundos de trabalho acumulado. Ainda não pronto para
+atualizar a plataforma.

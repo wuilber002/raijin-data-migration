@@ -72,6 +72,7 @@ from app import console_failure_artifacts as failure_artifacts
 from app import console_completion_texts as completion_texts
 from app import console_completion_events as completion_events
 from app import console_source_completion_driver as source_completion_driver
+from app import console_source_raw_replay as source_raw_replay
 from app import console_failure_groups as failure_groups
 from app import console_wave_report_frames as wave_report_frames
 
@@ -1445,8 +1446,9 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             reserve = 1
         if batch_size == 1 and source_completion_pending and int(current['version']) % 1024 == 512:
             reserve = 1
-        selected = capture_namespace.fetch(connection, current, batch_size-reserve) if reserve < batch_size else []
-        work = capture_namespace.compact(selected)
+        source_raw_inputs=source_raw_replay.fetch(connection,current,batch_size-reserve)
+        selected=source_raw_inputs['selected']
+        work=source_raw_inputs['work']
         payloads = _payloads(connection, work)
         identities = [(item["entity_type"], item["entity_id"]) for item in work]
         previous = {(kind, identity): raw for kind, identity, raw in connection.execute(select(
@@ -1486,6 +1488,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         general_touched.update(inventory_touched)
         if consumed:
             capture_namespace.acknowledge(connection, current, selected, consumed)
+        source_raw_processed=source_raw_replay.acknowledge(connection,current,source_raw_inputs,consumed)
         enumerating = connection.execute(select(bootstrap.c.entity_type).where(
             bootstrap.c.tenant_id == current["tenant_id"], bootstrap.c.enumerated.is_(False)).limit(1)).first()
         baseline_pending = connection.execute(select(changes.c.entity_id).where(
@@ -1494,7 +1497,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         # Auxiliary membership shares the unit's object budget. It advances
         # only after the outbox's initial ledger is complete; no HTTP initiates
         # or assists this work, and no original inventory is scanned here.
-        inventory_processed, cost_processed, cost_publication_processed = 0, 0, 0
+        inventory_processed, cost_processed, cost_publication_processed = source_raw_inputs['overhead'], 0, 0
         cost_parent_processed = 0
         report_vector_processed = 0
         batch_processed = 0
@@ -1507,7 +1510,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         completion_event_processed = 0
         source_completion_processed = 0
         cost_attempted = False
-        remaining = batch_size - processed
+        remaining = batch_size - processed - source_raw_inputs['overhead']
         if (remaining > 0 and source_completion_pending and int(current['version']) % 1024 == 512
                 and time.monotonic()-started < budget_seconds):
             source_completion_processed=source_completion_driver.advance(connection,current,limit=max(1,remaining//4))
@@ -1758,6 +1761,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 'completion_queue_pending': completion_queue_links.work_pending(connection, current),
                 'completion_event_processed': completion_event_processed,
                 'source_completion_processed':source_completion_processed,
+                'source_raw_processed':source_raw_processed,
+                'source_raw_state':source_raw_inputs['state'],
                 'source_completion_pending':source_completion_driver.work_pending(connection,current),
                 'completion_event_pending': completion_events.work_pending(connection,current),
                 "published": len(touched), "version": version}
