@@ -87,3 +87,13 @@ def test_deployment_forwards_budget_only_to_the_controller():
     for suffix, default in (("BATCH_SIZE", "200"), ("BUDGET_SECONDS", "2"), ("IDLE_SECONDS", "5")):
         assert f'-e "RAIJIN_CONSOLE_READ_{suffix}=${{RAIJIN_CONSOLE_READ_{suffix}-{default}}}"' in controller
         assert f'RAIJIN_CONSOLE_READ_{suffix}: ${{RAIJIN_CONSOLE_READ_{suffix}-{default}}}' in compose
+
+
+@pytest.mark.parametrize('result,expected',[
+    ({'processed':0,'inventory_processed':50,'scan_only':True},5.),
+    ({'processed':1,'inventory_processed':10,'scan_only':False},.25),
+    ({'processed':0,'inventory_processed':1,'scan_only':False},.25),
+    ({'processed':0,'inventory_processed':0},5.),
+])
+def test_paid_metadata_only_scans_use_idle_delay(result,expected):
+    assert worker._poll_delay(result,worker.Budget())==expected

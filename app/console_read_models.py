@@ -1709,7 +1709,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         for scope, identity in sorted(touched):
             _publish(connection, current, scope, identity, version)
         _publish_projects(connection, current, general_touched, version,
-            force=bool(inventory_processed-cost_processed-cost_publication_processed-cost_parent_processed-report_vector_processed-batch_processed-batch_diagnostic_processed-archive_processed-failure_processed-geometry_processed-completion_membership_processed-completion_queue_processed-completion_event_processed-source_completion_processed))
+            force=bool(inventory_processed-source_raw_inputs['overhead']-cost_processed-cost_publication_processed-cost_parent_processed-report_vector_processed-batch_processed-batch_diagnostic_processed-archive_processed-failure_processed-geometry_processed-completion_membership_processed-completion_queue_processed-completion_event_processed-source_completion_processed))
         panels.publish(connection, current, general_touched, version)
         for mode, dirty in batch["panel_scopes"].items():
             if mode is not None:
@@ -1731,6 +1731,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             state=next_state, baseline_complete=retain_metadata_baseline or not (enumerating or baseline_pending),
             version=version, updated_at=now(), consecutive_failures=0))
         return {"state": next_state, "processed": processed, "inventory_processed": inventory_processed,
+                'scan_only':not processed and inventory_processed==source_raw_inputs['overhead'] and not source_raw_inputs['held'],
                 "inventory_pending": inventory.pending(connection, current["tenant_id"]),
                 "facts_pending": not facts.ready(connection, current["tenant_id"]),
                 "panels_pending": panels.pending(connection, current["tenant_id"]) or event_recovery.pending(connection, current["tenant_id"]),
@@ -1762,6 +1763,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 'completion_event_processed': completion_event_processed,
                 'source_completion_processed':source_completion_processed,
                 'source_raw_processed':source_raw_processed,
+                'source_raw_held':source_raw_inputs['held'],
                 'source_raw_state':source_raw_inputs['state'],
                 'source_completion_pending':source_completion_driver.work_pending(connection,current),
                 'completion_event_pending': completion_events.work_pending(connection,current),

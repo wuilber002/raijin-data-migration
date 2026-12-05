@@ -5760,3 +5760,105 @@ implementado/refatorado e18–30 horas técnicas restantes, mais homologação, 
 baixa confiança. Comunicado no consumo acumulado próximo de210461 segundos;
 próximo resumo em215861 segundos de trabalho acumulado. Ainda não pronto para
 atualizar a plataforma.
+
+### Continuação F4 — isolamento de sources e orçamento físico do replay raw
+
+- Reprodução determinística antes da mudança:5 falhas/7,57s em
+  `source-raw-scheduler-reproduction.xml`, handle43938 terminal. Um writer
+  mantinha o primeiro sinal ocupado; source fria ficava escondida. Receipts
+  futuros recusavam toda a página; erro de epoch desfazia ACKs de outras
+  sources. Não eram falhas de fixture nem problema da VM.
+- Protocolo **privado V2**, ainda sem migração/startup/ativação na aplicação.
+  V1 não é renomeado nem corrigido silenciosamente. Sinais ganham estado de
+  scheduling READY/HELD e motivo estável; corpos/cookies/protocolos futuros
+  permanecem intactos. Pending considera também HELD e versões desconhecidas,
+  portanto quarentena/liberação nunca é prova de aplicação ou de MATCH.
+- ACK por source, em savepoints separados, após o pipeline normal do Root.
+  Um epoch incompatível conserva seu sinal em HELD sem desfazer ACKs saudáveis.
+  Wakeups já aplicados são espelhados à geração candidata antes desses ACKs,
+  inclusive quando um subscriber tem erro. Rollback externo continua atômico.
+- Nova alteração nativa de um HELD conhecido volta ao fim da fila com token
+  novo; liberação explícita por receipts exatos também volta ao fim e exige
+  epoch compatível. Não apaga pending, não aplica domínio e não reusa receipt
+  antigo. Metadata futura ou corpo inválido não são coercidos pela liberação.
+- A primeira correção de liveness passou:5 casos/7,28s; ampliada17/23,32s;
+  kernel55/58,24s; Root real7/296,00s. Rodadas intermediárias sobrepostas,
+  **anteriores** ao reforço de orçamento abaixo, não validação final de V2.
+- Revisão física identificou que LIMIT com SKIP LOCKED pode examinar muitos
+  registros ocupados. Substituído por diretório canônico de sources, com
+  relógio/round-robin escritos **só pelo Root**, e ciclo finito por source.
+  Primeiro lê até o limite de candidatos por índice; depois tenta cada lock
+  por PK exata. Probes vazios, candidatos ignorados e quarentena são pagos no
+  mesmo orçamento, inclusive orçamento1. Não existe scan de prefixo ocupado
+  escondido antes do LIMIT nem necessidade de inbox global vazio.
+- Cursor durável fica dentro de um teto finito daquele ciclo; chegadas novas
+  não estendem o teto. O próximo ciclo relê sequências baixas/commits tardios.
+  Esse teto serve somente ao agendamento, nunca como certificado de cobertura.
+  Cada diretório é visitado no máximo uma vez por unidade para não duplicar
+  receipts do próprio Root. Protocol/tracking/state usam prefixos indexados.
+- Writers consultam só a existência da membership do diretório, sem lock ou
+  update do relógio/cursor. Sources legadas precisam de `prime_sources` pago
+  antes da instalação real; source nova cria sua membership atomicamente.
+  Membership permanece durante a linhagem de tracking. Writer RR anterior à
+  criação da membership aborta40001 em vez de perder o sinal. Não reintroduzir
+  lock exclusivo por source nem lock SHARE duradouro nessa metadata de pacing.
+- Cursor malformado bloqueia somente seu diretório e conserva o corpo para
+  diagnóstico; source0 permanece global. NUL/surrogate em chave de cursor são
+  recusados antes de bind SQL. Metadata de outra source não pode ser tratada
+  como autorização para certificar ou esvaziar seus sinais.
+- Trabalho apenas de sondagem não força republicação de todos os projetos e
+  mantém o backoff ocioso configurado do worker, mesmo contando no orçamento.
+  Metadata vazia não deve gerar polling contínuo de250ms ou recálculo global.
+- Primeira bateria do diretório:9 aprovados/1 falha de fixture (liberação da
+  página não incluía todas as sources após introduzir probes pagos). Ajuste
+  dos receipts explícitos; rodada seguinte10 aprovados/1 falha equivalente no
+  fixture de rollback. Sem remover constraints nem relaxar liveness.
+- Diretório/worker ampliados:41 aprovados/34,87s, handle6025 terminal,
+  `source-raw-directory-bounds-current.xml`. Inclui mil sinais bloqueados com
+  apenas um candidato/lock tentado antes de alternar source, writer avançando
+  enquanto o relógio do seu diretório está bloqueado,20mil sinais futuros/HELD
+  e cursores inválidos isolados. Planos naturais, sem planner forçado.
+- Guards correntes:97 aprovados,2 desmarcados/87,60s, handle23481 terminal,
+  `source-raw-v2-directory-guards.xml`. Inclui os contratos anteriores,
+  commits tardios inferiores, teto finito sob chegadas novas, RR antigo e
+  pacing do worker. Benchmark não foi repetido nessa rodada sobreposta.
+- Compatibilidade SQLite/worker:59 aprovados,3 skips,3 desmarcados/21,99s,
+  handle29745 terminal, `source-raw-v2-sqlite-worker.xml`. Skips PostgreSQL
+  sem URL nessa rodada SQLite. Não somar as baterias sobrepostas.
+- Integração real concluída:20 aprovados,4 falhas,20 desmarcados/1108,768s,
+  handle11200 terminal, `source-raw-v2-directory-root-final.xml`. As quatro
+  expectativas assumiam serviço no mesmo turno sem contabilizar source0 e
+  reserva auxiliar: espelhamento não recebeu o slot; nos três casos de
+  quarentena a source fria já avançara, mas a problemática ainda não fora
+  servida. Fixture de espelhamento passou de8 para12 e os outros passaram a
+  aguardar avanço **e** HELD, conservando as verificações de dados, corpo
+  preservado, snapshot e orçamento. Reexecução dos quatro concluída:
+  4 aprovados/170,223s, handle76413 terminal,
+  `source-raw-v2-root-corrected-turns.xml`; sem reiniciar11200.
+- Endurecimento adicional: corpo estruturalmente desconhecido que nem a
+  primitiva de hold pode alterar (sequência0, kind vazio, motivo desconhecido)
+  bloqueia só o diretório V2 próprio, preservando o receipt inteiro. Não desfaz
+  a source saudável da página.3 aprovados/4,67s em
+  `source-raw-structural-isolation.xml`, handle51894 terminal. As versões
+  futuras continuam sem qualquer reescrita; source0 mantém semântica global.
+- Root atual adicional:2 aprovados/85,119s, handle7726 terminal,
+  `source-raw-v2-root-structural-idle.xml`, incluindo corpo desconhecido
+  preservado sem derrubar source fria e pacing sem force global de projetos.
+  União conferida por `(classname,name)` das três baterias de integração:
+  26 casos distintos aprovados, zero falhas/skips remanescentes. Não somar
+  os quatro casos corrigidos como novos nem as rodadas intermediárias.
+- Bateria final isolada de kernel/scheduler/worker:102 aprovados, zero skips/
+  falhas/erros,109,083s, handle40798 terminal, XML
+  `source-raw-v2-directory-kernel-final.xml` conferido. Todas as suítes desta
+  rodada estão terminais. Não somar97+102 nem outros ensaios sobrepostos.
+- Medição isolada atual2500 inserts:433,1ms/2,63MB WAL sem subscribers
+  estrangeiros;1042,6ms/18,30MB WAL com8. Baseline tabela nua sem CDC:
+  6,2–9,2ms/0,446MB. Sinais1,06/11,76MB; registry344KB. O diretório já
+  aquecido não recebe UPDATE dos writers; repetições no mesmo xid mantêm
+  zero UPDATE físico dos sinais/epochs agregados. O custo adicional é real
+  e continua sujeito à carga representativa/F5, não aceite de performance.
+  Página Root por source usa Limit→LockRows→Index Scan,6 buffers/0,029–0,030ms;
+  pending vazio global usa índice e2 buffers, sem planner forçado.
+  Closure/enrollment, relay anterior ao enrollment, warmup instalado/retomável,
+  reconciliação de migrações/GC, demais consumidores e aceite F5 permanecem
+  pendentes. Nenhum MATCH/leitor habilitado, main/VM alterada ou CSV iniciado.

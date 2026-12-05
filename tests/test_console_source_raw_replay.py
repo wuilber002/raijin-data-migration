@@ -1,9 +1,12 @@
 """Explicit laboratory installation drains through the real, admitted Root."""
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
+from queue import Queue
 
 import pytest
 from sqlalchemy import delete,event,select,text,update
+from sqlalchemy.orm import Session
 
 from app import main,maintenance,console_read_models as rm
 from app import console_source_raw_epochs as raw
@@ -115,20 +118,39 @@ def test_failure_after_ack_rolls_back_epoch_ledger_and_receipt_together(model,mo
     assert drain(model)==1 and packet(model)['b']==before['b']+7
 
 
-def test_commit_between_raw_selection_and_native_read_cannot_ack_a_newer_token(model,monkeypatch):
+def test_raw_lock_precedes_canonical_inbox_and_writer_finishes_after_root_commit(model,monkeypatch):
     before=packet(model)
-    mutate_without_generic_wakeup(model)
+    # Keep the real generic wakeup, too: both locks must release at commit.
+    with model.begin() as connection:
+        connection.execute(update(main.ObjectRecord).where(main.ObjectRecord.id==1).values(
+            size_bytes=main.ObjectRecord.size_bytes+7))
     original=rm._payloads
-    fired=[]
-    def after_selection(connection,work):
-        if not fired and any(row['entity_type']=='objects' and row['entity_id']==1 for row in work):
-            fired.append(True)
-            mutate_without_generic_wakeup(model)
-        return original(connection,work)
-    monkeypatch.setattr(rm,'_payloads',after_selection)
-    result=tick(model)
-    assert fired and result['source_raw_processed']==0
-    assert packet(model)['b']==before['b']+14
+    started=Queue();fired=[]
+    def writer():
+        with model.begin() as connection:
+            connection.execute(text("SET LOCAL statement_timeout='10s'"))
+            started.put(connection.scalar(text('SELECT pg_backend_pid()')))
+            connection.execute(update(main.ObjectRecord).where(main.ObjectRecord.id==1).values(
+                size_bytes=main.ObjectRecord.size_bytes+7))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def after_selection(connection,work):
+            if not fired and any(row['entity_type']=='objects' and row['entity_id']==1 for row in work):
+                fired.append(pool.submit(writer))
+                pid=started.get(timeout=2)
+                own=connection.scalar(text('SELECT pg_backend_pid()'))
+                deadline=time.monotonic()+2
+                while time.monotonic()<deadline:
+                    blockers=connection.scalar(text('SELECT pg_blocking_pids(:pid)'),dict(pid=pid))
+                    if own in blockers:break
+                    time.sleep(.01)
+                else:pytest.fail('Writer did not wait for the selected per-item Root lock')
+                assert not fired[0].done()
+            return original(connection,work)
+        monkeypatch.setattr(rm,'_payloads',after_selection)
+        result=tick(model)
+        assert fired and result['source_raw_processed']==1
+        assert packet(model)['b']==before['b']+7
+        fired[0].result(timeout=10)
     with model.connect() as connection:assert raw.pending(connection,1)
     assert drain(model)==1
     assert packet(model)['b']==before['b']+14
@@ -160,7 +182,7 @@ def test_candidate_context_never_drains_canonical_raw_queue(model):
     mutate_without_generic_wakeup(model)
     with model.begin() as connection,context.candidate():
         connection.info['console_projection_budget']=(connection.get_transaction(),time.monotonic()+30)
-        receipts,state=replay._page(connection,{},8)
+        receipts,state,overhead=replay._page(connection,{},8)
         assert receipts==[] and state=='OFF'
     with model.connect() as connection:assert raw.pending(connection,1)
 
@@ -184,7 +206,9 @@ def test_raw_wakeup_is_mirrored_before_ack_when_replacement_is_being_prepared(mo
     with model.begin() as connection:
         assert rm._lock(connection)
         connection.info['console_projection_budget']=(connection.get_transaction(),time.monotonic()+30)
-        result=rm._consume(model,batch_size=8,budget_seconds=30,_connection=connection,_scheduled=True)
+        # The reserved auxiliary lane and the empty source0 directory probe
+        # are paid. Leave two input slots so source1 can be mirrored here.
+        result=rm._consume(model,batch_size=12,budget_seconds=30,_connection=connection,_scheduled=True)
         assert result['source_raw_processed']==1
         assert connection.execute(select(rm.changes.c.entity_id).where(
             rm.changes.c.tenant_id==requested['candidate_tenant'],rm.changes.c.entity_type=='objects',
@@ -224,6 +248,73 @@ def test_finite_cohort_cannot_ack_foreign_inputs_as_global_coverage(model):
         connection.execute(update(rm.scopes.activation).where(
             rm.scopes.activation.c.tenant_id==current['tenant_id']).values(kind='source',identity=1))
         connection.info.pop('console_activation_scope',None)
-        receipts,state=replay._page(connection,current,8)
+        receipts,state,overhead=replay._page(connection,current,8)
         assert receipts==[] and state=='GLOBAL_COVERAGE_REQUIRED'
         assert raw.pending(connection,1)
+
+
+@pytest.mark.parametrize('problem',['locked','epoch','cookie','future-protocol','unknown-kind','structural-reason'])
+def test_real_root_cold_source_advances_despite_unrelated_hot_or_bad_source(model,problem):
+    with Session(model) as session:
+        session.add(main.Source(id=2,name='Other local source',s3_bucket='other-test-only',destination_bucket='other-test-only',
+            aws_region='sa-east-1',aws_connection_id=1,migration_project_id=1,status='DISCOVERED'))
+        session.flush()
+        # Cross-owner wave membership is intentional and supported; changing
+        # this object's size does not mutate source1's own inventory totals.
+        session.execute(update(main.ObjectRecord).where(main.ObjectRecord.id==2).values(source_id=2))
+        session.commit()
+    drain(model)
+    before=packet(model)
+    mutate_without_generic_wakeup(model,identity=2)  # older hot/bad signal
+    mutate_without_generic_wakeup(model,identity=1)  # younger cold signal
+    with model.begin() as connection:
+        if problem=='epoch':connection.execute(update(raw.epochs).where(raw.epochs.c.source_id==2).values(protocol=99))
+        elif problem=='cookie':connection.execute(update(raw.changes).where(raw.changes.c.source_id==2).values(cookie='z'*32))
+        elif problem=='future-protocol':connection.execute(update(raw.changes).where(raw.changes.c.source_id==2).values(protocol=99))
+        elif problem=='unknown-kind':connection.execute(update(raw.changes).where(raw.changes.c.source_id==2).values(kind='FUTURE_KIND'))
+        elif problem=='structural-reason':connection.execute(update(raw.changes).where(raw.changes.c.source_id==2).values(hold_reason='FUTURE_REASON'))
+        saved=dict(connection.execute(select(raw.changes).where(raw.changes.c.source_id==2)).mappings().one())
+    with model.connect() as writer:
+        transaction=writer.begin()
+        try:
+            if problem=='locked':
+                writer.execute(update(main.ObjectRecord).where(main.ObjectRecord.id==2).values(size_bytes=main.ObjectRecord.size_bytes+7))
+            for _ in range(20):
+                tick(model,limit=1 if problem=='locked' else 20)
+                with model.connect() as connection:
+                    cold_done=not raw.pending(connection,1)
+                    quarantine_done=(problem not in {'epoch','cookie','unknown-kind'} or
+                        connection.scalar(select(raw.changes.c.schedule_state).where(raw.changes.c.source_id==2))=='HELD')
+                    if problem=='structural-reason':
+                        quarantine_done=connection.scalar(select(raw.directories.c.state).where(raw.directories.c.source_id==2))=='BLOCKED'
+                    if cold_done and quarantine_done:break
+            else:pytest.fail('Cold source was hidden by '+problem)
+            assert packet(model)['b']==before['b']+7
+            with model.connect() as connection:
+                assert raw.snapshot(connection,1)['source_id']==1
+                assert raw.pending(connection,2)
+                other=dict(connection.execute(select(raw.changes).where(raw.changes.c.source_id==2)).mappings().one())
+                if problem in {'future-protocol','structural-reason'}:assert other==saved
+                elif problem!='locked':
+                    assert other['schedule_state']=='HELD'
+                    assert all(other[key]==value for key,value in saved.items() if key not in {'schedule_state','hold_reason'})
+        finally:transaction.rollback()
+
+
+def test_directory_only_work_does_not_force_projects_or_accelerate_idle_polling(model,monkeypatch):
+    from app import console_read_worker as worker
+    original=rm._publish_projects
+    forced=[]
+    def observe(*args,**kwargs):
+        forced.append(kwargs.get('force',False))
+        return original(*args,**kwargs)
+    monkeypatch.setattr(rm,'_publish_projects',observe)
+    for _ in range(10):
+        forced.clear()
+        result=tick(model,limit=8)
+        if result['scan_only']:
+            assert not any(forced)
+            assert worker._poll_delay(result,worker.Budget())==5.
+            assert result['processed']==0 and result['source_raw_processed']==0
+            return
+    pytest.fail('Quiescent raw directories did not reach idle pacing')

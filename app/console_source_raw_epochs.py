@@ -18,14 +18,15 @@ from sqlalchemy import (BigInteger, CheckConstraint, Column, Identity, Index, In
 from app import console_source_completion_originals as originals
 from app import console_generation_context as generation_context
 
-VERSION = 1
+VERSION = 2
 DEFAULT_FANOUT = 128
 MAX_FANOUT = 1024
 MAX_SUBSCRIBERS_JSON = 24576
 MAX_PAGE = 100
 MAX_FUNCTION = 16384
 PREFIX = 'console_original_epoch_'
-NOTIFY = PREFIX+'notify_v1'
+NOTIFY = PREFIX+'notify_v2'
+HOLD_REASONS = {'RECEIPT_INCOMPATIBLE','SOURCE_EPOCH_UNAVAILABLE','ACK_UNAVAILABLE'}
 TRACKED = dict(originals.FIELDS,
     sources=originals.SOURCE_FIELDS+('completion_estimate_json',),
     runtime_settings=originals.SETTINGS_FIELDS)
@@ -37,7 +38,15 @@ metadata = MetaData()
 control = Table('console_source_raw_epoch_control',metadata,
     Column('id',Integer,primary_key=True),Column('protocol',Integer,nullable=False),
     Column('tracking',String(32),nullable=False),Column('fanout_limit',Integer,nullable=False),
-    Column('installed_json',String(1024),nullable=False))
+    Column('installed_json',String(1024),nullable=False),
+    Column('serve_tick',BigInteger,nullable=False,server_default=text('0')))
+directories = Table('console_source_raw_directories',metadata,
+    Column('source_id',BigInteger,primary_key=True),Column('tracking',String(32),primary_key=True),
+    Column('protocol',Integer,nullable=False),Column('state',String(16),nullable=False,server_default=text("'ACTIVE'")),
+    Column('last_served',BigInteger,nullable=False,server_default=text('0')),
+    Column('scan_json',String(2048),nullable=False,server_default=text("'{}'")),Column('error_code',String(64)),
+    CheckConstraint('source_id>=0',name='ck_raw_directory_source'),
+    Index('ix_source_raw_directory_due','protocol','tracking','state','last_served','source_id'))
 keys = Table('console_source_raw_epoch_keys',metadata,
     Column('kind',String(64),primary_key=True),Column('identity_id',BigInteger,primary_key=True),
     Column('protocol',Integer,nullable=False),Column('tracking',String(32),nullable=False),
@@ -52,11 +61,14 @@ changes = Table('console_source_raw_changes',metadata,
     Column('source_id',BigInteger,primary_key=True),Column('kind',String(64),primary_key=True),
     Column('identity_id',BigInteger,primary_key=True),Column('protocol',Integer,nullable=False),
     Column('tracking',String(32),nullable=False),Column('cookie',String(32),nullable=False),
-    Column('queue_seq',BigInteger,Identity(always=True),nullable=False),
+    Column('queue_seq',BigInteger,Identity(always=False),nullable=False),
+    Column('schedule_state',String(16),nullable=False,server_default=text("'READY'")),
+    Column('hold_reason',String(64)),
     CheckConstraint('source_id>=0 AND identity_id>0',name='ck_source_raw_change_identity'),
     Index('ix_source_raw_change_due','source_id','queue_seq','kind','identity_id'),
     Index('ix_source_raw_change_entity','kind','identity_id','source_id'),
-    Index('ix_source_raw_change_root_due','queue_seq','source_id','kind','identity_id'))
+    Index('ix_source_raw_change_root_due','source_id','protocol','tracking','schedule_state',
+        'queue_seq','kind','identity_id'))
 
 
 class Unavailable(ValueError): pass
@@ -71,7 +83,11 @@ def _json(value):return json.dumps(value,sort_keys=True,separators=(',',':'),all
 
 
 def _read_control(connection):
-    row=connection.execute(select(control).where(control.c.id==1)).mappings().first()
+    # Read the original V1 envelope first so an old installation is refused
+    # without referencing new columns or relabelling any old metadata.
+    row=connection.execute(select(control.c.id,control.c.protocol,func.substr(control.c.tracking,1,33).label('tracking'),
+        control.c.fanout_limit,func.substr(control.c.installed_json,1,1025).label('installed_json'))
+        .where(control.c.id==1)).mappings().first()
     if (row is None or row['id']!=1 or type(row['protocol']) is not int or row['protocol']!=VERSION
             or not _hex(row['tracking']) or not originals._integer(row['fanout_limit'],minimum=1,maximum=MAX_FANOUT)
             or not isinstance(row['installed_json'],str) or len(row['installed_json'])>1024):
@@ -79,7 +95,58 @@ def _read_control(connection):
     kinds=json.loads(row['installed_json'])
     if (not isinstance(kinds,list) or any(not isinstance(kind,str) or kind not in TRACKED for kind in kinds)
             or kinds!=sorted(set(kinds))):raise Unavailable('RAW_EPOCH_CONTROL_INCOMPATIBLE')
-    return dict(row,installed=kinds)
+    tick=connection.scalar(select(control.c.serve_tick).where(control.c.id==1))
+    if not originals._integer(tick):raise Unavailable('RAW_EPOCH_CONTROL_INCOMPATIBLE')
+    return dict(row,installed=kinds,serve_tick=tick)
+
+
+def _scan_key(value):
+    return (isinstance(value,list) and len(value)==3 and originals._integer(value[0],minimum=1)
+        and isinstance(value[1],str) and 1<=len(value[1])<=64 and '\x00' not in value[1]
+        and not any(0xD800<=ord(char)<=0xDFFF for char in value[1]) and originals._integer(value[2],minimum=1))
+
+
+def scan_state(value):
+    if not isinstance(value,str) or len(value)>2048:raise Unavailable('RAW_EPOCH_SCAN_INCOMPATIBLE')
+    state=json.loads(value)
+    if state=={}:return state
+    if (not isinstance(state,dict) or set(state)!={'after','ceiling'} or not _scan_key(state['ceiling'])
+            or state['after'] is not None and (not _scan_key(state['after']) or state['after'][0]>state['ceiling'][0])):
+        raise Unavailable('RAW_EPOCH_SCAN_INCOMPATIBLE')
+    return state
+
+
+def _known_directory(row,current):
+    try:
+        return bool(row and row['protocol']==VERSION and row['tracking']==current['tracking']
+            and originals._integer(row['source_id']) and row['state']=='ACTIVE' and row['error_code'] is None
+            and originals._integer(row['last_served'],maximum=current['serve_tick'])
+            and isinstance(scan_state(row['scan_json']),dict))
+    except (Unavailable,ValueError,TypeError,KeyError):return False
+
+
+def _ensure_directory(connection,current,source):
+    from sqlalchemy.dialects.postgresql import insert
+    row=connection.execute(select(directories).where(directories.c.source_id==source,
+        directories.c.tracking==current['tracking'])).mappings().first()
+    if row is None:
+        connection.execute(insert(directories).values(source_id=source,tracking=current['tracking'],protocol=VERSION)
+            .on_conflict_do_nothing(index_elements=[directories.c.source_id,directories.c.tracking]))
+        row=connection.execute(select(directories).where(directories.c.source_id==source,
+            directories.c.tracking==current['tracking'])).mappings().first()
+    if not _known_directory(row,current):raise Unavailable('RAW_EPOCH_DIRECTORY_INCOMPATIBLE')
+
+
+def prime_sources(connection,identities):
+    """Explicit admitted legacy-owner warmup, no original-source enumeration."""
+    _admitted(connection)
+    if (not isinstance(identities,list) or len(identities)>MAX_PAGE or len(set(identities))!=len(identities)
+            or any(not originals._integer(source) for source in identities)):raise ValueError('Invalid source warmup page')
+    current=_read_control(connection)
+    with connection.begin_nested():
+        for source in identities:
+            _admitted(connection);_ensure_directory(connection,current,source)
+    return dict(primed=len(identities),matches=False)
 
 
 def _admitted(connection):
@@ -139,19 +206,21 @@ def prepare(connection,*,fanout_limit=DEFAULT_FANOUT):
     with connection.begin_nested():
         present=inspect(connection).has_table(control.name)
         if present:
-            existing=connection.execute(select(control.c.id).limit(1)).first()
+            existing=connection.execute(select(1).select_from(control).limit(1)).first()
             if existing:
                 current=_read_control(connection)
                 if current['fanout_limit']!=fanout_limit:raise Unavailable('RAW_EPOCH_CONTRACT_CHANGE_REQUIRES_REBUILD')
                 return current
-        for table in (keys,epochs,changes):
-            if inspect(connection).has_table(table.name) and connection.execute(select(next(iter(table.c))).limit(1)).first():
+        for table in (keys,epochs,changes,directories):
+            if inspect(connection).has_table(table.name) and connection.execute(select(1).select_from(table).limit(1)).first():
                 raise Unavailable('RAW_EPOCH_ORPHAN_METADATA_PRESERVED')
         metadata.create_all(connection)
+        if not _physical_ready(connection):raise Unavailable('RAW_EPOCH_PHYSICAL_CONTRACT_PRESERVED')
         connection.execute(control.insert().values(id=1,protocol=VERSION,tracking=uuid4().hex,
             fanout_limit=fanout_limit,installed_json='[]'))
         current=_read_control(connection)
         _ensure_epoch(connection,current,0)
+        _ensure_directory(connection,current,0)
         return current
 
 
@@ -168,15 +237,16 @@ def enroll(connection,source,dependencies):
         raise Unavailable('RAW_EPOCH_GUARDS_NOT_READY')
     schema=_schema(connection);table=_qualified(schema,keys.name)
     statement=text(f'''INSERT INTO {table} AS k(kind,identity_id,protocol,tracking,subscribers_json)
-      VALUES(:kind,:identity,1,:tracking,:initial)
+      VALUES(:kind,:identity,{VERSION},:tracking,:initial)
       ON CONFLICT(kind,identity_id) DO UPDATE SET subscribers_json=(
         SELECT jsonb_agg(v ORDER BY v)::text FROM (
           SELECT DISTINCT value::bigint AS v FROM jsonb_array_elements_text(k.subscribers_json::jsonb)
           UNION SELECT CAST(:source AS bigint)) all_sources)
-      WHERE k.protocol=1 AND k.tracking=:tracking
+      WHERE k.protocol={VERSION} AND k.tracking=:tracking
       RETURNING protocol,tracking,subscribers_json''')
     with connection.begin_nested():
         _ensure_epoch(connection,current,0);_ensure_epoch(connection,current,source)
+        _ensure_directory(connection,current,source)
         for kind,identity in sorted(dependencies):
             _admitted(connection)
             before=connection.execute(select(keys.c.protocol,keys.c.tracking,
@@ -221,11 +291,12 @@ def prime_groups(connection,dependencies):
 
 def _notify_body(schema,current):
     key_table=_qualified(schema,keys.name);change_table=_qualified(schema,changes.name)
+    directory_table=_qualified(schema,directories.name)
     tracking=current['tracking'];limit=current['fanout_limit']
     return f'''
 DECLARE key_kind text; key_id bigint; raw text; subscribers bigint[]; targets bigint[];
         wanted bigint[]; identities bigint[]; grouping text; parent_group text; own_xid text; own_token text;
-        affected bigint; expected bigint;
+        affected bigint; expected bigint; scope_id bigint;
 BEGIN
   own_xid:=pg_current_xact_id()::text;
   IF current_setting('raijin.original_epoch_writer_xid',true) IS DISTINCT FROM own_xid THEN
@@ -240,7 +311,7 @@ BEGIN
   parent_group:=CASE p_kind WHEN 'waves' THEN 'wave-objects' WHEN 'transfer_queue_items' THEN 'queue-segments' ELSE NULL END;
   IF parent_group IS NOT NULL AND p_new_id>0 THEN
     INSERT INTO {key_table}(kind,identity_id,protocol,tracking,subscribers_json)
-      VALUES(parent_group,p_new_id,1,'{tracking}','[]') ON CONFLICT(kind,identity_id) DO NOTHING;
+      VALUES(parent_group,p_new_id,{VERSION},'{tracking}','[]') ON CONFLICT(kind,identity_id) DO NOTHING;
   END IF;
   grouping:=CASE p_kind WHEN 'objects' THEN 'wave-objects'
     WHEN 'transfer_lane_segments' THEN 'queue-segments' ELSE NULL END;
@@ -254,12 +325,12 @@ BEGIN
     -- objects in the same wave. They still exclude enrollment's UPDATE.
     -- Absence NEVER skips notification: unconditional UPSERT handles phantoms.
     SELECT subscribers_json INTO raw FROM {key_table} r WHERE r.kind=key_kind AND r.identity_id=key_id
-      AND r.protocol=1 AND r.tracking='{tracking}' FOR SHARE;
+      AND r.protocol={VERSION} AND r.tracking='{tracking}' FOR SHARE;
     IF NOT FOUND THEN
       INSERT INTO {key_table} AS r(kind,identity_id,protocol,tracking,subscribers_json)
-        VALUES(key_kind,key_id,1,'{tracking}','[]')
+        VALUES(key_kind,key_id,{VERSION},'{tracking}','[]')
         ON CONFLICT(kind,identity_id) DO UPDATE SET subscribers_json=r.subscribers_json
-        WHERE r.protocol=1 AND r.tracking='{tracking}' RETURNING subscribers_json INTO raw;
+        WHERE r.protocol={VERSION} AND r.tracking='{tracking}' RETURNING subscribers_json INTO raw;
       IF NOT FOUND THEN RAISE EXCEPTION 'RAW_EPOCH_KEY_INCOMPATIBLE' USING ERRCODE='55000'; END IF;
     END IF;
     IF jsonb_typeof(raw::jsonb)<>'array' OR jsonb_array_length(raw::jsonb)>{limit}
@@ -276,11 +347,25 @@ BEGIN
     WHERE s>0 OR (s=0 AND p_kind='runtime_settings');
   SELECT coalesce(array_agg(DISTINCT i ORDER BY i),ARRAY[]::bigint[]) INTO identities
     FROM unnest(ARRAY[p_old_id,p_new_id]) i WHERE i>0;
+  FOR scope_id IN SELECT unnest(wanted) LOOP
+    -- Membership is permanent for this tracking lineage. Plain existence
+    -- reads never lock the Root-owned service clock/cursor. Warm legacy
+    -- sources first; a new source primes its directory before children exist.
+    -- Absence still falls through to unconditional INSERT, including old RR.
+    IF NOT EXISTS(SELECT 1 FROM {directory_table} d WHERE d.source_id=scope_id AND d.tracking='{tracking}') THEN
+      INSERT INTO {directory_table}(source_id,tracking,protocol) VALUES(scope_id,'{tracking}',{VERSION})
+        ON CONFLICT(source_id,tracking) DO NOTHING;
+    END IF;
+  END LOOP;
   INSERT INTO {change_table} AS q(source_id,kind,identity_id,protocol,tracking,cookie)
-    SELECT s,p_kind,i,1,'{tracking}',own_token FROM unnest(wanted) s CROSS JOIN unnest(identities) i
+    SELECT s,p_kind,i,{VERSION},'{tracking}',own_token FROM unnest(wanted) s CROSS JOIN unnest(identities) i
       WHERE s<>0 OR (p_kind='runtime_settings' AND i=1) ORDER BY s,i
-    ON CONFLICT(source_id,kind,identity_id) DO UPDATE SET cookie=excluded.cookie
-      WHERE q.protocol=1 AND q.tracking='{tracking}' AND q.cookie IS DISTINCT FROM excluded.cookie;
+    ON CONFLICT(source_id,kind,identity_id) DO UPDATE SET cookie=excluded.cookie,
+      schedule_state='READY',hold_reason=NULL,
+      queue_seq=CASE WHEN q.schedule_state='HELD' THEN excluded.queue_seq ELSE q.queue_seq END
+      WHERE q.protocol={VERSION} AND q.tracking='{tracking}' AND q.cookie IS DISTINCT FROM excluded.cookie
+        AND ((q.schedule_state='READY' AND q.hold_reason IS NULL) OR
+          (q.schedule_state='HELD' AND q.hold_reason IN ('RECEIPT_INCOMPATIBLE','SOURCE_EPOCH_UNAVAILABLE','ACK_UNAVAILABLE')));
   GET DIAGNOSTICS affected=ROW_COUNT;
   SELECT count(*) INTO expected FROM unnest(wanted) s CROSS JOIN unnest(identities) i
     WHERE s<>0 OR (p_kind='runtime_settings' AND i=1);
@@ -289,11 +374,12 @@ BEGIN
     -- A flattenable anti-join here can hash/scan the ENTIRE pending history
     -- once per native row. LIMIT makes each lateral lookup an exact PK seek.
     IF EXISTS(SELECT 1 FROM unnest(wanted) s CROSS JOIN unnest(identities) i
-      LEFT JOIN LATERAL (SELECT q.protocol,q.tracking,q.cookie FROM {change_table} q
+      LEFT JOIN LATERAL (SELECT q.protocol,q.tracking,q.cookie,q.schedule_state,q.hold_reason FROM {change_table} q
         WHERE q.source_id=s AND q.kind=p_kind AND q.identity_id=i LIMIT 1) receipt ON true
       WHERE (s<>0 OR (p_kind='runtime_settings' AND i=1)) AND
-        (receipt.protocol IS DISTINCT FROM 1 OR receipt.tracking IS DISTINCT FROM '{tracking}'
-          OR receipt.cookie IS DISTINCT FROM own_token))
+        (receipt.protocol IS DISTINCT FROM {VERSION} OR receipt.tracking IS DISTINCT FROM '{tracking}'
+          OR receipt.cookie IS DISTINCT FROM own_token OR receipt.schedule_state IS DISTINCT FROM 'READY'
+          OR receipt.hold_reason IS NOT NULL))
       THEN RAISE EXCEPTION 'RAW_EPOCH_CHANGE_INCOMPATIBLE' USING ERRCODE='55000'; END IF;
   END IF;
 END;
@@ -397,7 +483,7 @@ def _physical_ready(connection):
     expected={(table.name,column.name):(20 if isinstance(column.type,BigInteger)
         else 23 if isinstance(column.type,Integer) else 1043,
         column.type.length+4 if isinstance(column.type,String) else -1,
-        not column.nullable,'a' if column.identity is not None else '')
+        not column.nullable,('a' if column.identity.always else 'd') if column.identity is not None else '')
         for table in tables for column in table.c}
     query=text('SELECT c.relname,a.attname,a.atttypid,a.atttypmod,a.attnotnull,a.attidentity,'
         'a.attgenerated,c.relpersistence,c.relkind FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid '
@@ -438,7 +524,7 @@ def ready(connection,*,require_all=True):
     """Bounded catalog/PK metadata only; no domain scan or repair."""
     if connection.dialect.name!='postgresql':return False
     try:
-        if any(not inspect(connection).has_table(table.name) for table in (control,keys,epochs,changes)):return False
+        if any(not inspect(connection).has_table(table.name) for table in (control,keys,epochs,changes,directories)):return False
         if not _physical_ready(connection):return False
         current=_read_control(connection);schema=_schema(connection)
         kinds=current['installed']
@@ -467,6 +553,10 @@ def snapshot(connection,source):
     current=_read_control(connection)
     rows={row['source_id']:row for row in connection.execute(select(epochs).where(epochs.c.source_id.in_([0,source]))).mappings()}
     if set(rows)!={0,source} or any(not _known_epoch(row,current) for row in rows.values()):raise Unavailable('RAW_EPOCH_SOURCE_UNAVAILABLE')
+    owners={row['source_id']:row for row in connection.execute(select(directories).where(
+        directories.c.source_id.in_([0,source]),directories.c.tracking==current['tracking'])).mappings()}
+    if set(owners)!={0,source} or any(not _known_directory(row,current) for row in owners.values()):
+        raise Unavailable('RAW_EPOCH_DIRECTORY_UNAVAILABLE')
     own,marker=connection.execute(text("SELECT pg_current_xact_id_if_assigned()::text,"
         "current_setting('raijin.original_epoch_writer_xid',true)")).one()
     if own is not None and marker==own:
@@ -497,11 +587,13 @@ def pending(connection,source):
 
 
 def _receipt(row,current):
-    names={'source_id','kind','identity_id','protocol','tracking','cookie','queue_seq'}
+    names={'source_id','kind','identity_id','protocol','tracking','cookie','queue_seq','schedule_state','hold_reason'}
     if (not isinstance(row,dict) or set(row)!=names or not originals._integer(row['source_id'])
             or row['kind'] not in TRACKED or not originals._integer(row['identity_id'],minimum=1)
             or type(row['protocol']) is not int or row['protocol']!=VERSION or row['tracking']!=current['tracking']
             or not _hex(row['cookie']) or not originals._integer(row['queue_seq'],minimum=1)
+            or row['schedule_state'] not in {'READY','HELD'}
+            or (row['hold_reason'] is not None if row['schedule_state']=='READY' else row['hold_reason'] not in HOLD_REASONS)
             or row['source_id']==0 and (row['kind']!='runtime_settings' or row['identity_id']!=1)):
         raise Unavailable('RAW_EPOCH_RECEIPT_INCOMPATIBLE')
     return dict(row)
@@ -533,6 +625,7 @@ def acknowledge(connection,receipts):
     if not isinstance(receipts,list) or len(receipts)>MAX_PAGE:raise ValueError('Invalid raw receipts')
     current=_read_control(connection)
     receipts=[_receipt(row,current) for row in receipts]
+    if any(row['schedule_state']!='READY' for row in receipts):raise Unavailable('RAW_EPOCH_HELD_NOT_APPLIED')
     identities=[(row['source_id'],row['kind'],row['identity_id']) for row in receipts]
     if len(identities)!=len(set(identities)):raise ValueError('Duplicate raw receipt')
     with connection.begin_nested():
@@ -549,3 +642,55 @@ def acknowledge(connection,receipts):
                     writer_xid=connection.scalar(text('SELECT pg_current_xact_id()::text'))))
             if updated.rowcount!=1:raise Unavailable('RAW_EPOCH_SOURCE_INCOMPATIBLE')
     return dict(acknowledged=count,sources=sorted(touched),matches=False)
+
+
+def hold(connection,rows,*,reason):
+    """Quarantine owned V2 scheduling only; payload/tokens remain untouched.
+
+    A malformed known-version body may be quarantined, never coerced into a
+    valid receipt. Unknown protocol/tracking/state is not ours to modify.
+    This neither applies native data nor clears any source's pending fence.
+    """
+    _admitted(connection)
+    if not isinstance(rows,list) or len(rows)>MAX_PAGE or reason not in HOLD_REASONS:raise ValueError('Invalid raw hold')
+    current=_read_control(connection);count=0
+    with connection.begin_nested():
+        for row in rows:
+            _admitted(connection)
+            if (not isinstance(row,dict) or set(row)!=set(changes.c.keys())
+                    or type(row['protocol']) is not int or row['protocol']!=VERSION or row['tracking']!=current['tracking']
+                    or row['schedule_state']!='READY' or row['hold_reason'] is not None
+                    or not originals._integer(row['source_id']) or not originals._integer(row['identity_id'],minimum=1)
+                    or not originals._integer(row['queue_seq'],minimum=1)
+                    or not isinstance(row['kind'],str) or not 1<=len(row['kind'])<=64
+                    or not isinstance(row['cookie'],str) or len(row['cookie'])>32):
+                raise Unavailable('RAW_EPOCH_UNKNOWN_HOLD_PRESERVED')
+            count+=connection.execute(changes.update().where(*[changes.c[name]==value for name,value in row.items()])
+                .values(schedule_state='HELD',hold_reason=reason)).rowcount
+    return count
+
+
+def release_held(connection,receipts):
+    """Explicit bounded release AFTER repair; does not apply or certify data.
+
+    Exact known receipts and compatible source epochs are mandatory. A newer
+    native token, a future body or unknown epoch is preserved. Released work
+    joins the tail, so repeated releases cannot jump unrelated pending work.
+    """
+    _admitted(connection)
+    if not isinstance(receipts,list) or len(receipts)>MAX_PAGE:raise ValueError('Invalid held receipts')
+    current=_read_control(connection)
+    receipts=[_receipt(row,current) for row in receipts]
+    if any(row['schedule_state']!='HELD' for row in receipts):raise Unavailable('RAW_EPOCH_RELEASE_REQUIRES_HELD')
+    identities=[(row['source_id'],row['kind'],row['identity_id']) for row in receipts]
+    if len(identities)!=len(set(identities)):raise ValueError('Duplicate held receipt')
+    with connection.begin_nested():
+        for source in sorted({row['source_id'] for row in receipts}):
+            row=connection.execute(select(epochs).where(epochs.c.source_id==source)).mappings().first()
+            if not _known_epoch(row,current):raise Unavailable('RAW_EPOCH_SOURCE_INCOMPATIBLE')
+        count=0
+        for row in receipts:
+            _admitted(connection)
+            count+=connection.execute(changes.update().where(*[changes.c[name]==value for name,value in row.items()])
+                .values(schedule_state='READY',hold_reason=None,queue_seq=text('DEFAULT'))).rowcount
+    return dict(released=count,matches=False)

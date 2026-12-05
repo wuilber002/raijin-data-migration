@@ -44,7 +44,7 @@ def start(engine, *, budget=None):
             try:
                 result = console_read_models.consume_if_enabled(
                     engine, batch_size=budget.batch_size, budget_seconds=budget.budget_seconds)
-                delay = .25 if result.get("processed") or result.get("inventory_processed") else budget.idle_seconds
+                delay = _poll_delay(result,budget)
             except Exception as error:
                 # SQL/URL/credentials must not appear in controller logs.
                 print(f"console consolidator transaction failed: {type(error).__name__}", flush=True)
@@ -61,3 +61,10 @@ def start(engine, *, budget=None):
         thread.join()
 
     return close
+
+
+def _poll_delay(result,budget):
+    # Directory/cursor probes consume the unit's budget, but must not turn an
+    # otherwise idle controller into continuous .25-second polling/writes.
+    active=result.get('processed') or result.get('inventory_processed')
+    return .25 if active and not result.get('scan_only') else budget.idle_seconds

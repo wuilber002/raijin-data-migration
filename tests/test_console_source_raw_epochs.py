@@ -573,8 +573,11 @@ def test_local_write_cost_and_natural_signal_read_plans(model,record_property,fa
             'pending_empty_global':select(raw.changes.c.identity_id).where(raw.changes.c.source_id==0).limit(1),
             'oldest_page':select(raw.changes).where(raw.changes.c.source_id==2)
                 .order_by(raw.changes.c.queue_seq,raw.changes.c.kind,raw.changes.c.identity_id).limit(3),
-            'root_oldest_page':select(raw.changes).order_by(raw.changes.c.queue_seq,raw.changes.c.source_id,
-                raw.changes.c.kind,raw.changes.c.identity_id).limit(3),
+            'root_oldest_page':select(raw.changes).where(raw.changes.c.protocol==raw.VERSION,
+                raw.changes.c.tracking==raw._read_control(connection)['tracking'],raw.changes.c.schedule_state=='READY',
+                raw.changes.c.source_id==2)
+                .order_by(raw.changes.c.queue_seq,raw.changes.c.source_id,
+                    raw.changes.c.kind,raw.changes.c.identity_id).limit(3).with_for_update(skip_locked=True),
             'entity_subscribers':select(raw.changes).where(raw.changes.c.kind=='objects',raw.changes.c.identity_id==1000).limit(20),
         }
         def nodes(plan):
