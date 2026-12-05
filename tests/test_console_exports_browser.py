@@ -1,0 +1,221 @@
+"""Real Chromium component UX; all network/API responses are local fixtures."""
+import os
+from pathlib import Path
+import re
+
+import pytest
+
+pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in local Chromium')
+
+
+@pytest.fixture
+def page():
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True)
+        page=browser.new_page()
+        page.route('**/*',lambda route:route.fulfill(content_type='text/html',body='''
+          <style>.hidden{display:none!important}</style><div id="settings-menu-options"></div>
+          <a id="export" href="/api/sources/11/report.csv">Exportar relatório consolidado CSV</a>
+          <a id="inventory" href="/api/sources/11/inventory.csv">Inventário</a>'''))
+        page.goto('https://raijin.test/')
+        page.add_style_tag(content=re.search(r'<style>(.*?)</style>',Path('app/static/index.html').read_text(),re.S).group(1))
+        page.add_style_tag(content=Path('app/static/console-exports.css').read_text())
+        page.evaluate('''() => {
+          window.calls=[];window.rows=[];window.nextCursor=null;window.nextRows=[];
+          window.cap={protocol:1,configured:true,accepting:true,kinds:['source-report'],ownership_mode:'USER'};
+          window.item=(state='PREPARING',id='a'.repeat(32))=>({job_id:id,kind:'source-report',scope_id:'11',state,
+            revision:'1',size_bytes:'9007199254740993',requested_at:'2026-12-05T12:00:00Z',expires_at:'2026-12-06T12:00:00Z',
+            data_as_of:'2026-12-05T11:00:00Z',data_version:'9007199254740993',error_code:null});
+          window.confirmations=[];window.confirm=text=>{confirmations.push(text);return true};
+          window.api=async(path,options={})=>{
+            const method=options.method||'GET';calls.push({path,method,body:options.body,headers:options.headers,signal:options.signal});
+            if(path.endsWith('/capabilities'))return cap;
+            if(path==='/api/console-exports'&&method==='POST'){
+              if(window.deferCreate)return new Promise(resolve=>window.finishCreate=()=>{rows=[item()];resolve(rows[0])});
+              rows=[item()];if(window.failCreate){window.failCreate=false;throw Error('Resposta de rede perdida')};return rows[0];
+            }
+            if(method==='POST'&&path.endsWith('/cancel')){rows=rows.map(row=>({...row,state:'CANCELLED'}));return {cancelled:true}};
+            if(method==='DELETE'){rows=rows.map(row=>({...row,state:'EXPIRED'}));return {retiring:true}};
+            if(path.includes('?'))return {protocol:1,items:path.includes('&after=')?nextRows:rows,next:path.includes('&after=')?null:nextCursor};
+            return {...rows[0],wait_code:null};
+          };
+        }''')
+        page.add_script_tag(content=Path('app/static/console-exports.js').read_text())
+        yield page
+        browser.close()
+
+
+def modal(page):return page.locator('#console-exports-modal')
+def state(page):return modal(page).locator('[role=status]')
+def mutations(page):return page.evaluate("calls.filter(call=>call.method!=='GET')")
+
+
+def test_initial_page_has_no_export_read_or_job_until_user_clicks(page):
+    assert page.evaluate('calls.length')==0
+    assert page.locator('#console-exports-menu').count()==1
+    page.locator('#export').click()
+    page.wait_for_function("rows.length===1&&document.querySelector('#console-exports-modal tbody')")
+    assert len(mutations(page))==1
+    request=mutations(page)[0]
+    assert request['headers']=={'content-type':'application/json'}
+    import json
+    body=json.loads(request['body'])
+    assert body['kind']=='source-report' and body['scope_id']==11 and len(body['request_key'])==32
+    assert modal(page).get_by_role('link',name='Baixar CSV').count()==0
+    assert 'Pedido registrado' in state(page).inner_text()
+    assert 'Gerando' not in state(page).inner_text()  # Admission is not falsely shown as completion.
+
+
+def test_read_only_refresh_and_exact_ready_link_with_large_integers(page):
+    page.evaluate("rows=[item('READY')];RaijinConsoleExports.open()")
+    page.wait_for_selector('#console-exports-modal tbody')
+    assert '9007199254740993 bytes' in modal(page).inner_text()
+    assert 'versão 9007199254740993' in modal(page).inner_text()
+    link=modal(page).get_by_role('link',name='Baixar CSV')
+    assert link.get_attribute('href')=='/api/console-exports/'+'a'*32+'/download'
+    modal(page).get_by_role('button',name='Atualizar estado',exact=True).click()
+    assert mutations(page)==[]
+
+
+def test_uncertain_post_retry_reuses_intent_and_keeps_error_visible(page):
+    page.evaluate('window.failCreate=true')
+    page.locator('#export').click()
+    page.wait_for_function("document.querySelector('#console-exports-modal [role=status]').textContent.includes('mesmo pedido')")
+    first=mutations(page)[0]['body']
+    modal(page).get_by_role('button',name='Fechar',exact=True).click()
+    page.locator('#export').click()
+    page.wait_for_function("calls.filter(call=>call.method==='POST').length===2")
+    assert mutations(page)[1]['body']==first
+
+
+def test_cancel_and_remove_have_confirmation_and_never_call_domain_routes(page):
+    page.evaluate('rows=[item()];RaijinConsoleExports.open()')
+    page.wait_for_selector('#console-exports-modal tbody')
+    modal(page).get_by_role('button',name='Cancelar',exact=True).click()
+    page.wait_for_function("rows[0].state==='CANCELLED'&&document.querySelector('#console-exports-modal tbody').textContent.includes('Cancelado')")
+    modal(page).get_by_role('button',name='Remover arquivo',exact=True).click()
+    page.wait_for_function("rows[0].state==='EXPIRED'")
+    assert [call['method'] for call in mutations(page)]==['POST','DELETE']
+    assert all(call['path'].startswith('/api/console-exports/') for call in mutations(page))
+    assert page.evaluate('confirmations.length')==2
+
+
+def test_close_aborts_read_and_never_creates_a_late_job(page):
+    page.evaluate("() => {api=(path,options)=>new Promise(resolve=>{window.finish=resolve;window.readSignal=options.signal})}")
+    page.locator('#export').click()
+    page.wait_for_function('window.finish!==undefined')
+    modal(page).get_by_role('button',name='Fechar',exact=True).click()
+    assert page.evaluate('readSignal.aborted')
+    page.evaluate('finish(cap)')
+    assert modal(page).is_hidden() and mutations(page)==[]
+
+
+def test_close_during_post_does_not_cancel_job_or_render_late_body(page):
+    page.evaluate('window.deferCreate=true')
+    page.locator('#export').click()
+    page.wait_for_function('window.finishCreate!==undefined')
+    modal(page).get_by_role('button',name='Fechar',exact=True).click()
+    page.evaluate('finishCreate()')
+    page.wait_for_function('rows.length===1')
+    assert modal(page).is_hidden() and len(mutations(page))==1
+    page.evaluate('RaijinConsoleExports.open()')
+    page.wait_for_selector('#console-exports-modal tbody')
+    assert len(mutations(page))==1
+
+
+def test_bigint_scope_is_sent_without_javascript_rounding(page):
+    page.locator('#export').evaluate("node=>node.href='/api/sources/9223372036854775807/report.csv'")
+    page.locator('#export').click()
+    page.wait_for_function("calls.some(call=>call.method==='POST')")
+    assert '"scope_id":9223372036854775807,' in mutations(page)[0]['body']
+
+
+def test_unknown_producer_or_capability_error_never_falls_back_to_heavy_get(page):
+    page.evaluate('cap.accepting=false;cap.kinds=[]')
+    page.locator('#export').click()
+    page.wait_for_function("document.querySelector('#console-exports-modal [role=status]').textContent.includes('Nenhum cálculo pesado')")
+    assert mutations(page)==[] and page.url=='https://raijin.test/'
+
+
+def test_job_text_is_safe_shared_console_is_explicit_and_paging_is_metadata_only(page):
+    page.evaluate('''() => {
+      cap.ownership_mode='SHARED_LOCAL';rows=[{...item('READY'),kind:'<img id="injected" src=x>',error_code:'<script>unsafe</script>'}];
+      nextCursor='opaque/p?cursor';nextRows=[item('FAILED','b'.repeat(32))];return RaijinConsoleExports.open();
+    }''')
+    assert 'compartilhados' in modal(page).inner_text()
+    assert page.locator('#injected').count()==0 and '<script>unsafe</script>' in modal(page).inner_text()
+    modal(page).get_by_role('button',name='Próxima página',exact=True).click()
+    page.wait_for_function("document.querySelector('#console-exports-modal tbody').textContent.includes('Falha')")
+    assert page.evaluate("calls.some(call=>call.path.includes('&after=opaque%2Fp%3Fcursor'))")
+    modal(page).get_by_role('button',name='Página anterior',exact=True).click()
+    page.wait_for_function("document.querySelector('#console-exports-modal tbody').textContent.includes('Pronto para baixar')")
+    assert mutations(page)==[]
+
+
+def test_polling_is_read_only_and_stops_on_hidden_document_or_close(page):
+    page.clock.install()
+    page.evaluate('rows=[item()];RaijinConsoleExports.open()')
+    page.wait_for_selector('#console-exports-modal tbody')
+    before=page.evaluate('calls.length')
+    page.clock.fast_forward(5001)
+    page.wait_for_function(f'calls.length>{before}')
+    assert mutations(page)==[]
+    page.evaluate("Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});document.dispatchEvent(new Event('visibilitychange'))")
+    before=page.evaluate('calls.length');page.clock.fast_forward(30000)
+    assert page.evaluate('calls.length')==before
+    page.evaluate("Object.defineProperty(document,'hidden',{configurable:true,get:()=>false});document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_function(f'calls.length>{before}')
+    page.evaluate('RaijinConsoleExports.close()')
+    before=page.evaluate('calls.length');page.clock.fast_forward(30000)
+    assert page.evaluate('calls.length')==before and mutations(page)==[]
+
+
+def test_explicit_off_mode_preserves_existing_native_browser_download(page):
+    page.evaluate('cap.configured=false;cap.accepting=false;cap.kinds=[]')
+    page.route('**/api/sources/11/report.csv',lambda route:route.fulfill(content_type='text/csv',
+        headers={'Content-Disposition':'attachment; filename="legacy.csv"'},body='unchanged,csv\r\n'))
+    with page.expect_download() as downloaded:
+        page.locator('#export').click()
+    assert downloaded.value.suggested_filename=='legacy.csv'
+    assert mutations(page)==[]
+
+
+@pytest.mark.parametrize('width',[1440,720,390])
+def test_modal_and_actions_fit_viewport_with_twenty_rows_using_console_styles(page,width):
+    page.set_viewport_size(dict(width=width,height=900))
+    page.evaluate("rows=Array.from({length:20},(_,index)=>item('READY',index.toString(16).padStart(32,'a')));RaijinConsoleExports.open()")
+    page.wait_for_selector('#console-exports-modal tbody')
+    rectangle=modal(page).locator('.modal-panel').bounding_box()
+    assert rectangle['x']>=0 and rectangle['x']+rectangle['width']<=width+1
+    assert rectangle['y']>=0 and rectangle['y']+rectangle['height']<=901
+    assert modal(page).locator('tbody tr').count()==20
+    if width==1440:
+        page.screenshot(path='/tmp/prm-export-modal-desktop.png')
+
+
+def test_retry_confirms_old_expired_intent_even_if_root_is_paused_then_requires_new_click(page):
+    page.evaluate('window.failCreate=true')
+    page.locator('#export').click()
+    page.wait_for_function("document.querySelector('#console-exports-modal [role=status]').textContent.includes('mesmo pedido')")
+    body=mutations(page)[0]['body']
+    page.evaluate('''() => {const original=api;cap.accepting=false;cap.kinds=[];
+      api=async(path,options={})=>{if(path==='/api/console-exports'&&options.method==='POST'){
+        calls.push({path,method:'POST',body:options.body});rows=[item('EXPIRED')];return rows[0]};return original(path,options)};
+    }''')
+    modal(page).get_by_role('button',name='Fechar',exact=True).click();page.locator('#export').click()
+    page.wait_for_function("document.querySelector('#console-exports-modal [role=status]').textContent.includes('já expirou')")
+    assert mutations(page)[1]['body']==body
+    assert modal(page).get_by_role('link',name='Baixar CSV').count()==0
+    assert len(mutations(page))==2
+
+
+def test_pending_uncertain_intent_never_falls_back_to_legacy_when_configuration_disappears(page):
+    page.evaluate('window.failCreate=true')
+    page.locator('#export').click()
+    page.wait_for_function("document.querySelector('#console-exports-modal [role=status]').textContent.includes('mesmo pedido')")
+    modal(page).get_by_role('button',name='Fechar',exact=True).click()
+    page.evaluate('cap.configured=false')
+    page.locator('#export').click()
+    page.wait_for_function("document.querySelector('#console-exports-modal [role=status]').textContent.includes('pendente de confirmação')")
+    assert page.url=='https://raijin.test/' and len(mutations(page))==1

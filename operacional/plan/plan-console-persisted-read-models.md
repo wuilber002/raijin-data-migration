@@ -7212,3 +7212,37 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   `.worktrees/test-env/`; schema98 preservado. Próxima implementação deve ligar
   administração/API/RBAC/UX e avançar os insumos nativos escaláveis, sem tomar
   a primeira família limitada a8MiB como entrega dos seis exports completos.
+
+### Continuação F4 — API e UX dos jobs de exportação
+
+- Provisionamento publicado em `a06c1b8`, só na feature. Novas rotas owner-bound
+  para pedido explícito/lista/status/cancelamento/retirada/download, com RBAC,
+  CSRF, quota e idempotência sem geração no HTTP. DTO limitado, paginação20+1,
+  decimais exatos e erros sem SQL/credenciais. Corpo JSON2KiB/5s antes da
+  admissão. HEAD metadata-only, Range recusado e GET prefetch/Content-Length,
+  pin/lock e fechamento inclusive antes dos headers. Espera por lock de pin
+  agora limitada; lock real de quota validado sem vazamento de slot.
+- Modal Exportações CSV ligado ao link consolidado e ao menu, sem leitura na
+  inicialização. Refresh/polling só metadados, pausa ao fechar/ocultar e não
+  cancela job. Confirmar cancelar/remover só afeta o derivado. Retry após erro
+  de rede reaproveita intenção, sem duplicar/renovar pedido; bigint não arredonda.
+  CSS real revelou overflow com20 linhas, corrigido com tabela rolável interna.
+- HTTP SQLite/PG25 aprovados/140,60s antes do timeout final dos pins;
+  Chromium14 aprovados/15,00s em desktop/tablet/mobile e screenshot dummy
+  inspecionado. Regressão auth/manutenção/contratos/jobs/runtime379 aprovados/
+  4 skips/281,68s antes dos últimos ajustes de corpo/CSS/pin.
+  Fechamento: HTTP/lifecycle58 aprovados/218,14s; não adoção de jobs internos2
+  aprovados/10,35s; contratos finais207 aprovados/1,05s; Chromium final16
+  aprovados/16,16s. Auditoria dos IDs:436 distintos,432 aprovações/4 skips,
+  sem ausências/falhas, substituindo os casos anteriores pelas repetições
+  finais. Cobertura COMPOSTA explícita, não uma execução única ou regressão
+  global. Evidências e limitação ASGI do sandbox detalhadas no runbook.
+- Apenas source-report possui adapter. Demais cinco e os seis CSVs diretos
+  do servidor ainda pendentes. Teto8MiB/builder inteiro permanecem temporários;
+  não declarar migração integral ou escala por esse fluxo pequeno. Falta CLI
+  administrativa de quotas, insumos escaláveis, escala/regressão geral e F5.
+  Sem ativação automática, main/VM/cloud ou início da automação executiva.
+- Mensagens distinguem confirmação de pedido anterior expirado de geração nova;
+  retry conhecido funciona com Root pausado e não faz fallback pesado quando
+  desaparece a configuração. Compilação/diff/hashes main21 conferidos; schema98
+  inalterado e artefatos de teste/screenshot retidos em `.worktrees/test-env/`.

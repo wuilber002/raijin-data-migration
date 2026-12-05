@@ -2618,6 +2618,15 @@ def auth_route_requirement(path: str, method: str) -> ConsoleRole | str | None:
     # recurring authorization-denied audit event.
     if path == "/api/console-presence/heartbeat":
         return ConsoleRole.VIEWER
+    if path == '/api/console-exports' and method in {'GET', 'POST'}:
+        return ConsoleRole.VIEWER
+    if path.startswith('/api/console-exports/'):
+        if (method == 'GET' and path == '/api/console-exports/capabilities'
+                or method in {'GET', 'DELETE'} and re.fullmatch(r'/api/console-exports/[0-9a-f]{32}', path)
+                or method == 'POST' and re.fullmatch(r'/api/console-exports/[0-9a-f]{32}/cancel', path)
+                or method in {'GET', 'HEAD'} and re.fullmatch(r'/api/console-exports/[0-9a-f]{32}/download', path)):
+            return ConsoleRole.VIEWER
+        return 'DENY'
     if method == "POST" and re.fullmatch(r"/api/tasks/\d+/recover", path):
         return ConsoleRole.OPERATOR
     if path.startswith("/api/tasks/") and method != "GET" and path != "/api/tasks/recover":
@@ -19743,3 +19752,9 @@ def recover_expired_task(task_id: int, session: Session = Depends(get_session)) 
     record_event(session, "TASK_RECOVERED", f"Task {task.id} recovered after lease expiration", wave_id=task.wave_id)
     session.commit()
     return {"task_id": task.id, "recovered": True, "state": task.state}
+
+
+# Register after models/authentication helpers. This router never enrolls or
+# starts an export on import; every request still traverses auth/maintenance.
+from app.console_export_http import router as console_export_router
+app.include_router(console_export_router)

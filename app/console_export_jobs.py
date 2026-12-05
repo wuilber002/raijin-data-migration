@@ -176,6 +176,11 @@ def _columns(table):
 def _get(connection,job):
     if not _hex(job):raise Unavailable('EXPORT_JOB_ID_INVALID')
     row=connection.execute(select(*_columns(jobs)).where(jobs.c.job_id==job)).mappings().first()
+    return decode(row)
+
+
+def decode(row):
+    """Bounded selected row, also shared by owner-indexed metadata pages."""
     if row is None:return None
     if (type(row['protocol']) is not int or row['protocol']!=VERSION or not _tenant(row['tenant_id'])
             or not _int(row['owner_id']) or not _hex(row['request_key']) or not _scope(row['kind'],row['scope_id'])

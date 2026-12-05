@@ -8,7 +8,7 @@ Retirement confirms SQL intents before filesystem deletion, and releases quota
 only after exact file-directory and input/part absence. No recursive deletion,
 namespace GC, provider operation, or HTTP authorization is implemented here.
 """
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import timedelta
 import time
 from uuid import uuid4
@@ -167,6 +167,16 @@ def close_download(connection, config, pin_id, token):
     bump_control(connection, control)
 
 
+@contextmanager
+def _download_transaction(engine):
+    """A busy Root/resource row must not indefinitely hold a browser thread."""
+    with engine.begin() as connection:
+        if connection.dialect.name == 'postgresql':
+            connection.exec_driver_sql("SET LOCAL statement_timeout='2000ms'")
+            connection.exec_driver_sql("SET LOCAL lock_timeout='250ms'")
+        yield connection
+
+
 class Download:
     """Service object, not a StreamingResponse. Caller must close on ALL paths.
 
@@ -182,10 +192,10 @@ class Download:
         self.closed = False
         self.pin_id = self.token = None
         try:
-            with engine.begin() as connection:
+            with _download_transaction(engine) as connection:
                 self.pin_id, self.token = plan_download(connection, config, identity, owner=owner)
             reader = self.stack.enter_context(config.store.reader(identity, _identity(config)))
-            with engine.begin() as connection:
+            with _download_transaction(engine) as connection:
                 self.row = activate_download(connection, config, self.pin_id, self.token)
             self.iterator = jobs.output(engine, reader, self.row, signing_key=config.signing_key,
                 signing_generation=config.signing_generation)
@@ -205,7 +215,7 @@ class Download:
             yield self.first
             for body in self.iterator:
                 if time.monotonic()-self.heartbeat_at >= 15:
-                    with self.engine.begin() as connection:
+                    with _download_transaction(self.engine) as connection:
                         heartbeat_download(connection, self.config, self.pin_id, self.token)
                     self.heartbeat_at = time.monotonic()
                 yield body
@@ -223,7 +233,7 @@ class Download:
             self.stack.close()  # Release OS lock BEFORE freeing its SQL slot.
             if self.pin_id is not None:
                 try:
-                    with self.engine.begin() as connection:
+                    with _download_transaction(self.engine) as connection:
                         close_download(connection, self.config, self.pin_id, self.token)
                 except Exception:
                     pass  # Expired-pin reaper safely retries after proving idle.

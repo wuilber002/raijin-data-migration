@@ -8590,3 +8590,105 @@ Evidências locais:
 - Mounts reais/SELinux/Compose ainda não exercitados; sem VM/cloud, ativação,
   mudança de endpoint, API/RBAC/UX ou aceite F5. Quotas administrativas e demais
   insumos/adapters seguem no escopo. Schema permanece98, sem nova migração.
+
+### API e console dos jobs gerados (primeiro adapter; rollout ainda bloqueado)
+
+`/api/console-exports` registra pedidos explícitos; nenhum GET produz CSV,
+inicializa store, ativa Root ou percorre inventário. Sem configuração v2,
+`/capabilities` retorna OFF antes de consultar os diários. Somente o adapter
+`source-report` está admitido; declarar outro dos seis tipos não o implementa.
+O novo modal intercepta o link consolidado apenas após conferir configuração.
+OFF explícito mantém o download legado; falha/incerteza ou produtor indisponível
+não disparam fallback pesado. Os seis URLs CSV legados do servidor AINDA não
+foram migrados, incluindo acesso direto/nova aba/JavaScript desabilitado.
+
+- Pedidos recebem somente `kind`, `scope_id` e `request_key`32hex; dono vem da
+  sessão autenticada, tenant do controle administrativo, nunca do payload.
+  VIEWER pode exportar/remover os próprios artefatos, como já podia baixar CSV;
+  isso não concede mutações de migração. CSRF continua obrigatório. ADMIN e
+  OPERATOR não recebem acesso aos jobs de outro usuário. Sem autenticação,
+  o dono0 representa a console local compartilhada; API/UX avisam esse modo.
+- Corpos de metadados têm teto2KiB antes de JSON/admissão/SQL e tempo de leitura
+  de5s; JSON não vazio exige Content-Type apropriado. Campos extras, bools e
+  strings no lugar do ID inteiro são recusados. A source é validada por PK e
+  pertencimento ao cohort congelado; não há ORM de inventário ou precheck AWS.
+- Admissão usa as quotas já implementadas. Output por pedido é até1GiB ou
+  quota do dono dividida pelo número máximo de jobs; input lógico até64MiB ou
+  divisão equivalente. Retenção é até24h, limitada pela política explícita.
+  Retry da mesma chave retorna o job original mesmo após mudar política/pausar
+  Root/expirar, sem renovar retenção/reservar de novo. Job não gerenciado ou
+  escopo divergente é recusado, não adotado automaticamente.
+- Lista por índice de dono/data/UUID, máximo20+1, cursor limitado e sem COUNT;
+  cursor não escolhe dono/tenant. DTO allowlist não publica chave, assinatura,
+  lease, checkpoint, corpo, paths ou namespace físico. IDs/bytes/revisões em
+  JSON público são strings exatas. Status individual inclui espera/retirada.
+  GETs de metadados usam transações read-only com timeouts no PostgreSQL.
+- GET de download verifica dono/manifesto, planeja pin, fixa diretório/lock e
+  prefaz bytes antes dos cabeçalhos. Envia Content-Length exato e nome legado;
+  corrupção inicial retorna JSON sem cabeçalhos CSV. Cada parte mantém cheque
+  de hash/cadeia; interrupção posterior não confirma arquivo truncado. HEAD
+  lê somente manifesto, sem pin/FS; Range é recusado. Sem conexão SQL entre
+  yields. Fechamento protegido cobre término, erro e falha antes dos headers.
+  Pins/heartbeat/close recebem timeout SQL2s/lock250ms para não esperar o
+  controller indefinidamente; limite com lock real validado no PostgreSQL.
+- POST/cancelamento/remoção passam pela barreira de manutenção; GET/status e
+  download já congelado não iniciam trabalho operacional. Remoção só solicita
+  retirada; quota não é devolvida no HTTP. Não altera objeto/task/wave/restore.
+
+O modal **Configurações → Exportações CSV** abre somente por ação explícita.
+Botão Atualizar é GET; polling5s somente com pedidos ativos, modal visível e
+documento visível. Fecha/oculta aborta leituras e para o timer, não cancela job.
+Cancelamento/remoção exigem confirmação; operações têm timeout de30s e não
+são repetidas automaticamente. Intenção de criação é preservada em falha de
+rede para retry idempotente; mensagem não desaparece no refresh de status.
+Retry conhecido pode confirmar pedido anterior mesmo com Root pausado. Se ele
+expirou, informa isso e exige outro clique explícito para uma nova exportação;
+não promete futura conclusão desse pedido. Pedido incerto mais configuração
+ausente NÃO aciona download legado silenciosamente.
+IDs inteiros são enviados como token decimal JSON validado, sem Number().
+Links/labels são construídos em DOM seguro, sem HTML dos dados, e download usa
+o navegador, não Blob/StringIO inteiro na memória. Tabela e navegação são
+limitadas; painel cabe no viewport e a tabela rola internamente.
+
+Evidências intermediárias observadas: HTTP SQLite10 aprovados/35,06s; HTTP
+SQLite/PG19 aprovados/91,90s; após corpo limitado/manutenção25 aprovados/140,60s.
+Chromium14 aprovados/15,00s, com CSS da console, larguras1440/720/390, polling,
+fechamento, rede incerta, bigint, paginação, XSS e download OFF. Screenshot dummy
+`prm-export-modal-desktop.png` inspecionado localmente. Regressores de auth,
+manutenção, contratos, jobs/runtime:379 aprovados/4 skips/281,68s antes do último
+limite de corpo/timeout de pin e ajuste CSS. Não somar execuções sobrepostas.
+Fechamento do checkpoint:
+
+- `prm-export-http-pin-timeouts-final.xml`:58 aprovados/218,14s, SQLite/PG,
+  repetindo HTTP e toda a suíte de retenção/pins após os timeouts. Inclui lock
+  real de quota sem vazamento de slot e retorno503 limitado ao download.
+- `prm-export-http-unmanaged-final.xml`:2 aprovados/10,35s, comprovando retry
+  HTTP sem adoção de job interno sem reserva nem alteração de quota.
+- `prm-export-ui-assets-idempotent-final.xml`:207 aprovados/1,05s, contratos
+  finais da console. `prm-export-ui-idempotent-final.xml`:16 aprovados/16,16s,
+  Chromium final, incluindo confirmação de pedido expirado/Root pausado e
+  desaparecimento de configuração após erro de rede.
+- Auditoria por identidade substitui23 HTTP anteriores pelos26 finais, inclui
+  os32 casos de lifecycle e2 adicionais, substitui207 contratos pelos finais
+  e acrescenta16 browser:436 casos distintos,432 aprovações observadas/4 skips,
+  sem falhas/ausências. Evidência COMPOSTA, não soma de rodadas sobrepostas,
+  execução única de436 ou regressão global do repositório. Os4 skips são
+  variantes SQLite de concorrência cobertas no PostgreSQL.
+- Compilação/diff e hashes main21 conferidos, XMLs e screenshot em
+  `.worktrees/test-env/`. Dados HTTP são publicações Root de fixture e execução
+  nativa real do job, não prova de escala/domínio completo nem aceite F5.
+
+O primeiro TestClient travou no transporte ASGI do sandbox, reproduzido em
+aplicação mínima sem banco; fora dessa restrição respondeu em0,37s. Execução
+travada encerrada explicitamente e repetida com permissão local. Primeiro
+ensaio browser não tinha dependências/path configurados; não tratar seus skips
+como aceite. Dependências/Chromium locais existentes em `/tmp` foram usados,
+sem downloads e com todas as URLs interceptadas. O teste com CSS encontrou e
+permitiu corrigir painel maior que a tela; isso é validação de componente, não
+da aplicação inteira na VM.
+
+Ainda falta administração de quotas/ativação por CLI, demais produtores nativos
+escaláveis e migração dos seis endpoints. O frame8MiB e builder source-report
+de array inteiro continuam provisórios, NÃO solução final de escala. F4/F5,
+telemetria, carga representativa e aceite operacional permanecem abertos.
+Nenhuma VM/cloud, promoção em main ou automação executiva/cron/PAR nesta etapa.
