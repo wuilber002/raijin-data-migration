@@ -6496,3 +6496,55 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   que já terminou com cota maior. Nenhuma guarda de prazo/selo foi retirada.
   XMLs finais preservados localmente; handles terminais e sintaxe/diff/manifesto
   válidos. Durações concorrentes não são baseline; não somar grupos repetidos.
+
+### Continuação F4 — certificado denso e replay dos insumos de throughput
+
+- Recuperado o resultado terminal anterior do replay:12 aprovados/29,74s,
+  SQLite/PG, prm-series-replay-first.xml, sem processo ainda ativo. Continuação
+  restrita à feature; conferência remota confirmou main69dc6a2 e que a evolução
+  de configurações de ondas já estava publicada separadamente.
+- A igualdade do gráfico não detecta perda de insumos ignorados numericamente.
+  Certificação paga agora cobre todas as imagens congeladas, inclusive ausências
+  e owners estrangeiros, mais source/horário/fronteiras/limite. `CERTIFYING`
+  libera a cabeça após enumerar, permitindo outra captura sem alterar o ponto.
+  Certificado e cabeçalho selam atomicamente com orçamento/página/bytes limitado.
+- Replay privado copia somente insumos e recompõe o certificado na candidata;
+  proíbe kernel antes de MATCH, preserva horário e rebasa identidade/revisão.
+  Perda ou mudança de medida que não altera gráfico bloqueia o ponto. Pins
+  indexados protegem o original da retenção, inclusive protocolo futuro;
+  liberação também tem savepoint e verificação de deadline após escrita.
+- Schema87/GC39 preserva selos legados sem alegar nova prova, inclui limpeza de
+  certificado/replay e traduz só os contratos conhecidos/cursores compatíveis.
+  Migração não cria inscrições/flags/triggers nativos nem lê inventário.
+  História1–86 e cursores compostos mantidos; controles futuros não reinterpretados.
+- Certificado denso não é comparação nativa independente nem a ponte completa.
+  Ainda obrigatório: transportar política/referências de múltiplos pontos por
+  source, reconstruir/publicar toda a matriz com invalidação e rollback e só
+  então substituir SOURCE_SERIES_GENERATION_PENDING. Não alegar endpoint público
+  migrado. Assinatura/frescor/HTTP/UX, recuperação administrativa, consumidores
+  restantes, artefatos grandes, main20/21, escala e F5 continuam abertos.
+- Certificação/replay adversariais finais:35 aprovados/1 skip/58,68s,
+  SQLite/PG, prm-series-seals-replay-coverage-final.xml, handle42502 terminal.
+  Skip é plano natural PG na variante SQLite; a variante PG aprovou busca
+  indexada entre10mil recibos liberados, sem Seq Scan/Sort nem planner forçado.
+  Inclui edição/perda de insumo sem mudança do gráfico, todos os before-images,
+  reconstrução numérica sem ledger/nativos, reconexão, rollback da página/cursor/
+  selo/liberação e preservação de protocolo futuro. Não somar grupos preliminares.
+- Migração87 legada:2 aprovados/17,61s, SQLite/PG sem skips/falhas,
+  prm-series-seal-migration-final.xml, handle81359 terminal. Primeiro ensaio
+  falhou na montagem do fixture (campos inexistentes last_served/failures no
+  intent de retenção); corrigido o fixture, sem enfraquecer as guardas.
+  Regressões amplas de migração/GC/validação/comparação de source:169 aprovados/
+  1 skip/256,45s,143 desmarcados, prm-series-dense-generation-regressions.xml,
+  handle71210 terminal. Rodada SQLite; skip exige PG para corrida de projeções,
+  não é evidência daquela corrida. Cópia e certificação buscam o ponto exato
+  por PK entre10mil imagens estrangeiras:1 aprovado/1 skip/5,47s,22 desmarcados,
+  prm-series-dense-natural-plans.xml, handle28830 terminal; plano PG natural,
+  sem Seq Scan/Sort, skip exclusivo PG na variante SQLite. Nenhuma ação VM/cloud/CSV.
+  Regressão de produtor/captura/Root/CLI/upgrades85/86:84 aprovados/1 skip/
+  605,31s, SQLite/PG, prm-series-dense-driver-root-final.xml, handle33114
+  terminal, sem falha/erro. Skip é planner PG na variante SQLite. Inclui todas
+  as resoluções24–360, Root real até CURRENT e novo ponto coalescido, quota,
+  pausa, retenção, fontes isoladas e compatibility de schema. XMLs finais
+  preservados; todos os handles terminais; sintaxe/manifesto/diff conferidos.
+  Ensaios concorrentes não são baseline de escala. Continuação apenas na feature.

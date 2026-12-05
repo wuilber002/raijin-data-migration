@@ -8,10 +8,11 @@ import json
 import math
 import uuid
 
-from sqlalchemy import BigInteger,Boolean,Column,DateTime,Float,Index,Integer,MetaData,String,Table,Text,func,select,update
+from sqlalchemy import BigInteger,Boolean,Column,DateTime,Float,Index,Integer,MetaData,String,Table,Text,func,inspect,select,text,update
 
 from app import console_completion_contexts as contexts,console_completion_frames as frames
 from app import console_completion_membership as membership,console_completion_inputs as inputs
+from app import console_source_series_seals as certificates
 
 VERSION=1
 KINDS=('transfer_lane_segments','transfer_lane_measurements')
@@ -27,6 +28,7 @@ jobs=Table('console_source_series_input_jobs',metadata,
     Column('protocol',Integer,nullable=False),Column('root_generation',String(32),nullable=False),
     Column('source_id',BigInteger,nullable=False),Column('source_version',BigInteger,nullable=False),
     Column('sampled_at',DateTime(timezone=True),nullable=False),Column('state',String(16),nullable=False),
+    Column('seal_version',Integer,nullable=False,server_default=text('0')),
     Column('kind_index',Integer,nullable=False),Column('frontiers_json',Text,nullable=False),
     Column('cursors_json',Text,nullable=False),Column('limit_mbps',Float,nullable=False),Column('error_code',String(80)))
 rows=Table('console_source_series_input_rows',metadata,
@@ -35,6 +37,12 @@ rows=Table('console_source_series_input_rows',metadata,
     Column('protocol',Integer,nullable=False),Column('present',Boolean,nullable=False),
     Column('source_id',BigInteger),Column('payload_json',Text,nullable=False),
     Index('ix_source_series_input_owner','tenant_id','generation','entity_type','source_id','entity_id'))
+
+
+def install(connection):
+    metadata.create_all(connection);certificates.metadata.create_all(connection)
+    if 'seal_version' not in {column['name'] for column in inspect(connection).get_columns(jobs.name)}:
+        connection.execute(text('ALTER TABLE console_source_series_input_jobs ADD COLUMN seal_version INTEGER NOT NULL DEFAULT 0'))
 
 
 def _key(table,current,generation):return table.c.tenant_id==current['tenant_id'],table.c.generation==generation
@@ -60,7 +68,8 @@ def _get(connection,current,generation):
         if isinstance(column.type,Text) else column for column in jobs.c))
         .where(*_key(jobs,current,generation))).mappings().first()
     if (not row or row['protocol']!=VERSION or row['root_generation']!=current['generation']
-            or row['state'] not in {'CAPTURING','SEALED','ABORTED'}
+            or row['state'] not in {'CAPTURING','CERTIFYING','SEALED','ABORTED'}
+            or type(row['seal_version']) is not int or row['seal_version'] not in (0,certificates.VERSION)
             or type(row['source_id']) is not int or not 0<row['source_id']<2**63
             or type(row['source_version']) is not int or not 0<=row['source_version']<=current['version']
             or frames.windows._time(row['sampled_at']) is None
@@ -69,14 +78,17 @@ def _get(connection,current,generation):
         raise rm.ProjectionUnavailable('Captura de throughput incompatível; insumos preservados.')
     frontiers,cursors=_cursors(row['frontiers_json']),_cursors(row['cursors_json'])
     if any(cursors[kind]>frontiers[kind] for kind in KINDS):raise ValueError('Throughput cursor exceeds frontier')
-    if (row['state']=='SEALED' and row['kind_index']!=len(KINDS)
+    if (row['state'] in {'CERTIFYING','SEALED'} and row['kind_index']!=len(KINDS)
             or row['state']=='CAPTURING' and row['kind_index']==len(KINDS)):
         raise ValueError('Incomplete throughput seal')
     if row['state']=='CAPTURING':
         head=_head(connection,current)
         if not head or head['protocol']!=VERSION or head['capturing_generation']!=generation:
             raise ValueError('Throughput capture head changed')
-    return dict(row,frontiers=frontiers,cursors=cursors)
+    result=dict(row,frontiers=frontiers,cursors=cursors)
+    if row['state']=='CERTIFYING' and row['seal_version']!=certificates.VERSION:raise ValueError('Unknown throughput certification')
+    if row['state']=='SEALED' and row['seal_version']==certificates.VERSION:certificates.require(connection,current,result)
+    return result
 
 
 def begin(connection,current,source):
@@ -105,7 +117,8 @@ def begin(connection,current,source):
         generation=uuid.uuid4().hex
         connection.execute(jobs.insert().values(tenant_id=current['tenant_id'],generation=generation,protocol=VERSION,
             root_generation=current['generation'],source_id=source,source_version=current['version'],sampled_at=rm.now(),
-            state='CAPTURING',kind_index=0,frontiers_json=rm.dumps(frontiers),cursors_json=rm.dumps(dict.fromkeys(KINDS,0)),limit_mbps=limit))
+            state='CAPTURING',seal_version=certificates.VERSION,kind_index=0,
+            frontiers_json=rm.dumps(frontiers),cursors_json=rm.dumps(dict.fromkeys(KINDS,0)),limit_mbps=limit))
         rm._upsert(connection,heads,dict(tenant_id=current['tenant_id'],protocol=VERSION,capturing_generation=generation),
             ('tenant_id',),('protocol','capturing_generation'))
         frames._check(connection,current)
@@ -146,7 +159,7 @@ def abort(connection,current,generation,error):
     from app import console_read_models as rm
     job=_get(connection,current,generation)
     if job['state']=='ABORTED':return
-    if job['state']!='CAPTURING':raise rm.ProjectionUnavailable('Captura selada preservada; não pode ser abortada.')
+    if job['state'] not in {'CAPTURING','CERTIFYING'}:raise rm.ProjectionUnavailable('Captura selada preservada; não pode ser abortada.')
     connection.execute(update(jobs).where(*_key(jobs,current,generation),jobs.c.protocol==VERSION)
         .values(state='ABORTED',error_code=type(error).__name__))
     connection.execute(update(heads).where(heads.c.tenant_id==current['tenant_id'],heads.c.protocol==VERSION,
@@ -190,6 +203,7 @@ def advance(connection,current,generation,*,limit=100):
     from app import console_read_models as rm
     with connection.begin_nested():
         job=_get(connection,current,generation)
+        if job['state']=='CERTIFYING':return certificates.advance(connection,current,job,limit)
         if job['state']!='CAPTURING':return 0
         kind=KINDS[job['kind_index']];cursor=job['cursors'][kind];ceiling=job['frontiers'][kind]
         limit=min(limit,PAGE_BYTES//MAX_PACKET)
@@ -210,7 +224,7 @@ def advance(connection,current,generation,*,limit=100):
         if selected:cursors[kind]=selected[-1]
         index=job['kind_index']+int(len(selected)<limit)
         connection.execute(update(jobs).where(*_key(jobs,current,generation)).values(cursors_json=rm.dumps(cursors),
-            kind_index=index,state='SEALED' if index==len(KINDS) else 'CAPTURING'))
+            kind_index=index,state='CERTIFYING' if index==len(KINDS) else 'CAPTURING',seal_version=certificates.VERSION))
         if index==len(KINDS):
             connection.execute(update(heads).where(heads.c.tenant_id==current['tenant_id'],heads.c.protocol==VERSION,
                 heads.c.capturing_generation==generation).values(capturing_generation=None))

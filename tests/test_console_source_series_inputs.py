@@ -15,7 +15,7 @@ from test_console_source_series import (model as base_model,context_model,frame_
 @pytest.fixture
 def model(base_model):
     with root(base_model) as (connection,current):
-        capture.metadata.create_all(connection)
+        capture.install(connection)
         series.install(connection)
         for kind in capture.KINDS:
             for identity in (1,2,1000):original_mutate(connection,current,kind,identity,None)

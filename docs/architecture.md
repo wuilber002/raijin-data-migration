@@ -267,6 +267,19 @@ ainda faltam assinatura/frescor/prova independente, ponte de geração e UX.
 Enquanto essa ponte não existe, inscrições/pais presentes impedem a promoção
 de geração com `SOURCE_SERIES_GENERATION_PENDING`, nunca são descartados.
 
+Schema87/GC39 prepara essa ponte com certificados densos dos insumos de
+throughput. Após congelar os históricos, o Root libera a cabeça de captura e
+calcula, em páginas pagas, um digest de todas as imagens armazenadas, inclusive
+ausências e owners estrangeiros. Cabeçalho e certificado só chegam a `SEALED`
+juntos. O replay na candidata copia os insumos, não bins/pais antigos, refaz o
+certificado e exige igualdade semântica antes de liberar o kernel numérico.
+Pins indexados protegem o original contra retenção até liberação explícita.
+Selos legados continuam legíveis, mas não recebem retroativamente essa prova.
+Esse certificado verifica a cópia do ponto congelado; não é comparação contra
+as tabelas originais nem a ponte completa de política/publicação. Essa ponte,
+a assinatura/frescor e a migração HTTP/UX continuam pendentes, com a guarda
+de promoção mantida e nenhum leitor ativado por essa migração.
+
 ## Manutenção persistente e atualização segura (protocolo 1)
 
 O [plano concluído de manutenção e atualização segura](../operacional/plan/ok/plan-ok-maintenance-mode-and-safe-updates.md)

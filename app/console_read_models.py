@@ -312,7 +312,9 @@ def install(connection, *, entities=None):
     from app import console_source_series
     console_source_series.install(connection)
     from app import console_source_series_inputs
-    console_source_series_inputs.metadata.create_all(connection)
+    console_source_series_inputs.install(connection)
+    from app import console_source_series_replay
+    console_source_series_replay.metadata.create_all(connection)
     source_series_driver.metadata.create_all(connection)
     from app import console_source_completion_curve
     console_source_completion_curve.metadata.create_all(connection)

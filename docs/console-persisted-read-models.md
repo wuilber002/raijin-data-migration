@@ -7500,3 +7500,71 @@ estar legitimamente selada e seu selo não deve ser desfeito. Não foi removida
 a proteção de selos ou de prazo. Todos os handles finais terminaram e os XMLs
 foram preservados; sintaxe/manifesto/diff válidos. Durações com concorrência são
 evidência funcional, não baseline/aceite de escala. Sem main/VM/cloud/flags.
+
+### Certificado denso e replay dos insumos de throughput (feature, schema87/GC39)
+
+O checksum do gráfico não prova que todos os insumos congelados foram
+preservados: uma medida de taxa zero, uma ausência ou uma imagem de outro owner
+pode desaparecer sem alterar os pontos exibidos. `console_source_series_seals`
+acrescenta uma cadeia SHA-256 sobre **todas** as linhas armazenadas e o cabeçalho
+semântico (source, horário, fronteiras e limite). Namespace/revisão são
+endereços do replay; a identidade do certificado os verifica separadamente.
+Essa prova é de completude da cópia congelada, não comparação independente
+contra tabelas nativas e não evidência de conclusão da source.
+
+Após enumerar os dois históricos, a captura entra em `CERTIFYING` e libera sua
+cabeça, permitindo que outra source congele seu ponto. A certificação usa seek
+de PK, pacotes de até8192 bytes e páginas de até2MiB/256 entidades, respeitando
+o prazo compartilhado. Publica `SEALED` no certificado e na captura na mesma
+transação. Cancelar uma certificação não libera a cabeça de outro dono. Selos
+legados `seal_version=0` continuam legíveis, sem certificação implícita por GET
+ou startup; um replay não os aceita como prova densa.
+
+`console_source_series_replay` admite apenas ponto original certificado,
+registra um pin antes da cópia e transporta somente os insumos por páginas
+pagas. Não copia bins, pais ou respostas. Na candidata, recalcula a cadeia e
+exige igualdade de contagem, digest e cabeçalho semântico. Perda ou alteração
+que não afeta o gráfico ainda resulta em `MISMATCH`; o ponto permanece
+`ABORTED`, sem autorização ao kernel. `MATCH` permite reconstrução numérica
+posterior, não promoção pública. Deadlines revertem página/cursor e a liberação
+do pin; protocolo futuro é preservado e protege conservadoramente o original.
+O índice parcial de pins exclui recibos conhecidos já liberados/cancelados.
+
+A retenção por ponto inclui o certificado antes do cabeçalho e respeita pins.
+O upgrade traduz apenas intents conhecidos inacabados: insere o certificado
+antes do cabeçalho sem reinterpretar cursores. GC39 adiciona certificado/replay
+à allowlist e desloca somente as posições conhecidas da cauda GC38, mantendo
+cursores compostos. A migração87 é expand-only/inativa, preserva a história1–86,
+os pontos legados e todos os controles/flags; não inscreve sources nem lê o
+inventário para backfill.
+
+Ainda obrigatórios: coordenar política/pais e todas as resoluções durante a
+troca de geração (inclusive referências a pontos distintos), invalidar provas
+por source, reconstruir/publicar e fazer rollback; substituir só então a guarda
+temporária `SOURCE_SERIES_GENERATION_PENDING`. Permanecem assinatura/frescor,
+prova nativa independente, recuperação administrativa, HTTP/UX, consumidores
+restantes, artefatos grandes, reconciliação com main20/21, escala e aceite F5.
+Não há promoção de leitor, atualização de VM ou início da automação CSV.
+
+Evidências locais desta etapa (XMLs preservados em `.worktrees/test-env/`):
+
+- `prm-series-seals-replay-coverage-final.xml`:35 aprovados/1 skip/58,68s,
+  SQLite/PG; deleção/edição de insumos sem alteração numérica, rollback e pins.
+  Skip é plano PG na variante SQLite; variante PG usa índice natural entre10mil
+  recibos liberados, sem Seq Scan/Sort nem forçar planner.
+- `prm-series-seal-migration-final.xml`:2 aprovados/17,61s, SQLite/PG,
+  história1–86, controles inalterados, selos legados, GC/retention conhecido/futuro.
+- `prm-series-dense-natural-plans.xml`:1 aprovado/1 skip/5,47s,22 desmarcados;
+  cópia e certificação usam PK do ponto exato entre10mil imagens estrangeiras,
+  plano PG natural sem Seq Scan/Sort; skip somente na variante SQLite.
+- `prm-series-dense-generation-regressions.xml`:169 aprovados/1 skip/256,45s,
+  143 desmarcados, migração/GC/validação/comparação de source em SQLite.
+  Skip necessita PG para corrida de projeções; não atribuir cobertura PG.
+- `prm-series-dense-driver-root-final.xml`:84 aprovados/1 skip/605,31s,
+  SQLite/PG, produtor/captura, todas as resoluções24–360, Root real, CLI,
+  upgrades85/86 até87, retenção, coalescimento, prazos e isolamento de fontes.
+  Skip é plano PG na variante SQLite. Nenhuma falha ou erro nesses grupos.
+
+Grupos preliminares sobrepostos não são somados; ensaios concorrentes não são
+baseline de desempenho nem aceite operacional. Todos esses handles chegaram
+a resultado terminal; sintaxe, manifesto e diff conferidos. Somente feature.

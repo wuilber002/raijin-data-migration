@@ -9,6 +9,7 @@ from sqlalchemy import event,select,update
 
 from app import maintenance,console_read_models as rm,console_source_series_driver as driver
 from app import console_source_series as series,console_source_series_inputs as capture
+from app import console_source_series_replay as replay
 from test_console_source_series_inputs import (model as input_model,base_model,context_model,frame_model,
     receipt_model,pricing_postgres,root,mutate,payload,AT,segment,native,seal,drive as drive_kernel)
 
@@ -17,6 +18,7 @@ from test_console_source_series_inputs import (model as input_model,base_model,c
 def model(input_model):
     with root(input_model) as (connection,current):
         driver.metadata.create_all(connection)
+        replay.metadata.create_all(connection)
         maintenance.metadata.create_all(connection)
         rm.generation_rebuild.metadata.create_all(connection)
         mutate(connection,current,'runtime_settings',1,payload('runtime_settings',max_throughput_mbps=1000))

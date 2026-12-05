@@ -19,7 +19,9 @@ MIN_RESOLUTION,MAX_RESOLUTION=24,360
 MAX_BODY=MAX_RESOLUTION*series.MAX_POINT+8192
 GRACE_SECONDS=3600
 LIVE=('DIRTY','CAPTURING','BUILDING','PRUNING')
-TABLES=(series.events,series.bins,series.measurements,series.intervals,series.jobs,capture.rows,capture.jobs)
+TABLES_V1=(series.events,series.bins,series.measurements,series.intervals,series.jobs,capture.rows,capture.jobs)
+CONTRACT_V1=hashlib.sha256(json.dumps([table.name for table in TABLES_V1]).encode()).hexdigest()
+TABLES=TABLES_V1[:-1]+(capture.certificates.seals,capture.jobs)
 CONTRACT=hashlib.sha256(json.dumps([table.name for table in TABLES]).encode()).hexdigest()
 metadata=MetaData()
 jobs=Table('console_source_series_subscriptions',metadata,
@@ -112,14 +114,14 @@ def configure(engine,source,*,enable=True):
             if row and row['generation']:
                 point=capture._get(connection,current,row['generation'])
                 if point['source_id']!=source:raise rm.ProjectionUnavailable('Captura de outra source preservada.')
-                if point['state']=='CAPTURING':capture.abort(connection,current,row['generation'],ValueError())
+                if point['state'] in {'CAPTURING','CERTIFYING'}:capture.abort(connection,current,row['generation'],ValueError())
                 _retire(connection,current,row['generation'],source)
             values.update(state='DISABLED',generation=None)
         elif not row or row['state'] in {'CURRENT','DISABLED','BLOCKED'}:
             if row and row['generation']:
                 point=capture._get(connection,current,row['generation'])
                 if point['source_id']!=source:raise rm.ProjectionUnavailable('Captura de outra source preservada.')
-                if point['state']=='CAPTURING':capture.abort(connection,current,row['generation'],ValueError())
+                if point['state'] in {'CAPTURING','CERTIFYING'}:capture.abort(connection,current,row['generation'],ValueError())
                 _retire(connection,current,row['generation'],source)
             values.update(state='DIRTY',generation=None)
         if row:_save(connection,current,row,**values)
@@ -262,6 +264,7 @@ def _retire(connection,current,generation,source):
 
 def _retired_page(connection,current,row,limit):
     from app import console_read_models as rm
+    from app import console_source_series_replay as replay
     if (row['table_contract']!=CONTRACT or type(row['table_index']) is not int or not 0<=row['table_index']<len(TABLES)
             or not isinstance(row['cursor_json'],str) or len(row['cursor_json'])>retention.MAX_CURSOR):
         raise ValueError('Unknown series retention contract')
@@ -269,13 +272,20 @@ def _retired_page(connection,current,row,limit):
     job=any(connection.execute(select(jobs.c.source_id).where(_key(jobs,current),column==row['generation']).limit(1)).first()
         for column in (jobs.c.generation,jobs.c.last_generation))
     head=capture._head(connection,current)
-    if held or job or head and head['capturing_generation']==row['generation']:
+    pinned=replay.protects(connection,current,row['generation'])
+    if held or job or pinned or head and head['capturing_generation']==row['generation']:
         connection.execute(update(retired).where(_key(retired,current),retired.c.generation==row['generation'])
-            .values(not_before=rm.now()+timedelta(seconds=30),error_code='POINT_REFERENCED'))
+            .values(not_before=rm.now()+timedelta(seconds=30),error_code='REPLAY_INPUT_PINNED' if pinned else 'POINT_REFERENCED'))
         return 1
-    if row['table_index']<TABLES.index(capture.jobs) or row['cursor_json']=='[]':
+    if row['table_index']<TABLES.index(capture.certificates.seals):
         header=capture._get(connection,current,row['generation'])
         if header['source_id']!=row['source_id']:raise ValueError('Retired throughput point belongs to another source')
+    else:
+        header=connection.execute(select(capture.jobs.c.protocol,capture.jobs.c.root_generation,capture.jobs.c.source_id,
+            capture.jobs.c.seal_version,capture.jobs.c.state).where(*capture._key(capture.jobs,current,row['generation']))).first()
+        if (not header or tuple(header[:3])!=(capture.VERSION,current['generation'],row['source_id'])
+                or header[3] not in (0,capture.certificates.VERSION) or header[4] not in {'SEALED','ABORTED','CERTIFYING','CAPTURING'}):
+            raise ValueError('Retired throughput identity changed')
     count,cursor=retention._page(connection,current,row,TABLES[row['table_index']],limit)
     # A generation header has no trailing PK cursor. Its one row and final
     # intent disappear atomically; a following turn must not demand it again.
@@ -388,7 +398,7 @@ def _advance_one(connection,current,*,limit=100):
             if failures>=3 and row['generation']:
                 try:
                     point=capture._get(connection,current,row['generation'])
-                    if point['state']=='CAPTURING' and point['source_id']==row['source_id']:
+                    if point['state'] in {'CAPTURING','CERTIFYING'} and point['source_id']==row['source_id']:
                         capture.abort(connection,current,row['generation'],error)
                 except (ValueError,TypeError,KeyError,rm.ProjectionUnavailable):pass  # Preserve unknown capture protocols.
             _save(connection,current,row,failures=failures,state='BLOCKED' if failures>=3 else row['state'],
@@ -444,6 +454,17 @@ def reserve_source_turn(connection,current):
     row=connection.execute(select(service.c.protocol,service.c.root_generation).where(_key(service,current))).first()
     if row and tuple(row)!=(VERSION,current['generation']):return False
     return _turn(connection,current,'reserve_turn')%3==0
+
+
+def migrate_retirement_v1(connection):
+    """Insert the seal before the unique header, never reinterpret a cursor."""
+    from sqlalchemy import case
+    context.require_active()
+    connection.execute(update(retired).where(retired.c.protocol==VERSION,retired.c.table_contract==CONTRACT_V1,
+        retired.c.state.in_(('WORKING','BLOCKED')),retired.c.table_index>=0,retired.c.table_index<len(TABLES_V1),
+        (retired.c.table_index<len(TABLES_V1)-1)|(retired.c.cursor_json=='[]'))
+        .values(table_contract=CONTRACT,table_index=case((retired.c.table_index==len(TABLES_V1)-1,
+            retired.c.table_index+1),else_=retired.c.table_index)))
 
 
 def shared_source_turn(connection,current,limit):
