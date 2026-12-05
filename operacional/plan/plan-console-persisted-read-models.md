@@ -5614,3 +5614,60 @@ Usa tabela descartável de schemaUUID validado na fixture, sem triggers ou
 alterações nas tabelas operacionais. Ainda faltam protocolo completo, rollback,
 fanout/admissão, pending/closure, coalescing e performance. O candidato agora
 tem evidência local para o próximo experimento, não autorização de MATCH.
+
+### Continuação F4 — kernel raw isolado, concorrência e custo físico
+
+- Kernel PostgreSQL explícito em `app/console_source_raw_epochs.py`, ainda
+  **sem registro em migrações/startup nem ativação por rotas**. O preparo só
+  cria metadata vazia numa transação admitida; instalação dos nove contratos
+  originais e inscrição de dependências são operações explícitas separadas.
+  SQLite recusa antes de DDL, sem oferecer um fence mais fraco como equivalente.
+- Inscrições exatas inclusive ausências e grupos `wave-objects/queue-segments`;
+  old/new PK, owner e grupo notificam os interessados. Fanout padrão128,
+  admissão máxima1024; exceder a capacidade desfaz a página inteira e não
+  remove assinantes. Não é autorização para1024 subscribers em produção.
+- O primeiro protótipo rotacionava uma linha por source a cada writer. Foi
+  substituído: `claim_continuous_transfer_batch` faz flush antes de
+  `transfer_continuous` preparar clientes AWS/OCI; o commit só ocorre depois
+  dos submits. Um lock exclusivo por source/wave poderia durar uma chamada
+  externa e serializar Raijus. Não foi instalado esse protótipo na aplicação.
+- Writers agora gravam sinais duráveis por `(source,kind,native_id)` e leem
+  o registry com locks SHARE compatíveis entre arquivos diferentes. Ausência
+  exige UPSERT incondicional; nunca aceitar ausência de SELECT como prova de
+  que não houve enrollment concorrente. Grupos legados precisam de warmup pago
+  antes de instalação real; novos pais criam o grupo atomicamente.
+- Token transacional coalesce o mesmo sinal sem novo UPDATE físico; sinal
+  tem sequência de primeiro enqueue e consumo sempre começa no mais antigo
+  sobrevivente. Não há watermark de IDs capaz de perder commit tardio/baixo.
+  ACK exige todos os campos do receipt e rotaciona epoch agregado apenas no
+  Root, na mesma transação do apply. Por enquanto o kernel só fornece essa
+  primitiva; **o apply/ACK real do Root ainda não está integrado neste marco**.
+- Snapshot somente SELECT recusa writer operacional, sinais pendentes e
+  metadata desconhecida. Funções/triggers são verificados por corpo, tipos,
+  flags e colunas; desabilitado/futuro não é reparado silenciosamente. O
+  protocolo privado não foi registrado como revisão do schema da aplicação.
+- Primeiro ensaio de custo revelou anti-join flattenable que podia varrer
+  o histórico pendente por arquivo:2500 inserts/8 subscribers levaram25,27s.
+  Corrigido com contagem dos efeitos do INSERT e, só para no-op/incompatível,
+  probes PK via LATERAL LIMIT1. Não foi relaxada a proteção de protocolo futuro.
+- Bateria final kernel+primitiva: **50 aprovados/46,627s**, zero skips/falhas/
+  erros; handle63564 terminal e XML
+  `.worktrees/test-env/source-raw-signals-kernel-final.xml` conferido. Inclui
+  RC/RR, rollback, futuros preservados, coalescing, fanout, mudança de ownership,
+  settings1→2, duas transações paralelas na mesma wave legada/nova, receipt
+  obsoleto e commit de sequência menor depois de consumir uma maior.
+  Rodadas anteriores sobrepostas não devem ser somadas.
+- Custo local2500 inserts: sem subscribers estrangeiros464,7ms/2,22MB WAL;
+  com8 subscribers728,7ms/12,98MB WAL; baseline **tabela nua sem CDC**7,7–9,2ms/
+  0,446MB. É custo adicional relevante, não throughput de produção nem aceite
+  F5. WAL por delta de insert-LSN inclui triggers; WAL do nó EXPLAIN isolado
+  não inclui seu corpo. Registry344KB; sinais745KB/7,43MB respectivamente.
+  Repetição na mesma transação confirmou zero UPDATE dos sinais e dos epochs
+  agregados. Probes vazios globais, página por sequência e entity/fanout usam
+  índices naturais,2–3 buffers, sem Sort/SeqScan; LIMIT1 no scope não vazio
+  pode parar num SeqScan de um bloco. Sem planner forçado.
+- Ainda faltam apply/ACK no Root real, warmup/closure completos e relay dos
+  pendentes anteriores ao enrollment, geração/GC/migrações reconciliadas,
+  aceitação de custo representativa e consumidores/gates restantes. Nada
+  autoriza MATCH, promoção de leitor ou instalação na VM. Main intocada;
+  automação CSV/PAR não iniciada.
