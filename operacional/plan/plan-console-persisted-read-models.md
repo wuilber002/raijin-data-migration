@@ -5423,3 +5423,34 @@ Evidências terminais, sem somar coletas sobrepostas:
   PostgreSQL passou. O handle68369 está terminal, sem processo pendente.
 - Não libera leitores nem altera DDL/produção. Curva/série, confronto integral
   e fence operacional continuam pendentes, assim como os demais gates do plano.
+
+### Continuação F4 — curva original independente
+
+- `CURVE_SELECT/TERMINAL/TEXTS` entre estatísticas e idle: páginas cronológicas
+  do journal, stride/terminal nativos, até121 referências e controle constante.
+- Igualdade usa escalares originais antes de defaults/rounding e compara os
+  dois textos integrais em fragmentos retomáveis. ID/wave e reason genérico
+  não alteram a regra nativa; NULL/vazio e cauda Unicode não são confundidos.
+- Savepoint atômico, provas de EOF/bytes/ordinal/total e preservação de versões
+  futuras. Não omitir terminal sem prova textual completa quando necessária.
+  Página privada de escalares/IDs não troca texto integral por preview.
+- Primeira coleta SQLite:40 aprovados/34,05s, `source-reference-curve-first-sqlite.xml`.
+  Coleta complementar:44 aprovados,1 skip,24 desmarcados/30,97s,
+  `source-reference-curve-strict-sqlite.xml`; são coletas sobrepostas.
+- A rodada ampliada no handle95723 encontrou o PostgreSQL local parado
+  (`raijin-copy-retry-postgres`, porta127.0.0.1:55439, banco maintenance_test),
+  causando erros de fixture. Somente esse container foi iniciado e a conexão
+  local foi confirmada. A rodada terminou em276,61s com91 aprovados,2 skips e
+  52 erros de conexão, sem falha de asserção. Ambos os casos Root real, inclusive
+  PostgreSQL após a recuperação, passaram com curva/textos comparados ao nativo.
+  Repetição somente dos52 casos afetados:52 aprovados/316,62s, handle18061
+  terminal. Arquivos `source-reference-curve-root-current.xml` e
+  `source-reference-curve-postgres-recovered.xml`, em `.worktrees/test-env`.
+  União por `(classname,name)` conferida:143 aprovados distintos,2 skips;
+  nenhum erro/falha restante. Os skips são EXPLAIN PostgreSQL nas variantes
+  SQLite; as variantes PostgreSQL passaram. Não somar as coletas sobrepostas.
+- Os probes reais inicial/keyset/NULL sobre20 mil registros usam Limit e
+  índice cronológico, até3 linhas, sem Seq Scan/Sort/Aggregate ou planner forçado.
+  Não há processo de testes pendente desta rodada. `py_compile`/diff-check limpos.
+- Sem DDL/produção/liberação de leitor. Referência integral e demais gates do
+  plano continuam pendentes; automação CSV/PAR não foi iniciada.

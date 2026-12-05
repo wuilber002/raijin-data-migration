@@ -25,6 +25,7 @@ from app import console_source_completion_watch as watch
 from app import console_source_reference_windows as reference_windows
 from app import console_source_reference_idle as reference_idle
 from app import console_source_reference_batches as reference_batches
+from app import console_source_reference_curve as reference_curve
 from app.console_completion_windows import _time
 
 VERSION = 1
@@ -34,7 +35,7 @@ MAX_METADATA = 12 * originals.MAX_BASIS + 2 * originals.ROW_BYTES
 KINDS = ('waves', 'objects', 'transfer_queue_items', 'transfer_lane_segments',
     'transfer_dispatch_batches', 'transfer_lane_measurements', 'events')
 PHASES = ('METADATA', 'FRONTIERS', 'PAGES', 'FOREIGN_QUEUES', 'FOREIGN_OBJECTS',
-    'FOREIGN_WAVES', *reference_windows.PHASES, 'TEXTS', *reference_batches.PHASES,
+    'FOREIGN_WAVES', *reference_windows.PHASES, 'TEXTS', *reference_batches.PHASES, *reference_curve.PHASES,
     *reference_idle.PHASES, 'DONE', 'CLEAR')
 STATES = {'WORKING', 'INPUTS_CAPTURED', 'STALE', 'BLOCKED', 'CANCELLED'}
 COUNTERS = ('current_objects', 'current_bytes', 'verified_objects', 'accepted_objects',
@@ -351,6 +352,11 @@ def captured_batches(connection, current, job):
     return reference_batches.captured(connection, current, job)
 
 
+def captured_curve_page(connection, current, job, *, after=-1, limit=100):
+    """Original-only curve page with numeric values and full-text identities."""
+    return reference_curve.page(connection, current, job, after=after, limit=limit)
+
+
 def _page_stored(connection, current, job, kind, limit):
     selected = list(connection.execute(select(rows.c.entity_id).where(
         *_request_key(rows, current, job['request_id']), rows.c.entity_type == kind,
@@ -467,7 +473,7 @@ def _clear(connection, current, job, limit):
         raise ValueError('Future/foreign reference artifact preserved')
     if table is rows:
         known = {*KINDS, 'wave-objects', *reference_windows.ARTIFACTS, *reference_idle.ARTIFACTS,
-            *reference_batches.ARTIFACTS,
+            *reference_batches.ARTIFACTS, *reference_curve.ARTIFACTS,
             *('text/'+field for field in originals.TEXT_FIELDS)}
         if any(row['entity_type'] not in known or not originals._integer(row['entity_id'], minimum=1)
                 or (not originals._integer(row['part_id'], maximum=2**31-1) if row['entity_type'].startswith('text/')
@@ -489,6 +495,10 @@ def _clear(connection, current, job, limit):
             identities = [row['entity_id'] for row in selected if row['entity_type'] == kind]
             for body in _stored(connection, current, previous, kind, identities).values():
                 reference_batches.validate_artifact(kind, body)
+        for kind in reference_curve.ARTIFACTS:
+            identities = [row['entity_id'] for row in selected if row['entity_type'] == kind]
+            for body in _stored(connection, current, previous, kind, identities).values():
+                reference_curve.validate_artifact(kind, body)
     if selected:
         query = delete(table).where(*_request_key(table, current, job['previous_request_id']))
         if pk: query = query.where(tuple_(*pk).in_([tuple(row[column.name] for column in pk) for row in selected]))
@@ -527,6 +537,8 @@ def _advance(connection, current, job, limit):
         return reference_idle.advance(connection, current, job, limit)
     if job['phase'] in reference_batches.PHASES:
         return reference_batches.advance(connection, current, job, limit)
+    if job['phase'] in reference_curve.PHASES:
+        return reference_curve.advance(connection, current, job, limit)
     if job['phase'] == 'TEXTS': return _texts(connection, current, job)
     raise ValueError('Invalid original reference continuation')
 

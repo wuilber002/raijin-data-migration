@@ -61,6 +61,24 @@ def test_real_root_resumes_bounded_original_capture_preserves_flags_and_holds_du
         geometry = reference.captured_windows(connection, current, job)
         classified_idle = reference.captured_idle(connection, current, job)
         batch_metrics = reference.captured_batches(connection, current, job)
+        curve_points, after = [], -1
+        while True:
+            page = reference.captured_curve_page(connection, current, job, after=after, limit=5)
+            for point in page['items']:
+                item = {key:value for key,value in point.items() if key not in {'ordinal','batch_id'}}
+                # Only a bounded fixture comparison assembles strings here.
+                # The implementation retains bounded original text fragments.
+                for field, output in (('host_capacity_reason','host_reason'),('autoscale_reason','reason')):
+                    chunks, offset, value = [], 0, None
+                    while True:
+                        part = reference.captured_text(connection, current, job, point['batch_id'], field, offset)
+                        if part['body'] is not None: chunks.append(part['body']);value=''
+                        if part['next_offset'] is None: break
+                        offset = part['next_offset']
+                    item[output] = ''.join(chunks) if value is not None else None
+                curve_points.append(item)
+            after = page['next_after']
+            if after is None: break
         assert list(connection.execute(select(rm.routes)))==flags
         assert reference.next_due(connection,current) is None
     with Session(model) as session:
@@ -76,6 +94,7 @@ def test_real_root_resumes_bounded_original_capture_preserves_flags_and_holds_du
     assert batch_metrics['observed_link_mbps'] == native['transfer']['observed_link_mbps']
     assert {name: batch_metrics[name] for name in ('samples', 'peak_workers', 'average_workers')} == {
         name: native['autoscaling'][name] for name in ('samples', 'peak_workers', 'average_workers')}
+    assert curve_points == [dict(item, at=reference.reference_windows._time(item['at'])) for item in native['autoscaling']['curve']]
     assert any(' from objects ' in statement and 'limit' in statement for statement in statements)
     assert not any(statement.startswith(('update objects ','delete from objects ','insert into objects ',
         'update waves ','insert into tasks ')) for statement in statements)

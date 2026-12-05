@@ -6565,7 +6565,7 @@ não há processo dessa bateria pendente e não é necessário reiniciá-la.
 
 ### Estatísticas independentes dos dispatches originais
 
-`console_source_reference_batches` processa, após TEXTS e antes do idle, páginas
+`console_source_reference_batches` processa, após TEXTS e antes da curva/idle, páginas
 cronológicas do journal original com cursor `(at,id)`. Mantém apenas contagens,
 soma/pico de workers positivos e soma/extremos de taxas positivas; NULL, zero,
 negativos e registros de outra source não entram nas respectivas amostras.
@@ -6592,3 +6592,44 @@ e categorias de idle. O plano natural usa20 mil registros do journal sem
 Seq Scan/Sort/Aggregate nos probes cronológico e de timestamps nulos. O único
 skip é a variante SQLite do teste de plano; PostgreSQL executado. Não somar
 essa bateria à coleta inicial SQLite, pois há sobreposição de casos.
+
+### Curva independente sobre decisões originais
+
+`console_source_reference_curve` seleciona por posição cronológica `(at,id)`,
+com stride `ceil(total/120)` e até121 referências pequenas. O total e o cursor
+terminal precisam coincidir com as estatísticas originais seladas. Tamanho
+de página, EOF pago e probes de timestamp nulo impedem scans, OFFSET crescente
+ou truncamento silencioso da continuação. Não cria tabelas ou outro worker.
+
+A decisão terminal não amostrada é comparada ao último ponto selecionado pelo
+tuple **original**, sem usar ID/wave, valores já arredondados ou defaults como
+igualdade. Os dois textos participantes são `host_capacity_reason` e
+`autoscale_reason`; o campo genérico `reason` não altera a seleção nativa.
+Quando os escalares coincidem, pares de fragmentos completos são comparados
+em unidades pagas, sem juntar strings ou usar a assinatura do produtor como
+oráculo. NULL difere de vazio; corpos Unicode, comprimentos diferentes, EOF e
+bytes de cada lado têm progresso próprio. Mesmo após encontrar diferença, a
+comparação textual em curso valida os finais dos dois campos antes de selar.
+
+Controle, posição e pontos confirmam no savepoint do Root. Prefixos de bytes,
+flags de EOF, protocolo, total, ordinal e completude são validados; não é
+permitido omitir a decisão terminal sem comparação completa de igualdade.
+Falha reverte o lote, e artefatos de versão futura são preservados na retirada.
+`captured_curve_page` retorna apenas uma página limitada de escalares e IDs
+originais dos textos. O journal mantém os textos integrais para o confronto
+posterior; não os substitui por previews nem os embute em um JSON ilimitado.
+
+Essa curva ainda é insumo privado, não certificado: permanecem pendentes a
+série independente, o confronto integral pai/textos e o fence operacional.
+Nenhuma flag, endpoint público ou promoção de leitor é habilitada por ela.
+
+Validação combinada:143 casos distintos aprovados e2 skips. A coleta
+`source-reference-curve-root-current.xml` terminou com91 aprovados/2 skips e
+52 erros exclusivamente de conexão ao PostgreSQL local parado. Após iniciar
+somente esse container, os52 casos foram repetidos e passaram em316,62s em
+`source-reference-curve-postgres-recovered.xml`. União por identidade de teste
+conferida, sem erro restante e sem contar a repetição como cobertura adicional.
+Os dois skips são variantes SQLite de EXPLAIN PostgreSQL; os planos reais sobre
+20 mil registros passaram sem Seq Scan/Sort/Aggregate. Root SQLite/PostgreSQL
+compara curva numérica e textos integrais ao relatório nativo, mantendo flags,
+barreira de manutenção e orçamento. Nenhum handle desta validação segue ativo.

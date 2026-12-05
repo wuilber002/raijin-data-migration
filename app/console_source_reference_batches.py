@@ -134,7 +134,7 @@ def advance(connection, current, job, limit):
         state.update(cursor_at=at.isoformat(), cursor_id=identity)
     state['sealed'] = len(identities) < limit
     _write(reference, connection, current, job, state)
-    if state['sealed']: reference.reference_idle.start(connection, current, job)
+    if state['sealed']: reference.reference_curve.start(connection, current, job)
     return max(1, len(identities))
 
 
