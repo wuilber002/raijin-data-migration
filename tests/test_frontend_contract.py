@@ -2413,6 +2413,37 @@ def test_project_waves_are_aggregated_without_replacing_source_waves():
     assert ".project-waves-header{align-items:center;flex-wrap:nowrap}" in page
 
 
+def test_wave_creation_form_exists_only_inside_configuration_modal():
+    from html.parser import HTMLParser
+
+    class CreationLocation(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.stack = []
+            self.locations = []
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if attrs.get('id') == 'wave-creation-card':
+                self.locations.append([node_id for _, node_id in self.stack])
+            if tag not in {'area', 'base', 'br', 'col', 'embed', 'hr', 'img',
+                           'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'}:
+                self.stack.append((tag, attrs.get('id')))
+
+        def handle_endtag(self, tag):
+            for index in range(len(self.stack) - 1, -1, -1):
+                if self.stack[index][0] == tag:
+                    del self.stack[index:]
+                    break
+
+    page = (ROOT / 'app/static/index.html').read_text(encoding='utf-8')
+    tree = CreationLocation()
+    tree.feed(page)
+    assert len(tree.locations) == 1
+    assert 'wave-configurations-modal' in tree.locations[0]
+    assert '<h2>Criar ondas</h2>' not in page
+
+
 def test_source_inventory_actions_match_the_compact_operational_layout():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
 

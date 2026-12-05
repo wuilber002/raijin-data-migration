@@ -52,7 +52,11 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
             offset=shell.index(f'function {name}(')
             page.add_script_tag(content=shell[offset:shell.index('\n',offset)])
         page.add_script_tag(content=Path('app/static/wave-configurations.js').read_text())
+        assert page.locator('#wave-creation-card').count()==1
+        assert page.locator('#wave-configurations-modal #wave-creation-card').count()==1
+        assert not page.locator('#wave-creation-card').is_visible()
         page.get_by_role('button',name='Configurar onda',exact=True).click()
+        assert not page.locator('#wave-creation-card').is_visible()
         assert page.locator('[data-config-edit]').count()==2
         assert page.locator('[data-config-delete]').count()==1
         assert page.locator('#wave-configurations-list img').count()==0
@@ -99,6 +103,7 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
         page.evaluate('window.delayRead=true;void loadWaveConfigurations()')
         page.evaluate('window.selectedSource=99;syncSourceDependentControls();window.completeRead()')
         assert not page.locator('#wave-configurations-modal').is_visible()
+        assert not page.locator('#wave-creation-card').is_visible()
         assert not errors,errors
         print('browser_screenshots='+str(tmp_path))
         browser.close()

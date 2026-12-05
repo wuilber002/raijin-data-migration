@@ -67,6 +67,17 @@ Branch: `feature/wave-configurations`, baseada em `main` (`baac7a9`), independen
 
 Sem mudança na lógica de pipelines, banco de dados ou publicação em main.
 
+### Confirmação: criação somente no modal
+
+A antiga seção “Criar ondas” já foi removida da tela principal nesta branch.
+O único formulário foi mantido dentro de “Configurar onda” → “Nova configuração”.
+Adicionada regressão estrutural do HTML e verificação no navegador para assegurar
+que ele não aparece fora do modal, antes de abrir a nova configuração ou depois
+de fechar o modal. **207 contratos e 2 testes Chromium aprovados** em
+`/tmp/wave-creation-modal-only-contracts.xml` e
+`/tmp/wave-creation-modal-only-browser.xml`. Nenhuma alteração adicional de
+runtime foi necessária; o print apresentado corresponde ao layout anterior.
+
 ## Evidências de validação local
 
 - Regressão de API, contratos, migrações e HTTP: **536 aprovados**;

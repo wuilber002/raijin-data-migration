@@ -7,6 +7,8 @@ transferências e auditoria profunda, nessa ordem. Passe o mouse ou use o foco
 do teclado para identificar a ação; a drenagem mantém seus avisos e confirmações.
 O modal lista configurações cadastradas, seus parâmetros e as waves criadas.
 Use **Nova configuração** para acessar os métodos de criação existentes.
+A antiga seção **Criar ondas** não é mais exibida na tela de Migrações;
+o formulário existe somente dentro desse modal.
 
 ## Pipelines contínuos
 
