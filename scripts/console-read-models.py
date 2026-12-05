@@ -32,6 +32,7 @@ def main():
                                            'prepare-completion-events', 'build-source-completion','cancel-source-completion','source-completion-status',
                                            'retry-source-completion-retention',
                                            'watch-source-completion','unwatch-source-completion',
+                                           'watch-source-throughput','unwatch-source-throughput','source-throughput-status',
                                            'prepare-source-raw-tracking','source-raw-tracking-status',
                                            'prepare-source-raw-closure','source-raw-closure-status','cancel-source-raw-closure',
                                            'capture-source-completion-reference','cancel-source-completion-reference','source-completion-reference-status',
@@ -72,7 +73,8 @@ def main():
     source_reference = options.action in {'capture-source-completion-reference','cancel-source-completion-reference','source-completion-reference-status'}
     source_closure=options.action in {'prepare-source-raw-closure','source-raw-closure-status','cancel-source-raw-closure'}
     source_build = source_reference or source_closure or options.action in {'build-source-completion','cancel-source-completion','source-completion-status','retry-source-completion-retention',
-        'watch-source-completion','unwatch-source-completion'}
+        'watch-source-completion','unwatch-source-completion',
+        'watch-source-throughput','unwatch-source-throughput','source-throughput-status'}
     if options.max_closure_members is not None:
         from app import console_source_raw_closure as closure
         if options.action!='prepare-source-raw-closure' or not 2<=options.max_closure_members<=closure.MAX_MEMBERS:
@@ -85,7 +87,7 @@ def main():
     if source_build and (options.source_id is None or not 0 < options.source_id < 2**63
             or any(value is not None for value in (options.project_id,options.scope_id,options.panel,options.execution_id,
                 options.grace_seconds,options.wave_id,options.item_id,options.batch_id)) or options.all_sources):
-        parser.error('Source completion work requires only an exact positive --source-id')
+        parser.error('Source-specific work requires only an exact positive --source-id')
     if text_work:
         if options.batch_id is None or not 0 < options.batch_id < 2**63:
             parser.error('An exact positive --batch-id is required')
@@ -163,7 +165,8 @@ def main():
         parser.error('Raw tracking preparation is installation-wide; object/project/source selectors are not accepted')
     if options.action=='prepare-source-raw-tracking' and not options.all_sources:
         parser.error('Raw tracking preparation requires explicit --all and --confirm')
-    if options.action not in {'status','inspect-recovery-archive','source-completion-status','source-completion-reference-status','source-raw-tracking-status','source-raw-closure-status'} and not options.confirm:
+    if options.action not in {'status','inspect-recovery-archive','source-completion-status','source-completion-reference-status',
+            'source-raw-tracking-status','source-raw-closure-status','source-throughput-status'} and not options.confirm:
         parser.error("An administrative action requires --confirm (reference validation may scan inventory)")
     generation_actions = {'start-rebuild', 'cancel-rebuild', 'promote-rebuild'}
     if options.action in generation_actions:
@@ -264,6 +267,11 @@ def main():
             result = console_completion_queue_links.prepare(engine)
         elif options.action == 'prepare-completion-events':
             result = models.completion_events.prepare(engine)
+        elif options.action in {'watch-source-throughput','unwatch-source-throughput'}:
+            result=models.source_series_driver.configure(engine,options.source_id,enable=options.action=='watch-source-throughput')
+        elif options.action=='source-throughput-status':
+            with engine.connect() as connection:
+                result=models.source_series_driver.status(connection,models.state(connection),options.source_id)
         elif options.action == 'build-source-completion':
             result=models.source_completion_driver.request(engine,options.source_id,
                 max_text_bytes=options.max_text_bytes if options.max_text_bytes is not None else completion_texts.DEFAULT_MAX_BYTES)

@@ -33,6 +33,7 @@ def _identity():
 jobs = Table('console_source_series_jobs', metadata, *_identity(),
     Column('protocol', Integer, nullable=False), Column('root_generation', String(32), nullable=False),
     Column('input_kind',String(16),nullable=False,server_default=text("'completion'")),
+    Column('base_resolution',Integer),
     Column('source_id', BigInteger, nullable=False), Column('phase', String(24), nullable=False),
     Column('control_json', Text, nullable=False))
 intervals = Table('console_source_series_intervals', metadata, *_identity(),
@@ -105,8 +106,21 @@ def _time_cursor(cursor, *, event=False):
 
 def install(connection):
     metadata.create_all(connection)
-    if 'input_kind' not in {column['name'] for column in inspect(connection).get_columns(jobs.name)}:
+    columns={column['name'] for column in inspect(connection).get_columns(jobs.name)}
+    if 'input_kind' not in columns:
         connection.execute(text("ALTER TABLE console_source_series_jobs ADD COLUMN input_kind VARCHAR(16) NOT NULL DEFAULT 'completion'"))
+    if 'base_resolution' not in columns:
+        connection.execute(text('ALTER TABLE console_source_series_jobs ADD COLUMN base_resolution INTEGER'))
+
+
+def _inputs_resolution(job):
+    return job['base_resolution'] if job['base_resolution'] is not None else job['resolution']
+
+
+def _output_resolution(job):
+    # With <=24 evidence intervals/measurements every supported resolution
+    # has exactly the same bins, not an approximation or fixed-180 response.
+    return 24 if job['base_resolution'] is not None and job['data']['count']<=24 else job['resolution']
 
 
 def _context(connection,current,generation,input_kind):
@@ -135,6 +149,15 @@ def _get(connection, current, generation, resolution):
                 or row['source_id'] != context['source_id'] or row['phase'] not in PHASES):
             raise ValueError('Source series has no complete frozen context')
         data = _decode(row['control_json'])
+        if row['base_resolution'] is not None:
+            if (type(row['base_resolution']) is not int or row['base_resolution']!=24 or resolution<=24
+                    or row['input_kind']!='throughput' or row['phase'] in {'SEGMENTS','MEASUREMENTS','BOUNDS'}):
+                raise ValueError('Invalid shared series inputs')
+            base=_get(connection,current,generation,24)
+            if base['phase']!='DONE' or base['base_resolution'] is not None or base['input_kind']!='throughput':
+                raise ValueError('Shared series inputs are not sealed')
+            if any(data[field]!=base['data'][field] for field in ('samples','measurement_samples','start','end','limit_mbps')):
+                raise ValueError('Shared series input identity changed')
         after, phase = data['after'], row['phase']
         if phase in {'SEGMENTS', 'MEASUREMENTS'}:
             kind = 'transfer_lane_segments' if phase == 'SEGMENTS' else 'transfer_lane_measurements'
@@ -175,18 +198,22 @@ def _save(connection, current, job, *, phase=None):
         .values(control_json=encoded, phase=phase or job['phase']))
 
 
-def begin(connection, current, generation, *, resolution=180,input_kind='completion'):
+def begin(connection, current, generation, *, resolution=180,input_kind='completion',base_resolution=None):
     """Private Root entry. Does not freeze a later context or promote a reader."""
     from app import console_read_models as rm
     frames._check(connection, current)
     _resolution(resolution)
+    if base_resolution is not None and (type(base_resolution) is not int or base_resolution!=24
+            or resolution<=24 or input_kind!='throughput'):
+        raise ValueError('Shared throughput inputs require the sealed resolution 24')
     with connection.begin_nested():
         context = _context(connection,current,generation,input_kind)
         if not rm.scopes.source_allowed(connection, context['source_id']):
             raise rm.ProjectionUnavailable('Série aguarda contexto completo da source.')
         if connection.execute(select(jobs.c.protocol).where(*_key(jobs, current, generation, resolution))).first():
             existing=_get(connection,current,generation,resolution)
-            if existing['input_kind']!=input_kind:raise rm.ProjectionUnavailable('Série já vinculada a outro protocolo de captura.')
+            if existing['input_kind']!=input_kind or existing['base_resolution']!=base_resolution:
+                raise rm.ProjectionUnavailable('Série já vinculada a outro protocolo de captura.')
             return existing  # Never reset existing/future work.
         if input_kind=='throughput':limit=context['limit_mbps']
         else:
@@ -197,13 +224,24 @@ def begin(connection, current, generation, *, resolution=180,input_kind='complet
             if limit is None: limit = inputs.packet('runtime_settings', settings)['max_throughput_mbps']
         data = dict(after=0, partial=None, samples=0, measurement_samples=0, start=None, end=None,
             count=0, limit_mbps=float(limit), step=0, active=0, peak=0)
+        phase='SEGMENTS'
+        if base_resolution is not None:
+            base=_get(connection,current,generation,base_resolution)
+            if base['input_kind']!='throughput' or base['phase']!='DONE' or base['base_resolution'] is not None:
+                raise rm.ProjectionUnavailable('Insumos compartilhados aguardam base selada.')
+            data=dict(base['data'],after=None,partial=None,step=0,active=0,peak=0)
+            data['count']=min(resolution,max(1,data['samples'],data['measurement_samples'])) if (
+                data['samples'] or data['measurement_samples']) else 0
+            phase='INIT'
+            if data['count']<=24:
+                data['step']=data['count'];phase='DONE'
         _decode(rm.dumps(data))
         # No child from a previous, interrupted protocol may be adopted silently.
         for table in (intervals, measurements, bins, events):
             if connection.execute(select(table.c.protocol).where(*_key(table, current, generation, resolution)).limit(1)).first():
                 raise rm.ProjectionUnavailable('Série sem controle possui filhos; dados preservados.')
         connection.execute(jobs.insert().values(**_base(current, generation, resolution), root_generation=current['generation'],
-            source_id=context['source_id'],input_kind=input_kind,phase='SEGMENTS', control_json=rm.dumps(data)))
+            source_id=context['source_id'],input_kind=input_kind,base_resolution=base_resolution,phase=phase, control_json=rm.dumps(data)))
         frames._check(connection, current)
         return _get(connection, current, generation, resolution)
 
@@ -282,7 +320,7 @@ def _capture(connection, current, job, limit):
 
 
 def _time_page(connection, current, job, table, stamp, identity, limit):
-    query = select(table).where(*_key(table, current, job['generation'], job['resolution']))
+    query = select(table).where(*_key(table, current, job['generation'],_inputs_resolution(job)))
     if table is intervals: query = query.where(intervals.c.completed_at > intervals.c.started_at)
     after = job['data']['after']
     if after is not None: query = query.where(tuple_(stamp, identity) > (windows._time(after[0]), after[1]))
@@ -357,7 +395,7 @@ def _overlap(connection, current, job):
             return
         row = selected[0]
     else:
-        row = connection.execute(select(intervals).where(*_key(intervals, current, job['generation'], job['resolution']),
+        row = connection.execute(select(intervals).where(*_key(intervals, current, job['generation'],_inputs_resolution(job)),
             intervals.c.queue_id == data['partial'][0])).mappings().first()
         if row is None: raise ValueError('Source series partial interval is missing')
         _validate(row)
@@ -508,7 +546,7 @@ def result(connection, current, generation, *, resolution=180):
         raise rm.ProjectionUnavailable('Preparando série histórica da source.')
     rows = list(connection.execute(select(bins.c.bin_id, bins.c.protocol, bins.c.sealed, bins.c.point_checksum,
         func.substr(bins.c.point_json, 1, MAX_POINT+1).label('point_json')).where(
-            *_key(bins, current, generation, resolution)).order_by(bins.c.bin_id).limit(data['count']+1)).mappings())
+            *_key(bins, current, generation,_output_resolution(job))).order_by(bins.c.bin_id).limit(data['count']+1)).mappings())
     if [row['bin_id'] for row in rows] != list(range(data['count'])):
         raise rm.ProjectionUnavailable('Série histórica perdeu páginas publicadas.')
     points = []

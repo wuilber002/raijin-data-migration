@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 85
+PRODUCTION_SCHEMA_VERSION = 86
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -96,6 +96,7 @@ MIGRATION_DESCRIPTIONS = {
     83: "Install inactive historical source input replay receipts and protected bounded candidate cleanup without reader activation",
     84: "Track source publication policy and schedule bounded historical generation comparisons without changing reader flags",
     85: "Install inactive throughput-only frozen source inputs and explicit series input protocols without reader activation",
+    86: "Install explicit paid whole-source throughput subscriptions and shared frozen resolution inputs without public rollout",
 }
 
 
@@ -1145,6 +1146,16 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (85, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[85], 'checksum': migration_checksum(85, MIGRATION_DESCRIPTIONS[85])})
             revision = 85
+        if revision < 86:
+            from app import console_source_series,console_source_series_driver
+            from app.console_generation_cleanup import migrate_v37_checkpoints
+            console_source_series.install(connection)
+            console_source_series_driver.metadata.create_all(connection)
+            migrate_v37_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (86, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[86], 'checksum': migration_checksum(86, MIGRATION_DESCRIPTIONS[86])})
+            revision = 86
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

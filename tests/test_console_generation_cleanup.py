@@ -83,7 +83,7 @@ def test_allowlist_covers_derived_namespace_tables_but_never_domain_or_evidence(
             source_curve.metadata, completion_events.metadata, completion_document.metadata, rm.source_completion_driver.metadata,
             rm.source_completion_driver.retention.metadata,rm.source_completion_driver.watch.metadata,
             rm.source_completion_driver.reference.metadata,completion_link_snapshots.metadata,completion_replay.metadata,source_generation.metadata,
-            series_inputs.metadata)))-{
+            series_inputs.metadata,rm.source_series_driver.metadata)))-{
             'console_read_control','console_report_page_control','console_report_history_control'}
     assert set(cleanup.TABLES) == derived and len(cleanup.TABLES) == len(derived)
     assert all(cleanup._table(name).name==name for name in cleanup.TABLES)
@@ -716,6 +716,7 @@ def test_cleanup_paginates_validation_proofs_then_retains_small_outcome(db):
         cleanup.migrate_v34_checkpoints(connection)
         cleanup.migrate_v35_checkpoints(connection)
         cleanup.migrate_v36_checkpoints(connection)
+        cleanup.migrate_v37_checkpoints(connection)
     assert clean_unit(db, 2) == 2
     with db.connect() as connection:
         assert list(connection.scalars(select(validation.checks.c.scope_id).order_by(validation.checks.c.scope_id))) == [3, 4, 5, 6, 7]

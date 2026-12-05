@@ -72,6 +72,7 @@ from app import console_failure_artifacts as failure_artifacts
 from app import console_completion_texts as completion_texts
 from app import console_completion_events as completion_events
 from app import console_source_completion_driver as source_completion_driver
+from app import console_source_series_driver as source_series_driver
 from app import console_source_raw_replay as source_raw_replay
 from app import console_failure_groups as failure_groups
 from app import console_wave_report_frames as wave_report_frames
@@ -312,6 +313,7 @@ def install(connection, *, entities=None):
     console_source_series.install(connection)
     from app import console_source_series_inputs
     console_source_series_inputs.metadata.create_all(connection)
+    source_series_driver.metadata.create_all(connection)
     from app import console_source_completion_curve
     console_source_completion_curve.metadata.create_all(connection)
     from app import console_source_completion_document
@@ -1125,6 +1127,7 @@ def _flush(connection, current, batch):
     completion_events.sync(connection, current, batch['ledger'])
     source_completion_driver.record_applied(connection,current,batch['ledger'])
     source_completion_driver.watch.notify(connection,current,batch['ledger'],batch.get('previous',{}))
+    source_series_driver.notify(connection,current,batch['ledger'],batch.get('previous',{}))
     if batch["history"]:
         previous = dict(connection.execute(select(history.c.source_id, history.c.last_transfer_unix).where(
             history.c.tenant_id == tenant, history.c.source_id.in_(batch["history"]))).all())
@@ -1414,7 +1417,10 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         completion_membership_pending = completion_membership.work_pending(connection, current)
         completion_queue_pending = completion_queue_links.work_pending(connection, current)
         completion_event_pending = completion_events.work_pending(connection, current)
-        source_completion_pending = source_completion_driver.work_pending(connection,current)
+        source_series_pending=source_series_driver.work_pending(connection,current)
+        source_completion_pending = source_completion_driver.work_pending(connection,current) or source_series_pending
+        source_series_reserved=(source_series_pending and int(current['version'])%8==0
+            and source_series_driver.reserve_source_turn(connection,current))
         reserve = min(max(1, batch_size // 4), batch_size - 1) if (
             batch_pending or archive_pending or failure_pending or geometry_pending or completion_membership_pending or completion_queue_pending or completion_event_pending or source_completion_pending or current["baseline_complete"] and (inventory.pending(connection, current["tenant_id"])
                                              or not facts.ready(connection, current["tenant_id"])
@@ -1457,6 +1463,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             reserve = 1
         if batch_size == 1 and source_completion_pending and int(current['version']) % 1024 == 512:
             reserve = 1
+        if batch_size==1 and source_series_reserved:reserve=1
         if batch_size == 1 and source_raw_replay.one_entity_turn(connection,current):
             reserve = 0
         source_raw_inputs=source_raw_replay.fetch(connection,current,batch_size-reserve)
@@ -1522,11 +1529,14 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         completion_queue_processed = 0
         completion_event_processed = 0
         source_completion_processed = 0
+        source_series_processed = 0
         cost_attempted = False
         remaining = batch_size - processed - source_raw_inputs['overhead']
-        if (remaining > 0 and source_completion_pending and int(current['version']) % 1024 == 512
+        if (remaining > 0 and source_completion_pending and (int(current['version']) % 1024 == 512 or source_series_reserved)
                 and time.monotonic()-started < budget_seconds):
-            source_completion_processed=source_completion_driver.advance(connection,current,limit=max(1,remaining//4))
+            source_completion_processed=source_series_driver.shared_source_turn(connection,current,max(1,remaining//4))
+            if connection.info.get('console_source_work_family')==(connection.get_transaction(),'throughput'):
+                source_series_processed+=source_completion_processed
             inventory_processed+=source_completion_processed
             remaining-=source_completion_processed
         if (remaining > 0 and completion_event_pending and int(current['version']) % 512 == 256
@@ -1715,7 +1725,9 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             if completion_event_processed: version = int(current['version'])+1
         if (remaining > 0 and not source_completion_processed and source_completion_pending
                 and time.monotonic()-started < budget_seconds):
-            source_completion_processed=source_completion_driver.advance(connection,current,limit=remaining)
+            source_completion_processed=source_series_driver.shared_source_turn(connection,current,remaining)
+            if connection.info.get('console_source_work_family')==(connection.get_transaction(),'throughput'):
+                source_series_processed+=source_completion_processed
             inventory_processed+=source_completion_processed
             remaining-=source_completion_processed
             if source_completion_processed:version=int(current['version'])+1
@@ -1775,11 +1787,13 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 'completion_queue_processed': completion_queue_processed,
                 'completion_queue_pending': completion_queue_links.work_pending(connection, current),
                 'completion_event_processed': completion_event_processed,
-                'source_completion_processed':source_completion_processed,
+                'source_completion_processed':source_completion_processed-source_series_processed,
+                'source_series_processed':source_series_processed,
                 'source_raw_processed':source_raw_processed,
                 'source_raw_held':source_raw_inputs['held'],
                 'source_raw_state':source_raw_inputs['state'],
                 'source_completion_pending':source_completion_driver.work_pending(connection,current),
+                'source_series_pending':source_series_driver.work_pending(connection,current),
                 'completion_event_pending': completion_events.work_pending(connection,current),
                 "published": len(touched), "version": version}
 
@@ -1932,6 +1946,7 @@ def status_report(connection):
             'completion_queue_links': completion_queue_links.diagnostics(connection, current),
             'completion_events': completion_events.diagnostics(connection,current),
             'source_completion_jobs':source_completion_driver.diagnostics(connection,current),
+            'source_throughput_jobs':source_series_driver.diagnostics(connection,current),
             'report_pagination': report_page_tokens.diagnostics(connection),
             "generation_rebuild": generation_rebuild.diagnostics(connection),
             "cost_quantities": cost_units.diagnostics(connection, current),

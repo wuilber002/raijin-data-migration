@@ -6441,3 +6441,58 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   confere tipos efetivamente lidos e proíbe tabelas originais, sem enfraquecer
   concorrência/rollback. Durações concorrentes não são baseline operacional;
   sintaxe/diff/manifesto válidos. Não alegar endpoint público concluído.
+
+### Continuação F4 — produtor privado de toda a matriz de throughput
+
+- Inscrição exata/CLI e continuação Root: todas as resoluções24–360, metadados
+  sem trabalho por GET e coalescimento de revisão desejada enquanto termina o
+  ponto congelado. Dados canônicos compartilhados; bins reutilizados somente
+  quando matematicamente iguais, sem aproximação. Eventos temporários por
+  resolução são podados em páginas para não acumular337 cópias da varredura.
+- Root usa vários passos pagos na mesma cota, cada página com savepoint/prazo.
+  Reserva módulo3 evita alias com slots potência-de-dois das famílias antigas;
+  conclusão/throughput têm alternância independente e contadores separados.
+  Captura ocupada aguarda, falhas consecutivas bloqueiam só a inscrição e pais
+  anteriores permanecem disponíveis. Retenção por ponto protege todos os
+  ponteiros e libera cabeçalho/intent atomicamente ao terminar a limpeza.
+- Schema86/GC38 é inativo/expand-only e mantém história/protocolos/cursor.
+  Não autoriza main/VM nem ativa leitores. Ponte de geração ainda pendente:
+  gate READ ONLY SOURCE_SERIES_GENERATION_PENDING impede perder inscrições/
+  pais em promoção, em vez de ignorar a prova. Rebuild sem inscrição continua
+  válido. Essa recusa temporária não substitui a implementação da ponte.
+- Próximos passos obrigatórios: frescor e envelope público assinado, prova
+  independente no mesmo ponto, ponte de geração transportando política e
+  reconstituindo a matriz de insumos, recuperação administrativa de controles
+  de broadcast/retenção bloqueados, HTTP/UX e escala representativa. Endpoint
+  legado ainda não foi migrado. Demais consumidores/artefatos grandes/schema
+  history/main20/21/F5 permanecem abertos; CSV só depois do aceite.
+- Resumo periódico de1h30, referência232066s: estimativa heurística~88%
+  implementado, sem medição objetiva de percentual; previsão restante16–28h
+  técnicas, baixa confiança, mais homologação. Próxima referência237466s.
+  Avanço no pareamento dos resumos e produtor de throughput não equivale à
+  integração pública nem aos gates de geração/escala/UX/F5. Não pronto para
+  atualizar; main/VM/cloud e automação CSV permanecem fora desta etapa.
+- Evidência final do produtor/Root/CLI/migração:50 aprovados/387,61s,
+  SQLite/PG, nenhum skip/falha/erro, prm-series-driver-current-final.xml,
+  handle97285 terminal. Inclui todas as resoluções24–360, rebinning com insumos
+  compartilhados após poda temporária, Root até CURRENT, novo ponto automático,
+  coalescimento, fila/concorrência/pausa/limites/retenção por ponto e isolamento.
+- Casos adicionais sem sobrepor a suíte final: status/diagnóstico READ ONLY e
+  CLI3 aprovados/7,07s,46 desmarcados, prm-series-driver-metadata-readers.xml,
+  handle71988 terminal; protocolo futuro de pai2 aprovados/5,58s,
+  28 desmarcados, prm-series-driver-future-parent.xml, handle95637 terminal.
+  Ambos SQLite/PG; nenhuma consulta a corpos históricos por status.
+- Compatibilidade de kernel/captura:88 aprovados/2 skips/233,49s,
+  SQLite/PG, prm-series-shared-inputs-compat.xml, handle44355 terminal;
+  skips são planner PG na variante SQLite. Regressões Root/migração/GC/
+  validação/cutover SQLite:237 aprovados/3 skips/309,21s,155 desmarcados,
+  prm-series-driver-core-latest.xml, handle16855 terminal; skips precisam de
+  PG nessa rodada. Rebuild padrão de conclusão sem inscrição de throughput:
+  2 aprovados/290,77s, SQLite/PG sem skips, prm-series-driver-default-cutover-compat.xml,
+  handle55352 terminal; não confundir com a ponte de throughput ainda pendente.
+- A primeira quota múltipla expôs deadline entre páginas; saída agora mantém
+  progresso anterior e reverte a página expirada sem ampliar orçamento. Teste
+  de pausa passa a reservar lote1 para pausar captura aberta, não desfazer selo
+  que já terminou com cota maior. Nenhuma guarda de prazo/selo foi retirada.
+  XMLs finais preservados localmente; handles terminais e sintaxe/diff/manifesto
+  válidos. Durações concorrentes não são baseline; não somar grupos repetidos.

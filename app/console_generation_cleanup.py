@@ -262,6 +262,12 @@ TAIL_V37,CANONICAL_PROTECTED_V37=TAIL_V36,CANONICAL_PROTECTED_V36
 V37_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':37,'tables':NAMESPACE_TABLES_V37,
     'tail':TAIL_V37,'protected':sorted(CANONICAL_PROTECTED_V37)},sort_keys=True).encode()).hexdigest()
 TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V37,TAIL_V37,CANONICAL_PROTECTED_V37,V37_TABLE_CONTRACT
+NAMESPACE_TABLES_V38=NAMESPACE_TABLES_V37+('console_source_series_parents','console_source_series_subscriptions',
+    'console_source_series_broadcasts','console_source_series_service','console_source_series_retired')
+TAIL_V38,CANONICAL_PROTECTED_V38=TAIL_V37,CANONICAL_PROTECTED_V37
+V38_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':38,'tables':NAMESPACE_TABLES_V38,
+    'tail':TAIL_V38,'protected':sorted(CANONICAL_PROTECTED_V38)},sort_keys=True).encode()).hexdigest()
+TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V38,TAIL_V38,CANONICAL_PROTECTED_V38,V38_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -323,7 +329,7 @@ def _table(name):
                   console_source_completion_document.metadata,rm.source_completion_driver.metadata,
                   rm.source_completion_driver.retention.metadata,rm.source_completion_driver.watch.metadata,
                   console_completion_link_snapshots.metadata,console_source_completion_replay.metadata,console_source_generation.metadata,
-                  console_source_series_inputs.metadata):
+                  console_source_series_inputs.metadata,rm.source_series_driver.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -779,6 +785,17 @@ def migrate_v36_checkpoints(connection):
         (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
         .values(table_contract=V37_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+3),else_=checkpoints.c.table_index)))
+
+
+def migrate_v37_checkpoints(connection):
+    """Append private throughput drivers while retaining all paid cursor meanings."""
+    context.require_active();count=len(NAMESPACE_TABLES_V37)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract==V37_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING','WORKING')),checkpoints.c.table_index>=0,
+        checkpoints.c.table_index<count+len(TAIL_V37),
+        (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
+        .values(table_contract=V38_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+5),else_=checkpoints.c.table_index)))
 
 
 def _safe(active, job, row):

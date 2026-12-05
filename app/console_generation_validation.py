@@ -268,6 +268,8 @@ def blocked(connection, at, *, batch_comparison=True):
         from app import console_source_generation as source_comparison
         reason=source_comparison.fence(connection,job)
         if reason:return reason
+        reason=rm.source_series_driver.generation_fence(connection,job)
+        if reason:return reason
         from app import console_report_validation_policy as report_policy
         reason = report_policy.fence(connection, job)
         if reason:

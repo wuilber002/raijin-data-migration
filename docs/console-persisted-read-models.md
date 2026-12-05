@@ -7407,3 +7407,96 @@ lidos e proibir os históricos/inventário originais, sem retirar cobertura de
 concorrência nem recusar a inspeção SQL. Todos os handles finais terminaram,
 sintaxe/manifesto/diff válidos. Durações concorrentes não são baseline de VM
 ou aceite de escala/UX/F5. O endpoint público ainda não foi migrado.
+
+### Produtor privado de throughput e continuação Root (feature, schema86/GC38)
+
+A inscrição exata por source agora cria somente DIRTY; o Root captura os dois
+históricos uma vez e continua todas as resoluções inteiras de24 a360, não só180.
+Os intervalos/medidas normalizados de24 são compartilhados como insumo selado,
+sem copiar pacotes para cada resolução. Com até24 evidências, os bins de todas
+as resoluções são matematicamente iguais e podem ser referenciados; histórias
+maiores continuam sendo rebinadas exatamente. Depois da publicação privada,
+eventos temporários de varredura de workers são apagados em páginas antes de
+avançar a resolução. Bins e insumos canônicos continuam disponíveis.
+
+O produtor avança múltiplos passos pagos até gastar sua cota de entidades/prazo,
+com cursor e efeitos atômicos por savepoint. Expiração após escrita reverte a
+página, não aprova um pai parcial. Não repete um ponto em curso quando chegam
+novas mudanças: agrega a revisão desejada e começa outro depois de concluir.
+Alterações relevantes de ambos os owners invalidam a inscrição; fanout/config
+global percorre uma rodada finita com cursor que não reinicia a cada mudança.
+
+Há justiça entre captura, publicação, invalidação global e retenção. A reserva
+de fontes usa um contador durável módulo3 em slots/8 quando este produtor tem
+trabalho, deixando oportunidades para cada família antiga potência-de-dois;
+alternância simples poderia roubar permanentemente o slot/16 de arquivos.
+Conclusão e throughput alternam com contador próprio, não com a paridade fixa
+do slot Root. A contabilidade devolve source_series_processed separado da
+conclusão. Ambos continuam usando o orçamento e barreira de manutenção comuns.
+
+Captura ocupada por outra source espera sem gastar falhas. Três falhas
+consecutivas bloqueiam só a inscrição, preservando diagnóstico sanitizado e
+últimos pais. Pausar libera sua captura aberta, não remove versões publicadas.
+Pontos antigos aguardam carência e todos os ponteiros antes de coleta por PK;
+geração ativa, último completo, pais e captura em curso protegem os insumos.
+Protocolos futuros/bloqueios incompatíveis são preservados, nunca adivinhados.
+
+Comandos ilustrativos **somente em ambiente local autorizado desta feature**;
+não executar na VM como parte deste checkpoint:
+
+```sh
+PYTHONPATH=. python3 scripts/console-read-models.py watch-source-throughput --source-id 1 --confirm
+PYTHONPATH=. python3 scripts/console-read-models.py source-throughput-status --source-id 1
+PYTHONPATH=. python3 scripts/console-read-models.py unwatch-source-throughput --source-id 1 --confirm
+```
+
+Status é somente leitura e não calcula/inscreve; desabilitar não cancela cópia,
+restore ou discovery. Diagnóstico global lista no máximo20 controles por
+categoria, sem totais crescentes nem corpos de séries. Schema86 cria metadata
+vazia e referência opcional de base nos jobs existentes, sem flags/jobs/hooks
+operacionais automáticos. GC38 traduz somente checkpoints antigos conhecidos;
+história anterior e protocolos futuros continuam intactos.
+
+**Não é rollout do gráfico:** pais ainda são privados. Faltam envelope público
+assinado, frescor, comparação independente corrente, ponte Root de geração,
+controle de retry de broadcast/retenção bloqueados e integração HTTP/UX antes
+de promoção. `SOURCE_SERIES_GENERATION_PENDING` impede substituir uma geração
+com inscrições/pais privados enquanto a ponte não existe; não contornar apagando
+controles para obter READY. Migração de geração deve reconstruir/parear o ponto
+finito e transportar política, não copiar DTOs nem perder a intenção da source.
+Escala/latência de toda a matriz exige ensaio representativo; testes locais não
+são baseline. O endpoint legado permanece inalterado e não há família pública
+promovível nesta etapa. Grandes exportações, demais consumidores, reconciliação
+de schema com main20/21 e F5 continuam abertos; CSV continua após o gate.
+
+Evidências terminais locais em `.worktrees/test-env`, sem somar sobreposições:
+
+- `prm-series-driver-current-final.xml`:50 aprovados/387,61s, SQLite/PG,
+  zero skips/falhas/erros. Matriz inteira24–360 comparada à aritmética nativa,
+  Root real até CURRENT e novo ponto por alteração aplicada, compartilhamento/
+  rebinning, pausa, coalescimento, broadcast contínuo, quota justa, limite entre
+  páginas, isolamento de source, publicação atômica, coleta e migração/CLI.
+- `prm-series-driver-metadata-readers.xml`:3 aprovados/7,07s,
+  46 desmarcados, SQLite/PG e CLI. Casos adicionais de status/diagnóstico READ
+  ONLY, sem corpos históricos, totais, escrita ou início do ponto enfileirado.
+- `prm-series-driver-future-parent.xml`:2 aprovados/5,58s,28 desmarcados,
+  SQLite/PG; pai de protocolo futuro preservado e inscrição bloqueada.
+- `prm-series-shared-inputs-compat.xml`:88 aprovados/2 skips/233,49s,
+  SQLite/PG; kernel/captura existentes. Skips são planos PG na variante SQLite.
+- `prm-series-driver-core-latest.xml`:237 aprovados/3 skips/309,21s,
+  155 desmarcados, Root/migração/GC/validação/cutover SQLite. Skips dependem
+  de PG nessa rodada, não são evidência PG.
+- `prm-series-driver-default-cutover-compat.xml`:2 aprovados/290,77s,
+  SQLite/PG sem skips/falhas/erros, Root/rebuild de conclusão sem inscrições de
+  throughput continua promovível. Com inscrição, teste READ ONLY recusa perda
+  de política até a ponte; essa ponte continua tarefa obrigatória, não entregue.
+
+A rodada anterior de quota múltipla detectou um deadline entre a checagem do
+loop e a entrada da próxima página; agora encerra a cota preservando as páginas
+anteriores, sem aumentar o prazo e sem escrever diagnóstico falso de falha.
+Rollback após publicação continua coberto. O teste de pausa foi ajustado para
+parar explicitamente uma captura aberta com lote1: com cota100 ela já podia
+estar legitimamente selada e seu selo não deve ser desfeito. Não foi removida
+a proteção de selos ou de prazo. Todos os handles finais terminaram e os XMLs
+foram preservados; sintaxe/manifesto/diff válidos. Durações com concorrência são
+evidência funcional, não baseline/aceite de escala. Sem main/VM/cloud/flags.

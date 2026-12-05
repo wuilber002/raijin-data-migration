@@ -254,6 +254,19 @@ Schema85/GC37 é uma expansão inativa: ainda faltam driver/agendamento coalesci
 publicação/frescor/comparação e migração do endpoint público de séries ativas.
 Não há leitor promovido nem nova ação por GET/startup.
 
+Schema86/GC38 acrescenta inscrições privadas de throughput, continuação no
+Root e pais por resolução24–360. Captura uma vez, compartilha os intervalos e
+medidas canônicos e descarta os eventos temporários de cada resolução em
+páginas, sem apagar bins publicados. Mudanças relevantes coalescem enquanto o
+ponto finito termina; pausa/captura ocupada/falha não apagam o último pai.
+Reserva de serviço usa contador durável módulo3 para não roubar sempre a mesma
+família antiga dos slots potência-de-dois. O produtor pode gastar vários passos
+pagos na mesma cota Root, com savepoints e prazo compartilhado por página.
+CLI administra somente inscrições privadas. O endpoint público não foi trocado:
+ainda faltam assinatura/frescor/prova independente, ponte de geração e UX.
+Enquanto essa ponte não existe, inscrições/pais presentes impedem a promoção
+de geração com `SOURCE_SERIES_GENERATION_PENDING`, nunca são descartados.
+
 ## Manutenção persistente e atualização segura (protocolo 1)
 
 O [plano concluído de manutenção e atualização segura](../operacional/plan/ok/plan-ok-maintenance-mode-and-safe-updates.md)
