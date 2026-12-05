@@ -6424,19 +6424,34 @@ def postgres_diagnostic_snapshot(session: Session) -> dict:
         "available": False,
         "queries": {},
         "errors": {},
+        "error_details": {},
+        "optional": {},
         "redaction": "SQL text, client addresses, usernames and application names are excluded.",
     }
     if snapshot["dialect"] != "postgresql":
         snapshot["reason"] = "PostgreSQL diagnostic views are unavailable for this database dialect."
         return snapshot
 
-    def collect(name: str, statement: str) -> None:
+    def collect(name: str, statement: str, parameters: dict | None = None) -> list[dict] | None:
         try:
             with session.begin_nested():
-                rows = [dict(row) for row in session.execute(text(statement)).mappings()]
+                rows = [dict(row) for row in session.execute(text(statement), parameters or {}).mappings()]
             snapshot["queries"][name] = rows
+            return rows
         except Exception as error:  # optional views/columns vary by PostgreSQL deployment
             snapshot["errors"][name] = type(error).__name__
+            # Never serialize str(error): it can contain SQL, bind values or
+            # provider data. SQLSTATE is sufficient to distinguish deployment
+            # prerequisites from a collector defect.
+            original = getattr(error, "orig", None)
+            code = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
+            code = code if isinstance(code, str) and re.fullmatch(r"[0-9A-Z]{5}", code) else None
+            snapshot["error_details"][name] = {
+                "sqlstate": code,
+                "reason": {"42501": "INSUFFICIENT_PRIVILEGE", "42P01": "VIEW_UNAVAILABLE",
+                           "42703": "UNSUPPORTED_COLUMNS", "55000": "PRELOAD_REQUIRED"}.get(code, "COLLECTION_FAILED"),
+            }
+            return None
 
     collect("database", """
         SELECT pg_database_size(current_database()) AS database_size_bytes,
@@ -6475,16 +6490,45 @@ def postgres_diagnostic_snapshot(session: Session) -> dict:
                current_setting('effective_cache_size') AS effective_cache_size,
                current_setting('track_io_timing', true) AS track_io_timing
     """)
-    # pg_stat_statements is optional.  Query fingerprints quantify expensive
-    # work without disclosing user data embedded in application SQL.
-    collect("statement_fingerprints", """
-        SELECT queryid::text AS query_id, calls, total_exec_time, mean_exec_time,
-               max_exec_time, rows
-        FROM pg_stat_statements
-        WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
-        ORDER BY total_exec_time DESC NULLS LAST
-        LIMIT 20
+    # Optional extension: discover its schema and supported timing columns
+    # instead of issuing a failing query on every bundle. No extension install,
+    # preload change, database grant or service restart is performed here.
+    extensions = collect("statement_extension", """
+        SELECT n.nspname AS schema_name
+        FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
+        WHERE e.extname = 'pg_stat_statements'
     """)
+    status = snapshot["optional"]["statement_fingerprints"] = {
+        "available": False, "reason": "EXTENSION_NOT_INSTALLED" if extensions == [] else "COLLECTION_FAILED",
+    }
+    if extensions is None:
+        status["reason"] = snapshot["error_details"]["statement_extension"]["reason"]
+    if extensions:
+        preparer = session.bind.dialect.identifier_preparer
+        relation = preparer.quote_schema(extensions[0]["schema_name"]) + ".pg_stat_statements"
+        columns = collect("statement_columns", """
+            SELECT attname FROM pg_attribute
+            WHERE attrelid = to_regclass(:relation) AND attnum > 0 AND NOT attisdropped
+        """, {"relation": relation})
+        names = {row["attname"] for row in columns or []}
+        timing = ("total_exec_time", "mean_exec_time", "max_exec_time")
+        if not set(timing) <= names:
+            timing = ("total_time", "mean_time", "max_time")
+        if {"queryid", "calls", "rows", "dbid", *timing} <= names:
+            total, mean, maximum = timing  # identifiers come only from the fixed allowlist above
+            rows = collect("statement_fingerprints", f"""
+                SELECT queryid::text AS query_id, calls, {total} AS total_exec_time,
+                       {mean} AS mean_exec_time, {maximum} AS max_exec_time, rows
+                FROM {relation}
+                WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+                ORDER BY {total} DESC NULLS LAST LIMIT 20
+            """)
+            status.update(available=rows is not None, reason="AVAILABLE" if rows is not None else
+                          snapshot["error_details"]["statement_fingerprints"]["reason"])
+        elif columns is not None:
+            status["reason"] = "VIEW_UNAVAILABLE" if not names else "UNSUPPORTED_COLUMNS"
+        else:
+            status["reason"] = snapshot["error_details"]["statement_columns"]["reason"]
     snapshot["available"] = bool(snapshot["queries"])
     return snapshot
 
@@ -7781,12 +7825,23 @@ def console_presence_heartbeat(payload: ConsolePresenceHeartbeat,
     now = utcnow()
     cutoff = now - timedelta(seconds=CONSOLE_PRESENCE_WINDOW_SECONDS)
     session.execute(delete(ConsolePresence).where(ConsolePresence.last_seen_at < cutoff))
-    presence = session.get(ConsolePresence, session_id)
-    if presence is None:
-        session.add(ConsolePresence(session_id=session_id, first_seen_at=now, last_seen_at=now))
+    # Concurrent requests from the same browser must arbitrate in the database,
+    # not race between SELECT and INSERT. Preserve first_seen and prevent an
+    # older, delayed heartbeat from moving last_seen backwards.
+    if session.get_bind().dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert as presence_insert
     else:
-        presence.last_seen_at = now
-    session.flush()
+        from sqlalchemy.dialects.sqlite import insert as presence_insert
+    statement = presence_insert(ConsolePresence).values(
+        session_id=session_id, first_seen_at=now, last_seen_at=now,
+    )
+    session.execute(statement.on_conflict_do_update(
+        index_elements=[ConsolePresence.session_id],
+        set_={"last_seen_at": case(
+            (ConsolePresence.last_seen_at < statement.excluded.last_seen_at, statement.excluded.last_seen_at),
+            else_=ConsolePresence.last_seen_at,
+        )},
+    ))
     active_consoles = int(session.scalar(select(func.count(ConsolePresence.session_id)).where(
         ConsolePresence.last_seen_at >= cutoff
     )) or 0)

@@ -194,6 +194,34 @@ ajustado no teste focado, mantendo a exigência de `FOR UPDATE OF` nas tabelas d
 claim. Os checkpoints de discovery e o bloqueio confirmam juntos na mesma
 transação, inclusive no SQLite de conexão compartilhada.
 
+## Presença concorrente e diagnóstico PostgreSQL
+
+O heartbeat anônimo de `console_presence` usa um único `INSERT ... ON CONFLICT
+DO UPDATE` por sessão. Requisições concorrentes não disputam um INSERT após um
+SELECT; `first_seen_at` é preservado e um heartbeat atrasado não faz
+`last_seen_at` retroceder. Não há mudança de schema para essa correção.
+
+O bundle detecta a extensão opcional `pg_stat_statements`, seu schema e as
+colunas de tempo disponíveis antes de consultar até 20 fingerprints. Aceita os
+nomes de tempo atuais e legados, sem exportar o texto SQL. A ausência da extensão
+é declarada em `optional.statement_fingerprints`, não como erro de programação.
+Quando a coleta falha, mantém a classe em `errors` e acrescenta SQLSTATE e motivo
+sanitizados em `error_details`; cada consulta continua isolada em savepoint.
+Os demais contadores, locks e estatísticas de tabelas permanecem disponíveis.
+
+Esta correção **não habilita a extensão automaticamente**. Se o bundle indicar
+`EXTENSION_NOT_INSTALLED`, `PRELOAD_REQUIRED` ou `INSUFFICIENT_PRIVILEGE`, a coleta
+de fingerprints depende da configuração/permissão correspondente do PostgreSQL,
+em uma intervenção administrativa separada. Não há instalação de extensão,
+alteração de grants ou reinício de serviços pelo coletor. Serviços ativos na
+coleta são evidência de saúde, não um defeito a corrigir.
+
+Validação específica: **17 testes aprovados**, incluindo oito heartbeats
+concorrentes da mesma sessão no PostgreSQL, timestamp atrasado em PostgreSQL e
+SQLite, savepoint após erro SQL real, extensão ausente, falta de privilégios,
+preload ausente e consulta atual/legada em view isolada com limite de 20 linhas.
+Sem chamadas AWS/OCI ou alteração da VM.
+
 ## Recuperação
 
 PostgreSQL, backups lógicos locais, WAL, logs e releases residem no boot volume persistente. Uma policy automática de backup do boot volume deve ser associada à VM, com retenção padrão de 35 dias para cobrir a quarentena do ambiente antigo. Backup local acelera restauração, mas o backup do volume protege contra perda da VM ou do disco.
