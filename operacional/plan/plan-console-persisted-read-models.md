@@ -7053,3 +7053,26 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   código final, `prm-export-private-store-1mib-final.xml` (62 store +89 CSV).
   Publicação deste checkpoint também limitada à feature; não habilitar
   exportações antes das integrações e gates listados acima.
+- Acrescentado o núcleo privado de jobs/intenções no schema95: migração vazia,
+  sem arquivos, insumos, inscrição de worker ou acionamento cloud. Preserva
+  revisões1..94, flags/controle/outbox e protocolos futuros existentes; GC42
+  permanece igual, com diário global fora da coleta por namespace.
+- Pedido idempotente por proprietário lógico; ponto separa namespace físico;
+  lease/revisão CAS, checkpoint admitido antes de serializar e intenção de
+  parte obrigatoriamente COMMITADA antes do fsync/publicação. Savepoints tornam
+  ACK atômico mesmo se o Root capturar erro, incluindo SQLite legado. Cancelar
+  ou falhar invalida o executor e preserva os descritores para futura retenção.
+- Conclusão requer verificador EOF; HMAC vincula pedido/dono/ponto/checkpoint/
+  data de conclusão/cadeia e tamanho. Leitura de status é metadata-only;
+  saída por partes sem transação entre yields retém a última parte até checar
+  cadeia completa. Isso ainda é núcleo com verificador/entradas sintéticas:
+  nenhum export existente foi redirecionado. Faltam produtores reais, quota,
+  manutenção/orçamento Root, pins, download leases, retenção física, mount,
+  API, autorização e UX. Checklist F4 de exports grandes permanece aberto.
+- Evidência final do checkpoint95:
+  `prm-export-schema95-sealed-core.xml`,252 aprovados/2 skips/139,13s em
+  execução única, SQLite/PG. Inclui jobs/store/CSV, instalação95, histórico e
+  domínio main21→95, manifest/baseline e guarda contra DDL redundante. Skips
+  são variantes SQLite de concorrência exercitadas no PostgreSQL. Ensaios de
+  EOF/ponto usam produtor sintético, não certificação de dados reais do Raijin.
+  Rodadas anteriores/limites detalhados no runbook; sem fechamento F4/F5.

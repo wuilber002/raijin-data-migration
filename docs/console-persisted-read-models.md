@@ -8183,3 +8183,78 @@ Evidência final `prm-export-private-store-1mib-final.xml`:151 aprovados/26,44s
 em uma execução do código final (62 do store e89 do encoder). As rodadas
 anteriores estão preservadas, inclusive a de partes menores antes de fixar o
 cap de1MiB. Nenhum teste é prova de captura/ponto, API ou jobs ainda ausentes.
+
+### Núcleo transacional dos exports (schema95; integração de dados ainda pendente)
+
+`console_export_jobs` acrescenta o diário de jobs e intenções de partes.
+A revisão95 cria somente essas duas tabelas/índices vazios, sem admitir insumos,
+criar arquivos, registrar consumidor no Root, ativar leitor, criar job ou fazer
+operação cloud. Revisões1..94 não são reetiquetadas. Essas tabelas globais de
+jobs não são entidades capturadas nem itens do GC de namespaces; o contrato
+GC42 permanece intacto. Retenção própria ainda precisa ser implementada.
+
+Fluxo privado implementado:
+
+1. Pedido explícito PREPARING, idempotente por instalação/proprietário/chave.
+   Escopo, família, admissão de bytes e retenção não podem ser trocados numa
+   retentativa com a mesma chave; datas de pedido/expiração não são estendidas.
+2. Executor adquire lease de30s e revisão CAS. Somente um verificador fornecido
+   pelo produtor poderá vincular os insumos congelados e passar a BUILDING.
+   Não há verificador padrão nem fallback para dados operacionais. O dono
+   lógico é separado do namespace/geração/versão físicos do ponto, que ficam
+   vinculados à assinatura; reconstrução não implica trocar o proprietário.
+3. Antes de publicar uma parte, gravar intenção PLANNED com ordinal, bytes,
+   SHA256 e próximo checkpoint e **confirmar a transação externa**. Liberação
+   de savepoint não conta como commit. A confirmação seguinte recusa a própria
+   transação que criou a intenção (txid PostgreSQL/tag de transação SQLite).
+4. Outra unidade reproduz os bytes exatos, verifica o ponto e publica via
+   Store. Só depois confirma parte, checkpoint, cadeia, contagem e bytes na
+   mesma transação. Rollback após fsync deixa intenção durável recuperável,
+   não um arquivo sem descritor esperado. Conteúdo/checkpoint divergentes não
+   substituem a intenção; lease antigo não duplica bytes.
+5. Conclusão exige verificador em modo EOF, sem intenção pendente. READY recebe
+   HMAC vinculando dono, pedido, ponto, checkpoint final, tempo de conclusão,
+   sequência/cadeia, quantidade e tamanho total. Datas de pedido, progresso,
+   conclusão e referência dos dados têm significados separados.
+
+Cada mutação usa savepoint sem confirmar a transação do chamador. No SQLite
+legado, o helper inicia o BEGIN físico antes do seu primeiro savepoint. Assim
+erro de CAS/expiração durante fsync desfaz o ACK mesmo quando o Root captura
+a exceção e continua outra lane. Cancelamento/falha invalidam o executor e
+preservam as intenções para retenção posterior; erro é código estável, não
+texto livre de provedor. Checkpoints são admitidos antes de construir JSON
+escapado, até16KiB, com tamanho/estrutura/Unicode controlados.
+
+`get` faz apenas duas consultas de metadados indexadas, sem arquivo, original,
+reparo, commit ou preparação. É uma função **privada**, não resposta pronta da
+API: futura autorização/serialização deve excluir tokens e campos internos.
+O iterador de saída lê uma parte por conexão curta, sem transação durante a
+espera do cliente; verifica manifesto/parte/cadeia/tamanho e retém a última
+parte até a validação completa. HTTP ainda precisa autorizar e verificar antes
+dos headers, declarar Content-Length e deter/renovar lease de download.
+
+Limites desta entrega: os testes usam **produtor/verificador sintéticos** com
+entradas imutáveis explícitas. Isso não comprova insumos reais do Raijin nem
+autoriza usar lambda True em produção. Faltam captura/versionamento completos
+de inventário/Textos/metadados, produtores por família, quota/espaço agregados,
+lanes/orçamento/manutenção do Root, pins, leases de download, retenção física,
+mount persistente, API e UX. Nenhum CSV existente foi redirecionado para este
+núcleo; os seis serializers grandes continuam na fila de migração.
+
+Evidências locais:
+
+- `prm-export-schema95-sealed-core.xml`:252 aprovados/2 skips/139,13s em uma
+  execução, SQLite/PG; jobs/store/encoder, instalação95 (inclusive linhas de
+  protocolo futuro preservadas), main21 congelada→95, manifest/baseline e
+  proibição de DDL redundante. Skips são apenas as duas variantes SQLite de
+  concorrência por row lock/unique key exercitadas no PostgreSQL.
+- Cobre intenção não confirmada, savepoint sem commit, rollback após fsync,
+  ACK expirado capturado pelo Root, reclaim/release, cancelamento, replay
+  divergente, quota por job, proprietário/namespace, EOF insuficiente,
+  assinatura adulterada, última parte/metadado ausente, status READ ONLY,
+  tamanho do checkpoint admitido antes da alocação e ausência de transação
+  durante backpressure. Produtor/verificador continuam **fixtures sintéticas**.
+- `prm-export-schema95-main21-upgrade.xml`:17 aprovados/76 desmarcados/71,44s
+  na rodada anterior. As rodadas intermediárias do núcleo e contratos foram
+  preservadas em `.worktrees/test-env/`, sem somar aprovações sobrepostas nem
+  transformar esse conjunto numa homologação do plano inteiro.

@@ -55,6 +55,7 @@ from app import console_cost_parent_state as cost_parents
 from app import console_cost_parent_driver as cost_parent_driver
 from app import console_report_statistics as report_statistics
 from app import console_report_vectors as report_vectors
+from app import console_export_jobs as export_jobs
 from app import console_batch_results as batch_results
 from app import console_batch_recovery as batch_recovery
 from app import console_batch_reasons as batch_reasons
@@ -225,7 +226,7 @@ def register_tables(target):
     for table in cost_publications.metadata.sorted_tables:
         table.to_metadata(target)
     for owner in (cost_parent_builds.metadata, cost_frames.metadata, cost_wave_frames.metadata,
-            cost_parents.metadata, cost_parents.comparison_metadata, report_vectors.metadata):
+            cost_parents.metadata, cost_parents.comparison_metadata, report_vectors.metadata, export_jobs.metadata):
         for table in owner.sorted_tables:
             table.to_metadata(target)
 

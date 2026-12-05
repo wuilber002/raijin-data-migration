@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 94
+PRODUCTION_SCHEMA_VERSION = 95
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -105,6 +105,7 @@ MIGRATION_DESCRIPTIONS = {
     92: "Bind throughput parent metadata and bodies to Root signatures without reader enrollment or native comparison approval",
     93: "Install bounded original-journal throughput matrix comparisons and derived invalidation guards without reader enrollment or native capture activation",
     94: "Index sequential source pipeline metadata heads without changing admission or enrolling readers",
+    95: "Install inactive generated export job journals and committed part intents without input admission or runtime enrollment",
 }
 
 
@@ -1251,6 +1252,13 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (94, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[94], 'checksum': migration_checksum(94,MIGRATION_DESCRIPTIONS[94])})
             revision=94
+        if revision < 95:
+            from app import console_export_jobs
+            console_export_jobs.metadata.create_all(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (95, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[95], 'checksum': migration_checksum(95,MIGRATION_DESCRIPTIONS[95])})
+            revision=95
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:
