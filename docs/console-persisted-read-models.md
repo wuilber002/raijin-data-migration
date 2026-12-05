@@ -8123,3 +8123,63 @@ Isso fecha a integração técnica deste checkpoint, não os requisitos completo
 de F4/F5. CSVs grandes/jobs, auditoria dos GETs novos de configurações de ondas,
 leituras restantes, escala, custo da consolidação e homologação continuam no
 escopo. Não publicar main/VM nem iniciar cron/PAR com base neste fechamento.
+
+### Partes privadas de exportações geradas — infraestrutura, ainda sem jobs
+
+Integração upstream publicada apenas na feature em `7badad4`; a main permaneceu
+em69dc6a2, sem alteração da VM. O trabalho seguinte acrescenta
+`console_export_store`, separando os bytes gerados de artefatos canônicos de
+evidência. Não há configuração automática de diretório, chamada na importação,
+mount novo, schema SQL novo, endpoint, job executável ou agendamento neste
+componente. Uma aplicação sem essa configuração continua sem utilizá-lo.
+
+Contrato implementado/testável:
+
+- Diretório absoluto, dedicado, privado e marcado; inicialização é operação
+  explícita de implantação/escritor. Não adota diretório com dados desconhecidos
+  nem corrige permissões silenciosamente. Não segue symlinks, inclusive nos
+  componentes intermediários; descritores de diretório ficam fixados.
+- Nomes de jobs exclusivamente32 caracteres hex e nomes de partes por ordinal
+  inteiro validado. Chaves S3, prefixos, nomes de arquivos ou strings da API não
+  viram caminhos. Arquivos e marcadores publicados são readonly e privados.
+- Parte binária de no máximo1MiB; admissão antes do I/O. O produtor futuro deve
+  agrupar os fragmentos menores do encoder, não criar um arquivo por aspa/campo/
+  fragmento de8KiB. O limite fixa a memória por unidade sem multiplicar inodes
+  desnecessariamente em inventários grandes. Não é limite do CSV completo.
+- Publicação sem substituição: temporário determinístico, fsync do conteúdo,
+  hard-link no-replace, remoção do temporário e fsync do diretório. Repetir a
+  mesma parte preserva inode/bytes; conteúdo divergente nunca sobrescreve a
+  parte publicada. Erros de disco não retornam sucesso nem exibem paths/corpos.
+- Lock de escritor por job não bloqueante; falha rápida se ocupado. Leitura
+  continua independente. Processo morto libera o lock; a repetição recupera
+  somente o temporário reservado exato, inclusive após publicar sem confirmar
+  o checkpoint. Marcadores também têm publicação/recuperação atômica.
+- Descritor de parte inclui ordinal, bytes e SHA256, todos verificados na
+  leitura. Tamanho é conferido antes de trazer o corpo; FIFO, diretório, symlink,
+  arquivo mutable, tamanho/hash incorreto ou alteração durante leitura falham.
+- A primitiva de remoção é idempotente por **uma parte gerada exata** e exige
+  descritor íntegro; nunca percorre/remove árvore, adota path arbitrário ou
+  apaga conteúdo desconhecido/corrompido. Só poderá ser chamada por retenção que
+  detenha o checkpoint/lease apropriado. Isso não implementa retenção automática
+  e não autoriza remover evidência canônica.
+
+Limites de autoridade: marcador, hash, diretório privado e lock de arquivo NÃO
+provam coerência do inventário, autorização HTTP ou posse do lease lógico.
+Faltam o modelo/controle durável dos jobs, insumos congelados consistentes,
+admissão de espaço/quota, assinatura/ordem do artefato completo, integração com
+o orçamento e manutenção do Root, pin/retirada de namespaces, retenção/cancelamento,
+mount persistente no runtime, API autorizada e UX. Um download futuro não pode
+confiar em um descritor fornecido livremente pelo cliente. O caminho de bytes
+não deve aparecer no HTML como arquivo estático público.
+
+Ensaios locais usam apenas diretórios temporários dos próprios testes, sem
+credenciais, banco, cloud ou conteúdo da VM. Cobrem limites, idempotência,
+conflito, symlinks/paths inválidos, FIFO, corrupção, leitura limitada, falhas
+de escrita/fsync e ordem fsync-publicação. Morte real de processo é testada
+durante escrita e após publicação, inclusive marcadores, seguida de retomada.
+Não confundir morte de processo com teste de perda elétrica/reboot da VM.
+
+Evidência final `prm-export-private-store-1mib-final.xml`:151 aprovados/26,44s
+em uma execução do código final (62 do store e89 do encoder). As rodadas
+anteriores estão preservadas, inclusive a de partes menores antes de fixar o
+cap de1MiB. Nenhum teste é prova de captura/ponto, API ou jobs ainda ausentes.

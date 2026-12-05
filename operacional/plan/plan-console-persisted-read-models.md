@@ -7037,3 +7037,19 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   conferidos; checkpoint de integração pronto para commit somente na feature.
   Isso não fecha F4/F5: faltam jobs/artefatos grandes, tratamento de GETs novos
   de configurações de ondas, leituras restantes, escala/custos e homologação.
+- Integração efetivamente commitada/publicada em `7badad4`, exclusivamente na
+  feature; main69dc6a2 e VM intactas. Não é conclusão nem gate de rollout.
+- Iniciado o armazenamento privado de partes geradas (`console_export_store`):
+  raiz explícita privada/marcada, paths por UUID/ordinal, partes readonly de até
+  1MiB, publicação sem sobrescrita, fsync, idempotência, hash/bytes verificados,
+  locks não bloqueantes e recuperação após morte real de processo. Remoção
+  limitada a uma parte íntegra exata; não há retenção automática nem remoção
+  canônica. Tests usam somente seus próprios temporários.
+- Esse componente ainda não é job nem download exposto: faltam controle durável,
+  insumos congelados, quota/espaço, assinatura/ordem global, orçamento Root,
+  manutenção, pins, cancelamento/retenção, mount persistente, autorização e UX.
+  Nenhum SQL/schema/mount/endpoint ou cron/PAR foi alterado para utilizá-lo.
+- Evidência final do store/encoder:151 aprovados/26,44s em execução única do
+  código final, `prm-export-private-store-1mib-final.xml` (62 store +89 CSV).
+  Publicação deste checkpoint também limitada à feature; não habilitar
+  exportações antes das integrações e gates listados acima.
