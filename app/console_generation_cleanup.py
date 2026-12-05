@@ -230,6 +230,12 @@ TAIL_V31, CANONICAL_PROTECTED_V31 = TAIL_V30, CANONICAL_PROTECTED_V30
 V31_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version':31,'tables':NAMESPACE_TABLES_V31,
     'tail':TAIL_V31,'protected':sorted(CANONICAL_PROTECTED_V31)},sort_keys=True).encode()).hexdigest()
 TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V31, TAIL_V31, CANONICAL_PROTECTED_V31, V31_TABLE_CONTRACT
+NAMESPACE_TABLES_V32 = NAMESPACE_TABLES_V31+('console_source_completion_reference_rows',
+    'console_source_completion_reference_metadata','console_source_completion_references')
+TAIL_V32, CANONICAL_PROTECTED_V32 = TAIL_V31, CANONICAL_PROTECTED_V31
+V32_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version':32,'tables':NAMESPACE_TABLES_V32,
+    'tail':TAIL_V32,'protected':sorted(CANONICAL_PROTECTED_V32)},sort_keys=True).encode()).hexdigest()
+TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V32, TAIL_V32, CANONICAL_PROTECTED_V32, V32_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -662,6 +668,19 @@ def migrate_v30_checkpoints(connection):
         checkpoints.c.table_index < old_count+len(TAIL_V30),
         (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
         .values(table_contract=V31_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index >= old_count,checkpoints.c.table_index+3),
+                else_=checkpoints.c.table_index)))
+
+
+def migrate_v31_checkpoints(connection):
+    """Append private reference journals; preserve unknown/historical policies."""
+    context.require_active()
+    old_count=len(NAMESPACE_TABLES_V31)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract == V31_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING','WORKING')),checkpoints.c.table_index >= 0,
+        checkpoints.c.table_index < old_count+len(TAIL_V31),
+        (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
+        .values(table_contract=V32_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index >= old_count,checkpoints.c.table_index+3),
                 else_=checkpoints.c.table_index)))
 

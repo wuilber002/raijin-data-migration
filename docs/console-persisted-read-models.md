@@ -6349,3 +6349,99 @@ Os2 skips são os planos PostgreSQL na variante SQLite (originais/watch).
 Inclui texto estrangeiro recusado no SQL, transação read-only real e deadline
 do Root herdado sem extensão. Não somar as coletas sobrepostas nem interpretar
 esse resultado como aceite do comparador/fence ainda não implementados.
+
+### Captura durável da referência original (schema80, GC32)
+
+`console_source_completion_reference` passa a consumir a fronteira de originais
+em unidades pagas do Root. Há três tabelas vazias na migração expansiva80:
+controle por source, journal de registros/fragmentos e metadados da captura.
+Nenhum backfill, inscrição automática, job de negócio, cloud ou flag de leitura
+é criado na migração/instalação. Descrições/checksums1–79 são preservados.
+GC32 acrescenta essas três tabelas ao fim da allowlist; move apenas cursores
+ativos do contrato31 conhecido, mantendo o significado de cursores e tails.
+Histórico DONE, políticas futuras e posições inválidas não são reinterpretados.
+
+Administração explícita, ainda para desenvolvimento/validação da feature:
+
+```sh
+python3 scripts/console-read-models.py capture-source-completion-reference --source-id ID --confirm
+python3 scripts/console-read-models.py source-completion-reference-status --source-id ID
+python3 scripts/console-read-models.py cancel-source-completion-reference --source-id ID --confirm
+```
+
+ID precisa ser positivo e exato; não aceita projeto, ALL, wave ou expansão de
+cohort. `--max-report-bytes` na captura configura a admissão **por unidade**, não
+limita a extensão integral do histórico/texto a ser percorrido. Pedido só grava
+metadados e fixa pai assinado, revisão local, versão e hash do corpo; não lê
+inventário nem razões. Status é somente leitura, sem confirmação, e não avança
+o trabalho. Pedido/cancelamento respeitam a barreira administrativa/manutenção.
+Esses comandos não tornam a instalação pronta para atualização nem autorizam
+operação na VM. O rollout `validate-panel`/`promote-panel` continua fechado.
+
+O Root paga separadamente metadados, fronteiras por categoria, páginas de
+originais, dependências estrangeiras e cada fragmento de decisão. O mesmo
+savepoint confirma registro/fold/cursor. Falha reverte a página inteira; não
+confirma cursor sem os dados nem precisa recomeçar o histórico após reiniciar.
+Erros conhecidos entram em backoff e bloqueio limitado; protocolo futuro não é
+selecionado/sobrescrito. O trabalho compartilha orçamento, admissão, fairness
+last_served e escalonamento da família source, sem outro worker ou relógio cloud.
+
+O fold independente de objetos já calcula contagens atuais, bytes, entregues,
+verificados e aceitos, além de MIN(requested)/MAX(available) por wave da source.
+Objetos de outra source vinculados à wave participam desse MIN/MAX, como no
+relatório nativo. O journal não duplica o inventário inteiro de objetos:
+mantém apenas dependências de objetos efetivamente referenciadas pela fila.
+Fila, segmentos (inclusive de outro owner ligados à fila local), batches e
+medições são capturados em páginas. Contadores de retry, segmentos vazios,
+bytes acumulados de segmentos e eventos de recuperação contam apenas o proprietário direto
+correto; ausência de queue/object/wave por PK continua explícita, sem fallback.
+
+Textos originais das três razões são persistidos em partes integrais. Checksums
+vinculam corpos a tenant, namespace, source, request, tipo, ID e offset; os
+índices de proprietário/relações/data também são conferidos contra o corpo.
+Leituras internas de metadados/fragmentos do journal são limitadas e não
+substituem conteúdo corrompido pelo original vivo ou por um artefato do Root.
+NULL, vazio, Unicode e caudas são preservados através de reinícios.
+
+Um novo pedido retira os artefatos derivados do anterior em páginas antes de
+capturar novamente. Cancelar/falhar durante CLEAR mantém o ponteiro do pedido
+antigo, evitando órfãos. Protocolo/namespace/source/tipo de linha desconhecidos
+são preservados e bloqueiam a limpeza, não viram alvo de DELETE genérico.
+Não modifica objetos, waves, restores, fila de negócio ou pausas de operador.
+
+**INPUTS_CAPTURED não é MATCH nem um snapshot original certificado.** O guard
+atual cerca pai/namespace/chave e insumos **aplicados** da source, sem exigir
+que versões globais do Root parem. Ainda falta o fence operacional independente
+para alterações relevantes não aplicadas, especialmente relações estrangeiras,
+e os folds de janelas/idle/telemetria/curva/série e comparação completa do pai.
+`matches`, `promoted`, `original_fence_complete` e
+`independent_comparison_complete` permanecem false; não há escrita de flag de
+rota. Não usar teto de IDs ou o sucesso desta captura como substituto desse gate.
+
+Evidências já terminais (coletas sobrepostas, não somar):
+
+- Captura inicial22 aprovados/1 falha/39,48s
+  (`source-reference-capture-first.xml`): fixture de manutenção usava runtime
+  mínimo sem as duas colunas de política. Fixture corrigida, sem mudar produto.
+- Captura/migração79–80:30 aprovados/77 desmarcados/74,16s,
+  `source-reference-capture-and-upgrade-corrected.xml`.
+- Contratos com leitores e watch:191 aprovados/2 skips/98,92s,
+  `source-reference-capture-contract-final.xml`, anterior aos guards finais de
+  índice e às novas variantes de corrupção/limpeza.
+- Hashes/limpeza/migrações selecionadas:35 aprovados/116 desmarcados/76,72s,
+  `source-reference-capture-hashes-retention-upgrade.xml`.
+- Root inicial1 falha/20,97s e segunda coleta1 falha/20,07s: teste precisava
+  esperar o estado PAUSED e usar resume/HELD dos participantes simulados, como
+  exige a barreira real. Nenhum guard de manutenção foi relaxado.
+- Root com tráfego de eventos contínuo, parada por manutenção e reinício de
+  conexões:2 aprovados/145,94s,
+  `source-reference-capture-root-live-inbox.xml`; sem flag alterada, inventário
+  escrito ou exigência de fila global vazia.
+- Root com os guards atuais de contrato/índices/checksums:
+  **2 aprovados/136,75s**, `source-reference-capture-root-current-guards.xml`.
+
+Artefatos em `.worktrees/test-env/`. A regressão ampla schema80/GC32 tem seu
+próprio handle ainda vivo: observar o resultado terminal, não reiniciar uma
+suíte apenas por timeout da observação. O ensaio Root já terminou.
+O plano completo, rebuild/clone, demais consumidores, escala e aceite F5 seguem
+abertos. A automação executiva/CSV/PAR não foi iniciada.

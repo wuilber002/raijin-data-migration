@@ -32,6 +32,7 @@ def main():
                                            'prepare-completion-events', 'build-source-completion','cancel-source-completion','source-completion-status',
                                            'retry-source-completion-retention',
                                            'watch-source-completion','unwatch-source-completion',
+                                           'capture-source-completion-reference','cancel-source-completion-reference','source-completion-reference-status',
                                            'enable-batch-results', 'disable-batch-results',
                                            'inspect-recovery-archive', 'normalize-recovery-archive', 'rebuild-recovery-archive',
                                            'compare-current-wave-report',
@@ -65,7 +66,8 @@ def main():
     archive_actions={'inspect-recovery-archive',*archive_work}
     failure_actions={'normalize-failure-evidence','rebuild-failure-evidence'}
     text_work = options.action == 'normalize-completion-text'
-    source_build = options.action in {'build-source-completion','cancel-source-completion','source-completion-status','retry-source-completion-retention',
+    source_reference = options.action in {'capture-source-completion-reference','cancel-source-completion-reference','source-completion-reference-status'}
+    source_build = source_reference or options.action in {'build-source-completion','cancel-source-completion','source-completion-status','retry-source-completion-retention',
         'watch-source-completion','unwatch-source-completion'}
     if options.action=='retry-source-completion-retention':
         if not re.fullmatch(r'[0-9a-f]{32}',options.point_generation or ''):
@@ -121,6 +123,7 @@ def main():
     elif options.wave_id is not None:
         parser.error('--wave-id is only accepted for explicit report/archive administration')
     if options.max_report_bytes is not None and (options.action not in report_work and not report_comparison
+            and options.action != 'capture-source-completion-reference'
             or not 1<=options.max_report_bytes<=wave_report_inputs.MAX_BYTES):
         parser.error('--max-report-bytes requires an exact-wave report comparison within its resource limit')
     if options.report_budget_seconds is not None and (options.action not in report_work and not report_comparison
@@ -146,7 +149,7 @@ def main():
             any(value is not None for value in (options.project_id, options.source_id, options.scope_id,
                 options.panel, options.execution_id, options.grace_seconds)) or options.all_sources):
         parser.error('Report producer follows the existing capture cohort; scope options are not accepted')
-    if options.action not in {'status','inspect-recovery-archive','source-completion-status'} and not options.confirm:
+    if options.action not in {'status','inspect-recovery-archive','source-completion-status','source-completion-reference-status'} and not options.confirm:
         parser.error("An administrative action requires --confirm (reference validation may scan inventory)")
     generation_actions = {'start-rebuild', 'cancel-rebuild', 'promote-rebuild'}
     if options.action in generation_actions:
@@ -258,6 +261,15 @@ def main():
         elif options.action == 'source-completion-status':
             with engine.connect() as connection:
                 result=models.source_completion_driver.status(connection,models.state(connection),options.source_id)
+        elif options.action in {'capture-source-completion-reference','cancel-source-completion-reference'}:
+            from app import console_source_completion_reference as reference
+            result=reference.configure(engine,options.source_id,
+                cancel=options.action == 'cancel-source-completion-reference',
+                max_bytes=options.max_report_bytes if options.max_report_bytes is not None else reference.originals.DEFAULT_BYTES)
+        elif options.action == 'source-completion-reference-status':
+            from app import console_source_completion_reference as reference
+            with engine.connect() as connection:
+                result=reference.status(connection,models.state(connection),options.source_id)
         elif options.action=='retry-source-completion-retention':
             result=models.source_completion_driver.retention.retry(engine,options.source_id,options.point_generation)
         elif options.action=='inspect-recovery-archive':

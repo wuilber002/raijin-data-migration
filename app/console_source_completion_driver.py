@@ -16,6 +16,7 @@ from app import console_source_completion_builds as builds, console_source_compl
 from app import console_completion_texts as texts, console_completion_windows as windows
 from app import console_source_completion_retention as retention
 from app import console_source_completion_watch as watch
+from app import console_source_completion_reference as reference
 
 VERSION = 1
 MAX_CONTROL = 20000
@@ -39,6 +40,9 @@ receipts = Table('console_source_completion_text_receipts', metadata,
     Column('tenant_id',String(64),primary_key=True),Column('batch_id',BigInteger,primary_key=True),
     Column('protocol',Integer,nullable=False),Column('root_generation',String(32),nullable=False),
     Column('applied_version',BigInteger,nullable=False))
+# Keep installation/isolated driver fixtures empty and complete. Production
+# upgrade still has its own explicit expand-only revision, never a job backfill.
+for _table in reference.metadata.tables.values(): _table.to_metadata(metadata)
 
 
 def _key(current, source):
@@ -208,7 +212,8 @@ def diagnostics(connection,current):
         jobs.c.retry_at,jobs.c.error_code,jobs.c.generation,jobs.c.last_generation).where(
             jobs.c.tenant_id == current['tenant_id']).order_by(jobs.c.source_id).limit(11)).mappings())
     return dict(readers_enabled=False,automatic_enrollment=False,jobs=[dict(row) for row in selected[:10]],more=len(selected)>10,
-        retention=retention.diagnostics(connection,current),subscriptions=watch.diagnostics(connection,current))
+        retention=retention.diagnostics(connection,current),subscriptions=watch.diagnostics(connection,current),
+        references=reference.diagnostics(connection,current))
 
 
 def status(connection,current,source_id):
@@ -237,7 +242,7 @@ def _next_query(current):
 
 def work_pending(connection,current):
     return (_next(connection,current) is not None or retention.next_due(connection,current) is not None
-        or watch.next_due(connection,current) is not None)
+        or watch.next_due(connection,current) is not None or reference.next_due(connection,current) is not None)
 
 
 def _scan(connection,current,job,limit):
@@ -343,6 +348,11 @@ def advance(connection,current,*,limit=100):
     original=_row(connection,current,identity) if identity is not None else None
     cleanup=retention.next_due(connection,current)
     subscription=watch.next_due(connection,current)
+    original_reference=reference.next_due(connection,current)
+    peers=[row for row in (original,cleanup,subscription[1] if subscription else None) if row is not None]
+    if original_reference and (not peers or type(original_reference['last_served']) is int and all(
+            type(row['last_served']) is int and original_reference['last_served'] <= row['last_served'] for row in peers)):
+        return reference.advance(connection,current,limit=limit)
     if subscription and (identity is None or type(original['last_served']) is int
             and type(subscription[1]['last_served']) is int and subscription[1]['last_served'] <= original['last_served']) and (
                 cleanup is None or type(cleanup['last_served']) is int and type(subscription[1]['last_served']) is int

@@ -5247,3 +5247,56 @@ Evidências terminais, sem somar coletas sobrepostas:
   sobrepostas; não somar contagens. Nenhum processo de teste ficou pendente.
 - Não mudou a main nem o hotfix AWS isolado; sem operação em VM/cloud.
   Automação executiva permanece aguardando conclusão/aceite do primeiro plano.
+
+### Continuação F4 — captura original durável e primeiros folds independentes
+
+- Schema80/GC32: três tabelas de referência originalmente vazias, sem backfill,
+  job de negócio ou habilitação de leitor. Mantém checksums1–79 e traduz só
+  GC31 ativo conhecido; histórico/futuro/posições inválidas preservados. Não
+  resolve o conflito futuro com o schema20 do hotfix AWS separado: reconciliar
+  histórico antes de qualquer promoção da feature, sem reescrever produção.
+- `console_source_completion_reference` continua um pedido explícito no Root
+  e no mesmo orçamento/admissão/fairness da família source. CLI de captura,
+  cancelamento e status por ID exato; pedido só grava metadados, não lê
+  inventário/textos. Cancelamento/pedido respeitam manutenção. Status não avança.
+- Páginas originais e cursor/fold são atômicos no savepoint. Registra valores
+  independentes de objetos atuais/bytes/verificados/aceitos/transferidos e
+  MIN/MAX de restore por wave, incluindo objetos estrangeiros associados.
+  Só objetos necessários como dependência da fila são guardados no journal,
+  não uma cópia completa do inventário. Mantém ausências por PK, segmentos
+  estrangeiros que participam da fila local e a propriedade direta dos eventos.
+- Razões completas em partes retomáveis, com checksums vinculados à identidade
+  inteira e conferência de índices/corpos. Nenhum fallback ao original vivo se
+  o journal estiver corrompido. Limpeza do pedido anterior em páginas tipadas;
+  cancelamento durante CLEAR não perde o ponteiro antigo. Futuro/estrangeiro/
+  tipo desconhecido preservado, sem DELETE de domínio.
+- Pai/revisão local aplicados são rechecados a cada unidade. Versões globais
+  não são usadas como exigência de ociosidade. **INPUTS_CAPTURED não é MATCH**:
+  falta cerca operacional independente para mudanças relevantes ainda não
+  aplicadas (inclusive foreign), folds de janelas/idle/telemetria/curva/série e
+  comparação integral com o pai/textos. Não escreve flag, matches/promoted/fence
+  e comparação completa continuam false. Gate validate/promote segue fechado;
+  não substituir a próxima integração por uma aprovação desta captura parcial.
+- Captura inicial22 aprovados/1 falha/39,48s
+  (`source-reference-capture-first.xml`), fixture mínima de runtime sem colunas
+  exigidas por manutenção; corrigida só a fixture. Captura/migração corrigidas
+  30 aprovados/77 desmarcados/74,16s
+  (`source-reference-capture-and-upgrade-corrected.xml`).
+- Contratos com publicação/watch191 aprovados/2 skips/98,92s
+  (`source-reference-capture-contract-final.xml`), anteriores aos guards finais
+  de índice/contrato. Hashes/limpeza/migrações selecionadas35 aprovados/
+  116 desmarcados/76,72s (`source-reference-capture-hashes-retention-upgrade.xml`).
+- Root inicial1 falha/20,97s (`source-reference-capture-root-first.xml`) por
+  expectativa de estado/nome de método errados no teste; segunda1 falha/20,07s
+  (`source-reference-capture-root-corrected.xml`) porque os executores simulados
+  precisavam confirmar HELD antes de resume. Não relaxado nenhum bloqueio real.
+  Root com tráfego contínuo e retomada após manutenção/reinício do pool:
+  **2 aprovados/145,94s**, `source-reference-capture-root-live-inbox.xml`.
+- Root com guards atuais terminou **2 aprovados/136,75s**,
+  `source-reference-capture-root-current-guards.xml`. Regressão ampla schema80/
+  GC32 continua em execução separada: ainda observar resultado terminal, sem
+  reiniciar por timeout/nome de artefato. Artefatos em `.worktrees/test-env/`.
+- Resumo periódico comunicado nesta etapa: aproximadamente83% do plano,
+  estimativa revisada de20–32h técnicas restantes mais homologação. É estimativa
+  de trabalho, não prova de gates. Main/VM/cloud/automação executiva intocados;
+  fonte de autoridade continua feature/console-persisted-read-models.

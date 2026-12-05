@@ -1,0 +1,64 @@
+"""The real admitted Root budgets/schedules original reference continuations."""
+from datetime import timedelta
+import json
+
+import pytest
+from sqlalchemy import event, func, select, update
+
+from app import main, maintenance, console_read_models as rm
+from app import console_source_completion_reference as reference
+from app import console_source_completion_watch as watch
+from test_console_source_completion_watch_root import model, report_model, cost_model, pricing_postgres, prepared_geometry, root, until
+
+
+def test_real_root_resumes_bounded_original_capture_preserves_flags_and_holds_during_maintenance(model, monkeypatch):
+    watch.configure(model, 1, enable=True)
+    until(model, monkeypatch, lambda item:item['subscription']['state'] == 'CURRENT')
+    result = reference.configure(model, 1)
+    assert result['phase'] == 'METADATA' and result['state'] == 'WORKING'
+    with model.connect() as connection:
+        flags = list(connection.execute(select(rm.routes)))
+        assert rm.source_completion_driver.work_pending(connection, rm.state(connection))
+    maintenance.enter(model, actor='test', reason='source reference hold')
+    # These fixtures have no real executor processes. Exercise the normal
+    # admission/HELD acknowledgement instead of bypassing the resume gate.
+    assert maintenance.admit(model, 'all', worker=True) is None
+    with model.connect() as connection: before = reference.status(connection, rm.state(connection), 1)
+    assert rm.consume(model, batch_size=5, budget_seconds=30)['state'] == 'PAUSED'
+    with model.connect() as connection:
+        assert reference.status(connection, rm.state(connection), 1) == before
+        execution = connection.scalar(select(maintenance.control.c.execution_id))
+    maintenance.resume(model, execution_id=execution)
+    statements=[]
+    def capture(_c,_cu,sql,*_a):statements.append(' '.join(sql.lower().split()))
+    event.listen(model,'before_cursor_execute',capture)
+    restarted=False
+    try:
+        for tick in range(200):
+            # Root keeps receiving irrelevant operational events. Completion
+            # reference must make progress without a globally empty inbox.
+            with model.begin() as connection:
+                connection.execute(main.Event.__table__.insert().values(kind='SOURCE_REFERENCE_TEST_TRAFFIC',
+                    source_id=1,message='isolated local test'))
+            result = rm.consume(model, batch_size=5, budget_seconds=30)
+            assert result['processed']+result['inventory_processed'] <= 5
+            with model.connect() as connection:
+                status = reference.status(connection, rm.state(connection), 1)
+            if status['phase'] == 'TEXTS' and not restarted and model.dialect.name == 'postgresql':
+                model.dispose();restarted=True
+            if status['state'] != 'WORKING': break
+        else:pytest.fail('Root did not finish original reference: '+str(status))
+    finally:event.remove(model,'before_cursor_execute',capture)
+    assert status['state'] == 'INPUTS_CAPTURED' and not status['matches'] and not status['promoted'],status
+    with model.connect() as connection:
+        current=rm.state(connection)
+        job=reference._decode(reference._row(connection,current,1),current)
+        original=main.ObjectRecord.__table__
+        count,size=connection.execute(select(func.count(),func.coalesce(func.sum(original.c.size_bytes),0)).where(
+            original.c.source_id==1,original.c.is_current_revision.is_(True))).one()
+        assert job['summary']['current_objects']==count and job['summary']['current_bytes']==size
+        assert list(connection.execute(select(rm.routes)))==flags
+        assert reference.next_due(connection,current) is None
+    assert any(' from objects ' in statement and 'limit' in statement for statement in statements)
+    assert not any(statement.startswith(('update objects ','delete from objects ','insert into objects ',
+        'update waves ','insert into tasks ')) for statement in statements)

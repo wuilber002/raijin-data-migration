@@ -153,6 +153,44 @@ def test_v78_adds_empty_retirement_and_only_translates_known_active_namespace_cl
 
 
 @pytest.mark.parametrize('backend',['sqlite','postgres'])
+def test_v80_adds_empty_original_reference_journals_and_preserves_known_history(backend,request):
+    from app import console_source_completion_reference as reference,console_generation_cleanup as cleanup,console_read_models as models
+    engine=create_engine('sqlite+pysqlite:///:memory:') if backend=='sqlite' else request.getfixturevalue('pricing_postgres')
+    migrate(engine,Base.metadata)
+    with engine.begin() as connection:
+        reference.metadata.drop_all(connection)
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=80'))
+        history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
+        before=models.state(connection)
+        old=len(cleanup.NAMESPACE_TABLES_V31)
+        for identity,state,contract,index,cursor in [('known','WORKING',cleanup.V31_TABLE_CONTRACT,old+1,'[9]'),
+                ('future','WORKING','f'*64,old+1,'[9]'),('done','DONE',cleanup.V31_TABLE_CONTRACT,old+1,'[9]'),
+                ('bad','WORKING',cleanup.V31_TABLE_CONTRACT,old+2,'[9]')]:
+            connection.execute(cleanup.checkpoints.insert().values(execution_id=identity,namespace='retired-reference',purpose='RETIRED',
+                state=state,table_contract=contract,table_index=index,cursor_json=cursor,
+                not_before=models.now(),created_at=models.now(),updated_at=models.now()))
+    sql=[]
+    def capture(_c,_cu,statement,*_a):sql.append(' '.join(statement.lower().split()))
+    event.listen(engine,'before_cursor_execute',capture)
+    try:
+        assert migrate(engine,Base.metadata)==80
+        assert migrate(engine,Base.metadata)==80
+    finally:event.remove(engine,'before_cursor_execute',capture)
+    with engine.connect() as connection:
+        assert models.state(connection)==before
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<80 ORDER BY version')))==history
+        for table in reference.metadata.tables.values():assert connection.execute(select(table)).first() is None
+        rows={row.execution_id:row for row in connection.execute(select(cleanup.checkpoints))}
+        assert rows['known'].table_contract==cleanup.TABLE_CONTRACT and rows['known'].table_index==len(cleanup.TABLES)+1
+        assert rows['known'].cursor_json=='[9]'
+        assert rows['future'].table_contract=='f'*64
+        for identity in ('done','bad'):assert rows[identity].table_contract==cleanup.V31_TABLE_CONTRACT
+    assert not any(re.search(r'\b(?:from|join|update)\s+(?:objects|sources|waves|events|transfer_queue_items|console_read_contributions)\b',query)
+        or query.startswith(('insert into console_source_completion_reference','insert into console_read_changes','update console_read_control'))
+        for query in sql)
+
+
+@pytest.mark.parametrize('backend',['sqlite','postgres'])
 def test_v79_adds_empty_opt_in_watches_and_translates_only_known_retirement_contracts(backend,request):
     from app import console_source_completion_watch as watch,console_source_completion_retention as retention
     from app import console_generation_cleanup as cleanup,console_read_models as models
@@ -191,7 +229,7 @@ def test_v79_adds_empty_opt_in_watches_and_translates_only_known_retirement_cont
         assert rows[f'{3:032x}'].table_contract=='f'*64
         assert rows[f'{4:032x}'].table_contract==retention.V1_TABLE_CONTRACT
         checkpoint=connection.execute(select(cleanup.checkpoints)).mappings().one()
-        assert checkpoint['table_contract']==cleanup.TABLE_CONTRACT and checkpoint['table_index']==old+4
+        assert checkpoint['table_contract']==cleanup.TABLE_CONTRACT and checkpoint['table_index']==len(cleanup.TABLES)+1
         assert checkpoint['cursor_json']=='[9]'
     assert not any(re.search(r'\b(?:from|join|update)\s+(?:events|objects|sources|waves|transfer_queue_items|console_read_contributions)\b',s)
         or s.startswith(('insert into console_source_completion_watches','insert into console_read_changes',
@@ -1497,7 +1535,7 @@ def test_v50_adds_only_physical_capture_metadata_and_orphan_cursors_without_acti
             for row in connection.execute(owners.bootstrap.select()))
         assert connection.execute(activation.control.select()).first() is None
         assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<50 ORDER BY version'))) == history
-        assert cleanup.TABLE_CONTRACT == contract == cleanup.V31_TABLE_CONTRACT
+        assert cleanup.TABLE_CONTRACT == contract == cleanup.V32_TABLE_CONTRACT
     # Latest upgrade also runs v51, whose only Batch write requests a replay
     # through these small checkpoints. It must not activate capture or touch
     # applied data/history; a repeated migrate must not issue it again.
