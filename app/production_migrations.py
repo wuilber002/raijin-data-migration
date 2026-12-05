@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 83
+PRODUCTION_SCHEMA_VERSION = 84
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -94,6 +94,7 @@ MIGRATION_DESCRIPTIONS = {
     81: "Install inactive original capture metadata and indexed retired closure cleanup without operational hooks or enrollment",
     82: "Install immutable reverse input manifests and extend bounded source and namespace retention without recapturing legacy points",
     83: "Install inactive historical source input replay receipts and protected bounded candidate cleanup without reader activation",
+    84: "Track source publication policy and schedule bounded historical generation comparisons without changing reader flags",
 }
 
 
@@ -1116,6 +1117,23 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (83, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[83], 'checksum': migration_checksum(83, MIGRATION_DESCRIPTIONS[83])})
             revision = 83
+        if revision < 84:
+            from app import console_source_generation as source_comparison
+            from app.console_generation_cleanup import migrate_v35_checkpoints
+            source_comparison.install(connection)
+            migrate_v35_checkpoints(connection)
+            connection.execute(text("UPDATE console_generation_validation_control SET seed_phase='SOURCE_WATCHES',"
+                "cursor_scope='',cursor_id=0,state='SEEDING',ready_at=NULL,mutation_version=mutation_version+1 "
+                "WHERE policy_version=1 AND seed_phase='DONE' AND execution_id IN "
+                "(SELECT execution_id FROM console_generation_rebuild WHERE id=1 AND state IN "
+                "('COHORT','PINNING','COPYING','BUILDING','VALIDATING','READY'))"))
+            connection.execute(text("UPDATE console_generation_rebuild SET state='VALIDATING' WHERE id=1 AND state='READY' "
+                "AND EXISTS(SELECT 1 FROM console_generation_validation_control v WHERE v.execution_id=console_generation_rebuild.execution_id "
+                "AND v.policy_version=1 AND v.seed_phase='SOURCE_WATCHES')"))
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (84, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[84], 'checksum': migration_checksum(84, MIGRATION_DESCRIPTIONS[84])})
+            revision = 84
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

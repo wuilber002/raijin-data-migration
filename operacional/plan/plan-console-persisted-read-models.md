@@ -6345,3 +6345,53 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   Pares obsoletos exigem cancelamento/limpeza por ponto paginados antes do novo
   replay, não abortar toda a geração a cada mudança de uma source. Sem pai
   válido e promovido, manter indisponibilidade/erro, nunca um MATCH de zero.
+
+### Continuação F4 — coordenador de sources integrado ao rebuild
+
+- Integração automática por source/execução, com semeadura das inscrições sem
+  pai, alternância paga no scheduler e continuação por PK. Candidata não roda
+  produtor comum independente. Recalcula ponto histórico de insumos congelados,
+  copia dependências (inclusive ausências) e conserva CURRENT/WAITING/DISABLED/
+  BLOCKED, último completo, atraso da revisão capturada, falhas e prazo de retry.
+- Comparação final exige assinatura válida, hash do conteúdo e amostragem iguais
+  ao pai original e política rebased coerente. Publicar/MATCH/liberar pin na mesma
+  transação; expirar após escrita desfaz tudo. Snapshot/política alterados resetam
+  somente a source; limpeza paginada por ponto antes de novo replay, sem abortar
+  o rebuild inteiro. Falta de pai completo é ERROR, nunca MATCH de ausência.
+- Schema84/GC36 acrescentam controles derivados e reseed limitado à execução
+  ativa conhecida. Históricos, protocolos futuros e cursores antigos preservados;
+  não cria jobs de source/flags nem hooks em inventário. Reparo de tracking ou
+  troca de assinatura exige rodada finita de invalidação; trigger desabilitado
+  não é reativado silenciosamente. Fence de cutover é READ ONLY.
+- Regressão Root descobriu scope real queue-project não aceito pelo comparador:
+  passou a comparar suas células derivadas, sem ignorar a prova nem ler inventário.
+  Outra encontrou fence exigindo orçamento de escrita numa promoção somente
+  leitura; separada a admissão do produtor, mantendo a recusa de escrita indevida.
+- Não encerra F4/F5: séries ativas gerais, grandes exportações, consumidores
+  restantes, escala/UX, reconciliação da história de schema com main20/21 e aceite
+  operacional continuam pendentes. Nenhuma promoção de leitor, main, VM ou cloud.
+  CSV permanece aguardando o gate do primeiro plano.
+- Evidência final do coordenador/migração:32 aprovados/315,78s, zero skips/
+  falhas/erros, SQLite/PG, prm-source-generation-latest.xml (handle47540
+  terminal). Inclui lotes de1/2s, retomada, quatro estados e dependências
+  ausentes, mesma versão regravada, limpeza por ponto, assinatura/tracking,
+  conteúdo divergente mesmo assinado, rollback após MATCH e política futura.
+  Corrigida também data de retry serializada e preservado atraso capturado.
+- Root real reconstrução+cutover:2 aprovados/258,09s, zero skips/falhas,
+  SQLite/PG, prm-source-generation-root-final.xml (handle36801 terminal).
+  Último completo público preservado com source em rediscovery e WAITING.
+  Regressões de migração/GC/comparação/cutover:188 aprovados/3 skips/
+  260,85s,155 desmarcados, prm-source-generation-regressions-final.xml,
+  handle36432 terminal, SQLite. Skips requerem PG nessa rodada, não provam PG.
+  Não somar rodadas preliminares sobrepostas; XMLs preservados localmente.
+  Durações concorrentes são validação funcional, não baseline operacional.
+- Auditoria final isolou a recusa de par com protocolo futuro: ERROR somente
+  na comparação daquela source, sem reescrever seus metadados nem interromper
+  todas as famílias Root. Guarda e tracking:4 aprovados/26,60s,26 desmarcados,
+  SQLite/PG, prm-source-generation-future-pair-final.xml (handle36166 terminal).
+  Repetição dos casos de tracking incluída nesse grupo, não somar como casos novos.
+- Leitores/publicação/driver e inscrição Root:73 aprovados/9 skips/632,29s,
+  SQLite/PG, prm-source-generation-publication-watch-final.xml,
+  handle28659 terminal, sem falhas/erros. Skips são variantes exclusivamente
+  PG executadas como SQLite. XML final preservado; todos os handles da etapa
+  terminais. Sintaxe/manifesto/diff válidos; somente branch da feature.

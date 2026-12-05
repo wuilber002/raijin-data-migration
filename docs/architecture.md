@@ -210,8 +210,7 @@ de registro tardio. Configuração global/fanout excessivo usa rodadas paginadas
 coalescidas, sem reiniciar o cursor a cada alteração. Nenhum GET/startup inscreve
 sources. Schema79/GC31 é exclusivo da feature, sem ativar leitores públicos.
 Retenção individual inclui interesses derivados e protege também o último
-completo da inscrição. Ainda faltam publicação/frescor/comparação HTTP, UX/textos,
-clone de intenção no rebuild, séries ativas, retenção canônica e os demais
+completo da inscrição. Ainda faltam séries ativas, retenção canônica e os demais
 consumidores/ensaios de toda a ferramenta. O plano não está concluído.
 
 O Root também já publica um pai assinado da conclusão, com estatística e gráfico
@@ -220,10 +219,29 @@ sem recompor contexto/série ou consultar inventário. Textos completos têm pá
 canônicas de8KiB, com autorização HMAC pequena, vinculada a source/ponto e com
 expiração limitada pela carência real; fragmentos só leem cabeçalhos pequenos e
 sua página. Modal mostra frescor, preserva a versão aberta diante de notificações
-e cancela respostas de seleção antiga. **A promoção dessa família ainda é
-recusada**, até a comparação independente estar integrada; testes HTTP usam
-flags isoladas locais, não autorização para ativação por SQL. A série ativa
-geral24–360 e o clone de intenção/publicação no rebuild continuam pendentes.
+e cancela respostas de seleção antiga. A promoção é explícita por source e
+exige comparação independente integral corrente com fence original completo;
+MATCH histórico de rebuild não substitui esse gate. Não houve promoção na VM
+nem autorização para ativação por SQL. A série ativa
+geral24–360 continua pendente.
+
+O rebuild agora agenda comparações históricas por source, com pares duráveis
+por execução e unidade paga no mesmo orçamento Root. Reconstitui o ponto antigo
+na candidata a partir de insumos congelados, copia dependências (inclusive
+ausências observadas) por PK e preserva o estado de inscrição e a distinção
+entre revisão desejada e último completo. `BUILDING`/`DIRTY` e invalidação global
+em curso aguardam, sem publicar zeros nem exigir repouso de toda a ferramenta.
+Snapshots e política derivada invalidam apenas o par correspondente; mudança de
+assinatura ou lacuna nos triggers exige uma rodada finita de invalidação dos
+comprovantes. O fence de promoção é somente leitura. Pares obsoletos são limpos
+por ponto/página antes de um novo replay, preservando protocolos desconhecidos.
+Publicação, igualdade do conteúdo assinado/amostragem/política, comprovante e
+liberação do pin original confirmam na mesma transação. A candidata não executa
+um produtor independente que possa substituir o ponto histórico em comparação.
+Schema84/GC36 só acrescentam controles derivados e tradução de cursores conhecidos,
+sem ativação automática de leitores nem alteração da história já registrada.
+Isso não encerra os leitores restantes, reconciliação do schema com a main,
+ensaios de escala/UX e aceite operacional F5; nenhuma VM foi atualizada.
 
 ## Manutenção persistente e atualização segura (protocolo 1)
 

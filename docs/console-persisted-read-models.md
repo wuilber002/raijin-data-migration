@@ -7263,3 +7263,74 @@ Evidências terminais em `.worktrees/test-env`, sem somar sobreposições:
 
 A integração automática da comparação/cutover ainda está pendente. Estes
 testes não promovem leitores, não concluem F5 e não autorizam VM ou CSV.
+
+### Comparação automática de sources no rebuild (feature, schema84/GC36)
+
+O coordenador `console_source_generation` integra o replay ao scheduler Root.
+A semeadura inclui inscrições sem publicação anterior. Cada par fixa execução,
+source, pai público assinado e política derivada; copia somente insumos selados
+e recalcula o resultado no namespace candidato. Copia os interesses reversos
+por PK, inclusive objetos ausentes. Nenhum GET inicia esse trabalho nem enumera
+inventário; a candidata não executa em paralelo o driver comum de conclusão.
+
+São preservados CURRENT/WAITING/DISABLED/BLOCKED, habilitação, diagnóstico,
+falhas e prazo de retentativa. Revisões são rebased para a candidata conservando
+se o último completo e a revisão capturada estavam atrasados. O timestamp de
+amostragem e o hash do conteúdo público precisam permanecer iguais. Assinatura
+válida com conteúdo diferente não basta. Publicação, prova MATCH e liberação do
+pin original confirmam juntos; deadline após escrita desfaz a unidade inteira.
+
+Mudanças de snapshot/política invalidam o par correspondente; um reset de
+tentativa aciona limpeza por ponto paginada antes do novo replay. O recibo e o
+pin só são removidos ao terminar a limpeza. Metadata/protocolos desconhecidos
+não autorizam apagamento. Produtor BUILDING/DIRTY e broadcast pendente aguardam
+com backoff local, sem aprovar ausência de último completo como zero.
+
+`SOURCE_TRACKING_PENDING` indica proteção derivada ausente/desabilitada;
+`SOURCE_POLICY_PENDING` exige completar uma rodada paga de invalidação de
+provas por mudança da chave de assinatura ou do tracking. Instalação não
+reativa um trigger administrativamente desabilitado; reparar conscientemente
+essa lacuna antes de promover. A mudança da identidade de tracking força nova
+comparação, inclusive depois do reparo. O fence de promoção usa somente SELECT,
+sem precisar de orçamento de escrita ou produzir reparos durante a consulta.
+
+Schema84 instala apenas controles derivados/trigger da política, sem mudar
+flags nem criar jobs de source. Reseed SOURCE_WATCHES somente na execução Root
+ativa com política conhecida; históricos e políticas futuras são preservados.
+GC36 acrescenta duas tabelas e traduz apenas checkpoints conhecidos em curso,
+preservando cursores de cauda e contratos DONE. A história de migrações 1–83
+permanece intacta na feature; reconciliá-la com main20/21 ainda é obrigatório
+antes de montar o pacote final. Nenhuma implantação/promoção em VM foi feita.
+
+MATCH histórico deste coordenador não é o gate original independente para
+ativar `source-completion`. A promoção explícita do leitor continua exigindo
+seu fence original corrente. Séries ativas gerais, exportações grandes,
+consumidores restantes, escala/UX e aceite F5 continuam abertos. A automação
+CSV/PAR só começa após esse aceite, não após a conclusão deste componente.
+
+Evidências terminais locais em `.worktrees/test-env` (sem somar sobreposições):
+
+- `prm-source-generation-latest.xml`:32 aprovados/315,78s, SQLite/PG,
+  zero skips/falhas/erros. Lotes de1 com2s por unidade, quatro estados,
+  dependências ausentes, invalidação/limpeza, assinatura/tracking, publicação
+  divergente mesmo assinada, deadline após escrita e política futura na migração.
+- `prm-source-generation-root-final.xml`:2 aprovados/258,09s, SQLite/PG,
+  sem skips/falhas/erros; Root real até READY/cutover, pai completo preservado
+  durante rediscovery e política WAITING na nova geração.
+- `prm-source-generation-regressions-final.xml`:188 aprovados/3 skips/
+  260,85s,155 desmarcados, migração/GC/comparação/cutover em SQLite.
+  Os skips dependem de PG nessa rodada e não são evidência PG.
+
+As durações incluem concorrência local entre suítes; não são baseline de VM.
+
+Recusa de protocolo futuro no par é escopada à source: mantém seus metadados e
+insumos intactos, grava ERROR na comparação e não interrompe as outras famílias.
+`prm-source-generation-future-pair-final.xml`:4 aprovados/26,60s,26 desmarcados,
+SQLite/PG, zero falhas/erros/skips; inclui repetição do tracking, não somar casos.
+
+Compatibilidade final de publicação/leitores e driver/inscrição Root:
+`prm-source-generation-publication-watch-final.xml`,73 aprovados/9 skips/
+632,29s, SQLite/PG, sem falhas/erros. Skips são casos exclusivamente PG na
+variante SQLite; nenhum teste foi reiniciado por observação expirada. Todos
+os handles desta etapa terminaram; XMLs locais preservados. Nenhuma flag de
+produção ou main foi alterada.

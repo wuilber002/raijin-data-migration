@@ -252,6 +252,11 @@ TAIL_V35,CANONICAL_PROTECTED_V35=TAIL_V34,CANONICAL_PROTECTED_V34
 V35_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':35,'tables':NAMESPACE_TABLES_V35,
     'tail':TAIL_V35,'protected':sorted(CANONICAL_PROTECTED_V35)},sort_keys=True).encode()).hexdigest()
 TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V35,TAIL_V35,CANONICAL_PROTECTED_V35,V35_TABLE_CONTRACT
+NAMESPACE_TABLES_V36=NAMESPACE_TABLES_V35+('console_source_generation_pairs','console_source_generation_policy')
+TAIL_V36,CANONICAL_PROTECTED_V36=TAIL_V35,CANONICAL_PROTECTED_V35
+V36_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':36,'tables':NAMESPACE_TABLES_V36,
+    'tail':TAIL_V36,'protected':sorted(CANONICAL_PROTECTED_V36)},sort_keys=True).encode()).hexdigest()
+TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V36,TAIL_V36,CANONICAL_PROTECTED_V36,V36_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -292,6 +297,7 @@ def _table(name):
     from app import console_completion_queue_links
     from app import console_completion_link_snapshots
     from app import console_source_completion_replay
+    from app import console_source_generation
     from app import console_source_series
     from app import console_source_completion_curve
     from app import console_completion_events
@@ -310,7 +316,7 @@ def _table(name):
                   console_source_series.metadata, console_source_completion_curve.metadata, console_completion_events.metadata,
                   console_source_completion_document.metadata,rm.source_completion_driver.metadata,
                   rm.source_completion_driver.retention.metadata,rm.source_completion_driver.watch.metadata,
-                  console_completion_link_snapshots.metadata,console_source_completion_replay.metadata):
+                  console_completion_link_snapshots.metadata,console_source_completion_replay.metadata,console_source_generation.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -744,6 +750,17 @@ def migrate_v34_checkpoints(connection):
         (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
         .values(table_contract=V35_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+1),else_=checkpoints.c.table_index)))
+
+
+def migrate_v35_checkpoints(connection):
+    """Append source comparisons; all existing raw-tail positions retain meaning."""
+    context.require_active();count=len(NAMESPACE_TABLES_V35)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract==V35_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING','WORKING')),checkpoints.c.table_index>=0,
+        checkpoints.c.table_index<count+len(TAIL_V35),
+        (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
+        .values(table_contract=V36_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+2),else_=checkpoints.c.table_index)))
 
 
 def _safe(active, job, row):

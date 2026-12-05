@@ -62,6 +62,19 @@ def test_fundamental_comparison_builder_never_observes_or_writes_inventory(fixtu
     assert not any(' from objects' in sql or ' from transfer_queue_items' in sql for sql in statements)
 
 
+def test_queue_project_scope_is_compared_from_derived_cells_not_rejected_or_ignored(fixture):
+    db,_factory,project,_source=fixture
+    statements=[]
+    def record(_c,_cu,sql,*_args):statements.append(' '.join(sql.lower().split()))
+    event.listen(db,'before_cursor_execute',record)
+    try:
+        with db.connect() as connection:
+            current=rm.state(connection)
+            assert validation.fresh(connection,current,'queue-project',project,rm.now())==rm.scope_payload(connection,current,'queue-project',project)
+    finally:event.remove(db,'before_cursor_execute',record)
+    assert not any(' from '+name+' ' in sql for sql in statements for name in ('objects','transfer_queue_items'))
+
+
 def test_executive_comparison_does_not_use_damaged_old_source_snapshot_as_reference(fixture):
     db, _factory, project, source = fixture
     with db.begin() as connection:

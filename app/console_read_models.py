@@ -329,6 +329,8 @@ def install(connection, *, entities=None):
     archive_index.metadata.create_all(connection)
     from app import console_report_validation_tracking
     console_report_validation_tracking.install(connection)
+    from app import console_source_generation
+    console_source_generation.install(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
         "(id,tenant_id,capture_tenant_id,capture_enabled,baseline_complete,state,generation,version,updated_at,consecutive_failures) "

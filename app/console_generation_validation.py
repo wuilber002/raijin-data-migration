@@ -224,10 +224,20 @@ def seed(connection, job, limit):
                 raise ValueError('Unsupported promoted validation scope')
             scopes.append(('executive' if family == 'executive' else 'ui/'+family, identity))
         _enroll(connection, job['execution_id'], scopes)
-        values = dict(seed_phase='DONE' if len(keys) < limit else 'FLAGS',
-            cursor_scope=keys[-1][0] if keys else cursor[0], cursor_id=keys[-1][1] if keys else cursor[1])
+        finished=len(keys)<limit
+        values = dict(seed_phase='SOURCE_WATCHES' if finished else 'FLAGS',
+            cursor_scope='' if finished else keys[-1][0], cursor_id=0 if finished else keys[-1][1])
         if report_policy_required:
             values['report_policy_required'] = 1
+    elif row['seed_phase']=='SOURCE_WATCHES':
+        from app import console_source_generation as source_comparison
+        table=source_comparison.watch.policies
+        pages=[select(table.c.source_id).where(table.c.tenant_id==tenant,table.c.source_id>row['cursor_id'])
+            .order_by(table.c.source_id).limit(limit).subquery() for tenant in (job['active_tenant'],job['candidate_tenant'])]
+        merged=select(pages[0].c.source_id).union(select(pages[1].c.source_id)).subquery()
+        keys=list(connection.scalars(select(merged.c.source_id).order_by(merged.c.source_id).limit(limit)))
+        _enroll(connection,job['execution_id'],[(source_comparison.SCOPE,identity) for identity in keys])
+        values=dict(seed_phase='DONE' if len(keys)<limit else 'SOURCE_WATCHES',cursor_id=keys[-1] if keys else row['cursor_id'])
     else:
         raise RuntimeError('Unknown validation seed phase')
     connection.execute(update(control).where(control.c.execution_id == job['execution_id']).values(**values))
@@ -255,6 +265,9 @@ def blocked(connection, at, *, batch_comparison=True):
     from app import console_generation_context as context, console_read_models as rm
     job = rm.generation_rebuild.current(connection)
     if job:
+        from app import console_source_generation as source_comparison
+        reason=source_comparison.fence(connection,job)
+        if reason:return reason
         from app import console_report_validation_policy as report_policy
         reason = report_policy.fence(connection, job)
         if reason:
@@ -316,6 +329,9 @@ def advance(connection, job, limit):
     reset = report_policy.advance(connection, job, limit)
     if reset:
         return reset
+    from app import console_source_generation as source_comparison
+    reset=source_comparison.advance_policy(connection,job,limit)
+    if reset:return reset
     stamp = rm.now()
     # An already frozen pair must keep making progress while new producer
     # traffic is applied. The common-input barrier is checked only at START,
@@ -329,6 +345,12 @@ def advance(connection, job, limit):
             _financial_result(connection, job, pair, stamp)
             return max(1, used)
         return used
+    # Alternate historical pages with other validation families. Live source
+    # keys are excluded from the ordinary selection on their yielded turns.
+    source_live=(source_comparison.active(connection,job) if source_comparison.configured(connection,job)
+        and source_comparison.fence(connection,job) is None else None)
+    if source_live is not None and source_comparison.turn(connection,job)%2==0:
+        return source_comparison.advance(connection,job,source_live,limit)
     # A reserved validation turn advances Batch even with ongoing producer
     # traffic. Its equality proof is invalidated per key, not globally reset.
     # Alternate with existing DTO/financial work so a hot key cannot starve it.
@@ -355,6 +377,8 @@ def advance(connection, job, limit):
     item = None
     for status in ('PENDING', 'ERROR', 'MISMATCH'):
         query = select(checks).where(checks.c.execution_id == job['execution_id'], checks.c.status == status)
+        if source_live is not None:
+            query=query.where((checks.c.scope_type!=source_comparison.SCOPE)|(checks.c.scope_id!=source_live))
         if status != 'PENDING':
             query = query.where(checks.c.retry_at <= stamp)
         item = connection.execute(query.order_by(checks.c.retry_at,
@@ -379,6 +403,8 @@ def advance(connection, job, limit):
                 return 1
         return 0
     scope, identity = item['scope_type'], item['scope_id']
+    if scope==source_comparison.SCOPE:
+        return source_comparison.advance(connection,job,identity,limit)
     if scope == 'ui/wave-report':
         return _report_result(connection, job, item, stamp)
     if scope in {'ui/source-cost', 'ui/project-cost'}:
@@ -553,6 +579,6 @@ def fresh(connection, current, scope, identity, stamp):
         if any(not value or not value.get('source') for value in payloads):
             raise rm.ProjectionUnavailable('Source coverage is incomplete for executive validation')
         return rm.executive_contract(project, payloads)
-    if scope not in ('source', 'wave', 'project'):
+    if scope not in ('source', 'wave', 'project', 'queue-project'):
         raise ValueError('Unknown validation scope')
     return rm.scope_payload(connection, current, scope, identity)

@@ -241,6 +241,8 @@ def _next_query(current):
 
 
 def work_pending(connection,current):
+    from app import console_generation_context as context
+    if context.slot()!=1:return False  # Candidate history is owned by generation comparison.
     return (_next(connection,current) is not None or retention.next_due(connection,current) is not None
         or watch.next_due(connection,current) is not None or reference.next_due(connection,current) is not None)
 
@@ -343,6 +345,7 @@ class _AdmissionRequired(Exception):pass
 def advance(connection,current,*,limit=100):
     """One paid page; known auxiliary faults preserve other Root families."""
     from app import console_read_models as rm
+    if rm.generation_context.slot()!=1:return 0
     builds.frames._check(connection,current,limit)
     identity=_next(connection,current)
     original=_row(connection,current,identity) if identity is not None else None

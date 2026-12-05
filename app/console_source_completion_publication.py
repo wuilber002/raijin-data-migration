@@ -64,13 +64,17 @@ def _binding(connection,current,generation):
         table.c.entity_type==watch.MARKER,table.c.entity_id==0)).mappings().first()
 
 
-def publish(connection,current,point,*,frozen_series=None):
+def publish(connection,current,point,*,frozen_series=None,_historical=False):
     """One paid final Root unit; no implicit catch-up/enrollment at startup."""
     from app import console_read_models as rm,console_completion_frames as frames
     frames._check(connection,current)
     source,generation=point['source_id'],point['generation']
     policy=watch._policy(connection,current,source)
-    if policy is None or not policy['enabled']: return False
+    if _historical:
+        from app import console_generation_context as context,console_source_completion_replay as replay
+        if context.slot()!=2 or replay._get(connection,current,generation)['state']!='MATCH':
+            raise rm.ProjectionUnavailable('Publicação histórica exige candidata reconstruída e comparada.')
+    if policy is None or not policy['enabled'] and not _historical: return False
     if not watch._valid(policy,current): raise rm.ProjectionUnavailable('Inscrição de conclusão incompatível.')
     marker=_binding(connection,current,generation)
     if marker is None: return False  # One-shot started before explicit enrollment.
