@@ -125,6 +125,25 @@ def migration_checksum(version: int, description: str) -> str:
     return hashlib.sha256(f"raijin-schema-v{version}:{description}".encode("utf-8")).hexdigest()
 
 
+def validate_existing_revision_history(connection) -> None:
+    """Read-only preflight before DDL, including SQLite's legacy DDL mode.
+
+    NULL/missing legacy checksums may still be populated by the existing v3
+    normalization. A known non-NULL checksum or description must already match;
+    discovering a fork at the END is too late on nontransactional DDL engines.
+    """
+    columns={column['name'] for column in inspect(connection).get_columns(REVISION_TABLE)}
+    checksum='substr(checksum,1,65)' if 'checksum' in columns else 'NULL'
+    rows=connection.execute(text(f'SELECT version,substr(description,1,8193) AS description,'
+        f'{checksum} AS checksum FROM {REVISION_TABLE} WHERE version<=:latest'),
+        {'latest':PRODUCTION_SCHEMA_VERSION}).mappings()
+    for row in rows:
+        version=int(row['version']);description=MIGRATION_DESCRIPTIONS.get(version)
+        if (description is None or row['description']!=description or row['checksum'] is not None
+                and row['checksum']!=migration_checksum(version,description)):
+            raise ProductionMigrationError(f'Schema migration history checksum mismatch at revision {version}')
+
+
 def ensure_revision_checksums(connection) -> None:
     """Add and validate immutable migration evidence without rewriting history."""
     columns = {column["name"] for column in inspect(connection).get_columns(REVISION_TABLE)}
@@ -167,6 +186,7 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             raise ProductionMigrationError(
                 f"Database revision {revision} is newer than supported revision {PRODUCTION_SCHEMA_VERSION}"
             )
+        validate_existing_revision_history(connection)
         # Older migration steps import the current control-table model. Add
         # this one small nullable field before they select that model; no
         # original table is scanned and the enclosing migration is atomic.

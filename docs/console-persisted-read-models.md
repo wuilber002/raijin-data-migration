@@ -7903,3 +7903,36 @@ exercitar sua preservação (a admissão nativa é validada no teste integrado
 separado), reconstrói uma matriz histórica parcial/pausada, testa rollback do
 cutover, repete a troca e lê os mesmos pontos por HTTP no novo namespace.
 Assinatura e geração mudam, dados/frescor STALE e flag permanecem coerentes.
+
+### Compatibilidade com a main21 — preflight, ainda sem upgrade aprovado
+
+A main69dc6a2 utiliza20 para bloqueio de autenticação STS e21 para configurações
+de ondas. As mesmas revisões da sequência experimental de read models têm
+outros contratos. A feature atual **não deve atualizar esse banco**; não
+reescrever descrições/checksums, ignorar a divergência ou apenas forçar a revisão.
+
+`tests/fixtures/main21-{sqlite,postgresql}.sql` foram extraídas do ORM/migrador
+aprovado em cópia local destacada de69dc6a2, não do ORM desta feature. Conservam
+53 tabelas, journal1..21 e dados sintéticos mínimos de projeto, source, wave,
+configuração e objeto. O teste verifica hashes/proveniência e a integridade do
+journal. A cópia de referência é somente leitura; não altera a branch main.
+
+Foi acrescentado `validate_existing_revision_history`: preflight sem escrita
+antes de helpers/DDL. Divergência conhecida recusa cedo, inclusive no SQLite,
+cujo modo legado pode confirmar DDL antes do rollback de uma transação. NULL ou
+ausência antiga de checksum continua elegível para a normalização existente;
+o preflight não preenche nem repara. Descrição/hash são lidos com limites SQL.
+
+Evidência `prm-main21-preflight-final.xml`:9 aprovados/14,11s, SQLite/PG,
+incluindo recusa antes de novas estruturas, preservação de journal/objetos,
+READ ONLY, legado sem checksum, tampering, revisão futura e upgrade v2 válido.
+É um teste de **recusa segura**, não prova de upgrade main21→feature. A próxima
+integração precisa preservar o histórico canônico da main e reconciliar a
+numeração privada, então substituir o gate negativo por upgrade positivo.
+
+Antes desse preflight, a cobertura composta dos cinco arquivos de regressão
+era415 casos coletados:404 aprovações e11 skips observados por node ID, sem
+ausências. Duas fixtures/asserções antigas de GC41 foram corrigidas e seus casos
+revalidados em GC42. Não confundir a composição com execução única, com a nova
+integração upstream ou com o aceite de desempenho/F5. Resultados terminais e
+falhas intermediárias permanecem preservados nos XMLs locais.

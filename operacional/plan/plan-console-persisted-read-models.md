@@ -6902,3 +6902,56 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   credenciais, criação de usuário, mudança de serviço, deploy ou chamada cloud.
   Esse levantamento não é homologação do código da feature91, nem autorização
   implícita para pular a reconciliação de histórico21→feature ou o gate F5.
+
+### Continuação F4/F5 — referência real da main21 e recusa antes do DDL
+
+- Checkpoint de encoder/Root público em `16a931f`, somente na feature. O
+  complemento de migrações encontrou uma segunda asserção que ainda tratava
+  GC41 como contrato atual; ajustada para GC42, mantendo a comparação com o
+  contrato observado antes da migração e sem redefinir política histórica.
+  `prm-schema50-current-gc42-policy.xml`:2 aprovados/79 desmarcados/29,53s.
+- Restante de149 casos ainda não observados, selecionados pela coleta pytest
+  e descontados pelos node IDs do XML anterior:139 aprovados/10 skips/301,14s,
+  `prm-series-http-migrations-unrun.xml`. Os66 aprovados anteriores continuam
+  em `prm-series-http-migrations-remainder.xml`, que também registra as duas
+  falhas da asserção antiga, já revalidadas acima. Auditoria por node ID dos
+  cinco arquivos de regressão:415 casos exigidos,404 com aprovação observada,
+  11 skips, nenhum caso ausente ou falha remanescente. É cobertura composta de
+  rodadas, não execução única nem evidência de F5/performance; antecede o novo
+  preflight e a futura integração da main.
+- Confirmado o ancestral comum com main em `d3cce01`; a main69dc6a2 acrescenta
+  autenticação AWS bloqueável, presença/diagnóstico e configurações de ondas.
+  Esses recursos ainda precisam ser integrados à feature. Seus schemas20/21
+  conflitam com os20/21 experimentais de read models. Não atualizar a VM com a
+  feature atual, não sobrescrever journal/checksums de produção e não contornar
+  a recusa de histórico.
+- Criada referência local destacada somente para leitura em
+  `.worktrees/prm-main21-reference`, no commit69dc6a2. Nenhum desenvolvimento
+  foi movido para main. Fixtures congeladas SQLite/PostgreSQL em
+  `tests/fixtures/main21-*.sql`:53 tabelas do ORM/migrador aprovado, journal
+  real1..21 e registros sintéticos de projeto/conexão/source/configuração/wave/
+  objeto; sem credenciais válidas, cloud ou uso de dados da VM. Hashes dos
+  arquivos verificados pelo teste. Isso evita usar o ORM da feature para fingir
+  que se está testando um banco antigo da main.
+- O ensaio inicial encontrou um defeito real de recusa tardia: o migrador só
+  verificava histórico no fim; DDL SQLite podia permanecer mesmo com rollback
+  da divergência. Implementado preflight READ ONLY imediatamente após ler a
+  revisão e antes dos helpers/DDL. Descrição ou checksum conhecido divergente
+  recusa sem reparo. Checksum legado NULL/coluna ausente continua permitido para
+  a normalização v3 existente, sem ser preenchido pelo preflight. Leitura de
+  descrição/hash limitada no SQL; erros não expõem conteúdo da evidência.
+- `prm-main21-preflight-final.xml`:9 aprovados/78 desmarcados/14,11s, SQLite/PG.
+  Inclui referência física/journal main21, recusa da colisão sem DML/DDL novo,
+  histórico/objetos preservados, transações READ ONLY, legado sem coluna de
+  checksum, tampering, v2 e revisão futura. O primeiro teste do parser da
+  fixture precisou ignorar comentários antes de dividir os statements; isso
+  não altera os SQLs aprovados nem representa falha do código da VM.
+- Este teste ainda é um gate NEGATIVO: comprova recusa segura, não upgrade
+  aprovado21→feature. Próximo passo é integrar os commits da main na feature,
+  preservar suas revisões1..21 e reconciliar a sequência privada, convertendo
+  esse gate em teste positivo de upgrade/preservação. Bancos experimentais com
+  a numeração antiga não podem ter o journal reetiquetado automaticamente.
+- Relatório periódico entregue com estimativa de88–90% do código e14–26h
+  técnicas + homologação, confiança baixa. Referência do contador da tarefa:
+  ~242971s; próximo informe de90min a partir de~248371s. Estimativa não é
+  aceite, não reduz escopo e não libera main/VM ou o plano de automação.
