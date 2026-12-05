@@ -8692,3 +8692,91 @@ escaláveis e migração dos seis endpoints. O frame8MiB e builder source-report
 de array inteiro continuam provisórios, NÃO solução final de escala. F4/F5,
 telemetria, carga representativa e aceite operacional permanecem abertos.
 Nenhuma VM/cloud, promoção em main ou automação executiva/cron/PAR nesta etapa.
+
+### Insumos source-report sem documento inteiro — coordenador privado
+
+`console_export_report_values.py` acrescenta ao ledger aplicado somente nome
+da source e nome/status/previsão da wave, em packet versionado e allowlistado.
+Aliases SQL privados limitam esses campos sem mudar campos de outros leitores.
+Ledger antigo não é inventado: retorna necessidade de replay explícito. Ainda
+falta instalar esse replay de metadados antes de ativar o produtor novo.
+O limite de leitura do ledger da source respeita a completion basis já existente
+(1MiB); isso não é leitura do relatório com todas as waves. Outros consumidores
+do Root ainda selecionam campos próprios; aliases novos não provam limite físico
+global dessas queries preexistentes.
+
+`console_export_report_snapshot.py` implementa o coordenador COW privado:
+
+- Uma captura ativa global, serializada pelo lock do Root; entradas seladas não
+  ocupam a vaga. Tenant lógico do job e namespace físico são campos distintos.
+- Header da source e fronteira de IDs são fixados no ponto aplicado inicial.
+  Os três checkpoints de fatos necessários devem estar completos; cobertura
+  ausente/em construção retorna preparação, nunca um relatório vazio.
+  Membership combina duas buscas limitadas nos índices de source: fatos vivos
+  e owners anteriores retidos. Ausência explícita exclui IDs baixos que chegam
+  depois; remoção/reparent não fazem desaparecer waves do ponto congelado.
+- Antes de sobrescrever ledger/células/fatos, `observe` preserva metadata e os
+  cinco extremos temporais da wave, mais células `all:` alteradas. Extremos são
+  top-one indexados, sem MIN/MAX do inventário. Célula ausente também é imagem.
+  Tráfego de objetos de source estrangeira não consome sua quota de retenção.
+- Fold percorre páginas das células derivadas por PK. Dimensões irrelevantes
+  também avançam cursor pago; seus corpos não são lidos. Duas subqueries têm
+  LIMIT antes do merge SQL, que ordena no mesmo collation do cursor. Não fazer
+  UNION de duas coleções inteiras nem merge Python supondo collation ASCII.
+- A fronteira de células fica fixa ao começar cada wave. Linhas concluídas
+  deixam de exigir COW. Contadores são inteiros exatos até 127 bits; o codec de
+  checkpoints bigint do journal não é usado para arredondar/restringir totais.
+- Fases fonte/wave admitem um número fixo de PKs/extremos como uma entidade
+  lógica, pagando bytes/deadline de cada leitura. Páginas pagam cada candidato.
+  Start, avanço e leitura selada progridem também com uma entidade por unidade.
+- Hashes, ordinais e cadeia terminada em EOF certificam as linhas nativas de
+  16 campos; o leitor selado não depende de geração Root posterior. Falta ou
+  corrupção é erro, nunca um arquivo truncado apresentado como concluído.
+- Falha de orçamento/quota ao observar aborta só a captura privada em savepoint,
+  não a escrita normal do Root. Retém inputs/quota para retirada posterior.
+  Uso registrado é reserva lógica conservadora, não espaço físico/MVCC medido.
+
+Limite deste checkpoint: tabelas desse coordenador existem apenas nos testes;
+não há migração/instalação, guardas imutáveis nem hook/agendamento de produção.
+O hook deverá ser colocado ANTES dos três conjuntos de escritas e ter overhead
+reservado/contabilizado no orçamento real. Start precisará de uma fase quieta
+ANTES do flush; chamar depois do flush com a versão anterior é incorreto.
+Troca de namespace durante captura ainda exige integração de aborto/retirada.
+Lease/reserva do job, adapter CSV, pin/retirada dessas tabelas e verificação de
+guardas precisam ser conectados como um conjunto antes de expor o certificado.
+O GC v42 não deve apagar esses inputs globais. Nenhum leitor público usa o novo
+coordenador. O adapter8MiB atual e os seis endpoints CSV continuam inalterados.
+
+Evidências locais observadas neste núcleo (SQLite e PostgreSQL em schemas
+isolados; nenhuma VM/cloud): Root + integração + primeiros valores76 aprovados/
+63,44s. As primeiras falhas foram tabelas ausentes/import de fixture nos testes,
+corrigidas; não contar tentativas incompletas como aprovação. Durante a extensão,
+o teste com total acima de bigint exigiu codec de valores nativos de127bits,
+separado do codec de checkpoint. Metadados antigos/futuros, precisão Unicode,
+NULLs/timestamps/CSV16 campos, 233 células com dimensões irrelevantes, rollback,
+quota, owner estrangeiro, reparent, delete, ID baixo tardio, geração nova,
+locks reais e SQL inválido real após before-image são exercitados.
+
+- `prm-export-report-snapshot-quota-main21-final.xml`:80 aprovados/1 skip em
+  81,51s, incluindo8 casos da referência main21; anterior ao probe adicional
+  de EOF e repetido pelos novos módulos abaixo.
+- `prm-export-report-snapshot-eof-final.xml`:74 aprovados/1 skip em32,54s,
+  substitui a seleção dos dois módulos novos. Inclui orçamento mínimo de uma
+  entidade e prova de EOF físico com página de1 linha: linha extra após o
+  contador declarado também é erro, não conclusão. O único skip é a variante
+  SQLite do lock advisory; concorrência real desse caso passou no PostgreSQL.
+- Hashes main21 preservados; compilação/diff válidos; XMLs em
+  `.worktrees/test-env/`. Evidência de componentes privados, não escala com
+  milhões de objetos, ativação do novo adapter nem aceite operacional F5.
+- Fechamento após exigir cobertura dos três índices:
+  `prm-export-report-snapshot-coverage-final.xml`,78 aprovados/1 skip/34,11s,
+  substitui os dois módulos novos da rodada de EOF. Novos casos recusam índice
+  de waves ausente/incompleto antes de criar frame. Não somar as repetições.
+- Regressão ampliada `prm-export-report-snapshot-regression.xml`:438 aprovados/
+  4 skips/1109,31s em jobs, reservas, runtime, retenção, HTTP, Root e migrações;
+  começou antes dos últimos ajustes dos módulos novos. Auditoria por identidade
+  substitui seus61 casos pelos79 finais e acrescenta somente8 main21:468 casos
+  distintos,463 aprovações/5 skips, sem falhas/ausências. Cobertura COMPOSTA,
+  não execução única de468 nem suíte global. Os5 skips SQLite são variantes de
+  concorrência/lock executadas com sucesso no PostgreSQL. Duração concorrente
+  deste ensaio não é baseline de performance ou aceite F5. Nenhum teste vivo.

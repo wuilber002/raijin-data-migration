@@ -27,6 +27,7 @@ from app.console_read_contracts import CONTRACT_VERSION, source_contract, execut
 from app import console_inventory_generations as inventory
 from app import console_read_facts as facts
 from app import console_read_panels as panels
+from app import console_export_report_values as export_report_values
 from app import console_read_scope as scopes
 from app import console_object_statistics as object_statistics
 from app import console_queue_index as queue_index
@@ -685,6 +686,7 @@ def _encode_payload(entity_type, row):
         result.update(cost_inputs.encode(entity_type, row))
     if entity_type == 'waves':
         result.update(cost_wave_metadata.encode(row))
+    result.update(export_report_values.encode(entity_type,row))
     if entity_type == 'sources':
         stamp = facts.timestamp(row.get('discovery_completed_at'))
         result['report_discovery_completed_at'] = stamp.isoformat() if stamp is not None else None
@@ -846,6 +848,8 @@ def _payloads(connection, work):
                 columns += "".join("," + name for name in ("failure_count", "lease_expires_at") if name in available)
             if kind == "events" and "message" in available:
                 columns += f",substr(message,1,{event_statistics.CATEGORY_PREFIX_LENGTH}) AS message"
+        if kind in {'sources','waves'}:
+            columns += ''.join(','+field for field in export_report_values.columns(kind,available))
         if kind in completion_inputs.FIELDS:
             selected = set(columns.split(','))
             columns += ''.join(','+field for field in completion_inputs.columns(kind, available, selected))

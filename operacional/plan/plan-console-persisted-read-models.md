@@ -7246,3 +7246,51 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   retry conhecido funciona com Root pausado e não faz fallback pesado quando
   desaparece a configuração. Compilação/diff/hashes main21 conferidos; schema98
   inalterado e artefatos de teste/screenshot retidos em `.worktrees/test-env/`.
+
+### Continuação F4 — insumos escaláveis de source-report por COW privado
+
+- Acrescentado packet allowlistado de metadata de source/wave ao ledger Root,
+  com aliases SQL limitados e sem segredos. Entradas antigas exigem replay
+  explícito; ausência de cobertura não vira zero nem consulta original.
+- Implementado coordenador privado de captura por páginas sobre células/fatos
+  já aplicados. Uma captura global limita fanout; preserva owner anterior,
+  ausência de wave/célula, metadata, extremos temporais e contadores antes da
+  sobrescrita. IDs baixos tardios, exclusão e reparent preservam membership do
+  ponto inicial. Nenhuma leitura de objects/relatório JSON inteiro no produtor.
+- Merge SQL recebe duas páginas previamente limitadas e respeita o collation
+  do cursor. Dimensões irrelevantes avançam como trabalho pago, sem carregar
+  seus corpos. Fronteira de células fixa por wave, inteiros exatos até127bits,
+  hashes/ordinais/cadeia/EOF e leitor selado independente da geração posterior.
+- Fases de fonte/wave pagam metadata fixa uma vez; candidatos de células são
+  pagos individualmente. Há progresso com orçamento de uma entidade. Bytes
+  de substr são admitidos para UTF-8 antes do driver, não confundidos com
+  caracteres. Reservas são lógicas conservadoras, não medida de MVCC/disco.
+- Savepoint isola falha de quota/orçamento/SQL da captura e permite o commit
+  normal do Root. Aborto explícito libera a vaga de captura antiga/cancelada,
+  preservando inputs/quota; não modifica certificado já selado.
+- Este é um núcleo privado testado, NÃO ativação do novo produtor: tabelas
+  somente em fixtures, sem migração/guardas/hook/agendamento. Próxima integração
+  obrigatória: fase quieta antes do flush para começar; COW antes de células,
+  ledger e fatos, com overhead reservado no orçamento real; lease/reserva do
+  job; replay metadata; adapter/retirada dos inputs/guardas como um conjunto.
+  Não conectar antes desse gate nem ampliar o GC v42 para esses dados globais.
+- O adapter atual8MiB, o builder source-report de array inteiro e os seis
+  endpoints CSV continuam pendentes de substituição. F4/F5 seguem abertos;
+  sem promoção main, VM/cloud ou início da automação executiva.
+- Evidências observadas: Root/integração + valores iniciais76 aprovados/63,44s;
+  referência main21 + núcleo80 aprovados/1 skip/81,51s. Núcleo final após probe
+  de EOF físico74 aprovados/1 skip/32,54s, substituindo os casos anteriores dos
+  dois módulos novos, não somando rodadas. Skip SQLite de lock coberto no PG.
+  Inclui corrupção/truncamento/linha extra, SQL inválido real com commit normal
+  do Root e precisão acima de bigint. Hashes main21/compilação/diff conferidos;
+  XMLs preservados. Não é prova de escala nem regressão global do repositório.
+- Fechamento dos módulos novos após exigir os três checkpoints de fatos:
+  78 aprovados/1 skip/34,11s (`prm-export-report-snapshot-coverage-final.xml`),
+  substitui a rodada de74. Ausência/incompletude do índice é preparação antes
+  de criar frame, não membership vazio inventado. Schema de produção segue98.
+- Regressão ampliada438 aprovados/4 skips/1109,31s. Auditoria de identidades
+  substituiu61 casos antigos dos novos módulos pelos79 finais e acrescentou8
+  da main21:468 distintos,463 aprovações/5 skips, sem falhas/ausências. Cobertura
+  COMPOSTA, não execução única/global nem baseline F5. Os5 skips são variantes
+  SQLite de concorrência/locks aprovadas no PostgreSQL. Nenhum teste ficou
+  vivo. Evidências em `.worktrees/test-env/`, preservando dados locais prévios.
