@@ -7155,3 +7155,28 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   SQLite, sem ausências/falhas. Cobertura composta, não soma de execuções nem
   teste operacional. Compilação/diff/hashes main21 conferidos e XMLs retidos.
   Checkpoint técnico pronto para commit só na feature; limites acima continuam.
+
+### Continuação F4 — retirada comprovada e proteção de downloads
+
+- Checkpoint97 publicado em `625ccc2`, exclusivamente na feature. Schema98
+  acrescenta diários vazios de retirada/pins e endurece somente a guarda96
+  conhecida/habilitada; não configura runtime nem apaga dados na migração.
+- Store com identidade persistente explícita, lock SH por download e pin
+  commitado antes da admissão. TTL sozinho nunca autoriza limpeza; leitor
+  pausado permanece protegido, sem transação SQL entre yields. Primeiros
+  bytes verificados antes do retorno ao futuro adaptador HTTP.
+- Limpeza retomável por intenções commitadas, uma parte/página por unidade,
+  diretório exato, insumos derivados por último e quota devolvida apenas após
+  comprovar ausência. Rollback/crash após unlink/rmdir são retomáveis; dados
+  desconhecidos, corrompidos ou de protocolo futuro são preservados. Root
+  alterna produção/retirada/pins sob a mesma manutenção e orçamento.
+- Regressão única:451 aprovados/4 skips/507,86s,
+  `prm-export-lifecycle-schema98-complete-regression.xml`, incluindo SQLite/PG,
+  migrações95–98 e main21 congelada. Skips SQLite de concorrência têm cobertura
+  PostgreSQL. Detalhes e limites no runbook; sem evidência de escala/VM/UX.
+- Falta API/RBAC/UX, provisionamento/mount, demais adapters, insumos escaláveis
+  e migração do builder source-report completo; tombstones ainda precisam de
+  política de retenção. Endpoints públicos permanecem intactos e F4/F5 abertos.
+- Informe de90min na referência253808s:88–90% estimados,14–26h técnicas mais
+  homologação, confiança baixa. Próximo informe a partir259208s. Não é medida
+  de conclusão nem prontidão para atualizar main/VM.

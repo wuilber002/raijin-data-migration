@@ -39,15 +39,20 @@ class Config:
     store: files.Store
     signing_key: str = field(repr=False)
     signing_generation: str
+    storage_identity: str | None = None
 
     def __post_init__(self):
-        if not isinstance(self.store, files.Store) or not jobs._hex(self.signing_key, 64) or not jobs._hex(self.signing_generation):
+        if (not isinstance(self.store, files.Store) or not jobs._hex(self.signing_key, 64) or not jobs._hex(self.signing_generation)
+                or self.storage_identity is not None and not jobs._hex(self.storage_identity)):
             raise jobs.Unavailable('EXPORT_RUNTIME_CONFIGURATION_INVALID')
 
     @property
     def binding(self):
         # Detect path/key/generation drift without exposing/persisting a key.
-        raw = jobs._json(dict(root=str(self.store.root), generation=self.signing_generation, key=self.signing_key), 8192)
+        value = dict(root=str(self.store.root), generation=self.signing_generation, key=self.signing_key)
+        if self.storage_identity is not None:
+            value['storage_identity'] = self.storage_identity
+        raw = jobs._json(value, 8192)
         return hashlib.sha256(raw.encode()).hexdigest()
 
 
@@ -86,9 +91,11 @@ def configured():
         finally:
             os.close(fd)
         value = json.loads(raw, object_pairs_hook=_pairs)
-        if type(value) is not dict or set(value) != {'protocol', 'generation', 'key'} or type(value['protocol']) is not int or value['protocol'] != 1:
+        if (type(value) is not dict or type(value.get('protocol')) is not int or value['protocol'] not in {1, 2}
+                or set(value) != ({'protocol', 'generation', 'key'} if value['protocol'] == 1
+                    else {'protocol', 'generation', 'key', 'storage_identity'})):
             raise ValueError()
-        config = Config(files.Store(paths[0]), value['key'], value['generation'])
+        config = Config(files.Store(paths[0]), value['key'], value['generation'], value.get('storage_identity'))
     except (OSError, ValueError, TypeError):
         _cache = (paths, 'EXPORT_RUNTIME_CONFIGURATION_INVALID')
         raise jobs.Unavailable('EXPORT_RUNTIME_CONFIGURATION_INVALID') from None
@@ -106,9 +113,15 @@ def _enabled(connection, current, config):
 
 def work_pending(connection, current, at):
     try:
-        row = _enabled(connection, current, configured())
+        config = configured()
+        row = _enabled(connection, current, config)
         identity = resources.next_job(connection, row, at) if row is not None else None
-        return identity is not None and resources.reservation(connection, identity) is not None
+        if identity is not None and resources.reservation(connection, identity) is not None:
+            return True
+        if row is not None and config.storage_identity is not None:
+            from app import console_export_lifecycle as lifecycle
+            return lifecycle.retiring_job(connection, row, at) is not None or lifecycle.expired_pin(connection, row, at) is not None
+        return False
     except jobs.Unavailable:
         return False  # Administrative diagnostic, never break other families.
 
@@ -122,6 +135,8 @@ def _input_usage(frame):
 def _space(config, policy):
     # Artifact volume only: this is not telemetry for PostgreSQL on a separate
     # volume. Database layout/bloat/headroom remains an operational gate.
+    if config.storage_identity is not None:
+        config.store.verify_identity(config.storage_identity)
     if config.store.available_bytes() < policy.min_free_bytes+inputs.MAX_UNIT_BYTES:
         raise inputs.Deferred('EXPORT_STORAGE_HEADROOM_LOW')
 
@@ -201,6 +216,32 @@ def _advance_unit(connection, current, at, limit, *, deadline, budget):
     if not row['enabled'] or row['binding'] != config.binding:
         return 0
     identity = resources.next_job(connection, row, at)
+    if config.storage_identity is not None:
+        from app import console_export_lifecycle as lifecycle
+        choices = [('produce', identity), ('retire', lifecycle.retiring_job(connection, row, at)),
+            ('pin', lifecycle.expired_pin(connection, row, at))]
+        start = row['revision'] % len(choices)
+        selected = next((choices[(start+offset) % len(choices)] for offset in range(len(choices))
+            if choices[(start+offset) % len(choices)][1] is not None), None)
+        if selected is not None and selected[0] != 'produce':
+            kind, target = selected
+            try:
+                with connection.begin_nested():
+                    if kind == 'retire':
+                        lifecycle.retire(connection, current, target, config, budget)
+                    else:
+                        lifecycle.reap_pin(connection, target, config, budget)
+            except (jobs.Unavailable, files.Unavailable) as error:
+                if kind == 'retire':
+                    wait = (str(error) if isinstance(error, inputs.Deferred) else 'EXPORT_DOWNLOAD_ACTIVE'
+                        if isinstance(error, files.Busy) else 'EXPORT_RETIREMENT_REVIEW')
+                    resources.served(connection, target, next_at=jobs.now()+timedelta(seconds=row['policy'].retry_seconds),
+                        wait_code=wait, retiring=True)
+                else:
+                    connection.execute(lifecycle.pins.update().where(lifecycle.pins.c.pin_id == target).values(
+                        next_at=jobs.now()+timedelta(seconds=row['policy'].retry_seconds)))
+                    lifecycle.bump_control(connection)
+            return max(1, budget.used_entities)
     if identity is None:
         return 0
     try:

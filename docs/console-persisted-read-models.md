@@ -8444,3 +8444,62 @@ nem prova de escala/VM/repositório inteiro. Os quatro skips são variantes SQLi
 de concorrência/row-lock exercitadas no PostgreSQL. Migração não é alterada pela
 última guarda. Compilação/diff/hashes main21 conferidos; XMLs preservados em
 `.worktrees/test-env/`. Não fecha F4/F5 nem habilita API/limpeza física.
+
+### Retenção física e leitores concorrentes (schema98; API ainda não exposta)
+
+O checkpoint98 acrescenta dois diários vazios: intenções de retirada e pins de
+download. A migração não configura storage, não admite pedidos nem remove dados.
+Endurece somente o corpo conhecido e habilitado da guarda de DELETE96, exigindo
+protocolo conhecido além de RETIRING. Guardas customizadas/desabilitadas não são
+reparadas silenciosamente; histórico1..97, flags, outbox e GC42 não mudam.
+
+- O store recebe identidade persistente explícita (`.identity`, UUID32),
+  independente do path. Configuração privada protocolo2 inclui
+  `storage_identity`, além de geração/chave. Inicialização/identidade exigem
+  procedimento explícito; migração/startup/GET não criam nem adotam diretórios.
+  O formato1 continua legível pelo runtime interno, mas não permite download
+  ou coleta física sem identidade. Troca de binding com reservas existentes
+  continua recusada. Provisionamento/mount e eventual adoção experimental
+  permanecem pendentes; isto NÃO é instrução de ativação na VM.
+- Download planeja e commita um pin antes do lock; depois obtém flock SH no
+  job e revalida proprietário, reserva LIVE, validade e selo READY. O serviço
+  prefaz a primeira parte antes de retornar ao futuro adaptador HTTP; verifica
+  descritores/hashes no diretório aberto, sem reabrir um mount substituído.
+  Cada yield ocorre sem conexão/transação SQL retida. Limites de pins globais,
+  por dono e por job usam leitura limitada, não COUNT crescente.
+- TTL de60s não prova morte do cliente: coleta de pin expirado precisa obter
+  lock EX não bloqueante. Cliente parado além do TTL continua protegido e
+  ocupando slot; cliente morto libera o flock pelo kernel, permitindo coleta.
+  Heartbeat do leitor protegido não depende de nova admissão. O futuro HTTP
+  deve fechar o serviço inclusive se falhar antes de começar a iteração.
+- Retirada exige fence terminal, reserva RETIRING, ownership, binding, identidade
+  e guardas conhecidas. Primeiro commita a intenção; depois remove uma parte
+  conhecida por unidade. Arquivo final é validado; temporário parcial tem nome,
+  formato e tamanho limitados. Arquivos desconhecidos/corrompidos são preservados
+  e exigem revisão, sem liberar quota. Nunca usa rmtree ou varredura recursiva.
+- Antes de remover o diretório, valida somente seus três metadados conhecidos
+  e commita uma intenção própria. Retoma após crash entre unlink do marcador e
+  rmdir. Exclui nós/fragmentos em páginas limitadas e, por último, o frame
+  derivado. Apenas após comprovar ausência de diretório, pins, partes e insumos,
+  devolve a reserva aos contadores global/por dono, uma única vez.
+- Root alterna produção, retirada e pins usando o mesmo orçamento e barreira
+  de manutenção, sem daemon adicional. Sem configuração, a lane permanece
+  inativa. Jobs/reservas/tickets mínimos ficam como tombstones; política de
+  retenção desses metadados ainda precisa ser fechada. Não exclui dados de
+  domínio, evidências canônicas, waves ou restores nem faz chamadas cloud.
+
+Evidência única no código deste checkpoint:
+`prm-export-lifecycle-schema98-complete-regression.xml`:451 aprovados/4 skips/
+507,86s, SQLite e PostgreSQL. Inclui quotas/runtime, encoder/store/jobs,
+insumo/adapter nativo, migrações95–98, main21 congelada, baseline/manifest,
+consolidador/worker default. Testa rollback após unlink/rmdir, troca de store,
+protocolo futuro, corrupção pré-headers, cliente pausado e processos locais
+encerrados durante download/remoção. Os quatro skips são variantes SQLite
+de concorrência cobertas em PostgreSQL. Não é regressão do repositório inteiro,
+prova de escala nem homologação visual/VM. XML retido em `.worktrees/test-env/`.
+
+Continua faltando integrar API/RBAC/UX e provisionamento, migrar as seis famílias
+públicas, substituir o builder source-report de array completo e o frame
+temporário limitado a8MiB por insumos nativos escaláveis, além dos gates de
+espaço físico do banco, escala e aceite operacional. Nenhum endpoint CSV foi
+redirecionado; F4/F5 e o gate da automação executiva seguem abertos.

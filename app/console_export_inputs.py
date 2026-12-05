@@ -126,7 +126,7 @@ def install(connection):
             continue
         if table is frames:
             if operation == 'delete':
-                invalid = "OLD.state<>'RETIRING'"
+                invalid = "OLD.protocol<>1 OR OLD.state<>'RETIRING'"
             else:
                 equal = ' OR '.join(f'NEW.{key} IS DISTINCT FROM OLD.{key}' for key in immutable)
                 after = [column.name for column in frames.c if column.name != 'state']
@@ -157,6 +157,52 @@ def install(connection):
             connection.execute(text(f'CREATE TRIGGER {name} BEFORE {operation.upper()} ON {table.name} '
                 f"WHEN {invalid} BEGIN SELECT RAISE(ABORT,'Invalid frozen export input mutation'); END"))
     return ready(connection)
+
+
+def _delete_guard(connection):
+    name = frames.name+'_delete_guard'
+    if connection.dialect.name == 'postgresql':
+        return connection.execute(text('SELECT t.tgenabled, substr(p.prosrc,1,2049) FROM pg_trigger t '
+            'JOIN pg_proc p ON p.oid=t.tgfoid WHERE t.tgrelid=to_regclass(:table) '
+            'AND t.tgname=:name AND NOT t.tgisinternal'), dict(table=frames.name, name=name)).first()
+    value = connection.scalar(text("SELECT substr(sql,1,2049) FROM sqlite_master WHERE type='trigger' AND tbl_name=:table AND name=:name"),
+        dict(table=frames.name, name=name))
+    return ('O', value) if value is not None else None
+
+
+def _delete_guard_body(connection, *, hardened):
+    condition = "OLD.protocol<>1 OR OLD.state<>'RETIRING'" if hardened else "OLD.state<>'RETIRING'"
+    if connection.dialect.name == 'postgresql':
+        return f"BEGIN IF {condition} THEN RAISE EXCEPTION 'Invalid frozen export input mutation'; END IF; RETURN OLD; END"
+    return (f'CREATE TRIGGER {frames.name}_delete_guard BEFORE DELETE ON {frames.name} '
+        f"WHEN {condition} BEGIN SELECT RAISE(ABORT,'Invalid frozen export input mutation'); END")
+
+
+def retirement_ready(connection):
+    if not ready(connection):
+        return False
+    row = _delete_guard(connection)
+    normalize = lambda value: ' '.join(value.split()).rstrip(';')
+    return bool(row and row[0] == 'O' and normalize(row[1]) == normalize(_delete_guard_body(connection, hardened=True)))
+
+
+def harden_retirement_guard(connection):
+    """Revision98: replace only the enabled, exact known96 DELETE guard.
+
+    Never relabel data, override an operator-disabled/custom/future guard, or
+    repair anything from a reader. Unknown definitions simply block retention.
+    """
+    row = _delete_guard(connection)
+    normalize = lambda value: ' '.join(value.split()).rstrip(';')
+    if row and row[0] == 'O' and normalize(row[1]) == normalize(_delete_guard_body(connection, hardened=False)):
+        name = frames.name+'_delete_guard'
+        if connection.dialect.name == 'postgresql':
+            body = _delete_guard_body(connection, hardened=True)
+            connection.execute(text(f'CREATE OR REPLACE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $fn${body}$fn$'))
+        else:
+            connection.execute(text(f'DROP TRIGGER {name}'))
+            connection.execute(text(_delete_guard_body(connection, hardened=True)))
+    return retirement_ready(connection)
 
 
 def _frame(connection, identity):

@@ -129,7 +129,7 @@ def reservation(connection, identity):
     if (row['protocol'] != VERSION or type(row['protocol']) is not int or not jobs._tenant(row['tenant_id'])
             or not jobs._int(row['owner_id']) or not jobs._int(row['output_bytes'], 1)
             or not jobs._int(row['input_bytes'], 1) or not jobs._int(row['last_served_revision'])
-            or row['state'] not in {'LIVE', 'RETIRING'}
+            or row['state'] not in {'LIVE', 'RETIRING', 'RELEASED'}
             or row['wait_code'] is not None and (type(row['wait_code']) is not str
                 or re.fullmatch('[A-Z][A-Z0-9_]{0,63}', row['wait_code']) is None)):
         raise jobs.Unavailable('EXPORT_RESERVATION_INCOMPATIBLE')

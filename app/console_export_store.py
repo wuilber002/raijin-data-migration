@@ -28,6 +28,7 @@ PART_BYTES = 1024 * 1024
 MARKER = b'RAIJIN_GENERATED_EXPORT_STORE_V1\n'
 ROOT_MARKER = '.raijin-generated-exports'
 JOB_MARKER = '.job'
+IDENTITY_MARKER = '.identity'
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
 CREATE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -169,6 +170,24 @@ class Part:
     sha256: str
 
 
+class PinnedReader:
+    """All parts stay on the inode protected by the shared job lock."""
+    def __init__(self, fd, job):
+        self.fd, self.job = fd, job
+
+    @_safe_errors
+    def read_part(self, job, part):
+        if self.fd is None or _id(job) != self.job:
+            raise Unavailable('EXPORT_DOWNLOAD_CLOSED')
+        if not isinstance(part, Part) or type(part.size_bytes) is not int or not 0 < part.size_bytes <= PART_BYTES:
+            raise Unavailable('EXPORT_PART_DESCRIPTOR_INVALID')
+        _digest(part.sha256)
+        body = _read(self.fd, _ordinal(part.ordinal)+'.part', PART_BYTES)
+        if len(body) != part.size_bytes or hashlib.sha256(body).hexdigest() != part.sha256:
+            raise Unavailable('EXPORT_PART_INTEGRITY')
+        return body
+
+
 class Store:
     def __init__(self, root):
         # Configuration only. In particular a GET cannot create a directory by
@@ -212,6 +231,194 @@ class Store:
         with self._root() as fd:
             space = os.fstatvfs(fd)
             return space.f_bavail * space.f_frsize
+
+    @_safe_errors
+    def bind_identity(self, identity):
+        """Explicit private-store setup, never migration/startup/reader work."""
+        expected = (_id(identity)+'\n').encode('ascii')
+        with self._root() as fd:
+            try:
+                _marker(fd, IDENTITY_MARKER, expected)
+                _clear_pending(fd, IDENTITY_MARKER+'.pending', len(expected))
+                os.fsync(fd)
+                return
+            except FileNotFoundError:
+                pass
+            pending = IDENTITY_MARKER+'.pending'
+            _clear_pending(fd, pending, len(expected))
+            _create(fd, pending, expected)
+            try:
+                try:
+                    os.link(pending, IDENTITY_MARKER, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+                except FileExistsError:
+                    _marker(fd, IDENTITY_MARKER, expected)
+            finally:
+                _clear_pending(fd, pending, len(expected))
+            os.fsync(fd)
+
+    @_safe_errors
+    def verify_identity(self, identity):
+        with self._root() as fd:
+            _marker(fd, IDENTITY_MARKER, (_id(identity)+'\n').encode('ascii'))
+
+    @contextmanager
+    def _existing_lock(self, fd, *, shared=False):
+        lock = os.open('.writer', READ_FLAGS, dir_fd=fd)
+        try:
+            _regular(os.fstat(lock), 0)
+            try:
+                fcntl.flock(lock, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX)|fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Busy('EXPORT_JOB_READERS_BUSY') from None
+            try:
+                yield
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+        finally:
+            os.close(lock)
+
+    @contextmanager
+    def reader(self, job, identity):
+        """A real shared flock survives slow clients beyond metadata TTL."""
+        self.verify_identity(identity)
+        pinned = None
+        try:
+            with self._job(job) as fd, self._existing_lock(fd, shared=True):
+                pinned = PinnedReader(fd, _id(job))
+                try:
+                    yield pinned
+                finally:
+                    pinned.fd = None
+        except OSError as error:
+            code = 'EXPORT_STORE_MISSING' if error.errno == errno.ENOENT else 'EXPORT_STORE_IO'
+            raise Unavailable(code) from None
+
+    @_safe_errors
+    def probe_idle(self, job, identity):
+        """No mutation. False means a reader/writer process is still alive."""
+        self.verify_identity(identity)
+        with self._root() as root:
+            try:
+                fd = os.open(_id(job), DIRECTORY_FLAGS, dir_fd=root)
+            except FileNotFoundError:
+                return True
+            try:
+                _directory(fd)
+                _marker(fd, JOB_MARKER, (job+'\n').encode('ascii'))
+                try:
+                    with self._existing_lock(fd):
+                        return True
+                except Busy:
+                    return False
+            finally:
+                os.close(fd)
+
+    @_safe_errors
+    def job_absent(self, job, identity):
+        self.verify_identity(identity)
+        with self._root() as root:
+            try:
+                os.stat(_id(job), dir_fd=root, follow_symlinks=False)
+            except FileNotFoundError:
+                return True
+            return False
+
+    @_safe_errors
+    def cleanup_part(self, job, part, identity):
+        """Terminal SQL intent required. Includes its exact incomplete temp."""
+        if not isinstance(part, Part) or type(part.size_bytes) is not int or not 0 < part.size_bytes <= PART_BYTES:
+            raise Unavailable('EXPORT_PART_DESCRIPTOR_INVALID')
+        _digest(part.sha256)
+        name = _ordinal(part.ordinal)
+        self.verify_identity(identity)
+        if self.job_absent(job, identity):
+            return
+        # Recover only this generated marker's deterministic initialization;
+        # no unrecognized directory is adopted by create_job.
+        self.create_job(job)
+        with self._job(job) as fd, self._writer(fd):
+            try:
+                body = _read(fd, name+'.part', PART_BYTES)
+            except FileNotFoundError:
+                body = None
+            if body is not None and (len(body) != part.size_bytes or hashlib.sha256(body).hexdigest() != part.sha256):
+                raise Unavailable('EXPORT_PART_INTEGRITY')
+            try:
+                pending = os.stat(name+'.pending', dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                pending = None
+            if pending is not None:
+                _regular(pending, part.size_bytes)
+            if body is not None:
+                os.unlink(name+'.part', dir_fd=fd)
+            if pending is not None:
+                os.unlink(name+'.pending', dir_fd=fd)
+            os.fsync(fd)
+
+    def _empty_entries(self, fd, job, *, marker_required):
+        allowed = {JOB_MARKER, JOB_MARKER+'.pending', '.writer'}
+        with os.scandir(fd) as entries:
+            values = []
+            for _ in range(4):
+                entry = next(entries, None)
+                if entry is None:
+                    break
+                if entry.name not in allowed:
+                    raise Unavailable('EXPORT_DIRECTORY_UNRECOGNIZED')
+                values.append(entry.name)
+        for name in values:
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            _regular(info, 0 if name == '.writer' else 33)
+            if name == JOB_MARKER:
+                _marker(fd, name, (job+'\n').encode('ascii'))
+        if marker_required and JOB_MARKER not in values:
+            raise Unavailable('EXPORT_STORE_MARKER_INCOMPATIBLE')
+        return values
+
+    @_safe_errors
+    def validate_empty_job(self, job, identity):
+        """Read-only prerequisite to a COMMITTED directory-removal intent."""
+        self.verify_identity(identity)
+        if self.job_absent(job, identity):
+            return
+        with self._job(job) as fd:
+            self._empty_entries(fd, job, marker_required=True)
+            try:
+                with self._existing_lock(fd):
+                    pass
+            except FileNotFoundError:
+                pass  # No part was ever published; admission is already fenced.
+
+    @_safe_errors
+    def remove_empty_job(self, job, identity):
+        """Only AFTER the caller committed directory-removal authorization.
+
+        Marker/lock removal is restartable: that durable stage authorizes the
+        same exact generated directory if a crash left its marker absent.
+        Unknown entries, symlinks, different ownership or identity fail closed.
+        """
+        self.verify_identity(identity)
+        with self._root() as root:
+            try:
+                fd = os.open(_id(job), DIRECTORY_FLAGS, dir_fd=root)
+            except FileNotFoundError:
+                return
+            try:
+                _directory(fd)
+                values = self._empty_entries(fd, job, marker_required=False)
+                if '.writer' in values:
+                    with self._existing_lock(fd):
+                        for name in values:
+                            os.unlink(name, dir_fd=fd)
+                        os.fsync(fd)
+                else:
+                    for name in values:
+                        os.unlink(name, dir_fd=fd)
+                    os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.rmdir(job, dir_fd=root)
+            os.fsync(root)
 
     @_safe_errors
     def initialize(self):
