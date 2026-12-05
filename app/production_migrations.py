@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 20
+PRODUCTION_SCHEMA_VERSION = 21
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -31,6 +31,7 @@ MIGRATION_DESCRIPTIONS = {
     18: "Run legacy destination routing and transfer project backfills once before API startup",
     19: "Add persistent maintenance barrier, executor acknowledgements and operation registry",
     20: "Persist scoped AWS STS authentication blocks with explicit validated administrative unlock",
+    21: "Persist source wave configurations, serial pipeline admission and generation completion",
 }
 
 
@@ -434,11 +435,62 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (20, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[20], 'checksum': migration_checksum(20, MIGRATION_DESCRIPTIONS[20])})
             revision = 20
+        if revision < 21:
+            migrate_wave_configurations(connection, metadata)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (21, :description, :checksum)"
+            ), {"description": MIGRATION_DESCRIPTIONS[21], "checksum": migration_checksum(21, MIGRATION_DESCRIPTIONS[21])})
+            revision = 21
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:
             raise ProductionMigrationError(f"No migration path from revision {revision}")
     return revision
+
+
+def migrate_wave_configurations(connection, metadata):
+    """Upgrade control-plane metadata only, without reading discovery objects."""
+    import json
+    from sqlalchemy import insert, select, update
+    names = ("wave_creation_configurations", "dynamic_pipeline_runs", "waves")
+    # Migration contract tests also exercise intentionally partial metadata.
+    if any(name not in metadata.tables for name in names) or any(
+        not connection.dialect.has_table(connection, name) for name in ("sources", "dynamic_pipeline_runs", "waves")
+    ):
+        return
+    configurations, runs, waves = (metadata.tables[name] for name in names)
+    configurations.create(connection, checkfirst=True)
+    for table_name, column, sql_type in (
+        ("dynamic_pipeline_runs", "generation_completed_at", "TIMESTAMP WITH TIME ZONE"),
+        ("dynamic_pipeline_runs", "queue_position", "BIGINT NOT NULL DEFAULT 0"),
+        ("waves", "creation_configuration_id", "BIGINT REFERENCES wave_creation_configurations(id)"),
+    ):
+        columns = {item["name"] for item in inspect(connection).get_columns(table_name)}
+        if column not in columns:
+            connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {column} {sql_type}"))
+    for index in waves.indexes:
+        if index.name == "ix_waves_creation_configuration_id":
+            index.create(connection, checkfirst=True)
+    # Never fabricate an unrecorded automatic batch grouping in legacy data.
+    for run in connection.execute(select(runs)).mappings():
+        config_id = connection.execute(insert(configurations).values(
+            source_id=run["source_id"], pipeline_run_id=run["id"],
+            mode=("import-pipeline" if run["planner_version"] == "v5-import-list" else
+                  "dynamic" if run["scheduled_restores"] else "legacy"),
+            parameters_json="{}", size_unit="TB", revision=1, legacy=True,
+            activated_at=run["created_at"], created_at=run["created_at"], updated_at=run["created_at"],
+        ).returning(configurations.c.id)).scalar_one()
+        connection.execute(update(waves).where(waves.c.pipeline_run_id == run["id"]).values(
+            creation_configuration_id=config_id))
+    for wave in connection.execute(select(waves).where(waves.c.pipeline_run_id.is_(None))).mappings():
+        parameters = {key: wave[key] for key in (
+            "name", "max_bytes", "restore_days", "restore_tier", "transfer_release_policy", "planner_mode")}
+        config_id = connection.execute(insert(configurations).values(
+            source_id=wave["source_id"], mode="legacy", parameters_json=json.dumps(parameters),
+            size_unit="TB", revision=1, legacy=True, activated_at=wave["created_at"],
+            created_at=wave["created_at"], updated_at=wave["created_at"],
+        ).returning(configurations.c.id)).scalar_one()
+        connection.execute(update(waves).where(waves.c.id == wave["id"]).values(creation_configuration_id=config_id))
 
 
 def migrate_url(database_url: str, metadata: MetaData) -> int:

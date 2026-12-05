@@ -1,0 +1,235 @@
+"""Source-scoped configuration history and serial continuous-pipeline admission.
+
+All writers lock the source before reading run/configuration state. No cloud
+calls, restore resubmission, or existing wave parameter updates happen here.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import DBAPIError
+
+TERMINAL = ("COMPLETED", "HISTORICAL")
+UNITS = {"MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
+
+
+class ConfigurationEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=1, strict=True)
+    max_bytes: int = Field(ge=1, le=10 * 1024**4, strict=True)
+    size_unit: str = Field(pattern=r"^(MB|GB|TB)$")
+    restore_days: int = Field(ge=1, le=30, strict=True)
+    restore_tier: str = Field(pattern=r"^(BULK|STANDARD)$")
+    transfer_strategy: str = Field(pattern=r"^(AFTER_ALL_RESTORED|AS_OBJECTS_AVAILABLE)$")
+
+
+def lock_source(session, source_id, *, nowait=False):
+    from app import main as m
+    try:
+        source = session.scalar(select(m.Source).where(m.Source.id == source_id)
+                                .with_for_update(nowait=nowait).execution_options(populate_existing=True))
+    except DBAPIError as error:
+        if getattr(error.orig, 'sqlstate', None) == '55P03':
+            raise HTTPException(409, "Source is materializing or changing a configuration; refresh and try again") from error
+        raise
+    if source is None:
+        raise HTTPException(404, "Source not found")
+    return source
+
+
+def predecessor(session, run):
+    from app import main as m
+    return session.scalar(select(m.DynamicPipelineRun.id).where(
+        m.DynamicPipelineRun.source_id == run.source_id,
+        func.coalesce(func.nullif(m.DynamicPipelineRun.queue_position, 0), m.DynamicPipelineRun.id) < (run.queue_position or run.id),
+        m.DynamicPipelineRun.scheduled_restores.is_(True),
+        m.DynamicPipelineRun.status.not_in(TERMINAL),
+    ).order_by(m.DynamicPipelineRun.id).limit(1))
+
+
+def configuration_for_run(session, run):
+    from app import main as m
+    return session.scalar(select(m.WaveCreationConfiguration).where(
+        m.WaveCreationConfiguration.pipeline_run_id == run.id))
+
+
+def admit_run(session, run):
+    """Serialize materialization, edits, deletion and creation on the same source."""
+    from app import main as m
+    source = lock_source(session, run.source_id)
+    # A run may have been edited/deleted while this transaction waited.
+    if session.scalar(select(m.DynamicPipelineRun.id).where(m.DynamicPipelineRun.id == run.id)) is None:
+        return False
+    session.refresh(run)
+    if source.archived_at or run.status in TERMINAL:
+        return False
+    if predecessor(session, run) is not None:
+        run.status = "QUEUED"
+        return False
+    config = configuration_for_run(session, run)
+    if config is not None and config.activated_at is None:
+        config.activated_at = m.utcnow()
+    return True
+
+
+def remaining(session, run):
+    """Existence only, respecting the same selector as actual materialization."""
+    from app import main as m
+    if m.import_pipeline_run(run):
+        return session.scalar(select(m.ImportPipelineItem.id).where(
+            m.ImportPipelineItem.pipeline_run_id == run.id,
+            m.ImportPipelineItem.wave_id.is_(None)).limit(1)) is not None
+    return session.scalar(select(m.ObjectRecord.id).where(
+        *m.discovered_object_filters(run.source_id, run.selection_prefix, run.selection_storage_class),
+    ).limit(1)) is not None
+
+
+def seal_generation(session, run):
+    from app import main as m
+    if run.generation_completed_at is None and not remaining(session, run):
+        run.generation_completed_at = m.utcnow()
+        m.record_event(session, "WAVE_CONFIGURATION_GENERATION_COMPLETED",
+                       f"Pipeline run #{run.id} created its last wave; configuration is now read-only.",
+                       source_id=run.source_id)
+
+
+def record(session, source, mode, payload, *, run=None, waves=(), imported=None):
+    from app import main as m
+    parameters = payload.model_dump() if hasattr(payload, "model_dump") else dict(payload)
+    content = parameters.pop("content", None)
+    if content is not None:
+        parameters["import_sha256"] = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    if imported is not None:
+        parameters["import_objects"] = imported
+    unit = parameters.get("size_unit") or best_unit(parameters.get("max_bytes", 0))
+    if run is not None:
+        parameters.update(run_parameters(run, unit))
+    parameters["discovery_generation"] = int((run.discovery_generation if run else source.discovery_generation) or 0)
+    config = m.WaveCreationConfiguration(
+        source_id=source.id, mode=mode, pipeline_run_id=run.id if run else None,
+        parameters_json=json.dumps(parameters, sort_keys=True),
+        size_unit=unit,
+        activated_at=None if run else m.utcnow(),
+    )
+    session.add(config)
+    session.flush()
+    for wave in waves:
+        wave.creation_configuration_id = config.id
+    m.record_event(session, "WAVE_CONFIGURATION_CREATED",
+                   f"Configuration #{config.id} ({mode}) registered" +
+                   (f" as pipeline run #{run.id}." if run else "."), source_id=source.id)
+    return config
+
+
+def best_unit(value):
+    return next((unit for unit in ("TB", "GB", "MB") if value and value % UNITS[unit] == 0), "MB")
+
+
+def run_parameters(run, unit):
+    return {"max_bytes": run.target_max_bytes, "size_unit": unit,
+            "restore_days": run.restore_days, "restore_tier": run.restore_tier,
+            "transfer_strategy": run.transfer_strategy,
+            "prefix": run.selection_prefix, "storage_class": run.selection_storage_class,
+            "discovery_generation": run.discovery_generation,
+            "max_objects": run.max_objects, "target_transfer_seconds": run.target_transfer_seconds}
+
+
+def describe(session, config, source):
+    from app import main as m
+    run = session.get(m.DynamicPipelineRun, config.pipeline_run_id) if config.pipeline_run_id else None
+    parameters = json.loads(config.parameters_json)
+    initial = dict(parameters)
+    if run:
+        parameters.update(run_parameters(run, config.size_unit))
+        if m.import_pipeline_run(run) and "import_objects" not in parameters:
+            parameters["import_objects"] = session.scalar(select(func.count(m.ImportPipelineItem.id)).where(
+                m.ImportPipelineItem.pipeline_run_id == run.id)) or 0
+    wave_count = session.scalar(select(func.count(m.Wave.id)).where(
+        m.Wave.pipeline_run_id == run.id if run else m.Wave.creation_configuration_id == config.id)) or 0
+    # Existing terminal runs need no inventory probe. Legacy active runs are
+    # checked again under lock on edit; merely reading this list never mutates.
+    closed = bool(run and (run.generation_completed_at or run.status in TERMINAL))
+    continuous = bool(run and run.scheduled_restores and config.mode in {"dynamic", "import-pipeline"})
+    editable = bool(continuous and not closed and not source.archived_at and remaining(session, run))
+    queued_behind = predecessor(session, run) if run and run.status not in TERMINAL else None
+    # Also includes the head awaiting its first controller admission. A GET
+    # or a completed predecessor is not evidence that processing has begun.
+    queued = bool(continuous and run.status not in TERMINAL and not config.activated_at and not wave_count)
+    return {"id": config.id, "source_id": config.source_id, "mode": config.mode,
+            "pipeline_run_id": config.pipeline_run_id, "revision": config.revision,
+            "created_at": config.created_at, "updated_at": config.updated_at,
+            "activated_at": config.activated_at, "legacy": config.legacy,
+            "parameters": parameters, "initial_parameters": initial,
+            "wave_count": wave_count, "status": "QUEUED" if queued else run.status if run else "GENERATED",
+            "queued_behind_run_id": queued_behind, "can_edit": editable,
+            "can_delete": queued and not source.archived_at,
+            "generation_completed_at": run.generation_completed_at if run else config.created_at,
+            "read_only_reason": ("Only continuous pipelines can be edited" if not continuous else
+                                 "Source is deactivated" if source.archived_at else
+                                 "All waves have already been created" if closed or not editable else None)}
+
+
+def get_owned(session, source_id, config_id):
+    from app import main as m
+    config = session.scalar(select(m.WaveCreationConfiguration).where(
+        m.WaveCreationConfiguration.id == config_id,
+        m.WaveCreationConfiguration.source_id == source_id))
+    if config is None:
+        raise HTTPException(404, "Wave configuration not found for this source")
+    return config
+
+
+def edit(session, source_id, config_id, payload):
+    from app import main as m
+    source = lock_source(session, source_id, nowait=True)
+    m.active_source_or_409(session, source_id)
+    config = get_owned(session, source_id, config_id)
+    session.refresh(config)
+    if payload.revision != config.revision:
+        raise HTTPException(409, "Configuration changed; refresh before editing")
+    run = session.get(m.DynamicPipelineRun, config.pipeline_run_id) if config.pipeline_run_id else None
+    if run is None or not run.scheduled_restores or config.mode not in {"dynamic", "import-pipeline"} or run.status in TERMINAL or run.generation_completed_at or not remaining(session, run):
+        raise HTTPException(409, "Only continuous configurations with waves still to create can be edited")
+    before = run_parameters(run, config.size_unit)
+    run.target_max_bytes = payload.max_bytes
+    run.restore_days, run.restore_tier = payload.restore_days, payload.restore_tier
+    run.transfer_strategy = payload.transfer_strategy
+    run.target_transfer_seconds, _ = m.automatic_dynamic_duration_limit(payload.restore_days)
+    config.size_unit = payload.size_unit
+    config.revision += 1
+    config.updated_at = m.utcnow()
+    m.record_event(session, "WAVE_CONFIGURATION_UPDATED", json.dumps({
+        "configuration_id": config.id, "revision": config.revision,
+        "before": before, "after": run_parameters(run, config.size_unit),
+        "scope": "future_waves_only"}, sort_keys=True), source_id=source_id)
+    session.flush()
+    return describe(session, config, source)
+
+
+def remove(session, source_id, config_id, revision):
+    from app import main as m
+    source = lock_source(session, source_id, nowait=True)
+    m.active_source_or_409(session, source_id)
+    config = get_owned(session, source_id, config_id)
+    session.refresh(config)
+    if config.revision != revision:
+        raise HTTPException(409, "Configuration changed; refresh before removing")
+    description = describe(session, config, source)
+    if not description["can_delete"]:
+        raise HTTPException(409, "Only queued configurations that have never started can be removed")
+    run = session.get(m.DynamicPipelineRun, config.pipeline_run_id)
+    if session.scalar(select(m.PipelineRecovery.original_run_id).where(
+        (m.PipelineRecovery.original_run_id == run.id) | (m.PipelineRecovery.successor_run_id == run.id)).limit(1)):
+        raise HTTPException(409, "Recovery history must be preserved")
+    m.record_event(session, "WAVE_CONFIGURATION_REMOVED", json.dumps({
+        "configuration_id": config.id, "pipeline_run_id": run.id,
+        "parameters": description["parameters"], "import": description["initial_parameters"],
+    }, sort_keys=True), source_id=source_id)
+    session.execute(delete(m.ImportPipelineItem).where(m.ImportPipelineItem.pipeline_run_id == run.id))
+    session.delete(config)
+    session.flush()
+    session.delete(run)

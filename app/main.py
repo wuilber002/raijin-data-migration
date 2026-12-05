@@ -336,6 +336,7 @@ class Base(DeclarativeBase):
 
 maintenance.register_tables(Base.metadata)
 from app import aws_auth_blocker
+from app import wave_configurations
 aws_auth_blocker.register_tables(Base.metadata)
 
 
@@ -892,9 +893,8 @@ class Wave(Base):
     max_bytes: Mapped[int] = mapped_column(BigInteger)
     restore_days: Mapped[int] = mapped_column(Integer)
     restore_tier: Mapped[str] = mapped_column(String(16))
-    # The policy is immutable after the wave enters restore processing. Dynamic
-    # pipelines always use AS_OBJECTS_AVAILABLE; manual waves may opt into the
-    # conservative all-available policy at creation time.
+    # Each wave retains the release policy chosen at its creation. Editing a
+    # pipeline configuration changes this value only on newly created waves.
     transfer_release_policy: Mapped[str] = mapped_column(
         String(32), default="AS_OBJECTS_AVAILABLE"
     )
@@ -906,6 +906,7 @@ class Wave(Base):
     last_poll_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     poll_count: Mapped[int] = mapped_column(Integer, default=0)
     pipeline_run_id: Mapped[int | None] = mapped_column(ForeignKey("dynamic_pipeline_runs.id"), nullable=True, index=True)
+    creation_configuration_id: Mapped[int | None] = mapped_column(ForeignKey("wave_creation_configurations.id"), nullable=True, index=True)
     availability_head_requests: Mapped[int] = mapped_column(BigInteger, default=0)
     availability_poll_elapsed_seconds: Mapped[float] = mapped_column(Float, default=0)
     availability_throttle_retries: Mapped[int] = mapped_column(Integer, default=0)
@@ -970,17 +971,35 @@ class DynamicPipelineRun(Base):
     # captured with the run so subsequent adaptive materialization cannot
     # accidentally consume another storage class.
     selection_storage_class: Mapped[str] = mapped_column(String(64), default="")
-    # The dynamic pipeline consumes exactly one inventory generation. A later
-    # rediscovery is the explicit operator-approved trigger for a new run.
+    # Provenance, not a uniqueness constraint: several configurations may
+    # consume disjoint slices of the same discovery, sequentially per source.
     discovery_generation: Mapped[int] = mapped_column(Integer, default=0)
     next_sequence: Mapped[int] = mapped_column(Integer, default=1)
+    queue_position: Mapped[int] = mapped_column(BigInteger, default=0)
     historical_samples: Mapped[int] = mapped_column(Integer, default=0)
     # A one-wave validation keeps every sibling restore out of AWS until the
     # operator explicitly releases the run after inspecting the first result.
     restore_validation_wave_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    generation_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     source: Mapped[Source] = relationship()
+
+
+class WaveCreationConfiguration(Base):
+    __tablename__ = "wave_creation_configurations"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("sources.id"), index=True)
+    mode: Mapped[str] = mapped_column(String(32))
+    pipeline_run_id: Mapped[int | None] = mapped_column(ForeignKey("dynamic_pipeline_runs.id"), nullable=True, unique=True)
+    parameters_json: Mapped[str] = mapped_column(Text, default="{}")
+    size_unit: Mapped[str] = mapped_column(String(2), default="TB")
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    legacy: Mapped[bool] = mapped_column(Boolean, default=False)
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class ImportPipelineItem(Base):
@@ -2203,6 +2222,7 @@ class InventoryImport(BaseModel):
 
 
 class WaveCreate(BaseModel):
+    size_unit: str | None = Field(default=None, pattern=r"^(MB|GB|TB)$")
     name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{1,127}$")
     max_bytes: int = Field(gt=0, le=10 * 1024**4)
     restore_days: int = Field(ge=1, le=30)
@@ -2242,6 +2262,7 @@ class AwsPermissionReportRetryRequest(BaseModel):
 
 
 class AutomaticWaveCreate(BaseModel):
+    size_unit: str | None = Field(default=None, pattern=r"^(MB|GB|TB)$")
     max_bytes: int = Field(gt=0, le=10 * 1024**4)
     restore_days: int = Field(ge=1, le=30)
     restore_tier: str = Field(pattern="^(BULK|STANDARD)$")
@@ -2255,6 +2276,7 @@ class AutomaticWaveCreate(BaseModel):
 
 class PrioritizedWaveImport(BaseModel):
     """A plain-text, ordered list of S3 URIs selected for priority waves."""
+    size_unit: str | None = Field(default=None, pattern=r"^(MB|GB|TB)$")
     content: str = Field(min_length=1, max_length=8 * 1024 * 1024)
     max_bytes: int = Field(gt=0, le=10 * 1024**4)
     restore_days: int = Field(ge=1, le=30)
@@ -2268,6 +2290,8 @@ class PrioritizedWaveImport(BaseModel):
 
 class DynamicWaveCreate(BaseModel):
     """Start an adaptive dynamic pipeline; restore scheduling is mandatory."""
+    size_unit: str | None = Field(default=None, pattern=r"^(MB|GB|TB)$")
+    transfer_strategy: str = Field(default="AS_OBJECTS_AVAILABLE", pattern=r"^(AFTER_ALL_RESTORED|AS_OBJECTS_AVAILABLE)$")
     restore_days: int = Field(ge=1, le=30)
     restore_tier: str = Field(pattern="^(BULK|STANDARD)$")
     max_bytes: int = Field(default=DYNAMIC_PLATFORM_MAX_BYTES, ge=1, le=DYNAMIC_PLATFORM_MAX_BYTES)
@@ -3348,6 +3372,12 @@ def refresh_dynamic_pipeline_run(session: Session, run: DynamicPipelineRun) -> s
     """Derive and persist the durable lifecycle of one dynamic pipeline run."""
     if run.status == "HISTORICAL":
         return run.status
+    if wave_configurations.predecessor(session, run) is not None and run.status != "COMPLETED":
+        # Keep legacy runs with existing waves running; new queued runs have
+        # no materialized work and must not start behind another configuration.
+        if not session.scalar(select(Wave.id).where(Wave.pipeline_run_id == run.id).limit(1)):
+            run.status = "QUEUED"
+            return run.status
     statuses = list(session.scalars(select(Wave.status).where(Wave.pipeline_run_id == run.id)))
     # An import operator pause is a hard admission boundary. The previous
     # implementation hid a failed submission behind PAUSED and resumed the
@@ -3357,7 +3387,7 @@ def refresh_dynamic_pipeline_run(session: Session, run: DynamicPipelineRun) -> s
         return run.status
     succeeded = {"COMPLETED", "VERIFIED", "TRANSFERRED"}
     if statuses and all(status in succeeded for status in statuses):
-        remaining = pipeline_remaining_object_count(session, run)
+        remaining = not run.generation_completed_at and wave_configurations.remaining(session, run)
         # With a bounded horizon, completed waves do not mean the pipeline is
         # complete while undispatched inventory still exists.
         if remaining:
@@ -3376,6 +3406,8 @@ def refresh_dynamic_pipeline_run(session: Session, run: DynamicPipelineRun) -> s
             run.status = "IN_PROGRESS"
     elif run.status not in {"COMPLETED", "HISTORICAL"}:
         run.status = "SCHEDULED" if run.scheduled_restores else "PLANNED"
+    if not statuses and run.generation_completed_at and run.status not in {"HISTORICAL", "COMPLETED"}:
+        run.status, run.completed_at = "COMPLETED", utcnow()
     return run.status
 
 
@@ -12906,11 +12938,16 @@ def list_sources(session: Session = Depends(get_session),
         for run in session.scalars(
             select(DynamicPipelineRun)
             .where(DynamicPipelineRun.source_id.in_(source_ids))
-            .order_by(DynamicPipelineRun.source_id, DynamicPipelineRun.id.desc())
+            .order_by(DynamicPipelineRun.source_id,
+                      func.coalesce(func.nullif(DynamicPipelineRun.queue_position, 0), DynamicPipelineRun.id).desc(),
+                      DynamicPipelineRun.id.desc())
         ):
             latest_pipeline_by_source.setdefault(run.source_id, run)
             if run.scheduled_restores and run.status not in {"COMPLETED", "HISTORICAL"}:
-                active_continuous_pipeline_by_source.setdefault(run.source_id, run)
+                active_continuous_pipeline_by_source[run.source_id] = run
+        # The source summary describes the executing head, never a newer
+        # queued configuration. All configurations are listed separately.
+        latest_pipeline_by_source.update(active_continuous_pipeline_by_source)
     # The source combobox is refreshed often. On a multi-million-object
     # discovery, aggregating every ObjectRecord here can monopolize Postgres
     # and make navigation itself time out. The compact view relies on
@@ -13040,9 +13077,7 @@ def list_sources(session: Session = Depends(get_session),
                                        if s.id in latest_pipeline_by_source else 0),
              "pipeline_discovery_generation": (int(latest_pipeline_by_source[s.id].discovery_generation or 0)
                                                if s.id in latest_pipeline_by_source else 0),
-             "pipeline_wave_creation_locked": (int(active_continuous_pipeline_by_source[s.id].discovery_generation or 0)
-                                               >= int(s.discovery_generation or 0)
-                                               if s.id in active_continuous_pipeline_by_source else False),
+             "pipeline_wave_creation_locked": s.id in active_continuous_pipeline_by_source,
              "destination_validation": {"status": s.destination_validation_status, "at": s.destination_validation_at,
                                         "missing": s.destination_missing_count, "size_mismatches": s.destination_size_mismatch_count,
                                         "metadata_mismatches": s.destination_metadata_mismatch_count, "extras": s.destination_extra_count,
@@ -14709,6 +14744,13 @@ def require_discovered_storage_class(session: Session, source_id: int, value: st
 
 def discovered_object_filters(source_id: int, prefix: str = "", storage_class: str = "") -> list:
     filters = [ObjectRecord.source_id == source_id, ObjectRecord.is_current_revision.is_(True), ObjectRecord.state == ObjectState.DISCOVERED]
+    # A future import owns its membership even before its first wave exists.
+    # Normal pipelines (and ad-hoc selectors) must leave those rows alone.
+    filters.append(~select(ImportPipelineItem.id).join(DynamicPipelineRun).where(
+        ImportPipelineItem.object_id == ObjectRecord.id,
+        ImportPipelineItem.wave_id.is_(None),
+        DynamicPipelineRun.status.not_in(wave_configurations.TERMINAL),
+    ).exists())
     if prefix.strip():
         filters.append(ObjectRecord.object_key.startswith(prefix.strip()))
     selected_class = normalize_storage_class_filter(storage_class)
@@ -14781,13 +14823,21 @@ def prioritized_wave_import_selection(session: Session, source_id: int, keys: li
     unavailable: list[ObjectRecord] = []
     filtered_out: list[ObjectRecord] = []
     selected_class = normalize_storage_class_filter(storage_class)
+    reserved = set()
+    ids = [row.id for row in rows_by_key.values()]
+    for start in range(0, len(ids), PRIORITIZED_WAVE_IMPORT_QUERY_CHUNK):
+        reserved.update(session.scalars(select(ImportPipelineItem.object_id).join(DynamicPipelineRun).where(
+            ImportPipelineItem.object_id.in_(ids[start:start + PRIORITIZED_WAVE_IMPORT_QUERY_CHUNK]),
+            ImportPipelineItem.wave_id.is_(None),
+            DynamicPipelineRun.status.not_in(wave_configurations.TERMINAL),
+        )))
     for key in keys:
         row = rows_by_key.get(key)
         if row is None:
             missing.append(key)
         elif selected_class and (str(row.storage_class or "UNKNOWN").upper() != selected_class):
             filtered_out.append(row)
-        elif row.state != ObjectState.DISCOVERED:
+        elif row.state != ObjectState.DISCOVERED or row.wave_id is not None or row.id in reserved:
             unavailable.append(row)
         else:
             selected.append(row)
@@ -15488,8 +15538,10 @@ def materialize_import_pipeline_horizon(session: Session, settings: RuntimeSetti
                                          run: DynamicPipelineRun,
                                          now: datetime | None = None) -> list[Wave]:
     """Materialize only the restore horizon for a validated file import."""
+    if not wave_configurations.admit_run(session, run):
+        return []
     refresh_dynamic_pipeline_run(session, run)
-    if run.status in {"COMPLETED", "HISTORICAL", "NEEDS_ATTENTION"}:
+    if run.status in {"COMPLETED", "HISTORICAL", "NEEDS_ATTENTION"} or run.generation_completed_at:
         return []
     source = session.get(Source, run.source_id) or source_or_404(session, run.source_id)
     scheduler_now = now or source_scheduler_clock(source).effective_now
@@ -15529,7 +15581,7 @@ def materialize_import_pipeline_horizon(session: Session, settings: RuntimeSetti
         wave = Wave(
             source_id=source.id, name=name, max_bytes=run.target_max_bytes,
             restore_days=run.restore_days, restore_tier=run.restore_tier,
-            transfer_release_policy="AS_OBJECTS_AVAILABLE", status="RESTORE_SCHEDULED",
+            transfer_release_policy=run.transfer_strategy, status="RESTORE_SCHEDULED",
             planner_mode="IMPORT_PIPELINE", predicted_transfer_seconds=plan["predicted_transfer_seconds"],
             prediction_samples=plan["prediction_samples"], predicted_restore_first_seconds=restore_first,
             predicted_restore_complete_seconds=restore_complete,
@@ -15539,6 +15591,8 @@ def materialize_import_pipeline_horizon(session: Session, settings: RuntimeSetti
             planned_transfer_start_at=transfer_at, pipeline_run_id=run.id,
         )
         session.add(wave); session.flush()
+        config = wave_configurations.configuration_for_run(session, run)
+        wave.creation_configuration_id = config.id if config else None
         for item, obj, predicted in selected:
             item.wave_id = wave.id
             obj.wave_id = wave.id
@@ -15551,6 +15605,8 @@ def materialize_import_pipeline_horizon(session: Session, settings: RuntimeSetti
         )
         existing.append(wave); active.append(wave); created.append(wave)
         future += 1
+    session.flush()
+    wave_configurations.seal_generation(session, run)
     refresh_dynamic_pipeline_run(session, run)
     return created
 
@@ -15562,8 +15618,10 @@ def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSett
     """Keep only a small, adaptive set of waves materialized ahead of the lane."""
     if import_pipeline_run(run):
         return materialize_import_pipeline_horizon(session, settings, run, now)
+    if not wave_configurations.admit_run(session, run):
+        return []
     refresh_dynamic_pipeline_run(session, run)
-    if run.status in {"COMPLETED", "HISTORICAL", "NEEDS_ATTENTION"}:
+    if run.status in {"COMPLETED", "HISTORICAL", "NEEDS_ATTENTION"} or run.generation_completed_at:
         return []
     source = session.get(Source, run.source_id) or source_or_404(session, run.source_id)
     scheduler_now = now or source_scheduler_clock(source).effective_now
@@ -15606,7 +15664,7 @@ def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSett
         wave = Wave(
             source_id=source.id, name=name, max_bytes=run.target_max_bytes,
             restore_days=run.restore_days, restore_tier=run.restore_tier,
-            transfer_release_policy="AS_OBJECTS_AVAILABLE",
+            transfer_release_policy=run.transfer_strategy,
             status="RESTORE_SCHEDULED", planner_mode="DYNAMIC",
             predicted_transfer_seconds=plan["predicted_transfer_seconds"],
             prediction_samples=plan["prediction_samples"],
@@ -15624,6 +15682,8 @@ def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSett
         )
         session.add(wave)
         session.flush()
+        config = wave_configurations.configuration_for_run(session, run)
+        wave.creation_configuration_id = config.id if config else None
         assigned = assign_dynamic_wave_objects(session, wave, source.id, run.selection_prefix,
                                                 plan, planner_settings, profiles,
                                                 run.selection_storage_class)
@@ -15641,6 +15701,8 @@ def materialize_dynamic_pipeline_horizon(session: Session, settings: RuntimeSett
         active.append(wave)
         created.append(wave)
         future += 1
+    session.flush()
+    wave_configurations.seal_generation(session, run)
     refresh_dynamic_pipeline_run(session, run)
     return created
 
@@ -15705,23 +15767,71 @@ def preview_automatic_waves(source_id: int, max_bytes: int = Query(gt=0, le=10 *
             "oversized_objects": oversized, "prefix": prefix.strip(), "max_automatic_waves": 10000}
 
 
-def require_dynamic_pipeline_rediscovery(session: Session, source: Source) -> None:
-    """Prevent mixing ad-hoc waves into an active continuous source generation."""
+def require_ad_hoc_wave_admission(session: Session, source: Source) -> None:
+    """Ad-hoc modes cannot bypass the sequential continuous queue."""
+    wave_configurations.lock_source(session, source.id, nowait=True)
     run = session.scalar(select(DynamicPipelineRun).where(
         DynamicPipelineRun.source_id == source.id,
         DynamicPipelineRun.scheduled_restores.is_(True),
         DynamicPipelineRun.status.not_in(["COMPLETED", "HISTORICAL"]),
     ).order_by(DynamicPipelineRun.id.desc()).limit(1))
-    if run and int(run.discovery_generation or 0) >= int(source.discovery_generation or 0):
+    if run:
         raise HTTPException(status_code=409, detail=(
-            "Continuous transfer lane is active for this inventory. Run a rediscovery that finds new objects before creating more waves."
+            "A continuous configuration is active. Register another continuous configuration to queue it, or wait for completion before using an ad-hoc mode."
         ))
+
+
+@app.get("/api/sources/{source_id}/wave-configurations")
+def list_wave_configurations(source_id: int, before_id: int | None = Query(default=None, gt=0),
+                             limit: int = Query(default=50, ge=1, le=100),
+                             session: Session = Depends(get_session)) -> dict:
+    source = source_or_404(session, source_id)
+    query = select(WaveCreationConfiguration).where(WaveCreationConfiguration.source_id == source_id)
+    if before_id is not None:
+        query = query.where(WaveCreationConfiguration.id < before_id)
+    rows = list(session.scalars(query.order_by(WaveCreationConfiguration.id.desc()).limit(limit + 1)))
+    return {"source_id": source_id, "items": [wave_configurations.describe(session, item, source) for item in rows[:limit]],
+            "next_before_id": rows[limit - 1].id if len(rows) > limit else None}
+
+
+@app.put("/api/sources/{source_id}/wave-configurations/{configuration_id}")
+def update_wave_configuration(source_id: int, configuration_id: int,
+                              payload: wave_configurations.ConfigurationEdit,
+                              session: Session = Depends(get_session)) -> dict:
+    result = wave_configurations.edit(session, source_id, configuration_id, payload)
+    session.commit()
+    return result
+
+
+@app.get("/api/sources/{source_id}/wave-configurations/{configuration_id}/waves")
+def configuration_waves(source_id: int, configuration_id: int, after_id: int = Query(default=0, ge=0),
+                         limit: int = Query(default=50, ge=1, le=100),
+                         session: Session = Depends(get_session)) -> dict:
+    source_or_404(session, source_id)
+    config = wave_configurations.get_owned(session, source_id, configuration_id)
+    rows = list(session.scalars(select(Wave).where(
+        Wave.source_id == source_id, Wave.id > after_id,
+        Wave.pipeline_run_id == config.pipeline_run_id if config.pipeline_run_id else Wave.creation_configuration_id == config.id,
+    ).order_by(Wave.id).limit(limit + 1)))
+    return {"items": [{"id": wave.id, "name": wave.name, "status": wave.status,
+                        "max_bytes": wave.max_bytes, "restore_days": wave.restore_days,
+                        "restore_tier": wave.restore_tier, "transfer_strategy": wave.transfer_release_policy,
+                        "created_at": wave.created_at} for wave in rows[:limit]],
+            "next_after_id": rows[limit - 1].id if len(rows) > limit else None}
+
+
+@app.delete("/api/sources/{source_id}/wave-configurations/{configuration_id}")
+def delete_wave_configuration(source_id: int, configuration_id: int, revision: int = Query(ge=1),
+                              session: Session = Depends(get_session)) -> dict:
+    wave_configurations.remove(session, source_id, configuration_id, revision)
+    session.commit()
+    return {"removed": True, "configuration_id": configuration_id}
 
 
 @app.post("/api/sources/{source_id}/waves", status_code=201)
 def create_wave(source_id: int, payload: WaveCreate, session: Session = Depends(get_session)) -> dict:
     source = active_source_or_409(session, source_id)
-    require_dynamic_pipeline_rediscovery(session, source)
+    require_ad_hoc_wave_admission(session, source)
     require_non_overlapping_source_scope(session, source)
     if session.scalar(select(Wave).where(Wave.source_id == source_id, Wave.name == payload.name)):
         raise HTTPException(status_code=409, detail="Wave name already exists for this source")
@@ -15732,6 +15842,7 @@ def create_wave(source_id: int, payload: WaveCreate, session: Session = Depends(
     wave = assign_wave(session, source.id, payload.name, payload.max_bytes, payload.restore_days,
                        payload.restore_tier, objects, oversized,
                        transfer_release_policy=payload.transfer_release_policy)
+    wave_configurations.record(session, source, "manual", payload, waves=[wave])
     session.commit()
     return {"id": wave.id, "name": wave.name, "objects": len(objects), "bytes": sum(obj.size_bytes for obj in objects),
             "status": wave.status, "oversized": oversized}
@@ -15740,7 +15851,7 @@ def create_wave(source_id: int, payload: WaveCreate, session: Session = Depends(
 @app.post("/api/sources/{source_id}/waves/automatic", status_code=201)
 def create_automatic_waves(source_id: int, payload: AutomaticWaveCreate, session: Session = Depends(get_session)) -> dict:
     source = active_source_or_409(session, source_id)
-    require_dynamic_pipeline_rediscovery(session, source)
+    require_ad_hoc_wave_admission(session, source)
     require_non_overlapping_source_scope(session, source)
     selected_class = require_discovered_storage_class(session, source_id, payload.storage_class)
     preview = preview_automatic_waves(source_id, payload.max_bytes, payload.prefix, selected_class, session)
@@ -15764,6 +15875,7 @@ def create_automatic_waves(source_id: int, payload: AutomaticWaveCreate, session
         total_bytes += sum(obj.size_bytes for obj in objects)
         oversized_waves += int(oversized)
         sequence += 1
+    wave_configurations.record(session, source, "prefix" if payload.prefix.strip() else "automatic", payload, waves=created)
     session.commit()
     return {"waves": len(created), "objects": total_objects, "bytes": total_bytes, "oversized_waves": oversized_waves,
             "names": [wave.name for wave in created]}
@@ -15797,7 +15909,6 @@ def prioritized_wave_import_response(plan: dict) -> dict:
 def preview_prioritized_wave_import(source_id: int, payload: PrioritizedWaveImport,
                                     session: Session = Depends(get_session)) -> dict:
     source = active_source_or_409(session, source_id)
-    require_dynamic_pipeline_rediscovery(session, source)
     require_non_overlapping_source_scope(session, source)
     return prioritized_wave_import_response(prioritized_wave_import_preview(session, source, payload))
 
@@ -15806,7 +15917,7 @@ def preview_prioritized_wave_import(source_id: int, payload: PrioritizedWaveImpo
 def create_prioritized_import_waves(source_id: int, payload: PrioritizedWaveImport,
                                     session: Session = Depends(get_session)) -> dict:
     source = active_source_or_409(session, source_id)
-    require_dynamic_pipeline_rediscovery(session, source)
+    require_ad_hoc_wave_admission(session, source)
     require_non_overlapping_source_scope(session, source)
     plan = prioritized_wave_import_preview(session, source, payload, lock=True)
     if plan["missing"] or plan["unavailable"] or plan["filtered_out"]:
@@ -15832,6 +15943,7 @@ def create_prioritized_import_waves(source_id: int, payload: PrioritizedWaveImpo
          f"{plan['bytes']} byte(s); {plan['duplicates']} duplicate line(s) ignored"),
         source_id=source.id,
     )
+    wave_configurations.record(session, source, "priority-import", payload, waves=created, imported=len(plan["objects"]))
     session.commit()
     return {"waves": len(created), "objects": len(plan["objects"]), "bytes": plan["bytes"],
             "oversized_waves": plan["oversized"], "duplicates_ignored": plan["duplicates"],
@@ -15842,8 +15954,8 @@ def create_prioritized_import_waves(source_id: int, payload: PrioritizedWaveImpo
 def create_import_continuous_pipeline(source_id: int, payload: PrioritizedWaveImport,
                                       session: Session = Depends(get_session)) -> dict:
     """Start a continuous pipeline that can consume only a validated file list."""
-    source = active_source_or_409(session, source_id)
-    require_dynamic_pipeline_rediscovery(session, source)
+    source = wave_configurations.lock_source(session, source_id, nowait=True)
+    active_source_or_409(session, source_id)
     require_non_overlapping_source_scope(session, source)
     plan = prioritized_wave_import_preview(session, source, payload, lock=True)
     if plan["missing"] or plan["unavailable"] or plan["filtered_out"]:
@@ -15862,12 +15974,18 @@ def create_import_continuous_pipeline(source_id: int, payload: PrioritizedWaveIm
         restore_horizon_waves=CONTINUOUS_PIPELINE_WAVE_HORIZON,
         restore_days=payload.restore_days, restore_tier=payload.restore_tier,
         transfer_strategy="AS_OBJECTS_AVAILABLE", scheduled_restores=True,
+        selection_storage_class=normalize_storage_class_filter(payload.storage_class),
         discovery_generation=int(source.discovery_generation or 0), next_sequence=1,
         historical_samples=sum(value["samples"] for value in transfer_history_profiles(
             session, source.id, settings.multipart_part_size_mib
         ).values()),
     )
     session.add(run); session.flush()
+    # Legacy import callers used AFTER_ALL_RESTORED as an ignored default;
+    # the console now sends the intended strategy explicitly.
+    run.transfer_strategy = (payload.transfer_release_policy if "transfer_release_policy" in payload.model_fields_set
+                             else "AS_OBJECTS_AVAILABLE")
+    wave_configurations.record(session, source, "import-pipeline", payload, run=run, imported=len(plan["objects"]))
     session.add_all(ImportPipelineItem(
         pipeline_run_id=run.id, object_id=item.id, sequence=sequence
     ) for sequence, item in enumerate(plan["objects"], start=1))
@@ -15883,7 +16001,7 @@ def create_import_continuous_pipeline(source_id: int, payload: PrioritizedWaveIm
         source_id=source.id,
     )
     session.commit()
-    return {"pipeline_run_id": run.id, "waves": len(created), "objects": len(plan["objects"]),
+    return {"pipeline_run_id": run.id, "status": run.status, "waves": len(created), "objects": len(plan["objects"]),
             "bytes": plan["bytes"], "scheduled_restores": True,
             "names": [wave.name for wave in created]}
 
@@ -15910,7 +16028,7 @@ def import_pipeline_recovery_assessment(session: Session, run: DynamicPipelineRu
     other_run = session.scalar(select(DynamicPipelineRun.id).where(
         DynamicPipelineRun.source_id == run.source_id,
         DynamicPipelineRun.id != run.id,
-        DynamicPipelineRun.status.not_in(["COMPLETED", "HISTORICAL"]),
+        DynamicPipelineRun.status.not_in(["COMPLETED", "HISTORICAL", "QUEUED"]),
     ).limit(1))
     if other_run is not None:
         blockers.append(f"Another active pipeline already owns this source (run #{other_run})")
@@ -16011,8 +16129,12 @@ def recover_import_pipeline(run_id: int, payload: PipelineRecoveryRequest,
                             session: Session = Depends(get_session)) -> dict:
     if not payload.confirmed:
         raise HTTPException(status_code=422, detail="Explicit recovery confirmation is required")
+    original_source_id = session.scalar(select(DynamicPipelineRun.source_id).where(DynamicPipelineRun.id == run_id))
+    if original_source_id is None:
+        raise HTTPException(status_code=404, detail="Pipeline run not found")
+    wave_configurations.lock_source(session, original_source_id, nowait=True)
     run = session.scalar(select(DynamicPipelineRun).where(
-        DynamicPipelineRun.id == run_id).with_for_update())
+        DynamicPipelineRun.id == run_id).with_for_update().execution_options(populate_existing=True))
     if not run:
         raise HTTPException(status_code=404, detail="Pipeline run not found")
     assessment = import_pipeline_recovery_assessment(session, run)
@@ -16034,10 +16156,16 @@ def recover_import_pipeline(run_id: int, payload: PipelineRecoveryRequest,
         transfer_strategy=run.transfer_strategy, scheduled_restores=True,
         discovery_generation=run.discovery_generation,
         next_sequence=max(1, int(run.next_sequence or 1)),
+        queue_position=run.queue_position or run.id,
+        selection_prefix=run.selection_prefix, selection_storage_class=run.selection_storage_class,
         historical_samples=run.historical_samples,
     )
     session.add(successor)
     session.flush()
+    original_config = wave_configurations.configuration_for_run(session, run)
+    successor_config = wave_configurations.record(session, run.source, "import-pipeline",
+        json.loads(original_config.parameters_json) if original_config else {}, run=successor, imported=len(items))
+    successor_config.activated_at = utcnow()  # recovery continues already-started work
     for wave in waves:
         objects = list(session.scalars(select(ObjectRecord).where(
             ObjectRecord.wave_id == wave.id).order_by(ObjectRecord.object_key).with_for_update()))
@@ -16574,9 +16702,11 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
     runs = list(session.scalars(select(DynamicPipelineRun).where(
         DynamicPipelineRun.scheduled_restores.is_(True),
         DynamicPipelineRun.status.not_in(["COMPLETED", "HISTORICAL"]),
-    )))
+    ).order_by(DynamicPipelineRun.source_id, DynamicPipelineRun.id)))
     for run in runs:
         if run.source.migration_project and run.source.migration_project.status == "PAUSED":
+            continue
+        if not wave_configurations.admit_run(session, run):
             continue
         # A failed wave is a durable operator decision point.  Do not consume
         # additional restore windows or costs by marching later waves forward
@@ -16895,6 +17025,11 @@ def repackage_unsubmitted_dynamic_waves(session: Session, settings: RuntimeSetti
     """
     if run.restore_validation_wave_id is not None:
         return 0  # preserve the withheld wave identities until operator release
+    configuration = wave_configurations.configuration_for_run(session, run)
+    if configuration is not None and (configuration.revision > 1 or run.generation_completed_at):
+        # Operator edits apply only to waves born after that edit. Do not
+        # repack already materialized memberships using the revised limits.
+        return 0
     source = session.get(Source, run.source_id)
     if source is None or source.archived_at:
         return 0
@@ -17048,11 +17183,13 @@ def replan_dynamic_pipeline(session: Session, settings: RuntimeSettings, now: da
     runs = list(session.scalars(select(DynamicPipelineRun).where(
         DynamicPipelineRun.scheduled_restores.is_(True),
         DynamicPipelineRun.status.not_in(["COMPLETED", "HISTORICAL"]),
-    )))
+    ).order_by(DynamicPipelineRun.source_id, DynamicPipelineRun.id)))
     for run in runs:
         if import_pipeline_run(run):
             continue
         if run.source.migration_project and run.source.migration_project.status == "PAUSED":
+            continue
+        if not wave_configurations.admit_run(session, run):
             continue
         changes_before_run = changed
         refresh_dynamic_pipeline_run(session, run)
@@ -17523,8 +17660,8 @@ def preview_dynamic_waves(source_id: int, prefix: str = Query(default="", max_le
 
 @app.post("/api/sources/{source_id}/waves/dynamic", status_code=201)
 def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Session = Depends(get_session)) -> dict:
-    source = active_source_or_409(session, source_id)
-    require_dynamic_pipeline_rediscovery(session, source)
+    source = wave_configurations.lock_source(session, source_id, nowait=True)
+    active_source_or_409(session, source_id)
     require_non_overlapping_source_scope(session, source)
     settings = runtime_settings(session)
     selected_class = require_discovered_storage_class(session, source_id, payload.storage_class)
@@ -17543,7 +17680,7 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
         target_max_bytes=payload.max_bytes, target_transfer_seconds=target_transfer_seconds,
         max_objects=DYNAMIC_PLATFORM_MAX_OBJECTS, restore_safety_seconds=settings.dynamic_restore_safety_seconds,
         restore_days=payload.restore_days, restore_tier=payload.restore_tier,
-        transfer_strategy="AS_OBJECTS_AVAILABLE", scheduled_restores=True,
+        transfer_strategy=payload.transfer_strategy, scheduled_restores=True,
         selection_prefix=payload.prefix.strip(), selection_storage_class=selected_class,
         discovery_generation=int(source.discovery_generation or 0), next_sequence=1,
         restore_horizon_waves=CONTINUOUS_PIPELINE_WAVE_HORIZON,
@@ -17552,6 +17689,9 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
         ).values()),
     )
     session.add(run); session.flush()
+    wave_configurations.record(session, source, "dynamic", payload, run=run)
+    if wave_configurations.predecessor(session, run) is not None:
+        run.status = "QUEUED"
     record_event(session, "DYNAMIC_PIPELINE_STARTED",
                  f"Dynamic pipeline run {run.id} scheduled with horizon {run.restore_horizon_waves}. The controller will materialize eligible objects asynchronously.",
                  source_id=source.id)
@@ -17564,7 +17704,7 @@ def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Se
     # on its next cycle.
     return {"waves": 0, "objects": None,
             "bytes": None, "scheduled_restores": True,
-            "historical_samples": run.historical_samples, "pipeline_run_id": run.id,
+            "historical_samples": run.historical_samples, "pipeline_run_id": run.id, "status": run.status,
             "names": [], "materialization": "SCHEDULED"}
 
 
@@ -17573,10 +17713,10 @@ def list_wave_heads(source_id: int, session: Session = Depends(get_session)) -> 
     """Return durable wave identities before expensive object aggregates finish."""
     source_or_404(session, source_id)
     return [
-        {"id": wave_id, "name": name, "status": status,
+        {"id": wave_id, "name": name, "status": status, "creation_configuration_id": config_id,
          "restore_tier": restore_tier, "restore_days": restore_days}
-        for wave_id, name, status, restore_tier, restore_days in session.execute(
-            select(Wave.id, Wave.name, Wave.status, Wave.restore_tier, Wave.restore_days)
+        for wave_id, name, status, restore_tier, restore_days, config_id in session.execute(
+            select(Wave.id, Wave.name, Wave.status, Wave.restore_tier, Wave.restore_days, Wave.creation_configuration_id)
             .where(Wave.source_id == source_id).order_by(Wave.id)
         )
     ]
@@ -17691,6 +17831,7 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
              "transferred_objects": snapshots[wave.id].get("summary", {}).get("transferred_files", 0) if wave.id in snapshots else int(transferred_count),
              "transferred_bytes": snapshots[wave.id].get("summary", {}).get("transferred_bytes", 0) if wave.id in snapshots else int(transferred_size),
              "batch_job_id": wave.batch_job_id,
+             "creation_configuration_id": wave.creation_configuration_id,
              "planner_mode": wave.planner_mode, "predicted_transfer_seconds": wave.predicted_transfer_seconds,
              "predicted_transfer_service_seconds": wave.predicted_transfer_seconds,
              "transfer_forecast_basis": "EXCLUSIVE_LANE_SERVICE",

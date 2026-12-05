@@ -1,0 +1,183 @@
+/* Configuration management is independent of the persisted-read-model feature. */
+(() => {
+  'use strict';
+  const modalId = '#wave-configurations-modal';
+  const modes = {manual:'Onda manual',automatic:'Todas automaticamente',prefix:'Por prefixo',
+    'priority-import':'Importação prioritária','import-pipeline':'Pipeline contínuo por import de arquivo',
+    dynamic:'Pipeline contínuo',legacy:'Histórico legado (agrupamento original não registrado)'};
+  const labels = {name:'Nome',max_bytes:'Tamanho máximo por wave',restore_days:'Retenção do restore (dias)',
+    restore_tier:'Tier de restore',transfer_strategy:'Estratégia de transferência',
+    transfer_release_policy:'Estratégia de transferência',prefix:'Prefixo',storage_class:'Classe S3',
+    discovery_generation:'Geração do discovery',import_objects:'Arquivos importados',
+    import_sha256:'SHA-256 da lista importada',size_unit:'Unidade',max_objects:'Limite de objetos por wave',
+    target_transfer_seconds:'Limite automático de duração (s)',planner_mode:'Modo registrado na wave'};
+  const states = {QUEUED:'Em fila',SCHEDULED:'Agendada',PLANNED:'Planejada',IN_PROGRESS:'Em processamento',
+    COMPLETED:'Concluída',HISTORICAL:'Histórico',NEEDS_ATTENTION:'Requer intervenção',GENERATED:'Waves criadas'};
+  let context = null, requestId = 0, nextBefore = null, rows = [], editing = null, saving = false;
+  const el = id => document.getElementById(id);
+  const visible = () => !document.querySelector(modalId).classList.contains('hidden');
+  const currentSource = () => sources.find(item => String(item.id) === String(selectedSource));
+  const sameSource = () => context && String(selectedSource) === context;
+  const canWrite = () => !currentSource()?.deactivated && (!window.raijinConsoleRole || ['ADMIN','OPERATOR'].includes(window.raijinConsoleRole));
+  const date = value => value ? new Date(value).toLocaleString(raijinLocale()) : '—';
+
+  // Keep the existing forms/listeners, but take the dialog out of the view's
+  // scrolling/visibility container and into the shared modal layer.
+  document.body.append(document.querySelector(modalId));
+  const style = document.createElement('style');
+  style.textContent = '#wave-configurations-modal .modal-panel{overflow:auto;max-height:calc(100vh - 2rem)}#wave-configurations-list{overflow-x:auto;margin:1rem 0}#wave-configurations-list td{vertical-align:top}#wave-configurations-list details{min-width:220px}#wave-configurations-list dl{display:grid;grid-template-columns:auto 1fr;gap:.4rem 1rem}#wave-configurations-list dd{margin:0;overflow-wrap:anywhere}#wave-configurations-modal #wave-creation-card{margin-top:1rem}';
+  document.head.append(style);
+
+  function sync() {
+    const source = currentSource();
+    el('wave-configure-open').disabled = !source;
+    el('wave-configuration-new').disabled = !source || !canWrite();
+    if (visible() && !sameSource()) {
+      ++requestId; rows = []; editing = null; context = null;
+      closeModal(modalId);
+    }
+    const method = el('wave-creation-method');
+    method.disabled = !source || !canWrite();
+    for (const option of method.options) option.disabled = Boolean(source?.pipeline_wave_creation_locked) && !['dynamic','import-pipeline'].includes(option.value);
+    if (method.selectedOptions[0]?.disabled) {method.value = 'import-pipeline';showWaveCreationMethod();}
+    const action = el('wave-create-submit');
+    if (!action.classList.contains('wave-create-busy')) {
+      action.disabled = !source || !canWrite();
+      action.textContent = 'Salvar nova configuração';
+      action.setAttribute('aria-disabled', String(action.disabled));
+    }
+    el('continuous-wave-creation-lock').classList.toggle('hidden', !source?.pipeline_wave_creation_locked);
+  }
+  const originalSync = syncSourceDependentControls;
+  syncSourceDependentControls = function(){originalSync();sync();};
+  const originalSummary = loadSummary;
+  loadSummary = async function(){await originalSummary();sync();};
+
+  function parametersMarkup(parameters) {
+    return `<dl>${Object.entries(parameters).filter(([key]) => labels[key]).map(([key,value]) => {
+      let text = value ?? 'Não registrado';
+      if(key==='max_bytes') text = `${bytes(value)} (${value} bytes)`;
+      if(['transfer_strategy','transfer_release_policy'].includes(key)) text = value==='AS_OBJECTS_AVAILABLE'?'Assim que disponível':'Após todos disponíveis';
+      if((key==='prefix'||key==='storage_class')&&!value) text = 'Todos';
+      return `<dt>${escape(labels[key])}</dt><dd>${escape(String(text))}</dd>`;
+    }).join('')}</dl>`;
+  }
+  function render() {
+    el('wave-configurations-list').innerHTML = rows.length ? `<table><thead><tr><th>Configuração</th><th>Estado</th><th>Parâmetros</th><th>Ações</th></tr></thead><tbody>${rows.map(item => `<tr>
+      <td><b>#${item.id} · ${escape(modes[item.mode]||item.mode)}</b><br>Cadastro: ${escape(date(item.created_at))}<br>${item.pipeline_run_id?`Pipeline #${item.pipeline_run_id} · `:''}${fmt(item.wave_count)} wave(s)</td>
+      <td>${escape(states[item.status]||item.status)}${item.queued_behind_run_id?`<br>Aguarda pipeline #${item.queued_behind_run_id}`:''}${item.generation_completed_at?'<br>Última wave já criada':''}</td>
+      <td><details><summary>Visualizar parâmetros</summary>${parametersMarkup(item.parameters)}${item.legacy?'<p class="hint">Registro legado: parâmetros atuais preservados. O formulário e o agrupamento originais podem não ter sido registrados.</p>':`<details><summary>Parâmetros originais</summary>${parametersMarkup(item.initial_parameters)}</details>`}<button type="button" class="secondary" data-config-waves="${item.id}">Ver waves e seus parâmetros</button><div id="configuration-waves-${item.id}"></div></details></td>
+      <td>${item.can_edit&&canWrite()?`<button type="button" class="secondary" data-config-edit="${item.id}">Editar</button>`:'Somente consulta'} ${item.can_delete&&canWrite()?`<button type="button" class="secondary" data-config-delete="${item.id}">Remover da fila</button>`:''}</td>
+    </tr>`).join('')}</tbody></table>` : '<p>Nenhuma configuração cadastrada para esta source.</p>';
+    el('wave-configurations-more').classList.toggle('hidden', !nextBefore);
+  }
+  window.loadWaveConfigurations = async function(append=false) {
+    if(!sameSource())return;
+    const source = context, token = ++requestId;
+    if(!append) {rows=[];nextBefore=null;el('wave-configurations-list').textContent='Carregando configurações…';}
+    try {
+      const data = await api(`/api/sources/${source}/wave-configurations${append&&nextBefore?`?before_id=${nextBefore}`:''}`);
+      if(token!==requestId||!sameSource()||context!==source)return;
+      rows = append ? [...rows,...data.items] : data.items;
+      nextBefore = data.next_before_id;render();
+    } catch(error) {if(token===requestId&&sameSource())el('wave-configurations-list').textContent=`Não foi possível carregar as configurações: ${error.message}`;}
+  };
+  window.openWaveConfigurations = function() {
+    if(!selectedSource)return say('Selecione uma origem.',true);
+    context = String(selectedSource);editing=null;syncSourceDependentControls();
+    el('wave-configurations-source').textContent = `Source: ${currentSource()?.name||context}`;
+    el('wave-creation-card').classList.add('hidden');
+    el('wave-configuration-editor').classList.add('hidden');
+    openModal(modalId);void loadWaveConfigurations();
+  };
+  window.cancelWaveConfigurationEdit = function(){editing=null;el('wave-configuration-editor').classList.add('hidden');};
+  window.newWaveConfiguration = function() {
+    if(!sameSource()||!canWrite())return;
+    cancelWaveConfigurationEdit();el('wave-creation-card').classList.remove('hidden');syncSourceDependentControls();
+    el('wave-creation-method').focus();
+  };
+  function editConfiguration(id) {
+    const item=rows.find(row=>row.id===id);
+    if(!item?.can_edit||!sameSource()||!canWrite()||saving)return;
+    editing=item;
+    const p=item.parameters, factor={MB:1024**2,GB:1024**3,TB:1024**4}[p.size_unit]||1024**4;
+    el('wave-creation-card').classList.add('hidden');
+    el('wave-configuration-editor-title').textContent=`Editar configuração #${item.id}`;
+    el('wave-configuration-edit-context').textContent=`${modes[item.mode]} · seleção, prefixo, classe S3 e arquivo importado não podem ser alterados. Waves existentes serão preservadas.`;
+    el('wave-configuration-size').value=p.max_bytes/factor;
+    el('wave-configuration-unit').value=p.size_unit;
+    el('wave-configuration-days').value=p.restore_days;
+    el('wave-configuration-tier').value=p.restore_tier;
+    el('wave-configuration-strategy').value=p.transfer_strategy;
+    el('wave-configuration-editor').classList.remove('hidden');el('wave-configuration-size').focus();
+  }
+  el('wave-configuration-edit-form').addEventListener('submit', async event => {
+    event.preventDefault();if(!editing||!sameSource()||saving||!canWrite())return;
+    const source=context,item=editing,unit=el('wave-configuration-unit').value;
+    const maxBytes=Math.round(Number(el('wave-configuration-size').value)*{MB:1024**2,GB:1024**3,TB:1024**4}[unit]);
+    if(!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>10*1024**4)return say('Informe um tamanho válido, até 10 TB por wave.',true);
+    saving=true;const button=event.target.querySelector('[type=submit]');button.disabled=true;
+    try {
+      await api(`/api/sources/${source}/wave-configurations/${item.id}`,{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({
+        revision:item.revision,max_bytes:maxBytes,size_unit:unit,restore_days:Number(el('wave-configuration-days').value),
+        restore_tier:el('wave-configuration-tier').value,transfer_strategy:el('wave-configuration-strategy').value})});
+      if(sameSource()&&context===source){cancelWaveConfigurationEdit();await loadWaveConfigurations();say('Configuração salva. Somente as próximas waves usarão os novos parâmetros.');}
+    } catch(error) {if(sameSource())say(`Configuração não salva: ${error.message} Atualize a lista antes de tentar novamente.`,true);}
+    finally {saving=false;button.disabled=false;}
+  });
+  async function removeConfiguration(id) {
+    const item=rows.find(row=>row.id===id),source=context;
+    if(!item?.can_delete||!sameSource()||saving||!canWrite())return;
+    if(!await ask(`Remover a configuração #${id} da fila? Apenas uma configuração que nunca iniciou pode ser removida; suas reservas serão liberadas.`))return;
+    if(!sameSource()||context!==source)return;
+    saving=true;
+    try {
+      await api(`/api/sources/${source}/wave-configurations/${id}?revision=${item.revision}`,{method:'DELETE'});
+      if(sameSource()){cancelWaveConfigurationEdit();await loadWaveConfigurations();say('Configuração removida da fila.');}
+    } catch(error) {if(sameSource())say(`Não foi possível remover: ${error.message}`,true);}
+    finally {saving=false;}
+  }
+  el('wave-configurations-list').addEventListener('click',event=>{
+    const edit=event.target.closest('[data-config-edit]'),remove=event.target.closest('[data-config-delete]'),waves=event.target.closest('[data-config-waves]');
+    if(edit)editConfiguration(Number(edit.dataset.configEdit));
+    if(remove)void removeConfiguration(Number(remove.dataset.configDelete));
+    if(waves)void showConfigurationWaves(Number(waves.dataset.configWaves),Number(waves.dataset.afterId||0));
+  });
+  async function showConfigurationWaves(id,after=0) {
+    if(!sameSource())return;
+    const source=context,token=requestId,target=el(`configuration-waves-${id}`);
+    if(!target)return;
+    try {
+      const data=await api(`/api/sources/${source}/wave-configurations/${id}/waves?after_id=${after}`);
+      if(!sameSource()||context!==source||token!==requestId||!target.isConnected)return;
+      target.querySelector('[data-config-waves]')?.remove();
+      const markup=(data.items||[]).map(wave=>`<p><b>#${wave.id} · ${escape(wave.name)}</b> · ${escape(wave.status)}<br>${bytes(wave.max_bytes)} · ${wave.restore_days} dia(s) · ${escape(wave.restore_tier)} · ${escape(wave.transfer_strategy==='AS_OBJECTS_AVAILABLE'?'Assim que disponível':'Após todos disponíveis')}</p>`).join('')||'<p>Nenhuma wave criada.</p>';
+      if(!after)target.innerHTML=markup;else target.insertAdjacentHTML('beforeend',markup);
+      if(data.next_after_id)target.insertAdjacentHTML('beforeend',`<button type="button" class="secondary" data-config-waves="${id}" data-after-id="${data.next_after_id}">Mais waves</button>`);
+    }catch(error){if(target.isConnected&&sameSource())target.textContent=`Não foi possível carregar as waves: ${error.message}`;}
+  }
+  // Reuse the six established creation flows while recording their selected
+  // display unit and strategy. Never intercept worker/maintenance requests.
+  const originalApi=api;
+  api=async function(path,options={}) {
+    const match=path.match(/^\/api\/sources\/(\d+)\/waves(?:\/(automatic|prioritized-import|import-pipeline|dynamic))?$/);
+    const create=match&&options.method==='POST';
+    if(create&&options.body) {
+      const data=JSON.parse(options.body),method=match[2]||'manual';
+      const unitId={manual:'wave-size-unit',automatic:el('wave-creation-method').value==='prefix'?'prefix-wave-unit':'automatic-wave-unit',
+        'prioritized-import':'priority-import-wave-unit','import-pipeline':'import-pipeline-wave-unit',dynamic:'dynamic-wave-unit'}[method];
+      data.size_unit=el(unitId)?.value||'TB';
+      if(method==='dynamic')data.transfer_strategy=el('dynamic-transfer-release-policy').value;
+      if(method==='import-pipeline')data.transfer_release_policy=el('import-pipeline-transfer-release-policy').value;
+      options={...options,body:JSON.stringify(data)};
+    }
+    const result=await originalApi(path,options);
+    if(create&&sameSource()&&match[1]===context) {
+      el('wave-creation-card').classList.add('hidden');
+      void loadWaveConfigurations();
+      if(result.status==='QUEUED')say(`Pipeline #${result.pipeline_run_id} cadastrado na fila da source.`);
+    }
+    return result;
+  };
+  sync();
+})();

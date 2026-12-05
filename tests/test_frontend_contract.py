@@ -1097,17 +1097,17 @@ def test_wave_release_policy_and_report_operational_summary_are_visible():
     assert 'id="automatic-transfer-release-policy"' in page
     assert 'id="prefix-transfer-release-policy"' in page
     assert 'id="dynamic-transfer-release-policy"' in page
-    assert 'A criação dinâmica sempre libera objetos assim que ficam disponíveis.' in page
+    assert 'id="import-pipeline-transfer-release-policy"' in page
     assert "/transfer-strategy" not in page
     assert "Resumo operacional" in page
     assert "Média entre disponibilizações" in page
 
 
-def test_dynamic_pipeline_exposes_its_fixed_immediate_release_and_source_priority():
+def test_dynamic_pipeline_exposes_selectable_release_and_source_priority():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert '<option value="dynamic">Pipeline contínuo</option>' in page
     assert 'id="dynamic-transfer-release-policy"' in page
-    assert 'value="Assim que disponível" readonly' in page
+    assert '<select id="dynamic-transfer-release-policy"><option value="AS_OBJECTS_AVAILABLE">' in page
     assert 'id="source-business-priority"' in page
     assert '<option value="999">Sem preferência</option>' in page
     assert '<option value="1">#1</option>' in page
@@ -1259,10 +1259,11 @@ def test_wave_secondary_actions_are_grouped_in_an_icon_menu():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert '<th class="wave-actions-heading" aria-label="Ações"></th>' in page
     assert "const visible=[pause,resume,reprocess].filter(Boolean)" in page
-    assert "menuItems=[cost,report,manifest,audit,remove,queue].filter(Boolean)" in page
+    assert "menuItems=[cost,report,copyRetry,manifest,audit,remove,queue].filter(Boolean)" in page
     assert "details.className='wave-more'" in page
     assert "trigger.setAttribute('aria-label','Mais ações da wave')" in page
-    assert "item.title=`${name} — ${item.disabled?item.dataset.waveDisabledReason:descriptions.get(item)}`" in page
+    assert "item.title=`${name} — ${item.disabled?item.dataset.waveDisabledReason:item===copyRetry?" in page
+    assert "Selecionar e desbloquear somente cópias com falha, sem novo restore." in page
 
 
 def test_restore_queue_state_help_lists_all_operational_states_with_colored_tags():
@@ -2031,7 +2032,8 @@ def test_cost_symbols_show_hover_summary_and_keep_clickable_detail():
 def test_wave_creation_uses_one_shared_action_for_every_method():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert 'id="wave-create-submit"' in page
-    assert 'onclick="submitSelectedWaveMethod()" disabled>Criar onda</button>' in page
+    assert 'onclick="submitSelectedWaveMethod()" disabled>Salvar nova configuração</button>' in page
+    assert 'onclick="openWaveConfigurations()" disabled>Configurar onda</button>' in page
     assert 'id="wave-creation-empty"' in page
     assert "function syncSourceDependentControls" in page
     assert "queueAll.disabled=true" in page
@@ -2065,14 +2067,14 @@ def test_global_operational_ticker_uses_lightweight_alert_endpoint():
     assert "api('/api/observability')" not in handler
 
 
-def test_wave_creation_reports_validation_and_continuous_lane_lock_to_operator():
+def test_wave_configuration_keeps_validation_and_allows_multiple_continuous_runs():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert "function continuousWaveCreationLocked(source)" in page
-    assert "source.pipeline_wave_creation_locked" in page
-    assert "if(continuousWaveCreationLocked(source))return say(" in page
+    script = (ROOT / "app/static/wave-configurations.js").read_text(encoding="utf-8")
+    assert "source?.pipeline_wave_creation_locked" in script
+    assert "['dynamic','import-pipeline'].includes(option.value)" in script
     assert "if(!form.reportValidity())return say(" in page
-    assert "submit.setAttribute('aria-disabled','true')" in page
-    assert "submit.disabled=false" in page
+    assert "if(source.pipeline_wave_creation_locked&&!['dynamic','import-pipeline'].includes(method))" in page
+    assert 'Execute um re-discovery que encontre novos objetos antes de criar outras ondas.' not in page
 
 
 def test_dynamic_wave_creation_acknowledges_request_without_blocking_wave_list():

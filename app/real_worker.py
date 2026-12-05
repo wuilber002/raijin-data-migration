@@ -38,6 +38,7 @@ from app.aws_call_audit import audited_session, redact_aws_message
 from app import maintenance
 from app import copy_retry
 from app import aws_auth_blocker
+from app import wave_configurations
 from sqlalchemy import and_, case, delete, func, or_, select, update
 
 from app.duration_format import format_duration
@@ -5053,7 +5054,9 @@ def run_once(role: str = WORKER_ROLE) -> None:
                 DynamicPipelineRun.scheduled_restores.is_(True),
                 DynamicPipelineRun.status.not_in(["COMPLETED", "HISTORICAL", "NEEDS_ATTENTION"]),
                 or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
-            ))):
+            ).order_by(DynamicPipelineRun.source_id, DynamicPipelineRun.id))):
+                if not wave_configurations.admit_run(session, run):
+                    continue
                 if import_pipeline_run(run):
                     if materialize_dynamic_pipeline_horizon(session, settings, run):
                         session.commit()

@@ -1955,7 +1955,7 @@ def test_compact_source_selector_batches_related_reads():
     assert len(statements) < 20
 
 
-def test_source_selector_wave_creation_lock_matches_pipeline_generation_and_status():
+def test_source_selector_ad_hoc_lock_respects_active_pipeline_even_after_rediscovery():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
     with sessionmaker(bind=engine)() as session:
@@ -1978,7 +1978,7 @@ def test_source_selector_wave_creation_lock_matches_pipeline_generation_and_stat
         run.status = "NEEDS_ATTENTION"
         source.discovery_generation = 2
         session.commit()
-        assert list_sources(session, compact=True)[0]["pipeline_wave_creation_locked"] is False
+        assert list_sources(session, compact=True)[0]["pipeline_wave_creation_locked"] is True
 
 
 def test_completed_empty_inventory_is_done_but_zero_byte_objects_remain_discovered():
@@ -5660,7 +5660,7 @@ def test_wave_heads_do_not_scan_object_inventory():
         finally:
             event.remove(engine, "before_cursor_execute", capture)
         assert heads == [{"id": wave.id, "name": "first", "status": "TRANSFER_DRAINING",
-                          "restore_tier": "BULK", "restore_days": 3}]
+                          "restore_tier": "BULK", "restore_days": 3, "creation_configuration_id": None}]
         assert not any("objects" in statement or "transfer_queue_items" in statement
                        for statement in statements)
 
