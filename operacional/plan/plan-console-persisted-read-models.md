@@ -7334,3 +7334,25 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   protocolo futuro e orçamento compartilhado; marker não vaza entre unidades
   na mesma transação. Manifesto99/compilação/diff/hashes main21 conferidos;
   XMLs preservados e nenhum teste vivo. Não fechar F4/F5 nem ativar em VM.
+
+### Continuação F4 — administração de quotas/admissão por CLI
+
+- Implementados `console-export-admin.py status/configure/enable/disable` e
+  serviço administrativo local. Status read-only; confirmação explícita para
+  mudanças, CAS opcional de revisão, valores exatos com sufixos binários.
+  Primeira configuração disabled, sem schema/storage/job/cloud/backfill.
+- Escritas entram na barreira de manutenção e respeitam ordem Root/configuração/
+  recursos com timeouts. Não ativar flags públicas ou fazer reset de contadores.
+  Disable funciona sem mount/chave, mantém binding/inputs/quota; também pausa
+  processamento/retirada até reativação. Protocolos futuros não são adotados.
+- Enable exige prontidão de Root/storage/guardas/share mínimo. Status não anuncia
+  admissão durante manutenção. Reserva interna menor que frame é erro isolado
+  de job, não ValueError derrubando o consolidador.
+- Runbook contém comandos para a futura janela; não foram executados em VM.
+  Limitação explícita: não há rotação/rebind por esta CLI. Schema99 inalterado.
+  Testes CLI finais20 aprovados/1 skip/19,12s (lock PG real). Integração de
+  runtime/API/storage138 casos:136 aprovados/2 skips/252,70s. Substituindo os16
+  casos CLI iniciais pelos21 finais:143 casos distintos,140 aprovados/3 skips,
+  sem falha/erro. Cobertura composta, não execução única/global nem aceite F5.
+  Skips SQLite de locks/quota exercitados no PostgreSQL. XMLs preservados;
+  nenhum teste vivo. Sem fechar F4/F5, atualizar main/VM ou iniciar automação.

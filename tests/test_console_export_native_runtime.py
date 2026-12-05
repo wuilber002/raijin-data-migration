@@ -243,3 +243,17 @@ def test_cow_and_producer_share_one_outer_transaction_byte_allowance(worker):
         assert runtime.guarded_advance(connection,current,jobs.now(),100,deadline=budget.deadline)==0
         assert runtime._bytes_used(connection)==old_inputs.MAX_UNIT_BYTES
     assert row(worker)==before
+
+
+def test_tiny_input_reservation_fails_only_export_not_root(worker):
+    with worker.engine.begin() as connection:
+        resources.served(connection,worker.identity,next_at=jobs.now()+timedelta(days=1))
+        tiny=resources.request(connection,binding=worker.config.binding,owner=7,kind='source-report',scope=11,
+            request_key=uuid4().hex,byte_limit=4*1024**2,input_limit=frozen.FRAME_BYTES-1,retention_seconds=3600)
+    worker.identity=tiny['job_id']
+    assert tick(worker)==1
+    assert row(worker)['state']=='FAILED'
+    assert row(worker)['error_code']=='EXPORT_INPUT_RESERVATION_EXCEEDED'
+    with worker.engine.connect() as connection:
+        assert rm.state(connection)['state']=='SHADOW'
+        assert frozen._frame(connection,worker.identity) is None

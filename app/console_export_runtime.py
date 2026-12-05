@@ -272,6 +272,8 @@ def _prepare_native(connection, current, row, lease, allocation, budget, frame):
             (row['tenant_id'], row['scope_id'], allocation['input_bytes'])):
         raise jobs.Unavailable('EXPORT_INPUT_OWNER_MISMATCH')
     if frame is None:
+        if allocation['input_bytes']<native_inputs.FRAME_BYTES:
+            raise jobs.Unavailable('EXPORT_INPUT_RESERVATION_EXCEEDED')
         if connection.info.get('console_export_capture_boundary') is not connection.get_transaction():
             raise inputs.Deferred('EXPORT_REPORT_BOUNDARY_PENDING')
         from app import console_read_models as rm

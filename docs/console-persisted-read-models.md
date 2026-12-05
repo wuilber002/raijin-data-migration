@@ -8879,3 +8879,60 @@ Fechamentos focados observados, ainda sem somar casos repetidos:
   em `.worktrees/test-env/`; nenhum processo de teste permaneceu vivo. A única
   informação não rastreada prévia (`.worktrees/`) foi preservada. Sem VM/cloud,
   promoção main ou automação executiva nesta etapa.
+
+### Administração explícita das exportações por CLI
+
+`scripts/console-export-admin.py` administra somente recursos já instalados.
+Executar no ambiente do controller com DATABASE_URL, senha e paths de exportação
+já configurados; não chamar antes da janela/aceite do rollout. Não cria schema,
+storage/chave, job, conexão cloud, flag pública ou backfill. Continua necessário
+preparar o storage e seu mount opt-in pelo procedimento anterior.
+
+Exemplos para a janela autorizada, NÃO executados em VM por este desenvolvimento:
+
+```sh
+sudo podman exec raijin-raikou-shin env PYTHONPATH=/app python3 scripts/console-export-admin.py status
+sudo podman exec raijin-raikou-shin env PYTHONPATH=/app python3 scripts/console-export-admin.py configure --confirm --expected-revision 0 --global-jobs 16 --owner-jobs 4 --global-output-bytes 16GiB --owner-output-bytes 8GiB --global-input-bytes 4GiB --owner-input-bytes 1GiB --min-free-bytes 1GiB
+sudo podman exec raijin-raikou-shin env PYTHONPATH=/app python3 scripts/console-export-admin.py status
+# Usar a revisão corrente retornada acima; 1 é apenas exemplo de primeira configuração.
+sudo podman exec raijin-raikou-shin env PYTHONPATH=/app python3 scripts/console-export-admin.py enable --confirm --expected-revision 1
+sudo podman exec raijin-raikou-shin env PYTHONPATH=/app python3 scripts/console-export-admin.py disable --confirm
+```
+
+- `status` é somente leitura e não registra operação de manutenção. Mostra
+  policy/counters O(1), revisão, Root, guardas, binding e prontidão do storage;
+  não varre jobs/inventário nem imprime chave/URL do banco. Manutenção ativa,
+  ausência de evidência ou share insuficiente não são anunciadas como admissão.
+- Primeira `configure` deixa disabled. Alteração de policy existente preserva
+  enabled, tenant, binding e contadores. `enable` é explícito e exige Root
+  SHADOW completo, schema atual, storage/guardas válidos e share de input que
+  comporte o frame. Não promove painéis nem inicia jobs.
+- Quantidades aceitam inteiros exatos, com B/KiB/MiB/GiB/TiB nos campos bytes;
+  não aceitar frações/float. Contagens/prazos são inteiros. `--expected-revision`
+  é CAS opcional: se houver trabalho concorrente, buscar a revisão de novo.
+- Escritas exigem `--confirm`, barreira de manutenção e ordem Root -> lock de
+  configuração -> singleton de recursos; timeouts SQL/lock também cobrem a
+  admissão/fechamento da barreira. Status não inicializa recursos; help e
+  argumentos inválidos são tratados antes de carregar o engine.
+- `disable` pausa admissão/processamento dos exports; não cancela jobs nem
+  devolve quota. Funciona com mount/chave indisponível, preservando o binding.
+  Inputs COW existentes continuam seguros/limitados; retomar exige corrigir
+  storage e habilitar novamente. Limpeza também permanece pausada enquanto
+  recursos estiverem desabilitados, não é uma forma de liberar espaço.
+- Não há rotação/rebinding/reset de contadores por esta CLI. Binding divergente,
+  guards inválidas e protocolos futuros exigem intervenção própria, sem
+  sobrescrever materiais ou adotar dados. Policy menor que uso corrente não
+  apaga o excedente: novos pedidos continuam sujeitos à quota real.
+
+Uma reserva de input inválida menor que o frame agora falha somente o job,
+sem ValueError escapar e suspender o Root. A CLI impede habilitar esse share;
+o runtime permanece defensivo para configurações diretas/antigas.
+Evidência CLI final:20 aprovados/1 skip/19,12s, incluindo contenção Root real
+no PostgreSQL, protocolo futuro, ajuda sem engine, manutenção, confirmação e
+preservação de quota. Integração runtime/API/storage:138 casos,136 aprovados e
+2 skips/252,70s. Substituindo os16 casos CLI dessa integração pela revisão
+final21, cobertura COMPOSTA de143 casos distintos:140 aprovados/3 skips, sem
+falha/erro. Não é execução única/global nem aceite F5. Skips: contenção Root
+e dois testes de locking/quota só exercitados de verdade no PostgreSQL.
+XMLs `prm-export-admin-runtime-integration.xml` e
+`prm-export-admin-readiness-final.xml` preservados em `.worktrees/test-env/`.
