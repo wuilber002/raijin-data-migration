@@ -7864,3 +7864,42 @@ produtor; diagnóstico de20 sources faz um IN limitado nas suas flags, com
 CLI de inscrição/comparação/promoção:48 aprovados/3,15s,
 `prm-series-comparison-rollout-cli.xml`. Grupos parciais anteriores não são
 somados. Integração Root atual e regressões amplas continuam sendo gates próprios.
+
+Rodada integrada final encerrada: `prm-series-native-http-root-final.xml`,
+1 aprovado/1 desmarcado/1058,69s, PostgreSQL real. Cobre todas337 resoluções,
+fence original sem stub, promoção, leitura HTTP disponível, WRITE original
+invalidando a prova antes de apply, STALE com série antiga preservada, ausência
+de tarefas novas e despromoção. Não é benchmark nem aceite F5. A regressão ampla
+parou com192 aprovações/1 skip/2 falhas; a fixture de upgrade manual de limpeza
+precisava chamar a nova tradução GC41→42. Corrigida sem relaxar a guarda;
+`prm-series-gc42-legacy-chain.xml`,5 aprovados/16,42s. O restante dos grupos
+interrompidos permanece separado, sem alegação de suíte ampla integral verde.
+
+### Encoder limitado para futuros jobs de exportação grande
+
+`console_export_csv` codifica uma linha já congelada em unidades deterministas:
+no máximo2048 caracteres lidos por passo,8192 bytes UTF-8 emitidos e64 campos
+por linha. O checkpoint contém apenas comprimentos, ordinal, offset e fase;
+texto do campo não fica em memória/controle por inteiro. O chamador precisa
+verificar ownership/coerência/imutabilidade de cada parte e confirmar saída e
+cursor atomicamente. Codec não é prova de snapshot nem produtor de inventário.
+
+QUOTE_ALL conserva os valores CSV e a ordem, incluindo aspas, quebras de linha,
+Unicode e inteiros. Campo vazio mantém a representação CSV de NULL; não há
+conversão em texto "None" nem escape de fórmulas alterando o conteúdo. NUL e
+Unicode inválido falham explicitamente. Os downloads/serializers atuais não
+foram alterados; o CSV executivo público continua no contrato anterior.
+
+Evidência: `prm-export-csv-codec-current.xml`,52 aprovados/16,01s. Referências
+stdlib independentes comparam bytes e células, textos maiores que128KiB,
+limites de partes, rollback/retry e retomada de controles JSON. Permanecem por
+implementar os jobs/artefatos, captura coerente, publicação/limpeza e integração
+HTTP/UX das grandes exportações. Não existe cron/PAR ou automação executiva
+nesta etapa, e nenhum endpoint passou a afirmar que já dispõe de um artefato.
+
+Preservação do leitor ao reconstruir: `prm-series-http-root-rebuild.xml`,
+2 aprovados/214,09s, SQLite/PG. O teste semeia uma flag preexistente apenas para
+exercitar sua preservação (a admissão nativa é validada no teste integrado
+separado), reconstrói uma matriz histórica parcial/pausada, testa rollback do
+cutover, repete a troca e lê os mesmos pontos por HTTP no novo namespace.
+Assinatura e geração mudam, dados/frescor STALE e flag permanecem coerentes.

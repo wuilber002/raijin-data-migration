@@ -6844,3 +6844,61 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   fictícios. Não autoriza transferência ou acesso à AWS para esses testes.
   Nenhuma intervenção nessa VM foi feita nesta rodada; promoção da feature
   em main e aceite F5 permanecem separados dessa autorização de laboratório.
+
+### Continuação F4 — integração HTTP/Root encerrada e início dos artefatos CSV
+
+- Checkpoint `dc6cc66` salvo apenas na feature. Integração final PostgreSQL real:
+  1 aprovado/1 desmarcado/1058,69s, `prm-series-native-http-root-final.xml`.
+  Captura/closure original reais, produtor337 resoluções, comparação inteira,
+  promoção pelo gate, HTTP disponível, probe READ ONLY sem originais crescentes,
+  mutação nativa antes de apply fechando a prova e indicando STALE no HTTP,
+  preservação dos pontos, ausência de novas tarefas e despromoção. Não usa o
+  stub operacional da fixture matemática. Tempo concorrente não é baseline F5.
+- A suíte ampla inicial terminou com192 aprovados/1 skip/2 falhas em1450,19s,
+  `prm-series-http-driver-migrations-regression.xml`; não foi uma aprovação
+  integral. As duas falhas são o mesmo ensaio de limpeza nas variantes
+  SQLite/PG: a fixture simulava manualmente upgrades somente até GC41, sem
+  chamar a migração41→42 nova, e a guarda recusou corretamente o contrato.
+  Acrescentada a chamada da migração na fixture, sem relaxar a guarda nem
+  modificar hashes históricos. Complemento direcionado:5 aprovados/
+  159 desmarcados/16,42s, `prm-series-gc42-legacy-chain.xml`, incluindo paginação
+  efetiva das provas e preservação da política histórica. Grupos de migrações,
+  publicação de conclusão e matemática da série que não haviam sido executados
+  por causa da parada estão sendo verificados separadamente.
+- Iniciado o encoder de linhas para as exportações grandes previstas em F4,
+  `console_export_csv`. Não é o exportador executivo agendado: nenhum cron/PAR,
+  modal Automation, job, reader ou startup foi ativado. O codec só aceita
+  fragmentos de campos já congelados/verificados pelo futuro produtor do job;
+  por si só não captura nem certifica snapshot/coerência de dados vivos.
+- Cada passo lê até2048 caracteres de um único campo e produz no máximo8192
+  bytes UTF-8. Cursor pequeno serializável, até64 colunas, repetição determinista
+  após rollback. Usa QUOTE_ALL, preservando conteúdo, ordem, inteiros, aspas,
+  quebras de linha e Unicode; vazio representa o NULL do contrato CSV. NUL e
+  Unicode inválido são recusados, nunca descartados/substituídos. Não modifica
+  os serializers públicos atuais, inclusive o CSV executivo existente.
+- Codec final:52 aprovados/16,01s, `prm-export-csv-codec-current.xml`, comparado
+  byte a byte com csv.writer QUOTE_ALL e por csv.reader com limite de campo de
+  teste ampliado. Inclui limites entre partes, textos maiores que128KiB,
+  retomada JSON, retry antes de commit, controles futuros e fragmentos inválidos.
+  A primeira rodada detectou limitações do oráculo padrão com NUL e campos
+  maiores que131072 caracteres; o código recusa NUL explicitamente e o teste
+  configura/restaura somente o limite do leitor de referência.
+- Próximos gates continuam obrigatórios: reconstrução real preservando a flag
+  HTTP já existente e as assinaturas/frescor, modelos/jobs de exportação com
+  ponto coerente, artefatos/retomada/cancelamento/retenção e UX; restantes
+  consumidores, reconciliação main20/21, escala e F5. Não apresentar o codec
+  como solução para uma exportação ainda feita em StringIO dentro do GET.
+- Gate de reconstrução pública encerrado:2 aprovados/214,09s, SQLite/PG,
+  `prm-series-http-root-rebuild.xml`. A fixture introduz flag preexistente
+  explicitamente (não substitui a admissão nativa, comprovada no teste anterior),
+  interrompe o produtor após uma matriz parcial, reconstrói pelo Root, prova
+  igualdade scoped, injeta falha na troca, verifica rollback, promove novamente
+  e lê o mesmo gráfico histórico pela API no novo namespace, com nova assinatura
+  e STALE preservado. Nenhum reader foi promovido em ambiente externo.
+- Primeiro levantamento remoto autorizado, somente leitura, em05/12:
+  homologação na revisão69dc6a2/schema21; plataforma e sete containers ativos;
+  `/login` HTTPS local respondeu200; projeto presente, nenhuma source/wave.
+  SQL em transação READ ONLY com statement_timeout de1500ms; sem leitura de
+  credenciais, criação de usuário, mudança de serviço, deploy ou chamada cloud.
+  Esse levantamento não é homologação do código da feature91, nem autorização
+  implícita para pular a reconciliação de histórico21→feature ou o gate F5.

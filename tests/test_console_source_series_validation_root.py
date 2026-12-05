@@ -1,8 +1,10 @@
 """Actual Root rebuild/cutover preserves paused historical throughput parents."""
 import pytest
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
-from app import console_read_models as rm,console_source_series_driver as driver,console_source_series_publication as publication
+from app import main,console_read_models as rm,console_source_series_driver as driver,console_source_series_publication as publication
+from app import console_source_series_reader as reader
 from app import console_source_series_validation as comparison,console_generation_rebuild as rebuild
 from app import console_generation_cutover as cutover,console_generation_cleanup as cleanup
 from test_console_completion_geometry import report_model,cost_model,pricing_postgres,prepared_geometry,root
@@ -18,6 +20,14 @@ def test_real_root_validates_partial_paused_matrix_and_switches_only_after_atomi
         if state['resolution']>=26:break
     else:pytest.fail('Root did not publish the initial partial matrix')
     driver.configure(report_model,1,enable=False)
+    # This fixture seeds an already-existing flag to test preservation, not
+    # native promotion. The full ORIGINAL admission has its own real Root test.
+    with root(report_model) as (connection,current):
+        rm._upsert(connection,rm.routes,dict(tenant_id=rm.route_owner(current),route=reader.FAMILY,scope_id=1,
+            enabled=True,verified_version=current['version'],verified_at=rm.now()),('tenant_id','route','scope_id'),
+            ('enabled','verified_version','verified_at'))
+    with Session(report_model) as session:opened=main.source_throughput_samples(1,buckets=24,session=session)
+    assert opened['read_model']['availability']=='STALE'
     with report_model.connect() as connection:
         original=rm.state(connection)
         before={row.resolution:row for row in connection.execute(select(driver.parents))}
@@ -64,3 +74,9 @@ def test_real_root_validates_partial_paused_matrix_and_switches_only_after_atomi
             body,signed=publication.read_parent(connection,current,1,resolution)
             assert body['source_id']==1 and signed['signature_protocol']==publication.VERSION
             assert signed['published_version']<=current['version'] and signed['signature']!=before[resolution].signature
+        assert rm.route_enabled(connection,reader.FAMILY,1,fallback_global=False)
+    with Session(report_model) as session:carried_read=main.source_throughput_samples(1,buckets=24,session=session)
+    assert carried_read['points']==opened['points']
+    assert carried_read['read_model']['availability']=='STALE'
+    assert carried_read['read_model']['generation']!=opened['read_model']['generation']
+    assert carried_read[reader.FIELD]['generation']!=opened[reader.FIELD]['generation']
