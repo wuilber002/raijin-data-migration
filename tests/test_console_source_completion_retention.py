@@ -57,6 +57,8 @@ def db(request, monkeypatch):
         driver.metadata.create_all(connection)
         driver.watch.metadata.create_all(connection)
         retention.metadata.create_all(connection)
+        from app import console_source_completion_replay as replay
+        replay.metadata.create_all(connection)
         for index in range(len(retention.TABLE_NAMES)):
             table = retention._table(index)
             table.create(connection, checkfirst=True)

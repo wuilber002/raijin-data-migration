@@ -20,6 +20,11 @@ from app import console_source_completion_builds as builds
 VERSION = 1
 GRACE_SECONDS = 3600
 MAX_CURSOR = 2048
+
+
+class ReplayInputHeld(ValueError):
+    """A temporary durable pin, not corrupt metadata or an operator fault."""
+
 # Static order is a persisted protocol. Keep identity headers until children
 # are gone. LIVE reverse links, singleton heads and canonical text are excluded.
 TABLE_NAMES_V1 = (
@@ -154,6 +159,9 @@ def _protected(connection, current, row):
     from app import console_read_models as rm
     from app import console_source_completion_driver as driver
     generation = row['generation']
+    from app import console_source_completion_replay as replay
+    if replay.protects(connection,current,generation):
+        raise ReplayInputHeld('Replay histórico ainda protege os insumos originais.')
     for table, protocol in ((builds.frames.heads, builds.frames.VERSION),
             (builds.contexts.heads, builds.contexts.VERSION)):
         head = connection.execute(select(table).where(table.c.tenant_id == current['tenant_id'])).mappings().first()
@@ -277,6 +285,11 @@ def advance(connection, current, *, limit=100):
                     table_index=index, cursor_json=rm.dumps(cursor), last_served=current['version']+1,
                     failures=0, error_code=None))
             return max(1, count)
+    except ReplayInputHeld:
+        connection.execute(update(retired).where(*_key(current,row['generation'])).values(
+            state='WORKING',not_before=rm.now()+timedelta(seconds=30),last_served=current['version']+1,
+            error_code='REPLAY_INPUT_PINNED'))
+        return 1
     except (rm.ProjectionUnavailable, ValueError, KeyError, TypeError, OverflowError, RecursionError, OperationalError) as error:
         if isinstance(error, OperationalError) and error.connection_invalidated: raise
         budget = connection.info.get('console_projection_budget')

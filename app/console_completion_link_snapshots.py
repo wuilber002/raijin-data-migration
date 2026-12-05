@@ -124,11 +124,15 @@ def authorize(connection,current,generation,parents):
     header=connection.execute(select(builds.jobs.c.protocol,builds.jobs.c.root_generation,builds.jobs.c.source_id,
         builds.jobs.c.state,builds.jobs.c.phase).where(*builds._key(builds.jobs,current,generation))).first()
     point=builds.contexts._get(connection,current,generation)
-    if header!=(builds.JOB_VERSION,current['generation'],point['source_id'],'DONE','COMPLETION_DOCUMENT'):
+    rebuilding=False
+    if header==(builds.JOB_VERSION,current['generation'],point['source_id'],'BUILDING','QUEUE_LINKS'):
+        from app import console_source_completion_replay as replay
+        rebuilding=replay.owned(connection,current,generation)
+    if not rebuilding and header!=(builds.JOB_VERSION,current['generation'],point['source_id'],'DONE','COMPLETION_DOCUMENT'):
         raise rm.ProjectionUnavailable('Leitura selada exige ponto de source concluído.')
     found=list(connection.execute(select(builds.queues.c.queue_id,builds.queues.c.protocol,builds.queues.c.links_done)
         .where(*builds._key(builds.queues,current,generation),builds.queues.c.queue_id.in_(parents))))
-    if len(found)!=len(parents) or any(item[1:]!=(builds.VERSION,True) for item in found):
+    if len(found)!=len(parents) or any(item[1]!=builds.VERSION or not rebuilding and item[2] is not True for item in found):
         raise rm.ProjectionUnavailable('Fila fora da cobertura congelada concluída; nenhum zero inferido.')
     # A derived completion flag alone cannot expand the immutable input scope.
     # These are bounded exact-PK reads, never sealed lookup() with LIVE fallback.

@@ -166,6 +166,9 @@ def _get(connection, current, generation):
                 raise ValueError('Source completion parent checkpoint lost its receipt')
         phase = PHASES.index(job['phase'])
         expected_context = ({'CAPTURING', 'SEALED'} if phase >= PHASES.index('SERIES_INPUTS') else {'CAPTURING'})
+        if context['state']=='SEALED' and phase<PHASES.index('SERIES_INPUTS') and job['state']=='BUILDING':
+            from app import console_source_completion_replay as replay
+            if replay.owned(connection,current,generation):expected_context={'SEALED'}
         if (context['state'] not in (expected_context if job['state'] in {'BUILDING', 'DONE'} else {'ABORTED'})
                 or job['state'] == 'DONE' and (job['phase'] != 'COMPLETION_DOCUMENT' or context['state'] != 'SEALED')
                 or job['state'] in {'BUILDING', 'DONE'} and context['frame']['state'] == 'ABORTED'
@@ -453,7 +456,8 @@ def _idle(connection, current, job):
         # All foreign dependency closures are complete now. Heavy numeric
         # materialization only reads frozen rows and must not pin the single
         # before-image capture slot while another source needs to freeze.
-        contexts.close(connection, current, job['generation'])
+        if job['context']['state']=='CAPTURING':
+            contexts.close(connection, current, job['generation'])
         _save(connection, current, job, job['summary'], phase='SERIES_INPUTS')
         return 1
     if gap['protocol'] != VERSION: raise rm.ProjectionUnavailable('Lacuna incompatível; dados preservados.')

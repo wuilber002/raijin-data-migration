@@ -306,6 +306,8 @@ def install(connection, *, entities=None):
     console_completion_queue_links.metadata.create_all(connection)
     from app import console_completion_link_snapshots
     console_completion_link_snapshots.metadata.create_all(connection)
+    from app import console_source_completion_replay
+    console_source_completion_replay.metadata.create_all(connection)
     from app import console_source_series
     console_source_series.metadata.create_all(connection)
     from app import console_source_completion_curve

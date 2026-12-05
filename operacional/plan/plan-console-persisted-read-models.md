@@ -6254,3 +6254,54 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   com testes concorrentes são evidência funcional, não baseline de produção.
   Sintaxe/manifesto/diff válidos. Nenhuma suíte ficou ativa; plano e F5 seguem
   abertos, sem promoção da feature nem operações de VM/cloud.
+
+### Continuação F4 — núcleo de replay histórico no namespace candidato
+
+- Novo produtor privado copia somente insumos selados (temporais/contextos/
+  vínculos), em seek de PK e unidades Root atômicas com cursor. Não copia os
+  totais/curvas/séries/documentos antigos. Envelope de texto no SQL e lote de
+  até2MiB, preservando o prazo compartilhado; campos desconhecidos não viram zero.
+- Exige documento original íntegro e manifesto reverso denso, recalcula esse
+  manifesto na candidata e refaz os folds existentes desde zero. Contexto selado
+  só ganha esse caminho com recibo de replay exato; não usa ledger nem índice
+  atual de membros. Compara folds completos, DTO e série, não só campos visíveis.
+- Mantém amostragem original e cria versão de endereço na candidata; escalar
+  histórico de eventos de recuperação é explicitamente vinculado ao original.
+  Alterar source atual para DISCOVERING e retirar segmentos LIVE não altera o
+  ponto reconstruído. Insumo congelado modificado gera MISMATCH, não total copiado.
+- Pin preserva o original durante o replay; índice parcial busca existência
+  entre tentativas liberadas. Retenção espera30s sem gastar falhas e retoma sem
+  intervenção após liberação. Protocolos futuros continuam protegidos. Migração83
+  e GC35 são expand-only/inativos, sem jobs ou flags; história anterior preservada.
+- NÃO encerra o gate de geração: ainda integrar scheduler/pareamento, cercar
+  pai público/política atuais, invalidar pares obsoletos com limpeza por ponto e
+  publicar o pai candidato mantendo último completo/parcial separados. O núcleo
+  só libera pin no cancelamento; coleta de namespace não substitui essa futura
+  limpeza fina. Não iniciar CSV nem promover main/VM por este checkpoint.
+- Núcleo/migração final com2s por unidade e lotes de1:15 aprovados/1 skip/
+  95,38s, handle85752 terminal, prm-source-replay-two-second-final.xml. SQLite
+  e PG; skip é plano natural PG na variante SQLite. MATCH após rediscovery e
+  retirada LIVE, MISMATCH por insumo alterado, rollback após escrita/deadline,
+  retomada por reconexão, protocolo futuro preservado, pin/backoff/liberação.
+  Busca usa naturalmente índice parcial entre10mil tentativas liberadas.
+- Contextos/retenção/replay e lifecycle:103 aprovados/2 skips/174,07s,
+  handle32707 terminal, prm-source-replay-core-current.xml, SQLite/PG. Skips
+  são planos exclusivamente PG na variante SQLite. Regressores de migração,
+  GC e cutover SQLite:167 aprovados/2 skips/181,60s,139 desmarcados,
+  handle25840 terminal, prm-source-replay-migrations-gc-sqlite.xml. Os skips
+  dependem de PG/URL nessa execução, não são aprovação PG. Sem somar casos
+  sobrepostos às execuções iniciais (63 aprovados/2 skips na primeira PG).
+- Primeira execução encontrou close() repetido sobre contexto já selado:
+  replay agora conserva esse selo, enquanto a captura comum continua fechando
+  normalmente. Outra regressão detectou mudança da mensagem esperada para
+  leitura selada sem autorização; foi preservado o contrato «em captura» e
+  ausência de replay retorna falso, não outro tipo de erro. Nenhuma exigência
+  de isolamento ou rollback foi retirada. XMLs locais preservados em
+  .worktrees/test-env. Compatibilidade final dos vínculos/documentos e Root
+  comum:89 aprovados/1 skip/513,37s, handle84752 terminal,
+  prm-source-replay-producer-readers-root-current.xml, SQLite/PG, zero falhas/
+  erros. Inclui requisição privada existente, preservação de último completo
+  durante rediscovery, parcial separado e retorno a CURRENT. Skip é plano
+  natural exclusivamente PG na variante SQLite. Todos os handles desta etapa
+  estão terminais; sintaxe/diff/manifesto válidos. Durações concorrentes não
+  são aceite de performance. Main/VM/cloud e flags de produção não alteradas.

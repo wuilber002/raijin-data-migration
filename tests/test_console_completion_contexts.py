@@ -49,6 +49,8 @@ def mutate(connection, current, kind, identity, value):
 def context_model(frame_model):
     with root(frame_model) as (connection, current):
         contexts.metadata.create_all(connection)
+        from app import console_source_completion_replay as replay
+        replay.metadata.create_all(connection)
         rm.source_completion_driver.watch.metadata.create_all(connection)
         membership.metadata.create_all(connection)
         queue_links.metadata.create_all(connection)

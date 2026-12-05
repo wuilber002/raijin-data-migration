@@ -247,6 +247,11 @@ TAIL_V34, CANONICAL_PROTECTED_V34 = TAIL_V33, CANONICAL_PROTECTED_V33
 V34_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version':34,'tables':NAMESPACE_TABLES_V34,
     'tail':TAIL_V34,'protected':sorted(CANONICAL_PROTECTED_V34)},sort_keys=True).encode()).hexdigest()
 TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V34, TAIL_V34, CANONICAL_PROTECTED_V34, V34_TABLE_CONTRACT
+NAMESPACE_TABLES_V35=NAMESPACE_TABLES_V34+('console_source_completion_replays',)
+TAIL_V35,CANONICAL_PROTECTED_V35=TAIL_V34,CANONICAL_PROTECTED_V34
+V35_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':35,'tables':NAMESPACE_TABLES_V35,
+    'tail':TAIL_V35,'protected':sorted(CANONICAL_PROTECTED_V35)},sort_keys=True).encode()).hexdigest()
+TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V35,TAIL_V35,CANONICAL_PROTECTED_V35,V35_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -286,6 +291,7 @@ def _table(name):
     from app import console_source_completion_builds
     from app import console_completion_queue_links
     from app import console_completion_link_snapshots
+    from app import console_source_completion_replay
     from app import console_source_series
     from app import console_source_completion_curve
     from app import console_completion_events
@@ -304,7 +310,7 @@ def _table(name):
                   console_source_series.metadata, console_source_completion_curve.metadata, console_completion_events.metadata,
                   console_source_completion_document.metadata,rm.source_completion_driver.metadata,
                   rm.source_completion_driver.retention.metadata,rm.source_completion_driver.watch.metadata,
-                  console_completion_link_snapshots.metadata):
+                  console_completion_link_snapshots.metadata,console_source_completion_replay.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -726,6 +732,18 @@ def migrate_v33_checkpoints(connection):
         .values(table_contract=V34_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+1),
                 else_=checkpoints.c.table_index)))
+
+
+def migrate_v34_checkpoints(connection):
+    """Append replay receipts without changing any existing raw-tail cursor."""
+    context.require_active()
+    count=len(NAMESPACE_TABLES_V34)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract==V34_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING','WORKING')),checkpoints.c.table_index>=0,
+        checkpoints.c.table_index<count+len(TAIL_V34),
+        (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
+        .values(table_contract=V35_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+1),else_=checkpoints.c.table_index)))
 
 
 def _safe(active, job, row):

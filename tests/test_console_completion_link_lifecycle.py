@@ -15,7 +15,7 @@ def test_v82_installs_empty_manifest_without_reinterpreting_legacy_points_or_cre
     assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     with engine.begin() as connection:
         snapshots.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=82'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=82'))
         history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         before={table.name:list(connection.execute(select(table))) for table in (rm.control,rm.routes,rm.changes)}
         marker=dict(tenant_id='legacy',generation='b'*32,segment_id=0,protocol=links.VERSION,present=False,valid=True,
@@ -40,7 +40,7 @@ def test_v82_installs_empty_manifest_without_reinterpreting_legacy_points_or_cre
         for table in (rm.control,rm.routes,rm.changes):assert list(connection.execute(select(table)))==before[table.name]
         assert dict(connection.execute(select(links.rows).where(links.rows.c.tenant_id=='legacy')).mappings().one())==marker
         checkpoint=connection.execute(select(gc.checkpoints)).mappings().one()
-        assert checkpoint['table_contract']==gc.V34_TABLE_CONTRACT
+        assert checkpoint['table_contract']==gc.TABLE_CONTRACT
         assert checkpoint['table_index']==len(gc.TABLES)+3 and checkpoint['cursor_json']=='[1,"a",2,"objects",19]'
         point=connection.execute(select(retention.retired)).mappings().one()
         assert point['table_contract']==retention.TABLE_CONTRACT and (point['table_index'],point['cursor_json'])==(13,'[19]')

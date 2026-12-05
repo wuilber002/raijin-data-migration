@@ -7169,3 +7169,66 @@ indefinido; somente seu processo diagnosticado foi interrompido. A repetição
 fora da restrição passou, com diagnóstico de stack habilitado; não houve
 reinício só por timeout. Todos os handles finais estão terminais. Durações
 concorrentes não são benchmark/aceite F5. Nenhuma VM/cloud/main foi modificada.
+
+### Núcleo de reconstrução histórica de source (feature, schema83)
+
+`console_source_completion_replay` reconstrói um ponto selado no namespace
+candidato fixo. A admissão lê o documento original íntegro, exige os vínculos
+densos e registra um pin antes de copiar. Não copia totais, folds, séries,
+curvas ou documentos derivados: páginas de PK copiam apenas os insumos
+congelados temporais, contextos (incluindo dependências estrangeiras/tombstones)
+e vínculos reversos. Mantém before-images inválidos não membros sem promovê-los
+a dados válidos. Formato/protocolo desconhecido interrompe sem avançar a página.
+
+Cada página e cursor são atômicos. A leitura de texto é limitada no SQL e o
+lote respeita também envelope de2MiB; o prazo é o mesmo da unidade Root. Ao
+final da cópia, o manifesto reverso é recalculado e comparado ao original.
+Só então o produtor existente recomeça seus folds do zero em contexto selado
+autorizado, sem ledger, membros atuais ou domínio. O único escalar histórico
+semeado é a contagem de eventos de recuperação, vinculada ao documento original
+verificado; ela ainda não dispõe de diário por evento nesse ponto antigo.
+
+O timestamp de amostragem original é preservado; o source_version é rebased
+para a versão inicial da candidata, não usado como data dos dados. A comparação
+final exige igualdade dos folds completos, documento e série, inclusive quando
+o DTO está indisponível e esconderia diferenças numéricas. Resultado MATCH não
+aprova sozinho um cutover nem ativa leitor, assinatura ou SourceWatch.
+
+O pin é consultado por índice parcial que ignora tentativas liberadas e ainda
+protege protocolos futuros. Retenção aguarda30s enquanto esse pin estiver ativo,
+sem consumir o limite de falhas ou exigir retry manual depois da liberação.
+Liberação/cancelamento são decisões explícitas do proprietário; não apagam
+insumos nesta primitiva. GC35 inclui os recibos no namespace da candidata e
+traduz apenas GC34 conhecido/inacabado, preservando os cursores de cauda raw.
+Migração83 instala metadata vazia, sem hooks, jobs, flags ou captura automática.
+
+Ainda falta conectar o núcleo ao agendamento/pareamento da validação de geração,
+cercar a identidade do pai público/política durante todo o par e publicar o pai
+candidato com o estado CURRENT/WAITING/STALE correto (último completo separado
+do parcial). Cancelar um par obsoleto precisa integrar sua limpeza por ponto;
+esta primitiva só libera o pin e o GC do namespace é o caminho de limpeza já
+coberto. Nada disso autoriza promover a feature, iniciar CSV ou tocar a VM.
+
+Evidências terminais locais (XMLs em `.worktrees/test-env`, sem somar casos
+sobrepostos):
+
+- `prm-source-replay-two-second-final.xml`:15 aprovados/1 skip/95,38s,
+  SQLite/PG, núcleo com2s por unidade, limiar de1 registro, reconexão,
+  MATCH/MISMATCH, rollback após escrita/deadline, protocolo futuro, pin e
+  migração inativa. Skip é plano PG na variante SQLite; PG usa naturalmente
+  índice parcial entre10mil tentativas liberadas, sem Seq Scan/Sort.
+- `prm-source-replay-core-current.xml`:103 aprovados/2 skips/174,07s,
+  contextos/retenção/lifecycle SQLite/PG; skips são planos apenas PG na variante SQLite.
+- `prm-source-replay-migrations-gc-sqlite.xml`:167 aprovados/2 skips/
+  181,60s,139 desmarcados; migrações/GC/cutover em SQLite, não aprovação PG
+  dos dois casos dependentes de fixture/URL nessa execução.
+- `prm-source-replay-producer-readers-root-current.xml`:89 aprovados/
+  1 skip/513,37s, SQLite/PG, vínculos/documentos/produtor comum e Root real
+  até último completo/rediscovery/parcial/retorno CURRENT. Skip é apenas PG
+  na variante SQLite. Nenhuma falha/erro nos quatro grupos finais.
+
+As primeiras tentativas detectaram fechamento repetido de contexto já selado
+e mudança da mensagem de recusa sem autorização. Ambas foram corrigidas sem
+retirar rollback nem liberar leituras LIVE. Não houve reinício por timeout.
+Todos os processos finais terminaram. Durações concorrentes são funcionais,
+não baseline de VM, autorização de rollout ou aceite F5.

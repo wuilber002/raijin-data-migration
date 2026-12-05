@@ -355,7 +355,12 @@ An incomplete capture cohort cannot certify missing foreign wave members.
     frames._check(connection, current, limit)
     with connection.begin_nested():
         job = _get(connection, current, generation)
-        if job['state'] != 'CAPTURING':
+        sealed=job['state']=='SEALED'
+        if sealed:
+            from app import console_source_completion_replay as replay
+            if not replay.owned(connection,current,generation):
+                raise rm.ProjectionUnavailable('Dependências exigem contexto em captura ou replay histórico autorizado.')
+        elif job['state'] != 'CAPTURING':
             raise rm.ProjectionUnavailable('Dependências de restore exigem contexto em captura.')
         if not job['global_coverage']:
             raise rm.ProjectionUnavailable('Cohort parcial não comprova pertencimento estrangeiro da wave.')
@@ -366,7 +371,7 @@ An incomplete capture cohort cannot certify missing foreign wave members.
         if after > ceiling:
             raise ValueError('Completion wave dependency cursor exceeds its frontier')
         live = membership.rows
-        ids = list(connection.scalars(select(live.c.entity_id).where(live.c.tenant_id == current['tenant_id'],
+        ids = [] if sealed else list(connection.scalars(select(live.c.entity_id).where(live.c.tenant_id == current['tenant_id'],
             live.c.entity_type == 'objects', live.c.wave_id == wave_id,
             live.c.entity_id > after, live.c.entity_id <= ceiling).order_by(live.c.entity_id).limit(limit)))
         old = list(connection.scalars(select(copies.c.entity_id).where(*_key(copies, current, generation),

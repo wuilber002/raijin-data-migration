@@ -21,6 +21,8 @@ def model(context_model):
         document.metadata.create_all(connection)
         from app import console_completion_link_snapshots as snapshots
         snapshots.metadata.create_all(connection)
+        from app import console_source_completion_replay as replay
+        replay.metadata.create_all(connection)
         builds.completion_events.metadata.create_all(connection)
         builds.completion_events.request(connection,current,limit=1)
         mutate(connection, current, 'waves', 1, payload('waves', restore_tier='BULK',
