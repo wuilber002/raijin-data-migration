@@ -316,6 +316,7 @@ def install(connection, *, entities=None):
     completion_texts.install(connection)
     completion_events.metadata.create_all(connection)
     source_completion_driver.metadata.create_all(connection)
+    source_completion_driver.retention.metadata.create_all(connection)
     failure_groups.metadata.create_all(connection)
     wave_report_frames.metadata.create_all(connection)
     archive_index.metadata.create_all(connection)

@@ -6022,3 +6022,59 @@ Inclui as variantes SQLite/PostgreSQL e RELEASING/planos finais. O teste de fila
 vazia adicionado após a coleta tem resultado separado acima; não somar suítes.
 Código no checkpoint `aa4a581`, apenas na feature. A retenção por geração será
 integrada antes da inscrição/publicação ampla; HTTP/UX e F5 não estão concluídos.
+
+### Retenção individual de pontos de conclusão (schema78/GC30 da feature)
+
+O driver registra aposentadoria ao cancelar um ponto não publicado, reiniciar
+após preparação de textos ou substituir seu último documento completo. A
+intenção e a mudança de ponteiro são atômicas. Após1h, o Root limpa uma página
+de uma lista fixa de17 tabelas por unidade, com cursor PK tipado (inclusive
+timestamps compostos). Não são limpos objetos, tarefas, filas operacionais,
+singleton heads, reverse links LIVE ou textos canônicos. O catálogo de pontos
+aposentados é removido ao terminar, não cresce como um histórico de GC.
+
+Cada unidade revalida identidade Root/source e os ponteiros protegido/ativo/
+último completo, inclusive depois de já ter removido uma página. Cabeçalhos
+conhecidos ficam até os filhos terminarem; sua própria remoção é paga. Futuro é
+preservado. Controle inválido/protegido entra em quarentena; orçamento/DB têm
+retry30s e bloqueio após3 falhas. Uma falha pós-delete desfaz também o cursor e
+a página; o restante da unidade Root não é desfeito por um erro auxiliar conhecido.
+Status mostra até10 pontos, sem ler documentos nem iniciar produção/limpeza.
+
+Validações anteriores aos últimos guards: contrato30 aprovados/28,00s; DDL5
+aprovados/37,95s; Root7 aprovados/434,41s; migrações/GC completos241 aprovados/
+1529,43s, em `.worktrees/test-env/source-retention-{first,schema78-first,root-first,
+schema78-gc30-full}.xml`. Guards finais de orçamento/plano:36 aprovados,2 skips/
+33,26s, `.worktrees/test-env/source-retention-final-budget-plans.xml`. Complemento
+Root/DDL final em execução. Não somar conjuntos sobrepostos nem chamar isso de
+aceite dos leitores públicos. TTL/pins de futuros acessos por partes precisam
+respeitar a carência; a publicação pública ainda não foi habilitada.
+
+O hotfix isolado de autenticação AWS `18ef5b6` (ainda sem autorização de main)
+reserva schema20. Se for adotado, a integração desta feature deve preservar o
+histórico da main e compatibilizar/renumerar suas revisões antes de promoção.
+
+Terminal integrado:45 aprovados,2 ignorados/553,08s,
+`.worktrees/test-env/source-retention-final-root-budget-ddl.xml`. Complemento
+administrativo/CLI:47 aprovados,2 ignorados/38,65s,
+`.worktrees/test-env/source-retention-final-admin-cli.xml`. Não somar os conjuntos.
+Os últimos guards de metadados da retomada estão em complemento separado.
+
+Depois de corrigir uma falha transitória, e somente em ambiente autorizado,
+o administrador pode reenfileirar **um** checkpoint conhecido bloqueado. Exemplo
+ilustrativo (substituir IDs pelo status real; não executar automaticamente):
+
+```sh
+PYTHONPATH=. python3 scripts/console-read-models.py retry-source-completion-retention --source-id 1 --point-generation aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --confirm
+```
+
+A CLI apenas muda o estado para WORKING e limpa o contador de falhas; preserva
+cursor/carência, heads, políticas e dados. Recusa ponto ativo/último completo,
+manutenção, namespace/contrato futuro, cursor danificado ou source divergente.
+O Root paga a continuação posteriormente. Não é um comando de DELETE nem uma
+forma de forçar a liberação de proteção.
+
+Complemento final dos guards atuais/compatibilidade CLI:20 aprovados,1 ignorado,
+68 desmarcados/9,20s, `.worktrees/test-env/source-retention-cli-current-guards.xml`.
+Etapa local de retenção concluída, não a entrega integral: inscrição/invalidação
+por source, publicação/comparação, HTTP/UX, séries ativas e F5 permanecem abertos.

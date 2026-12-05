@@ -23,6 +23,7 @@ def test_default_empty_queue_does_not_even_load_the_cohort_catalog(monkeypatch):
     monkeypatch.setattr(driver,'_eligible',forbidden)
     with engine.begin() as connection:
         driver.metadata.create_all(connection)
+        driver.retention.metadata.create_all(connection)
         assert not driver.work_pending(connection,current)
     engine.dispose()
 
@@ -83,6 +84,10 @@ def test_request_only_enqueues_root_prepares_texts_receipts_and_a_new_complete_p
             driver.builds.contexts.copies.c.generation == old,driver.builds.contexts.copies.c.entity_type == driver.builds.curve.KIND,
             driver.builds.contexts.copies.c.entity_id == 1)))
         assert old_packet['completion_text_ref'] is None  # Never repaired using the new canonical text.
+        assert connection.scalar(select(driver.retention.retired.c.source_id).where(
+            driver.retention.retired.c.generation == old)) == 1
+        assert connection.execute(select(driver.retention.retired).where(
+            driver.retention.retired.c.generation == finished['last_generation'])).first() is None
         assert list(connection.execute(select(main.Task))) == before_tasks
         assert list(connection.execute(select(rm.routes))) == before_routes
         assert not driver.work_pending(connection,current)
@@ -114,6 +119,8 @@ def test_cancel_releases_capture_and_does_not_change_domain_tasks_or_policies(mo
         current=rm.state(connection)
         assert driver.builds.contexts._head(connection,current)['capturing_generation'] is None
         assert not driver.work_pending(connection,current)
+        assert connection.scalar(select(driver.retention.retired.c.source_id).where(
+            driver.retention.retired.c.generation == row['generation'])) == 1
     assert driver.request(model,1)['phase'] == 'QUEUED'
     assert drive(model,monkeypatch)['state'] == 'IDLE'
 
@@ -155,6 +162,34 @@ def test_one_entity_reserved_turn_keeps_existing_inbox_intact(model):
     with model.connect() as connection:
         after=list(connection.execute(select(rm.changes).order_by(rm.changes.c.entity_type,rm.changes.c.entity_id)))
         assert all(item in after for item in before)
+
+
+def test_replacement_retires_only_old_points_and_root_drains_them_after_grace(model,monkeypatch):
+    driver.request(model,1)
+    first=drive(model,monkeypatch)['last_generation']
+    driver.request(model,1)
+    last=drive(model,monkeypatch)['last_generation']
+    assert first != last
+    with model.connect() as connection:
+        current=rm.state(connection)
+        assert driver.document.result(connection,current,first)['statistics']['available']
+        assert driver.document.result(connection,current,last)['statistics']['available']
+        assert connection.execute(select(driver.retention.retired).where(
+            driver.retention.retired.c.generation == first)).first() is not None
+        after=rm.now()+timedelta(seconds=driver.retention.GRACE_SECONDS+1)
+    monkeypatch.setattr(rm,'now',lambda:after)
+    for _ in range(100):
+        result=rm.consume(model,batch_size=100,budget_seconds=30)
+        assert result['processed']+result['inventory_processed'] <= 100
+        with model.connect() as connection:
+            if connection.execute(select(driver.retention.retired)).first() is None:break
+    else:pytest.fail('Retired points were not collected by admitted Root')
+    with model.connect() as connection:
+        current=rm.state(connection)
+        assert driver.document.result(connection,current,last)['statistics']['available']
+        assert connection.execute(select(driver.document.documents).where(
+            driver.document.documents.c.generation == first)).first() is None
+        assert not driver.work_pending(connection,current)
 
 
 @pytest.mark.parametrize('failure',['crash','deadline'])

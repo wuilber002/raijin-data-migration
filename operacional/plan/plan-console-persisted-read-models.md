@@ -4975,3 +4975,53 @@ Evidências terminais, sem somar coletas sobrepostas:
   Checkpoint de código `aa4a581`, exclusivamente na feature. Próximo trabalho:
   retenção individual de pontos substituídos/abortados, com cursor pago e
   proteção de capturas e do último documento completo. F5 permanece pendente.
+
+### Continuação F4 — retenção de pontos privados substituídos
+
+- Schema78/GC30: intenção de retenção por ponto, criada na mesma transação que
+  cancela/substitui o ponteiro do driver. Aborto para preparar textos e troca
+  por um documento novo também aposentam o ponto antigo; não deixam uma cópia
+  integral por tentativa indefinidamente. O ponto completo atual é protegido.
+- Carência1h, sem trabalho por GET/startup. O Root divide seu orçamento entre
+  construção e limpeza. Cada página (inclusive EOF) confirma junto com cursor
+  tipado e verifica novamente Root/source/protocolos, heads de captura e os
+  ponteiros ativo/último completo. A lista estática tem17 tabelas derivadas;
+  não inclui domínio, controles singleton, vínculos LIVE nem textos canônicos.
+- Proteção ou controle conhecido inválido bloqueia a limpeza sem busy loop;
+  protocolo/contrato/namespace futuro não é selecionado. Falha de orçamento/DB
+  desfaz página+cursor e tem backoff30s, limitado a3 falhas. JSON, datas e chaves
+  são validados; índice natural evita procurar entre10mil controles futuros.
+- Evidências terminais: contrato inicial **30 aprovados/28,00s**,
+  `.worktrees/test-env/source-retention-first.xml`; migração imediata **5 aprovados/
+  37,95s**, `.worktrees/test-env/source-retention-schema78-first.xml`; Root inicial
+  **7 aprovados/434,41s**, `.worktrees/test-env/source-retention-root-first.xml`;
+  migrações/GC integrais **241 aprovados/1529,43s**,
+  `.worktrees/test-env/source-retention-schema78-gc30-full.xml`. Esses conjuntos
+  antecedem os últimos guards de orçamento/fairness. Rodada desses guards:
+  **36 aprovados, 2 ignorados/33,26s**,
+  `.worktrees/test-env/source-retention-final-budget-plans.xml`. Skips são os
+  recortes específicos PG/SQLite na variante oposta. Não somar sobreposições.
+  Complemento final Root/DDL/guards em execução; não é aceite HTTP/UX/F5.
+- Próxima integração continua sendo inscrição/invalidação relevante por source
+  (incluindo dependências estrangeiras), publicação assinada/frescor/comparação
+  e migração do HTTP/UX, além das séries ativas24–360 e consumidores restantes.
+  Antes de publicar tokens de texto, TTL/pins devem ser compatíveis com a
+  carência; retenção não pode remover um ponto ainda autorizado ao navegador.
+- Integração futura de branches: o hotfix AWS `18ef5b6` está separado em
+  `fix/aws-auth-blocker`, aguardando autorização para main, e reserva schema20.
+  Se adotado, integrar sua barreira e compatibilizar/renumerar as revisões desta
+  feature **antes** de qualquer promoção. Não sobrescrever checksum do histórico
+  já instalado em produção. A numeração78 deste checkpoint é somente da feature.
+- Terminal integrado Root/DDL/orçamento/índice: **45 aprovados, 2 ignorados /
+  553,08s**, `.worktrees/test-env/source-retention-final-root-budget-ddl.xml`.
+  Retomada administrativa/CLI: **47 aprovados, 2 ignorados/38,65s**,
+  `.worktrees/test-env/source-retention-final-admin-cli.xml`. O complemento
+  dos últimos guards de metadados da retomada ainda em execução; não somar
+  conjuntos. `retry-source-completion-retention` exige source+ponto exatos e
+  confirmação, valida novamente proteção/cursor/protocolo e apenas reenfileira
+  a limpeza. Não apaga dados na CLI, não reseta cursor nem contorna manutenção.
+- Complemento terminal dos guards atuais e CLI existente: **20 aprovados,
+  1 ignorado, 68 desmarcados/9,20s**,
+  `.worktrees/test-env/source-retention-cli-current-guards.xml`. Retenção local
+  concluída nesta etapa; HTTP/publicação/invalidação por source e F5 continuam
+  abertos. Nenhuma flag pública, VM, cloud ou main foi alterada.

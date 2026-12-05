@@ -14,6 +14,7 @@ from sqlalchemy.exc import OperationalError
 
 from app import console_source_completion_builds as builds, console_source_completion_document as document
 from app import console_completion_texts as texts, console_completion_windows as windows
+from app import console_source_completion_retention as retention
 
 VERSION = 1
 MAX_CONTROL = 20000
@@ -164,6 +165,8 @@ def cancel(engine,source_id):
                         for name in ('generation','last_generation'))):raise
             job=dict(row)
         _abort_generation(connection,current,job)
+        if job['generation'] and job['generation'] != job['last_generation']:
+            retention.retire(connection,current,job['generation'],source_id)
         _save(connection,current,job,state='CANCELLED',phase='CANCELLED',generation=None,retry_at=None,error_code=None,**_empty())
         return status(connection,current,source_id)
 
@@ -189,7 +192,8 @@ def diagnostics(connection,current):
     selected=list(connection.execute(select(jobs.c.source_id,jobs.c.protocol,jobs.c.state,jobs.c.phase,
         jobs.c.retry_at,jobs.c.error_code,jobs.c.generation,jobs.c.last_generation).where(
             jobs.c.tenant_id == current['tenant_id']).order_by(jobs.c.source_id).limit(11)).mappings())
-    return dict(readers_enabled=False,automatic_enrollment=False,jobs=[dict(row) for row in selected[:10]],more=len(selected)>10)
+    return dict(readers_enabled=False,automatic_enrollment=False,jobs=[dict(row) for row in selected[:10]],more=len(selected)>10,
+        retention=retention.diagnostics(connection,current))
 
 
 def status(connection,current,source_id):
@@ -216,7 +220,7 @@ def _next_query(current):
 
 
 def work_pending(connection,current):
-    return _next(connection,current) is not None
+    return _next(connection,current) is not None or retention.next_due(connection,current) is not None
 
 
 def _scan(connection,current,job,limit):
@@ -319,8 +323,14 @@ def advance(connection,current,*,limit=100):
     from app import console_read_models as rm
     builds.frames._check(connection,current,limit)
     identity=_next(connection,current)
+    original=_row(connection,current,identity) if identity is not None else None
+    cleanup=retention.next_due(connection,current)
+    # Malformed known metadata is quarantined by its own paid unit, never
+    # allowed to fail comparison here and roll back unrelated Root work.
+    if cleanup and (identity is None or type(cleanup['last_served']) is not int
+            or type(original['last_served']) is int and cleanup['last_served'] <= original['last_served']):
+        return retention.advance(connection,current,limit=limit)
     if identity is None:return 0
-    original=_row(connection,current,identity)
     try:
         with connection.begin_nested():
             if original['state'] == 'RELEASING':
@@ -369,6 +379,7 @@ def _advance(connection,current,job,limit):
     parent=builds._get(connection,current,generation)
     if parent['source_id'] != job['source_id']:raise ValueError('Job has another source context')
     if parent['state'] == 'ABORTED':
+        retention.retire(connection,current,generation,job['source_id'])
         _save(connection,current,job,generation=None,phase='QUEUED',retry_at=None,**_empty());return 1
     if job['phase'] == 'BUILDING':
         if parent['phase'] == 'AUTOSCALE_CURVE' and not job['texts_checked']:
@@ -376,6 +387,8 @@ def _advance(connection,current,job,limit):
         if parent['state'] == 'DONE':
             document.result(connection,current,generation)
             queued=job['request_version'] != job['started_version']
+            if job['last_generation'] and job['last_generation'] != generation:
+                retention.retire(connection,current,job['last_generation'],job['source_id'])
             _save(connection,current,job,last_generation=generation,generation=None,
                 phase='QUEUED' if queued else 'COMPLETE',state='WORKING' if queued else 'IDLE',retry_at=None,**_empty())
             return 1
@@ -386,5 +399,6 @@ def _advance(connection,current,job,limit):
     if job['phase'] == 'TEXT_RECEIPTS':return _receipts(connection,current,job,limit)
     if job['phase'] == 'RESTART':
         builds.abort(connection,current,generation)
+        retention.retire(connection,current,generation,job['source_id'])
         _save(connection,current,job,generation=None,phase='QUEUED',retry_at=None,**_empty());return 1
     raise ValueError('Invalid source completion job phase')

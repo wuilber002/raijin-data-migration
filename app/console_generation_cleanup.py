@@ -219,6 +219,11 @@ TAIL_V29, CANONICAL_PROTECTED_V29 = TAIL_V28, CANONICAL_PROTECTED_V28
 V29_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version':29,'tables':NAMESPACE_TABLES_V29,
     'tail':TAIL_V29,'protected':sorted(CANONICAL_PROTECTED_V29)},sort_keys=True).encode()).hexdigest()
 TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V29, TAIL_V29, CANONICAL_PROTECTED_V29, V29_TABLE_CONTRACT
+NAMESPACE_TABLES_V30 = NAMESPACE_TABLES_V29+('console_source_completion_retired',)
+TAIL_V30, CANONICAL_PROTECTED_V30 = TAIL_V29, CANONICAL_PROTECTED_V29
+V30_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version':30,'tables':NAMESPACE_TABLES_V30,
+    'tail':TAIL_V30,'protected':sorted(CANONICAL_PROTECTED_V30)},sort_keys=True).encode()).hexdigest()
+TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V30, TAIL_V30, CANONICAL_PROTECTED_V30, V30_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -273,7 +278,8 @@ def _table(name):
                   console_completion_geometry.metadata, console_completion_frames.metadata, console_completion_contexts.metadata,
                   console_completion_membership.metadata, console_source_completion_builds.metadata, console_completion_queue_links.metadata,
                   console_source_series.metadata, console_source_completion_curve.metadata, console_completion_events.metadata,
-                  console_source_completion_document.metadata,rm.source_completion_driver.metadata):
+                  console_source_completion_document.metadata,rm.source_completion_driver.metadata,
+                  rm.source_completion_driver.retention.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -625,6 +631,19 @@ def migrate_v28_checkpoints(connection):
         (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
         .values(table_contract=V29_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index >= old_count,checkpoints.c.table_index+2),
+                else_=checkpoints.c.table_index)))
+
+
+def migrate_v29_checkpoints(connection):
+    """Append private point retirement; only known active namespace cursors move."""
+    context.require_active()
+    old_count = len(NAMESPACE_TABLES_V29)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract == V29_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING','WORKING')),checkpoints.c.table_index >= 0,
+        checkpoints.c.table_index < old_count+len(TAIL_V29),
+        (checkpoints.c.table_index < old_count+2) | (checkpoints.c.cursor_json == '[]'))
+        .values(table_contract=V30_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index >= old_count,checkpoints.c.table_index+1),
                 else_=checkpoints.c.table_index)))
 
 

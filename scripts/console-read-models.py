@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import re
 import sys
 
 from app import console_read_models as models
@@ -29,6 +30,7 @@ def main():
                                            'enable-wave-reports', 'disable-wave-reports', 'rebuild-wave-reports',
                                            'prepare-completion-geometry', 'prepare-completion-membership', 'prepare-completion-queue-links',
                                            'prepare-completion-events', 'build-source-completion','cancel-source-completion','source-completion-status',
+                                           'retry-source-completion-retention',
                                            'enable-batch-results', 'disable-batch-results',
                                            'inspect-recovery-archive', 'normalize-recovery-archive', 'rebuild-recovery-archive',
                                            'compare-current-wave-report',
@@ -43,6 +45,7 @@ def main():
     parser.add_argument('--item-id', type=int)
     parser.add_argument('--batch-id', type=int)
     parser.add_argument('--max-text-bytes', type=int)
+    parser.add_argument('--point-generation')
     parser.add_argument('--max-failure-bytes', type=int)
     parser.add_argument('--failure-budget-seconds', type=float)
     parser.add_argument('--max-archive-bytes', type=int)
@@ -61,7 +64,12 @@ def main():
     archive_actions={'inspect-recovery-archive',*archive_work}
     failure_actions={'normalize-failure-evidence','rebuild-failure-evidence'}
     text_work = options.action == 'normalize-completion-text'
-    source_build = options.action in {'build-source-completion','cancel-source-completion','source-completion-status'}
+    source_build = options.action in {'build-source-completion','cancel-source-completion','source-completion-status','retry-source-completion-retention'}
+    if options.action=='retry-source-completion-retention':
+        if not re.fullmatch(r'[0-9a-f]{32}',options.point_generation or ''):
+            parser.error('Retention retry requires an exact --point-generation')
+    elif options.point_generation is not None:
+        parser.error('--point-generation is only accepted for an explicit retention retry')
     if source_build and (options.source_id is None or not 0 < options.source_id < 2**63
             or any(value is not None for value in (options.project_id,options.scope_id,options.panel,options.execution_id,
                 options.grace_seconds,options.wave_id,options.item_id,options.batch_id)) or options.all_sources):
@@ -143,7 +151,6 @@ def main():
         if any(value is not None for value in (options.project_id, options.source_id, options.scope_id, options.panel)) or options.all_sources:
             parser.error('Generation rebuild preserves the existing capture cohort; scope options are not accepted')
         if options.action != 'start-rebuild':
-            import re
             if not options.execution_id or re.fullmatch('[0-9a-f]{32}', options.execution_id) is None:
                 parser.error('An exact lowercase 32-character --execution-id is required')
         elif options.execution_id is not None:
@@ -246,6 +253,8 @@ def main():
         elif options.action == 'source-completion-status':
             with engine.connect() as connection:
                 result=models.source_completion_driver.status(connection,models.state(connection),options.source_id)
+        elif options.action=='retry-source-completion-retention':
+            result=models.source_completion_driver.retention.retry(engine,options.source_id,options.point_generation)
         elif options.action=='inspect-recovery-archive':
             result=archive_normalize.inspect_archive(engine,options.wave_id)
         elif options.action in archive_writers:
