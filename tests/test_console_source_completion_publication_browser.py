@@ -131,3 +131,53 @@ def test_legacy_response_adds_no_fake_persisted_provenance_and_loading_is_not_ca
     page.evaluate('waiters[0].resolve({available:false,reason:"Legacy unavailable"})')
     page.get_by_text('Legacy unavailable',exact=True).wait_for()
     assert page.locator('.source-completion-publication-note').count()==0
+
+
+def series_http(page,*,empty=False):
+    page.evaluate('''() => {
+      const report=window.reportFor;
+      window.seriesData={...report(1).throughput,throughput_publication:{protocol:1,source_id:1,resolution:180,
+        generation:'c'.repeat(32),sampled_at:'2026-12-04T20:00:00+00:00',computed_at:'2026-12-04T20:01:00+00:00'},
+        read_model:{availability:'STALE',version:12,generation:'a'.repeat(32),reason_codes:['<img id=unsafe-series>']}};
+      window.reportFor=id=>({...report(id),throughput:null,transfer:{observed_link_mbps:{samples:1}}});
+      const original=window.api;
+      window.api=(path,options)=>path.includes('/throughput-samples') ?
+        (calls.push(path),window.fail ? Promise.reject(new Error('Falha temporária')) : Promise.resolve(seriesData)) : original(path,options);
+    }''')
+    if empty:page.evaluate('seriesData.points=[]')
+    page.evaluate('showSourceCompletion()')
+    page.locator('.source-completion-details').first.locator('summary').click()
+    page.get_by_role('button',name='Carregar gráfico de throughput e Raijus').click()
+    page.locator('.source-throughput-publication-note').wait_for()
+
+
+def test_chart_reads_one_published_series_dates_staleness_and_manual_refresh_keeps_failed_view(page,tmp_path):
+    series_http(page)
+    note=page.locator('.source-throughput-publication-note')
+    assert 'Desatualizado' in note.inner_text() and 'Dados observados em' in note.inner_text()
+    assert note.evaluate('el=>getComputedStyle(el).position')=='static'
+    assert page.locator('#unsafe-series').count()==0
+    assert len(page.evaluate('calls'))==2
+    old=page.locator('.throughput-chart').inner_html()
+    page.evaluate("RaijinSourceCompletionPublication.publication({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'source-throughput',source_id:1,version:13,generation:'a'.repeat(32)})")
+    assert 'série mais nova' in note.inner_text()
+    assert len(page.evaluate('calls'))==2
+    page.evaluate('window.fail=true')
+    note.get_by_role('button',name='Atualizar gráfico').click()
+    page.get_by_text('Não foi possível atualizar; última série preservada.',exact=False).wait_for()
+    assert page.locator('.throughput-chart').inner_html()==old
+    assert note.get_by_role('button',name='Atualizar gráfico').is_enabled()
+    page.evaluate('window.fail=false;seriesData.read_model.availability="AVAILABLE"')
+    note.get_by_role('button',name='Atualizar gráfico').click()
+    page.wait_for_function('!document.querySelector(".source-throughput-newer")')
+    assert 'Desatualizado' not in note.inner_text()
+    page.set_viewport_size({'width':390,'height':844})
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    page.screenshot(path=str(tmp_path/'source-throughput-mobile.png'),full_page=True)
+
+
+def test_empty_published_series_keeps_provenance_and_refresh_without_inventing_points(page):
+    series_http(page,empty=True)
+    assert 'Não há amostras' in page.locator('#source-throughput-chart').inner_text()
+    assert page.locator('.throughput-chart').count()==0
+    assert page.locator('.source-throughput-publication-note').get_by_role('button',name='Atualizar gráfico').is_enabled()

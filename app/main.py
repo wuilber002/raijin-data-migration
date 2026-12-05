@@ -13979,6 +13979,9 @@ def source_throughput_samples(
     each point declares its provenance so the UI never presents reconstruction
     as direct telemetry.
     """
+    from app import console_source_series_reader
+    persisted=console_source_series_reader.read(session,source_id,buckets)
+    if persisted is not None:return persisted
     source = source_or_404(session, source_id)
     settings = runtime_settings(session)
     try:

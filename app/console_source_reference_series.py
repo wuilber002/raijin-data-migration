@@ -195,8 +195,9 @@ def _save(reference, connection, current, job, state, **values):
     else: reference._save(connection,current,job,phase=state['phase'],cursor_id=state['resolution'])
 
 
-def start(connection, current, job, *, resolution=None):
-    from app import console_source_completion_reference as reference
+def start(connection, current, job, *, resolution=None, reference=None):
+    if reference is None:
+        from app import console_source_completion_reference as reference
     resolution = _resolution(DEFAULT_RESOLUTION if resolution is None else resolution)
     metadata = reference.captured_metadata(connection,current,job)
     try: basis = json.loads(metadata['source']['completion_estimate_json'] or '{}')
@@ -429,8 +430,9 @@ def _output(reference,connection,current,job,state,limit):
     return max(1,count)
 
 
-def advance(connection,current,job,limit):
-    from app import console_source_completion_reference as reference
+def advance(connection,current,job,limit,*,reference=None):
+    if reference is None:
+        from app import console_source_completion_reference as reference
     res = _resolution(job['cursor_id'])
     state = _get(reference,connection,current,job,res,'control',job['source_id'])
     if state['phase'] != job['phase'] or state['sealed']: raise ValueError('Original series continuation changed')
@@ -444,9 +446,10 @@ def advance(connection,current,job,limit):
     raise ValueError('Unknown original series continuation')
 
 
-def page(connection,current,job,*,resolution=180,after=-1,limit=100):
+def page(connection,current,job,*,resolution=180,after=-1,limit=100,reference=None):
     """Private sealed metadata and one bounded point page; no live fallback."""
-    from app import console_source_completion_reference as reference
+    if reference is None:
+        from app import console_source_completion_reference as reference
     res = _resolution(resolution)
     if not originals._integer(after,minimum=-1,maximum=res-1) or not originals._integer(limit,minimum=1,maximum=100):
         raise ValueError('Invalid original series page')

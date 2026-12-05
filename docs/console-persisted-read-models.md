@@ -7772,3 +7772,95 @@ Evidências locais finais, preservadas em `.worktrees/test-env/`:
 Grupos sobrepostos não são somados; tempos concorrentes não são baseline F5.
 A primeira execução de integração rejeitou corretamente o contexto ativo no
 bind candidato: corrigido o contexto, sem relaxar a barreira de namespace.
+
+### Comparação original e leitor de throughput (feature, schema91/GC42)
+
+O produtor continua único, na lane Root existente. A migração91 acrescenta
+somente a tabela vazia `console_source_series_references` e guards em tabelas
+**derivadas** de inscrições/pais. Não instala captura de dados AWS/OCI, não
+inscreve sources, não agenda comparações e não ativa leitores. A tradução GC41
+para42 preserva cursores tipados conhecidos; contratos futuros permanecem
+intactos. O tracking compartilhado muda quando um guard precisa de reparo,
+invalidando provas anteriores, inclusive as scoped da reconstrução.
+
+Depois de uma captura original completa, com sua closure operacional corrente,
+o operador pode solicitar comparação explícita de uma source. O comparador
+reutiliza o diário ORIGINAL; não utiliza inputs/bins/pais do produtor como
+oráculo. Os337 valores de resolução24..360 precisam conferir integralmente,
+inclusive metadados e intervalos vazios. A referência180 só é reutilizada se
+a cardinalidade real couber nas duas resoluções; caso contrário o kernel
+original independente reconstrói a resolução exata em páginas pagas. Resultado
+MATCH depende da mesma requisição original, revisão/captura do produtor, chave
+de assinatura e época dos guards durante todo o trabalho.
+
+Comandos administrativos de laboratório (não executá-los na VM sem a janela
+combinada; preparar a captura/closure original e a inscrição de throughput
+pelos procedimentos anteriores primeiro):
+
+```sh
+PYTHONPATH=. python3 scripts/console-read-models.py compare-source-throughput --source-id ID --confirm
+PYTHONPATH=. python3 scripts/console-read-models.py source-throughput-comparison-status --source-id ID
+PYTHONPATH=. python3 scripts/console-read-models.py cancel-source-throughput-comparison --source-id ID --confirm
+PYTHONPATH=. python3 scripts/console-read-models.py validate-panel --panel source-throughput --scope-id ID --confirm
+PYTHONPATH=. python3 scripts/console-read-models.py promote-panel --panel source-throughput --scope-id ID --confirm
+PYTHONPATH=. python3 scripts/console-read-models.py demote-panel --panel source-throughput --scope-id ID --confirm
+```
+
+As flags são exatas por source, sem promoção global. A admissão verifica MATCH
+das337 resoluções e o fence original vivo duas vezes, sob lock/prazo curtos,
+antes de confirmar a flag. Demotion dispensa prova. Não pausa transferências ou
+solicita outra captura automaticamente para estabilizar uma referência.
+
+O GET `/api/sources/{id}/throughput-samples?buckets=24..360` promovido lê apenas
+um pai limitado em bytes e verifica sua assinatura. Lê ainda metadados fixos de
+política, frescor e pendências originais. Não consulta histórico, inventário,
+settings operacionais ou bins privados. Pai ausente/incompatível resulta em503
+com Retry-After; não há fallback para o cálculo original após promoção. A
+família desligada mantém o comportamento legado até a admissão explícita.
+
+O contrato legado da série permanece, acrescido de `throughput_publication` e
+`read_model`: ponto, revisão de inputs, observação, consolidação, versão e
+motivos de desatualização. Mudança de política/dados conserva a publicação
+anterior como STALE. Alteração concorrente de pai/chave/Root/escopo/flag impede
+retornar uma resposta misturada. O GET não instala/repara guards nem avança
+comparação ou consolidação. A extração do probe raw é compartilhada com o
+leitor de conclusão existente, mantendo sua semântica de frescor.
+
+O gráfico apresenta a referência temporal em aviso no fluxo, inclusive quando
+a série validamente não tem amostras. Atualizar só relê uma publicação; falha
+mantém o desenho aberto. Serial e cancelamento descartam respostas tardias.
+SSE anuncia série nova sem substituir a aberta. A série embutida no relatório
+final continua no ponto histórico do próprio relatório, sem segundo GET.
+
+Validação encerrada nesta rodada: comparação/migrações26 aprovados/764,95s
+(`prm-series-original-matrix-current-final.xml`); compatibilidade original109
+aprovados/2 skips/293,58s (`prm-series-original-reference-kernel-compat.xml`);
+HTTP/fences/planos24 aprovados/4 skips/15,94s
+(`prm-series-http-fences-plans.xml`); Chromium8 aprovados/11,61s
+(`prm-series-http-browser-correct-fixture.xml`). Skips são checks PostgreSQL
+nas variantes SQLite. Fixtures matemáticas não provam o fence operacional;
+integração Root real e regressões amplas seguem separadas. Tempos concorrentes
+não são baseline F5. XMLs locais não são incluídos no artefato de produção.
+
+Foi identificado no ensaio integrado um erro de composição de savepoints: um
+burst interno inteiro podia ser desfeito pela verificação de prazo da página
+externa, impedindo progresso durável. O driver agora admite uma página por
+savepoint e continua o burst no nível próprio. Exaustão de prazo da captura
+original também é yield, não falha de input/backoff. Testes determinísticos
+SQLite/PG comprovam rollback apenas da página final e preservação das anteriores
+(`prm-series-root-page-budget.xml`,2 aprovados/3,60s;
+`prm-original-reference-deadline.xml`,2 aprovados/3,57s). A primeira tentativa
+Root falhou antes da matriz; a diagnóstica foi interrompida após confirmar falta
+de avanço decorrente do savepoint, não por simples expiração de observação.
+Nova execução real está pendente; não confundir o leitor implementado com
+aceite integrado, F5 ou autorização para publicar a feature em main.
+
+Complemento final HTTP/diagnóstico:32 aprovados/4 skips/20,85s,
+`prm-series-http-final-status.xml`, incluindo a rota ASGI real, cabeçalhos de
+frescor/no-store, limites24..360, VIEWER e as duas regressões de prazo. O status
+por source agora apresenta a flag real do leitor, independente da inscrição do
+produtor; diagnóstico de20 sources faz um IN limitado nas suas flags, com
+`readers_scope=DISPLAYED_SOURCES_ONLY`, sem sugerir um total global falso.
+CLI de inscrição/comparação/promoção:48 aprovados/3,15s,
+`prm-series-comparison-rollout-cli.xml`. Grupos parciais anteriores não são
+somados. Integração Root atual e regressões amplas continuam sendo gates próprios.

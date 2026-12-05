@@ -104,7 +104,7 @@ def covers_reader(connection, family, identity):
         # source-only pilot does not capture every such cross-owner row.
         # Require the complete capture, never publish an incomplete zero.
         return False
-    if family in {"source", "source-summary", "source-report", "waves"}:
+    if family in {"source", "source-summary", "source-report", "waves",'source-throughput'}:
         return identity in cohort
     if family in {'wave', 'wave-cost', 'wave-report'}:
         source = connection.execute(text("SELECT source_id FROM waves WHERE id=:id"), {"id": identity}).scalar_one_or_none()
@@ -120,7 +120,7 @@ def retain_during_expansion(connection, scope, identity):
     if not cohort:
         return False
     family = scope[3:] if scope.startswith("ui/") else scope
-    if family in {"source", "source-summary", "source-report", "waves"}:
+    if family in {"source", "source-summary", "source-report", "waves",'source-throughput'}:
         return identity in cohort
     if family in {'wave', 'wave-cost', 'wave-report'}:
         source = connection.execute(text("SELECT source_id FROM waves WHERE id=:id"), {"id": identity}).scalar_one_or_none()

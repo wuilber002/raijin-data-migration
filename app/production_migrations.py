@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 90
+PRODUCTION_SCHEMA_VERSION = 91
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -101,6 +101,7 @@ MIGRATION_DESCRIPTIONS = {
     88: "Install inactive paid historical throughput matrix pairs with exact source holds and bounded namespace cleanup without reader activation",
     89: "Track and schedule scoped historical throughput validation with bounded proof resets and metadata-only cutover fences",
     90: "Bind throughput parent metadata and bodies to Root signatures without reader enrollment or native comparison approval",
+    91: "Install bounded original-journal throughput matrix comparisons and derived invalidation guards without reader enrollment or native capture activation",
 }
 
 
@@ -1198,6 +1199,15 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (90, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[90], 'checksum': migration_checksum(90, MIGRATION_DESCRIPTIONS[90])})
             revision = 90
+        if revision < 91:
+            from app import console_source_series_reference
+            from app.console_generation_cleanup import migrate_v41_checkpoints
+            console_source_series_reference.install(connection)
+            migrate_v41_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (91, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[91], 'checksum': migration_checksum(91, MIGRATION_DESCRIPTIONS[91])})
+            revision = 91
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

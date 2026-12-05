@@ -25,6 +25,7 @@ def native(monkeypatch, segments, measurements, resolution=180, *, frozen=None, 
     monkeypatch.setattr(main, 'source_or_404', lambda *_args: source)
     monkeypatch.setattr(main, 'runtime_settings', lambda *_args: SimpleNamespace(max_throughput_mbps=limit))
     class Session:
+        info={'console_projection_validation':True}
         def execute(self, query):
             if 'transfer_lane_measurements' in str(query):
                 ordered = sorted(measurements.items(), key=lambda item:(item[1]['observed_at'], item[0]))

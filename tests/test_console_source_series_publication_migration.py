@@ -19,6 +19,10 @@ def test_v90_keeps_legacy_unsigned_parents_and_only_replaces_known_derived_track
     engine=create_engine('sqlite+pysqlite:///:memory:') if backend=='sqlite' else request.getfixturevalue('pricing_postgres')
     migrate(engine,main.Base.metadata)
     with engine.begin() as connection:
+        from app import console_source_series_reference as originals
+        for _family,table,name,operation,_state in originals._states(connection):
+            connection.execute(text(f'DROP TRIGGER {name} ON {table.name}' if backend=='postgres' else f'DROP TRIGGER {name}_{operation}'))
+            if backend=='postgres':connection.execute(text(f'DROP FUNCTION {name}()'))
         current=rm.state(connection)
         raw='{"legacy":true}'
         connection.execute(driver.parents.insert().values(tenant_id=current['tenant_id'],source_id=1,resolution=24,

@@ -33,6 +33,7 @@ def main():
                                            'retry-source-completion-retention',
                                            'watch-source-completion','unwatch-source-completion',
                                            'watch-source-throughput','unwatch-source-throughput','source-throughput-status',
+                                           'compare-source-throughput','cancel-source-throughput-comparison','source-throughput-comparison-status',
                                            'prepare-source-raw-tracking','source-raw-tracking-status',
                                            'prepare-source-raw-closure','source-raw-closure-status','cancel-source-raw-closure',
                                            'capture-source-completion-reference','cancel-source-completion-reference','source-completion-reference-status',
@@ -71,8 +72,9 @@ def main():
     failure_actions={'normalize-failure-evidence','rebuild-failure-evidence'}
     text_work = options.action == 'normalize-completion-text'
     source_reference = options.action in {'capture-source-completion-reference','cancel-source-completion-reference','source-completion-reference-status'}
+    source_series_reference=options.action in {'compare-source-throughput','cancel-source-throughput-comparison','source-throughput-comparison-status'}
     source_closure=options.action in {'prepare-source-raw-closure','source-raw-closure-status','cancel-source-raw-closure'}
-    source_build = source_reference or source_closure or options.action in {'build-source-completion','cancel-source-completion','source-completion-status','retry-source-completion-retention',
+    source_build = source_reference or source_series_reference or source_closure or options.action in {'build-source-completion','cancel-source-completion','source-completion-status','retry-source-completion-retention',
         'watch-source-completion','unwatch-source-completion',
         'watch-source-throughput','unwatch-source-throughput','source-throughput-status'}
     if options.max_closure_members is not None:
@@ -166,7 +168,7 @@ def main():
     if options.action=='prepare-source-raw-tracking' and not options.all_sources:
         parser.error('Raw tracking preparation requires explicit --all and --confirm')
     if options.action not in {'status','inspect-recovery-archive','source-completion-status','source-completion-reference-status',
-            'source-raw-tracking-status','source-raw-closure-status','source-throughput-status'} and not options.confirm:
+            'source-raw-tracking-status','source-raw-closure-status','source-throughput-status','source-throughput-comparison-status'} and not options.confirm:
         parser.error("An administrative action requires --confirm (reference validation may scan inventory)")
     generation_actions = {'start-rebuild', 'cancel-rebuild', 'promote-rebuild'}
     if options.action in generation_actions:
@@ -272,6 +274,12 @@ def main():
         elif options.action=='source-throughput-status':
             with engine.connect() as connection:
                 result=models.source_series_driver.status(connection,models.state(connection),options.source_id)
+        elif source_series_reference:
+            if options.action=='source-throughput-comparison-status':
+                with engine.connect() as connection:
+                    result=models.source_series_reference.status(connection,models.state(connection),options.source_id)
+            else:result=models.source_series_reference.configure(engine,options.source_id,
+                cancel=options.action=='cancel-source-throughput-comparison')
         elif options.action == 'build-source-completion':
             result=models.source_completion_driver.request(engine,options.source_id,
                 max_text_bytes=options.max_text_bytes if options.max_text_bytes is not None else completion_texts.DEFAULT_MAX_BYTES)

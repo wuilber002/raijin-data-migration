@@ -19,6 +19,7 @@ from test_console_source_series_inputs import (model as input_model,base_model,c
 def model(input_model):
     with root(input_model) as (connection,current):
         driver.metadata.create_all(connection)
+        rm.source_series_reference.metadata.create_all(connection)
         replay.metadata.create_all(connection)
         comparison.metadata.create_all(connection)
         from app import console_source_completion_publication as publication

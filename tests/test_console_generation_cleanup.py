@@ -87,7 +87,7 @@ def test_allowlist_covers_derived_namespace_tables_but_never_domain_or_evidence(
             rm.source_completion_driver.retention.metadata,rm.source_completion_driver.watch.metadata,
             rm.source_completion_driver.reference.metadata,completion_link_snapshots.metadata,completion_replay.metadata,source_generation.metadata,
             series_inputs.metadata,series_inputs.certificates.metadata,series_replay.metadata,series_generation.metadata,
-            series_validation.metadata,rm.source_series_driver.metadata)))-{
+            series_validation.metadata,rm.source_series_driver.metadata,rm.source_series_reference.metadata)))-{
             'console_read_control','console_report_page_control','console_report_history_control'}
     assert set(cleanup.TABLES) == derived and len(cleanup.TABLES) == len(derived)
     assert all(cleanup._table(name).name==name for name in cleanup.TABLES)

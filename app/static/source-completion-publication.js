@@ -117,6 +117,18 @@
     target.append(section);
   }
   function publication(change) {
+    const series=content()?.querySelector('.source-throughput-publication-note');
+    if(series && !modal()?.classList.contains('hidden') &&
+        (change.kind==='RESYNC' && typeof change.generation==='string' && change.generation!==series.dataset.generation ||
+         change.kind==='CONSOLE_PROJECTION_PUBLISHED' && change.family==='source-throughput' &&
+          String(change.source_id)===series.dataset.sourceId &&
+          (change.generation!==series.dataset.generation || Number(change.version)>Number(series.dataset.version)))) {
+      if(!series.querySelector('.source-throughput-newer')){
+        const note=document.createElement('p');note.className='source-throughput-newer warning';
+        note.textContent=t('Há uma série mais nova. Atualize o gráfico para lê-la; a versão aberta foi preservada.',
+          'A newer series is available. Refresh the chart to read it; the opened version was retained.');series.append(note);
+      }
+    }
     if (!opened?.note.isConnected || modal()?.classList.contains('hidden')) return;
     const generationChanged = typeof change.generation === 'string' && change.generation !== opened.generation;
     if (change.kind === 'RESYNC') { if (!generationChanged) return; }

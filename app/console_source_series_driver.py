@@ -1,8 +1,8 @@
-"""Private paid subscriptions for all supported throughput resolutions.
+"""Paid subscriptions for all supported throughput resolutions.
 
-No request route reads these artifacts yet. Source changes coalesce while the
-current frozen point finishes; parents remain available until replaced. Reader
-rollout, independent comparison and generation cutover remain separate gates.
+Source changes coalesce while the current frozen point finishes; signed parents
+remain available until replaced. Exact-source reader rollout requires its own
+independent comparison; generation cutover remains a separate gate.
 """
 import hashlib
 import json
@@ -144,24 +144,32 @@ def configure(engine,source,*,enable=True):
 
 
 def status(connection,current,source):
+    from app import console_read_models as rm
+    readers=rm.route_enabled(connection,'source-throughput',source,fallback_global=False)
     row=_row(connection,current,source)
-    if row is None:return dict(source_id=source,state='NOT_CONFIGURED',readers_enabled=False)
-    if not _valid(row,current):return dict(source_id=source,state='INCOMPATIBLE',readers_enabled=False)
+    if row is None:return dict(source_id=source,state='NOT_CONFIGURED',readers_enabled=readers)
+    if not _valid(row,current):return dict(source_id=source,state='INCOMPATIBLE',readers_enabled=readers)
     broad=connection.execute(select(broadcasts).where(_key(broadcasts,current))).mappings().first()
     pending=bool(broad and (broad['protocol']!=VERSION or broad['root_generation']!=current['generation'] or broad['state']!='IDLE'))
-    return dict(row,readers_enabled=False,global_invalidation_pending=pending,
+    return dict(row,readers_enabled=readers,global_invalidation_pending=pending,
         resolutions=dict(first=MIN_RESOLUTION,last=MAX_RESOLUTION))
 
 
 def diagnostics(connection,current):
     """Bounded administrative metadata, never historical bodies or totals."""
+    from app import console_read_models as rm
     page=list(connection.execute(select(*_job_columns()).where(_key(jobs,current)).order_by(jobs.c.source_id).limit(21)).mappings())
     fields=('source_id','enabled','state','resolution','generation','last_generation','desired_revision',
         'captured_revision','last_served','failures','retry_at','error_code')
-    items=[{**{name:row[name] for name in fields},'state':row['state'] if _valid(row,current) else 'INCOMPATIBLE'} for row in page[:20]]
+    flags=dict(connection.execute(select(rm.routes.c.scope_id,rm.routes.c.enabled).where(
+        rm.routes.c.tenant_id==rm.route_owner(current),rm.routes.c.route=='source-throughput',
+        rm.routes.c.scope_id.in_([row['source_id'] for row in page[:20]]))).all()) if page else {}
+    items=[{**{name:row[name] for name in fields},'state':row['state'] if _valid(row,current) else 'INCOMPATIBLE',
+        'readers_enabled':bool(flags.get(row['source_id']))} for row in page[:20]]
     old=list(connection.execute(select(retired.c.generation,retired.c.source_id,retired.c.state,retired.c.table_index,
         retired.c.not_before,retired.c.error_code).where(_key(retired,current)).order_by(retired.c.generation).limit(21)).mappings())
-    return dict(protocol=VERSION,readers_enabled=False,resolutions=dict(first=MIN_RESOLUTION,last=MAX_RESOLUTION),
+    return dict(protocol=VERSION,readers_enabled=any(flags.values()),readers_scope='DISPLAYED_SOURCES_ONLY',
+        resolutions=dict(first=MIN_RESOLUTION,last=MAX_RESOLUTION),
         subscriptions=dict(items=items,more=len(page)>20),retired=dict(items=[dict(row) for row in old[:20]],more=len(old)>20))
 
 
@@ -262,7 +270,8 @@ def _aux(connection,current):
 
 def work_pending(connection,current):
     if context.slot()!=1:return False
-    return _next(connection,current) is not None or any(_aux(connection,current))
+    from app import console_source_series_reference as reference
+    return _next(connection,current) is not None or any(_aux(connection,current)) or reference.next_due(connection,current) is not None
 
 
 def generation_fence(connection,job):
@@ -389,28 +398,37 @@ def _advance(connection,current,row,limit):
 
 def _finished_resolution(connection,current,row):
     if row['resolution']==MAX_RESOLUTION:
+        from app import console_read_models as rm
         connection.info['console_source_series_yield']=connection.get_transaction()
         if row['last_generation'] and row['last_generation']!=row['generation']:_retire(connection,current,row['last_generation'],row['source_id'])
         _save(connection,current,row,last_generation=row['generation'],generation=None,failures=0,error_code=None,
             state='CURRENT' if row['desired_revision']==row['captured_revision'] else 'DIRTY',retry_at=None)
+        rm._notify_publication(connection,'ui/source-throughput',row['source_id'],current['version']+1)
     else:_save(connection,current,row,state='BUILDING',resolution=row['resolution']+1,cleanup_cursor_json='[]',retry_at=None)
 
 
 def _advance_one(connection,current,*,limit=100):
     from app import console_read_models as rm
+    from app import console_source_series_reference as reference
     capture.frames._check(connection,current,limit)
     if context.slot()!=1:return 0
     broad,old=_aux(connection,current);row=_next(connection,current)
-    if not any((broad,old,row)):return 0
+    original=reference.next_due(connection,current)
+    if not any((broad,old,row,original)):return 0
     selected='job'
     try:
         with connection.begin_nested():
             turn=_turn(connection,current,'aux_turn')
-            if broad and (turn%3==0 or not row and not old):selected='broadcast'
+            if original and (turn%4==3 or not any((broad,old,row))):selected='reference'
+            elif broad and (turn%3==0 or not row and not old):selected='broadcast'
             elif old and (turn%3==1 or not row):selected='retired'
             elif row:selected='job'
             else:selected='broadcast'
-            if selected=='broadcast':used=_broadcast_page(connection,current,broad,limit)
+            # This outer savepoint owns ONE page. A nested burst that reaches
+            # the deadline would have all its otherwise successful pages
+            # erased by our final guard and could starve forever at INIT.
+            if selected=='reference':used=reference._advance_one(connection,current,limit=limit)
+            elif selected=='broadcast':used=_broadcast_page(connection,current,broad,limit)
             elif selected=='retired':used=_retired_page(connection,current,old,limit)
             elif row:
                 if not _valid(row,current):raise ValueError('Unknown series subscription')

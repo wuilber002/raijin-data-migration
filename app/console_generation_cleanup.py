@@ -284,6 +284,11 @@ TAIL_V41,CANONICAL_PROTECTED_V41=TAIL_V40,CANONICAL_PROTECTED_V40
 V41_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':41,'tables':NAMESPACE_TABLES_V41,
     'tail':TAIL_V41,'protected':sorted(CANONICAL_PROTECTED_V41)},sort_keys=True).encode()).hexdigest()
 TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V41,TAIL_V41,CANONICAL_PROTECTED_V41,V41_TABLE_CONTRACT
+NAMESPACE_TABLES_V42=NAMESPACE_TABLES_V41+('console_source_series_references',)
+TAIL_V42,CANONICAL_PROTECTED_V42=TAIL_V41,CANONICAL_PROTECTED_V41
+V42_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':42,'tables':NAMESPACE_TABLES_V42,
+    'tail':TAIL_V42,'protected':sorted(CANONICAL_PROTECTED_V42)},sort_keys=True).encode()).hexdigest()
+TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V42,TAIL_V42,CANONICAL_PROTECTED_V42,V42_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -329,6 +334,7 @@ def _table(name):
     from app import console_source_series_replay
     from app import console_source_series_generation
     from app import console_source_series_validation
+    from app import console_source_series_reference
     from app import console_source_series
     from app import console_source_completion_curve
     from app import console_completion_events
@@ -350,6 +356,7 @@ def _table(name):
                   console_completion_link_snapshots.metadata,console_source_completion_replay.metadata,console_source_generation.metadata,
                   console_source_series_inputs.metadata,console_source_series_inputs.certificates.metadata,
                   console_source_series_replay.metadata,console_source_series_generation.metadata,console_source_series_validation.metadata,
+                  console_source_series_reference.metadata,
                   rm.source_series_driver.metadata):
         if name in owner.tables:
             return owner.tables[name]
@@ -850,6 +857,17 @@ def migrate_v40_checkpoints(connection):
         (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
         .values(table_contract=V41_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+2),else_=checkpoints.c.table_index)))
+
+
+def migrate_v41_checkpoints(connection):
+    """Insert the original-series request before the existing typed tail."""
+    context.require_active();count=len(NAMESPACE_TABLES_V41)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract==V41_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING','WORKING')),checkpoints.c.table_index>=0,
+        checkpoints.c.table_index<count+len(TAIL_V41),
+        (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
+        .values(table_contract=V42_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+1),else_=checkpoints.c.table_index)))
 
 
 def _safe(active, job, row):

@@ -29,7 +29,7 @@ PARENT_FAMILIES = frozenset({'source-cost', 'project-cost'})
 # Complete report parents have their own bounded publication and independent
 # comparison gate. Registration must never enroll the generic DTO builder.
 REPORT_FAMILIES = frozenset({'wave-report'})
-SOURCE_REPORT_FAMILIES = frozenset({'source-completion'})
+SOURCE_REPORT_FAMILIES = frozenset({'source-completion','source-throughput'})
 READERS = FAMILIES | PARENT_FAMILIES | REPORT_FAMILIES | SOURCE_REPORT_FAMILIES
 PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts", "operations", "observability"}), "audit": frozenset({"deep-audits"}),
                      "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations", "observability"}),
@@ -396,6 +396,9 @@ def read(session, family, identity=0):
     if current(session) is not None or session.info.get("console_projection_validation"):
         return None
     if family in SOURCE_REPORT_FAMILIES:
+        if family=='source-throughput':
+            from app import console_source_series_reader as publication
+            return publication.read(session,identity,180)
         from app import console_source_completion_publication as publication
         return publication.read(session,identity)
     if family in REPORT_FAMILIES:
@@ -716,7 +719,10 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False,
         raise ValueError("Invalid panel scope")
     if family in SOURCE_REPORT_FAMILIES:
         if max_report_bytes is not None or report_budget_seconds is not None:
-            raise ValueError('Source completion reference resource admission is not registered yet')
+            raise ValueError('Source reference resource admission is not registered yet')
+        if family=='source-throughput':
+            from app import console_source_series_reader as publication
+            return publication.configure_reader(engine,identity,promote=promote,demote=demote)
         from app import console_source_completion_publication as publication
         return publication.configure_reader(engine,identity,promote=promote,demote=demote)
     if family in REPORT_FAMILIES:

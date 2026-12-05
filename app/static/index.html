@@ -2301,9 +2301,20 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
   function completionDuration(seconds){return seconds===null||seconds===undefined?'—':duration(Math.abs(Number(seconds)))}
   function completionDifference(seconds){if(seconds===null||seconds===undefined)return '—';const n=Number(seconds);return `${n===0?'igual ao previsto':`${n<0?'−':'+'}${completionDuration(n)}`}`}
   function completionHelp(text){return `<span class="help source-completion-help" tabindex="0" aria-label="Mais informações" data-help="${escape(text)}">i</span>`}
+  function renderSourceThroughputPublication(target,data){
+    const point=data.throughput_publication,health=data.read_model;if(!point||!health)return;
+    const en=raijinLocale()==='en-US',note=document.createElement('aside');note.className='source-throughput-publication-note hint';note.setAttribute('role','status');
+    note.dataset.sourceId=String(data.source_id);note.dataset.generation=String(health.generation);note.dataset.version=String(health.version);
+    Object.assign(note.style,{position:'static',padding:'.75rem',marginBottom:'.75rem',border:'1px solid #52627e',borderRadius:'6px',overflowWrap:'anywhere'});
+    const label=value=>new Date(value).toLocaleString(raijinLocale()),date=document.createElement('p');
+    date.textContent=`${en?'Observed at':'Dados observados em'}: ${label(point.sampled_at)} · ${en?'Consolidated at':'Consolidado em'}: ${label(point.computed_at)} · ${en?'Version':'Versão'}: ${health.version}.`;
+    note.append(date);
+    if(health.availability==='STALE'){const warning=document.createElement('p');warning.className='warning';warning.textContent=en?'Stale — last published series retained.':'Desatualizado — última série publicada preservada.';warning.title=(health.reason_codes||[]).slice(0,20).join(', ');note.append(warning)}
+    const refresh=document.createElement('button');refresh.type='button';refresh.className='secondary';refresh.textContent=en?'Refresh chart':'Atualizar gráfico';refresh.title=en?'Reads the published version; does not calculate or transfer.':'Relê a versão publicada; não inicia cálculo ou transferência.';refresh.onclick=()=>loadSourceThroughputChart(data.source_id,target.id);note.append(refresh);target.prepend(note);
+  }
   function renderSourceThroughputChart(target,data){
     const points=data.points||[],limit=Math.max(0,Number(data.limit_mbps)||0);
-    if(!points.length){target.innerHTML='<p class="hint">Não há amostras persistidas de taxa para esta source.</p>';const action=$('#source-throughput-chart-action');if(action){action.disabled=true;action.title='Não há amostras persistidas de taxa para esta source.'}return}
+    if(!points.length){target.innerHTML='<p class="hint">Não há amostras persistidas de taxa para esta source.</p>';renderSourceThroughputPublication(target,data);const action=$('#source-throughput-chart-action');if(action){action.disabled=true;action.title='Não há amostras persistidas de taxa para esta source.'}return}
     const width=840,height=300,left=58,right=68,top=24,bottom=44,plotWidth=width-left-right,plotHeight=height-top-bottom;
     const workersMax=Math.max(1,Math.ceil(Math.max(...points.map(point=>Number(point.maximum_active_raijus)||Number(point.average_active_raijus)||0))));
     const rateMaximum=Math.max(limit*1.1,Math.max(...points.map(point=>Number(point.maximum_mbps)||Number(point.average_mbps)||0))*1.05,1);
@@ -2328,8 +2339,10 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
     // for a custom element and silently returns null.
     const target=$(`#${targetId}`);if(!target)return;
     const context=RaijinSourceCompletionPublication.context(sourceId);if(!context)return;
-    target.innerHTML='<p class="hint">Carregando throughput e Raijus ativos…</p>';
-    try{const data=RaijinSourceCompletionPublication.throughput(sourceId)||await api(`/api/sources/${sourceId}/throughput-samples`,{signal:context.controller.signal});if(!RaijinSourceCompletionPublication.current(context)||!target.isConnected||target!==$(`#${targetId}`))return;if(!(data.points||[]).length){target.innerHTML='<button id="source-throughput-chart-action" type="button" class="secondary throughput-chart-action" disabled title="Não há amostras persistidas de taxa para esta source.">Carregar gráfico de taxa de transferência</button>';return}renderSourceThroughputChart(target,data)}catch(error){if(RaijinSourceCompletionPublication.current(context)&&target.isConnected&&error.name!=='AbortError')target.innerHTML=`<p class="error">${escape(error.message)}</p>`}
+    const serial=target.raijinThroughputSerial=(target.raijinThroughputSerial||0)+1,preserve=Boolean(target.querySelector('.source-throughput-publication-note')),status=document.createElement('p'),button=target.querySelector('.source-throughput-publication-note button');
+    status.className='hint';status.textContent='Carregando throughput e Raijus ativos…';if(preserve)target.append(status);else target.replaceChildren(status);if(button)button.disabled=true;
+    const current=()=>RaijinSourceCompletionPublication.current(context)&&target.isConnected&&target===$(`#${targetId}`)&&target.raijinThroughputSerial===serial;
+    try{const data=RaijinSourceCompletionPublication.throughput(sourceId)||await api(`/api/sources/${sourceId}/throughput-samples`,{signal:context.controller.signal});if(!current())return;renderSourceThroughputChart(target,data);if((data.points||[]).length)renderSourceThroughputPublication(target,data)}catch(error){if(current()&&error.name!=='AbortError'){status.className='error';status.textContent=(preserve?'Não foi possível atualizar; última série preservada. ':'')+error.message}}finally{if(current()&&button?.isConnected)button.disabled=false}
   }
   async function showSourceCompletion({background=false}={}){
     if(!selectedSource)return say('Selecione uma origem.',true);

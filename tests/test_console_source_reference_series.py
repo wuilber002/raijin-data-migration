@@ -39,6 +39,7 @@ def native(monkeypatch,segments,measurements,*,resolution=180,frozen=None,limit=
     monkeypatch.setattr(main,'source_or_404',lambda *_:SimpleNamespace(id=1,completion_estimate_json=json.dumps(frozen or {})))
     monkeypatch.setattr(main,'runtime_settings',lambda *_:SimpleNamespace(max_throughput_mbps=limit))
     class Session:
+        info={'console_projection_validation':True}
         def execute(self, query):
             if 'transfer_lane_measurements' in str(query):
                 rows=[(identity,body) for identity,body in measurements.items() if body['source_id'] == 1

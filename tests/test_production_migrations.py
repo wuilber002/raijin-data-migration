@@ -50,11 +50,12 @@ def _report_validation_ddl_allowed(sql):
 def _series_validation_ddl_allowed(sql):
     normalized=' '.join(sql.lower().split())
     for family,table in {'policy':'console_source_series_subscriptions','parents':'console_source_series_parents'}.items():
-        for version in (1,2):
-            name='console_series_validation_'+family+'_v'+str(version)
-            if normalized.startswith('create or replace function '+name+'()'):return True
-            if re.match(r'create trigger '+name+r'(?:_(?:insert|update|delete))?\b',normalized):
-                return re.search(r'\bon '+table+r'\b',normalized) is not None
+        for prefix,versions in (('console_series_validation_',(1,2)),('console_series_original_',(1,))):
+            for version in versions:
+                name=prefix+family+'_v'+str(version)
+                if normalized.startswith('create or replace function '+name+'()'):return True
+                if re.match(r'create trigger '+name+r'(?:_(?:insert|update|delete))?\b',normalized):
+                    return re.search(r'\bon '+table+r'\b',normalized) is not None
     return False
 
 

@@ -73,6 +73,7 @@ from app import console_completion_texts as completion_texts
 from app import console_completion_events as completion_events
 from app import console_source_completion_driver as source_completion_driver
 from app import console_source_series_driver as source_series_driver
+from app import console_source_series_reference as source_series_reference
 from app import console_source_raw_replay as source_raw_replay
 from app import console_failure_groups as failure_groups
 from app import console_wave_report_frames as wave_report_frames
@@ -341,6 +342,7 @@ def install(connection, *, entities=None):
     console_source_generation.install(connection)
     from app import console_source_series_validation
     console_source_series_validation.install(connection)
+    source_series_reference.install(connection)
     connection.execute(text(
         "INSERT INTO console_read_control "
         "(id,tenant_id,capture_tenant_id,capture_enabled,baseline_complete,state,generation,version,updated_at,consecutive_failures) "
@@ -1272,9 +1274,10 @@ def _notify_publication(connection, scope, identity, version):
         "source-report": ["sources"], "executive": ["sources"], "deep-audits": ["queue"],
         "active-operations": ["operations"], "transfer-queue": ["queue"],
         "operational-alerts": ["operations"], "operations": ["operations"], 'wave-cost': ['cost'],
-        'source-cost': ['cost'], 'project-cost': ['cost'], 'wave-report': ['waves'], 'source-completion':['sources']}.get(family, ["operations"])
+        'source-cost': ['cost'], 'project-cost': ['cost'], 'wave-report': ['waves'], 'source-completion':['sources'],
+        'source-throughput':['sources']}.get(family, ["operations"])
     wave_id = identity if family in {'wave-cost', 'wave-report'} else None
-    source_id = identity if family in {"source-summary", "source-report", "waves", 'source-cost','source-completion'} else None
+    source_id = identity if family in {"source-summary", "source-report", "waves", 'source-cost','source-completion','source-throughput'} else None
     if wave_id:
         source_id = connection.execute(text('SELECT source_id FROM waves WHERE id=:id'), {'id': wave_id}).scalar_one_or_none()
     project_id = identity if family in {"project-summary", "executive", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations", 'project-cost'} and identity else None
@@ -1283,7 +1286,7 @@ def _notify_publication(connection, scope, identity, version):
         project_id = connection.execute(text("SELECT migration_project_id FROM sources WHERE id=:id"),
                                         {"id": source_id}).scalar_one_or_none()
     provenance = {}
-    if family in {'wave-report','source-completion'}:
+    if family in {'wave-report','source-completion','source-throughput'}:
         provenance['generation'] = state(connection)['generation']
     if family in {'source-cost', 'project-cost'}:
         current = state(connection)

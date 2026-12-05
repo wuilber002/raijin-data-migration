@@ -33,14 +33,17 @@ def db(original_db, monkeypatch):
             generation='c'*32, signing_key='d'*64))
         connection.execute(watch.policies.insert().values(tenant_id=TENANT, source_id=1, protocol=1,
             root_generation=ROOT, enabled=True, state='CURRENT', desired_revision=1, captured_revision=1,
-            last_revision=1, last_generation=POINT, max_text_bytes=1024, last_served=0, failures=0))
+            last_revision=1, last_generation=None, max_text_bytes=1024, last_served=0, failures=0))
         connection.execute(watch.dependencies.insert().values(tenant_id=TENANT, generation=POINT,
             entity_type=watch.MARKER, entity_id=0, protocol=1, root_generation=ROOT, source_id=1, input_revision=1))
         connection.info['console_projection_budget'] = (connection.get_transaction(), time.monotonic()+30)
-        publication.publish(connection, rm.state(connection), dict(source_id=1, generation=POINT,
+        assert publication.publish(connection, rm.state(connection), dict(source_id=1, generation=POINT,
             source_version=3, sampled_at=AT, computed_at=AT, checksum='e'*64,
             statistics=dict(available=False, reason='incomplete reference fixture')),
             frozen_series=dict(source_id=1, limit_mbps=0, samples=0, measurement_samples=0, points=[]))
+        # This is the initial diagnostic parent, not a partial replacement of
+        # an already completed point (which the production guard preserves).
+        connection.execute(update(watch.policies).values(last_generation=POINT))
         connection.execute(update(rm.control).values(version=11))
         for row in [dict(id=10, source_id=1, wave_id=8, object_id=2, available_at=AT, attempts=2),
                 dict(id=11, source_id=2, wave_id=8, object_id=4, available_at=AT, attempts=1)]:
@@ -272,6 +275,26 @@ def test_frozen_original_journal_rejects_metadata_numeric_and_text_tampering_wit
 
 def row_raw(engine):
     with engine.connect() as connection: return dict(connection.execute(select(reference.jobs)).mappings().one())
+
+
+def test_root_deadline_after_page_rolls_back_without_recording_an_input_failure_or_retry(db,monkeypatch):
+    engine,_tables=db
+    reference.configure(engine,1)
+    before=row_raw(engine)
+    advance=reference._advance
+    def expired(connection,current,job,limit):
+        used=advance(connection,current,job,limit)
+        connection.info['console_projection_budget']=(connection.get_transaction(),time.monotonic()-1)
+        return used
+    with engine.begin() as connection:
+        assert rm._lock(connection)
+        connection.info['console_projection_budget']=(connection.get_transaction(),time.monotonic()+30)
+        with monkeypatch.context() as patch:
+            patch.setattr(reference,'_advance',expired)
+            assert reference.advance(connection,rm.state(connection),limit=1)==0
+        assert connection.execute(select(reference.documents)).first() is None
+    assert row_raw(engine)==before
+    assert tick(engine,limit=1)['phase']=='FRONTIERS'
 
 
 def test_maintenance_rejects_new_reference_and_status_is_readonly(db):

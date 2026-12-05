@@ -633,6 +633,11 @@ def advance(connection, current, *, limit=100):
         return used
     except (Changed, ValueError, KeyError, TypeError, OverflowError, RecursionError, OperationalError, IntegrityError, rm.ProjectionUnavailable) as error:
         if isinstance(error, (OperationalError, IntegrityError)) and error.connection_invalidated: raise
+        budget=connection.info.get('console_projection_budget')
+        if budget and budget[0] is connection.get_transaction() and time.monotonic()>=budget[1]:
+            # The savepoint already discarded this page. Exhausting Root's
+            # shared deadline is a yield, not an input fault or a 30s retry.
+            return 0
         failures = original['failures']+1 if originals._integer(original['failures']) else 3
         code = str(error) if isinstance(error, (Changed, originals.OriginalInputUnavailable)) else 'REFERENCE_INPUT_UNAVAILABLE'
         if code not in {'REFERENCE_POINT_CHANGED', 'REFERENCE_COHORT_CHANGED', 'REFERENCE_RAW_FENCE_CHANGED', 'ORIGINAL_REFERENCE_BYTE_ADMISSION',

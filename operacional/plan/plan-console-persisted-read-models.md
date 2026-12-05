@@ -6727,3 +6727,120 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   todos os handles finais terminais. A referência nativa operacional, frescor,
   HTTP/UX e demais requisitos do plano continuam pendentes. Apenas branch
   feature; main/VM e automação CSV não foram alteradas nesta etapa.
+
+### Continuação F4 — comparação nativa de toda a matriz de throughput
+
+- Implementada continuação independente sobre o diário ORIGINAL existente,
+  não sobre inputs/bins/pais do produtor como oráculo. A requisição original
+  deve estar capturada por completo, com closure/época operacional válidas;
+  matriz assinada CURRENT, identidade do diário, ponto e chave ficam vinculados
+  durante todas as páginas. Alteração interrompe a prova, sem capturar de novo
+  nem pausar a operação automaticamente.
+- As337 resoluções são comparadas, inclusive metadados, pontos e bins vazios.
+  A referência180 já selada só é reutilizada quando a cardinalidade real cabe
+  tanto em180 quanto na resolução pedida; demais resoluções são reconstruídas
+  pelo kernel original independente. Não há validação apenas do default nem
+  relabel de um particionamento truncado. MATCH exige término de toda a matriz.
+- Usa a mesma lane e cota Root, cursores duráveis, seek por estado/retry e
+  savepoint por página. Refatoração do kernel original acrescentou injeção de
+  seu adaptador de diário/continuação; o comportamento default foi preservado.
+  Nada consulta originais ou avança cálculo em requisição HTTP.
+- Guards derivados específicos invalidam o resultado após mudança de política,
+  pai, assinatura ou ownership, sem exigir reconstrução Root em andamento.
+  Reparo de guard troca época compartilhada e recusa provas antigas. Protocolo
+  futuro permanece preservado; status e require são leitores sem reparo.
+- Schema91/GC42 instala tabela vazia de comparação e hooks apenas em tabelas
+  derivadas. Não ativa captura nativa, inscrições, flags ou comparação. A
+  limpeza inclui a nova tabela; somente contratos41 conhecidos e cursores
+  compatíveis são traduzidos, mantendo posições tipadas da cauda.
+- CLI explícita por source: compare-source-throughput e
+  cancel-source-throughput-comparison exigem --confirm; somente
+  source-throughput-comparison-status é READ ONLY sem confirmação. Reutiliza
+  captura original previamente preparada; não a solicita implicitamente.
+  Comparação necessita ponto quieto/corrente para promoção, não uma pausa
+  automática das transferências nem uma captura diferente para cada resolução.
+- Evidências encerradas:9 aprovados/82,42s,
+  prm-series-original-schema91-first.xml, SQLite/PG, migrações90/91 e allowlist;
+  45 aprovados/2,54s, prm-series-original-cli.xml, contratos CLI;
+  2 aprovados/138,32s,16 desmarcados, prm-series-original-nonalias-first.xml,
+  SQLite/PG, resolução exata com30 amostras e reaproveitamento somente após o
+  limite correto. Comparação matemática unitária usa diário original real e
+  stub explícito do probe operacional; não é evidência do fence nativo real.
+- Integração Root/PG com fence operacional real, regressões e grupos amplos
+  continuam em teste nesta rodada. Foi corrigida a fixture compartilhada de
+  referência original para publicar seu primeiro diagnóstico antes de marcar
+  last_generation; a guarda de produção contra substituição de um ponto
+  completo por parcial não foi relaxada. Ainda não há leitor/rollout HTTP novo;
+  frescor/UX e requisitos restantes/F5 permanecem abertos, sem alterar main/VM.
+
+### Continuação F4 — leitor HTTP da matriz de throughput e UX datada
+
+- Grupo final da comparação original/migrações:26 aprovados/764,95s,
+  `prm-series-original-matrix-current-final.xml`, SQLite/PG. Inclui comparação
+  das337 resoluções, resolução não aliasável, deadline, assinatura, protocolos
+  futuros, guards e upgrades90/91. A fixture matemática substitui somente o
+  probe operacional; não confundir esse resultado com integração Root/PG real.
+  Compatibilidade do kernel original:109 aprovados/2 skips/293,58s,
+  `prm-series-original-reference-kernel-compat.xml`; skips são variantes SQLite
+  dos planos/locks naturais PostgreSQL.
+- Implementado leitor específico `source-throughput`, fora do serializador
+  genérico. `/api/sources/{id}/throughput-samples?buckets=24..360` consulta um
+  único pai assinado e limitado em bytes, mais metadados fixos de frescor.
+  Não lê histórico, settings operacionais, inputs/bins ou originais crescentes.
+  Família desligada mantém o caminho legado; família promovida com pai
+  ausente/inválido retorna503, jamais fallback pesado ou zero inventado.
+- Promoção exata por source usa `require` da comparação nativa inteira,
+  incluindo os337 confrontos e o fence original vivo, sob lock/prazo curtos.
+  O mesmo execution/binding é reconferido antes do commit da flag. Despromoção
+  permanece disponível sem prova. Não há promoção global ou automática.
+- GET conserva série antiga quando DIRTY/BUILDING/BLOCKED, desabilitada ou
+  incompatível, com `STALE` e códigos de motivo. Reconsulta cabeçalho, chave,
+  escopo, identidade e política antes de devolver; mudança concorrente rejeita
+  a resposta. Probe raw de pendências foi extraído do leitor de conclusão e
+  compartilhado sem alterar sua semântica, sem instalar hooks nem reparar.
+- A tela informa observação/consolidação/versão e desatualização em aviso no
+  fluxo. Atualizar gráfico somente relê; falha preserva o desenho anterior.
+  Controle de serial/cancelamento recusa respostas tardias. Publicação SSE
+  oferece atualização sem trocar automaticamente a versão aberta. Séries já
+  embutidas no relatório final continuam vinculadas ao seu pai histórico.
+- Evidência HTTP final:24 aprovados/4 skips/15,94s,
+  `prm-series-http-fences-plans.xml`, SQLite/PG. Inclui READ ONLY, limite do
+  corpo, pai inválido, isolamento, demotion, concorrência real de pai/chave/flag
+  e plano natural sem Seq Scan/Sort entre10mil comparações futuras. Os quatro
+  skips são variantes SQLite de concorrência/planner PostgreSQL.
+- Evidência Chromium:8 aprovados/11,61s,
+  `prm-series-http-browser-correct-fixture.xml`, incluindo mobile, datas,
+  atualização manual, falha preservada, série vazia, textos e cancelamento.
+  Primeira tentativa não tinha Playwright (8 skips); instalado apenas em/tmp.
+  Segunda identificou fixture sem amostras, que corretamente deixava o botão
+  desabilitado; corrigidos os dados de teste, sem relaxar a regra de produção.
+- Integração Root inicial registrou1 falha/1 skip/847,75s,
+  `prm-series-original-matrix-real-root-first.xml`: continuação nativa em
+  REPORT_TEXT entrou em retry antes de comparar a matriz. Há execução
+  diagnóstica específica e regressões amplas em andamento. Não considerar o
+  rollout/HTTP integrado aprovado apenas pelos grupos unitários acima.
+- Tudo permanece na feature. Nenhuma flag, VM, main, transferência, chamada
+  cloud ou automação CSV foi ativada. Demais consumidores/artefatos grandes,
+  reconciliação main20/21, ensaios gerais e aceite F5 continuam necessários.
+- Complemento do código final:32 aprovados/4 skips/20,85s,
+  `prm-series-http-final-status.xml`, HTTP real com cabeçalhos/VIEWER/limites,
+  concorrência, plano natural e deadlines;32 desmarcados de captura que não
+  pertencem a esse filtro. Status operacional mostra a flag real por source,
+  mesmo se o produtor estiver desabilitado; diagnóstico sinaliza explicitamente
+  que o agregado de flags cobre somente a página exibida, com até20 PKs.
+  CLI completa de comparação/rollout:48 aprovados/3,15s,
+  `prm-series-comparison-rollout-cli.xml`.
+- Reproduzidos dois problemas de prazo: captura original tratava deadline como
+  falha de input/backoff; driver embrulhava um burst inteiro da comparação no
+  savepoint de uma página, revertendo progresso anterior ao final do prazo.
+  Corrigidos yield e composição uma-página/um-savepoint. Testes determinísticos
+  SQLite/PG:2 aprovados/3,57s, `prm-original-reference-deadline.xml`, e
+  2 aprovados/3,60s, `prm-series-root-page-budget.xml`. A diagnóstica Root foi
+  interrompida após760,95s ao confirmar esse segundo problema (não por timeout
+  de observação); nova rodada integrada cobre também promoção/leitura/STALE e
+  despromoção HTTP. Não houve relaxamento do prazo de2s nem dos fences.
+- Autorização recebida em05/12: VM de homologação147.15.101.163, acesso SSH e
+  criação de usuário/perfil necessários para validar a console com dados
+  fictícios. Não autoriza transferência ou acesso à AWS para esses testes.
+  Nenhuma intervenção nessa VM foi feita nesta rodada; promoção da feature
+  em main e aceite F5 permanecem separados dessa autorização de laboratório.

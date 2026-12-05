@@ -166,7 +166,14 @@ def _freshness(connection,current,source,stamp):
     if policy.get('global_invalidation_pending'): reasons.append('SOURCE_GLOBAL_INVALIDATION_PENDING')
     if policy.get('desired_revision')!=stamp['input_revision']: reasons.append('SOURCE_INPUTS_CHANGED')
     if policy['state'] in {'DIRTY','BUILDING','BLOCKED'}: reasons.append('SOURCE_COMPLETION_'+policy['state'])
+    reasons.extend(original_pending_reasons(connection,source))
+    return reasons,policy
+
+
+def original_pending_reasons(connection,source):
+    """Fixed raw metadata probes shared by source readers; no catch-up/repair."""
     from app import console_source_raw_epochs as raw
+    reasons=[]
     if connection.dialect.name=='postgresql':
         try:
             with connection.begin_nested():
@@ -179,7 +186,7 @@ def _freshness(connection,current,source,stamp):
         except DBAPIError as error:
             if error.connection_invalidated:raise
             reasons.append('SOURCE_ORIGINAL_CAPTURE_UNAVAILABLE')
-    return reasons,policy
+    return reasons
 
 
 def _freshness_key(policy):
