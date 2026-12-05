@@ -227,7 +227,7 @@ def test_v25_upgrade_replays_queue_inputs_without_startup_backlog_queries(fixtur
     settle(engine)
     with engine.begin() as connection:
         connection.execute(text("CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY,description TEXT NOT NULL,checksum TEXT)"))
-        for version in range(1, 26):
+        for version in range(1, 28):
             description = migrations.MIGRATION_DESCRIPTIONS[version]
             connection.execute(text("INSERT INTO raijin_schema_revisions VALUES (:v,:d,:c)"),
                 {"v": version, "d": description, "c": migrations.migration_checksum(version, description)})

@@ -266,7 +266,7 @@ def test_schema55_installs_empty_derived_indexes_without_history_or_startup_rebu
     from app import production_migrations as migrations
     migrations.migrate(report_model, main.Base.metadata)
     with report_model.begin() as connection:
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=55'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=57'))
         records.records.drop(connection)
         preserved = {table.name: list(connection.execute(select(table))) for table in (rm.control, rm.ledger, rm.cells)}
         history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
@@ -284,7 +284,7 @@ def test_schema55_installs_empty_derived_indexes_without_history_or_startup_rebu
         for table in (rm.control, rm.ledger, rm.cells): assert list(connection.execute(select(table))) == preserved[table.name]
         assert not connection.execute(select(records.records).limit(1)).first()
         assert connection.scalar(select(facts.checkpoint.c.cursor_id).where(facts.checkpoint.c.entity_type == 'tasks')) == 7
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<55 ORDER BY version'))) == history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<57 ORDER BY version'))) == history
     assert not any(' from '+kind+' ' in sql or ' join '+kind+' ' in sql for sql in statements
         for kind in (*records.KINDS, 'objects', 'transfer_queue_items', 'restore_object_results'))
     assert not any(sql.startswith(('insert into console_report_records ', 'insert into console_read_changes ',

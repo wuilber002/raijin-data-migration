@@ -65,7 +65,7 @@ def test_v34_keeps_capture_identity_and_snapshots_without_reading_domain_invento
     with engine.begin() as connection:
         connection.execute(text('CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY, '
             'applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, description TEXT NOT NULL, checksum VARCHAR(64))'))
-        for version in range(1, 34):
+        for version in range(1, 36):
             connection.execute(text('INSERT INTO raijin_schema_revisions(version,description,checksum) VALUES(:v,:d,:c)'),
                 {'v': version, 'd': MIGRATION_DESCRIPTIONS[version], 'c': migration_checksum(version, MIGRATION_DESCRIPTIONS[version])})
         connection.execute(text('CREATE TABLE console_read_control (id INTEGER PRIMARY KEY, tenant_id VARCHAR(64) NOT NULL, '
@@ -135,7 +135,7 @@ def test_v78_adds_empty_retirement_and_only_translates_known_active_namespace_cl
         ('bad-index','WORKING',cleanup.V29_TABLE_CONTRACT,old+len(cleanup.TAIL_V29),'[]')]
     with engine.begin() as connection:
         retention.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=78'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=80'))
         before=models.state(connection)
         history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         for identity,state,contract,index,cursor in samples:
@@ -151,7 +151,7 @@ def test_v78_adds_empty_retirement_and_only_translates_known_active_namespace_cl
     finally:event.remove(engine,'before_cursor_execute',capture)
     with engine.connect() as connection:
         assert models.state(connection) == before
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<78 ORDER BY version'))) == history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<80 ORDER BY version'))) == history
         assert connection.execute(select(retention.retired)).first() is None
         assert retention.next_due(connection,models.state(connection)) is None
         checkpoints={row['execution_id']:row for row in connection.execute(select(cleanup.checkpoints)).mappings()}
@@ -172,7 +172,7 @@ def test_v80_adds_empty_original_reference_journals_and_preserves_known_history(
     migrate(engine,Base.metadata)
     with engine.begin() as connection:
         reference.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=80'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=82'))
         history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         before=models.state(connection)
         old=len(cleanup.NAMESPACE_TABLES_V31)
@@ -191,7 +191,7 @@ def test_v80_adds_empty_original_reference_journals_and_preserves_known_history(
     finally:event.remove(engine,'before_cursor_execute',capture)
     with engine.connect() as connection:
         assert models.state(connection)==before
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<80 ORDER BY version')))==history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<82 ORDER BY version')))==history
         for table in reference.metadata.tables.values():assert connection.execute(select(table)).first() is None
         rows={row.execution_id:row for row in connection.execute(select(cleanup.checkpoints))}
         assert rows['known'].table_contract==cleanup.TABLE_CONTRACT and rows['known'].table_index==len(cleanup.TABLES)+1
@@ -212,7 +212,7 @@ def test_v79_adds_empty_opt_in_watches_and_translates_only_known_retirement_cont
     at=datetime(2026,12,4,tzinfo=timezone.utc)
     with engine.begin() as connection:
         watch.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=79'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=81'))
         before=models.state(connection)
         history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         for number,protocol,contract,state in [(1,1,retention.V1_TABLE_CONTRACT,'WORKING'),
@@ -234,7 +234,7 @@ def test_v79_adds_empty_opt_in_watches_and_translates_only_known_retirement_cont
     finally: event.remove(engine,'before_cursor_execute',capture)
     with engine.connect() as connection:
         assert models.state(connection)==before
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<79 ORDER BY version')))==history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<81 ORDER BY version')))==history
         for table in watch.metadata.tables.values(): assert connection.execute(select(table)).first() is None
         rows={row.generation:row for row in connection.execute(select(retention.retired))}
         assert rows[f'{1:032x}'].table_contract==retention.TABLE_CONTRACT
@@ -262,7 +262,7 @@ def test_v77_adds_empty_root_jobs_without_work_or_rollout_and_only_translates_kn
         ('bad','WORKING',cleanup.V28_TABLE_CONTRACT,old+2,'[9]')]
     with engine.begin() as connection:
         driver.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=77'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=79'))
         before=models.state(connection)
         history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         for identity,state,contract,index,cursor in samples:
@@ -278,7 +278,7 @@ def test_v77_adds_empty_root_jobs_without_work_or_rollout_and_only_translates_kn
     finally:event.remove(engine,'before_cursor_execute',capture)
     with engine.connect() as connection:
         assert models.state(connection) == before
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<77 ORDER BY version'))) == history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<79 ORDER BY version'))) == history
         assert all(connection.execute(select(table)).first() is None for table in driver.metadata.tables.values())
         assert not driver.work_pending(connection,models.state(connection))
         checkpoints={row['execution_id']:row for row in connection.execute(select(cleanup.checkpoints)).mappings()}
@@ -305,7 +305,7 @@ def test_v76_adds_empty_documents_without_work_and_only_translates_known_active_
         ('bad-index','WORKING',cleanup.V27_TABLE_CONTRACT,old+len(cleanup.TAIL_V27),'[]')]
     with engine.begin() as connection:
         document.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=76'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=78'))
         before=models.state(connection)
         history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         for identity,state,contract,index,cursor in samples:
@@ -321,7 +321,7 @@ def test_v76_adds_empty_documents_without_work_and_only_translates_known_active_
     finally:event.remove(engine,'before_cursor_execute',capture)
     with engine.connect() as connection:
         assert models.state(connection) == before
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<76 ORDER BY version'))) == history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<78 ORDER BY version'))) == history
         assert connection.execute(select(document.documents)).first() is None
         checkpoints={row['execution_id']:row for row in connection.execute(select(cleanup.checkpoints)).mappings()}
         for identity in ('tail','namespace'):assert checkpoints[identity]['table_contract'] == cleanup.TABLE_CONTRACT
@@ -347,7 +347,7 @@ def test_v75_adds_empty_direct_event_tables_and_only_translates_known_active_gc(
         ('bad-index','WORKING',cleanup.V26_TABLE_CONTRACT,old+len(cleanup.TAIL_V26),'[]')]
     with engine.begin() as connection:
         events.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=75'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=77'))
         before=models.state(connection)
         history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         for identity,state,contract,index,cursor in samples:
@@ -363,7 +363,7 @@ def test_v75_adds_empty_direct_event_tables_and_only_translates_known_active_gc(
     finally: event.remove(engine,'before_cursor_execute',capture)
     with engine.connect() as connection:
         assert models.state(connection) == before
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<75 ORDER BY version'))) == history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<77 ORDER BY version'))) == history
         assert all(connection.execute(select(table).limit(1)).first() is None for table in events.metadata.tables.values())
         checkpoints={row['execution_id']:row for row in connection.execute(select(cleanup.checkpoints)).mappings()}
         for identity in ('tail','namespace'): assert checkpoints[identity]['table_contract'] == cleanup.TABLE_CONTRACT
@@ -392,7 +392,7 @@ def test_v74_adds_empty_curve_tables_without_work_and_translates_only_known_gc(b
         ('bad-index', 'WORKING', cleanup.V25_TABLE_CONTRACT, old+len(cleanup.TAIL_V25), '[]')]
     with engine.begin() as connection:
         curve.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=74'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=76'))
         before = models.state(connection)
         history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         for identity, state, contract, index, cursor in samples:
@@ -408,7 +408,7 @@ def test_v74_adds_empty_curve_tables_without_work_and_translates_only_known_gc(b
     finally: event.remove(engine, 'before_cursor_execute', capture)
     with engine.connect() as connection:
         assert models.state(connection) == before
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<74 ORDER BY version'))) == history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<76 ORDER BY version'))) == history
         assert all(connection.execute(select(table).limit(1)).first() is None for table in curve.metadata.tables.values())
         checkpoints = {row['execution_id']:row for row in connection.execute(select(cleanup.checkpoints)).mappings()}
         for identity in ('tail', 'namespace'):
@@ -434,7 +434,7 @@ def test_v73_adds_empty_full_text_artifacts_and_tracking_without_body_reads_or_a
             connection.execute(text('DROP TRIGGER '+texts.TRIGGER+'_'+operation+
                 (' ON transfer_dispatch_batches' if backend == 'postgres' else '')))
         texts.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=73'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=75'))
         before = models.state(connection)
         history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
     sql = []
@@ -447,7 +447,7 @@ def test_v73_adds_empty_full_text_artifacts_and_tracking_without_body_reads_or_a
     with engine.connect() as connection:
         assert texts.ready(connection)
         assert models.state(connection) == before
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<73 ORDER BY version'))) == history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<75 ORDER BY version'))) == history
         for table in (texts.epochs, texts.documents, texts.fragments):
             assert connection.execute(select(table).limit(1)).first() is None
     assert not any(' from transfer_dispatch_batches ' in statement for statement in sql)
@@ -470,7 +470,7 @@ def test_v72_adds_empty_series_tables_without_starting_work_and_translates_only_
         ('bad-index', 'WORKING', cleanup.V24_TABLE_CONTRACT, old+len(cleanup.TAIL_V24), '[]')]
     with engine.begin() as connection:
         series.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=72'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=74'))
         before = models.state(connection)
         history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         for identity, state, contract, index, cursor in samples:
@@ -486,7 +486,7 @@ def test_v72_adds_empty_series_tables_without_starting_work_and_translates_only_
     finally: event.remove(engine, 'before_cursor_execute', capture)
     with engine.connect() as connection:
         assert models.state(connection) == before
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<72 ORDER BY version'))) == history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<74 ORDER BY version'))) == history
         assert all(connection.execute(select(table).limit(1)).first() is None for table in series.metadata.tables.values())
         checkpoints = {row['execution_id']:row for row in connection.execute(select(cleanup.checkpoints)).mappings()}
         for identity in ('tail', 'namespace'):
@@ -520,7 +520,7 @@ def test_v71_adds_only_empty_queue_tables_and_constant_progress_columns_preservi
         links.metadata.drop_all(connection)
         builds.queues.drop(connection)
         for name in added: connection.execute(text(f'ALTER TABLE console_source_completion_builds DROP COLUMN {name}'))
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=71'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=73'))
         before = models.state(connection)
         for version, generation in ((1, 'c'*32), (9, 'd'*32)):
             connection.execute(text("INSERT INTO console_source_completion_builds "
@@ -578,7 +578,7 @@ def test_v70_installs_only_empty_private_source_fold_tables_and_translates_known
         ('bad-tail', 'WORKING', cleanup.V22_TABLE_CONTRACT, old+2, '[7]')]
     with engine.begin() as connection:
         builds.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=70'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=72'))
         before = models.state(connection)
         for identity, state, contract, index, cursor in samples:
             connection.execute(cleanup.checkpoints.insert().values(execution_id=identity, namespace='legacy-producer',
@@ -618,7 +618,7 @@ def test_v69_installs_empty_context_frames_and_preserves_future_done_controls(ba
     with engine.begin() as connection:
         contexts.metadata.drop_all(connection)
         membership.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=69'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=71'))
         before = models.state(connection)
         for identity, state, contract in (('1'*32, 'WORKING', cleanup.V21_TABLE_CONTRACT),
                 ('2'*32, 'DONE', cleanup.V21_TABLE_CONTRACT), ('3'*32, 'WORKING', 'f'*64)):
@@ -659,7 +659,7 @@ def test_v68_installs_empty_private_temporal_frames_and_translates_known_gc_chec
     migrate(engine, Base.metadata)
     with engine.begin() as connection:
         frames.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=68'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=70'))
         before = models.state(connection)
         connection.execute(cleanup.checkpoints.insert().values(execution_id='f'*32, namespace='old-frame',
             purpose='RETIRED', state='WORKING', table_index=len(cleanup.NAMESPACE_TABLES_V20)+1,
@@ -691,7 +691,7 @@ def test_v67_adds_exact_receipts_and_restarts_only_known_unfinished_legacy_pages
     engine = create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite' else request.getfixturevalue('pricing_postgres')
     migrate(engine, Base.metadata)
     with engine.begin() as connection:
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=67'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=69'))
         for tenant, protocol, cursor, enumerated, done in (
                 ('working', 1, 7, False, False), ('done', 1, 10, True, True),
                 ('future', 99, 7, False, False), ('corrupt', 1, -1, False, False)):
@@ -731,7 +731,7 @@ def test_v66_installs_empty_source_geometry_and_translates_only_known_gc_tail(ba
     migrate(engine, Base.metadata)
     with engine.begin() as connection:
         geometry.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=66'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=68'))
         before = models.state(connection)
         old_columns = {column['name'] for column in inspect(connection).get_columns(models.report_records.records.name)}
         connection.execute(cleanup.checkpoints.insert().values(execution_id='e'*32, namespace='old-geometry',
@@ -775,7 +775,7 @@ def test_v65_adds_constant_report_reset_checkpoint_without_enumerating_old_proof
         connection.execute(update(validation.checks).values(status='MATCH', active_hash='a'*64, candidate_hash='a'*64))
         for name in ('report_policy_hash', 'report_reset_hash', 'report_reset_cursor', 'report_reset_ceiling', 'report_policy_required'):
             connection.execute(text('ALTER TABLE console_generation_validation_control DROP COLUMN '+name))
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=65'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=67'))
     statements = []
     def record(_c, _cu, sql, *_a): statements.append(' '.join(sql.lower().split()))
     event.listen(engine, 'before_cursor_execute', record)
@@ -808,7 +808,7 @@ def test_v62_adds_only_empty_current_frames_and_moves_known_cleanup_tail(backend
     migrate(engine, Base.metadata)
     with engine.begin() as connection:
         frames.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=62'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=64'))
         before = models.state(connection)
         connection.execute(cleanup.checkpoints.insert().values(execution_id='e'*32, namespace='old-frame-test',
             purpose='CANCEL', state='WORKING', table_index=len(cleanup.NAMESPACE_TABLES_V18)+1, cursor_json='[5]',
@@ -841,7 +841,7 @@ def test_v61_installs_empty_failure_groups_without_capture_or_original_reads(bac
     migrate(engine, Base.metadata)
     with engine.begin() as connection:
         groups.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=61'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=63'))
         before = models.state(connection)
         connection.execute(cleanup.checkpoints.insert().values(execution_id='f'*32, namespace='old-failure-test',
             purpose='CANCEL', state='WORKING', table_index=len(cleanup.NAMESPACE_TABLES_V17)+1, cursor_json='[5]',
@@ -877,7 +877,7 @@ def test_v60_installs_only_empty_failure_storage_preserving_projection_and_domai
             connection.execute(text(f'DROP TRIGGER IF EXISTS {artifacts.TRIGGER}_{operation}'+
                 (' ON transfer_queue_items' if backend == 'postgres' else '')))
         artifacts.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=60'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=62'))
         before = models.state(connection)
     statements = []
     def record(_c, _cu, sql, *_a): statements.append(' '.join(sql.lower().split()))
@@ -916,7 +916,7 @@ def test_v59_installs_empty_archive_storage_without_copying_legacy_texts(backend
         else:
             for operation in ('insert', 'update', 'delete'):
                 connection.execute(text(f'DROP TRIGGER IF EXISTS {fragments.TRIGGER}_{operation}'))
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=59'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=61'))
         connection.execute(cleanup.checkpoints.insert().values(execution_id='archive-upgrade', namespace='old-private',
             purpose='CANCEL', state='WORKING', table_index=len(cleanup.NAMESPACE_TABLES_V16), cursor_json='[]',
             table_contract=cleanup.V16_TABLE_CONTRACT, not_before=datetime.now(timezone.utc),
@@ -963,7 +963,7 @@ def test_v38_installs_empty_validation_metadata_and_migrates_known_cleanup_curso
         validation.metadata.drop_all(connection)
         from app.console_cost_units import metadata as cost_metadata
         cost_metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=38'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=40'))
     statements = []
     def record(_c, _cu, sql, *_args):
         statements.append(sql.lower())
@@ -1010,7 +1010,7 @@ def test_v39_installs_empty_cost_quantities_and_maps_old_gc_tail_without_invento
     with engine.begin() as connection:
         before = dict(models.state(connection))
         costs.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=39'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=41'))
         connection.execute(cleanup.checkpoints.insert().values(execution_id='b'*32, namespace='old-namespace',
             purpose='RETIRED', state='WORKING', table_index=len(cleanup.NAMESPACE_TABLES_V2),
             cursor_json='[5]', table_contract=cleanup.V2_TABLE_CONTRACT,
@@ -1048,7 +1048,7 @@ def test_v40_registers_only_price_metadata_checkpoints_and_preserves_published_i
     engine = create_engine('sqlite+pysqlite:///:memory:')
     migrate(engine, Base.metadata)
     with engine.begin() as connection:
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=40'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=42'))
         connection.execute(models.control.update().where(models.control.c.id == 1).values(
             capture_enabled=True, baseline_complete=True, state='SHADOW', version=7))
         before = dict(models.state(connection))
@@ -1101,7 +1101,7 @@ def test_v41_upgrades_real_old_panel_queue_and_preserves_pending_work_without_ba
         connection.execute(cleanup.checkpoints.insert().values(execution_id='4'*32, namespace='retired-test',
             purpose='RETIRED', state='WORKING', table_index=len(cleanup.NAMESPACE_TABLES_V3), cursor_json='[7]',
             table_contract=cleanup.V3_TABLE_CONTRACT, not_before=models.now(), created_at=models.now(), updated_at=models.now()))
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=41'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=43'))
     statements = []
     def record(_c, _cu, sql, *_args):
         statements.append(sql.lower())
@@ -1139,7 +1139,7 @@ def test_v42_creates_empty_financial_frame_tables_without_touching_root_or_domai
         before = dict(models.state(connection))
         frames.metadata.drop_all(connection)
         parents.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=42'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=44'))
         history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         connection.execute(cleanup.checkpoints.insert().values(execution_id='5'*32, namespace='old-namespace',
             purpose='RETIRED', state='WORKING', table_index=len(cleanup.NAMESPACE_TABLES_V4)+1,
@@ -1156,7 +1156,7 @@ def test_v42_creates_empty_financial_frame_tables_without_touching_root_or_domai
         event.remove(engine, 'before_cursor_execute', record)
     with engine.connect() as connection:
         assert dict(models.state(connection)) == before
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<42 ORDER BY version'))) == history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<44 ORDER BY version'))) == history
         for owner in (frames.metadata, parents.metadata):
             for table in owner.sorted_tables:
                 assert connection.execute(table.select()).first() is None
@@ -1205,7 +1205,7 @@ def test_v43_upgrades_real_old_frame_header_and_requests_only_bounded_wave_metad
         connection.execute(cleanup.checkpoints.insert().values(execution_id='6'*32, namespace='old-namespace',
             purpose='RETIRED', state='WORKING', table_index=len(cleanup.NAMESPACE_TABLES_V5), cursor_json='[7]',
             table_contract=cleanup.V5_TABLE_CONTRACT, not_before=models.now(), created_at=models.now(), updated_at=models.now()))
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=43'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=45'))
         history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
     statements = []
     def record(_c, _cu, sql, *_):
@@ -1227,7 +1227,7 @@ def test_v43_upgrades_real_old_frame_header_and_requests_only_bounded_wave_metad
         event.remove(engine, 'before_cursor_execute', record)
     with engine.connect() as connection:
         assert list(connection.execute(models.control.select().order_by(models.control.c.id))) == controls
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<43 ORDER BY version'))) == history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<45 ORDER BY version'))) == history
         for tenant in (active['tenant_id'], 'private-wave-upgrade'):
             row = connection.execute(models.facts.checkpoint.select().where(
                 models.facts.checkpoint.c.tenant_id == tenant, models.facts.checkpoint.c.entity_type == 'waves')).mappings().one()
@@ -1254,14 +1254,14 @@ def test_v44_installs_only_empty_parent_tables_without_enabling_jobs(backend, re
     migrate(engine, Base.metadata)
     with engine.begin() as connection:
         controls = list(connection.execute(models.control.select().order_by(models.control.c.id)))
-        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<44 ORDER BY version')))
+        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<46 ORDER BY version')))
         parents.metadata.drop_all(connection)
         connection.execute(text('DROP TABLE console_cost_parent_parts'))
         connection.execute(text('CREATE TABLE console_cost_parent_parts (tenant_id VARCHAR(64) NOT NULL, '
             'generation VARCHAR(32) NOT NULL,wave_id BIGINT NOT NULL,packet_json TEXT NOT NULL,row_json TEXT NOT NULL,'
             'PRIMARY KEY(tenant_id,generation,wave_id))'))
         connection.execute(text("INSERT INTO console_cost_parent_parts VALUES('old-private','old-part',7,'{}','{}')"))
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=44'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=46'))
         connection.execute(cleanup.checkpoints.insert().values(execution_id='v44-cursor', namespace='retired-before-44',
             purpose='RETIRED', state='WORKING', table_index=len(cleanup.NAMESPACE_TABLES_V6), cursor_json='[7]',
             table_contract=cleanup.V6_TABLE_CONTRACT, not_before=models.now(), created_at=models.now(), updated_at=models.now()))
@@ -1276,7 +1276,7 @@ def test_v44_installs_only_empty_parent_tables_without_enabling_jobs(backend, re
         event.remove(engine, 'before_cursor_execute', record)
     with engine.connect() as connection:
         assert list(connection.execute(models.control.select().order_by(models.control.c.id))) == controls
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<44 ORDER BY version'))) == history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<46 ORDER BY version'))) == history
         for table in parents.metadata.sorted_tables:
             assert connection.execute(table.select().limit(1)).first() is None
         assert tuple(connection.execute(text('SELECT packet_json,row_json,row_hash FROM console_cost_parent_parts')).one()) == ('{}', '{}', None)
@@ -1295,10 +1295,10 @@ def test_v45_adds_only_empty_financial_comparison_metadata(backend, request):
     engine = create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite' else request.getfixturevalue('pricing_postgres')
     migrate(engine, Base.metadata)
     with engine.begin() as connection:
-        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<45 ORDER BY version')))
+        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<47 ORDER BY version')))
         parents.comparisons.drop(connection)
         connection.execute(text('ALTER TABLE console_cost_parent_control DROP COLUMN comparison_id'))
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=45'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=47'))
     statements = []
     def record(_c, _cu, sql, *_):
         statements.append(sql.lower())
@@ -1309,7 +1309,7 @@ def test_v45_adds_only_empty_financial_comparison_metadata(backend, request):
     finally:
         event.remove(engine, 'before_cursor_execute', record)
     with engine.connect() as connection:
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<45 ORDER BY version'))) == history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<47 ORDER BY version'))) == history
         assert connection.execute(parents.comparisons.select().limit(1)).first() is None
         assert 'comparison_id' in {column['name'] for column in connection.dialect.get_columns(connection, parents.control.name)}
     assert not any(re.search(r'\b(?:from|join)\s+(?:objects|transfer_queue_items)\b', sql) or
@@ -1324,12 +1324,12 @@ def test_v46_adds_empty_paged_reference_and_keeps_old_revision_unknown(backend, 
     migrate(engine, Base.metadata)
     with engine.begin() as connection:
         controls = list(connection.execute(models.control.select().order_by(models.control.c.id)))
-        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<46 ORDER BY version')))
+        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<48 ORDER BY version')))
         parents.reference_cells.drop(connection)
         parents.references.drop(connection)
         for table in ('console_cost_parent_jobs', 'console_cost_parent_documents'):
             connection.execute(text(f'ALTER TABLE {table} DROP COLUMN input_revision'))
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=46'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=48'))
         stamp = models.now()
         connection.execute(text("INSERT INTO console_cost_parent_documents (tenant_id,scope_type,scope_id,document_generation,"
             "frame_generation,version,epoch,quantity_generation,part_mib,policy_version,reference_at,published_at,header_json,"
@@ -1352,7 +1352,7 @@ def test_v46_adds_empty_paged_reference_and_keeps_old_revision_unknown(backend, 
         event.remove(engine, 'before_cursor_execute', record)
     with engine.connect() as connection:
         assert list(connection.execute(models.control.select().order_by(models.control.c.id))) == controls
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<46 ORDER BY version'))) == history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<48 ORDER BY version'))) == history
         assert connection.execute(parents.references.select().limit(1)).first() is None
         assert connection.execute(parents.reference_cells.select().limit(1)).first() is None
         row = connection.execute(parents.documents.select().where(parents.documents.c.tenant_id == 'old-reference')).mappings().one()
@@ -1374,11 +1374,11 @@ def test_v47_requests_only_bounded_report_metadata_replay_in_all_namespaces(back
     migrate(engine, Base.metadata)
     with engine.begin() as connection:
         controls = list(connection.execute(models.control.select().order_by(models.control.c.id)))
-        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<47 ORDER BY version')))
+        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<49 ORDER BY version')))
         for tenant in ('old-active', 'old-candidate'):
             connection.execute(models.facts.checkpoint.insert(), [dict(tenant_id=tenant, entity_type=kind,
                 cursor_id=17, done=True) for kind in (*reports.KINDS, 'objects')])
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=47'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=49'))
     statements = []
     def capture(_c, _cu, sql, *_):
         statements.append(sql.lower())
@@ -1390,7 +1390,7 @@ def test_v47_requests_only_bounded_report_metadata_replay_in_all_namespaces(back
         event.remove(engine, 'before_cursor_execute', capture)
     with engine.connect() as connection:
         assert list(connection.execute(models.control.select().order_by(models.control.c.id))) == controls
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<47 ORDER BY version'))) == history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<49 ORDER BY version'))) == history
         rows = connection.execute(models.facts.checkpoint.select().where(
             models.facts.checkpoint.c.tenant_id.in_(('old-active', 'old-candidate')))).mappings().all()
         assert len(rows) == 8
@@ -1410,10 +1410,10 @@ def test_v48_installs_only_empty_private_vectors_and_translates_known_v8_gc_posi
     migrate(engine, Base.metadata)
     with engine.begin() as connection:
         controls = list(connection.execute(models.control.select().order_by(models.control.c.id)))
-        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<48 ORDER BY version')))
+        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<50 ORDER BY version')))
         for table in reversed(vectors.metadata.sorted_tables):
             table.drop(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=48'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=50'))
         stamp = models.now()
         for identity, state, index, cursor in (('report-move', 'WORKING', len(cleanup.NAMESPACE_TABLES_V8), '[7]'),
                 ('report-done', 'DONE', len(cleanup.NAMESPACE_TABLES_V8)+3, '[]'),
@@ -1432,7 +1432,7 @@ def test_v48_installs_only_empty_private_vectors_and_translates_known_v8_gc_posi
         event.remove(engine, 'before_cursor_execute', capture)
     with engine.connect() as connection:
         assert list(connection.execute(models.control.select().order_by(models.control.c.id))) == controls
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<48 ORDER BY version'))) == history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<50 ORDER BY version'))) == history
         for table in vectors.metadata.tables.values():
             assert connection.execute(table.select().limit(1)).first() is None
         rows = {row['execution_id']:row for row in connection.execute(cleanup.checkpoints.select()).mappings()}
@@ -1460,11 +1460,11 @@ def test_v49_installs_empty_batch_metadata_without_capture_or_domain_reads(backe
             tenant_id='batch-migration-candidate', generation='batch-candidate',
             state='BUILDING', baseline_complete=False))))
         controls = list(connection.execute(models.control.select().order_by(models.control.c.id)))
-        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<49 ORDER BY version')))
+        history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<51 ORDER BY version')))
         for owner in (owners.metadata, reasons.metadata):
             for table in reversed(owner.sorted_tables):
                 table.drop(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=49'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=51'))
         stamp = models.now()
         for identity, state, index, cursor in (('batch-move', 'WORKING', len(cleanup.NAMESPACE_TABLES_V9), '[7]'),
                 ('batch-done', 'DONE', len(cleanup.NAMESPACE_TABLES_V9)+3, '[]'),
@@ -1483,7 +1483,7 @@ def test_v49_installs_empty_batch_metadata_without_capture_or_domain_reads(backe
         event.remove(engine, 'before_cursor_execute', record)
     with engine.connect() as connection:
         assert list(connection.execute(models.control.select().order_by(models.control.c.id))) == controls
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<49 ORDER BY version'))) == history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<51 ORDER BY version'))) == history
         for table in (*owners.metadata.tables.values(), reasons.groups):
             assert connection.execute(table.select().limit(1)).first() is None
         rows = {row['execution_id']:row for row in connection.execute(cleanup.checkpoints.select()).mappings()}
@@ -1528,7 +1528,7 @@ def test_v50_adds_only_physical_capture_metadata_and_orphan_cursors_without_acti
         for name in ('references_cursor_id','references_ceiling_id','references_done'):
             connection.execute(text('ALTER TABLE console_batch_owner_bootstrap DROP COLUMN '+name))
         activation.control.drop(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=50'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=52'))
         history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         contract = cleanup.TABLE_CONTRACT
     statements = []
@@ -1547,20 +1547,20 @@ def test_v50_adds_only_physical_capture_metadata_and_orphan_cursors_without_acti
         assert all(row.references_cursor_id == 0 and row.references_ceiling_id is None and not row.references_done
             for row in connection.execute(owners.bootstrap.select()))
         assert connection.execute(activation.control.select()).first() is None
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<50 ORDER BY version'))) == history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<52 ORDER BY version'))) == history
         assert cleanup.TABLE_CONTRACT == contract == cleanup.V42_TABLE_CONTRACT
     # Latest upgrade also runs v51, whose only Batch write requests a replay
     # through these small checkpoints. It must not activate capture or touch
     # applied data/history; a repeated migrate must not issue it again.
     assert [sql for sql in statements if sql.startswith('update console_batch_')] == [
         'update console_batch_owner_bootstrap set references_cursor_id=0, references_ceiling_id=null, references_done=false']
-    assert not any(re.search(r'\b(?:from|join|update|into)\s+(?:objects|transfer_queue_items|restore_object_results|restore_attempts|waves)\b', sql)
+    violations = [sql for sql in statements if re.search(r'\b(?:from|join|update|into)\s+(?:objects|transfer_queue_items|restore_object_results|restore_attempts|waves)\b', sql)
         or sql.startswith(('insert into console_batch_', 'update console_read_control ',
             'insert into console_read_changes ', 'create index '))
         or (sql.startswith(('create trigger ', 'create or replace function ')) and not re.match(
             r'create trigger if not exists console_batch_validation_(?:counts|reasons|history|archive)_(?:insert|update|delete)\b', sql)
-            and not _report_validation_ddl_allowed(sql))
-        for sql in statements)
+            and not _report_validation_ddl_allowed(sql))]
+    assert not violations, violations
 
 
 def test_v17_adds_nullable_inventory_caches_without_scanning_existing_objects():

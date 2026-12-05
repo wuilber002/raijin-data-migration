@@ -270,7 +270,7 @@ def test_schema63_adds_only_metadata_and_defers_old_proof_reseed_work_to_root(pa
                 connection.execute(text('DROP TRIGGER console_batch_validation_history_'+operation))
         connection.execute(text('CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY, '
             'applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, description TEXT NOT NULL, checksum VARCHAR(64))'))
-        for version in range(1, 63):
+        for version in range(1, 65):
             description = migrations.MIGRATION_DESCRIPTIONS[version]
             connection.execute(text('INSERT INTO raijin_schema_revisions(version,description,checksum) VALUES(:v,:d,:c)'),
                 dict(v=version, d=description, c=migrations.migration_checksum(version, description)))

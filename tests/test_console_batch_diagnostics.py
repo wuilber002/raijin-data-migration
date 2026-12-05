@@ -329,7 +329,7 @@ def test_schema58_empty_tables_only_and_explicit_v15_cleanup_cursor_translation(
                 suffix = '_'+operation.lower() if operation else ' ON '+table.name
                 connection.execute(text('DROP TRIGGER '+name+suffix))
         for table in reversed(list(cached.metadata.tables.values())): table.drop(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=58'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=60'))
         stamp = rm.now()
         count = len(cleanup.NAMESPACE_TABLES_V15)
         cases = [('table', count-1, '[]', 'WORKING', True), ('tail', count, '[7]', 'WORKING', True),
@@ -350,8 +350,11 @@ def test_schema58_empty_tables_only_and_explicit_v15_cleanup_cursor_translation(
         assert all(not connection.execute(select(table).limit(1)).first() for table in cached.metadata.tables.values())
         for identity, index, cursor, _, translated in cases:
             row = connection.execute(select(cleanup.checkpoints).where(cleanup.checkpoints.c.execution_id == identity)).mappings().one()
-            assert row['table_contract'] == (cleanup.V16_TABLE_CONTRACT if translated else cleanup.V15_TABLE_CONTRACT)
-            assert row['table_index'] == index+(3 if translated and index >= count else 0)
+            # Upgrading to CURRENT traverses every known append-only namespace
+            # extension, not only the first V15 -> V16 intermediate contract.
+            assert cleanup.TABLE_CONTRACT == cleanup.V42_TABLE_CONTRACT
+            assert row['table_contract'] == (cleanup.TABLE_CONTRACT if translated else cleanup.V15_TABLE_CONTRACT)
+            assert row['table_index'] == (len(cleanup.TABLES)+index-count if translated and index >= count else index)
             assert row['cursor_json'] == cursor
     assert not any(' from '+name in sql or ' join '+name in sql for sql in statements
         for name in ('objects', 'restore_object_results', 'restore_attempts', 'transfer_queue_items'))

@@ -170,7 +170,7 @@ def test_schema30_upgrade_enrols_event_codec_without_reading_history_on_startup(
     settle(engine)
     with engine.begin() as connection:
         connection.execute(text("CREATE TABLE raijin_schema_revisions(version INTEGER PRIMARY KEY,description TEXT NOT NULL,checksum TEXT)"))
-        for version in range(1, 31):
+        for version in range(1, 33):
             description = migrations.MIGRATION_DESCRIPTIONS[version]
             connection.execute(text("INSERT INTO raijin_schema_revisions VALUES(:v,:d,:c)"), {
                 "v": version, "d": description, "c": migrations.migration_checksum(version, description)})

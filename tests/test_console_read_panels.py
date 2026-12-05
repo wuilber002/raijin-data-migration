@@ -683,3 +683,45 @@ def test_active_pipeline_lookup_is_sparse_even_with_newer_completed_history(fixt
         with panels.building(connection, rm.state(connection)["tenant_id"]) as view:
             assert view.latest(main.DynamicPipelineRun, "dynamic_pipeline_runs", source,
                 scheduled=True, exclude_states=("COMPLETED", "HISTORICAL")) is None
+
+
+def test_source_catalog_retains_sequential_head_and_refreshes_position_only_changes(fixture):
+    engine, factory, _, source = fixture
+    with factory() as session:
+        original = main.DynamicPipelineRun(source_id=source, status='HISTORICAL', scheduled_restores=True)
+        session.add(original); session.flush()
+        queued = main.DynamicPipelineRun(source_id=source, status='SCHEDULED', scheduled_restores=True, restore_days=12)
+        session.add(queued); session.flush()
+        clone = main.DynamicPipelineRun(source_id=source, status='IN_PROGRESS', scheduled_restores=True,
+            queue_position=original.id, restore_days=7)
+        session.add(clone); session.commit()
+        clone_id = clone.id
+    settle(engine)
+    def published():
+        with engine.connect() as connection:
+            return next(row for row in rm.published_payload(connection, 'ui/sources', 0)['items'] if row['id'] == source)
+    with factory() as session:
+        legacy = next(row for row in main.list_sources(session, compact=False) if row['id'] == source)
+    assert legacy['pipeline_status'] == 'IN_PROGRESS' and legacy['pipeline_restore_days'] == 7
+    assert published()['pipeline_status'] == legacy['pipeline_status']
+    assert published()['pipeline_restore_days'] == legacy['pipeline_restore_days']
+    panels.configure_reader(engine, 'sources', 0, promote=True)
+    # No event is inserted and no numeric aggregate changes. The existing
+    # durable metadata capture must still invalidate/rebuild the source DTO.
+    with engine.begin() as connection:
+        connection.execute(text('UPDATE dynamic_pipeline_runs SET queue_position=:position WHERE id=:id'),
+            dict(position=clone_id + 100, id=clone_id))
+    settle(engine)
+    assert published()['pipeline_status'] == 'SCHEDULED'
+    assert published()['pipeline_restore_days'] == 12
+    statements = []
+    def record(_c, _cu, sql, *_a):
+        statements.append(sql.lower())
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        with factory() as session:
+            result = next(row for row in main.list_sources(session, compact=False) if row['id'] == source)
+            assert result['pipeline_status'] == 'SCHEDULED' and result['pipeline_restore_days'] == 12
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    assert not any(' from dynamic_pipeline_runs' in sql or ' from objects' in sql for sql in statements)

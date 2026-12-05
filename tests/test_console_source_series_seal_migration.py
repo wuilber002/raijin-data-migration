@@ -39,7 +39,7 @@ def test_v87_preserves_legacy_inputs_and_only_moves_known_cleanup_contracts(back
         connection.execute(text('ALTER TABLE console_source_series_input_jobs DROP COLUMN seal_version'))
         legacy=dict(connection.execute(text('SELECT * FROM console_source_series_input_jobs')).mappings().one())
         capture.certificates.metadata.drop_all(connection);replay.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=87'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=89'))
         history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         for identity,state,contract,index,cursor in gc_samples:
             connection.execute(cleanup.checkpoints.insert().values(execution_id=identity,namespace='old-throughput',
@@ -58,7 +58,7 @@ def test_v87_preserves_legacy_inputs_and_only_moves_known_cleanup_contracts(back
     finally:event.remove(engine,'before_cursor_execute',record)
     with engine.connect() as connection:
         assert rm.state(connection)==before
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<87 ORDER BY version')))==history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<89 ORDER BY version')))==history
         after=dict(connection.execute(text('SELECT * FROM console_source_series_input_jobs')).mappings().one())
         assert after.pop('seal_version')==0 and after==legacy
         for table in (*capture.certificates.metadata.tables.values(),*replay.metadata.tables.values()):

@@ -199,7 +199,7 @@ def test_v27_upgrade_is_metadata_only_and_replays_task_heads_in_budget(fixture):
     with engine.begin() as connection:
         tenant = rm.state(connection)["tenant_id"]
         connection.execute(text("CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY,description TEXT NOT NULL,checksum TEXT)"))
-        for version in range(1, 28):
+        for version in range(1, 30):
             description = migrations.MIGRATION_DESCRIPTIONS[version]
             connection.execute(text("INSERT INTO raijin_schema_revisions VALUES (:v,:d,:c)"),
                 {"v": version, "d": description, "c": migrations.migration_checksum(version, description)})

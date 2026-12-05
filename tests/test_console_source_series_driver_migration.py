@@ -16,7 +16,7 @@ def test_v86_installs_empty_drivers_and_preserves_old_series_history_and_gc_tail
     with engine.begin() as connection:
         driver.metadata.drop_all(connection)
         connection.exec_driver_sql('ALTER TABLE console_source_series_jobs DROP COLUMN base_resolution')
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=86'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=88'))
         history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         before={table.name:list(connection.execute(select(table))) for table in (rm.control,rm.routes,rm.changes,rm.generation_rebuild.jobs)}
         connection.execute(series.jobs.insert().values(tenant_id='old',generation='a'*32,resolution=180,protocol=999,
@@ -33,7 +33,7 @@ def test_v86_installs_empty_drivers_and_preserves_old_series_history_and_gc_tail
         assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(engine,'before_cursor_execute',record)
     with engine.connect() as connection:
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<86 ORDER BY version')))==history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<88 ORDER BY version')))==history
         for table in (rm.control,rm.routes,rm.changes,rm.generation_rebuild.jobs):assert list(connection.execute(select(table)))==before[table.name]
         for table in driver.metadata.tables.values():assert connection.execute(select(table)).first() is None
         old=connection.execute(select(series.jobs)).mappings().one()

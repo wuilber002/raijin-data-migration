@@ -22,9 +22,9 @@ def test_schema52_installs_only_empty_proof_metadata_and_keeps_applied_state(pai
                     connection.execute(text('DROP TRIGGER console_batch_validation_'+family+'_'+op))
         for table in reversed(batch.metadata.sorted_tables):
             table.drop(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=52'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=54'))
         before={table.name:list(connection.execute(select(table))) for table in (rm.control,rm.cells,rm.snapshots,rebuild.jobs)}
-        history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<52 ORDER BY version')))
+        history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<54 ORDER BY version')))
     statements=[]
     def record(_c,_cu,sql,*_):statements.append(' '.join(sql.lower().split()))
     event.listen(pair.engine,'before_cursor_execute',record)
@@ -36,7 +36,7 @@ def test_schema52_installs_only_empty_proof_metadata_and_keeps_applied_state(pai
     with pair.engine.connect() as connection:
         assert all(list(connection.execute(select(table)))==before[table.name]
             for table in (rm.control,rm.cells,rm.snapshots,rebuild.jobs))
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<52 ORDER BY version')))==history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<54 ORDER BY version')))==history
         assert batch.triggers_ready(connection)
         for table in batch.metadata.sorted_tables:
             assert connection.execute(select(table).limit(1)).first() is None

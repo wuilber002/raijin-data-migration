@@ -396,7 +396,7 @@ def test_schema31_upgrade_replays_old_forecast_codecs_in_bounded_batches_not_sta
     settle(engine)
     with engine.begin() as connection:
         connection.execute(text("CREATE TABLE raijin_schema_revisions(version INTEGER PRIMARY KEY,description TEXT NOT NULL,checksum TEXT)"))
-        for version in range(1, 32):
+        for version in range(1, 34):
             description = migrations.MIGRATION_DESCRIPTIONS[version]
             connection.execute(text("INSERT INTO raijin_schema_revisions VALUES(:v,:d,:c)"), {
                 "v": version, "d": description, "c": migrations.migration_checksum(version, description)})

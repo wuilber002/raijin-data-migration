@@ -20,7 +20,7 @@ def test_v89_preserves_existing_revisions_and_creates_only_derived_tracking_and_
         comparison.unmatched_index.drop(connection)
         for _family,table,name,operation,_state in comparison._states(connection):
             connection.execute(text(f'DROP TRIGGER {name} ON {table.name}' if backend=='postgres' else f'DROP TRIGGER {name}_{operation}'))
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=89'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=91'))
         history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         tables=(rm.control,rm.routes,rm.changes,comparison.producer.driver.jobs,comparison.producer.driver.parents,comparison.producer.pairs)
         before={table.name:list(connection.execute(select(table))) for table in tables}
@@ -41,7 +41,7 @@ def test_v89_preserves_existing_revisions_and_creates_only_derived_tracking_and_
         assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(engine,'before_cursor_execute',record)
     with engine.connect() as connection:
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<89 ORDER BY version')))==history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<91 ORDER BY version')))==history
         for table in tables:assert list(connection.execute(select(table)))==before[table.name]
         for table in comparison.metadata.tables.values():assert connection.execute(select(table)).first() is None
         row=connection.execute(select(comparison.tracking)).mappings().one()

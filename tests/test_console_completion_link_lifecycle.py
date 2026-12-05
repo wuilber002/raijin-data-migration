@@ -15,7 +15,7 @@ def test_v82_installs_empty_manifest_without_reinterpreting_legacy_points_or_cre
     assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     with engine.begin() as connection:
         snapshots.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=82'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=84'))
         history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         before={table.name:list(connection.execute(select(table))) for table in (rm.control,rm.routes,rm.changes)}
         marker=dict(tenant_id='legacy',generation='b'*32,segment_id=0,protocol=links.VERSION,present=False,valid=True,
@@ -35,7 +35,7 @@ def test_v82_installs_empty_manifest_without_reinterpreting_legacy_points_or_cre
         assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(engine,'before_cursor_execute',record)
     with engine.connect() as connection:
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<82 ORDER BY version')))==history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<84 ORDER BY version')))==history
         assert connection.execute(select(snapshots.manifests)).first() is None
         for table in (rm.control,rm.routes,rm.changes):assert list(connection.execute(select(table)))==before[table.name]
         assert dict(connection.execute(select(links.rows).where(links.rows.c.tenant_id=='legacy')).mappings().one())==marker

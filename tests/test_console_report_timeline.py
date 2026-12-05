@@ -152,7 +152,7 @@ def test_timeline_read_is_bounded_readonly_and_never_aggregates_original_history
 def test_timeline_upgrade_requests_only_metadata_replay_and_never_resets_twice(model):
     migrations.migrate(model,main.Base.metadata)
     with model.begin() as connection:
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=53'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=55'))
         before={table.name:list(connection.execute(select(table))) for table in (rm.control,rm.ledger,facts.facts)}
         history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
     statements=[]
@@ -167,7 +167,7 @@ def test_timeline_upgrade_requests_only_metadata_replay_and_never_resets_twice(m
     finally:event.remove(model,'before_cursor_execute',record)
     with model.connect() as connection:
         for table in (rm.control,rm.ledger,facts.facts):assert list(connection.execute(select(table)))==before[table.name]
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<53 ORDER BY version')))==history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<55 ORDER BY version')))==history
         assert connection.scalar(select(facts.checkpoint.c.cursor_id).where(facts.checkpoint.c.entity_type=='events'))==2
     assert not any(' from '+name in sql or ' join '+name in sql for sql in statements
         for name in ('objects','transfer_queue_items','events','discovery_jobs','restore_attempts'))

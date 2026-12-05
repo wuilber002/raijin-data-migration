@@ -282,7 +282,7 @@ def test_schema29_upgrade_seeds_operations_without_scanning_domain(fixture):
     engine, _factory, project, _source = fixture
     with engine.begin() as connection:
         connection.execute(text("CREATE TABLE raijin_schema_revisions(version INTEGER PRIMARY KEY,description TEXT NOT NULL,checksum TEXT)"))
-        for version in range(1, 30):
+        for version in range(1, 32):
             description = migrations.MIGRATION_DESCRIPTIONS[version]
             connection.execute(text("INSERT INTO raijin_schema_revisions VALUES(:v,:d,:c)"), {
                 "v": version, "d": description, "c": migrations.migration_checksum(version, description)})

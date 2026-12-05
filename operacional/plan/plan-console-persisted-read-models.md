@@ -6955,3 +6955,85 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   técnicas + homologação, confiança baixa. Referência do contador da tarefa:
   ~242971s; próximo informe de90min a partir de~248371s. Estimativa não é
   aceite, não reduz escopo e não libera main/VM ou o plano de automação.
+
+### Continuação F4/F5 — integração canônica da main e fila de configurações
+
+- Merge de `origin/main`69dc6a2 em andamento exclusivamente na feature. Os
+  conflitos de registro de tabelas, catálogo de sources, controles/custos da
+  interface e manifest foram reconciliados localmente; a integração ainda
+  está em regressão, sem publicação em main/VM.
+- Preservadas revisões canônicas1..21 da main. Sequência privada da feature
+  deslocada20..91→22..93; schema94 instala dois índices para o head sequencial
+  de pipelines, sem mudar admissão, captura, flags ou protocolos/GC. Não
+  existe reparo automático do journal de bancos experimentais antigos.
+- `prm-pipeline-head-main21-upgrade.xml`:16 aprovados/25,13s, SQLite/PG,
+  incluindo main21 congelada→94 idempotente, todas as linhas/colunas originais
+  e journal1..21 preservados, estado OFF e consultas da fila com planos
+  genéricos indexados sobre20 mil runs históricos. Corrigida instalação
+  duplicada de índices de expressão no SQLite; resultado intermediário
+  retido em `prm-pipeline-head-indexes.xml`, não contabilizado como aprovação.
+- `prm-source-catalog-sequential.xml`:2 aprovados/49 desmarcados/13,88s.
+  O badge usa a primeira configuração ativa por posição efetiva, inclusive
+  recuperação que herda posição anterior. Mudança só de posição provoca
+  nova publicação sem exigir evento extra; GET promovido não consulta runs
+  nem objetos. Metadado operacional é consultado somente pelo produtor.
+- Referências numéricas dos ensaios de migração privada ajustadas para a nova
+  sequência; fixtures congeladas main21 e seus hashes não foram alterados.
+  Regressão ampla em andamento, com falhas ainda em análise; não há novo
+  aceite global de F4/F5. Novo GET upstream de configurações de ondas entra
+  na auditoria dos leitores restantes. Jobs/artefatos de exportação grande
+  continuam pendentes; o encoder sozinho não cumpre esse requisito.
+- Complemento: `prm-main21-and-upstream-browser.xml`,11 aprovados/58,88s;
+  recusa experimental sem reparo e modais upstream em Chromium. Três fixtures
+  upstream ainda pressupunham que20/21 eram o último schema; ajustadas à
+  sequência atual e revalidadas. A verificação frontend encontrou também
+  perda do botão na primeira falha de leitura da série; corrigida preservação
+  do botão, erro por textContent e substituição da mensagem em nova tentativa.
+  `prm-upstream-chart-retry-browser-contract.xml`:216 aprovados/10,64s,
+  incluindo9 testes reais de navegador. Auditoria composta dos9 arquivos
+  upstream:644 casos,639 aprovados/5 skips SQLite específicos de PostgreSQL,
+  nenhuma falha remanescente. Detalhes/rodadas intermediárias no runbook;
+  regressão ampla PRM/migrações ainda viva, não declarada aprovada.
+- A regressão ampla encontrou ainda emissão redundante de CREATE INDEX na
+  fixture schema50. Statements isolados confirmaram a causa; corrigido o
+  instalador94 para consultar nomes no catálogo e emitir DDL só se ausente,
+  mantendo IF NOT EXISTS contra corridas e sem relaxar a proibição do teste.
+  Novo caso exige repetição sem DDL/DML/SELECT de runs. Evidência específica
+  `prm-integration-index-ddl-and-upgrade.xml`:27 aprovados/74 desmarcados/
+  61,09s, SQLite/PG, incluindo main21, índices e ambas as falhas schema50.
+  A execução ampla anterior foi mantida (não reiniciada);28 testes privados
+  adicionais com referências renumeradas estão em execução separada. Não
+  contar resultados ainda vivos como aprovados nem fechar F4/F5 por isso.
+- Primeiro lote dos28 alvos adicionais:2 aprovações/3 falhas; referência64
+  literal e expectativa de GC16 em upgrade que alcança GC42. Ajustadas apenas
+  as expectativas para revisão atual e deslocamento exato do tail até V42,
+  mantendo hash V15 e proteção dos estados/cursors desconhecidos/DONE.
+  `prm-canonical-renumber-migration-targets-second.xml` em execução; alvos ainda
+  não observados não têm aprovação presumida. Não fechar o merge/aceite com
+  base apenas nas suítes upstream ou nas provas focadas já aprovadas.
+- A execução ampla terminou sem ser reiniciada:139 aprovações/2 falhas/
+  1002,78s, `prm-main-integration-migrations-panels.xml`; somente as duas
+  variantes de DDL redundante já revalidadas. Auditoria da coleta atual dos
+  cinco arquivos contra as rodadas amplo/correção/fila:142 casos exigidos,
+  142 com aprovação observada, sem ausências/falhas remanescentes nesse
+  conjunto. Cobertura composta, não execução única/final nem F5. A seleção
+  adicional continua ativa; diagnóstico READ ONLY local confirmou trabalho
+  sem wait de lock ou transação longa no instante observado.
+- Auditoria adicional dos serializers CSV reais: inventários source/projeto,
+  relatório consolidado, manifesto, tarefas, eventos e executivo. Contratos
+  de colunas/ordenação/datas/Textos e diferenças LF/CRLF registrados no
+  runbook. O Root atual não congela todos os campos grandes desses exports;
+  não misturar estados do ledger com metadata/chaves live nem chamar isso
+  snapshot. Jobs/insumos congelados/artefatos continuam necessários.
+- Encoder puro protocolo2 fixa LF/CRLF no checkpoint; protocolo1 permanece
+  com LF sem reetiquetagem. `prm-export-csv-dialects.xml`:89 aprovados/24,22s,
+  sem DB/cloud, comparação com csv.writer e retomada. Não muda serializers
+  ou endpoints existentes, SQL/schema, nem inicia automação/PAR. Alteração
+  limitada ao encoder, incluída no checkpoint técnico, não nos jobs ausentes.
+- Segundo lote dos28 alvos privados terminou:49 aprovações/645,78s,
+  `prm-canonical-renumber-migration-targets-second.xml`. As49 parametrizações
+  completam a validação das referências renumeradas; não presumem aprovação
+  por terem passado em versões antigas. Conflitos resolvidos e diff/compilação
+  conferidos; checkpoint de integração pronto para commit somente na feature.
+  Isso não fecha F4/F5: faltam jobs/artefatos grandes, tratamento de GETs novos
+  de configurações de ondas, leituras restantes, escala/custos e homologação.

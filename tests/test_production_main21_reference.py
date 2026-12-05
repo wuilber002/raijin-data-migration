@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import create_engine,event,inspect,text
 
 from app.production_migrations import current_revision,migration_checksum
-from app.production_migrations import migrate,ProductionMigrationError,validate_existing_revision_history,MIGRATION_DESCRIPTIONS
+from app.production_migrations import migrate,validate_existing_revision_history,MIGRATION_DESCRIPTIONS,PRODUCTION_SCHEMA_VERSION,ProductionMigrationError
 from app import main
 from test_cost_pricing_reads_postgres import pricing_postgres
 
@@ -57,27 +57,59 @@ def test_frozen_reference_has_real_main21_history_domain_rows_and_no_read_model(
         assert connection.scalar(text('SELECT count(*) FROM wave_creation_configurations'))==1
 
 
-def test_current_unreconciled_feature_refuses_colliding_main_history_without_rewriting_it(main21):
-    # This negative pre-integration gate must become an upgrade-preservation
-    # assertion when the main21 and private migration lineages are reconciled.
+def test_main21_upgrades_without_rewriting_history_or_domain_and_keeps_readers_off(main21):
+    from app import console_read_models as rm
     with main21.connect() as connection:
         before=list(connection.execute(text('SELECT * FROM raijin_schema_revisions ORDER BY version')))
-        objects=list(connection.execute(text('SELECT * FROM objects ORDER BY id')))
         tables=set(inspect(connection).get_table_names())
+        columns={table:[column['name'] for column in inspect(connection).get_columns(table)] for table in tables}
+        def domain(connection):
+            return {table:list(connection.execute(text('SELECT '+','.join('"'+name+'"' for name in names)+' FROM "'+table+'"')))
+                for table,names in columns.items() if table!='raijin_schema_revisions'}
+        originals=domain(connection)
     statements=[]
     def record(_c,_cu,sql,*_a):statements.append(' '.join(sql.lower().split()))
     event.listen(main21,'before_cursor_execute',record)
     try:
-        with pytest.raises(ProductionMigrationError,match='history checksum mismatch at revision 20'):
-            migrate(main21,main.Base.metadata)
+        assert migrate(main21,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
+        assert migrate(main21,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(main21,'before_cursor_execute',record)
     with main21.connect() as connection:
-        assert list(connection.execute(text('SELECT * FROM raijin_schema_revisions ORDER BY version')))==before
-        assert list(connection.execute(text('SELECT * FROM objects ORDER BY id')))==objects
-        assert set(inspect(connection).get_table_names())==tables
-    assert not any(sql.startswith(('insert ','update ','delete ','alter ','drop ')) for sql in statements)
-    assert not any(sql.startswith('create ') and not sql.startswith('create table if not exists raijin_schema_revisions')
+        assert list(connection.execute(text('SELECT * FROM raijin_schema_revisions WHERE version<=21 ORDER BY version')))==before
+        assert domain(connection)==originals
+        assert tables<=set(inspect(connection).get_table_names())
+        control=rm.state(connection)
+        assert control['state']=='OFF' and not control['capture_enabled'] and not control['baseline_complete']
+        assert connection.execute(rm.routes.select()).first() is None
+        assert connection.execute(rm.changes.select()).first() is None
+    assert not any(sql.startswith(('update objects ','delete from objects ','insert into objects ',
+        'update sources ','delete from sources ','insert into sources ','update waves ','insert into waves ',
+        'delete from waves ','update wave_creation_configurations ','delete from wave_creation_configurations '))
         for sql in statements)
+    assert not any(sql.startswith('select ') and (' from objects' in sql or ' from transfer_queue_items' in sql)
+        for sql in statements)
+
+
+def test_old_experimental_numbering_is_not_relabelled_or_repaired(main21):
+    description = 'Add opt-in incremental console projections, coalesced transactional outbox and resumable bootstrap'
+    with main21.begin() as connection:
+        connection.execute(text('UPDATE raijin_schema_revisions SET description=:description,checksum=:checksum WHERE version=20'),
+            dict(description=description, checksum=migration_checksum(20, description)))
+        before = list(connection.execute(text('SELECT * FROM raijin_schema_revisions ORDER BY version')))
+        tables = set(inspect(connection).get_table_names())
+    statements = []
+    def record(_c, _cu, sql, *_a):
+        statements.append(' '.join(sql.lower().split()))
+    event.listen(main21, 'before_cursor_execute', record)
+    try:
+        with pytest.raises(ProductionMigrationError, match='revision 20'):
+            migrate(main21, main.Base.metadata)
+    finally:
+        event.remove(main21, 'before_cursor_execute', record)
+    with main21.connect() as connection:
+        assert list(connection.execute(text('SELECT * FROM raijin_schema_revisions ORDER BY version'))) == before
+        assert set(inspect(connection).get_table_names()) == tables
+    assert not any(sql.startswith(('alter ', 'update ', 'insert ', 'delete ', 'create index ')) for sql in statements)
 
 
 @pytest.mark.parametrize('backend',['sqlite','postgresql'])

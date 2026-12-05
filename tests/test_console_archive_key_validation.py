@@ -253,7 +253,7 @@ def test_schema64_adds_metadata_and_defers_existing_v2_proof_work(pair):
                 connection.execute(text('DROP TRIGGER console_batch_validation_archive_'+operation))
         connection.execute(text('CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY, '
             'applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,description TEXT NOT NULL,checksum VARCHAR(64))'))
-        for version in range(1, 64):
+        for version in range(1, 66):
             description = migrations.MIGRATION_DESCRIPTIONS[version]
             connection.execute(text('INSERT INTO raijin_schema_revisions(version,description,checksum) VALUES(:v,:d,:c)'),
                 dict(v=version, d=description, c=migrations.migration_checksum(version, description)))
@@ -261,8 +261,8 @@ def test_schema64_adds_metadata_and_defers_existing_v2_proof_work(pair):
     def record(_c, _cu, sql, *_a): queries.append(' '.join(sql.lower().split()))
     event.listen(pair.engine, 'before_cursor_execute', record)
     try:
-        assert migrations.migrate(pair.engine, MetaData()) == 64
-        assert migrations.migrate(pair.engine, MetaData()) == 64
+        assert migrations.migrate(pair.engine, MetaData()) == migrations.PRODUCTION_SCHEMA_VERSION
+        assert migrations.migrate(pair.engine, MetaData()) == migrations.PRODUCTION_SCHEMA_VERSION
     finally: event.remove(pair.engine, 'before_cursor_execute', record)
     assert not any(word in sql for sql in queries for word in (' from console_archive_nodes ',
         ' from wave_recovery_snapshots ', ' from console_recovery_fragments '))

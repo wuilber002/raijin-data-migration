@@ -23,7 +23,7 @@ def test_v81_installs_only_empty_metadata_and_repeating_it_never_activates_captu
     migrate(engine,main.Base.metadata)
     with engine.begin() as connection:
         for owner in (closure.metadata,prep.metadata,raw.metadata):owner.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=81'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=83'))
         before=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         control=list(connection.execute(select(rm.control)))
         flags=list(connection.execute(select(rm.routes)))
@@ -35,7 +35,7 @@ def test_v81_installs_only_empty_metadata_and_repeating_it_never_activates_captu
         assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(engine,'before_cursor_execute',record)
     with engine.connect() as connection:
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<81 ORDER BY version')))==before
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<83 ORDER BY version')))==before
         assert list(connection.execute(select(rm.control)))==control
         assert list(connection.execute(select(rm.routes)))==flags
         for owner in (raw.metadata,prep.metadata,closure.metadata):

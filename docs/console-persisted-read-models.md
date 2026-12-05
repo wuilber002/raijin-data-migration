@@ -7936,3 +7936,190 @@ ausências. Duas fixtures/asserções antigas de GC41 foram corrigidas e seus ca
 revalidados em GC42. Não confundir a composição com execução única, com a nova
 integração upstream ou com o aceite de desempenho/F5. Resultados terminais e
 falhas intermediárias permanecem preservados nos XMLs locais.
+
+### Integração da main21 na feature — sequência canônica até94
+
+Esta seção sucede o gate negativo acima; não reinterpreta sua evidência histórica.
+A integração em andamento incorpora `origin/main`69dc6a2 **na feature**, sem
+avançar main nem implantar a VM. O journal aprovado1..21 conserva descrições e
+checksums byte a byte. As antigas revisões **privadas**20..91 da feature passam
+a22..93, respectivamente. A revisão94 acrescenta somente os índices dos heads
+sequenciais de pipelines. Protocolos de dados, contratos de GC e nomes de
+helpers internos não recebem esse deslocamento; os rótulos históricos dos
+ensaios anteriores também não são uma instrução de migração.
+
+Não há alias, UPDATE do journal, reetiquetagem nem conversão automática de um
+banco experimental com a numeração antiga. Seu histórico conflitante continua
+sendo recusado no preflight. Os dois SQLs congelados da main21 não foram
+editados para acomodar a feature. O upgrade positivo usa essas referências,
+preserva todas as colunas/linhas originais e termina OFF, sem captura, baseline,
+flags de leitores ou operações de domínio habilitadas.
+
+`console_pipeline_order` resolve um detalhe da admissão sequencial introduzida
+pela main: um run de recuperação pode herdar `queue_position` anterior ao seu
+ID. O badge deve refletir o head ativo por posição efetiva, não o maior ID.
+Somente o produtor de painéis consulta esse pequeno metadado operacional;
+GET promovido permanece lendo o DTO persistido. Índices de ordenação e de
+membros ativos evitam ordenar/percorrer uma cauda crescente de concluídos;
+constantes da expressão/predicado são literais também em prepared plans
+genéricos do PostgreSQL. Instalação idempotente usa `CREATE INDEX IF NOT EXISTS`
+para não depender da reflexão incompleta de índices de expressão do SQLite.
+
+Evidência local desta integração:
+
+- `prm-pipeline-head-main21-upgrade.xml`:16 aprovados/25,13s, SQLite/PG;
+  upgrade congelado21→94 repetido, histórico/domínio preservados e OFF;
+  head por posição, isolamento por source, estados terminais, validação de
+  argumentos antes de SQL e plano genérico real com20 mil runs históricos,
+  sem Seq Scan/Sort e no máximo uma linha retornada pelo índice.
+- `prm-source-catalog-sequential.xml`:2 aprovados/49 desmarcados/13,88s;
+  posição herdada, atualização só de `queue_position` sem evento auxiliar,
+  badge legado/publicado equivalente e GET promovido sem SELECT de pipelines
+  ou inventário.
+- A primeira rodada dos índices identificou duplicação no SQLite e uma
+  expectativa incorreta da fixture para o último run por posição. Os dois
+  casos foram corrigidos e repetidos no XML de16 aprovações; o primeiro XML
+  `prm-pipeline-head-indexes.xml` conserva os resultados intermediários.
+
+A regressão ampla de migrações/painéis, os controles upstream, o navegador e
+a recusa explícita da numeração experimental estão sendo revalidados; esta
+seção não os declara aprovados antecipadamente. O novo modal upstream de
+configurações de ondas também entra na auditoria de leituras restantes: suas
+contagens e elegibilidade em GET ainda precisam de tratamento compatível com
+o plano, sem retirar a revalidação operacional das ações de editar/remover.
+Exportações grandes ainda contam apenas com o encoder limitado: jobs,
+artefatos, retomada, cancelamento e retenção continuam pendentes, assim como
+os demais gates F4/F5. Nada disso inicia o plano de cron/PAR.
+
+Complemento observado desta integração:
+
+- `prm-main21-and-upstream-browser.xml`:11 aprovados/58,88s. Inclui recusa
+  explícita do schema experimental20 sem DDL/DML de reparo e Chromium dos
+  modais upstream de configurações de ondas e desbloqueio AWS.
+- `prm-main-controls-integration.xml`:114 aprovados/2 skips/3 falhas antes de
+  interromper. As falhas eram fixtures de migração que removiam somente20 de
+  um journal agora terminado em94 ou ainda esperavam retorno21. Ajustadas
+  para simular o prefixo canônico correto e exigir a revisão atual, sem mudar
+  os migradores aprovados nem as validações operacionais.
+- `prm-auth-canonical20-upgrade.xml`:2 aprovados/36 desmarcados/59,95s,
+  SQLite/PG. `prm-main-controls-remaining.xml`:522 aprovados/4 skips/1 falha/
+  94,45s; o caso restante exigia o HTML de carregamento antigo do gráfico.
+- A revisão desse caso identificou também um defeito real: falha na primeira
+  leitura da série retirava o único botão de carregar. O botão agora permanece,
+  desabilitado somente enquanto lê; falhas repetidas substituem a mensagem
+  anterior, sem acumular erros nem retirar os pontos já publicados. Texto de
+  erro continua via `textContent`, sem HTML do provedor. O teste estático passou
+  a exigir a preservação do botão, não uma atribuição antiga de `innerHTML`.
+- `prm-upstream-chart-retry-browser-contract.xml`:216 aprovados/10,64s;
+ 207 contratos frontend e9 casos Chromium, incluindo duas falhas iniciais e
+  recuperação no mesmo modal, séries vazias e preservação da série anterior.
+  Auditoria composta por classname/nome dos9 arquivos upstream:644 casos,
+  639 aprovados e5 skips de variantes SQLite que exigem PostgreSQL, nenhuma
+  falha remanescente nesses arquivos. Não somar execuções sobrepostas nem
+  confundir essa composição com a regressão PRM/migrações ainda em andamento.
+
+O ensaio amplo encontrou duas falhas adicionais na antiga fixture de schema50:
+ela proíbe DDL redundante. A inspeção isolada dos statements comprovou que94
+emitia `CREATE INDEX IF NOT EXISTS` mesmo quando os índices já existiam.
+Não foi relaxada a proibição: `install` agora verifica os dois nomes no catálogo
+(consulta SQLite com limite2, sem reflexão de expressões; catálogo PostgreSQL)
+e só emite DDL para um nome ausente. A cláusula IF NOT EXISTS permanece como
+proteção de corrida. Novo teste exige instalação repetida sem nenhum DDL/DML
+ou leitura de runs. A asserção antiga agora imprime os statements violadores
+em vez de apenas True/False, mantendo a mesma proibição.
+
+`prm-integration-index-ddl-and-upgrade.xml`:27 aprovados/74 desmarcados/61,09s,
+SQLite/PG; inclui as duas variantes da fixture que falhou, os12 casos de índices/
+heads e os8 casos da referência congelada main21. Os diagnósticos anteriores
+ficam em `prm-integration-v50-{index,sql}-diagnostic.xml`. A regressão ampla
+original continua, sem reinício; como carregou a implementação anterior, essas
+duas falhas são preservadas no seu resultado e revalidadas pelo XML específico.
+Os28 testes privados de migração restantes com referências renumeradas foram
+selecionados por AST e iniciados separadamente; não considerados aprovados antes
+do término. A integração ainda não está aprovada para publicação em main/VM.
+
+O primeiro lote desses alvos terminou em2 aprovações/3 falhas
+(`prm-canonical-renumber-migration-targets.xml`). Duas variantes ainda exigiam
+retorno literal64 do migrador completo; agora exigem a revisão vigente, sem
+alterar a história canônica. Outra fixture parava sua expectativa na tradução
+GC15→GC16, embora o migrador avance até GC42. A expectativa passa a exigir
+explicitamente o contrato vigente V42 e o deslocamento exato do tail por todas
+as extensões conhecidas; hash histórico V15, cursor, checkpoints DONE e índices
+desconhecidos continuam preservados. Não foram modificadas as traduções de GC
+para fazer o teste passar. Nova execução
+`prm-canonical-renumber-migration-targets-second.xml` em andamento; outros alvos
+da seleção ainda não observados continuam pendentes de resultado terminal.
+
+A execução ampla foi mantida até o término:
+`prm-main-integration-migrations-panels.xml`,139 aprovações/2 falhas/1002,78s.
+As únicas falhas foram as duas variantes de DDL redundante revalidadas acima.
+Auditoria da coleta atual dos cinco arquivos contra os XMLs amplo, de correção
+de índices e do novo caso de fila sequencial:142 casos exigidos,142 com aprovação
+observada, sem ausências ou falhas remanescentes nesse conjunto. É evidência
+**composta**, não execução única do código final; não inclui por presunção os
+28 alvos de migração adicionais nem o aceite de performance/F5. A execução
+adicional permanece viva; verificação READ ONLY no PostgreSQL local encontrou
+trabalho ativo, sem wait de lock ou transação longa naquele instante.
+
+### Auditoria dos CSVs remanescentes e dialeto retomável
+
+Leitura dos serializers reais em `app/main.py`, sem executá-los contra cloud:
+
+| Exportação atual | Crescimento/ordem atual | Particularidades a preservar |
+| --- | --- | --- |
+| Source `/inventory.csv` | Objetos atuais, `object_key` | 14 colunas; chaves/destino/version_id, datas ISO, evidência OCI, metadata_json e tags_json completos; LF |
+| Projeto `/inventory.csv` | Objetos atuais, source_id e object_key | 14 colunas; nome do projeto/source, prefixos unidos por ponto e vírgula, rota e destino resolvido; LF |
+| Source `/report.csv` | Uma linha por wave do relatório | 16 colunas e tempos/contadores da mesma publicação; **CRLF** no serializer atual |
+| Wave `/manifest.csv` | Objetos por object_key | Sem cabeçalho; bucket, chave URL-encoded com slash preservado e terceira coluna somente quando há version_id; LF. SAVED é evidência preexistente, não recalcular |
+| `/tasks.csv` | Histórico crescente, id ASC | 9 colunas; erro completo e datas ISO, nulos vazios; LF |
+| `/events.csv` | Histórico crescente, created_at DESC/id DESC | 8 colunas; ownership por source explícita ou fallback da wave, mensagem completa; LF |
+| Projeto `/executive-summary.csv` | Resumo gerencial já publicado | Manter o formato atual até o plano consumidor; não antecipar novos títulos/cron/PAR |
+
+Os serializers grandes ainda usam StringIO e entregam um único conteúdo após
+a consulta completa, mesmo quando a resposta tem o nome StreamingResponse.
+Trocar somente por um gerador de páginas live reduziria memória, mas não
+provaria coerência de ponto: updates, remoções, rediscovery e alterações de
+ownership poderiam misturar versões. O mesmo vale para ler estado do ledger e
+completar depois chaves/tags do objeto operacional. Os codecs atuais do Root
+deliberadamente não congelam chaves/version_id/metadata/tags completos para
+esses consumidores; uma revisão/digest não recupera o conteúdo antigo.
+Artefatos novos precisam de insumos congelados verificados e checkpoint de
+produção próprios. Manter esta lacuna explícita; ausência desses campos não
+autoriza truncar, substituir por preview, inventar zero ou fazer fallback live.
+
+O encoder de linhas agora tem protocolo2, com `line_ending` LF ou CRLF dentro
+do checkpoint para que um reinício não troque silenciosamente o dialeto do
+arquivo. Checkpoints protocolo1 continuam sendo consumidos com LF implícito,
+sem conversão/relabel. Mantém os limites por passo, QUOTE_ALL, inteiros em texto,
+Unicode e conteúdo integral de campos. Não serializa os serializers atuais
+nem muda endpoints/cabeçalhos nesta alteração. Não inclui captura, jobs ou
+artefatos prontos por si só.
+
+`prm-export-csv-dialects.xml`:89 aprovados/24,22s, teste puro sem DB/cloud.
+Comparação byte a byte com csv.writer(QUOTE_ALL) em ambos os terminadores,
+linhas vazias, aspas, CR/LF embutidos, Unicode, campos maiores que um fragmento,
+retentativa idêntica, reinício JSON e compatibilidade protocolo1. Checkpoints
+com terminador inválido, chave omitida ou troca incoerente de protocolo são
+recusados. A cobertura não equivale a validar os jobs ainda ausentes.
+
+### Fechamento do checkpoint de integração (feature, schema94)
+
+`prm-canonical-renumber-migration-targets-second.xml` terminou com49 aprovações/
+645,78s, SQLite/PG. A seleção contém os28 testes privados (49 parametrizações)
+cujas referências numéricas foram deslocadas, sem presumir aprovação dos
+casos interrompidos na primeira execução. As correções limitaram-se às
+asserções históricas64/GC16 descritas acima; não alteram hashes/traduções
+históricas nem a política de captura.
+
+Conflitos resolvidos, diff sem whitespace errors e compilação Python válida;
+checkpoint preparado somente na feature. O conjunto upstream tem639 aprovações/
+5 skips específicos de SQLite por auditoria composta, e os cinco arquivos de
+regressão PRM têm142 casos com aprovação observada por auditoria composta.
+Preservados XMLs terminais e diagnósticos em `.worktrees/test-env/` (não
+versionar esse diretório). O encoder LF/CRLF foi incluído neste checkpoint,
+com seus89 testes independentes; nenhum endpoint passa a usá-lo por inferência.
+
+Isso fecha a integração técnica deste checkpoint, não os requisitos completos
+de F4/F5. CSVs grandes/jobs, auditoria dos GETs novos de configurações de ondas,
+leituras restantes, escala, custo da consolidação e homologação continuam no
+escopo. Não publicar main/VM nem iniciar cron/PAR com base neste fechamento.

@@ -16,12 +16,13 @@ from app import console_export_csv as encoding
     ['"'*10001,'😀'*20000,'tail 🥷'],
     ['{"tags":'+json.dumps('x😀"\n'*10000,ensure_ascii=True)+'}','']])
 @pytest.mark.parametrize('part',[1,97,2048])
-def test_exact_quote_all_csv_survives_part_boundaries_restart_and_uncommitted_retry(fields,part):
+@pytest.mark.parametrize('line_ending',['\n','\r\n'])
+def test_exact_quote_all_csv_survives_part_boundaries_restart_and_uncommitted_retry(fields,part,line_ending):
     requests=[]
     def read(field,offset,limit):
         requests.append((field,offset,limit))
         return fields[field][offset:offset+min(limit,part)]
-    checkpoint=encoding.start(list(map(len,fields)));output=[]
+    checkpoint=encoding.start(list(map(len,fields)),line_ending=line_ending);output=[]
     for _ in range(200000):
         before=deepcopy(checkpoint)
         result=encoding.step(checkpoint,read)
@@ -34,7 +35,7 @@ def test_exact_quote_all_csv_survives_part_boundaries_restart_and_uncommitted_re
         if result['done']:break
     else:pytest.fail('Bounded CSV encoder did not terminate')
     text=b''.join(output).decode('utf-8')
-    expected=io.StringIO(newline='');csv.writer(expected,quoting=csv.QUOTE_ALL,lineterminator='\n').writerow(fields)
+    expected=io.StringIO(newline='');csv.writer(expected,quoting=csv.QUOTE_ALL,lineterminator=line_ending).writerow(fields)
     assert text==expected.getvalue()
     previous=csv.field_size_limit()
     try:
@@ -46,10 +47,11 @@ def test_exact_quote_all_csv_survives_part_boundaries_restart_and_uncommitted_re
 
 
 @pytest.mark.parametrize('change',[
-    dict(protocol=True),dict(protocol=2),dict(lengths=[False]),dict(lengths=[-1]),
+    dict(protocol=True),dict(protocol=3),dict(lengths=[False]),dict(lengths=[-1]),
     dict(lengths=[2**63]),dict(lengths=[0]*65),dict(lengths='1'),dict(field=True),dict(field=2),
     dict(offset=-1),dict(offset=1),dict(phase='FUTURE'),dict(phase=[]),dict(phase='EMPTY'),dict(phase='DONE'),
-    dict(phase='CLOSE'),dict(extra=1)])
+    dict(phase='CLOSE'),dict(extra=1),dict(line_ending='\r'),dict(line_ending=''),
+    dict(line_ending=None),dict(line_ending=True),dict(line_ending=[]),dict(line_ending='\nINJECT')])
 def test_unknown_or_incoherent_checkpoint_cannot_be_resumed(change):
     with pytest.raises(ValueError):encoding.validate(dict(encoding.start([5]),**change))
 
@@ -68,3 +70,25 @@ def test_zero_length_fields_do_not_read_live_data_or_invent_null_text():
         result=encoding.step(state,lambda *_:pytest.fail('Empty frozen fields need no body read'))
         state=result['checkpoint'];output.append(result['body'])
     assert result['done'] and b''.join(output)==b'"",""\n'
+
+
+@pytest.mark.parametrize('fields',[[],[''],['a"b','line\r\nbreak','😀'*4096]])
+def test_legacy_v1_checkpoint_retains_lf_and_protocol_without_relabelling(fields):
+    state=dict(protocol=1,lengths=list(map(len,fields)),field=0,offset=0,
+        phase='OPEN' if fields else 'EMPTY')
+    bodies=[]
+    while True:
+        result=encoding.step(state,lambda field,offset,limit:fields[field][offset:offset+limit])
+        state=json.loads(json.dumps(result['checkpoint']));bodies.append(result['body'])
+        assert state['protocol']==1 and 'line_ending' not in state
+        if result['done']:break
+    expected=io.StringIO(newline='')
+    csv.writer(expected,quoting=csv.QUOTE_ALL,lineterminator='\n').writerow(fields)
+    assert b''.join(bodies)==expected.getvalue().encode('utf-8')
+
+
+def test_checkpoint_cannot_silently_change_dialect_by_switching_protocol():
+    state=encoding.start([0],line_ending='\r\n')
+    with pytest.raises(ValueError):encoding.validate(dict(state,protocol=1))
+    del state['line_ending']
+    with pytest.raises(ValueError):encoding.validate(state)

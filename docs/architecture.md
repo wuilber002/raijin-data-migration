@@ -332,6 +332,85 @@ retenção da manutenção após reboot confirmada pelo operador e retomada de c
 comprovada por SQL na revisão `8a015bf`. Ensaios locais não autorizam novas
 intervenções na VM; rollback em produção não foi provocado para esse aceite.
 
+## Bloqueio persistente de autenticação AWS (schema 20)
+
+`aws_auth_blocks` interrompe novos despachos após a primeira falha estruturada
+`InvalidClientTokenId` em `AssumeRole`/`GetCallerIdentity`, inclusive quando
+encadeada por outra exceção. O contexto é a conexão + região + endpoint STS/CA
+efetivos da source (respeitando seu snapshot congelado). Sources que compartilham
+esse contexto aguardam juntas; outras conexões/perfis continuam operando.
+Um 403 genérico, AccessDenied, ExpiredToken e OCI 401 não acionam essa política.
+O tratamento limitado de OCI 401 permanece separado.
+
+Não existe timer de desbloqueio nem criação periódica de tarefas para o contexto
+bloqueado. Reservas não iniciadas são liberadas e erros de renovação STS durante
+a cópia preservam checkpoints multipart. Falha de setup/controle conserva a
+tarefa existente em READY; um dispatcher já concluído não implica entrega dos
+objetos pendentes. O bloqueio é separado das pausas de operador e não cancela
+tarefas pendentes.
+Leases próprios/expirados podem ser recuperados para liberar checkpoints sem I/O
+AWS. A prioridade de restores continua válida entre fontes executáveis.
+
+ADMIN acessa **Configurações → Conexões AWS → 🔐 Bloqueios de autenticação AWS**.
+A prévia é local e não lê Secrets nem chama AWS. Após corrigir a causa, confirmar
+o checkbox e clicar **Validar credenciais e desbloquear**. O POST usa a versão
+atual do Secret OCI e o mesmo caminho de autenticação do worker: migration role,
+região/perfil congelado, AssumeRole e GetCallerIdentity com conta esperada.
+Não testa cada permissão S3. CSRF, confirmação e barreira de manutenção são
+obrigatórios. Configuração ou incidente alterado durante a validação invalida
+o desbloqueio; um pré-check genérico bem-sucedido não libera esse contexto.
+
+Eventos de bloqueio (um por abertura), validação falha, retenção do trabalho e
+desbloqueio são auditados sem chaves, tokens ou mensagens arbitrárias do provider.
+O desbloqueio não solicita restore nem reenvia jobs aceitos: o processamento
+normal retoma o trabalho pendente, respeitando agendamentos, validade das cópias,
+pausas e drenagens existentes. Falhas históricas anteriores não são varridas nem
+reprocessadas automaticamente. Após atualizar uma instalação antiga, a próxima
+falha estruturada abre o bloqueio; não se interpreta texto histórico como prova.
+
+Migração expansiva: uma tabela vazia, sem backfill de inventário ou ativação de
+cloud, preservando os checksums anteriores. Esta correção é independente dos
+modelos persistidos da console.
+
+Validação local da correção: suíte específica/HTTP/isolamento/migração/discovery
+com **95 aprovados e 1 ignorado** (concorrência PostgreSQL na variante SQLite),
+contrato operacional **311 aprovados** e Chromium **3 aprovados**. O complemento
+de abertura pelo botão real da lista passou separadamente (**1 aprovado**,
+sobreposto ao teste do modal). As chamadas a AWS/OCI foram simuladas; não houve
+validação de credenciais reais nem intervenção na VM. A regressão ampla inicial
+apontou um simulador de SQL sem suporte à nova consulta de bloqueios; ele foi
+ajustado no teste focado, mantendo a exigência de `FOR UPDATE OF` nas tabelas de
+claim. Os checkpoints de discovery e o bloqueio confirmam juntos na mesma
+transação, inclusive no SQLite de conexão compartilhada.
+
+## Presença concorrente e diagnóstico PostgreSQL
+
+O heartbeat anônimo de `console_presence` usa um único `INSERT ... ON CONFLICT
+DO UPDATE` por sessão. Requisições concorrentes não disputam um INSERT após um
+SELECT; `first_seen_at` é preservado e um heartbeat atrasado não faz
+`last_seen_at` retroceder. Não há mudança de schema para essa correção.
+
+O bundle detecta a extensão opcional `pg_stat_statements`, seu schema e as
+colunas de tempo disponíveis antes de consultar até 20 fingerprints. Aceita os
+nomes de tempo atuais e legados, sem exportar o texto SQL. A ausência da extensão
+é declarada em `optional.statement_fingerprints`, não como erro de programação.
+Quando a coleta falha, mantém a classe em `errors` e acrescenta SQLSTATE e motivo
+sanitizados em `error_details`; cada consulta continua isolada em savepoint.
+Os demais contadores, locks e estatísticas de tabelas permanecem disponíveis.
+
+Esta correção **não habilita a extensão automaticamente**. Se o bundle indicar
+`EXTENSION_NOT_INSTALLED`, `PRELOAD_REQUIRED` ou `INSUFFICIENT_PRIVILEGE`, a coleta
+de fingerprints depende da configuração/permissão correspondente do PostgreSQL,
+em uma intervenção administrativa separada. Não há instalação de extensão,
+alteração de grants ou reinício de serviços pelo coletor. Serviços ativos na
+coleta são evidência de saúde, não um defeito a corrigir.
+
+Validação específica: **17 testes aprovados**, incluindo oito heartbeats
+concorrentes da mesma sessão no PostgreSQL, timestamp atrasado em PostgreSQL e
+SQLite, savepoint após erro SQL real, extensão ausente, falta de privilégios,
+preload ausente e consulta atual/legada em view isolada com limite de 20 linhas.
+Sem chamadas AWS/OCI ou alteração da VM.
+
 ## Recuperação
 
 PostgreSQL, backups lógicos locais, WAL, logs e releases residem no boot volume persistente. Uma policy automática de backup do boot volume deve ser associada à VM, com retenção padrão de 35 dias para cobrir a quarentena do ambiente antigo. Backup local acelera restauração, mas o backup do volume protege contra perda da VM ou do disco.

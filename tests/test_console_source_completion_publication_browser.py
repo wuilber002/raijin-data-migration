@@ -133,7 +133,7 @@ def test_legacy_response_adds_no_fake_persisted_provenance_and_loading_is_not_ca
     assert page.locator('.source-completion-publication-note').count()==0
 
 
-def series_http(page,*,empty=False):
+def series_http(page,*,empty=False,initial_failure=False):
     page.evaluate('''() => {
       const report=window.reportFor;
       window.seriesData={...report(1).throughput,throughput_publication:{protocol:1,source_id:1,resolution:180,
@@ -146,9 +146,28 @@ def series_http(page,*,empty=False):
     }''')
     if empty:page.evaluate('seriesData.points=[]')
     page.evaluate('showSourceCompletion()')
+    if initial_failure:page.evaluate('window.fail=true')
     page.locator('.source-completion-details').first.locator('summary').click()
     page.get_by_role('button',name='Carregar gráfico de throughput e Raijus').click()
+    page.locator('.source-throughput-load-status.error' if initial_failure else '.source-throughput-publication-note').wait_for()
+
+
+def test_initial_series_read_failure_keeps_manual_retry_without_reopening_modal(page):
+    series_http(page,initial_failure=True)
+    button=page.get_by_role('button',name='Carregar gráfico de throughput e Raijus')
+    assert button.is_enabled()
+    assert page.locator('.source-throughput-load-status').count()==1
+    assert page.locator('.throughput-chart').count()==0
+    button.click()
+    page.locator('.source-throughput-load-status.error').wait_for()
+    assert button.is_enabled()
+    assert page.locator('.source-throughput-load-status').count()==1
+    page.evaluate('window.fail=false')
+    button.click()
     page.locator('.source-throughput-publication-note').wait_for()
+    assert page.locator('.throughput-chart').count()==1
+    assert page.locator('.source-throughput-load-status').count()==0
+    assert len(page.evaluate('calls'))==4
 
 
 def test_chart_reads_one_published_series_dates_staleness_and_manual_refresh_keeps_failed_view(page,tmp_path):

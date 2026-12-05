@@ -1099,17 +1099,17 @@ def test_wave_release_policy_and_report_operational_summary_are_visible():
     assert 'id="automatic-transfer-release-policy"' in page
     assert 'id="prefix-transfer-release-policy"' in page
     assert 'id="dynamic-transfer-release-policy"' in page
-    assert 'A criação dinâmica sempre libera objetos assim que ficam disponíveis.' in page
+    assert 'id="import-pipeline-transfer-release-policy"' in page
     assert "/transfer-strategy" not in page
     assert "Resumo operacional" in page
     assert "Média entre disponibilizações" in page
 
 
-def test_dynamic_pipeline_exposes_its_fixed_immediate_release_and_source_priority():
+def test_dynamic_pipeline_exposes_selectable_release_and_source_priority():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert '<option value="dynamic">Pipeline contínuo</option>' in page
     assert 'id="dynamic-transfer-release-policy"' in page
-    assert 'value="Assim que disponível" readonly' in page
+    assert '<select id="dynamic-transfer-release-policy"><option value="AS_OBJECTS_AVAILABLE">' in page
     assert 'id="source-business-priority"' in page
     assert '<option value="999">Sem preferência</option>' in page
     assert '<option value="1">#1</option>' in page
@@ -1265,7 +1265,8 @@ def test_wave_secondary_actions_are_grouped_in_an_icon_menu():
     assert "menuItems=[cost,report,copyRetry,manifest,audit,remove,queue].filter(Boolean)" in page
     assert "details.className='wave-more'" in page
     assert "trigger.setAttribute('aria-label','Mais ações da wave')" in page
-    assert "item.title=`${name} — ${item.disabled?item.dataset.waveDisabledReason:item===copyRetry?'Selecionar e desbloquear somente cópias com falha, sem novo restore.':descriptions.get(item)}`" in page
+    assert "item.title=`${name} — ${item.disabled?item.dataset.waveDisabledReason:item===copyRetry?" in page
+    assert "Selecionar e desbloquear somente cópias com falha, sem novo restore." in page
 
 
 def test_restore_queue_state_help_lists_all_operational_states_with_colored_tags():
@@ -1952,7 +1953,8 @@ def test_aws_settings_put_public_pricing_after_cost_estimation():
     assert "sectionId==='settings-aws'" in page
     assert "left.id==='global-pricing-settings'?1" in page
     assert "source-cost-action" in page
-    assert page.count("button.textContent='💰 Custo'") == 2
+    assert page.count("button.textContent='💰 Custo'") == 1  # Wave keeps its text label.
+    assert "button.innerHTML='<span aria-hidden=\"true\">💰</span>'" in page
     assert "button.textContent='💲'" not in page
 
 
@@ -2037,7 +2039,8 @@ def test_cost_symbols_show_hover_summary_and_keep_clickable_detail():
 def test_wave_creation_uses_one_shared_action_for_every_method():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert 'id="wave-create-submit"' in page
-    assert 'onclick="submitSelectedWaveMethod()" disabled>Criar onda</button>' in page
+    assert 'onclick="submitSelectedWaveMethod()" disabled>Salvar nova configuração</button>' in page
+    assert 'onclick="openWaveConfigurations()" disabled>Configurar onda</button>' in page
     assert 'id="wave-creation-empty"' in page
     assert "function syncSourceDependentControls" in page
     assert "queueAll.disabled=true" in page
@@ -2071,14 +2074,14 @@ def test_global_operational_ticker_uses_lightweight_alert_endpoint():
     assert "api('/api/observability')" not in handler
 
 
-def test_wave_creation_reports_validation_and_continuous_lane_lock_to_operator():
+def test_wave_configuration_keeps_validation_and_allows_multiple_continuous_runs():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert "function continuousWaveCreationLocked(source)" in page
-    assert "source.pipeline_wave_creation_locked" in page
-    assert "if(continuousWaveCreationLocked(source))return say(" in page
+    script = (ROOT / "app/static/wave-configurations.js").read_text(encoding="utf-8")
+    assert "source?.pipeline_wave_creation_locked" in script
+    assert "['dynamic','import-pipeline'].includes(option.value)" in script
     assert "if(!form.reportValidity())return say(" in page
-    assert "submit.setAttribute('aria-disabled','true')" in page
-    assert "submit.disabled=false" in page
+    assert "if(source.pipeline_wave_creation_locked&&!['dynamic','import-pipeline'].includes(method))" in page
+    assert 'Execute um re-discovery que encontre novos objetos antes de criar outras ondas.' not in page
 
 
 def test_dynamic_wave_creation_acknowledges_request_without_blocking_wave_list():
@@ -2180,8 +2183,10 @@ def test_final_report_throughput_chart_resolves_its_id_as_a_css_selector():
     assert "<b>Util:</b> ${limit?`${fmt(averageRate*100/limit)}%`:'— (sem limite)'}" in page
     assert "A utilização é a média de throughput em relação ao limite configurado." not in page
     assert 'id="source-throughput-chart-action"' in page
-    assert "target.innerHTML='<p class=\"hint\">Carregando throughput e Raijus ativos…</p>'" in page
-    assert "target.innerHTML='<button id=\"source-throughput-chart-action\"" in page
+    assert "status.textContent='Carregando throughput e Raijus ativos…'" in page
+    assert "if(preserve||button)target.append(status);else target.replaceChildren(status)" in page
+    assert "target.querySelector('.source-throughput-publication-note button, #source-throughput-chart-action')" in page
+    assert "if(current()&&button?.isConnected)button.disabled=false" in page
     assert "action?.replaceWith(target)" not in page
     assert 'id="source-throughput-chart" class="source-throughput-chart" aria-live="polite"><button' in page
     assert "throughput-observed" in page
@@ -2399,8 +2404,8 @@ def test_continuous_transfer_drain_has_global_and_source_controls_with_completio
     assert "/api/transfer-queue/${stopped?'resume':'drain'}" in page
     assert "/api/sources/${sourceId}/transfer/${stopped?'resume':'drain'}" in page
     assert "Drenagem de transferências concluída" in page
-    assert "<span class=\"transfer-stop-icon\" aria-hidden=\"true\">■</span> Parar e drenar transfers" in page
-    assert "button.className='secondary source-transfer-drain-action'" in page
+    assert "<span class=\"transfer-stop-icon\" aria-hidden=\"true\">■</span>" in page
+    assert "button.className='secondary source-transfer-drain-action source-icon-action'" in page
     assert ".transfer-stop-icon{color:#ef4444" in page
     assert "transfer-drain-resume-attention" in page
     assert "data-drain-help" in page
@@ -2420,15 +2425,49 @@ def test_project_waves_are_aggregated_without_replacing_source_waves():
     assert ".project-waves-header{align-items:center;flex-wrap:nowrap}" in page
 
 
+def test_wave_creation_form_exists_only_inside_configuration_modal():
+    from html.parser import HTMLParser
+
+    class CreationLocation(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.stack = []
+            self.locations = []
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if attrs.get('id') == 'wave-creation-card':
+                self.locations.append([node_id for _, node_id in self.stack])
+            if tag not in {'area', 'base', 'br', 'col', 'embed', 'hr', 'img',
+                           'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'}:
+                self.stack.append((tag, attrs.get('id')))
+
+        def handle_endtag(self, tag):
+            for index in range(len(self.stack) - 1, -1, -1):
+                if self.stack[index][0] == tag:
+                    del self.stack[index:]
+                    break
+
+    page = (ROOT / 'app/static/index.html').read_text(encoding='utf-8')
+    tree = CreationLocation()
+    tree.feed(page)
+    assert len(tree.locations) == 1
+    assert 'wave-configurations-modal' in tree.locations[0]
+    assert '<h2>Criar ondas</h2>' not in page
+
+
 def test_source_inventory_actions_match_the_compact_operational_layout():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
 
-    assert ".source-summary-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))" in page
-    assert ".source-summary-actions>button:first-child{grid-column:1}" in page
-    assert ".source-summary-actions>.source-cost-action{grid-column:2}" in page
-    assert ".source-summary-actions>button:not(:first-child):not(.source-cost-action){grid-column:1/-1}" in page
+    assert ".source-summary-actions{display:grid;grid-template-columns:repeat(4,48px)" in page
+    for column, action in enumerate(('objects', 'cost', 'transfer-drain', 'deep-audit'), 1):
+        assert f".source-summary-actions>.source-{action}-action{{grid-area:1/{column}}}" in page
+    assert ".source-summary-actions>#source-completion-action{grid-area:2/1/3/-1}" in page
+    assert ".source-summary-actions>#wave-configure-open{grid-area:3/1/4/-1}" in page
+    assert '<div id="wave-configuration-entry" hidden>' in page
+    assert '<section id="wave-configuration-entry"' not in page
     assert "id='source-waves-timeline'" in page
-    assert "objects.innerHTML='📄 Objetos'" in page
+    assert "objects.setAttribute('aria-label','Objetos da source')" in page
     assert "button.className='secondary';button.title=sourceCompletionAvailable" in page
     assert "action.classList.remove('rediscovery');action.classList.add('secondary')" in page
 

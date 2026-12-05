@@ -21,7 +21,7 @@ def test_v91_preserves_history_and_flags_without_native_capture_or_comparison_en
             connection.execute(text(f'DROP TRIGGER {name} ON {table.name}' if backend=='postgres' else f'DROP TRIGGER {name}_{operation}'))
             if backend=='postgres':connection.execute(text(f'DROP FUNCTION {name}()'))
         comparison.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=91'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=93'))
         history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         preserved=(rm.control,rm.routes,rm.changes,comparison.driver.jobs,comparison.driver.parents,
             comparison.native.jobs,comparison.native.rows,comparison.native.documents,comparison.publication.common.signing.control)
@@ -45,7 +45,7 @@ def test_v91_preserves_history_and_flags_without_native_capture_or_comparison_en
         assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(engine,'before_cursor_execute',record)
     with engine.connect() as connection:
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<91 ORDER BY version')))==history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<93 ORDER BY version')))==history
         for table in preserved:assert list(connection.execute(select(table)))==before[table.name]
         assert connection.execute(select(comparison.jobs)).first() is None
         assert dict(connection.execute(select(validation.tracking)).mappings().one())==token

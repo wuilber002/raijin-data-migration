@@ -158,7 +158,7 @@ def test_schema57_does_not_scan_or_rebuild_existing_enabled_generations_at_start
         connection.execute(update(vectors.generations).where(vectors.generations.c.generation == active)
             .values(policy_json=raw, policy_hash=hashlib.sha256(raw.encode()).hexdigest()))
         vectors.members.drop(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=57'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=59'))
         saved = {table.name: list(connection.execute(select(table))) for table in (rm.control, rm.ledger, vectors.heads, vectors.generations, vectors.cells)}
     statements = []
     def capture(_c, _cu, sql, *_): statements.append(' '.join(sql.lower().split()))

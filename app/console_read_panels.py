@@ -280,13 +280,14 @@ class View:
         return dict(result), int(pending)
 
     def latest(self, model, kind, source_id, **filters):
-        if kind == "dynamic_pipeline_runs" and filters.get("scheduled") is True and set(
-                filters.get("exclude_states", ())) == {"COMPLETED", "HISTORICAL"}:
-            # A sparse active-membership index avoids reading a growing tail
-            # of completed history just to prove that no active run exists.
-            filters = {"pending": True}
         key = (kind, source_id, tuple(sorted((name, str(value)) for name, value in filters.items())))
         if key not in self.cache:
+            if kind=='dynamic_pipeline_runs':
+                from app import console_pipeline_order
+                active=filters.get('scheduled') is True and set(filters.get('exclude_states',()))=={'COMPLETED','HISTORICAL'}
+                if filters and not active:raise ValueError('Unsupported source pipeline metadata filter')
+                self.cache[key]=console_pipeline_order.head(self.session,model,source_id,only_active=active)
+                return self.cache[key]
             ids = facts.recent(self.connection, self.tenant, kind, "source", source_id, **filters)
             self.cache[key] = self.session.get(model, ids[0]) if ids else None
         return self.cache[key]

@@ -43,7 +43,7 @@ def test_v90_keeps_legacy_unsigned_parents_and_only_replaces_known_derived_track
                     connection.execute(text(f'CREATE TRIGGER {name}_{operation} AFTER {operation} ON {table.name} BEGIN SELECT 1; END'))
         if future_tracking:connection.execute(update(comparison.tracking).values(protocol=999))
         tracking_before=dict(connection.execute(select(comparison.tracking)).mappings().one())
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=90'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=92'))
         history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         preserved=(rm.control,rm.routes,rm.changes,driver.jobs,comparison.heads,comparison.attempts,comparison.producer.pairs,
             publication.common.signing.control)
@@ -58,7 +58,7 @@ def test_v90_keeps_legacy_unsigned_parents_and_only_replaces_known_derived_track
         assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(engine,'before_cursor_execute',record)
     with engine.connect() as connection:
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<90 ORDER BY version')))==history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<92 ORDER BY version')))==history
         for table in preserved:assert list(connection.execute(select(table)))==before[table.name]
         parent=dict(connection.execute(text('SELECT * FROM console_source_series_parents')).mappings().one())
         assert {key:parent[key] for key in old_parent}==old_parent

@@ -240,7 +240,7 @@ def test_schema35_upgrade_preserves_baseline_and_only_registers_metadata_jobs(db
         evidence.metadata.drop_all(connection)
         connection.execute(text('CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY, '
             'applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, description TEXT NOT NULL, checksum VARCHAR(64))'))
-        for revision in range(1, 35):
+        for revision in range(1, 37):
             description = MIGRATION_DESCRIPTIONS[revision]
             connection.execute(text('INSERT INTO raijin_schema_revisions(version,description,checksum) VALUES(:v,:d,:c)'),
                 dict(v=revision, d=description, c=migration_checksum(revision, description)))

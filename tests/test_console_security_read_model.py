@@ -232,7 +232,7 @@ def test_schema32_upgrade_registers_capture_without_history_scan_and_keeps_exist
         connection.execute(delete(facts.checkpoint).where(facts.checkpoint.c.entity_type.in_(stats.KINDS)))
         connection.execute(delete(rm.snapshots).where(rm.snapshots.c.scope_type == "ui/console-security"))
         connection.execute(text("CREATE TABLE raijin_schema_revisions(version INTEGER PRIMARY KEY,description TEXT NOT NULL,checksum TEXT)"))
-        for version in range(1, 33):
+        for version in range(1, 35):
             description = migrations.MIGRATION_DESCRIPTIONS[version]
             connection.execute(text("INSERT INTO raijin_schema_revisions VALUES(:v,:d,:c)"),
                 {"v": version, "d": description, "c": migrations.migration_checksum(version, description)})

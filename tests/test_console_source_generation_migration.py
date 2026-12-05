@@ -18,7 +18,7 @@ def test_v84_only_installs_derived_tracking_and_reseeds_current_known_validation
     with engine.begin() as connection:
         comparison.metadata.drop_all(connection)
         comparison.tracking_metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=84'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=86'))
         history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         before={table.name:list(connection.execute(select(table))) for table in (rm.control,rm.routes,rm.changes)}
         connection.execute(rm.generation_rebuild.jobs.insert().values(**row(rm.generation_rebuild.jobs,id=1,
@@ -38,7 +38,7 @@ def test_v84_only_installs_derived_tracking_and_reseeds_current_known_validation
         assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(engine,'before_cursor_execute',record)
     with engine.connect() as connection:
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<84 ORDER BY version')))==history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<86 ORDER BY version')))==history
         for table in (rm.control,rm.routes,rm.changes):assert list(connection.execute(select(table)))==before[table.name]
         assert connection.execute(select(comparison.pairs)).first() is None
         assert connection.execute(select(comparison.heads)).first() is None

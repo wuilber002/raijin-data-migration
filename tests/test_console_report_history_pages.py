@@ -260,7 +260,7 @@ def test_schema56_installs_only_empty_tracking_metadata_and_no_history_rebuild(m
         else:
             for operation in ('insert', 'update', 'delete'): connection.execute(text('DROP TRIGGER '+pages.TRIGGER+'_'+operation))
         pages.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=56'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=58'))
         before = {table.name: list(connection.execute(select(table))) for table in (rm.control, rm.cells, rm.ledger, records.records)}
     statements = []
     def capture(_c, _cu, sql, *_): statements.append(' '.join(sql.lower().split()))

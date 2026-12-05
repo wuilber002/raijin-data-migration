@@ -87,7 +87,7 @@ def test_v24_upgrade_registers_bounded_replay_without_a_startup_inventory_scan(f
         # Restore a synthetic v24 contribution ledger: it knew verified_at,
         # but had no audit counters, typed facts or captured Event inventory.
         connection.execute(text("CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY,description TEXT NOT NULL,checksum TEXT)"))
-        for version in range(1, 25):
+        for version in range(1, 27):
             description = migrations.MIGRATION_DESCRIPTIONS[version]
             connection.execute(text("INSERT INTO raijin_schema_revisions VALUES (:v,:d,:c)"),
                 {"v": version, "d": description, "c": migrations.migration_checksum(version, description)})

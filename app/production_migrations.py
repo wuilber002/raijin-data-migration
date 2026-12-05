@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 91
+PRODUCTION_SCHEMA_VERSION = 94
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -30,78 +30,81 @@ MIGRATION_DESCRIPTIONS = {
     17: "Cache completed source inventory counts and storage-class totals for bounded console reads",
     18: "Run legacy destination routing and transfer project backfills once before API startup",
     19: "Add persistent maintenance barrier, executor acknowledgements and operation registry",
-    20: "Add opt-in incremental console projections, coalesced transactional outbox and resumable bootstrap",
-    21: "Add bounded last-complete inventory membership and separate live partial projection",
-    22: "Add indexed console facts, bounded timing refresh and shared navigation read panels",
-    23: "Capture transfer lane interval changes for incremental source reports",
-    24: "Add explicit console pilot cohorts and indexed scoped bootstrap checkpoints",
-    25: "Add incremental audit progress evidence and captured completion event identities",
-    26: "Add derived console queue positions and bounded transfer panel inputs",
-    27: "Track wave membership changes before publishing exact console denominators",
-    28: "Consolidate current task failures and lease deadlines for persisted operational alerts",
-    29: "Maintain compensated object activity windows and sparse expiry clocks for console metrics",
-    30: "Publish operational dashboard counters from persisted activity windows and task rollups",
-    31: "Consolidate recent failure events with bounded durable task-recovery re-evaluation",
-    32: "Publish observability and restore expiry risks from persisted forecast inputs and due clocks",
-    33: "Capture anonymous console security windows, active sessions and compensated lockout thresholds",
-    34: "Separate stable producer inbox ownership from replaceable console generation namespaces",
-    35: "Retain transactional copy receipts and bounded per-source transfer completion evidence",
-    36: "Prepare durable replacement generation mirroring and retained inventory membership pins",
-    37: "Add bounded projection cleanup, cancellation and stable logical rollout flag ownership",
-    38: "Capture durable generation validation invalidations and preserve versioned cleanup cursors",
-    39: "Add versioned cost quantities, reversible restore clocks and bounded derived cleanup",
-    40: "Capture versioned financial input invalidations without inventory backfill",
-    41: "Publish wave cost snapshots with bounded invalidations, provenance and refresh clocks",
-    42: "Freeze bounded parent cost inputs before concurrent quantity changes",
-    43: "Preserve reversible wave policy and owner snapshots for parent cost frames",
-    44: "Add opt-in scoped financial document jobs, manifests and bounded retirement",
-    45: "Add durable same-point financial comparison reservations and pins",
-    46: "Add bounded original-inventory financial reference checkpoints and input revisions",
-    47: "Request bounded metadata-ledger upgrade for compensable report counters",
-    48: "Add opt-in bounded report vector generations over the applied ledger",
-    49: "Install inactive bounded Batch result indexes and versioned namespace cleanup",
-    50: "Persist opt-in physical Batch capture and bounded orphan reference recovery checkpoints",
-    51: "Request bounded Batch counter scope upgrade without rewriting applied history at startup",
-    52: "Install bounded exact Batch generation comparison invalidations and versioned cleanup",
-    53: "Request bounded metadata replay for sparse wave report timeline selectors",
-    54: "Install attempt-local Batch pagination revisions and versioned namespace cleanup",
-    55: "Add bounded applied wave report metadata pages and request four metadata ledger replays",
-    56: "Install collection-local report history revisions and versioned namespace cleanup",
-    57: "Add generation-bound wave object sample membership without startup inventory enumeration",
-    58: "Persist bounded historical Batch diagnoses through admitted Root work and derived invalidations",
-    59: "Capture immutable recovery fragments and budget their namespaced Root span indexes",
-    60: "Track failed transfer evidence revisions and store resource-admitted immutable canonical fragments",
-    61: "Build restartable pinned failure sample groups within the admitted Root budget",
-    62: "Freeze bounded current wave report frames atomically with immutable failure sample generations",
-    63: "Extend finite exact-key generation validation to report metadata histories",
-    64: "Validate complete recovery index node keys before switching console generations",
-    65: "Track complete report proofs and durably reset them after signing or capture policy repair",
-    66: "Index source-owned completion geometry without report Texts and track its bounded replay",
-    67: "Track exact finite replay receipts without waiting for unrelated transfer traffic",
-    68: "Freeze source-owned temporal frames with bounded before-image capture and immutable time seeks",
-    69: "Freeze source completion scalar contexts and bounded point dependencies in the Root transaction",
-    70: "Persist bounded source object and per-wave restore folds without activating completion readers",
-    71: "Index exact reverse queue dependencies and persist bounded idle classification prefixes",
-    72: "Persist resumable immutable source throughput series without activating public readers",
-    73: "Track decision text revisions and admit immutable full completion text artifacts without reader rollout",
-    74: "Persist bounded resumable completion curves with frozen full-text references without activating readers",
-    75: "Track direct-owner lifetime lease recovery counts with explicit receipted replay and no reader activation",
-    76: "Persist sealed final source completion documents without enabling public readers or automatic work",
-    77: "Persist explicit source completion Root jobs and admitted sampled text preparation without public rollout",
-    78: "Retire superseded private source points in paid Root pages without deleting canonical texts or operational data",
-    79: "Persist explicit source completion subscriptions and bounded relevant dependency invalidation without reader activation",
-    80: "Persist opt-in paged original source reference capture and independent counters without reader approval",
-    81: "Install inactive original capture metadata and indexed retired closure cleanup without operational hooks or enrollment",
-    82: "Install immutable reverse input manifests and extend bounded source and namespace retention without recapturing legacy points",
-    83: "Install inactive historical source input replay receipts and protected bounded candidate cleanup without reader activation",
-    84: "Track source publication policy and schedule bounded historical generation comparisons without changing reader flags",
-    85: "Install inactive throughput-only frozen source inputs and explicit series input protocols without reader activation",
-    86: "Install explicit paid whole-source throughput subscriptions and shared frozen resolution inputs without public rollout",
-    87: "Certify complete frozen throughput inputs in bounded pages and preserve legacy seal and retirement contracts without reader activation",
-    88: "Install inactive paid historical throughput matrix pairs with exact source holds and bounded namespace cleanup without reader activation",
-    89: "Track and schedule scoped historical throughput validation with bounded proof resets and metadata-only cutover fences",
-    90: "Bind throughput parent metadata and bodies to Root signatures without reader enrollment or native comparison approval",
-    91: "Install bounded original-journal throughput matrix comparisons and derived invalidation guards without reader enrollment or native capture activation",
+    20: "Persist scoped AWS STS authentication blocks with explicit validated administrative unlock",
+    21: "Persist source wave configurations, serial pipeline admission and generation completion",
+    22: "Add opt-in incremental console projections, coalesced transactional outbox and resumable bootstrap",
+    23: "Add bounded last-complete inventory membership and separate live partial projection",
+    24: "Add indexed console facts, bounded timing refresh and shared navigation read panels",
+    25: "Capture transfer lane interval changes for incremental source reports",
+    26: "Add explicit console pilot cohorts and indexed scoped bootstrap checkpoints",
+    27: "Add incremental audit progress evidence and captured completion event identities",
+    28: "Add derived console queue positions and bounded transfer panel inputs",
+    29: "Track wave membership changes before publishing exact console denominators",
+    30: "Consolidate current task failures and lease deadlines for persisted operational alerts",
+    31: "Maintain compensated object activity windows and sparse expiry clocks for console metrics",
+    32: "Publish operational dashboard counters from persisted activity windows and task rollups",
+    33: "Consolidate recent failure events with bounded durable task-recovery re-evaluation",
+    34: "Publish observability and restore expiry risks from persisted forecast inputs and due clocks",
+    35: "Capture anonymous console security windows, active sessions and compensated lockout thresholds",
+    36: "Separate stable producer inbox ownership from replaceable console generation namespaces",
+    37: "Retain transactional copy receipts and bounded per-source transfer completion evidence",
+    38: "Prepare durable replacement generation mirroring and retained inventory membership pins",
+    39: "Add bounded projection cleanup, cancellation and stable logical rollout flag ownership",
+    40: "Capture durable generation validation invalidations and preserve versioned cleanup cursors",
+    41: "Add versioned cost quantities, reversible restore clocks and bounded derived cleanup",
+    42: "Capture versioned financial input invalidations without inventory backfill",
+    43: "Publish wave cost snapshots with bounded invalidations, provenance and refresh clocks",
+    44: "Freeze bounded parent cost inputs before concurrent quantity changes",
+    45: "Preserve reversible wave policy and owner snapshots for parent cost frames",
+    46: "Add opt-in scoped financial document jobs, manifests and bounded retirement",
+    47: "Add durable same-point financial comparison reservations and pins",
+    48: "Add bounded original-inventory financial reference checkpoints and input revisions",
+    49: "Request bounded metadata-ledger upgrade for compensable report counters",
+    50: "Add opt-in bounded report vector generations over the applied ledger",
+    51: "Install inactive bounded Batch result indexes and versioned namespace cleanup",
+    52: "Persist opt-in physical Batch capture and bounded orphan reference recovery checkpoints",
+    53: "Request bounded Batch counter scope upgrade without rewriting applied history at startup",
+    54: "Install bounded exact Batch generation comparison invalidations and versioned cleanup",
+    55: "Request bounded metadata replay for sparse wave report timeline selectors",
+    56: "Install attempt-local Batch pagination revisions and versioned namespace cleanup",
+    57: "Add bounded applied wave report metadata pages and request four metadata ledger replays",
+    58: "Install collection-local report history revisions and versioned namespace cleanup",
+    59: "Add generation-bound wave object sample membership without startup inventory enumeration",
+    60: "Persist bounded historical Batch diagnoses through admitted Root work and derived invalidations",
+    61: "Capture immutable recovery fragments and budget their namespaced Root span indexes",
+    62: "Track failed transfer evidence revisions and store resource-admitted immutable canonical fragments",
+    63: "Build restartable pinned failure sample groups within the admitted Root budget",
+    64: "Freeze bounded current wave report frames atomically with immutable failure sample generations",
+    65: "Extend finite exact-key generation validation to report metadata histories",
+    66: "Validate complete recovery index node keys before switching console generations",
+    67: "Track complete report proofs and durably reset them after signing or capture policy repair",
+    68: "Index source-owned completion geometry without report Texts and track its bounded replay",
+    69: "Track exact finite replay receipts without waiting for unrelated transfer traffic",
+    70: "Freeze source-owned temporal frames with bounded before-image capture and immutable time seeks",
+    71: "Freeze source completion scalar contexts and bounded point dependencies in the Root transaction",
+    72: "Persist bounded source object and per-wave restore folds without activating completion readers",
+    73: "Index exact reverse queue dependencies and persist bounded idle classification prefixes",
+    74: "Persist resumable immutable source throughput series without activating public readers",
+    75: "Track decision text revisions and admit immutable full completion text artifacts without reader rollout",
+    76: "Persist bounded resumable completion curves with frozen full-text references without activating readers",
+    77: "Track direct-owner lifetime lease recovery counts with explicit receipted replay and no reader activation",
+    78: "Persist sealed final source completion documents without enabling public readers or automatic work",
+    79: "Persist explicit source completion Root jobs and admitted sampled text preparation without public rollout",
+    80: "Retire superseded private source points in paid Root pages without deleting canonical texts or operational data",
+    81: "Persist explicit source completion subscriptions and bounded relevant dependency invalidation without reader activation",
+    82: "Persist opt-in paged original source reference capture and independent counters without reader approval",
+    83: "Install inactive original capture metadata and indexed retired closure cleanup without operational hooks or enrollment",
+    84: "Install immutable reverse input manifests and extend bounded source and namespace retention without recapturing legacy points",
+    85: "Install inactive historical source input replay receipts and protected bounded candidate cleanup without reader activation",
+    86: "Track source publication policy and schedule bounded historical generation comparisons without changing reader flags",
+    87: "Install inactive throughput-only frozen source inputs and explicit series input protocols without reader activation",
+    88: "Install explicit paid whole-source throughput subscriptions and shared frozen resolution inputs without public rollout",
+    89: "Certify complete frozen throughput inputs in bounded pages and preserve legacy seal and retirement contracts without reader activation",
+    90: "Install inactive paid historical throughput matrix pairs with exact source holds and bounded namespace cleanup without reader activation",
+    91: "Track and schedule scoped historical throughput validation with bounded proof resets and metadata-only cutover fences",
+    92: "Bind throughput parent metadata and bodies to Root signatures without reader enrollment or native comparison approval",
+    93: "Install bounded original-journal throughput matrix comparisons and derived invalidation guards without reader enrollment or native capture activation",
+    94: "Index sequential source pipeline metadata heads without changing admission or enrolling readers",
 }
 
 
@@ -526,41 +529,54 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             ), {"description": MIGRATION_DESCRIPTIONS[19], "checksum": migration_checksum(19, MIGRATION_DESCRIPTIONS[19])})
             revision = 19
         if revision < 20:
-            from app.console_read_models import install as install_console_read_models
-            install_console_read_models(connection)
+            from app.aws_auth_blocker import metadata as aws_auth_block_metadata
+            aws_auth_block_metadata.create_all(connection)
             connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (20, :description, :checksum)"
-            ), {"description": MIGRATION_DESCRIPTIONS[20], "checksum": migration_checksum(20, MIGRATION_DESCRIPTIONS[20])})
+            ), {'description': MIGRATION_DESCRIPTIONS[20], 'checksum': migration_checksum(20, MIGRATION_DESCRIPTIONS[20])})
             revision = 20
         if revision < 21:
-            from app.console_inventory_generations import metadata as inventory_metadata
-            inventory_metadata.create_all(connection)
+            migrate_wave_configurations(connection, metadata)
             connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (21, :description, :checksum)"
             ), {"description": MIGRATION_DESCRIPTIONS[21], "checksum": migration_checksum(21, MIGRATION_DESCRIPTIONS[21])})
             revision = 21
         if revision < 22:
-            from app.console_read_models import install as install_console_read_models, PANEL_CAPTURE_TABLES
-            install_console_read_models(connection, entities=PANEL_CAPTURE_TABLES)
+            from app.console_read_models import install as install_console_read_models
+            install_console_read_models(connection)
             connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (22, :description, :checksum)"
             ), {"description": MIGRATION_DESCRIPTIONS[22], "checksum": migration_checksum(22, MIGRATION_DESCRIPTIONS[22])})
             revision = 22
         if revision < 23:
-            from app.console_read_models import install as install_console_read_models, REPORT_CAPTURE_TABLES
-            install_console_read_models(connection, entities=REPORT_CAPTURE_TABLES)
+            from app.console_inventory_generations import metadata as inventory_metadata
+            inventory_metadata.create_all(connection)
             connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (23, :description, :checksum)"
             ), {"description": MIGRATION_DESCRIPTIONS[23], "checksum": migration_checksum(23, MIGRATION_DESCRIPTIONS[23])})
             revision = 23
         if revision < 24:
-            from app.console_read_scope import metadata as scope_metadata
-            scope_metadata.create_all(connection)
+            from app.console_read_models import install as install_console_read_models, PANEL_CAPTURE_TABLES
+            install_console_read_models(connection, entities=PANEL_CAPTURE_TABLES)
             connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (24, :description, :checksum)"
             ), {"description": MIGRATION_DESCRIPTIONS[24], "checksum": migration_checksum(24, MIGRATION_DESCRIPTIONS[24])})
             revision = 24
         if revision < 25:
+            from app.console_read_models import install as install_console_read_models, REPORT_CAPTURE_TABLES
+            install_console_read_models(connection, entities=REPORT_CAPTURE_TABLES)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (25, :description, :checksum)"
+            ), {"description": MIGRATION_DESCRIPTIONS[25], "checksum": migration_checksum(25, MIGRATION_DESCRIPTIONS[25])})
+            revision = 25
+        if revision < 26:
+            from app.console_read_scope import metadata as scope_metadata
+            scope_metadata.create_all(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (26, :description, :checksum)"
+            ), {"description": MIGRATION_DESCRIPTIONS[26], "checksum": migration_checksum(26, MIGRATION_DESCRIPTIONS[26])})
+            revision = 26
+        if revision < 27:
             from app.console_read_models import install as install_console_read_models, AUDIT_CAPTURE_TABLES, state as console_state
             install_console_read_models(connection, entities=AUDIT_CAPTURE_TABLES)
             if console_state(connection)["capture_enabled"]:
@@ -570,10 +586,10 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                     "WHERE entity_type IN ('objects','tasks','discovery_jobs') AND tenant_id=:tenant"),
                     {"tenant": console_state(connection)["tenant_id"]})
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (25, :description, :checksum)"
-            ), {"description": MIGRATION_DESCRIPTIONS[25], "checksum": migration_checksum(25, MIGRATION_DESCRIPTIONS[25])})
-            revision = 25
-        if revision < 26:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (27, :description, :checksum)"
+            ), {"description": MIGRATION_DESCRIPTIONS[27], "checksum": migration_checksum(27, MIGRATION_DESCRIPTIONS[27])})
+            revision = 27
+        if revision < 28:
             from app.console_read_models import install as install_console_read_models, QUEUE_CAPTURE_TABLES, state as console_state
             install_console_read_models(connection, entities=QUEUE_CAPTURE_TABLES)
             if console_state(connection)["capture_enabled"]:
@@ -581,20 +597,20 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                     "WHERE entity_type IN ('objects','tasks','events','transfer_queue_items') AND tenant_id=:tenant"),
                     {"tenant": console_state(connection)["tenant_id"]})
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (26, :description, :checksum)"
-            ), {"description": MIGRATION_DESCRIPTIONS[26], "checksum": migration_checksum(26, MIGRATION_DESCRIPTIONS[26])})
-            revision = 26
-        if revision < 27:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (28, :description, :checksum)"
+            ), {"description": MIGRATION_DESCRIPTIONS[28], "checksum": migration_checksum(28, MIGRATION_DESCRIPTIONS[28])})
+            revision = 28
+        if revision < 29:
             from app.console_read_models import install as install_console_read_models
             if connection.dialect.name == "postgresql":
                 connection.execute(text("SET LOCAL lock_timeout='1s'"))
                 connection.execute(text("SET LOCAL statement_timeout='3s'"))
             install_console_read_models(connection, entities=("objects",))
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (27, :description, :checksum)"
-            ), {"description": MIGRATION_DESCRIPTIONS[27], "checksum": migration_checksum(27, MIGRATION_DESCRIPTIONS[27])})
-            revision = 27
-        if revision < 28:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (29, :description, :checksum)"
+            ), {"description": MIGRATION_DESCRIPTIONS[29], "checksum": migration_checksum(29, MIGRATION_DESCRIPTIONS[29])})
+            revision = 29
+        if revision < 30:
             from app.console_read_models import state as console_state
             current = console_state(connection)
             if current["capture_enabled"]:
@@ -605,39 +621,15 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 connection.execute(text("DELETE FROM console_read_panel_bootstrap WHERE tenant_id=:tenant"),
                     {"tenant": current["tenant_id"]})
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (28, :description, :checksum)"
-            ), {"description": MIGRATION_DESCRIPTIONS[28], "checksum": migration_checksum(28, MIGRATION_DESCRIPTIONS[28])})
-            revision = 28
-        if revision < 29:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (30, :description, :checksum)"
+            ), {"description": MIGRATION_DESCRIPTIONS[30], "checksum": migration_checksum(30, MIGRATION_DESCRIPTIONS[30])})
+            revision = 30
+        if revision < 31:
             from app.console_read_models import state as console_state
             current = console_state(connection)
             if current["capture_enabled"]:
                 connection.execute(text("UPDATE console_read_facts_bootstrap SET cursor_id=0, done=false "
                     "WHERE entity_type='objects' AND tenant_id=:tenant"), {"tenant": current["tenant_id"]})
-                connection.execute(text("DELETE FROM console_read_panel_bootstrap WHERE tenant_id=:tenant"),
-                    {"tenant": current["tenant_id"]})
-            connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (29, :description, :checksum)"
-            ), {"description": MIGRATION_DESCRIPTIONS[29], "checksum": migration_checksum(29, MIGRATION_DESCRIPTIONS[29])})
-            revision = 29
-        if revision < 30:
-            from app.console_read_models import state as console_state
-            current = console_state(connection)
-            if current["capture_enabled"]:
-                connection.execute(text("DELETE FROM console_read_panel_bootstrap WHERE tenant_id=:tenant"),
-                    {"tenant": current["tenant_id"]})
-            connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (30, :description, :checksum)"
-            ), {"description": MIGRATION_DESCRIPTIONS[30], "checksum": migration_checksum(30, MIGRATION_DESCRIPTIONS[30])})
-            revision = 30
-        if revision < 31:
-            from app.console_event_recovery import metadata as event_recovery_metadata
-            event_recovery_metadata.create_all(connection)
-            from app.console_read_models import state as console_state
-            current = console_state(connection)
-            if current["capture_enabled"]:
-                connection.execute(text("UPDATE console_read_facts_bootstrap SET cursor_id=0, done=false "
-                    "WHERE entity_type='events' AND tenant_id=:tenant"), {"tenant": current["tenant_id"]})
                 connection.execute(text("DELETE FROM console_read_panel_bootstrap WHERE tenant_id=:tenant"),
                     {"tenant": current["tenant_id"]})
             connection.execute(text(
@@ -648,8 +640,6 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             from app.console_read_models import state as console_state
             current = console_state(connection)
             if current["capture_enabled"]:
-                connection.execute(text("UPDATE console_read_facts_bootstrap SET cursor_id=0, done=false "
-                    "WHERE entity_type IN ('objects','waves') AND tenant_id=:tenant"), {"tenant": current["tenant_id"]})
                 connection.execute(text("DELETE FROM console_read_panel_bootstrap WHERE tenant_id=:tenant"),
                     {"tenant": current["tenant_id"]})
             connection.execute(text(
@@ -657,6 +647,32 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             ), {"description": MIGRATION_DESCRIPTIONS[32], "checksum": migration_checksum(32, MIGRATION_DESCRIPTIONS[32])})
             revision = 32
         if revision < 33:
+            from app.console_event_recovery import metadata as event_recovery_metadata
+            event_recovery_metadata.create_all(connection)
+            from app.console_read_models import state as console_state
+            current = console_state(connection)
+            if current["capture_enabled"]:
+                connection.execute(text("UPDATE console_read_facts_bootstrap SET cursor_id=0, done=false "
+                    "WHERE entity_type='events' AND tenant_id=:tenant"), {"tenant": current["tenant_id"]})
+                connection.execute(text("DELETE FROM console_read_panel_bootstrap WHERE tenant_id=:tenant"),
+                    {"tenant": current["tenant_id"]})
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (33, :description, :checksum)"
+            ), {"description": MIGRATION_DESCRIPTIONS[33], "checksum": migration_checksum(33, MIGRATION_DESCRIPTIONS[33])})
+            revision = 33
+        if revision < 34:
+            from app.console_read_models import state as console_state
+            current = console_state(connection)
+            if current["capture_enabled"]:
+                connection.execute(text("UPDATE console_read_facts_bootstrap SET cursor_id=0, done=false "
+                    "WHERE entity_type IN ('objects','waves') AND tenant_id=:tenant"), {"tenant": current["tenant_id"]})
+                connection.execute(text("DELETE FROM console_read_panel_bootstrap WHERE tenant_id=:tenant"),
+                    {"tenant": current["tenant_id"]})
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (34, :description, :checksum)"
+            ), {"description": MIGRATION_DESCRIPTIONS[34], "checksum": migration_checksum(34, MIGRATION_DESCRIPTIONS[34])})
+            revision = 34
+        if revision < 35:
             from app.console_read_models import install as install_console_read_models
             from app.console_auth_statistics import KINDS as auth_tables
             if connection.dialect.name == "postgresql":
@@ -666,17 +682,17 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             # No session/audit/login-attempt history is read at startup.
             install_console_read_models(connection, entities=auth_tables)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (33, :description, :checksum)"
-            ), {"description": MIGRATION_DESCRIPTIONS[33], "checksum": migration_checksum(33, MIGRATION_DESCRIPTIONS[33])})
-            revision = 33
-        if revision < 34:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (35, :description, :checksum)"
+            ), {"description": MIGRATION_DESCRIPTIONS[35], "checksum": migration_checksum(35, MIGRATION_DESCRIPTIONS[35])})
+            revision = 35
+        if revision < 36:
             from app.console_read_models import install as install_console_read_models
             install_console_read_models(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (34, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[34], 'checksum': migration_checksum(34, MIGRATION_DESCRIPTIONS[34])})
-            revision = 34
-        if revision < 35:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (36, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[36], 'checksum': migration_checksum(36, MIGRATION_DESCRIPTIONS[36])})
+            revision = 36
+        if revision < 37:
             from app.console_read_models import install as install_console_read_models
             from app.console_transfer_evidence import KINDS as evidence_tables
             if connection.dialect.name == "postgresql":
@@ -686,54 +702,54 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             # Never enumerate original objects or import history at startup.
             install_console_read_models(connection, entities=('objects', *evidence_tables))
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (35, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[35], 'checksum': migration_checksum(35, MIGRATION_DESCRIPTIONS[35])})
-            revision = 35
-        if revision < 36:
-            from app.console_generation_rebuild import metadata as rebuild_metadata
-            # Empty control/checkpoint tables only; no rebuild is requested.
-            rebuild_metadata.create_all(connection)
-            connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (36, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[36], 'checksum': migration_checksum(36, MIGRATION_DESCRIPTIONS[36])})
-            revision = 36
-        if revision < 37:
-            from app.console_generation_cleanup import metadata as cleanup_metadata
-            cleanup_metadata.create_all(connection)
-            from app.console_read_models import _migrate_route_owner_v37
-            _migrate_route_owner_v37(connection)
-            connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (37, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[37], 'checksum': migration_checksum(37, MIGRATION_DESCRIPTIONS[37])})
             revision = 37
         if revision < 38:
-            from app.console_generation_validation import install as install_validation
-            from app.console_generation_cleanup import migrate_v1_checkpoints
-            install_validation(connection)
-            migrate_v1_checkpoints(connection)
+            from app.console_generation_rebuild import metadata as rebuild_metadata
+            # Empty control/checkpoint tables only; no rebuild is requested.
+            rebuild_metadata.create_all(connection)
             connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (38, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[38], 'checksum': migration_checksum(38, MIGRATION_DESCRIPTIONS[38])})
             revision = 38
         if revision < 39:
-            from app.console_cost_units import metadata as cost_metadata
-            from app.console_generation_cleanup import migrate_v2_checkpoints
-            cost_metadata.create_all(connection)
-            migrate_v2_checkpoints(connection)
+            from app.console_generation_cleanup import metadata as cleanup_metadata
+            cleanup_metadata.create_all(connection)
+            from app.console_read_models import _migrate_route_owner_v37
+            _migrate_route_owner_v37(connection)
             connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (39, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[39], 'checksum': migration_checksum(39, MIGRATION_DESCRIPTIONS[39])})
             revision = 39
         if revision < 40:
-            from app import console_read_models as read_models
-            from app.console_cost_inputs import KINDS, prepare_upgrade
-            read_models.install(connection, entities=KINDS)
-            prepare_upgrade(connection)
+            from app.console_generation_validation import install as install_validation
+            from app.console_generation_cleanup import migrate_v1_checkpoints
+            install_validation(connection)
+            migrate_v1_checkpoints(connection)
             connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (40, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[40], 'checksum': migration_checksum(40, MIGRATION_DESCRIPTIONS[40])})
             revision = 40
         if revision < 41:
+            from app.console_cost_units import metadata as cost_metadata
+            from app.console_generation_cleanup import migrate_v2_checkpoints
+            cost_metadata.create_all(connection)
+            migrate_v2_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (41, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[41], 'checksum': migration_checksum(41, MIGRATION_DESCRIPTIONS[41])})
+            revision = 41
+        if revision < 42:
+            from app import console_read_models as read_models
+            from app.console_cost_inputs import KINDS, prepare_upgrade
+            read_models.install(connection, entities=KINDS)
+            prepare_upgrade(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (42, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[42], 'checksum': migration_checksum(42, MIGRATION_DESCRIPTIONS[42])})
+            revision = 42
+        if revision < 43:
             from app.console_cost_publications import metadata as cost_publications_metadata
             from app.console_read_facts import panel_jobs
             from app.console_generation_cleanup import migrate_v3_checkpoints
@@ -745,10 +761,10 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                     index.create(connection, checkfirst=True)
             migrate_v3_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (41, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[41], 'checksum': migration_checksum(41, MIGRATION_DESCRIPTIONS[41])})
-            revision = 41
-        if revision < 42:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (43, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[43], 'checksum': migration_checksum(43, MIGRATION_DESCRIPTIONS[43])})
+            revision = 43
+        if revision < 44:
             from app.console_cost_parent_builds import metadata as parent_metadata
             from app.console_cost_frames import metadata as frame_metadata
             from app.console_generation_cleanup import migrate_v4_checkpoints
@@ -758,10 +774,10 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             frame_metadata.create_all(connection)
             migrate_v4_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (42, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[42], 'checksum': migration_checksum(42, MIGRATION_DESCRIPTIONS[42])})
-            revision = 42
-        if revision < 43:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (44, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[44], 'checksum': migration_checksum(44, MIGRATION_DESCRIPTIONS[44])})
+            revision = 44
+        if revision < 45:
             from app.console_cost_wave_frames import metadata as wave_frame_metadata, prepare_upgrade
             from app.console_generation_cleanup import migrate_v5_checkpoints
             columns = {item['name'] for item in inspect(connection).get_columns('console_cost_frames')}
@@ -772,10 +788,10 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             prepare_upgrade(connection)
             migrate_v5_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (43, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[43], 'checksum': migration_checksum(43, MIGRATION_DESCRIPTIONS[43])})
-            revision = 43
-        if revision < 44:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (45, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[45], 'checksum': migration_checksum(45, MIGRATION_DESCRIPTIONS[45])})
+            revision = 45
+        if revision < 46:
             from app.console_cost_parent_state import metadata as parent_state_metadata
             from app.console_generation_cleanup import migrate_v6_checkpoints
             parent_state_metadata.create_all(connection)
@@ -785,19 +801,19 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 connection.execute(text('ALTER TABLE console_cost_parent_parts ADD COLUMN row_hash VARCHAR(64)'))
             migrate_v6_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (44, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[44], 'checksum': migration_checksum(44, MIGRATION_DESCRIPTIONS[44])})
-            revision = 44
-        if revision < 45:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (46, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[46], 'checksum': migration_checksum(46, MIGRATION_DESCRIPTIONS[46])})
+            revision = 46
+        if revision < 47:
             from app.console_cost_parent_state import comparisons
             comparisons.create(connection, checkfirst=True)
             if 'comparison_id' not in {item['name'] for item in inspect(connection).get_columns('console_cost_parent_control')}:
                 connection.execute(text('ALTER TABLE console_cost_parent_control ADD COLUMN comparison_id VARCHAR(32)'))
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (45, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[45], 'checksum': migration_checksum(45, MIGRATION_DESCRIPTIONS[45])})
-            revision = 45
-        if revision < 46:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (47, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[47], 'checksum': migration_checksum(47, MIGRATION_DESCRIPTIONS[47])})
+            revision = 47
+        if revision < 48:
             from app.console_cost_parent_state import references, reference_cells
             from app.console_generation_cleanup import migrate_v7_checkpoints
             references.create(connection, checkfirst=True)
@@ -807,26 +823,26 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                     connection.execute(text(f'ALTER TABLE {table} ADD COLUMN input_revision BIGINT'))
             migrate_v7_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (46, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[46], 'checksum': migration_checksum(46, MIGRATION_DESCRIPTIONS[46])})
-            revision = 46
-        if revision < 47:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (48, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[48], 'checksum': migration_checksum(48, MIGRATION_DESCRIPTIONS[48])})
+            revision = 48
+        if revision < 49:
             from app.console_report_statistics import prepare_upgrade
             prepare_upgrade(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (47, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[47], 'checksum': migration_checksum(47, MIGRATION_DESCRIPTIONS[47])})
-            revision = 47
-        if revision < 48:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (49, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[49], 'checksum': migration_checksum(49, MIGRATION_DESCRIPTIONS[49])})
+            revision = 49
+        if revision < 50:
             from app.console_report_vectors import metadata as report_metadata
             from app.console_generation_cleanup import migrate_v8_checkpoints
             report_metadata.create_all(connection)
             migrate_v8_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (48, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[48], 'checksum': migration_checksum(48, MIGRATION_DESCRIPTIONS[48])})
-            revision = 48
-        if revision < 49:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (50, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[50], 'checksum': migration_checksum(50, MIGRATION_DESCRIPTIONS[50])})
+            revision = 50
+        if revision < 51:
             from app.console_batch_recovery import metadata as batch_owner_metadata
             from app.console_batch_reasons import metadata as batch_reason_metadata
             from app.console_generation_cleanup import migrate_v9_checkpoints
@@ -836,90 +852,90 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             batch_reason_metadata.create_all(connection)
             migrate_v9_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (49, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[49], 'checksum': migration_checksum(49, MIGRATION_DESCRIPTIONS[49])})
-            revision = 49
-        if revision < 50:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (51, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[51], 'checksum': migration_checksum(51, MIGRATION_DESCRIPTIONS[51])})
+            revision = 51
+        if revision < 52:
             from app.console_batch_activation import metadata as batch_capture_metadata
             batch_capture_metadata.create_all(connection)
             ensure_batch_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (50, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[50], 'checksum': migration_checksum(50, MIGRATION_DESCRIPTIONS[50])})
-            revision = 50
-        if revision < 51:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (52, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[52], 'checksum': migration_checksum(52, MIGRATION_DESCRIPTIONS[52])})
+            revision = 52
+        if revision < 53:
             # Only already opted-in namespace checkpoints are invalidated.
             # Root replays their applied owners later, under its ordinary
             # admission/budget, compensating old V1 cells before adding V2.
             connection.execute(text('UPDATE console_batch_owner_bootstrap SET references_cursor_id=0, '
                 'references_ceiling_id=NULL, references_done=false'))
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (51, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[51], 'checksum': migration_checksum(51, MIGRATION_DESCRIPTIONS[51])})
-            revision = 51
-        if revision < 52:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (53, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[53], 'checksum': migration_checksum(53, MIGRATION_DESCRIPTIONS[53])})
+            revision = 53
+        if revision < 54:
             from app.console_batch_validation import install as install_batch_validation
             from app.console_generation_cleanup import migrate_v10_checkpoints
             install_batch_validation(connection)
             migrate_v10_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (52, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[52], 'checksum': migration_checksum(52, MIGRATION_DESCRIPTIONS[52])})
-            revision = 52
-        if revision < 53:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (54, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[54], 'checksum': migration_checksum(54, MIGRATION_DESCRIPTIONS[54])})
+            revision = 54
+        if revision < 55:
             from app.console_report_timeline import prepare_upgrade as prepare_timeline_upgrade
             prepare_timeline_upgrade(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (53, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[53], 'checksum': migration_checksum(53, MIGRATION_DESCRIPTIONS[53])})
-            revision = 53
-        if revision < 54:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (55, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[55], 'checksum': migration_checksum(55, MIGRATION_DESCRIPTIONS[55])})
+            revision = 55
+        if revision < 56:
             from app.console_report_page_tokens import install as install_report_page_tokens
             from app.console_generation_cleanup import migrate_v11_checkpoints
             install_report_page_tokens(connection)
             migrate_v11_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (54, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[54], 'checksum': migration_checksum(54, MIGRATION_DESCRIPTIONS[54])})
-            revision = 54
-        if revision < 55:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (56, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[56], 'checksum': migration_checksum(56, MIGRATION_DESCRIPTIONS[56])})
+            revision = 56
+        if revision < 57:
             from app.console_report_records import metadata as report_records_metadata, prepare_upgrade as prepare_report_records
             from app.console_generation_cleanup import migrate_v12_checkpoints
             report_records_metadata.create_all(connection)
             prepare_report_records(connection)
             migrate_v12_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (55, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[55], 'checksum': migration_checksum(55, MIGRATION_DESCRIPTIONS[55])})
-            revision = 55
-        if revision < 56:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (57, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[57], 'checksum': migration_checksum(57, MIGRATION_DESCRIPTIONS[57])})
+            revision = 57
+        if revision < 58:
             from app.console_report_history_pages import install as install_report_histories
             from app.console_generation_cleanup import migrate_v13_checkpoints
             install_report_histories(connection)
             migrate_v13_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (56, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[56], 'checksum': migration_checksum(56, MIGRATION_DESCRIPTIONS[56])})
-            revision = 56
-        if revision < 57:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (58, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[58], 'checksum': migration_checksum(58, MIGRATION_DESCRIPTIONS[58])})
+            revision = 58
+        if revision < 59:
             from app.console_report_vectors import members as report_members
             from app.console_generation_cleanup import migrate_v14_checkpoints
             report_members.create(connection, checkfirst=True)
             migrate_v14_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (57, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[57], 'checksum': migration_checksum(57, MIGRATION_DESCRIPTIONS[57])})
-            revision = 57
-        if revision < 58:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (59, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[59], 'checksum': migration_checksum(59, MIGRATION_DESCRIPTIONS[59])})
+            revision = 59
+        if revision < 60:
             from app.console_batch_diagnostics import install as install_batch_diagnostics
             from app.console_generation_cleanup import migrate_v15_checkpoints
             install_batch_diagnostics(connection)
             migrate_v15_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (58, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[58], 'checksum': migration_checksum(58, MIGRATION_DESCRIPTIONS[58])})
-            revision = 58
-        if revision < 59:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (60, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[60], 'checksum': migration_checksum(60, MIGRATION_DESCRIPTIONS[60])})
+            revision = 60
+        if revision < 61:
             from app.console_recovery_fragments import install as install_recovery_fragments
             from app.console_archive_index import metadata as archive_index_metadata
             from app.console_generation_cleanup import migrate_v16_checkpoints
@@ -927,83 +943,83 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             archive_index_metadata.create_all(connection)
             migrate_v16_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (59, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[59], 'checksum': migration_checksum(59, MIGRATION_DESCRIPTIONS[59])})
-            revision = 59
-        if revision < 60:
-            from app.console_failure_artifacts import install as install_failure_artifacts
-            install_failure_artifacts(connection)
-            connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (60, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[60], 'checksum': migration_checksum(60, MIGRATION_DESCRIPTIONS[60])})
-            revision = 60
-        if revision < 61:
-            from app.console_failure_groups import metadata as failure_group_metadata
-            from app.console_generation_cleanup import migrate_v17_checkpoints
-            failure_group_metadata.create_all(connection)
-            migrate_v17_checkpoints(connection)
-            connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (61, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[61], 'checksum': migration_checksum(61, MIGRATION_DESCRIPTIONS[61])})
             revision = 61
         if revision < 62:
-            from app.console_wave_report_frames import metadata as wave_report_frame_metadata
-            from app.console_generation_cleanup import migrate_v18_checkpoints
-            wave_report_frame_metadata.create_all(connection)
-            migrate_v18_checkpoints(connection)
+            from app.console_failure_artifacts import install as install_failure_artifacts
+            install_failure_artifacts(connection)
             connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (62, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[62], 'checksum': migration_checksum(62, MIGRATION_DESCRIPTIONS[62])})
             revision = 62
         if revision < 63:
-            from app.console_batch_validation import install as install_generation_key_validation
-            install_generation_key_validation(connection)
+            from app.console_failure_groups import metadata as failure_group_metadata
+            from app.console_generation_cleanup import migrate_v17_checkpoints
+            failure_group_metadata.create_all(connection)
+            migrate_v17_checkpoints(connection)
             connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (63, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[63], 'checksum': migration_checksum(63, MIGRATION_DESCRIPTIONS[63])})
             revision = 63
         if revision < 64:
-            from app.console_batch_validation import install as install_generation_archive_validation
-            install_generation_archive_validation(connection)
+            from app.console_wave_report_frames import metadata as wave_report_frame_metadata
+            from app.console_generation_cleanup import migrate_v18_checkpoints
+            wave_report_frame_metadata.create_all(connection)
+            migrate_v18_checkpoints(connection)
             connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (64, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[64], 'checksum': migration_checksum(64, MIGRATION_DESCRIPTIONS[64])})
             revision = 64
         if revision < 65:
-            from app.console_generation_validation import install as install_report_validation_checkpoints
-            from app.console_report_validation_tracking import install as install_report_validation_tracking
-            install_report_validation_checkpoints(connection)
-            install_report_validation_tracking(connection)
+            from app.console_batch_validation import install as install_generation_key_validation
+            install_generation_key_validation(connection)
             connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (65, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[65], 'checksum': migration_checksum(65, MIGRATION_DESCRIPTIONS[65])})
             revision = 65
         if revision < 66:
-            from app.console_completion_geometry import metadata as completion_geometry_metadata
-            from app.console_generation_cleanup import migrate_v19_checkpoints
-            completion_geometry_metadata.create_all(connection)
-            migrate_v19_checkpoints(connection)
+            from app.console_batch_validation import install as install_generation_archive_validation
+            install_generation_archive_validation(connection)
             connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (66, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[66], 'checksum': migration_checksum(66, MIGRATION_DESCRIPTIONS[66])})
             revision = 66
         if revision < 67:
-            from app.console_completion_geometry import install as install_completion_receipts
-            install_completion_receipts(connection)
+            from app.console_generation_validation import install as install_report_validation_checkpoints
+            from app.console_report_validation_tracking import install as install_report_validation_tracking
+            install_report_validation_checkpoints(connection)
+            install_report_validation_tracking(connection)
             connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (67, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[67], 'checksum': migration_checksum(67, MIGRATION_DESCRIPTIONS[67])})
             revision = 67
         if revision < 68:
-            from app.console_completion_frames import metadata as completion_frame_metadata
-            from app.console_generation_cleanup import migrate_v20_checkpoints
-            completion_frame_metadata.create_all(connection)
-            migrate_v20_checkpoints(connection)
+            from app.console_completion_geometry import metadata as completion_geometry_metadata
+            from app.console_generation_cleanup import migrate_v19_checkpoints
+            completion_geometry_metadata.create_all(connection)
+            migrate_v19_checkpoints(connection)
             connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (68, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[68], 'checksum': migration_checksum(68, MIGRATION_DESCRIPTIONS[68])})
             revision = 68
         if revision < 69:
+            from app.console_completion_geometry import install as install_completion_receipts
+            install_completion_receipts(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (69, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[69], 'checksum': migration_checksum(69, MIGRATION_DESCRIPTIONS[69])})
+            revision = 69
+        if revision < 70:
+            from app.console_completion_frames import metadata as completion_frame_metadata
+            from app.console_generation_cleanup import migrate_v20_checkpoints
+            completion_frame_metadata.create_all(connection)
+            migrate_v20_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (70, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[70], 'checksum': migration_checksum(70, MIGRATION_DESCRIPTIONS[70])})
+            revision = 70
+        if revision < 71:
             from app.console_completion_contexts import metadata as completion_context_metadata
             from app.console_completion_membership import metadata as completion_membership_metadata
             from app.console_generation_cleanup import migrate_v21_checkpoints
@@ -1011,19 +1027,19 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             completion_membership_metadata.create_all(connection)
             migrate_v21_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (69, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[69], 'checksum': migration_checksum(69, MIGRATION_DESCRIPTIONS[69])})
-            revision = 69
-        if revision < 70:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (71, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[71], 'checksum': migration_checksum(71, MIGRATION_DESCRIPTIONS[71])})
+            revision = 71
+        if revision < 72:
             from app.console_source_completion_builds import metadata as source_completion_metadata
             from app.console_generation_cleanup import migrate_v22_checkpoints
             source_completion_metadata.create_all(connection)
             migrate_v22_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (70, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[70], 'checksum': migration_checksum(70, MIGRATION_DESCRIPTIONS[70])})
-            revision = 70
-        if revision < 71:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (72, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[72], 'checksum': migration_checksum(72, MIGRATION_DESCRIPTIONS[72])})
+            revision = 72
+        if revision < 73:
             from app.console_source_completion_builds import install as install_source_queue_folds
             from app.console_completion_queue_links import metadata as completion_queue_metadata
             from app.console_generation_cleanup import migrate_v23_checkpoints
@@ -1031,71 +1047,71 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             completion_queue_metadata.create_all(connection)
             migrate_v23_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (71, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[71], 'checksum': migration_checksum(71, MIGRATION_DESCRIPTIONS[71])})
-            revision = 71
-        if revision < 72:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (73, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[73], 'checksum': migration_checksum(73, MIGRATION_DESCRIPTIONS[73])})
+            revision = 73
+        if revision < 74:
             from app.console_source_series import metadata as source_series_metadata
             from app.console_generation_cleanup import migrate_v24_checkpoints
             source_series_metadata.create_all(connection)
             migrate_v24_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (72, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[72], 'checksum': migration_checksum(72, MIGRATION_DESCRIPTIONS[72])})
-            revision = 72
-        if revision < 73:
-            from app.console_completion_texts import install as install_completion_texts
-            install_completion_texts(connection)
-            connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (73, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[73], 'checksum': migration_checksum(73, MIGRATION_DESCRIPTIONS[73])})
-            revision = 73
-        if revision < 74:
-            from app.console_source_completion_curve import metadata as completion_curve_metadata
-            from app.console_generation_cleanup import migrate_v25_checkpoints
-            completion_curve_metadata.create_all(connection)
-            migrate_v25_checkpoints(connection)
-            connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (74, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[74], 'checksum': migration_checksum(74, MIGRATION_DESCRIPTIONS[74])})
             revision = 74
         if revision < 75:
-            from app.console_completion_events import metadata as completion_event_metadata
-            from app.console_generation_cleanup import migrate_v26_checkpoints
-            completion_event_metadata.create_all(connection)
-            migrate_v26_checkpoints(connection)
+            from app.console_completion_texts import install as install_completion_texts
+            install_completion_texts(connection)
             connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (75, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[75], 'checksum': migration_checksum(75, MIGRATION_DESCRIPTIONS[75])})
             revision = 75
         if revision < 76:
-            from app.console_source_completion_document import metadata as completion_document_metadata
-            from app.console_generation_cleanup import migrate_v27_checkpoints
-            completion_document_metadata.create_all(connection)
-            migrate_v27_checkpoints(connection)
+            from app.console_source_completion_curve import metadata as completion_curve_metadata
+            from app.console_generation_cleanup import migrate_v25_checkpoints
+            completion_curve_metadata.create_all(connection)
+            migrate_v25_checkpoints(connection)
             connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (76, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[76], 'checksum': migration_checksum(76, MIGRATION_DESCRIPTIONS[76])})
             revision = 76
         if revision < 77:
-            from app.console_source_completion_driver import metadata as source_completion_driver_metadata
-            from app.console_generation_cleanup import migrate_v28_checkpoints
-            source_completion_driver_metadata.create_all(connection)
-            migrate_v28_checkpoints(connection)
+            from app.console_completion_events import metadata as completion_event_metadata
+            from app.console_generation_cleanup import migrate_v26_checkpoints
+            completion_event_metadata.create_all(connection)
+            migrate_v26_checkpoints(connection)
             connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (77, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[77], 'checksum': migration_checksum(77, MIGRATION_DESCRIPTIONS[77])})
             revision = 77
         if revision < 78:
-            from app.console_source_completion_retention import metadata as source_retention_metadata
-            from app.console_generation_cleanup import migrate_v29_checkpoints
-            source_retention_metadata.create_all(connection)
-            migrate_v29_checkpoints(connection)
+            from app.console_source_completion_document import metadata as completion_document_metadata
+            from app.console_generation_cleanup import migrate_v27_checkpoints
+            completion_document_metadata.create_all(connection)
+            migrate_v27_checkpoints(connection)
             connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (78, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[78], 'checksum': migration_checksum(78, MIGRATION_DESCRIPTIONS[78])})
             revision = 78
         if revision < 79:
+            from app.console_source_completion_driver import metadata as source_completion_driver_metadata
+            from app.console_generation_cleanup import migrate_v28_checkpoints
+            source_completion_driver_metadata.create_all(connection)
+            migrate_v28_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (79, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[79], 'checksum': migration_checksum(79, MIGRATION_DESCRIPTIONS[79])})
+            revision = 79
+        if revision < 80:
+            from app.console_source_completion_retention import metadata as source_retention_metadata
+            from app.console_generation_cleanup import migrate_v29_checkpoints
+            source_retention_metadata.create_all(connection)
+            migrate_v29_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (80, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[80], 'checksum': migration_checksum(80, MIGRATION_DESCRIPTIONS[80])})
+            revision = 80
+        if revision < 81:
             from app.console_source_completion_watch import metadata as completion_watch_metadata
             from app.console_source_completion_retention import migrate_v1_checkpoints
             from app.console_generation_cleanup import migrate_v30_checkpoints
@@ -1103,28 +1119,28 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             migrate_v1_checkpoints(connection)
             migrate_v30_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (79, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[79], 'checksum': migration_checksum(79, MIGRATION_DESCRIPTIONS[79])})
-            revision = 79
-        if revision < 80:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (81, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[81], 'checksum': migration_checksum(81, MIGRATION_DESCRIPTIONS[81])})
+            revision = 81
+        if revision < 82:
             from app.console_source_completion_reference import metadata as source_reference_metadata
             from app.console_generation_cleanup import migrate_v31_checkpoints
             source_reference_metadata.create_all(connection)
             migrate_v31_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (80, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[80], 'checksum': migration_checksum(80, MIGRATION_DESCRIPTIONS[80])})
-            revision = 80
-        if revision < 81:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (82, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[82], 'checksum': migration_checksum(82, MIGRATION_DESCRIPTIONS[82])})
+            revision = 82
+        if revision < 83:
             from app.console_source_raw_epochs import install_metadata as install_raw_metadata
             from app.console_generation_cleanup import migrate_v32_checkpoints
             install_raw_metadata(connection,upgrade_retirement_indexes=True)
             migrate_v32_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (81, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[81], 'checksum': migration_checksum(81, MIGRATION_DESCRIPTIONS[81])})
-            revision = 81
-        if revision < 82:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (83, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[83], 'checksum': migration_checksum(83, MIGRATION_DESCRIPTIONS[83])})
+            revision = 83
+        if revision < 84:
             from app.console_completion_link_snapshots import metadata as link_snapshot_metadata
             from app.console_generation_cleanup import migrate_v33_checkpoints
             from app.console_source_completion_retention import migrate_v2_checkpoints
@@ -1132,19 +1148,19 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             migrate_v33_checkpoints(connection)
             migrate_v2_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (82, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[82], 'checksum': migration_checksum(82, MIGRATION_DESCRIPTIONS[82])})
-            revision = 82
-        if revision < 83:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (84, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[84], 'checksum': migration_checksum(84, MIGRATION_DESCRIPTIONS[84])})
+            revision = 84
+        if revision < 85:
             from app.console_source_completion_replay import metadata as source_replay_metadata
             from app.console_generation_cleanup import migrate_v34_checkpoints
             source_replay_metadata.create_all(connection)
             migrate_v34_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (83, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[83], 'checksum': migration_checksum(83, MIGRATION_DESCRIPTIONS[83])})
-            revision = 83
-        if revision < 84:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (85, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[85], 'checksum': migration_checksum(85, MIGRATION_DESCRIPTIONS[85])})
+            revision = 85
+        if revision < 86:
             from app import console_source_generation as source_comparison
             from app.console_generation_cleanup import migrate_v35_checkpoints
             source_comparison.install(connection)
@@ -1158,30 +1174,30 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 "AND EXISTS(SELECT 1 FROM console_generation_validation_control v WHERE v.execution_id=console_generation_rebuild.execution_id "
                 "AND v.policy_version=1 AND v.seed_phase='SOURCE_WATCHES')"))
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (84, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[84], 'checksum': migration_checksum(84, MIGRATION_DESCRIPTIONS[84])})
-            revision = 84
-        if revision < 85:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (86, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[86], 'checksum': migration_checksum(86, MIGRATION_DESCRIPTIONS[86])})
+            revision = 86
+        if revision < 87:
             from app import console_source_series_inputs,console_source_series
             from app.console_generation_cleanup import migrate_v36_checkpoints
             console_source_series_inputs.metadata.create_all(connection)
             console_source_series.install(connection)
             migrate_v36_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (85, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[85], 'checksum': migration_checksum(85, MIGRATION_DESCRIPTIONS[85])})
-            revision = 85
-        if revision < 86:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (87, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[87], 'checksum': migration_checksum(87, MIGRATION_DESCRIPTIONS[87])})
+            revision = 87
+        if revision < 88:
             from app import console_source_series,console_source_series_driver
             from app.console_generation_cleanup import migrate_v37_checkpoints
             console_source_series.install(connection)
             console_source_series_driver.metadata.create_all(connection)
             migrate_v37_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (86, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[86], 'checksum': migration_checksum(86, MIGRATION_DESCRIPTIONS[86])})
-            revision = 86
-        if revision < 87:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (88, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[88], 'checksum': migration_checksum(88, MIGRATION_DESCRIPTIONS[88])})
+            revision = 88
+        if revision < 89:
             from app import console_source_series_inputs,console_source_series_driver,console_source_series_replay
             from app.console_generation_cleanup import migrate_v38_checkpoints
             console_source_series_inputs.install(connection)
@@ -1189,50 +1205,102 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             console_source_series_driver.migrate_retirement_v1(connection)
             migrate_v38_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (87, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[87], 'checksum': migration_checksum(87, MIGRATION_DESCRIPTIONS[87])})
-            revision = 87
-        if revision < 88:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (89, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[89], 'checksum': migration_checksum(89, MIGRATION_DESCRIPTIONS[89])})
+            revision = 89
+        if revision < 90:
             from app import console_source_series_generation,console_source_series_driver
             from app.console_generation_cleanup import migrate_v39_checkpoints
             console_source_series_generation.metadata.create_all(connection)
             console_source_series_driver.retry_index.create(connection,checkfirst=True)
             migrate_v39_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (88, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[88], 'checksum': migration_checksum(88, MIGRATION_DESCRIPTIONS[88])})
-            revision = 88
-        if revision < 89:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (90, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[90], 'checksum': migration_checksum(90, MIGRATION_DESCRIPTIONS[90])})
+            revision = 90
+        if revision < 91:
             from app import console_source_series_validation
             from app.console_generation_cleanup import migrate_v40_checkpoints
             console_source_series_validation.install(connection)
             migrate_v40_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (89, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[89], 'checksum': migration_checksum(89, MIGRATION_DESCRIPTIONS[89])})
-            revision = 89
-        if revision < 90:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (91, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[91], 'checksum': migration_checksum(91, MIGRATION_DESCRIPTIONS[91])})
+            revision = 91
+        if revision < 92:
             from app import console_source_series_driver,console_source_series_validation
             console_source_series_driver.install(connection)
             console_source_series_validation.install(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (90, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[90], 'checksum': migration_checksum(90, MIGRATION_DESCRIPTIONS[90])})
-            revision = 90
-        if revision < 91:
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (92, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[92], 'checksum': migration_checksum(92, MIGRATION_DESCRIPTIONS[92])})
+            revision = 92
+        if revision < 93:
             from app import console_source_series_reference
             from app.console_generation_cleanup import migrate_v41_checkpoints
             console_source_series_reference.install(connection)
             migrate_v41_checkpoints(connection)
             connection.execute(text(
-                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (91, :description, :checksum)"
-            ), {'description': MIGRATION_DESCRIPTIONS[91], 'checksum': migration_checksum(91, MIGRATION_DESCRIPTIONS[91])})
-            revision = 91
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (93, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[93], 'checksum': migration_checksum(93, MIGRATION_DESCRIPTIONS[93])})
+            revision = 93
+        if revision < 94:
+            from app import console_pipeline_order
+            console_pipeline_order.install(connection,metadata)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (94, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[94], 'checksum': migration_checksum(94,MIGRATION_DESCRIPTIONS[94])})
+            revision=94
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:
             raise ProductionMigrationError(f"No migration path from revision {revision}")
     return revision
+
+
+def migrate_wave_configurations(connection, metadata):
+    """Upgrade control-plane metadata only, without reading discovery objects."""
+    import json
+    from sqlalchemy import insert, select, update
+    names = ("wave_creation_configurations", "dynamic_pipeline_runs", "waves")
+    # Migration contract tests also exercise intentionally partial metadata.
+    if any(name not in metadata.tables for name in names) or any(
+        not connection.dialect.has_table(connection, name) for name in ("sources", "dynamic_pipeline_runs", "waves")
+    ):
+        return
+    configurations, runs, waves = (metadata.tables[name] for name in names)
+    configurations.create(connection, checkfirst=True)
+    for table_name, column, sql_type in (
+        ("dynamic_pipeline_runs", "generation_completed_at", "TIMESTAMP WITH TIME ZONE"),
+        ("dynamic_pipeline_runs", "queue_position", "BIGINT NOT NULL DEFAULT 0"),
+        ("waves", "creation_configuration_id", "BIGINT REFERENCES wave_creation_configurations(id)"),
+    ):
+        columns = {item["name"] for item in inspect(connection).get_columns(table_name)}
+        if column not in columns:
+            connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {column} {sql_type}"))
+    for index in waves.indexes:
+        if index.name == "ix_waves_creation_configuration_id":
+            index.create(connection, checkfirst=True)
+    # Never fabricate an unrecorded automatic batch grouping in legacy data.
+    for run in connection.execute(select(runs)).mappings():
+        config_id = connection.execute(insert(configurations).values(
+            source_id=run["source_id"], pipeline_run_id=run["id"],
+            mode=("import-pipeline" if run["planner_version"] == "v5-import-list" else
+                  "dynamic" if run["scheduled_restores"] else "legacy"),
+            parameters_json="{}", size_unit="TB", revision=1, legacy=True,
+            activated_at=run["created_at"], created_at=run["created_at"], updated_at=run["created_at"],
+        ).returning(configurations.c.id)).scalar_one()
+        connection.execute(update(waves).where(waves.c.pipeline_run_id == run["id"]).values(
+            creation_configuration_id=config_id))
+    for wave in connection.execute(select(waves).where(waves.c.pipeline_run_id.is_(None))).mappings():
+        parameters = {key: wave[key] for key in (
+            "name", "max_bytes", "restore_days", "restore_tier", "transfer_release_policy", "planner_mode")}
+        config_id = connection.execute(insert(configurations).values(
+            source_id=wave["source_id"], mode="legacy", parameters_json=json.dumps(parameters),
+            size_unit="TB", revision=1, legacy=True, activated_at=wave["created_at"],
+            created_at=wave["created_at"], updated_at=wave["created_at"],
+        ).returning(configurations.c.id)).scalar_one()
+        connection.execute(update(waves).where(waves.c.id == wave["id"]).values(creation_configuration_id=config_id))
 
 
 def migrate_url(database_url: str, metadata: MetaData) -> int:

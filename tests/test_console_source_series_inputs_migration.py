@@ -15,7 +15,7 @@ def test_v85_installs_empty_capture_and_preserves_legacy_series_and_raw_tail_cur
     with engine.begin() as connection:
         capture.metadata.drop_all(connection)
         connection.exec_driver_sql('ALTER TABLE console_source_series_jobs DROP COLUMN input_kind')
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=85'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=87'))
         history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         before={table.name:list(connection.execute(select(table))) for table in (rm.control,rm.routes,rm.changes,rm.generation_rebuild.jobs)}
         for protocol in (1,999):
@@ -33,7 +33,7 @@ def test_v85_installs_empty_capture_and_preserves_legacy_series_and_raw_tail_cur
         assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(engine,'before_cursor_execute',record)
     with engine.connect() as connection:
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<85 ORDER BY version')))==history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<87 ORDER BY version')))==history
         for table in (rm.control,rm.routes,rm.changes,rm.generation_rebuild.jobs):assert list(connection.execute(select(table)))==before[table.name]
         for table in (capture.heads,capture.jobs,capture.rows):assert connection.execute(select(table)).first() is None
         old=list(connection.execute(select(series.jobs)).mappings())

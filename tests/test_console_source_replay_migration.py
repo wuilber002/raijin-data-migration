@@ -14,7 +14,7 @@ def test_v83_installs_empty_replay_and_translates_known_tail_without_creating_wo
     assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     with engine.begin() as connection:
         replay.metadata.drop_all(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=83'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=85'))
         history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         before={table.name:list(connection.execute(select(table))) for table in (rm.control,rm.routes,rm.changes)}
         for identity,state in [('known','WORKING'),('done','DONE')]:
@@ -29,7 +29,7 @@ def test_v83_installs_empty_replay_and_translates_known_tail_without_creating_wo
         assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(engine,'before_cursor_execute',record)
     with engine.connect() as connection:
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<83 ORDER BY version')))==history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<85 ORDER BY version')))==history
         assert connection.execute(select(replay.jobs)).first() is None
         for table in (rm.control,rm.routes,rm.changes):assert list(connection.execute(select(table)))==before[table.name]
         rows={row['execution_id']:row for row in connection.execute(select(gc.checkpoints)).mappings()}

@@ -82,7 +82,7 @@ def test_v37_normalizes_old_effective_flags_once_without_domain_reads(db):
         flag(connection, physical, 'executive', 2, True)
         connection.execute(text('CREATE TABLE raijin_schema_revisions(version INTEGER PRIMARY KEY, '
             'description TEXT NOT NULL, checksum VARCHAR(64), applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)'))
-        for revision in range(1, 37):
+        for revision in range(1, 39):
             connection.execute(text('INSERT INTO raijin_schema_revisions(version,description,checksum) VALUES(:v,:d,:c)'),
                 dict(v=revision, d=MIGRATION_DESCRIPTIONS[revision], c=migration_checksum(revision, MIGRATION_DESCRIPTIONS[revision])))
     statements = []

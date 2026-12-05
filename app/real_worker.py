@@ -37,6 +37,8 @@ from botocore.session import get_session as get_botocore_session
 from app.aws_call_audit import audited_session, redact_aws_message
 from app import maintenance
 from app import copy_retry
+from app import aws_auth_blocker
+from app import wave_configurations
 from sqlalchemy import and_, case, delete, func, or_, select, update
 
 from app.duration_format import format_duration
@@ -931,7 +933,12 @@ def aws_operation_config(source: Source, settings) -> dict[str, str]:
     }
 
 
-def aws_clients(settings, region: str, source: Source):
+def aws_clients(settings, region: str, source: Source, *, _auth_probe=False):
+    if not _auth_probe:
+        from sqlalchemy.orm import object_session
+        owner_session = object_session(source)
+        if owner_session is not None:
+            aws_auth_blocker.require_available(owner_session, source)
     values = aws_operation_config(source, settings)
     connection = source.aws_connection
     if not connection:
@@ -1063,6 +1070,9 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
         available, Task.available_at <= now, Wave.status != "PAUSED", Source.archived_at.is_(None),
         or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
     )
+    blocked_sources = aws_auth_blocker.blocked_source_ids(session)
+    if blocked_sources:
+        query = query.where(or_(Task.kind == 'VERIFY_WAVE', Source.id.not_in(blocked_sources), Task.state == TaskState.RUNNING))
     if allowed_kinds is not None:
         query = query.where(Task.kind.in_(allowed_kinds))
     candidates = list(session.scalars(
@@ -1074,6 +1084,11 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
     # new global decision. Its multipart checkpoint and link lease remain the
     # authoritative safety boundary.
     for candidate in candidates:
+        if candidate.state == TaskState.RUNNING and candidate.wave.source_id in blocked_sources:
+            # Only own/expired leases reached this query. Reclaim to release
+            # checkpoints locally; the AWS guard will hold without I/O.
+            task = candidate
+            break
         if candidate.kind == "TRANSFER_CONTINUOUS" and candidate.state == TaskState.RUNNING and candidate.worker_id == WORKER_ID:
             task = candidate
             break
@@ -1135,6 +1150,7 @@ def claim_discovery_job(session, lease_seconds: int) -> DiscoveryJob | None:
         )
         .where(
             available, DiscoveryJob.available_at <= now,
+            or_(Source.id.not_in(aws_auth_blocker.blocked_source_ids(session)), DiscoveryJob.state == TaskState.RUNNING),
             or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
         )
         .order_by(DiscoveryJob.available_at, DiscoveryJob.id)
@@ -1219,6 +1235,8 @@ def ensure_transfer_task(session, wave: Wave, settings=None) -> bool:
     # live task or an eligible item, otherwise an expired LEASED row is
     # invisible forever to the normal READY-only admission query.
     recover_expired_continuous_item_leases(session, source)
+    if aws_auth_blocker.is_blocked(session, source):
+        return False
     live_lane = session.scalar(select(Task.id).join(Wave).join(Source).where(
         Task.kind == "TRANSFER_CONTINUOUS",
         Task.state.in_([TaskState.READY, TaskState.RUNNING]),
@@ -3705,6 +3723,8 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     """
     if maintenance.locked_control(session.connection())["active"] or continuous_transfer_drain_requested(session, source.id):
         return []
+    if aws_auth_blocker.is_blocked(session, source):
+        return []
     # Priority/expiry belongs to the source timeline; task retries and leases
     # are deliberately real-time so a virtual date can never make an item
     # permanently ineligible for retry.
@@ -3813,7 +3833,7 @@ def global_lane_has_competing_ready_item(session, source_id: int, now: datetime 
         Task.kind == "TRANSFER_CONTINUOUS", Task.state == TaskState.READY,
         Task.available_at <= reference, Wave.status != "PAUSED",
         Wave.source_id != source_id,
-    ).distinct()))
+    ).distinct())) - aws_auth_blocker.blocked_source_ids(session)
     if not runnable_sources:
         return False
     eligible = select(TransferQueueItem.id).join(Wave).join(Source).outerjoin(
@@ -4176,6 +4196,9 @@ def transfer_continuous(session, task: Task, settings) -> None:
 
     initial = claim_continuous_transfer_batch(session, source, settings, task)
     if not initial:
+        if aws_auth_blocker.is_blocked(session, source):
+            hold_task_for_aws_auth(session, task)
+            return
         if continuous_transfer_drain_requested(session, source.id):
             task.state, task.worker_id, task.lease_expires_at = TaskState.PAUSED, None, None
             task.error = "Paused: continuous transfer drain requested by operator"
@@ -4243,6 +4266,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
         # reservations immediately: a bad STS token must not consume five
         # global Raiju slots until their leases expire. Do not release work
         # from a different dispatcher or change object/multipart evidence.
+        auth_blocked = aws_auth_blocker.record_failure(session, source, error)
         owned = list(session.scalars(select(TransferQueueItem).where(
             TransferQueueItem.id.in_(setup_reservations),
             TransferQueueItem.lease_token.in_(set(setup_reservations.values())),
@@ -4256,9 +4280,10 @@ def transfer_continuous(session, task: Task, settings) -> None:
             if batch and batch.state == "CLAIMED":
                 batch.state, batch.completed_at = "FAILED", at
                 batch.reason = "Dispatcher setup failed: " + safe_worker_error_summary(error)
-        task.available_at = at + timedelta(seconds=TRANSFER_SETUP_BACKOFF_SECONDS)
+        task.available_at = at if auth_blocked else at + timedelta(seconds=TRANSFER_SETUP_BACKOFF_SECONDS)
         event(session, "CONTINUOUS_TRANSFER_SETUP_FAILED",
-              "Transfer setup failed before object I/O; reservations released, source retry deferred: "
+              ("Transfer setup failed before object I/O; reservations released, AWS authentication blocked: " if auth_blocked else
+               "Transfer setup failed before object I/O; reservations released, source retry deferred: ")
               + safe_worker_error_summary(error), source_id=source.id, wave_id=anchor.id)
         session.commit()
         raise
@@ -4277,6 +4302,13 @@ def transfer_continuous(session, task: Task, settings) -> None:
 
     def should_yield_cohort(worker_target: int) -> bool:
         nonlocal yielding_to_other_source
+        if aws_auth_blocker.is_blocked(session, source):
+            _return_unstarted_queue_items(session,
+                [item for successor_id, _slot in pending_handoffs.values()
+                 if (item := session.get(TransferQueueItem, successor_id)) is not None],
+                'Unstarted reservation returned: AWS authentication context blocked')
+            pending_handoffs.clear()
+            return True
         if not yielding_to_other_source and global_lane_should_yield_after_fill(
                 session, source.id, cycle_dispatched_items, worker_target):
             yielding_to_other_source = True
@@ -4430,6 +4462,10 @@ def transfer_continuous(session, task: Task, settings) -> None:
 
     def submit(executor, item: TransferQueueItem, slot: int, rate: float, active_workers: int) -> None:
         nonlocal cycle_dispatched_items
+        if aws_auth_blocker.is_blocked(session, source):
+            release_transfer_at_checkpoint(item, session.get(ObjectRecord, item.object_id))
+            item.decision_reason = 'AWS authentication context blocked before object admission'
+            return
         item.last_dispatched_at = utcnow()
         segment_started_at = _continuous_source_now(source)
         segment = TransferLaneSegment(
@@ -4476,6 +4512,11 @@ def transfer_continuous(session, task: Task, settings) -> None:
             release_transfer_at_checkpoint(item, obj)
             if segment:
                 segment.exit_reason = "Cooperative hold at a durable object/part checkpoint"
+        elif error and aws_auth_blocker.record_failure(session, source, error):
+            release_transfer_at_checkpoint(item, obj)
+            item.decision_reason = 'AWS authentication context blocked; operator validation required; no new restore'
+            if segment:
+                segment.exit_reason = item.decision_reason
         elif error and restored_object_is_unavailable(error):
             wave = session.get(Wave, item.wave_id)
             reason = f"restored copy unavailable: {safe_worker_error_summary(error)}"
@@ -5013,7 +5054,9 @@ def run_once(role: str = WORKER_ROLE) -> None:
                 DynamicPipelineRun.scheduled_restores.is_(True),
                 DynamicPipelineRun.status.not_in(["COMPLETED", "HISTORICAL", "NEEDS_ATTENTION"]),
                 or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
-            ))):
+            ).order_by(DynamicPipelineRun.source_id, DynamicPipelineRun.id))):
+                if not wave_configurations.admit_run(session, run):
+                    continue
                 if import_pipeline_run(run):
                     if materialize_dynamic_pipeline_horizon(session, settings, run):
                         session.commit()
@@ -5089,6 +5132,13 @@ def run_once(role: str = WORKER_ROLE) -> None:
         if discovery_job:
             source = session.get(Source, discovery_job.source_id)
             is_tiering_enrichment = discovery_job.mode == "INTELLIGENT_TIERING_ARCHIVE_PROBE"
+            if source and aws_auth_blocker.is_blocked(session, source):
+                try:
+                    ensure_discovery_job_active(session, discovery_job, lock=True)
+                    hold_discovery_for_aws_auth(session, source, discovery_job, is_tiering_enrichment)
+                except DiscoveryJobCancelled:
+                    session.rollback()
+                return
             if not source or (not is_tiering_enrichment and source.status != "DISCOVERY_QUEUED"):
                 try:
                     ensure_discovery_job_active(session, discovery_job, lock=True)
@@ -5118,6 +5168,10 @@ def run_once(role: str = WORKER_ROLE) -> None:
                 try:
                     ensure_discovery_job_active(session, discovery_job, lock=True)
                 except DiscoveryJobCancelled:
+                    return
+                if aws_auth_blocker.record_failure(session, source, error) or (
+                        isinstance(error, aws_auth_blocker.AwsAuthBlocked) and aws_auth_blocker.is_blocked(session, source)):
+                    hold_discovery_for_aws_auth(session, source, discovery_job, is_tiering_enrichment)
                     return
                 if is_tiering_enrichment:
                     discovery_job.state, discovery_job.error = TaskState.FAILED, actionable_aws_error_summary(error)
@@ -5160,10 +5214,42 @@ def run_once(role: str = WORKER_ROLE) -> None:
             release_task_for_graceful_shutdown(session, task, str(error))
         except Exception as error:
             disposition, summary = classify_task_error(error)
+            if task.kind != 'TRANSFER_CONTINUOUS':
+                aws_auth_blocker.record_failure(session, task.wave.source, error)
+            if (isinstance(error, aws_auth_blocker.AwsAuthBlocked) or aws_auth_blocker.fatal_error(error)) and aws_auth_blocker.is_blocked(session, task.wave.source):
+                hold_task_for_aws_auth(session, task)
+                return
             if disposition == "retry":
                 retry(session, task, summary)
             else:
                 fail_permanently(session, task, summary)
+
+
+def hold_discovery_for_aws_auth(session, source, job, is_tiering_enrichment):
+    # Both callers already locked/validated the job in this transaction.
+    # Do not open another engine transaction after recording the block: with
+    # SQLite's shared in-memory connection its close could roll that back.
+    if not is_tiering_enrichment:
+        if source.discovery_started_at:
+            source.discovery_elapsed_seconds = float(source.discovery_elapsed_seconds or 0)+max(
+                0, (utcnow()-_utc_timestamp(source.discovery_started_at)).total_seconds())
+        source.discovery_started_at = None
+        source.status = 'DISCOVERY_QUEUED'
+    job.state, job.worker_id, job.lease_expires_at = TaskState.READY, None, None
+    job.attempts = max(0, int(job.attempts or 0)-1)
+    job.error = 'AWS authentication context blocked; operator validation/unlock required'
+    event(session, 'AWS_AUTH_WORK_HELD', 'Discovery held at its durable checkpoint; authentication validation required.', source_id=source.id)
+    session.commit()
+
+
+def hold_task_for_aws_auth(session, task):
+    """Keep the existing task/schedule, not an operator pause or a new restore."""
+    task.state, task.worker_id, task.lease_expires_at = TaskState.READY, None, None
+    task.attempts = max(0, int(task.attempts or 0)-1)
+    task.error = 'AWS authentication context blocked; operator validation/unlock required'
+    event(session, 'AWS_AUTH_WORK_HELD', f'Task #{task.id} held at its durable checkpoint; authentication validation required.',
+          wave_id=task.wave_id)
+    session.commit()
 
 
 if __name__ == "__main__":

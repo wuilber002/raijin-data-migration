@@ -152,7 +152,7 @@ def test_v26_upgrade_enrols_existing_outbox_without_startup_inventory_queries(fi
         session.commit()
     with engine.begin() as connection:
         connection.execute(text("CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY,description TEXT NOT NULL,checksum TEXT)"))
-        for version in range(1, 27):
+        for version in range(1, 29):
             description = migrations.MIGRATION_DESCRIPTIONS[version]
             connection.execute(text("INSERT INTO raijin_schema_revisions VALUES (:v,:d,:c)"),
                 {"v": version, "d": description, "c": migrations.migration_checksum(version, description)})

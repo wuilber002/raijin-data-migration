@@ -143,7 +143,7 @@ def test_schema54_installs_empty_epochs_without_rewriting_history_or_enabling_ba
             else:
                 for operation in ('insert','update','delete'):connection.execute(text('DROP TRIGGER console_report_page_revision_'+family+'_'+operation))
         for table in reversed(tokens.metadata.sorted_tables):table.drop(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=54'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=56'))
         before={table.name:list(connection.execute(select(table))) for table in (rm.control,rm.cells,reasons.groups,rm.ledger,rebuild.jobs)}
     statements=[]
     def record(_c,_cu,sql,*_):statements.append(' '.join(sql.lower().split()))

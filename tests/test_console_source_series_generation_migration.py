@@ -15,7 +15,7 @@ def test_v88_installs_empty_matrix_pairs_without_touching_policy_or_previous_rev
     with engine.begin() as connection:
         comparison.metadata.drop_all(connection)
         driver.retry_index.drop(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=88'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=90'))
         history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         before={table.name:list(connection.execute(select(table))) for table in (rm.control,rm.routes,driver.jobs,driver.parents,rm.changes)}
         count=len(cleanup.NAMESPACE_TABLES_V39)
@@ -34,7 +34,7 @@ def test_v88_installs_empty_matrix_pairs_without_touching_policy_or_previous_rev
         assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(engine,'before_cursor_execute',record)
     with engine.connect() as connection:
-        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<88 ORDER BY version')))==history
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<90 ORDER BY version')))==history
         for table in (rm.control,rm.routes,driver.jobs,driver.parents,rm.changes):assert list(connection.execute(select(table)))==before[table.name]
         for table in comparison.metadata.tables.values():assert connection.execute(select(table)).first() is None
         assert driver.retry_index.name in {index['name'] for index in inspect(connection).get_indexes(driver.jobs.name)}
