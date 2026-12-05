@@ -7568,3 +7568,69 @@ Evidências locais desta etapa (XMLs preservados em `.worktrees/test-env/`):
 Grupos preliminares sobrepostos não são somados; ensaios concorrentes não são
 baseline de desempenho nem aceite operacional. Todos esses handles chegaram
 a resultado terminal; sintaxe, manifesto e diff conferidos. Somente feature.
+
+### Produtor da matriz histórica da candidata (feature, schema88/GC40)
+
+`console_source_series_generation` mantém um par exato por source, referências
+por resolução e um mapa de pontos. Sources desabilitadas ou bloqueadas podem
+conservar pais de vários pontos: cada referência é reconstruída do respectivo
+input certificado, sem usar um gráfico antigo como resposta candidata. O mapa
+evita recapturar o mesmo ponto a cada resolução e transporta os ponteiros da
+política. Ausência de pai não vira um gráfico zero; uma matriz `CURRENT`
+incompleta é recusada. Todos os limites24–360 continuam contemplados.
+
+As fases pagas são `WAITING`, `REFERENCES`, `INPUTS`, `MATRIX`, `POLICY`,
+`VERIFY` e `RELEASE`; `CLEANUP` desfaz o par em páginas. A captura que já está
+em execução precisa terminar antes de congelar a política. O replay denso é
+reutilizado para os insumos; o kernel reconstitui a base24 e faz rebinning exato
+nas demais resoluções. Intervalos/medições canônicos são compartilhados; os
+eventos temporários da base e de cada resolução usam cursores duráveis na poda.
+O pai candidato só é escrito após recomposição e igualdade de checksum/horário
+com a referência congelada. Versões internas são rebaseadas preservando
+captura ausente, lacuna de atualização e estado `DISABLED`/`BLOCKED`/`DIRTY`/
+`CURRENT`; o pai nunca alega revisão maior que a de seus insumos candidatos.
+Falhas, mensagem sanitizada e prazo de retomada da política são preservados.
+
+O ponto de partida, a revisão candidata e o pin nascem na mesma transação;
+publicação/poda/cursor também respeitam o prazo compartilhado. O cancelamento
+remove somente os pais/política pertencentes ao par, libera cada pin e agenda
+retenção do ponto candidato. Protocolos futuros são recusados e preservados.
+GC40 inclui as três tabelas derivadas e traduz cursores conhecidos GC39 sem
+alterar a história anterior. A expansão88 não cria pares/inscrições nem ativa
+flags, leituras ou captura nativa. Também instala o índice do scheduler.
+
+O Root não pode procurar um job saudável varrendo indefinidamente jobs retidos
+ou em backoff. A seleção privada faz duas buscas indexadas para cada um dos
+quatro estados: sem prazo e prazo vencido, cada uma com `LIMIT1`. O menor
+`last_served` dos até oito candidatos recebe uma unidade. Progresso saudável
+remove o backoff vencido e volta à rotação normal. Ao encontrar uma source
+retida por um par da reconstrução atual, o Root apenas atualiza sua posição e
+cede a vez; não inicia nova captura nem apaga seu histórico de falhas. Outras
+sources e os pontos finitos já em curso não são globalmente suspensos.
+
+**Gate ainda aberto:** este é o produtor privado, não o coordenador final de
+validação. `SOURCE_SERIES_GENERATION_PENDING` permanece mesmo após seu `DONE`.
+Faltam registro/seeding/serviço no validador Root, tracking por source com
+invalidação de tentativas (inclusive reparo de tracking), publicação do MATCH
+atômico e prova READ ONLY final de cutover/rollback. Pontos legados sem selo
+denso e capturas `ABORTED` ainda exigem uma estratégia de recuperação/transportes
+sem inventar prova; não foram liberados por este produtor. Ainda faltam envelope
+público/frescor/prova nativa independente, HTTP/UX, controles administrativos,
+demais consumidores/artefatos grandes, história main20/21, escala e aceite F5.
+
+Evidências locais desta etapa (XMLs em `.worktrees/test-env/`): produtor e
+migração24 aprovados/191,37s, `prm-series-matrix-producer-bounded-final.xml`;
+rebase/admissão4 aprovados/13,82s, `prm-series-matrix-rebase-final.xml`;
+rebinning com33 amostras2 aprovados/37,26s, `prm-series-matrix-rebin-final.xml`.
+SQLite/PG, sem skips/falhas nesses grupos. Metadados/GC/migração SQLite:
+133 aprovados/176,91s,112 desmarcados, `prm-series-matrix-metadata-regressions.xml`.
+Regressão integrada final39 aprovados/1 skip/654,92s, SQLite/PG,
+`prm-series-matrix-driver-root-final.xml`, incluindo Root real, novas capturas,
+coalescimento, retenção, scheduler e upgrades; skip é planner PG na variante
+SQLite. Plano natural final entre10mil jobs futuros e hold por source:
+3 aprovados/1 skip/7,64s,56 desmarcados,
+`prm-series-matrix-fast-scheduler-final.xml`, sem Seq Scan/Sort na variante PG.
+Grupos preliminares e repetidos não são somados. Um ensaio amplo anterior
+registrou NameError de fixture por asserção mal posicionada; corrigida e
+revalidada na rodada final, sem remover a cobertura de coalescimento. Todos
+esses handles terminaram; tempos concorrentes não são baseline operacional.

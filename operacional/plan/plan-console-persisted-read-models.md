@@ -6548,3 +6548,62 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   pausa, retenção, fontes isoladas e compatibility de schema. XMLs finais
   preservados; todos os handles terminais; sintaxe/manifesto/diff conferidos.
   Ensaios concorrentes não são baseline de escala. Continuação apenas na feature.
+
+### Continuação F4 — reconstrução privada de matrizes históricas de throughput
+
+- Produtor `console_source_series_generation`: par exato por source, referências
+  por resolução e mapa de pontos. Reconstrói cada referência do ponto correto,
+  compartilhando uma cópia certificada por ponto e os intervalos/medidas base.
+  Não copia pais antigos como respostas candidatas. Faz rebinning24–360 e
+  verifica checksum/horário, preservando políticas e lacunas de atualização.
+- Rebase atômico de revisão/inputs/pins; poda dos eventos-base e por resolução
+  em páginas com cursores duráveis. Cancelamento também é pago: remove seus pais
+  e política, libera pins e agenda retenção dos pontos candidatos. Protocolos
+  desconhecidos/futuros são preservados, nunca convertidos em pares novos.
+- Source pareada só retém a próxima captura: pontos finitos podem terminar;
+  retenção não pausa transferências/discovery operacionais. Scheduler seleciona
+  até oito candidatos por prefixos indexados de estado/backoff, com saída rápida
+  sem inscrições; não usa varredura arbitrária para pular jobs retidos. Rotação
+  preserva falhas e limpa prazo vencido quando há progresso elegível.
+- Schema88/GC40 instala tabelas/índice vazios, sem inscrição, flags ou trigger
+  nativo. Migra cursores conhecidos GC39 preservando cauda composta e história.
+  **Ainda não é a ponte completa:** produtor não está registrado no validador
+  automático. Seu DONE não remove SOURCE_SERIES_GENERATION_PENDING. Próximos
+  passos obrigatórios: seeding/serviço Root, tracking por source, invalidação
+  segura de tentativas/repair, MATCH e fence READ ONLY final, cutover/rollback.
+  Recuperação/transporte de pontos legados sem prova densa e de capturas ABORTED
+  também permanece aberto, sem inventar selo nem aprovar dados parciais.
+- Permanecem envelope/frescor/prova nativa independente/HTTP/UX, controles
+  administrativos, consumidores/artefatos grandes, história main20/21, escala/F5.
+  Sem ações VM/cloud/main nem início da automação CSV; objetivo continua ativo.
+- Produtor/migração:24 aprovados/191,37s, SQLite/PG, nenhum skip/falha/erro,
+  prm-series-matrix-producer-bounded-final.xml, handle28745 terminal. Inclui
+  pontos mistos,337 resoluções, política, descarte de eventos com cursor, hold,
+  cancelamento e guarda temporária ainda recusando cutover mesmo após DONE.
+- Rebase/admissão atômica:4 aprovados/13,82s,22 desmarcados, SQLite/PG,
+  prm-series-matrix-rebase-final.xml, handle66120 terminal. Maior histórico:
+  rebinning24/25/180/360, compartilhamento e poda:2 aprovados/37,26s,
+  26 desmarcados, SQLite/PG, prm-series-matrix-rebin-final.xml, handle94444 terminal.
+- Scheduler/hold final:3 aprovados/1 skip/7,64s,56 desmarcados, SQLite/PG,
+  prm-series-matrix-fast-scheduler-final.xml, handle58881 terminal. Plano natural
+  PG entre10mil jobs futuros: oito buscas com índice, sem Seq Scan/Sort; skip
+  exclusivo PG na variante SQLite. Coalescimento completo revalidado:3 aprovados/
+  1 skip/184,96s,28 desmarcados, prm-series-matrix-scheduler-coalescing-final.xml,
+  handle1501 terminal. Grupos parcialmente sobrepostos não são somados.
+- Metadados/GC/migração:133 aprovados/176,91s,112 desmarcados, SQLite sem skips,
+  prm-series-matrix-metadata-regressions.xml, handle85637 terminal.
+- Ensaios preliminares encontraram filtro SQL desestruturado e eventos-base
+  remanescentes quando não havia pai24; corrigidos sem remover limites. Depois,
+  uma asserção do teste de coalescimento foi inserida no teste de plano natural:
+  NameError de fixture, não falha da aplicação. Reposicionada e revalidada pelos
+  grupos finais específicos. O grupo amplo anterior terminou com38 aprovados/
+  1 skip/1 falha desse fixture em636,78s, prm-series-matrix-driver-root-regression.xml,
+  handle27403 terminal. Não alegar suíte ampla verde a partir desse arquivo.
+- Nova rodada integrada do arquivo corrigido e código final terminou:39
+  aprovados/1 skip/654,92s, SQLite/PG, prm-series-matrix-driver-root-final.xml,
+  handle76503 terminal, sem falhas/erros. Inclui Root real até CURRENT e nova
+  captura, retenção, coalescimento completo, scheduler, CLI privada e upgrades.
+  Skip é plano natural PG na variante SQLite. XMLs terminais preservados
+  localmente; sintaxe/diff conferidos. Sem baseline de performance derivado
+  dos tempos concorrentes. Etapa88 só na feature; validador automático seguinte
+  permanece trabalho obrigatório antes de remover a guarda de promoção.

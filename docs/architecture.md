@@ -280,6 +280,20 @@ as tabelas originais nem a ponte completa de política/publicação. Essa ponte,
 a assinatura/frescor e a migração HTTP/UX continuam pendentes, com a guarda
 de promoção mantida e nenhum leitor ativado por essa migração.
 
+Schema88/GC40 acrescenta o produtor privado da matriz histórica de throughput:
+cada resolução conserva sua referência ao ponto original, e referências ao
+mesmo ponto compartilham uma cópia certificada. A candidata reconstrói bins e
+pais, verifica checksum/horário e rebasa revisões preservando a diferença entre
+atual e desatualizado. Eventos temporários são podados com cursor durável;
+cancelamento libera pins e registra retenção dos pontos privados em páginas.
+Somente a próxima captura da source pareada é retida; trabalho finito em curso
+pode terminar. O scheduler usa prefixos por estado/backoff, no máximo oito
+candidatos, sem varrer filas inteiras para pular sources retidas. A migração
+instala apenas metadados/índice: esse produtor ainda não está registrado no
+validador automático. Seu `DONE` privado não é autorização de cutover; a guarda
+temporária continua obrigatória até a integração de tracking/invalidação,
+prova final e rollback, além dos gates públicos e operacionais pendentes.
+
 ## Manutenção persistente e atualização segura (protocolo 1)
 
 O [plano concluído de manutenção e atualização segura](../operacional/plan/ok/plan-ok-maintenance-mode-and-safe-updates.md)

@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 87
+PRODUCTION_SCHEMA_VERSION = 88
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -98,6 +98,7 @@ MIGRATION_DESCRIPTIONS = {
     85: "Install inactive throughput-only frozen source inputs and explicit series input protocols without reader activation",
     86: "Install explicit paid whole-source throughput subscriptions and shared frozen resolution inputs without public rollout",
     87: "Certify complete frozen throughput inputs in bounded pages and preserve legacy seal and retirement contracts without reader activation",
+    88: "Install inactive paid historical throughput matrix pairs with exact source holds and bounded namespace cleanup without reader activation",
 }
 
 
@@ -1168,6 +1169,16 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (87, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[87], 'checksum': migration_checksum(87, MIGRATION_DESCRIPTIONS[87])})
             revision = 87
+        if revision < 88:
+            from app import console_source_series_generation,console_source_series_driver
+            from app.console_generation_cleanup import migrate_v39_checkpoints
+            console_source_series_generation.metadata.create_all(connection)
+            console_source_series_driver.retry_index.create(connection,checkfirst=True)
+            migrate_v39_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (88, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[88], 'checksum': migration_checksum(88, MIGRATION_DESCRIPTIONS[88])})
+            revision = 88
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

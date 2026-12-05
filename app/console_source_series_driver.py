@@ -36,6 +36,8 @@ jobs=Table('console_source_series_subscriptions',metadata,
     Index('ix_source_series_subscription_due','tenant_id','root_generation','protocol','enabled','state','last_served','source_id'),
     Index('ix_source_series_subscription_point','tenant_id','generation','source_id'),
     Index('ix_source_series_subscription_last','tenant_id','last_generation','source_id'))
+retry_index=Index('ix_source_series_subscription_retry','tenant_id','root_generation','protocol','enabled','state',
+    'retry_at','last_served','source_id',_table=jobs)
 parents=Table('console_source_series_parents',metadata,
     Column('tenant_id',String(64),primary_key=True),Column('source_id',BigInteger,primary_key=True),
     Column('resolution',Integer,primary_key=True),Column('protocol',Integer,nullable=False),
@@ -91,6 +93,7 @@ def _valid(row,current):
 
 def _save(connection,current,row,**values):
     values.setdefault('failures',0);values.setdefault('error_code',None)
+    values.setdefault('retry_at',None)
     connection.execute(update(jobs).where(_key(jobs,current),jobs.c.source_id==row['source_id'],jobs.c.protocol==VERSION)
         .values(last_served=current['version']+1,**values))
 
@@ -218,9 +221,21 @@ def _broadcast_page(connection,current,row,limit):
 def _next(connection,current):
     from app import console_read_models as rm
     if context.slot()!=1 or current['state']!='SHADOW' or not current['baseline_complete'] or not current['capture_enabled']:return None
-    return connection.execute(select(*_job_columns()).where(_key(jobs,current),jobs.c.root_generation==current['generation'],
-        jobs.c.protocol==VERSION,jobs.c.enabled.is_(True),jobs.c.state.in_(LIVE),
-        jobs.c.retry_at.is_(None)|(jobs.c.retry_at<=rm.now())).order_by(jobs.c.last_served,jobs.c.source_id).limit(1)).mappings().first()
+    if connection.execute(select(jobs.c.source_id).where(_key(jobs,current),jobs.c.root_generation==current['generation'],
+            jobs.c.protocol==VERSION,jobs.c.enabled.is_(True)).limit(1)).first() is None:return None
+    candidates=[]
+    # Each state/retry class is one index prefix. IN(states) + ORDER BY on
+    # last_served (or filtering held sources after LIMIT) can scan/sort a whole
+    # catalog. Successful progress clears backoff, so due retries join ordinary
+    # least-recently-served fairness after one paid unit.
+    for state in LIVE:
+        for retry in (False,True):
+            query=select(*_job_columns()).where(_key(jobs,current),jobs.c.root_generation==current['generation'],
+                jobs.c.protocol==VERSION,jobs.c.enabled.is_(True),jobs.c.state==state,
+                jobs.c.retry_at<=rm.now() if retry else jobs.c.retry_at.is_(None))
+            row=connection.execute(query.order_by(jobs.c.retry_at,jobs.c.last_served,jobs.c.source_id).limit(1)).mappings().first()
+            if row:candidates.append(row)
+    return min(candidates,key=lambda row:(row['last_served'],row['source_id'])) if candidates else None
 
 
 def _aux(connection,current):
@@ -300,6 +315,13 @@ def _retired_page(connection,current,row,limit):
 def _advance(connection,current,row,limit):
     from app import console_read_models as rm
     if row['state']=='DIRTY':
+        from app import console_source_series_generation as comparison
+        if connection.scalar(select(comparison.hold_expression(current,row['source_id']))):
+            # Rotate one exact source in a paid unit; never scan past an
+            # arbitrary number of held jobs to find a healthy source.
+            _save(connection,current,row,failures=row['failures'],error_code=row['error_code'])
+            connection.info['console_source_series_yield']=connection.get_transaction()
+            return 1
         if row['generation'] is not None:raise ValueError('Dirty source retains an unfinished point')
         head=capture._head(connection,current)
         if head and head['protocol']==capture.VERSION and head['capturing_generation']:

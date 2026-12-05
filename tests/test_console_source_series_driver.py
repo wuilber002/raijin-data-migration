@@ -10,6 +10,7 @@ from sqlalchemy import event,select,update
 from app import maintenance,console_read_models as rm,console_source_series_driver as driver
 from app import console_source_series as series,console_source_series_inputs as capture
 from app import console_source_series_replay as replay
+from app import console_source_series_generation as comparison
 from test_console_source_series_inputs import (model as input_model,base_model,context_model,frame_model,
     receipt_model,pricing_postgres,root,mutate,payload,AT,segment,native,seal,drive as drive_kernel)
 
@@ -19,6 +20,7 @@ def model(input_model):
     with root(input_model) as (connection,current):
         driver.metadata.create_all(connection)
         replay.metadata.create_all(connection)
+        comparison.metadata.create_all(connection)
         maintenance.metadata.create_all(connection)
         rm.generation_rebuild.metadata.create_all(connection)
         mutate(connection,current,'runtime_settings',1,payload('runtime_settings',max_throughput_mbps=1000))
@@ -81,6 +83,29 @@ def test_change_during_capture_coalesces_then_preserves_old_parent_until_new_res
     with root(model) as (connection,current):
         row=connection.execute(select(driver.parents).where(driver.parents.c.resolution==180)).mappings().one()
         assert json.loads(row['payload_json'])['points'][0]['average_mbps']==321.
+
+
+def test_postgres_retry_scheduler_uses_bounded_index_prefixes_among_ten_thousand_future_jobs(model):
+    if model.dialect.name!='postgresql':pytest.skip('Natural PostgreSQL retry scheduling plan')
+    driver.configure(model,1)
+    with root(model) as (connection,current):
+        sample=dict(driver._row(connection,current,1))
+        connection.execute(driver.jobs.insert(),[dict(sample,source_id=identity,
+            state=driver.LIVE[identity%len(driver.LIVE)],retry_at=rm.now()+timedelta(days=1),last_served=0)
+            for identity in range(2,10002)])
+        connection.execute(driver.jobs.insert().values(**dict(sample,source_id=10002,retry_at=rm.now()-timedelta(seconds=1),last_served=0)))
+        connection.exec_driver_sql('ANALYZE console_source_series_subscriptions')
+        queries=[]
+        def record(_c,_cu,sql,parameters,*_a):queries.append((sql,parameters))
+        event.listen(connection,'before_cursor_execute',record)
+        try:assert driver._next(connection,current)['source_id']==1
+        finally:event.remove(connection,'before_cursor_execute',record)
+        assert len(queries)==1+2*len(driver.LIVE)
+        for sql,parameters in queries[1:]:
+            plan=connection.exec_driver_sql('EXPLAIN (FORMAT JSON) '+sql,parameters).scalar_one()
+            encoded=json.dumps(plan)
+            assert 'ix_source_series_subscription_retry' in encoded
+            assert 'Seq Scan' not in encoded and 'Sort' not in encoded
 
 
 def test_shared_input_kernel_rebins_large_history_exactly_and_does_not_recopy_packets(model,monkeypatch):

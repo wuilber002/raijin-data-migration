@@ -316,6 +316,9 @@ def install(connection, *, entities=None):
     from app import console_source_series_replay
     console_source_series_replay.metadata.create_all(connection)
     source_series_driver.metadata.create_all(connection)
+    source_series_driver.retry_index.create(connection,checkfirst=True)
+    from app import console_source_series_generation
+    console_source_series_generation.metadata.create_all(connection)
     from app import console_source_completion_curve
     console_source_completion_curve.metadata.create_all(connection)
     from app import console_source_completion_document
