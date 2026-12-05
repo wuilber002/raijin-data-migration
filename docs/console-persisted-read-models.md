@@ -6289,3 +6289,63 @@ Próxima integração obrigatória: referência original independente/paginada,
 fence local de mudanças e promoção real; clone de intenção/publicação ao
 reconstruir geração, escala/interferência e os demais consumidores. Ainda não
 há aceite F5 ou autorização de atualização. CSV/PAR continua não iniciado.
+
+### Referência da source: leitura independente dos originais (gate ainda fechado)
+
+`console_source_completion_originals.Originals` é a fronteira de entrada do
+comparador independente em implementação. Não chama o serializer/codec do Root,
+não consulta projeções, não cria/avança jobs, não toca flags nem é chamada por
+HTTP. Seu chamador administrativo terá de pagar e persistir a enumeração e os
+folds antes de confrontar o pai publicado. Esse chamador/fence **ainda falta**;
+o módulo sozinho não autoriza `validate-panel`/`promote-panel`.
+
+O contrato mantém campos operacionais exatos, inclusive inteiros acima de2^53,
+microssegundos, NULL/vazio, segmentos abertos/zerados e relações estrangeiras.
+Somente os campos de domínio necessários são selecionados: nenhum object_key,
+metadata de objeto, Secret, endpoint, mensagem de provider ou relacionamento ORM.
+Até100 PKs por página, busca por ID crescente e fronteira finita por1 PK
+descendente, sem COUNT/MAX, OFFSET crescente ou JOIN. Filtrar source antes de
+LIMIT sem um índice adequado invalidaria esse limite de trabalho: por isso a
+página pode conter proprietários diferentes, para o futuro fold descartar os
+irrelevantes após pagar a página. É uma enumeração **global por categoria**,
+não custo proporcional apenas à source; o comparador durável precisa contabilizar
+isso e não reiniciar essa enumeração a cada heartbeat. Dependências reais são
+resolvidas por conjuntos de até100 PKs, com ausência explícita em vez de fallback.
+
+Batches retornam só os tamanhos em bytes das3 razões. Texto original é lido em
+partes de até8192 caracteres com1 de lookahead, sem baixar a string completa
+nem exigir length(Text) em cada parte. NULL e string vazia são distintos;
+razões originais não são substituídas por previews ou por artefatos do Root.
+O SQL retorna NULL em vez do fragmento se o batch for de outra source e a API
+interna recusa a leitura estrangeira. Só metadados de uma source/settings são
+lidos por PK; a base estimada pública tem envelope explícito, nunca truncamento
+silencioso.
+
+Uma unidade tem admissão cumulativa e conservadora de bytes **antes** das
+consultas e deadline monotônico, limitado pelo restante do orçamento Root
+envolvente quando existe. Guard de SELECT e statement_timeout por consulta não
+abrem/encerram a transação do chamador. O guard é removido antes de persistir um
+checkpoint e também funciona em transação PostgreSQL realmente read-only.
+
+Chegar ao teto de IDs não certifica consistência: uma inclusão de ID menor,
+exclusão, atualização ou reparenting pode acontecer entre páginas. Teste mantém
+essa insuficiência explícita; o próximo driver precisa cercar os insumos locais
+e estrangeiros, sem exigir ociosidade global, antes da aprovação final.
+Não usar esse teto, hashes de projeção comparados consigo mesmos ou flags SQL
+manuais como substitutos de uma referência original completa.
+
+Evidência inicial corrigida:48 aprovados/1 skip/14,01s,
+`.worktrees/test-env/source-completion-originals-bounds-and-plans.xml`. O skip é
+o plano PG na variante SQLite. Consulta real sobre10000 objetos usa o planner
+natural Limit→Index Scan(objects_pkey),5 linhas, sem Seq Scan/Sort/Aggregate.
+Primeiras coletas tiveram erro na fixture executemany e depois uma asserção que
+confundia octet_length com length; detalhes e evidências constam do plano.
+Nenhuma migração, configuração operacional ou main foi alterada.
+
+Coleta terminal com os contratos existentes de publicação/HTTP e invalidação:
+**165 aprovados/2 skips/55,50s**,
+`.worktrees/test-env/source-completion-originals-publication-watch-final.xml`.
+Os2 skips são os planos PostgreSQL na variante SQLite (originais/watch).
+Inclui texto estrangeiro recusado no SQL, transação read-only real e deadline
+do Root herdado sem extensão. Não somar as coletas sobrepostas nem interpretar
+esse resultado como aceite do comparador/fence ainda não implementados.

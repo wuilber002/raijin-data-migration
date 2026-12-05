@@ -5130,7 +5130,8 @@ Evidências terminais, sem somar coletas sobrepostas:
   promover, só rollback disponível. Não fornecer SQL de ativação. Flags dos
   testes são locais/isoladas e não constituem gate de produção.
 - Partes de texto: token assinado de no máximo15min, source/ponto/referência
-  exatos, mesma sessão/papel VIEWER; não confere autenticação. Expiração também
+  exatos, sessão normal de console e papel VIEWER exigidos; não autentica usuário
+  nem é vinculado a uma sessão individual. Expiração também
   é limitada por eventual intenção de retenção já existente; nunca renova após
   seu prazo. Cabeçalho privado pequeno e fragmento canônico8KiB, sem reler o
   documento/curva/insumos originais. Preserva Unicode, NULL/vazio e caudas, com
@@ -5193,3 +5194,56 @@ Evidências terminais, sem somar coletas sobrepostas:
   Nenhuma execução pendente deve ser reiniciada a partir dos nomes históricos
   acima: resultados iniciais/finais já estão terminais. Gate independente,
   escala geral/rebuild e F5 continuam abertos.
+
+### Continuação F4 — fronteira independente de dados originais da source
+
+- `console_source_completion_originals` lê somente tabelas operacionais, sem
+  codec/ledger/contadores/serializer do Root como oráculo. Contrato independente
+  dos campos originais de objetos, waves, fila, segmentos, batches, medições,
+  eventos, metadados de uma source e configurações. Sem criação de tabela,
+  migração, captura, job, leitura HTTP ou habilitação automática.
+- Cada página percorre no máximo100 PKs originais; fronteira superior por
+  busca descendente de1 PK, continuação por ID e EOF pago. Não faz COUNT/MAX,
+  OFFSET crescente, JOIN nem filtro de proprietário antes de LIMIT que possa
+  transformar a página em varredura/ordenação sem limite de trabalho. Retorna
+  proprietário inclusive de registros estrangeiros; lookup de até100 PKs
+  preserva explicitamente ausências. A enumeração é global/finita por categoria,
+  **não** uma promessa de custo O(tamanho da source). O driver/comparador ainda
+  deve pagar e persistir esse custo; não repetir a varredura por heartbeat/GET.
+- Strings de decisão não entram na página: só tamanhos em bytes ou NULL. Partes
+  originais de até8192 caracteres, com lookahead de1 caractere e sem length(Text)
+  para descobrir EOF, preservam Unicode/NULL/vazio/caudas. CASE no SQL não retorna
+  texto de batch pertencente a outra source. Nenhuma chave de objeto, provider
+  error, endpoint, Secret, manifesto ou relacionamento ORM é selecionado.
+- Admissão conservadora de bytes ocorre antes da consulta e é cumulativa na
+  unidade. Deadline monotônico e timeout por statement; não amplia o orçamento
+  da transação Root envolvente. Guard permite SELECT durante a leitura e sai
+  antes de o chamador gravar checkpoint. Funciona em transação PostgreSQL
+  realmente read-only, sem defaults implícitos, commit/rollback do chamador.
+- **Isso ainda não é o comparador completo, fold durável ou fence de promoção.**
+  Uma fronteira de ID não detecta correção, exclusão, reparenting ou inclusão
+  tardia com ID menor; há teste explícito dessa insuficiência. Próximo trabalho:
+  consumir/persistir as páginas e folds de referência, invalidar mudanças locais
+  relevantes (incluindo dependências estrangeiras), confrontar todos os campos
+  e textos do pai e só então ligar validate/promote ao gate real. Não fornecer
+  SQL de ativação nem considerar a família/F4/F5 concluídas por este módulo.
+- Diagnóstico inicial11 aprovados/34 erros de fixture/30,52s,
+  `.worktrees/test-env/source-completion-originals-first.xml`: executemany tinha
+  dicionários com campos ausentes, não falha do banco ou relaxamento do contrato.
+  Fixture corrigida; próxima coleta7 aprovados/1 falha/4,42s
+  (`source-completion-originals-fixture-corrected.xml`) tinha asserção de SQL que
+  confundia octet_length (bytes) com length (caracteres). Asserção corrigida.
+- Contrato de paginação/limites e plano natural:48 aprovados/1 skip/14,01s,
+  `.worktrees/test-env/source-completion-originals-bounds-and-plans.xml`. Skip
+  corresponde à variante SQLite do EXPLAIN PostgreSQL. Massa local de10000
+  objetos: consulta real da página usa Limit→Index Scan no objects_pkey,5 linhas,
+  sem Seq Scan/Sort/Aggregate e sem desabilitar o planner natural.
+- Regressão final com páginas originais + publicação/HTTP + invalidação:
+  **165 aprovados/2 skips/55,50s**,
+  `.worktrees/test-env/source-completion-originals-publication-watch-final.xml`.
+  Skips: somente os EXPLAIN PostgreSQL na variante SQLite (originais/watch).
+  Inclui o restante de orçamento herdado, transação realmente read-only e
+  recusa de texto estrangeiro no próprio SQL. Coletas anteriores são
+  sobrepostas; não somar contagens. Nenhum processo de teste ficou pendente.
+- Não mudou a main nem o hotfix AWS isolado; sem operação em VM/cloud.
+  Automação executiva permanece aguardando conclusão/aceite do primeiro plano.
