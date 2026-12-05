@@ -1,10 +1,11 @@
 """Optional raw wakeups share Root's existing apply/flush transaction.
 
-No installation, enumeration, new worker, route flag or certification lives
-here. Until the explicit raw contract is installed, PostgreSQL performs only
-the small catalog probe. Scoped pilots and replacement contexts never drain
+No automatic installation, new worker, route flag or certification lives here.
+Root may advance an explicitly registered preparation before raw replay.
+Without that request/contract, PostgreSQL performs only small catalog probes.
+Scoped pilots and replacement contexts never drain
 canonical raw signals as if they had applied complete cross-source inputs.
-This is still staged: closure, preparation, physical cost acceptance and
+This is still staged: closure, physical cost acceptance and
 same-point certification must finish before real installation.
 """
 from collections import defaultdict
@@ -13,6 +14,22 @@ from sqlalchemy.exc import DBAPIError
 
 from app import console_generation_context as context
 from app import console_source_raw_epochs as raw
+from app import console_source_raw_preparation as preparation
+
+
+def one_entity_turn(connection,current):
+    """Share odd financial reservations, not an extra input/time allowance.
+
+    The other modulo-8 financial turn stays reserved. Without this split a
+    continuously dirty financial lane consumes every modulo-4 raw turn. Only
+    explicit raw metadata can opt into the split; cold/SQLite/candidate paths
+    do not lose any previously available financial reservation.
+    """
+    if int(current['version'])%8!=7 or context.slot()!=1 or connection.dialect.name!='postgresql':return False
+    if preparation.pending(connection,current):return True
+    if not inspect(connection).has_table(raw.control.name):return False
+    from app import console_read_models as rm
+    return rm.scopes.configuration(connection)['source_ids'] is None
 
 
 def _page(connection,current,limit):
@@ -98,11 +115,16 @@ def fetch(connection,current,limit):
     if not limit:return dict(selected=[],receipts=[],work=[],overhead=0,held=0,state='RESERVED')
     prefer_raw=int(current['version'])%4==3
     quota=min(raw.MAX_PAGE,max(1,limit//4)) if limit>1 or prefer_raw else 0
-    page,state,scan_cost=_page(connection,current,quota)
+    def page_with_preparation(size):
+        if size and preparation.pending(connection,current):
+            used=preparation.advance(connection,current,limit=min(size,raw.MAX_PAGE))
+            return [],'PREPARING',used
+        return _page(connection,current,size)
+    page,state,scan_cost=page_with_preparation(quota)
     available=limit-len(page)-scan_cost
     selected=rm.capture_namespace.fetch(connection,current,available) if available else []
     if not page and not selected and not quota:
-        page,state,scan_cost=_page(connection,current,1)
+        page,state,scan_cost=page_with_preparation(1)
     receipts,bad=[],[]
     if page:
         control=raw._read_control(connection)

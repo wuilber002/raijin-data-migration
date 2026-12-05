@@ -5862,3 +5862,73 @@ atualizar a plataforma.
   Closure/enrollment, relay anterior ao enrollment, warmup instalado/retomável,
   reconciliação de migrações/GC, demais consumidores e aceite F5 permanecem
   pendentes. Nenhum MATCH/leitor habilitado, main/VM alterada ou CSV iniciado.
+
+### Continuação F4 — preparação raw durável e concorrência no orçamento mínimo
+
+- `console_source_raw_preparation` registra pedido privado explícito, com
+  protocolo próprio, linhagem de tracking/dono da captura, execution_id,
+  fase, tetos/cursores/EOF e retry. Não é outro worker/consolidador e não está
+  registrado em migrações/startup. GET/status não inicia nem repara trabalho.
+  CLI `prepare-source-raw-tracking --all --confirm` somente registra metadata;
+  `source-raw-tracking-status` é leitura. Comandos ainda de laboratório/ambiente
+  autorizado; **não ativar captura raw na VM nesta etapa**.
+- O Root existente instala o hook de sources antes do teto e aquece diretórios
+  legados por PK; depois faz o mesmo com waves/`wave-objects` e
+  filas/`queue-segments`. Somente então instala os seis hooks restantes, um
+  por unidade. Novos pais/IDs baixos concorrentes são cobertos pelos hooks
+  já instalados. Página/registry/cursor confirmam juntos; reinício conserva
+  o progresso, sem lista crescente no controle ou COUNT do inventário.
+- Instalação cede a writer anterior após10ms por lock. Guarda incompleta,
+  desativada ou divergente não é reparada; unidade falha em savepoint e espera
+  30s. Após três falhas consecutivas o pedido fica BLOCKED. Pedido explícito
+  após correção libera o mesmo checkpoint/execution_id; versões/donos futuros
+  são preservados. Envelope JSON limitado, duplicatas/profundidade, fases,
+  recibos READY e contadores são validados. Corrupção do contador não pode
+  causar overflow e derrubar a consolidação saudável.
+- Primeira execução recuperada por XML terminal, sem reinício:7 aprovados/
+  17,651s em `source-raw-preparation-first.xml`. Ampliação23 aprovados/48,418s,
+  handle25250 terminal, `source-raw-preparation-expanded.xml`. Rodada posterior
+  teve24 aprovados/1 falha de fixture: a leitura `rm.state` em contexto
+  candidato buscava um slot inexistente antes de testar a barreira. O teste
+  passou a obter o contexto ativo antes de entrar no candidato, preservando
+  todas as proibições de submissão/serviço. Rodada corrigida29 aprovados/
+  57,367s, handle33604 terminal, `source-raw-preparation-current.xml`.
+- Esses29 casos incluem restart, rollback após prime de grupos, instalação
+  cedendo a transação anterior e cobrindo seu commit, novos pais inferiores,
+  retry explícito, preservação de schema futuro, JSON malformado/profundo/
+  duplicado, CLI, status em transação READ ONLY e página natural por PK sobre
+  10mil sources, sem planner forçado. Não somar as baterias sobrepostas.
+- Integração inicial real do Root:2 aprovados,2 skips SQLite/101,799s,
+  handle63694 terminal, `source-raw-preparation-real-root.xml`. Inclui rollback
+  de gatilho/pedido ao falhar depois do preparo, fila genérica avançando em
+  paralelo, replay de sinal sem inbox e suspensão pela manutenção.
+- Adversário de orçamento mínimo reproduziu defeito real: financeiro sempre
+  pendente ocupava todos os turnos raw de uma entidade; zero avanços em16
+  turnos.1 falha/46,478s, handle48794 terminal, XML
+  `source-raw-preparation-fairness-red.xml`. Correção divide os turnos ímpares:
+  raw/preparo explicitamente instalado recebe `version%8==7`; financeiro
+  conserva `version%8==3`, sem criar outro orçamento ou retirar turnos normais.
+  SQLite, candidato e instalação sem metadata raw mantêm as reservas antigas.
+- Integração corrigida:3 aprovados,47 desmarcados/134,58s, handle63925
+  terminal, `source-raw-preparation-real-root-current.xml`. Regressão de
+  kernel/preparo/concorrência/worker:134 aprovados,2 desmarcados/150,33s,
+  handle71620 terminal, `source-raw-preparation-kernel-regression.xml`.
+  Os dois desmarcados são medições WAL: não repetir benchmark misturado com
+  outras suítes, nem interpretar duração concorrente como aceite de performance.
+- Preparação efetiva é atividade para o pacing do worker, mas não força
+  republicação global de projetos. Diretórios vazios continuam usando backoff
+  ocioso. Verificação final:6 aprovados,89 desmarcados/264,95s, handle2169
+  terminal, `source-raw-preparation-root-financial-final.xml`, incluindo os três
+  cenários novos, raw com orçamento1 sob inbox contínua, pacing ocioso e
+  financeiro preexistente sem metadata raw. XML terminal conferido, zero
+  falhas/erros/skips; não somar reexecuções como casos adicionais.
+- Compatibilidade SQLite:68 aprovados,21 skips/35,949s, handle1863 terminal,
+  `source-raw-preparation-sqlite-compatibility.xml`. Vinte skips são fixtures
+  PostgreSQL sem URL nesta rodada SQLite; um é EXPLAIN PostgreSQL. Os guards
+  naturais PostgreSQL do preparo estão incluídos nos134 aprovados acima.
+  Todas as suítes desta rodada estão terminais; nada foi reiniciado durante
+  uma espera de observação. Sintaxe dos arquivos e `git diff --check` válidos.
+- READY/capture_ready prova apenas preparo e guards vivos, nunca closure,
+  relay pré-enrollment, fence independente ou MATCH. Esses gates, reconciliação
+  de migrações/GC, demais consumidores e aceite F5 permanecem pendentes. Nenhum
+  leitor promovido, main/VM alterada ou trabalho CSV iniciado nesta rodada.

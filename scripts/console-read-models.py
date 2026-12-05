@@ -32,6 +32,7 @@ def main():
                                            'prepare-completion-events', 'build-source-completion','cancel-source-completion','source-completion-status',
                                            'retry-source-completion-retention',
                                            'watch-source-completion','unwatch-source-completion',
+                                           'prepare-source-raw-tracking','source-raw-tracking-status',
                                            'capture-source-completion-reference','cancel-source-completion-reference','source-completion-reference-status',
                                            'enable-batch-results', 'disable-batch-results',
                                            'inspect-recovery-archive', 'normalize-recovery-archive', 'rebuild-recovery-archive',
@@ -149,7 +150,13 @@ def main():
             any(value is not None for value in (options.project_id, options.source_id, options.scope_id,
                 options.panel, options.execution_id, options.grace_seconds)) or options.all_sources):
         parser.error('Report producer follows the existing capture cohort; scope options are not accepted')
-    if options.action not in {'status','inspect-recovery-archive','source-completion-status','source-completion-reference-status'} and not options.confirm:
+    raw_preparation=options.action in {'prepare-source-raw-tracking','source-raw-tracking-status'}
+    if raw_preparation and any(value is not None for value in (options.project_id,options.source_id,options.scope_id,
+            options.panel,options.execution_id,options.grace_seconds,options.wave_id,options.item_id,options.batch_id)):
+        parser.error('Raw tracking preparation is installation-wide; object/project/source selectors are not accepted')
+    if options.action=='prepare-source-raw-tracking' and not options.all_sources:
+        parser.error('Raw tracking preparation requires explicit --all and --confirm')
+    if options.action not in {'status','inspect-recovery-archive','source-completion-status','source-completion-reference-status','source-raw-tracking-status'} and not options.confirm:
         parser.error("An administrative action requires --confirm (reference validation may scan inventory)")
     generation_actions = {'start-rebuild', 'cancel-rebuild', 'promote-rebuild'}
     if options.action in generation_actions:
@@ -164,7 +171,7 @@ def main():
         parser.error('--execution-id is only accepted for cancel-rebuild or promote-rebuild')
     if options.grace_seconds is not None and (options.action != 'promote-rebuild' or not 60 <= options.grace_seconds <= 86400):
         parser.error('--grace-seconds is only accepted for promote-rebuild and must be 60..86400')
-    if options.all_sources and (options.action not in {"start-bootstrap", "expand-bootstrap"}
+    if options.all_sources and (options.action not in {"start-bootstrap", "expand-bootstrap",'prepare-source-raw-tracking','source-raw-tracking-status'}
                                or options.project_id is not None or options.source_id is not None):
         parser.error("--all cannot be combined with a project/source or another action")
     if options.action == "start-bootstrap":
@@ -261,6 +268,12 @@ def main():
         elif options.action == 'source-completion-status':
             with engine.connect() as connection:
                 result=models.source_completion_driver.status(connection,models.state(connection),options.source_id)
+        elif options.action=='prepare-source-raw-tracking':
+            from app import console_source_raw_preparation as preparation
+            result=preparation.request(engine)
+        elif options.action=='source-raw-tracking-status':
+            from app import console_source_raw_preparation as preparation
+            with engine.connect() as connection:result=preparation.status(connection,models.state(connection))
         elif options.action in {'capture-source-completion-reference','cancel-source-completion-reference'}:
             from app import console_source_completion_reference as reference
             result=reference.configure(engine,options.source_id,

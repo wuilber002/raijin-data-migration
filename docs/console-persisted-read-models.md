@@ -6736,3 +6736,94 @@ no PostgreSQL local, mas testa somente UPSERT/enrollment concorrente em uma
 tabela descartável: não instala fence, trigger, schema da aplicação ou leitor.
 Protocolo raw completo e seus impactos ainda precisam ser implementados e
 validados. Nenhum processo dessas duas baterias continua ativo.
+
+### Captura original V2 e preparação retomável no Root
+
+O kernel privado `console_source_raw_epochs` registra mudanças por
+`(source_id,kind,identity_id)`, com tracking, protocolo, cookie de transação e
+sequência de agendamento. É uma sinalização de identidade, não uma cópia de
+TEXTs nem um novo produtor de indicadores. O Root existente passa as identidades
+pelo apply/compensação normal e só confirma os receipts depois dos syncs, na
+mesma transação. Ledger, receipt e epoch confirmado revertem juntos.
+
+Cada source tem diretório e ciclo finito próprio; sondagens, envelopes ruins,
+duplicatas de fanout e tentativas de lock contam no orçamento compartilhado.
+O limite físico é aplicado antes de tentar locks individuais por PK. Uma
+source quente, bloqueada ou com corpo desconhecido não esconde outra source.
+Receipts V2 conhecidos podem ficar HELD; corpos/versões desconhecidos são
+preservados e, quando necessário, bloqueiam apenas o diretório próprio.
+Source0 continua representando configurações globais, não um atalho para
+confirmar cobertura de todas as sources.
+
+Writers usam locks SHARE compatíveis nos registros de dependência, sem atualizar
+um contador/epoch agregado exclusivo por source em cada objeto. O diretório já
+aquecido não recebe lock/UPDATE do relógio de serviço pelos writers: o Root
+é seu único dono. A ausência de uma dependência ainda exige UPSERT, inclusive
+para um writer REPEATABLE READ antigo abortar em vez de perder um enrollment.
+Isso evita serializar arquivos diferentes atrás de uma transação que ainda
+esteja preparando clientes AWS/OCI; não elimina o custo físico dos sinais.
+
+`console_source_raw_preparation` acrescenta somente um pedido durável explícito
+de preparação. Não está registrado nas migrações/startup da aplicação nem é
+iniciado por GET/modal. **Os comandos abaixo são administração privada para
+ambiente autorizado, não instrução de ativação na VM de produção nesta fase.**
+
+```bash
+PYTHONPATH=. python3 scripts/console-read-models.py prepare-source-raw-tracking --all --confirm
+PYTHONPATH=. python3 scripts/console-read-models.py source-raw-tracking-status
+```
+
+O primeiro comando exige captura global ativa, barreira administrativa e lock
+do Root; cria somente metadata/pedido. Não enumera originais nem instala
+gatilhos na requisição. O segundo é somente leitura: não calcula/repara nem
+retenta trabalho. O mesmo Root executa posteriormente uma unidade paga por
+vez, sob seus limites de entidades, tempo, locks e manutenção:
+
+1. Instala o hook de sources; captura um teto de PK e aquece diretórios legados
+   em páginas por PK, sem COUNT/global sort nem guardar IDs crescentes no controle.
+2. Instala o hook de waves e aquece os grupos `wave-objects` até seu teto/EOF.
+3. Instala o hook de filas e aquece `queue-segments` da mesma forma.
+4. Instala os seis hooks restantes individualmente e verifica os contratos
+   físicos, funções e gatilhos completos antes de registrar READY.
+
+Hooks de pais precedem o teto e capturam novos pais/IDs baixos concorrentes.
+Diretórios de sources precedem filas/filhos; grupos legados precedem hooks de
+objetos/segmentos. Página, metadata aquecida e cursor confirmam atomicamente.
+Um reinício não pula páginas. Instalação que encontre writer anterior cede após
+10ms de espera por lock; não espera pela operação cloud terminar dentro do Root.
+
+Falhas de uma unidade preservam fase/cursores e geram retry após30s; três
+falhas consecutivas bloqueiam o pedido. Após corrigir a causa, repetir o pedido
+explícito libera o mesmo checkpoint/execution_id, não reinicia silenciosamente
+a preparação. Gatilhos desativados, contrato alterado, protocolo futuro,
+tracking ou dono incompatível não são reparados/sobrescritos. JSON de controle
+tem envelope limitado e rejeita duplicatas, excesso de profundidade e campos
+incompatíveis; contadores de falha corrompidos não podem transbordar e derrubar
+o Root inteiro. Manutenção suspende tanto pedido quanto execução.
+
+Com orçamento mínimo de uma entidade, o turno `version % 8 == 7` é reservado
+à captura/preparação explicitamente instalada; o financeiro conserva o turno
+`version % 8 == 3`. Sem metadata raw, os turnos financeiros preexistentes não
+mudam. Não é um segundo orçamento: a unidade inteira continua limitada a uma
+entidade. Filas normais também conservam seus turnos. Sondagem vazia permanece
+ociosa no pacing do worker; avanço real de preparo é trabalho ativo, mas não
+força republicação global de projetos.
+
+`READY/capture_ready` prova somente esta preparação e os guards atuais. Não
+prova closure/enrollment completo, relay de mudanças anteriores ao enrollment,
+snapshot original estável ou comparação final no mesmo ponto. `matches` e
+`readers_enabled` continuam falsos; nenhum desses comandos promove rotas.
+Retirada/GC de metadata canônica, reconciliação de migrações, carga representativa,
+demais consumidores e aceite operacional F5 continuam gates obrigatórios.
+
+Validação local desta etapa:134 aprovados/150,33s em
+`source-raw-preparation-kernel-regression.xml`; duas medições WAL foram
+deliberadamente desmarcadas para não disputar carga com outros testes.
+Root PostgreSQL final:6 aprovados/264,95s em
+`source-raw-preparation-root-financial-final.xml`, sem falhas/erros/skips.
+Inclui rollback, manutenção, progresso genérico, disputa financeira simulada
+com orçamento1, replay ordinário, pacing vazio e financeiro preexistente sem
+metadata raw. Os testes anteriores sobrepostos não aumentam esses totais.
+Compatibilidade SQLite:68 aprovados/35,949s,21 skips específicos de PostgreSQL.
+Todos os processos dessas rodadas terminaram. Não houve teste/alteração na VM,
+mudança em `main`, aceite de performance representativa ou promoção de leitores.

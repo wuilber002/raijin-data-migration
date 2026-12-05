@@ -1446,6 +1446,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             reserve = 1
         if batch_size == 1 and source_completion_pending and int(current['version']) % 1024 == 512:
             reserve = 1
+        if batch_size == 1 and source_raw_replay.one_entity_turn(connection,current):
+            reserve = 0
         source_raw_inputs=source_raw_replay.fetch(connection,current,batch_size-reserve)
         selected=source_raw_inputs['selected']
         work=source_raw_inputs['work']
@@ -1731,7 +1733,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             state=next_state, baseline_complete=retain_metadata_baseline or not (enumerating or baseline_pending),
             version=version, updated_at=now(), consecutive_failures=0))
         return {"state": next_state, "processed": processed, "inventory_processed": inventory_processed,
-                'scan_only':not processed and inventory_processed==source_raw_inputs['overhead'] and not source_raw_inputs['held'],
+                'scan_only':not processed and inventory_processed==source_raw_inputs['overhead']
+                    and not source_raw_inputs['held'] and source_raw_inputs['state']!='PREPARING',
                 "inventory_pending": inventory.pending(connection, current["tenant_id"]),
                 "facts_pending": not facts.ready(connection, current["tenant_id"]),
                 "panels_pending": panels.pending(connection, current["tenant_id"]) or event_recovery.pending(connection, current["tenant_id"]),

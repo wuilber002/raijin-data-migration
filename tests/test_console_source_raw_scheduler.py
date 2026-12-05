@@ -39,6 +39,16 @@ def two_signals(scheduler):
         connection.execute(tables['objects'].update().where(tables['objects'].c.id==1).values(size_bytes=11))
 
 
+@pytest.mark.parametrize('version,expected',[(3,False),(7,True),(11,False),(15,True),(16,False)])
+def test_one_entity_raw_turn_leaves_alternate_financial_reservations_and_candidates_untouched(scheduler,version,expected):
+    from app import console_generation_context as context
+    engine,_=scheduler
+    with root(engine) as (connection,current):
+        current=dict(current,version=version)
+        assert replay.one_entity_turn(connection,current) is expected
+        with context.candidate():assert not replay.one_entity_turn(connection,current)
+
+
 def fetch_owner(engine,source,*,limit=1,turns=8):
     """Directory probes are paid too; Source0 may be the first empty turn."""
     for _ in range(turns):

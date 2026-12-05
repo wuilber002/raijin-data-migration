@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app import main,maintenance,console_read_models as rm
 from app import console_source_raw_epochs as raw
 from app import console_source_raw_replay as replay
+from app import console_source_raw_preparation as preparation
 from app import console_generation_context as context
 from test_console_report_statistics import report_model
 from test_console_cost_adapter import cost_model
@@ -60,6 +61,77 @@ def drain(engine,limit=8):
         with engine.connect() as connection:
             if connection.execute(select(raw.changes).limit(1)).first() is None:return total
     pytest.fail('Raw signals did not drain through Root')
+
+
+def test_explicit_preparation_uses_real_root_budget_atomicity_and_preserves_generic_progress(report_model,monkeypatch):
+    if report_model.dialect.name!='postgresql':pytest.skip('PostgreSQL-only raw preparation')
+    engine=report_model
+    requested=preparation.request(engine)
+    assert requested['phase']=='GUARD' and not requested['capture_ready']
+    original=rm._payloads
+    def fail(*_args,**_kwargs):raise RuntimeError('fault after preparation unit')
+    monkeypatch.setattr(rm,'_payloads',fail)
+    with pytest.raises(RuntimeError,match='fault after preparation unit'):tick(engine,limit=12)
+    with engine.connect() as connection:
+        assert preparation.status(connection,rm.state(connection))['phase']=='GUARD'
+        assert raw._read_control(connection)['installed']==[]
+    monkeypatch.setattr(rm,'_payloads',original)
+    initial=packet(engine,2)['b'];turns=0;preparing=0
+    for _ in range(100):
+        with engine.begin() as connection:
+            connection.execute(update(main.ObjectRecord).where(main.ObjectRecord.id==2)
+                .values(size_bytes=main.ObjectRecord.size_bytes+1))
+        turns+=1
+        result=tick(engine,limit=12)
+        preparing+=result['source_raw_state']=='PREPARING'
+        if result['source_raw_state']=='PREPARING':assert not result['scan_only']
+        with engine.connect() as connection:
+            final=preparation.status(connection,rm.state(connection))
+        if final['state']=='READY':break
+    else:pytest.fail('Real Root did not finish the explicit preparation')
+    assert preparing>=10 and final['capture_ready'] and not final['matches'] and not final['readers_enabled']
+    assert packet(engine,2)['b']==initial+turns
+    before=packet(engine)
+    with engine.begin() as connection:
+        connection.info['console_projection_budget']=(connection.get_transaction(),time.monotonic()+30)
+        raw.enroll(connection,1,[])
+        assert connection.execute(select(rm.routes).where(rm.routes.c.enabled.is_(True))).first() is None
+    mutate_without_generic_wakeup(engine)
+    assert drain(engine,limit=12)>=1
+    assert packet(engine)['b']==before['b']+7
+
+
+def test_maintenance_suspends_requested_preparation_without_advancing_its_checkpoint(report_model):
+    if report_model.dialect.name!='postgresql':pytest.skip('PostgreSQL-only raw preparation')
+    preparation.request(report_model)
+    with report_model.connect() as connection:
+        before=dict(connection.execute(select(preparation.jobs)).mappings().one())
+    maintenance.enter(report_model,actor='test-only',reason='raw preparation barrier')
+    assert rm.consume(report_model,batch_size=12,budget_seconds=30)==dict(state='PAUSED',processed=0)
+    with report_model.connect() as connection:
+        assert dict(connection.execute(select(preparation.jobs)).mappings().one())==before
+        assert raw._read_control(connection)['installed']==[]
+    with pytest.raises(rm.ProjectionUnavailable,match='manutenção'):preparation.request(report_model)
+
+
+def test_one_entity_raw_preparation_progresses_even_with_continuously_pending_cost_work(report_model,monkeypatch):
+    if report_model.dialect.name!='postgresql':pytest.skip('PostgreSQL-only raw preparation')
+    preparation.request(report_model)
+    # A continuously dirty financial producer is a legitimate independent
+    # lane. Its reservation must not consume every one-entity raw turn.
+    monkeypatch.setattr(rm.cost_units,'work_pending',lambda *_a:True)
+    preparing=0;financial=0;generic=0
+    for _ in range(16):
+        with report_model.begin() as connection:
+            current=rm.state(connection)
+            rm.enqueue(connection,current,'objects',2)
+        result=tick(report_model,limit=1)
+        preparing+=result['source_raw_state']=='PREPARING'
+        generic+=result['processed']
+        if int(current['version'])%8==3:
+            assert result['source_raw_state']=='RESERVED'
+            financial+=1
+    assert preparing>=2 and financial>=2 and generic>0
 
 
 def test_raw_wakeup_without_generic_inbox_runs_full_root_compensation(model):

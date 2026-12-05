@@ -472,14 +472,14 @@ def install(connection,*,kinds=None):
     return dict(installed=all_kinds,tracking=current['tracking'],matches=False)
 
 
-def _physical_ready(connection):
+def _physical_ready(connection,*,target=None):
     """Fixed catalog envelopes, before any metadata body or pending queue read.
 
     A dropped/changed index must not turn a bounded LIMIT into a full-history
     sort. A future TEXT column must not bypass the declared VARCHAR envelope.
     Canonical signals cannot be unlogged or disappear on server restart.
     """
-    tables=list(metadata.tables.values());names=[table.name for table in tables]
+    tables=list((metadata if target is None else target).tables.values());names=[table.name for table in tables]
     expected={(table.name,column.name):(20 if isinstance(column.type,BigInteger)
         else 23 if isinstance(column.type,Integer) else 1043,
         column.type.length+4 if isinstance(column.type,String) else -1,
