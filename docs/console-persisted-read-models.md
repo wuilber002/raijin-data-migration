@@ -6562,3 +6562,33 @@ incluindo plano natural dos dois probes sobre20 mil registros derivados. Os
 skips correspondem somente às variantes SQLite de EXPLAIN PostgreSQL; as
 variantes PostgreSQL passaram. O resultado terminal foi conferido no JUnit;
 não há processo dessa bateria pendente e não é necessário reiniciá-la.
+
+### Estatísticas independentes dos dispatches originais
+
+`console_source_reference_batches` processa, após TEXTS e antes do idle, páginas
+cronológicas do journal original com cursor `(at,id)`. Mantém apenas contagens,
+soma/pico de workers positivos e soma/extremos de taxas positivas; NULL, zero,
+negativos e registros de outra source não entram nas respectivas amostras.
+As médias são derivadas dos mesmos acumuladores com arredondamento compatível
+com o relatório nativo. Não mede taxa por objeto nem usa heartbeat como evidência.
+
+O controle fixo `original-batch-statistics` compartilha o journal existente,
+com protocolo interno, checksum/escopo, estado de EOF e validação de tipos.
+Controle ausente/incompatível não vira zero, e checkpoint só é legível depois
+de selado. Um probe indexado para timestamps nulos impede que um registro
+corrompido seja silenciosamente perdido pela continuação SQL por tupla.
+Contadores e cursor confirmam no mesmo savepoint; falha no fim da unidade
+reverte o lote inteiro. A limpeza valida o protocolo interno antes da exclusão.
+
+Sem novo DDL, endpoint ou flag de leitura. O acumulador e serializer do produtor
+não são chamados; `captured_batches` é somente insumo privado para o confronto
+integral futuro. `INPUTS_CAPTURED` continua não significando MATCH. Ainda faltam
+curva, série, comparação integral do pai/textos e fence operacional independente.
+
+Validação ampliada terminal:69 aprovados,1 skip em353,67s,
+`.worktrees/test-env/source-reference-batches-root-current.xml`. O Root real
+compara médias, amostras, extremos e pico ao relatório nativo, além das janelas
+e categorias de idle. O plano natural usa20 mil registros do journal sem
+Seq Scan/Sort/Aggregate nos probes cronológico e de timestamps nulos. O único
+skip é a variante SQLite do teste de plano; PostgreSQL executado. Não somar
+essa bateria à coleta inicial SQLite, pois há sobreposição de casos.

@@ -5402,3 +5402,24 @@ Evidências terminais, sem somar coletas sobrepostas:
   desta feature, reconciliar as revisões de autenticação20 e configurações21,
   preservando checksums de produção. Não tratar a autorização daquela entrega
   independente como autorização de merge desta refatoração.
+
+### Continuação F4 — estatísticas independentes de dispatch
+
+- Novo fold pago `BATCH_STATISTICS` sobre páginas cronológicas do journal
+  original, sem consultar domínio vivo ou acumulador/serializer do produtor.
+- Amostras positivas de workers/taxa, somas/extremos e médias compatíveis;
+  NULL/zero/negativo e outra source não fabricam evidência. Controle de tamanho
+  fixo, checksum/escopo/protocolo e EOF; ausência não vira zero.
+- Cursor e fold atômicos, retomada depois de falha, limpeza tipada de protocolo
+  futuro e probes indexados inclusive para timestamp nulo corrompido.
+- Primeira coleta SQLite/contratos puros:23 aprovados,11 desmarcados/13,52s em
+  `.worktrees/test-env/source-reference-batches-first.xml`.
+- Validação ampliada concluída:69 aprovados,1 skip/353,67s em
+  `.worktrees/test-env/source-reference-batches-root-current.xml`. Inclui
+  SQLite/PostgreSQL,20 mil registros no EXPLAIN natural dos dois probes,
+  rollback/retomada/quarentena, captura/retirada compatível e Root real com
+  comparação nativa de amostras, médias/extremos/pico, janelas e idle.
+  O skip é somente a variante SQLite do teste de plano PostgreSQL; a variante
+  PostgreSQL passou. O handle68369 está terminal, sem processo pendente.
+- Não libera leitores nem altera DDL/produção. Curva/série, confronto integral
+  e fence operacional continuam pendentes, assim como os demais gates do plano.

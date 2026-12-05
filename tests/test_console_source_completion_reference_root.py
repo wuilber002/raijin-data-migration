@@ -60,6 +60,7 @@ def test_real_root_resumes_bounded_original_capture_preserves_flags_and_holds_du
         assert job['summary']['current_objects']==count and job['summary']['current_bytes']==size
         geometry = reference.captured_windows(connection, current, job)
         classified_idle = reference.captured_idle(connection, current, job)
+        batch_metrics = reference.captured_batches(connection, current, job)
         assert list(connection.execute(select(rm.routes)))==flags
         assert reference.next_due(connection,current) is None
     with Session(model) as session:
@@ -72,6 +73,9 @@ def test_real_root_resumes_bounded_original_capture_preserves_flags_and_holds_du
     assert geometry['restore_actual']['windows'] == native['evidence']['restore_windows']
     assert geometry['transfer_actual']['windows'] == native['evidence']['transfer_windows']
     assert classified_idle == {name: native['idle'][name] for name in reference.reference_idle.CATEGORIES}
+    assert batch_metrics['observed_link_mbps'] == native['transfer']['observed_link_mbps']
+    assert {name: batch_metrics[name] for name in ('samples', 'peak_workers', 'average_workers')} == {
+        name: native['autoscaling'][name] for name in ('samples', 'peak_workers', 'average_workers')}
     assert any(' from objects ' in statement and 'limit' in statement for statement in statements)
     assert not any(statement.startswith(('update objects ','delete from objects ','insert into objects ',
         'update waves ','insert into tasks ')) for statement in statements)
