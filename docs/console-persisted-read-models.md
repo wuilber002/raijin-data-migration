@@ -7334,3 +7334,76 @@ Compatibilidade final de publicação/leitores e driver/inscrição Root:
 variante SQLite; nenhum teste foi reiniciado por observação expirada. Todos
 os handles desta etapa terminaram; XMLs locais preservados. Nenhuma flag de
 produção ou main foi alterada.
+
+### Captura restrita de throughput para sources ativas (feature, schema85/GC37)
+
+`console_source_series_inputs` congela somente pertencimento e pacotes de
+`transfer_lane_segments` e `transfer_lane_measurements`, além do limite de rede
+aplicado no instante da captura. Usa o índice de propriedade já mantido pelo
+Root, duas fronteiras de PK e primeiras imagens antes da troca de ledger/índice.
+Não percorre `objects`, waves, fila, batches de decisões ou inventário nativo.
+Um selo específico de throughput não é um contexto completo de conclusão e
+não pode ser consumido como tal. Capturas simultâneas desse protocolo aguardam
+um único head por namespace; os pontos já selados permanecem imutáveis.
+
+Páginas e cursores confirmam juntos; limite de entidades e envelope de2MiB
+também se aplicam quando um chamador pede uma página maior. Mudanças de source,
+exclusões, alterações de timestamps e inserções tardias abaixo da fronteira
+conservam o ponto original. Before-image corrompida/admissão excedida aborta só
+a captura, sem publicar aproximações nem impedir o processamento operacional.
+Protocolos desconhecidos são preservados. Leitura selada não escreve/repara.
+
+O kernel `console_source_series` passou a registrar `input_kind` explícito:
+`completion` mantém o contrato antigo e é o default dos jobs já existentes;
+`throughput` exige o selo restrito. Protocolo desconhecido ou tentativa de
+reinterpretar um job existente é recusado. A aritmética permanece a mesma:
+último segmento positivo por fila, intervalo válido, medidas como autoridade,
+reconstrução identificada e cap somente na reconstrução. Zero continua sem
+limite, inclusive no contrato congelado; histórico vazio legítimo não é erro.
+
+Schema85 cria tabelas vazias e acrescenta a coluna com default constante; não
+cria jobs/inscrições, flags, triggers operacionais nem inicia backfill. GC37
+acrescenta as tabelas privadas e traduz apenas os cursores conhecidos em curso,
+sem reinterpretar cauda raw nem modificar contratos DONE/história de versões.
+
+Esta é a fundação do consumidor ativo, não sua entrega: ainda implementar
+driver pago/coalescimento de invalidações, todas as resoluções do contrato
+24–360, publicação/frescor/retenção e prova independente, integração HTTP/UX e
+rebuild/rollback antes de promoção. Não reduzir a API a180, iniciar trabalho por
+GET ou usar a ausência do novo pai como autorização de fallback pesado em uma
+família promovida. O endpoint legado ainda não foi trocado neste checkpoint.
+Demais consumidores, exportações grandes, escala e F5 continuam no escopo;
+reconciliar a história privada com main20/21 antes do pacote final. Sem VM/cloud,
+sem início da automação CSV/PAR e sem alteração da main.
+
+Evidências finais locais, preservadas em `.worktrees/test-env` (não somar
+casos sobrepostos entre rodadas):
+
+- `prm-series-inputs-two-second-final.xml`:26 aprovados/105,49s, SQLite/PG,
+  zero skips/falhas/erros. Captura e kernel em unidades de2s/lotes de1 com
+  reconexão; mesma aritmética nativa em24/180/360, source DISCOVERING, mudanças
+  concorrentes, prazo após escrita, selos imutáveis/leituras sem escrita,
+  limite zero/histórico vazio e hook real do Root antes da troca do ledger.
+- `prm-series-inputs-natural-plan.xml`:1 aprovado/1 skip/4,68s,
+  24 desmarcados. EXPLAIN da consulta realmente emitida no PostgreSQL,
+  entre10mil registros de outra source: índice natural de pertencimento,
+  sem Seq Scan/Sort ou flags forçando índice. Skip é variante SQLite.
+- `prm-series-inputs-and-kernel.xml`:77 aprovados/1 skip/214,88s, SQLite/PG,
+  compatibilidade da série existente e primeiros casos do novo protocolo.
+  Skip é evidência do planner PG na variante SQLite.
+- `prm-series-inputs-migration.xml`:8 aprovados/54,09s, SQLite/PG, zero
+  skips/falhas; história/flags/jobs antigos e futuros preservados, upgrade
+  idempotente e tradução de cursores GC36/37 sem criar trabalho.
+- `prm-series-inputs-regressions.xml`:167 aprovados/2 skips/216,79s,
+  139 desmarcados, migração/GC/cutover SQLite. Skips exigem URL PG nessa rodada.
+- `prm-series-inputs-root-regressions.xml`:49 aprovados/55,75s, SQLite,
+  aplicação/integração ordinária do Root, zero skips/falhas.
+- `prm-series-inputs-source-rebuild-compat.xml`:2 aprovados/265,55s,
+  SQLite/PG, zero skips/falhas; rebuild/cutover mantém último completo e WAITING.
+
+A primeira asserção de SQL confundia o ledger aplicado necessário com tabelas
+operacionais: foi corrigida para inspecionar os tipos de entidade realmente
+lidos e proibir os históricos/inventário originais, sem retirar cobertura de
+concorrência nem recusar a inspeção SQL. Todos os handles finais terminaram,
+sintaxe/manifesto/diff válidos. Durações concorrentes não são baseline de VM
+ou aceite de escala/UX/F5. O endpoint público ainda não foi migrado.

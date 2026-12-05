@@ -309,7 +309,9 @@ def install(connection, *, entities=None):
     from app import console_source_completion_replay
     console_source_completion_replay.metadata.create_all(connection)
     from app import console_source_series
-    console_source_series.metadata.create_all(connection)
+    console_source_series.install(connection)
+    from app import console_source_series_inputs
+    console_source_series_inputs.metadata.create_all(connection)
     from app import console_source_completion_curve
     console_source_completion_curve.metadata.create_all(connection)
     from app import console_source_completion_document
@@ -1068,6 +1070,8 @@ def _flush(connection, current, batch):
     """Apply one delta per cell, not dozens of SQL writes per object."""
     from app import console_completion_contexts
     console_completion_contexts.observe(connection, current, batch['ledger'], batch.get('previous', {}))
+    from app import console_source_series_inputs
+    console_source_series_inputs.observe(connection,current,batch['ledger'],batch.get('previous',{}))
     from app import console_completion_membership
     console_completion_membership.sync(connection, current, batch['ledger'])
     tenant = current["tenant_id"]

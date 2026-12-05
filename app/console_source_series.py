@@ -12,7 +12,7 @@ import hashlib
 from datetime import timedelta
 
 from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Float, Index,
-    Integer, MetaData, String, Table, Text, func, literal_column, select, text, tuple_, update)
+    Integer, MetaData, String, Table, Text, func, inspect, literal_column, select, text, tuple_, update)
 
 from app import console_completion_contexts as contexts, console_completion_frames as frames
 from app import console_completion_inputs as inputs, console_completion_windows as windows
@@ -32,6 +32,7 @@ def _identity():
 
 jobs = Table('console_source_series_jobs', metadata, *_identity(),
     Column('protocol', Integer, nullable=False), Column('root_generation', String(32), nullable=False),
+    Column('input_kind',String(16),nullable=False,server_default=text("'completion'")),
     Column('source_id', BigInteger, nullable=False), Column('phase', String(24), nullable=False),
     Column('control_json', Text, nullable=False))
 intervals = Table('console_source_series_intervals', metadata, *_identity(),
@@ -102,18 +103,36 @@ def _time_cursor(cursor, *, event=False):
         raise ValueError('Invalid source series temporal cursor')
 
 
+def install(connection):
+    metadata.create_all(connection)
+    if 'input_kind' not in {column['name'] for column in inspect(connection).get_columns(jobs.name)}:
+        connection.execute(text("ALTER TABLE console_source_series_jobs ADD COLUMN input_kind VARCHAR(16) NOT NULL DEFAULT 'completion'"))
+
+
+def _context(connection,current,generation,input_kind):
+    from app import console_read_models as rm
+    if input_kind=='throughput':
+        from app import console_source_series_inputs as capture
+        value=capture._get(connection,current,generation)
+        if value['state']!='SEALED':raise rm.ProjectionUnavailable('Série aguarda captura específica selada.')
+        return value
+    if input_kind!='completion':raise rm.ProjectionUnavailable('Protocolo de insumos da série desconhecido.')
+    value=contexts._get(connection,current,generation)
+    if (value['state']=='ABORTED' or value['kind_index']!=len(contexts.KINDS) or value['frame']['state']!='SEALED'):
+        raise rm.ProjectionUnavailable('Série aguarda contexto completo congelado.')
+    return value
+
+
 def _get(connection, current, generation, resolution):
     from app import console_read_models as rm
     _resolution(resolution)
-    context = contexts._get(connection, current, generation)
     row = connection.execute(select(*(func.substr(column, 1, MAX_CONTROL+1).label(column.name)
         if column.name == 'control_json' else column for column in jobs.c)).where(
             *_key(jobs, current, generation, resolution))).mappings().first()
     try:
+        context=_context(connection,current,generation,row['input_kind']) if row else None
         if (not row or row['protocol'] != VERSION or row['root_generation'] != current['generation']
-                or row['source_id'] != context['source_id'] or row['phase'] not in PHASES
-                or context['state'] == 'ABORTED' or context['kind_index'] != len(contexts.KINDS)
-                or context['frame']['state'] != 'SEALED'):
+                or row['source_id'] != context['source_id'] or row['phase'] not in PHASES):
             raise ValueError('Source series has no complete frozen context')
         data = _decode(row['control_json'])
         after, phase = data['after'], row['phase']
@@ -156,24 +175,26 @@ def _save(connection, current, job, *, phase=None):
         .values(control_json=encoded, phase=phase or job['phase']))
 
 
-def begin(connection, current, generation, *, resolution=180):
+def begin(connection, current, generation, *, resolution=180,input_kind='completion'):
     """Private Root entry. Does not freeze a later context or promote a reader."""
     from app import console_read_models as rm
     frames._check(connection, current)
     _resolution(resolution)
     with connection.begin_nested():
-        context = contexts._get(connection, current, generation)
-        if (context['state'] == 'ABORTED' or context['kind_index'] != len(contexts.KINDS)
-                or context['frame']['state'] != 'SEALED'
-                or not rm.scopes.source_allowed(connection, context['source_id'])):
+        context = _context(connection,current,generation,input_kind)
+        if not rm.scopes.source_allowed(connection, context['source_id']):
             raise rm.ProjectionUnavailable('Série aguarda contexto completo da source.')
         if connection.execute(select(jobs.c.protocol).where(*_key(jobs, current, generation, resolution))).first():
-            return _get(connection, current, generation, resolution)  # Never reset existing/future work.
-        source = contexts.lookup(connection, current, generation, 'sources', [context['source_id']])[context['source_id']]
-        settings = contexts.lookup(connection, current, generation, 'runtime_settings', [1])[1]
-        basis = inputs.packet('sources', source)['completion_estimate_json'] or {}
-        limit = basis.get('link_mbps')
-        if limit is None: limit = inputs.packet('runtime_settings', settings)['max_throughput_mbps']
+            existing=_get(connection,current,generation,resolution)
+            if existing['input_kind']!=input_kind:raise rm.ProjectionUnavailable('Série já vinculada a outro protocolo de captura.')
+            return existing  # Never reset existing/future work.
+        if input_kind=='throughput':limit=context['limit_mbps']
+        else:
+            source = contexts.lookup(connection, current, generation, 'sources', [context['source_id']])[context['source_id']]
+            settings = contexts.lookup(connection, current, generation, 'runtime_settings', [1])[1]
+            basis = inputs.packet('sources', source)['completion_estimate_json'] or {}
+            limit = basis.get('link_mbps')
+            if limit is None: limit = inputs.packet('runtime_settings', settings)['max_throughput_mbps']
         data = dict(after=0, partial=None, samples=0, measurement_samples=0, start=None, end=None,
             count=0, limit_mbps=float(limit), step=0, active=0, peak=0)
         _decode(rm.dumps(data))
@@ -182,7 +203,7 @@ def begin(connection, current, generation, *, resolution=180):
             if connection.execute(select(table.c.protocol).where(*_key(table, current, generation, resolution)).limit(1)).first():
                 raise rm.ProjectionUnavailable('Série sem controle possui filhos; dados preservados.')
         connection.execute(jobs.insert().values(**_base(current, generation, resolution), root_generation=current['generation'],
-            source_id=context['source_id'], phase='SEGMENTS', control_json=rm.dumps(data)))
+            source_id=context['source_id'],input_kind=input_kind,phase='SEGMENTS', control_json=rm.dumps(data)))
         frames._check(connection, current)
         return _get(connection, current, generation, resolution)
 
@@ -226,7 +247,10 @@ def _capture(connection, current, job, limit):
     from app import console_read_models as rm
     phase, data = job['phase'], job['data']
     kind = 'transfer_lane_segments' if phase == 'SEGMENTS' else 'transfer_lane_measurements'
-    page = contexts.page(connection, current, job['generation'], kind, after=data['after'], limit=limit)
+    provider=contexts
+    if job['input_kind']=='throughput':
+        from app import console_source_series_inputs as provider
+    page = provider.page(connection, current, job['generation'], kind, after=data['after'], limit=limit)
     for identity, packet in page['items'].items():
         item = inputs.packet(kind, packet)
         if phase == 'SEGMENTS':

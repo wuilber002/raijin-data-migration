@@ -6395,3 +6395,49 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   handle28659 terminal, sem falhas/erros. Skips são variantes exclusivamente
   PG executadas como SQLite. XML final preservado; todos os handles da etapa
   terminais. Sintaxe/manifesto/diff válidos; somente branch da feature.
+
+### Continuação F4 — insumos restritos para a série de sources ativas
+
+- Confirmado pelo código: `/api/sources/{id}/throughput-samples` ainda percorre
+  segmentos/medidas na requisição; o kernel persistido existente dependia de
+  contexto completo, incluindo objetos. Criada captura específica de dois
+  históricos para não repetir o inventário a cada atualização do gráfico.
+- Root preserva primeiras imagens antes da troca de ledger/pertencimento;
+  fronteiras e cursores de PK, páginas limitadas em entidades/2MiB e transações
+  atômicas. Protege moves/deletes/correções/IDs tardios. Pacote anterior inválido
+  aborta apenas a captura; protocolo futuro e pontos selados são preservados.
+- Mesmo kernel aceita `input_kind` explícito: completion antigo continua o
+  default; throughput não finge cobertura de objetos/waves nem conclusão.
+  Conserva resoluções24–360, medidas autoritativas, reconstrução e limite zero.
+  Schema85/GC37 é expand-only/inativo: não cria pedidos, flags ou hooks nativos.
+- Próximos passos obrigatórios: driver/agendamento coalescido pago; suportar
+  todas as resoluções do contrato sem voltar a percorrer histórico no GET;
+  publicação/frescor/retenção/prova independente e troca HTTP/UX; integrar
+  rebuild/rollback antes de promoção. Não alegar endpoint migrado por existir
+  somente o núcleo/captura; não promover esta etapa isolada à main/VM.
+- Permanecem consumidores restantes, grandes exportações, reconciliação da
+  história privada com main20/21, escala/UX e aceite F5. CSV aguarda esse gate.
+- Final local da captura/kernel e hook Root:26 aprovados/105,49s,
+  prm-series-inputs-two-second-final.xml (handle76177 terminal), SQLite/PG,
+  zero falhas/skips/erros; unidades de2s/lotes de1, reconexão, paridade nativa
+  24/180/360, source ativa, COW, selos, zero/vazio e deadlines após escrita.
+  Plano natural PG da consulta emitida entre10mil registros estrangeiros:
+  1 aprovado/1 skip/4,68s,24 desmarcados, prm-series-inputs-natural-plan.xml,
+  handle26309 terminal; índice de owner sem Seq Scan/Sort, sem forçar planner.
+  Skip é exclusivamente PG na variante SQLite.
+- Compatibilidade do kernel:77 aprovados/1 skip/214,88s,
+  prm-series-inputs-and-kernel.xml (handle13739 terminal), SQLite/PG;
+  skip é planner PG na variante SQLite. Migração85 e upgrades83/84:
+  8 aprovados/54,09s, prm-series-inputs-migration.xml, handle59775 terminal,
+  SQLite/PG, nenhum skip/falha. Não somar casos preliminares sobrepostos.
+- Regressões migração/GC/cutover SQLite:167 aprovados/2 skips/216,79s,
+  139 desmarcados, prm-series-inputs-regressions.xml, handle77063 terminal;
+  skips exigem PG nessa rodada. Root básico:49 aprovados/55,75s,
+  prm-series-inputs-root-regressions.xml, handle11306 terminal, SQLite sem
+  skips. Root rebuild/cutover:2 aprovados/265,55s, SQLite/PG, sem skips,
+  prm-series-inputs-source-rebuild-compat.xml, handle93099 terminal.
+- XMLs finais locais preservados; todos os handles terminais. Corrigida uma
+  asserção SQL ampla demais que recusava o próprio ledger derivado: agora
+  confere tipos efetivamente lidos e proíbe tabelas originais, sem enfraquecer
+  concorrência/rollback. Durações concorrentes não são baseline operacional;
+  sintaxe/diff/manifesto válidos. Não alegar endpoint público concluído.

@@ -243,6 +243,17 @@ sem ativação automática de leitores nem alteração da história já registra
 Isso não encerra os leitores restantes, reconciliação do schema com a main,
 ensaios de escala/UX e aceite operacional F5; nenhuma VM foi atualizada.
 
+Para séries de sources ainda ativas, há agora uma captura específica de
+segmentos e amostras de throughput. Não congela objetos, waves, fila nem textos
+de decisões; por isso seu selo nunca é evidência de conclusão da source.
+O Root guarda primeiras imagens antes de substituir o ledger/pertencimento,
+conservando exclusões, reparenting e IDs baixos inseridos depois do ponto.
+O mesmo kernel numérico aceita esse protocolo explícito e mantém resoluções
+24–360, autoridade de medidas reais, reconstrução e limite de rede congelado.
+Schema85/GC37 é uma expansão inativa: ainda faltam driver/agendamento coalescido,
+publicação/frescor/comparação e migração do endpoint público de séries ativas.
+Não há leitor promovido nem nova ação por GET/startup.
+
 ## Manutenção persistente e atualização segura (protocolo 1)
 
 O [plano concluído de manutenção e atualização segura](../operacional/plan/ok/plan-ok-maintenance-mode-and-safe-updates.md)
