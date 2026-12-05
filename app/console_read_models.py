@@ -1734,7 +1734,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             version=version, updated_at=now(), consecutive_failures=0))
         return {"state": next_state, "processed": processed, "inventory_processed": inventory_processed,
                 'scan_only':not processed and inventory_processed==source_raw_inputs['overhead']
-                    and not source_raw_inputs['held'] and source_raw_inputs['state']!='PREPARING',
+                    and not source_raw_inputs['held'] and source_raw_inputs['state'] not in {'PREPARING','CLOSING'},
                 "inventory_pending": inventory.pending(connection, current["tenant_id"]),
                 "facts_pending": not facts.ready(connection, current["tenant_id"]),
                 "panels_pending": panels.pending(connection, current["tenant_id"]) or event_recovery.pending(connection, current["tenant_id"]),

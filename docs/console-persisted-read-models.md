@@ -6877,3 +6877,80 @@ e rollback dos dados/pendings após falha injetada depois do ACK. XMLs terminais
 conferidos, zero falhas/erros/skips remanescentes nessas baterias. As rodadas
 intermediárias sobrepostas não são casos adicionais. Nenhum novo schema,
 startup/GET/CLI, leitor ou operação na VM/cloud foi ativado nesta etapa.
+
+### Closure original durável em duas passagens
+
+`console_source_raw_closure` registra, explicitamente, uma validação da
+closure de uma source no Root existente. A entrada vem de páginas de PK dos
+originais, **não** de ledger, contadores, codecs ou dependências deduzidas pelo
+produtor. Lê somente IDs/owners/vínculos e o discriminador de eventos; não lê
+keys S3, corpos de decisões, credenciais nem dados cloud.
+
+O fluxo privado é `SEED → FRONTIERS → PAGES → FOREIGN_* → DRAIN`, seguido de
+uma segunda passagem original. A primeira inscreve waves/filas próprias e seus
+grupos, objetos próprios ou ligados a waves próprias, segmentos próprios ou
+ligados a filas próprias, batches/medições/eventos de recovery próprios e as
+referências estrangeiras de fila/objeto/wave. Ausências são registradas e
+inscritas por PK, com replay de tombstone; não desaparecem do grafo.
+
+A passagem1 usa o enrollment+replay atômico. Só depois do apply/ACK do Root,
+sem pending da source ou de settings globais, registra o stamp raw. A
+passagem2 percorre os originais novamente, confere os IDs contra a passagem1
+e as inscrições exatas/de grupos, sem inscrever nem emitir novos replays.
+Mudança durante esse intervalo ou nova dependência não inscrita resulta em
+`STALE`, não em expansão oportunista dentro da prova. `COVERED/closure_complete`
+certifica somente essa closure para a linhagem/geração/stamp registrados.
+**Não é MATCH do relatório, original_fence_complete ou promoção de leitor.**
+
+Tetos, páginas e EOF globais são pagos no mesmo orçamento; linhas não
+relacionadas também contam. Parents são percorridos antes dos filhos; as
+buscas estrangeiras usam somente pequenos conjuntos de PKs. Antes de consultar
+originais, o driver valida PK única `id`, btree válida/viva/ready e opclass
+padrão, para um LIMIT não virar sort de todo o histórico. Não cria/repara
+índices. Diretórios raw incompatíveis impedem a prova e não causam spin ativo.
+
+Há admissão explícita de membros por passagem: padrão1 milhão, teto100 milhões.
+Esse número inclui ausências e, na primeira passagem, os dois seeds de
+source/settings. O journal pode manter até duas passagens dessa admissão;
+isso é custo de armazenamento a dimensionar, não autorização para carga na VM.
+Exceder o limite bloqueia, sem truncar ou certificar um prefixo. Aumentar a
+admissão exige novo pedido. Um reinício conserva a execução; novo pedido após
+terminar/bloquear cancela a prova anterior e retira seu journal em páginas
+antes de iniciar outra execução. Dados/protocolos futuros são preservados.
+
+Falhas transitórias aguardam30s e após três tentativas ficam `BLOCKED`; uma
+admissão insuficiente bloqueia imediatamente. Retry vencido tem turno próprio
+para não ficar atrás de trabalho normal contínuo. O cancelamento é somente
+metadata e continua possível se o guard de captura estiver quebrado. Todos
+os escritores participam da manutenção e do lock único do Root.
+
+Com orçamento1, fechamento usa `version%16==15` e replay raw conserva
+`version%16==7`; os turnos financeiros anteriores continuam disponíveis.
+Com orçamento maior, closure e replay alternam dentro da cota raw. Dívida
+READY pendente mantém o worker ativo para o próximo apply; somente HELD/
+incompatível mantém pacing ocioso. Não há segundo orçamento, worker ou
+republicação global de projetos por percorrer páginas de metadata.
+
+Comandos privados em ambiente autorizado, **ainda não para ativar na VM**:
+
+```bash
+PYTHONPATH=. python3 scripts/console-read-models.py prepare-source-raw-closure --source-id 1 --max-closure-members 100000 --confirm
+PYTHONPATH=. python3 scripts/console-read-models.py source-raw-closure-status --source-id 1
+PYTHONPATH=. python3 scripts/console-read-models.py cancel-source-raw-closure --source-id 1 --confirm
+```
+
+O pedido apenas cria metadata e verifica existência da source por PK. O status
+é leitura constante, inclusive em transação READ ONLY; não reconta originais.
+Nenhum GET/startup registra jobs, e estas tabelas privadas ainda não estão
+registradas nas migrações da aplicação. Integração dessa prova à referência
+independente/pai coerente, migrações/GC, demais consumidores e F5 permanecem
+pendentes; a automação CSV continua fora desta etapa.
+
+Validação integrada local:194 aprovados/451,25s, zero falhas/erros/skips,
+`source-raw-closure-kernel-final.xml`, incluindo27 casos da closure. Dois
+benchmarks WAL foram deliberadamente desmarcados para não misturar cargas.
+Root PostgreSQL:2 aprovados/167,852s em `source-raw-closure-root-final.xml`,
+com orçamento2s e coexistência de filas com orçamento1. SQLite:68 aprovados/
+10,255s e16 skips específicos de PostgreSQL em
+`source-raw-closure-sqlite-compatibility.xml`. XMLs terminais conferidos;
+rodadas sobrepostas não são testes adicionais. Nada foi ativado na VM/main.

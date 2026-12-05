@@ -5990,3 +5990,79 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   pai/geração coerente e validar cobertura original estável antes do confronto
   independente no mesmo ponto. Migrações/GC, demais consumidores e F5 seguem
   pendentes; nenhuma mudança em main/VM, leitor promovido ou CSV iniciado.
+
+### Continuação F4 — driver da closure original no Root existente
+
+- `console_source_raw_closure` implementa pedido explícito, journal de IDs/
+  vínculos e duas passagens originais duráveis. Não usa ledger, packet codec,
+  contadores ou dependências do produtor como oráculo. A primeira inscreve e
+  emite as dívidas já validadas; depois de drain/apply/ACK captura o stamp raw.
+  A segunda confere as dependências originais e as inscrições exatas/grupos,
+  sem emitir replay ou ampliar cobertura no intervalo que pretende provar.
+- Cobertura inclui waves próprias/grupos, objetos próprios ou de waves
+  próprias, filas próprias/grupos, segmentos próprios ou de filas próprias,
+  batches/medições/recovery events e filas/objetos/waves estrangeiros por PK.
+  Referência ausente mantém inscrição e tombstone. Parents precedem filhos;
+  linhas globais não relacionadas também contam na página paga, sem filtro
+  de owner anterior ao LIMIT. Novas dependências ou alterações na passagem2
+  geram STALE, não certificado de um prefixo nem reparo silencioso.
+- Metadados guardam protocolo/tracking, dono da captura, geração Root,
+  execution_id, cursores/tetos/EOF e contadores limitados. Estado COVERED/
+  closure_complete prova apenas esse grafo/stamp/linhagem: matches,
+  readers_enabled e original_fence_complete continuam falsos. Mudança nativa
+  posterior torna a prova não corrente; o status não reconta nem reconstrói.
+- Admissão explícita por passagem:1 milhão de membros padrão,100 milhões
+  máximo; há até duas passagens em disco, incluindo os seeds na passagem1.
+  Não é admissão de carga na VM. Exceder bloqueia sem truncar. Pedido apenas
+  grava metadata e verifica existência da source por PK; CLI de preparo/
+  status/cancelamento aceita só source exata. Nada registra jobs no startup/
+  GET, instala novos workers ou ativa migração/rotas automaticamente.
+- PKs originais são verificadas por catálogo antes de cada leitura e na
+  validade da prova: id único, opclass padrão, btree válida/viva/ready,
+  estrutura suportada. Não criar/reparar índices nem deixar LIMIT virar sort
+  do histórico. Links/owners são os únicos campos lidos, com envelopes de
+  bytes/tempo; bodies de textos, object keys e credenciais não são carregados.
+  Loops de metadata também revalidam o prazo compartilhado, não ganham2s novos.
+- Trabalho ocupa a cota raw: com orçamento1, closure em version%16==15 e
+  replay em version%16==7; financeiro e inbox normal conservam turnos. Com
+  orçamento maior, alterna closure/replay. Debt READY ativa próximo turno;
+  apenas HELD/unknown mantém pacing ocioso. Diretório bloqueado gera falha
+  controlada, não busy loop. Não força republicação global de projetos.
+- Falha espera30s e três tentativas bloqueiam; retries vencidos recebem turno
+  separado. Cancelamento de metadata continua permitido se guard nativo
+  quebrar. Novo pedido após conclusão/bloqueio retira o journal anterior em
+  páginas, preservando campos/protocolos futuros e seu ponteiro de retirada.
+  Reinício conserva execução/cursores. Manutenção e lock Root cobrem tudo.
+- Duas falhas iniciais de fixture, corrigidas sem relaxar contrato: lote SQL
+  heterogêneo omitia wave_id=None; a asserção de admissão proibia até a busca
+  de source por PK. Primeira bateria corrigida8 aprovados/139,488s,
+  handle32634 terminal, `source-raw-closure-graph-current.xml`. Com guards PK:
+  8 aprovados/165,824s, handle20729 terminal,
+  `source-raw-closure-pk-guards.xml`. Ampliação19 aprovados/201,490s,
+  handle96162 terminal, `source-raw-closure-expanded.xml`;25 aprovados/
+  245,967s, handle98218 terminal, `source-raw-closure-guards-final.xml`.
+  Inclui20mil jobs futuros com planos naturais dos dois índices, sem Sort/
+  Seq Scan nem planner forçado, e retry sem starvation. Não somar sobreposições.
+- Root real inicial:1 aprovado/96,246s, handle41870 terminal,
+  `source-raw-closure-real-root-first.xml`. Root ampliado:2 aprovados,
+  56 desmarcados/166,756s, handle8749 terminal,
+  `source-raw-closure-real-root-current.xml`. Valida fechamento completo com
+  orçamento de2s e a coexistência entre closure, dívida raw, financeiro e
+  inbox contínuo com orçamento1; nenhum leitor promovido. Root final repetido
+  após endurecer checkpoints:2 aprovados,56 desmarcados/167,87s,
+  handle45278 terminal, `source-raw-closure-root-final.xml`, XML sem falhas/
+  erros/skips. Compatibilidade SQLite:68 aprovados,16 skips/10,255s,
+  handle92054 terminal, `source-raw-closure-sqlite-compatibility.xml`;
+  todos os skips são fixtures PostgreSQL sem URL nessa rodada SQLite.
+  Regressão final integrada de kernel/scheduler/MVCC/preparo/relay/closure/
+  worker:194 aprovados,2 desmarcados/451,25s, handle87945 terminal, XML
+  `source-raw-closure-kernel-final.xml` conferido sem falhas/erros/skips.
+  Inclui27 casos correntes da closure; os dois desmarcados são benchmarks WAL
+  deliberadamente não misturados com carga concorrente. Todas as suítes desta
+  rodada terminaram; nenhum processo foi reiniciado por timeout de observação.
+  Não somar rodadas anteriores sobrepostas. Sintaxe e git diff --check válidos.
+- Próximo gate: vincular esta prova à referência independente e ao pai/geração
+  coerente, para completar o fence original sem aceitar comparação apenas
+  parcial ou stamp pré-replay. Gate do gráfico genérico/ativo, migrações/GC,
+  demais consumidores e aceite F5 continuam pendentes; main/VM intactas e
+  nenhuma implementação CSV iniciada.

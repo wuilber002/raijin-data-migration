@@ -12,6 +12,7 @@ from app import main,maintenance,console_read_models as rm
 from app import console_source_raw_epochs as raw
 from app import console_source_raw_replay as replay
 from app import console_source_raw_preparation as preparation
+from app import console_source_raw_closure as closure
 from app import console_generation_context as context
 from test_console_report_statistics import report_model
 from test_console_cost_adapter import cost_model
@@ -132,6 +133,57 @@ def test_one_entity_raw_preparation_progresses_even_with_continuously_pending_co
             assert result['source_raw_state']=='RESERVED'
             financial+=1
     assert preparing>=2 and financial>=2 and generic>0
+
+
+def test_original_dependency_closure_runs_in_real_root_without_a_second_worker_or_reader_promotion(report_model):
+    if report_model.dialect.name!='postgresql':pytest.skip('PostgreSQL-only original closure')
+    preparation.request(report_model)
+    for _ in range(80):
+        tick(report_model,limit=40)
+        with report_model.connect() as connection:
+            if preparation.ready(connection,rm.state(connection)):break
+    else:pytest.fail('Real Root did not prepare original tracking')
+    requested=closure.request(report_model,1,max_members=100)
+    assert not requested['closure_complete']
+    turns=0
+    for _ in range(240):
+        result=rm.consume(report_model,batch_size=40,budget_seconds=2)
+        assert result['processed']+result['inventory_processed']<=40
+        turns+=result['source_raw_state']=='CLOSING'
+        with report_model.connect() as connection:
+            job=closure.status(connection,rm.state(connection),1)
+        if job['state'] not in {'WORKING','BACKOFF'}:break
+    else:pytest.fail('Real Root did not finish original dependency closure')
+    assert turns>20 and job['state']=='COVERED' and job['closure_complete']
+    assert not job['matches'] and not job['original_fence_complete'] and not job['readers_enabled']
+    with report_model.connect() as connection:
+        assert not raw.pending(connection,1)
+        assert connection.execute(select(rm.routes).where(rm.routes.c.enabled.is_(True))).first() is None
+
+
+def test_one_entity_closure_and_raw_debt_share_turns_with_financial_and_generic_work(report_model,monkeypatch):
+    if report_model.dialect.name!='postgresql':pytest.skip('PostgreSQL-only original closure')
+    preparation.request(report_model)
+    for _ in range(80):
+        tick(report_model,limit=40)
+        with report_model.connect() as connection:
+            if preparation.ready(connection,rm.state(connection)):break
+    else:pytest.fail('Real Root did not prepare original tracking')
+    closure.request(report_model,1,max_members=100)
+    monkeypatch.setattr(rm.cost_units,'work_pending',lambda *_a:True)
+    closing=raw_applied=financial=generic=0
+    for _ in range(48):
+        with report_model.begin() as connection:
+            current=rm.state(connection)
+            rm.enqueue(connection,current,'objects',2)
+        result=tick(report_model,limit=1)
+        closing+=result['source_raw_state']=='CLOSING'
+        raw_applied+=result['source_raw_processed']
+        generic+=bool(result['processed'] and not result['source_raw_processed'])
+        if current['version']%8==3:
+            assert result['source_raw_state']=='RESERVED'
+            financial+=1
+    assert closing>=3 and raw_applied>=2 and financial>=6 and generic>0
 
 
 def test_raw_wakeup_without_generic_inbox_runs_full_root_compensation(model):

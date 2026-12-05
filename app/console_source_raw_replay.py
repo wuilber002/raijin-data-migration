@@ -15,6 +15,7 @@ from sqlalchemy.exc import DBAPIError
 from app import console_generation_context as context
 from app import console_source_raw_epochs as raw
 from app import console_source_raw_preparation as preparation
+from app import console_source_raw_closure as closure
 
 
 def one_entity_turn(connection,current):
@@ -115,10 +116,14 @@ def fetch(connection,current,limit):
     if not limit:return dict(selected=[],receipts=[],work=[],overhead=0,held=0,state='RESERVED')
     prefer_raw=int(current['version'])%4==3
     quota=min(raw.MAX_PAGE,max(1,limit//4)) if limit>1 or prefer_raw else 0
+    closure_turn=int(current['version'])%2==1 if limit>1 else int(current['version'])%16==15
     def page_with_preparation(size):
         if size and preparation.pending(connection,current):
             used=preparation.advance(connection,current,limit=min(size,raw.MAX_PAGE))
             return [],'PREPARING',used
+        if size and closure_turn and closure.pending(connection,current):
+            result=closure.advance(connection,current,limit=min(size,raw.MAX_PAGE))
+            return [],'CLOSING' if result['active'] else 'CLOSURE_WAIT',result['used']
         return _page(connection,current,size)
     page,state,scan_cost=page_with_preparation(quota)
     available=limit-len(page)-scan_cost

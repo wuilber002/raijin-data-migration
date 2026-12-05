@@ -33,6 +33,7 @@ def main():
                                            'retry-source-completion-retention',
                                            'watch-source-completion','unwatch-source-completion',
                                            'prepare-source-raw-tracking','source-raw-tracking-status',
+                                           'prepare-source-raw-closure','source-raw-closure-status','cancel-source-raw-closure',
                                            'capture-source-completion-reference','cancel-source-completion-reference','source-completion-reference-status',
                                            'enable-batch-results', 'disable-batch-results',
                                            'inspect-recovery-archive', 'normalize-recovery-archive', 'rebuild-recovery-archive',
@@ -49,6 +50,7 @@ def main():
     parser.add_argument('--batch-id', type=int)
     parser.add_argument('--max-text-bytes', type=int)
     parser.add_argument('--point-generation')
+    parser.add_argument('--max-closure-members',type=int)
     parser.add_argument('--max-failure-bytes', type=int)
     parser.add_argument('--failure-budget-seconds', type=float)
     parser.add_argument('--max-archive-bytes', type=int)
@@ -68,8 +70,13 @@ def main():
     failure_actions={'normalize-failure-evidence','rebuild-failure-evidence'}
     text_work = options.action == 'normalize-completion-text'
     source_reference = options.action in {'capture-source-completion-reference','cancel-source-completion-reference','source-completion-reference-status'}
-    source_build = source_reference or options.action in {'build-source-completion','cancel-source-completion','source-completion-status','retry-source-completion-retention',
+    source_closure=options.action in {'prepare-source-raw-closure','source-raw-closure-status','cancel-source-raw-closure'}
+    source_build = source_reference or source_closure or options.action in {'build-source-completion','cancel-source-completion','source-completion-status','retry-source-completion-retention',
         'watch-source-completion','unwatch-source-completion'}
+    if options.max_closure_members is not None:
+        from app import console_source_raw_closure as closure
+        if options.action!='prepare-source-raw-closure' or not 2<=options.max_closure_members<=closure.MAX_MEMBERS:
+            parser.error('--max-closure-members requires prepare-source-raw-closure and must be 2..100000000')
     if options.action=='retry-source-completion-retention':
         if not re.fullmatch(r'[0-9a-f]{32}',options.point_generation or ''):
             parser.error('Retention retry requires an exact --point-generation')
@@ -156,7 +163,7 @@ def main():
         parser.error('Raw tracking preparation is installation-wide; object/project/source selectors are not accepted')
     if options.action=='prepare-source-raw-tracking' and not options.all_sources:
         parser.error('Raw tracking preparation requires explicit --all and --confirm')
-    if options.action not in {'status','inspect-recovery-archive','source-completion-status','source-completion-reference-status','source-raw-tracking-status'} and not options.confirm:
+    if options.action not in {'status','inspect-recovery-archive','source-completion-status','source-completion-reference-status','source-raw-tracking-status','source-raw-closure-status'} and not options.confirm:
         parser.error("An administrative action requires --confirm (reference validation may scan inventory)")
     generation_actions = {'start-rebuild', 'cancel-rebuild', 'promote-rebuild'}
     if options.action in generation_actions:
@@ -274,6 +281,12 @@ def main():
         elif options.action=='source-raw-tracking-status':
             from app import console_source_raw_preparation as preparation
             with engine.connect() as connection:result=preparation.status(connection,models.state(connection))
+        elif source_closure:
+            from app import console_source_raw_closure as closure
+            if options.action=='source-raw-closure-status':
+                with engine.connect() as connection:result=closure.status(connection,models.state(connection),options.source_id)
+            else:result=closure.request(engine,options.source_id,cancel=options.action=='cancel-source-raw-closure',
+                max_members=options.max_closure_members if options.max_closure_members is not None else closure.DEFAULT_MEMBERS)
         elif options.action in {'capture-source-completion-reference','cancel-source-completion-reference'}:
             from app import console_source_completion_reference as reference
             result=reference.configure(engine,options.source_id,
