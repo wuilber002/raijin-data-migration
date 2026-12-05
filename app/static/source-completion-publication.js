@@ -1,0 +1,135 @@
+/* Explicit source report reads, dated in-flow notices and bounded text pages. */
+(() => {
+  'use strict';
+  let active = null, opened = null, observer = null;
+  const t = (pt, en) => window.raijinLocale?.() === 'en-US' ? en : pt;
+  const modal = () => document.querySelector('#source-completion-modal');
+  const content = () => document.querySelector('#source-completion-content');
+  const selected = () => typeof selectedSource === 'undefined' ? active?.source : String(selectedSource || '');
+  const dateLabel = value => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString(window.raijinLocale?.() || 'pt-BR') : String(value);
+  function cancel() { active?.controller.abort(); active = null; opened = null; }
+  function begin(source, {preserve = false} = {}) {
+    const previous = active;
+    previous?.controller.abort();
+    if (!preserve || opened?.source !== String(source)) opened = null;
+    active = {source: String(source), controller: new AbortController()};
+    if (!observer && modal()) {
+      observer = new MutationObserver(() => { if (modal()?.classList.contains('hidden')) cancel(); });
+      observer.observe(modal(), {attributes: true, attributeFilter: ['class']});
+    }
+    return active;
+  }
+  function current(request) {
+    return Boolean(request) && request === active && !request.controller.signal.aborted && selected() === request.source &&
+      !modal()?.classList.contains('hidden');
+  }
+  function failed(request, error) {
+    if (!current(request)) return;
+    if (opened?.note.isConnected) opened.status.textContent = t(
+      'Não foi possível atualizar; versão aberta preservada. ', 'Could not refresh; opened version retained. ') + error.message;
+  }
+  function attach(data, request) {
+    if (!current(request)) return;
+    const point = data?.completion_publication, health = data?.read_model;
+    if (point?.protocol !== 1 || String(point.source_id) !== request.source || !health ||
+        !['AVAILABLE', 'STALE'].includes(health.availability)) return;
+    const target = content(); if (!target) return;
+    target.querySelector('.source-completion-publication-note')?.remove();
+    const note = document.createElement('aside'); note.className = 'source-completion-publication-note'; note.setAttribute('role', 'status');
+    Object.assign(note.style, {position: 'static', padding: '.75rem', marginBottom: '1rem', border: '1px solid #52627e',
+      borderRadius: '6px', overflowWrap: 'anywhere'});
+    const title = document.createElement('strong'); title.textContent = t('Relatório persistido da source', 'Persisted source report');
+    const date = document.createElement('p'); date.className = 'hint';
+    date.textContent = `${t('Dados observados em', 'Data observed at')}: ${dateLabel(point.sampled_at)} · ` +
+      `${t('Consolidado em', 'Consolidated at')}: ${dateLabel(point.computed_at)} · ${t('Versão', 'Version')}: ${health.version}. ` +
+      t('Abrir esta tela não recalcula o relatório.', 'Opening this screen does not recalculate the report.');
+    date.title = `${point.sampled_at} · ${point.computed_at}`;
+    note.append(title, date);
+    if (health.availability === 'STALE') {
+      const warning = document.createElement('p'); warning.className = 'warning';
+      warning.textContent = t('Desatualizado — último resultado preservado; não representa necessariamente o estado atual.',
+        'Stale — last result retained; it may not reflect the current state.');
+      warning.title = (Array.isArray(health.reason_codes) ? health.reason_codes : []).filter(v => typeof v === 'string').slice(0, 20).join(', ');
+      note.append(warning);
+    }
+    const status = document.createElement('p'); status.className = 'hint';
+    const refresh = document.createElement('button'); refresh.type = 'button'; refresh.className = 'secondary';
+    refresh.textContent = t('Atualizar relatório', 'Refresh report');
+    refresh.onclick = async () => {
+      if (refresh.disabled || !note.isConnected) return;
+      const details = [...target.querySelectorAll('details')].map((element, index) => element.open ? index : -1).filter(i => i >= 0);
+      refresh.disabled = true;
+      try {
+        const result = await window.showSourceCompletion({background: true});
+        if (result) [...target.querySelectorAll('details')].forEach((element, index) => { element.open = details.includes(index); });
+      } finally { refresh.disabled = false; }
+    };
+    note.append(status, refresh); target.prepend(note);
+    opened = {source: request.source, generation: health.generation, version: health.version, point: point.generation, note, status,
+      throughput: data.throughput || null};
+    attachTexts(data, target, opened);
+  }
+  function attachTexts(data, target, parent) {
+    target.querySelector('.source-completion-texts')?.remove();
+    const points = (data.autoscaling?.curve || []).filter(point => point.text_pages);
+    if (!points.length) return;
+    const section = document.createElement('details'); section.className = 'source-completion-details source-completion-texts';
+    const summary = document.createElement('summary'); summary.textContent = t('Textos históricos das decisões', 'Historical decision texts');
+    const hint = document.createElement('p'); hint.className = 'hint'; hint.textContent = t(
+      'JSON integral em partes. Cada clique lê somente a parte escolhida; nenhum trecho foi descartado.',
+      'Complete JSON in parts. Each click reads only the selected part; no text has been discarded.');
+    section.append(summary, hint);
+    points.slice(0, 121).forEach((point, index) => {
+      const access = point.text_pages, row = document.createElement('details');
+      const label = document.createElement('summary'); label.textContent = `${t('Decisão', 'Decision')} ${index + 1} · ${point.at}`;
+      const state = document.createElement('p'); state.className = 'hint';
+      const output = document.createElement('pre'); output.style.whiteSpace = 'pre-wrap'; output.style.overflowWrap = 'anywhere';
+      Object.assign(output.style, {maxHeight: '16rem', overflow: 'auto', maxWidth: '100%'});
+      const previous = document.createElement('button'), next = document.createElement('button'), load = document.createElement('button');
+      for (const button of [load, previous, next]) { button.type = 'button'; button.className = 'secondary'; }
+      load.textContent = t('Ler primeira parte', 'Read first part'); previous.textContent = t('Anterior', 'Previous'); next.textContent = t('Próxima', 'Next');
+      previous.disabled = true; next.disabled = true;
+      let ordinal = -1, serial = 0;
+      async function readPart(part) {
+        const request = active, run = ++serial;
+        if (!request || opened !== parent || !current(request)) return;
+        load.disabled = previous.disabled = next.disabled = true;
+        state.textContent = t('Lendo parte persistida…', 'Reading persisted part…');
+        try {
+          const result = await api(`/api/sources/${parent.source}/completion-statistics/text?token=${encodeURIComponent(access.token)}&part=${part}`,
+            {signal: request.controller.signal});
+          if (!current(request) || opened !== parent || !section.isConnected || run !== serial) return;
+          if (result.generation !== parent.point || result.part !== part || result.parts !== access.parts ||
+              typeof result.body !== 'string' || result.body.length > 8192) throw new Error(t('Parte incompatível; reabra o relatório.', 'Changed part; reopen the report.'));
+          ordinal = part; output.textContent = result.body;
+          state.textContent = `${t('Parte', 'Part')} ${part + 1} / ${result.parts}`;
+        } catch (error) {
+          if (current(request) && opened === parent && run === serial && error.name !== 'AbortError') state.textContent = error.message;
+        } finally {
+          if (current(request) && opened === parent && run === serial) {
+            load.disabled = false; previous.disabled = ordinal <= 0; next.disabled = ordinal < 0 || ordinal + 1 >= access.parts;
+          }
+        }
+      }
+      load.onclick = () => readPart(0); previous.onclick = () => readPart(ordinal - 1); next.onclick = () => readPart(ordinal + 1);
+      row.append(label, load, previous, next, state, output); section.append(row);
+    });
+    target.append(section);
+  }
+  function publication(change) {
+    if (!opened?.note.isConnected || modal()?.classList.contains('hidden')) return;
+    const generationChanged = typeof change.generation === 'string' && change.generation !== opened.generation;
+    if (change.kind === 'RESYNC') { if (!generationChanged) return; }
+    else if (change.kind !== 'CONSOLE_PROJECTION_PUBLISHED' || change.family !== 'source-completion' ||
+        String(change.source_id) !== opened.source || !generationChanged && Number(change.version) <= opened.version) return;
+    opened.status.textContent = t('Há uma publicação mais nova. Atualize para lê-la; a versão aberta foi preservada.',
+      'A newer publication is available. Refresh to read it; the opened version was retained.');
+  }
+  document.addEventListener('raijin:source-changed', event => {
+    if (active && String(event.detail?.sourceId || '') !== active.source) { cancel(); window.closeSourceCompletionModal?.(); }
+  });
+  document.addEventListener('raijin:project-changed', () => { if (active) { cancel(); window.closeSourceCompletionModal?.(); } });
+  const context = source => active && active.source === String(source) && current(active) ? active : null;
+  const throughput = source => context(source) && opened?.source === String(source) ? opened.throughput : null;
+  window.RaijinSourceCompletionPublication = {begin, current, context, cancel, attach, failed, publication, throughput};
+})();

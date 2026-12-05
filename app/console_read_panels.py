@@ -29,7 +29,8 @@ PARENT_FAMILIES = frozenset({'source-cost', 'project-cost'})
 # Complete report parents have their own bounded publication and independent
 # comparison gate. Registration must never enroll the generic DTO builder.
 REPORT_FAMILIES = frozenset({'wave-report'})
-READERS = FAMILIES | PARENT_FAMILIES | REPORT_FAMILIES
+SOURCE_REPORT_FAMILIES = frozenset({'source-completion'})
+READERS = FAMILIES | PARENT_FAMILIES | REPORT_FAMILIES | SOURCE_REPORT_FAMILIES
 PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts", "operations", "observability"}), "audit": frozenset({"deep-audits"}),
                      "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations", "observability"}),
                      "security": frozenset({"console-security"}), 'cost': frozenset(), 'report': frozenset()}
@@ -38,6 +39,7 @@ PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alert
 def valid_scope(family, identity):
     if family not in READERS or type(identity) is not int or identity < 0:
         return False
+    if family in SOURCE_REPORT_FAMILIES: return 0<identity<2**63
     if family in REPORT_FAMILIES:
         return identity < 2**63  # zero selects inherited global policy, not DTO #0
     if family in {"operational-alerts", "observability", "console-security"}:
@@ -393,6 +395,9 @@ def read(session, family, identity=0):
     from fastapi import HTTPException
     if current(session) is not None or session.info.get("console_projection_validation"):
         return None
+    if family in SOURCE_REPORT_FAMILIES:
+        from app import console_source_completion_publication as publication
+        return publication.read(session,identity)
     if family in REPORT_FAMILIES:
         from app import console_wave_report_publication as publication
         return publication.read(session, identity)
@@ -709,6 +714,11 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False,
     models.generation_context.require_active()
     if not valid_scope(family, identity):
         raise ValueError("Invalid panel scope")
+    if family in SOURCE_REPORT_FAMILIES:
+        if max_report_bytes is not None or report_budget_seconds is not None:
+            raise ValueError('Source completion reference resource admission is not registered yet')
+        from app import console_source_completion_publication as publication
+        return publication.configure_reader(engine,identity,promote=promote,demote=demote)
     if family in REPORT_FAMILIES:
         from app import console_wave_report_gate as gate
         options = {}

@@ -61,8 +61,9 @@
     // executive report. An inline offer must not become a background estimate.
     for (const change of changes) if (['wave-cost', 'source-cost'].includes(change.family)) window.RaijinCostModal?.publication(change);
     for (const change of changes) if (change.family === 'wave-report') window.RaijinWaveReportPublication?.publication(change);
+    for (const change of changes) if (change.family === 'source-completion') window.RaijinSourceCompletionPublication?.publication(change);
     for (const change of changes) recordMode(change.family,
-      ['waves','source-summary','source-report'].includes(change.family) ? change.source_id
+      ['waves','source-summary','source-report','source-completion'].includes(change.family) ? change.source_id
         : projectFamilies.has(change.family) ? change.migration_project_id : null, true);
     const requested = new Set(changes.flatMap(change => actions(change, context)));
     for (const action of requested) {

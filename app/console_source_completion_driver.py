@@ -416,6 +416,8 @@ def _advance(connection,current,job,limit):
         if parent['state'] == 'DONE':
             complete_document=document.result(connection,current,generation)
             watch.finished(connection,current,job['source_id'],generation,available=complete_document['statistics']['available'])
+            from app import console_source_completion_publication as publication
+            publication.publish(connection,current,complete_document)
             queued=job['request_version'] != job['started_version']
             if (job['last_generation'] and job['last_generation'] != generation
                     and not watch.protects_last(connection,current,job['source_id'],job['last_generation'])):

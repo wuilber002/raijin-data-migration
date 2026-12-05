@@ -214,6 +214,17 @@ completo da inscrição. Ainda faltam publicação/frescor/comparação HTTP, UX
 clone de intenção no rebuild, séries ativas, retenção canônica e os demais
 consumidores/ensaios de toda a ferramenta. O plano não está concluído.
 
+O Root também já publica um pai assinado da conclusão, com estatística e gráfico
+histórico180 do mesmo ponto. O adaptador HTTP verifica um único corpo limitado,
+sem recompor contexto/série ou consultar inventário. Textos completos têm páginas
+canônicas de8KiB, com autorização HMAC pequena, vinculada a source/ponto e com
+expiração limitada pela carência real; fragmentos só leem cabeçalhos pequenos e
+sua página. Modal mostra frescor, preserva a versão aberta diante de notificações
+e cancela respostas de seleção antiga. **A promoção dessa família ainda é
+recusada**, até a comparação independente estar integrada; testes HTTP usam
+flags isoladas locais, não autorização para ativação por SQL. A série ativa
+geral24–360 e o clone de intenção/publicação no rebuild continuam pendentes.
+
 ## Manutenção persistente e atualização segura (protocolo 1)
 
 O [plano concluído de manutenção e atualização segura](../operacional/plan/ok/plan-ok-maintenance-mode-and-safe-updates.md)

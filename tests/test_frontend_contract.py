@@ -1262,10 +1262,10 @@ def test_wave_secondary_actions_are_grouped_in_an_icon_menu():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert '<th class="wave-actions-heading" aria-label="Ações"></th>' in page
     assert "const visible=[pause,resume,reprocess].filter(Boolean)" in page
-    assert "menuItems=[cost,report,manifest,audit,remove,queue].filter(Boolean)" in page
+    assert "menuItems=[cost,report,copyRetry,manifest,audit,remove,queue].filter(Boolean)" in page
     assert "details.className='wave-more'" in page
     assert "trigger.setAttribute('aria-label','Mais ações da wave')" in page
-    assert "item.title=`${name} — ${item.disabled?item.dataset.waveDisabledReason:descriptions.get(item)}`" in page
+    assert "item.title=`${name} — ${item.disabled?item.dataset.waveDisabledReason:item===copyRetry?'Selecionar e desbloquear somente cópias com falha, sem novo restore.':descriptions.get(item)}`" in page
 
 
 def test_restore_queue_state_help_lists_all_operational_states_with_colored_tags():

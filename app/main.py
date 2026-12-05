@@ -13924,7 +13924,9 @@ def _calculate_source_summary(source_id: int, session: Session) -> dict:
 
 @app.get("/api/sources/{source_id}/completion-statistics")
 def source_completion_report(source_id: int, session: Session = Depends(get_session)) -> dict:
-    """Calculate the expensive final report only when the operator requests it."""
+    """A promoted reader serves only its signed persisted parent, never fallback."""
+    persisted=console_read_panels.read(session,'source-completion',source_id)
+    if persisted is not None: return persisted
     source = source_or_404(session, source_id)
     current = ObjectRecord.is_current_revision.is_(True)
     count = session.scalar(select(func.count(ObjectRecord.id)).where(
@@ -13946,6 +13948,22 @@ def source_completion_report(source_id: int, session: Session = Depends(get_sess
         verified == count or (transferred == count and accepted == count)
     ))
     return source_completion_statistics(session, source, completed=completed)
+
+
+@app.get('/api/sources/{source_id}/completion-statistics/text')
+def source_completion_text_part(source_id: int,
+    token: str = Query(min_length=1,max_length=8192),
+    part: int = Query(default=0,ge=0),session: Session = Depends(get_session)) -> dict:
+    from app import console_source_completion_publication as publication
+    connection=session.connection()
+    try:
+        if not inspect(connection).has_table(console_read_models.control.name):
+            raise console_read_models.ProjectionUnavailable('Conclusão persistida não promovida.')
+        return publication.text_part(connection,console_read_models.state(connection),source_id,token,part)
+    except LookupError as error: raise HTTPException(status_code=404,detail='Source not found') from error
+    except publication.TextPageChanged as error: raise HTTPException(status_code=409,detail=str(error)) from error
+    except console_read_models.ProjectionUnavailable as error:
+        raise HTTPException(status_code=503,detail=str(error),headers={'Retry-After':'5'}) from error
 
 
 @app.get("/api/sources/{source_id}/throughput-samples")

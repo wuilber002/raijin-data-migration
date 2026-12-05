@@ -6197,3 +6197,95 @@ históricos ou relaxar o guard de futuro. Regressão integral nova está ativa
 allowlist de teste; esse caso foi corrigido e passou isoladamente1/2,50s
 (`source-watch-gc-allowlist-final.xml`). Não apresentar esse recorte como verde
 integral da execução ainda em andamento. Artefatos em `.worktrees/test-env/`.
+
+### Pai HTTP assinado da conclusão e série final do mesmo ponto
+
+`console_source_completion_publication` recebe o resultado privado já validado
+pelo Root e publica um envelope em `console_read_snapshots`, scope
+`ui/source-completion`. Não acrescenta DDL ou migração à revisão79. Estatística,
+curva e série final180 vêm do mesmo contexto selado. O MAC vincula o corpo
+inteiro (incluindo série), tenant/geração Root/source/ponto, revisão local de
+insumos, versão de publicação, datas, checksum do documento e política de
+assinatura. A chave persistente existente é reutilizada com purposes distintos
+dos de wave, cursor e texto; nunca é emitida na API.
+
+Família dedicada `source-completion`, fora do builder genérico. A rota
+`GET /api/sources/{id}/completion-statistics` permanece legada com flag OFF.
+Com flag promovida só lê1 corpo limitado (~2MiB derivados do contrato) e
+metadados por PK; não chama `document.result`, produtor, serializer original,
+inventário, série ou normalizador. Verifica MAC e cercas de leitura para não
+misturar pai/chave/source alterados. Falta/corrupção é503/Retry-After, nunca
+fallback pesado. Headers de proveniência existentes são preenchidos; root
+heartbeat/lag e revisão local/broadcast determinam frescor, não uma comparação
+ingênua com toda versão global posterior.
+
+**A promoção ainda é recusada**. O comparador independente paginado de source e
+seu fence local estão pendentes. A família está registrada para a integração,
+mas `validate-panel`/`promote-panel` não a habilitam; somente rollback/demote
+está disponível. Flags True em testes são isoladas e não constituem autorização
+nem runbook de ativação por SQL. Não marcar esse checkpoint como F4/F5 completo.
+
+Textos continuam integrais, sem colocar strings potencialmente gigantes no
+JSON principal. Cada referência da curva recebe autorização pequena HMAC para
+`GET /api/sources/{id}/completion-statistics/text?token=...&part=N`.
+VIEWER e sessão normal são exigidos; token não autentica usuário. Vincula
+source/ponto/referência exatos, política de assinatura e expiração de até15min,
+menor que a carência de retenção. Se já existir aposentadoria do ponto, limita
+também a renovação ao seu `not_before`; prazo passado/futuro incompatível não
+emite autorização. Cada chamada lê somente cabeçalho privado pequeno, descriptor
+canônico e a parte8KiB, sem corpo do relatório/curva/insumos originais. Tokens
+antigos não são redirecionados para outro ponto; mudança/expiração dá409 e
+ausência/incompatibilidade dá503. NULL/vazio, Unicode e caudas são preservados.
+TTL não é política de GC global dos canônicos, que continua pendente.
+
+O modal agora informa a consulta e as datas da publicação em vez de afirmar
+“Calculando”. Aviso é estático no fluxo, com stale explícito e datas locais
+(ISO original no title). Respostas atrasadas são descartadas/abortadas ao
+trocar source/projeto, fechar por botão ou Escape, ou iniciar outra leitura.
+SSE apenas oferece refresh; nunca recalcula/recarrega a versão aberta. Refresh
+manual preserva detalhes abertos e conserva o corpo anterior se falhar. Textos
+são navegáveis por partes sob clique, inseridas com textContent, não HTML.
+
+O gráfico final promovido usa `throughput` já recebido no pai, sem outra API,
+inventário ou referência temporal. Medições independentes permitem abrir o
+gráfico mesmo sem samples positivos de dispatch. Legado continua com seu caminho
+anterior quando a família está OFF. **Isso não conclui a série ativa geral e o
+contrato24–360 de `/throughput-samples`**, que continuam no escopo pendente.
+
+Evidências (não somar conjuntos sobrepostos):
+
+- Publicação inicial34 aprovados/16,58s (`source-publication-first.xml`).
+- Root inicial4 aprovados/4 desmarcados/328,56s (`source-publication-root-first.xml`);
+  Root com série congelada4 aprovados/4 desmarcados/316,56s
+  (`source-publication-frozen-series-root-final.xml`).
+- HTTP inicialmente38 aprovados/2 falhas/26,70s
+  (`source-publication-frozen-series-and-http.xml`), por SQLite não compartilhado
+  entre threads e nome incorreto de helper de RBAC no teste. Complemento
+  corrigido2 aprovados/38 desmarcados/4,78s (`source-publication-http-diagnostic.xml`).
+- Fonte/gráfico/textos comparados com todos os campos nativos no Root real:
+  **2 aprovados/157,83s**, `source-publication-native-all-fields-root-corrected.xml`.
+  A primeira coleta teve2 falhas/96,26s porque chamada direta de teste precisava
+  passar buckets=180, não o default FastAPI Query. Isso é prova de contrato local,
+  não substituição do comparador administrativo independente ainda pendente.
+- Chromium inicial interrompido1 aprovado/83,22s por espera circular da resposta
+  simulada no teste; corrigido sem mudar produto. Coleta corrigida6 aprovados/
+  6,35s (`source-publication-browser-corrected.xml`), final com regressão de wave
+  **14 aprovados/13,04s**, `source-publication-final-browser-regression.xml`.
+  Screenshot mobile inspecionado sem sobreposição; datas depois localizadas.
+- Contrato/HTTP/fronteiras criptográficas e frontend atual:
+  **254 aprovados/30,17s**, `source-publication-current-contract-frontend.xml`.
+  Rodadas anteriores253/1 falha/24,29s e253/1falha/22,66s encontraram expectativas
+  antigas do menu/tooltip (copyRetry já existia no HEAD anterior). Teste corrigido
+  para o produto existente, sem remover ação ou modificar comportamento do menu.
+
+Regressão histórica de schema79/GC31 anterior terminou240 aprovados/3 falhas/
+1235,69s (`source-watch-schema79-gc31-full.xml`): fixture antiga de allowlist e
+duas variantes do simulador de traduções não chamavam v30→v31. Complemento
+**3 aprovados/161 desmarcados/11,38s**, `source-watch-gc31-validation-tail-final.xml`.
+Não chamar aquela rodada de verde integral por essa correção isolada. Todos os
+artefatos estão em `.worktrees/test-env/`; nenhuma flag/VM/cloud/main foi ativada.
+
+Próxima integração obrigatória: referência original independente/paginada,
+fence local de mudanças e promoção real; clone de intenção/publicação ao
+reconstruir geração, escala/interferência e os demais consumidores. Ainda não
+há aceite F5 ou autorização de atualização. CSV/PAR continua não iniciado.

@@ -1251,9 +1251,9 @@ def _notify_publication(connection, scope, identity, version):
         "source-report": ["sources"], "executive": ["sources"], "deep-audits": ["queue"],
         "active-operations": ["operations"], "transfer-queue": ["queue"],
         "operational-alerts": ["operations"], "operations": ["operations"], 'wave-cost': ['cost'],
-        'source-cost': ['cost'], 'project-cost': ['cost'], 'wave-report': ['waves']}.get(family, ["operations"])
+        'source-cost': ['cost'], 'project-cost': ['cost'], 'wave-report': ['waves'], 'source-completion':['sources']}.get(family, ["operations"])
     wave_id = identity if family in {'wave-cost', 'wave-report'} else None
-    source_id = identity if family in {"source-summary", "source-report", "waves", 'source-cost'} else None
+    source_id = identity if family in {"source-summary", "source-report", "waves", 'source-cost','source-completion'} else None
     if wave_id:
         source_id = connection.execute(text('SELECT source_id FROM waves WHERE id=:id'), {'id': wave_id}).scalar_one_or_none()
     project_id = identity if family in {"project-summary", "executive", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations", 'project-cost'} and identity else None
@@ -1262,7 +1262,7 @@ def _notify_publication(connection, scope, identity, version):
         project_id = connection.execute(text("SELECT migration_project_id FROM sources WHERE id=:id"),
                                         {"id": source_id}).scalar_one_or_none()
     provenance = {}
-    if family == 'wave-report':
+    if family in {'wave-report','source-completion'}:
         provenance['generation'] = state(connection)['generation']
     if family in {'source-cost', 'project-cost'}:
         current = state(connection)

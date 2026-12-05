@@ -5114,3 +5114,82 @@ Evidências terminais, sem somar coletas sobrepostas:
   executa4 contagens de inventário e cálculo final; gráfico ainda lê histórico.
   Remover “Calculando” no modal, exibir frescor e cancelar respostas de seleção
   antiga. Não substituir essa integração por outro checkpoint só de compatibilidade.
+
+### Continuação F4 — pai assinado, HTTP e UX da conclusão de source
+
+- `console_source_completion_publication`: o Root confirma pai assinado junto
+  dos ponteiros e da retenção. Estatística, curva e série histórica180 são do
+  mesmo ponto selado. Usa `console_read_snapshots` existente, sem nova tabela,
+  migração ou backfill. Não lê o corpo anterior para comparar; protocolo/
+  namespace/versão futura preservados. Nenhum GET publica ou prepara artefatos.
+- Família dedicada `source-completion` fora do serializer genérico. GET promovido
+  lê1 corpo limitado e metadados por PK, verifica MAC/ponto/frescor e cerca a
+  leitura contra troca de pai/chave/source. Ausência/corrupção é503, sem fallback
+  pesado; flag desligada conserva o legado. Registra headers de proveniência.
+  **Comparação independente/promoção ainda pendentes**: CLI recusa validar/
+  promover, só rollback disponível. Não fornecer SQL de ativação. Flags dos
+  testes são locais/isoladas e não constituem gate de produção.
+- Partes de texto: token assinado de no máximo15min, source/ponto/referência
+  exatos, mesma sessão/papel VIEWER; não confere autenticação. Expiração também
+  é limitada por eventual intenção de retenção já existente; nunca renova após
+  seu prazo. Cabeçalho privado pequeno e fragmento canônico8KiB, sem reler o
+  documento/curva/insumos originais. Preserva Unicode, NULL/vazio e caudas, com
+  falha explícita para token/ponto/política alterados. Nenhum acesso direto por
+  artifact_id. A retenção global dos canônicos continua separada e pendente.
+- Modal usa consulta datada em vez de “Calculando”, aviso estático no fluxo,
+  stale explícito, refresh manual preservando detalhes/versão aberta se falhar,
+  cancelamento de relatório/gráfico/partes ao fechar/trocar source/projeto e
+  descarte de resposta atrasada mesmo se o servidor ignorar abort. SSE só
+  oferece atualização; não dispara outra consulta de relatório nem recarrega
+  seletores. Textos são navegáveis em partes, carregadas só por clique.
+- Gráfico do relatório promovido usa a série congelada já recebida no pai,
+  inclusive quando há medições mas nenhum sample de dispatch. Não consulta o
+  endpoint legado nem mistura taxas/configuração posteriores com a estatística
+  aberta. Isso **não encerra** a série ativa geral24–360 de toda a ferramenta.
+- Regressão histórica anterior terminou240 aprovados/3 falhas/1235,69s,
+  `.worktrees/test-env/source-watch-schema79-gc31-full.xml`: allowlist de fixture
+  antiga (já corrigida) e duas variantes do teste que simulava tradução v1–v30
+  mas não chamava a nova tradução v30→v31. Corrigida somente a fixture;
+  complemento3 aprovados/161 desmarcados/11,38s,
+  `.worktrees/test-env/source-watch-gc31-validation-tail-final.xml`. Não chamar
+  a rodada anterior de verde integral nem somar sobreposições.
+- Publicação inicial34 aprovados/16,58s (`source-publication-first.xml`), Root
+  inicial4 aprovados/4 desmarcados/328,56s (`source-publication-root-first.xml`),
+  ambos anteriores à inclusão do gráfico. Root com gráfico4 aprovados/
+  4 desmarcados/316,56s (`source-publication-frozen-series-root-final.xml`).
+- HTTP/textos/retenção inicial38 aprovados/2 falhas/26,70s
+  (`source-publication-frozen-series-and-http.xml`): fixture SQLite precisava
+  StaticPool/check_same_thread=False e o teste usava nome errado da política
+  RBAC. Correções isoladas2 aprovados/38 desmarcados/4,78s
+  (`source-publication-http-diagnostic.xml`), sem relaxar autorização.
+- Navegador inicial interrompido deliberadamente1 aprovado/83,22s
+  (`source-publication-browser-first.xml`): teste aguardava a própria Promise
+  simulada antes de poder resolvê-la. Corrigido teste com chamada não aguardada;
+  Chromium6 aprovados/6,35s (`source-publication-browser-corrected.xml`) e
+  complemento com modal/notificações existentes de wave14 aprovados/13,04s
+  (`source-publication-final-browser-regression.xml`). Screenshot mobile
+  inspecionado: aviso está no fluxo, sem sobrepor controles/conteúdo.
+- Contrato+frontend253 aprovados/1 falha/24,29s
+  (`source-publication-final-contract-frontend.xml`): expectativa preexistente
+  do menu não incluía copyRetry, já presente no HEAD anterior. Atualizada a
+  asserção sem alterar/remover ações. Segunda coleta253/1falha/22,66s
+  (`source-publication-final-contract-frontend-corrected.xml`) apontou também
+  tooltip antigo; atualizado para o texto efetivo anterior, sem mudar produto.
+- Comparação de todos os campos/gráfico/textos no Root inicial2 falhas/96,26s
+  (`source-publication-native-all-fields-root.xml`): chamada direta do teste
+  precisava passar buckets=180 em vez do default FastAPI Query. Corrigida:
+  **2 aprovados/157,83s**, `source-publication-native-all-fields-root-corrected.xml`.
+  É prova local de contrato; **não substitui** o comparador administrativo paginado
+  independente que habilitará a promoção. Artefatos em `.worktrees/test-env/`.
+- Próximo: comparador independente/paginado de source e fence local de mudanças,
+  integração ao gate real de validação/promoção, clone de intenção/publicação
+  no rebuild e ensaios de escala/concorrência. Não aceitar essa etapa parcial
+  como F4/F5 completos. Permanecem séries ativas24–360, previsões/custos e
+  consumidores restantes, artefatos/exportações grandes e retenção canônica.
+  Automação executiva e operação cloud/VM/main continuam não iniciadas.
+- Terminal atual do contrato+HTTP+frontend: **254 aprovados/30,17s**,
+  `.worktrees/test-env/source-publication-current-contract-frontend.xml`.
+  Mantidas todas as ações/tooltips preexistentes e guards de não promoção.
+  Nenhuma execução pendente deve ser reiniciada a partir dos nomes históricos
+  acima: resultados iniciais/finais já estão terminais. Gate independente,
+  escala geral/rebuild e F5 continuam abertos.

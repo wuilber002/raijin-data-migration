@@ -1806,6 +1806,7 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
     const schedule=change=>{
       if(change.kind==='RESYNC')window.RaijinCostModal?.publication(change);
       if(change.kind==='RESYNC')window.RaijinWaveReportPublication?.publication(change);
+      if(change.kind==='RESYNC')window.RaijinSourceCompletionPublication?.publication(change);
       if(change.kind==='CONSOLE_PROJECTION_PUBLISHED'){
         const key=JSON.stringify([change.family,change.source_id,change.wave_id,change.migration_project_id]);
         const previous=pending.publications.get(key);
@@ -2294,8 +2295,9 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
   .queue-lane-details .lane-dispatches .queue-table-wrap{max-height:none;overflow-x:auto;overflow-y:visible}
 </style>
 <div id="source-completion-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="source-completion-title"><div class="modal-panel source-completion-panel"><div class="modal-header source-completion-header"><h2 id="source-completion-title">Resultado da migração</h2><button class="secondary modal-close" type="button" onclick="closeSourceCompletionModal()">Fechar</button></div><div id="source-completion-content" class="source-completion-content hint">Carregando resumo…</div></div></div>
+<script src="/static/source-completion-publication.js"></script>
 <script>
-  function closeSourceCompletionModal(){closeModal('#source-completion-modal')}
+  function closeSourceCompletionModal(){window.RaijinSourceCompletionPublication?.cancel();closeModal('#source-completion-modal')}
   function completionDuration(seconds){return seconds===null||seconds===undefined?'—':duration(Math.abs(Number(seconds)))}
   function completionDifference(seconds){if(seconds===null||seconds===undefined)return '—';const n=Number(seconds);return `${n===0?'igual ao previsto':`${n<0?'−':'+'}${completionDuration(n)}`}`}
   function completionHelp(text){return `<span class="help source-completion-help" tabindex="0" aria-label="Mais informações" data-help="${escape(text)}">i</span>`}
@@ -2325,20 +2327,23 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
     // without `#`, so resolve it explicitly; otherwise querySelector looks
     // for a custom element and silently returns null.
     const target=$(`#${targetId}`);if(!target)return;
+    const context=RaijinSourceCompletionPublication.context(sourceId);if(!context)return;
     target.innerHTML='<p class="hint">Carregando throughput e Raijus ativos…</p>';
-    try{const data=await api(`/api/sources/${sourceId}/throughput-samples`);if(!(data.points||[]).length){target.innerHTML='<button id="source-throughput-chart-action" type="button" class="secondary throughput-chart-action" disabled title="Não há amostras persistidas de taxa para esta source.">Carregar gráfico de taxa de transferência</button>';return}renderSourceThroughputChart(target,data)}catch(error){target.innerHTML=`<p class="error">${escape(error.message)}</p>`}
+    try{const data=RaijinSourceCompletionPublication.throughput(sourceId)||await api(`/api/sources/${sourceId}/throughput-samples`,{signal:context.controller.signal});if(!RaijinSourceCompletionPublication.current(context)||!target.isConnected||target!==$(`#${targetId}`))return;if(!(data.points||[]).length){target.innerHTML='<button id="source-throughput-chart-action" type="button" class="secondary throughput-chart-action" disabled title="Não há amostras persistidas de taxa para esta source.">Carregar gráfico de taxa de transferência</button>';return}renderSourceThroughputChart(target,data)}catch(error){if(RaijinSourceCompletionPublication.current(context)&&target.isConnected&&error.name!=='AbortError')target.innerHTML=`<p class="error">${escape(error.message)}</p>`}
   }
-  async function showSourceCompletion(){
+  async function showSourceCompletion({background=false}={}){
     if(!selectedSource)return say('Selecione uma origem.',true);
-    const source=sources.find(item=>String(item.id)===String(selectedSource));
+    const sourceId=String(selectedSource),context=RaijinSourceCompletionPublication.begin(sourceId,{preserve:background});
+    const source=sources.find(item=>String(item.id)===sourceId);
     $('#source-completion-title').textContent=`Resultado da migração — ${source?.name||'source'}`;
-    $('#source-completion-content').innerHTML='<div class="source-completion-loading" role="status" aria-live="polite"><span class="source-completion-spinner" aria-hidden="true"></span><strong>Calculando o resultado final…</strong><small>Consolidando as janelas de restore, transferências e ociosidade.</small></div>';
+    if(!background)$('#source-completion-content').innerHTML='<div class="source-completion-loading" role="status" aria-live="polite"><span class="source-completion-spinner" aria-hidden="true"></span><strong>Consultando o resultado disponível…</strong><small>Carregando o relatório e sua referência temporal.</small></div>';
     openModal('#source-completion-modal');
     try{
-      const report=await api(`/api/sources/${selectedSource}/completion-statistics`);
+      const report=await api(`/api/sources/${sourceId}/completion-statistics`,{signal:context.controller.signal});
+      if(!RaijinSourceCompletionPublication.current(context))return false;
       if(!report.available){
         $('#source-completion-content').innerHTML=`<p class="hint">${escape(report.reason||'O relatório será disponibilizado quando a source for concluída.')}</p><p class="hint">As estatísticas finais usam janelas persistidas de restore e transferência; elas só ficam disponíveis após a conclusão e a verificação de integridade.</p>`;
-        return;
+        RaijinSourceCompletionPublication.attach(report,context);return report;
       }
       const restore=report.restore||{},transfer=report.transfer||{},idle=report.idle||{},evidence=report.evidence||{},closure=report.closure||{},telemetry=report.telemetry||{},differences=closure.destination_differences||{},overhead=transfer.overhead||{},throughput=transfer.observed_link_mbps||{};
       const varianceClass=value=>Number(value)>0?'warning':Number(value)<0?'ok':'hint';
@@ -2370,7 +2375,9 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
         <p class="hint source-completion-footnote">Previsão de transferência registrada em ${report.estimate_created_at?new Date(report.estimate_created_at).toLocaleString(raijinLocale()):'início não registrado (estimativa recuperada da capacidade configurada)'} · link configurado: ${fmt(report.configured_link_mbps)} Mbps.</p>
         <p class="hint source-completion-footnote"><b>Base de cálculo:</b> ${fmt(evidence.restore_windows)} período(s) consolidados de restore e ${fmt(evidence.transfer_windows)} período(s) consolidados da lane nas ${fmt(evidence.waves)} wave(s) da source. Waves restaurando ao mesmo tempo contam como um único período; Raijus transferindo em paralelo também contam como um único período.</p>`;
       $('#source-completion-content .source-completion-details')?.classList.add('source-throughput-details');
-    }catch(error){$('#source-completion-content').innerHTML=`<p class="error">${escape(error.message)}</p>`}
+      const chartAction=$('#source-throughput-chart-action');if(chartAction&&(report.throughput?.points||[]).length){chartAction.disabled=false;chartAction.removeAttribute('title')}
+      RaijinSourceCompletionPublication.attach(report,context);return report;
+    }catch(error){if(!RaijinSourceCompletionPublication.current(context)||error.name==='AbortError')return false;if(background)RaijinSourceCompletionPublication.failed(context,error);else $('#source-completion-content').innerHTML=`<p class="error">${escape(error.message)}</p>`;return false}
   }
   (()=>{
     let sourceCompletionAvailable=false;
