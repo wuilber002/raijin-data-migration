@@ -46,6 +46,27 @@ Branch: `feature/wave-configurations`, baseada em `main` (`baac7a9`), independen
 - [x] Teste real de navegador, desktop/mobile e respostas atrasadas.
 - [x] Revisão final na branch isolada.
 
+## Ajuste de UX solicitado — ações da source
+
+- [x] Ações no canto superior direito do resumo: ícones de objetos, custo
+  (quando habilitado), parar/retomar transferências e auditoria profunda.
+- [x] “Resultado final” na segunda linha e “Configurar onda” na terceira,
+  alinhados à esquerda. Removido o card separado de configurações.
+- [x] Preservar confirmações, estados de drenagem, nomes acessíveis e tooltips;
+  ordem de tabulação acompanha a ordem visual.
+- [x] Preservar um único botão de configuração em atualizações do resumo e
+  trocas de source, sem duplicação ou perda do acesso ao modal.
+- [x] Chromium real: layout em 1470, 1280, 390 e 320 px; ações, alternância
+  de drenagem, custo opcional, recarga e acesso ao modal. **2 testes aprovados**
+  em `/tmp/source-actions-browser.xml`.
+- [x] Contratos de interface: **206 aprovados** em
+  `/tmp/source-actions-contracts.xml`.
+- [x] Regressão conjunta de interface, ciclo de vida SQLite/PostgreSQL e HTTP:
+  **260 aprovados** em `/tmp/source-actions-regression-host.xml`. Junto aos
+  dois testes de navegador, são **262 testes distintos aprovados** neste ajuste.
+
+Sem mudança na lógica de pipelines, banco de dados ou publicação em main.
+
 ## Evidências de validação local
 
 - Regressão de API, contratos, migrações e HTTP: **536 aprovados**;

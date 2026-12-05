@@ -12,13 +12,14 @@ pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-
 def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
     playwright=pytest.importorskip('playwright.sync_api')
     shell=Path('app/static/index.html').read_text()
-    start=shell.index('  <section id="wave-configuration-entry"')
+    start=shell.index('  <div id="wave-configuration-entry"')
     markup=shell[start:shell.index('  <section class="card"><div class="row"><h2>Ondas</h2>',start)]
     with playwright.sync_playwright() as p:
         browser=p.chromium.launch(headless=True)
         page=browser.new_page(viewport=dict(width=1280,height=900))
         errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
         prerequisites=''.join(f'<button id="{key}"></button>' for key in ('source-validate-destination','source-edit-action','source-discovery-action','waves-queue-all'))
+        prerequisites+='<div id="source-summary"><div id="source-summary-actions" class="source-summary-actions"></div></div>'
         page.set_content(f'<html><head><style>{production_styles(shell)}</style></head><body>{markup}{prerequisites}</body></html>')
         page.evaluate('''() => {
           window.selectedSource=34;window.sources=[{id:34,name:'varstation-static',pipeline_wave_creation_locked:true}];
@@ -100,4 +101,107 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
         assert not page.locator('#wave-configurations-modal').is_visible()
         assert not errors,errors
         print('browser_screenshots='+str(tmp_path))
+        browser.close()
+
+
+def test_source_actions_match_reference_layout_and_survive_refresh(tmp_path):
+    """Exercise production summary, action creators and ordering in Chromium."""
+    playwright=pytest.importorskip('playwright.sync_api')
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  <div id="wave-configuration-entry"')
+    modal=shell[start:shell.index('  <section class="card"><div class="row"><h2>Ondas</h2>',start)]
+    def line(prefix):
+        offset=shell.index(prefix)
+        return shell[offset:shell.index('\n',offset)]
+    arrival_start=shell.rfind('  (()=>{',0,shell.index('    let sourceCompletionAvailable=false;'))
+    arrival=shell[arrival_start:shell.index('\n  })();',arrival_start)+len('\n  })();')]
+    drain_start=shell.index('  // Continuous-transfer admission controls')
+    drain=shell[drain_start:shell.index('</script>',drain_start)]
+    with playwright.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True)
+        page=browser.new_page(viewport=dict(width=1470,height=950))
+        errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
+        page.set_content(f'''<html><head><style>{production_styles(shell)}</style></head><body>
+          <main class="view active"><section class="card"><h2>Fontes e inventário</h2>
+          <div id="source-context-tags"></div><div id="source-summary"></div><div id="source-exports"></div>
+          </section><section class="card"><h2>Ondas</h2></section></main>{modal}</body></html>''')
+        page.evaluate('''() => {
+          window.$=selector=>document.querySelector(selector);
+          window.selectedSource=34;window.sources=[{id:34,name:'varstation-static',s3_bucket:'varstation-static',
+            destination_bucket:'varstation-static',aws_region:'us-east-1',aws_connection_label:'Varstation'}];
+          window.costEstimationEnabled=true;window.raijinConsoleRole='OPERATOR';window.calls=[];
+          window.fmt=value=>Number(value).toLocaleString('pt-BR');window.bytes=()=> '1,27 PB';
+          window.escape=String;window.raijinLocale=()=> 'pt-BR';window.duration=String;
+          window.discoveryModeLabel=String;window.sourceTransferModeTag=()=>'';window.sourcePrefixList=()=>[];
+          window.resetSourceMessages=window.addSourceMessage=window.syncSourceDependentControls=()=>{};
+          window.selectSource=async()=>{};
+          window.openDiscoveredObjectsModal=()=>calls.push('objects');
+          window.showSourceCost=()=>calls.push('cost');window.loadSourceCostTooltip=()=>calls.push('cost-tooltip');
+          window.startSourceDeepAudit=()=>calls.push('audit');window.showSourceCompletion=()=>calls.push('result');
+          window.openModal=id=>$(id).classList.remove('hidden');window.closeModal=id=>$(id).classList.add('hidden');
+          window.say=()=>{};window.ask=async()=>false;
+          window.loadHealth=window.loadTasks=window.loadEvents=async()=>{};window.renderTransferQueue=()=>{};
+          window.api=async(path)=>{calls.push(path);if(path.includes('/summary'))return {objects:7654322,bytes:1,object_states:{},
+            discovery:{status:'DISCOVERED',completed_at:'2026-11-26T15:35:47Z'},pipeline:{status:'IN_PROGRESS'}};
+            return {items:[],next_before_id:null}};
+        }''')
+        page.add_script_tag(content='\n'.join(line(prefix) for prefix in (
+          'async function loadSummary(){','const loadSummaryWithObjectsIcon=',
+          'function addSourceCostButton(){','function addSourceDeepAuditButton(){')))
+        page.add_script_tag(content=arrival+drain)
+        page.add_script_tag(content="new MutationObserver(()=>{addSourceCostButton();addSourceDeepAuditButton()}).observe($('#source-summary'),{childList:true,subtree:true});")
+        page.add_script_tag(content=Path('app/static/wave-configurations.js').read_text())
+        page.evaluate('async()=>{await loadSummary();window.originalLaunch=document.querySelector("#wave-configure-open");}')
+        assert not errors,errors
+        selectors=['.source-objects-action','.source-cost-action','.source-transfer-drain-action',
+                   '.source-deep-audit-action','#source-completion-action','#wave-configure-open']
+        def check_layout(width):
+            page.set_viewport_size(dict(width=width,height=950))
+            buttons=[page.locator(selector).bounding_box() for selector in selectors]
+            assert all(buttons)
+            for index,box in enumerate(buttons[:4]):
+                assert abs(box['y']-buttons[0]['y'])<=1
+                assert box['width']==48 and box['height']==40
+                if index:assert box['x']>=buttons[index-1]['x']+48+7
+            for index in (4,5):
+                assert buttons[index]['y']>=buttons[index-1]['y']+buttons[index-1]['height']+7
+                assert abs(buttons[index]['x']-buttons[0]['x'])<=1
+            assert buttons[3]['x']+48<=width
+            assert page.locator('#source-summary-actions').evaluate('node=>[...node.children].map(node=>node.id||node.classList[1])')==[
+                'source-objects-action','source-cost-action','source-transfer-drain-action',
+                'source-deep-audit-action','source-completion-action','wave-configure-open']
+            if width>760:
+                assert abs(buttons[0]['y']-page.locator('.source-summary-inventory-details').bounding_box()['y'])<=1
+            else:
+                details=page.locator('.source-summary-inventory-details').bounding_box()
+                assert buttons[0]['y']>=details['y']+details['height']
+            page.screenshot(path=str(tmp_path/f'source-actions-{width}.png'))
+        for width in (1470,1280,390,320):check_layout(width)
+        for selector,name in zip(selectors[:4],('Objetos da source','Custo estimado desta source','■ Parar e drenar transfers','Auditoria profunda da source')):
+            button=page.locator(selector)
+            assert button.get_attribute('aria-label')==name
+            assert button.get_attribute('title')
+            assert len(button.inner_text())<=3
+            assert button.locator('[aria-hidden=true]').count()==1
+        assert not page.evaluate("calls.includes('cost-tooltip')")
+        page.locator(selectors[0]).click();page.locator(selectors[1]).click();page.locator(selectors[3]).click()
+        assert all(page.evaluate('(name)=>calls.includes(name)',name) for name in ('objects','cost','audit'))
+        page.evaluate('renderTransferQueue({transfer_controls:{global:{state:"RUNNING"},sources:{34:{state:"DRAINED",blocked_by_global:true}}}})')
+        assert page.locator(selectors[2]).get_attribute('aria-label')=='▶ Retomar transferências globais'
+        assert page.locator(selectors[2]).inner_text()=='▶'
+        # Cost feature is still optional; its absence must not reorder the others.
+        page.evaluate('costEstimationEnabled=false;addSourceCostButton()')
+        assert page.locator(selectors[1]).count()==0
+        for _ in range(3):page.evaluate('async()=>{await loadSummary()}')
+        assert page.locator('#wave-configure-open').count()==1
+        assert page.evaluate('originalLaunch===document.querySelector("#wave-configure-open")')
+        page.evaluate('''()=>{selectedSource='';document.dispatchEvent(new CustomEvent('raijin:source-changed'));
+          document.querySelector('#source-summary').textContent='Selecione uma origem.';syncSourceDependentControls();}''')
+        assert not page.locator('#wave-configure-open').is_visible()
+        page.evaluate('async()=>{selectedSource=34;costEstimationEnabled=true;await loadSummary()}')
+        check_layout(1470)
+        page.get_by_role('button',name='Configurar onda',exact=True).click()
+        assert page.locator('#wave-configurations-modal').is_visible()
+        assert not errors,errors
+        print('source_action_screenshots='+str(tmp_path))
         browser.close()

@@ -1949,7 +1949,8 @@ def test_aws_settings_put_public_pricing_after_cost_estimation():
     assert "sectionId==='settings-aws'" in page
     assert "left.id==='global-pricing-settings'?1" in page
     assert "source-cost-action" in page
-    assert page.count("button.textContent='💰 Custo'") == 2
+    assert page.count("button.textContent='💰 Custo'") == 1  # Wave keeps its text label.
+    assert "button.innerHTML='<span aria-hidden=\"true\">💰</span>'" in page
     assert "button.textContent='💲'" not in page
 
 
@@ -2391,8 +2392,8 @@ def test_continuous_transfer_drain_has_global_and_source_controls_with_completio
     assert "/api/transfer-queue/${stopped?'resume':'drain'}" in page
     assert "/api/sources/${sourceId}/transfer/${stopped?'resume':'drain'}" in page
     assert "Drenagem de transferências concluída" in page
-    assert "<span class=\"transfer-stop-icon\" aria-hidden=\"true\">■</span> Parar e drenar transfers" in page
-    assert "button.className='secondary source-transfer-drain-action'" in page
+    assert "<span class=\"transfer-stop-icon\" aria-hidden=\"true\">■</span>" in page
+    assert "button.className='secondary source-transfer-drain-action source-icon-action'" in page
     assert ".transfer-stop-icon{color:#ef4444" in page
     assert "transfer-drain-resume-attention" in page
     assert "data-drain-help" in page
@@ -2415,12 +2416,15 @@ def test_project_waves_are_aggregated_without_replacing_source_waves():
 def test_source_inventory_actions_match_the_compact_operational_layout():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
 
-    assert ".source-summary-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))" in page
-    assert ".source-summary-actions>button:first-child{grid-column:1}" in page
-    assert ".source-summary-actions>.source-cost-action{grid-column:2}" in page
-    assert ".source-summary-actions>button:not(:first-child):not(.source-cost-action){grid-column:1/-1}" in page
+    assert ".source-summary-actions{display:grid;grid-template-columns:repeat(4,48px)" in page
+    for column, action in enumerate(('objects', 'cost', 'transfer-drain', 'deep-audit'), 1):
+        assert f".source-summary-actions>.source-{action}-action{{grid-area:1/{column}}}" in page
+    assert ".source-summary-actions>#source-completion-action{grid-area:2/1/3/-1}" in page
+    assert ".source-summary-actions>#wave-configure-open{grid-area:3/1/4/-1}" in page
+    assert '<div id="wave-configuration-entry" hidden>' in page
+    assert '<section id="wave-configuration-entry"' not in page
     assert "id='source-waves-timeline'" in page
-    assert "objects.innerHTML='📄 Objetos'" in page
+    assert "objects.setAttribute('aria-label','Objetos da source')" in page
     assert "button.className='secondary';button.title=sourceCompletionAvailable" in page
     assert "action.classList.remove('rediscovery');action.classList.add('secondary')" in page
 

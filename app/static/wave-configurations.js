@@ -20,6 +20,25 @@
   const sameSource = () => context && String(selectedSource) === context;
   const canWrite = () => !currentSource()?.deactivated && (!window.raijinConsoleRole || ['ADMIN','OPERATOR'].includes(window.raijinConsoleRole));
   const date = value => value ? new Date(value).toLocaleString(raijinLocale()) : '—';
+  const launch = el('wave-configure-open');
+  const launchParking = el('wave-configuration-entry');
+  // The summary is replaced on refresh. Preserve the one launch button and its
+  // handler outside that subtree until the new actions are ready.
+  function parkLaunch() {launchParking.append(launch);}
+  function arrangeActions() {
+    const actions = el('source-summary-actions');
+    if (!actions || !selectedSource) return;
+    const ordered = ['.source-objects-action','.source-cost-action',
+      '.source-transfer-drain-action','.source-deep-audit-action','#source-completion-action']
+      .map(selector => actions.querySelector(selector)).filter(Boolean);
+    ordered.push(launch);
+    // Match keyboard order to the visual rows without an observer feedback loop.
+    ordered.forEach((button,index) => {
+      if (actions.children[index] !== button) actions.insertBefore(button,actions.children[index] || null);
+    });
+  }
+  document.addEventListener('raijin:source-changed',parkLaunch);
+  new MutationObserver(arrangeActions).observe(el('source-summary'),{childList:true,subtree:true});
 
   // Keep the existing forms/listeners, but take the dialog out of the view's
   // scrolling/visibility container and into the shared modal layer.
@@ -30,7 +49,7 @@
 
   function sync() {
     const source = currentSource();
-    el('wave-configure-open').disabled = !source;
+    launch.disabled = !source;
     el('wave-configuration-new').disabled = !source || !canWrite();
     if (visible() && !sameSource()) {
       ++requestId; rows = []; editing = null; context = null;
@@ -51,7 +70,7 @@
   const originalSync = syncSourceDependentControls;
   syncSourceDependentControls = function(){originalSync();sync();};
   const originalSummary = loadSummary;
-  loadSummary = async function(){await originalSummary();sync();};
+  loadSummary = async function(){parkLaunch();try{await originalSummary();}finally{sync();arrangeActions();}};
 
   function parametersMarkup(parameters) {
     return `<dl>${Object.entries(parameters).filter(([key]) => labels[key]).map(([key,value]) => {
@@ -180,4 +199,5 @@
     return result;
   };
   sync();
+  arrangeActions();
 })();

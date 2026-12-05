@@ -1,6 +1,10 @@
 # Configurações de ondas por source
 
 Em **Migrações**, selecione a source e clique em **Configurar onda**.
+O botão fica à direita do resumo da source, abaixo de **Resultado final**.
+Acima ficam os ícones de objetos, custo (quando habilitado), parar/retomar
+transferências e auditoria profunda, nessa ordem. Passe o mouse ou use o foco
+do teclado para identificar a ação; a drenagem mantém seus avisos e confirmações.
 O modal lista configurações cadastradas, seus parâmetros e as waves criadas.
 Use **Nova configuração** para acessar os métodos de criação existentes.
 
