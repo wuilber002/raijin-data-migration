@@ -6633,3 +6633,40 @@ Os dois skips são variantes SQLite de EXPLAIN PostgreSQL; os planos reais sobre
 20 mil registros passaram sem Seq Scan/Sort/Aggregate. Root SQLite/PostgreSQL
 compara curva numérica e textos integrais ao relatório nativo, mantendo flags,
 barreira de manutenção e orçamento. Nenhum handle desta validação segue ativo.
+
+### Série temporal original independente
+
+`console_source_reference_series` mantém candidatos por fila e escolhe o último
+segmento próprio positivo e fechado por `(started_at,id)` **antes** de rejeitar
+duração nula/invertida, como o endpoint nativo. Não exige join com fila/wave
+existente e não usa o fallback de duração da estatística de conclusão. Medições
+próprias positivas com workers positivos são a autoridade no bin; observações
+descartadas não estendem a janela. O limite vem do estimate original capturado,
+ou das configurações capturadas se ausente; zero continua sem limite.
+
+Após captura e limites, o Root inicializa bins em páginas, distribui um overlap
+por unidade retomável, acumula medições em ordem cronológica, varre eventos de
+workers e sela pontos. A reconstrução preserva a ordem das operações, os dois
+arredondamentos de timedelta na borda de cada bin e duração mínima de1ms; o
+span mínimo de1s e pontos centrais são compatíveis inclusive em janelas mínimas.
+Só reconstrução é limitada pelo link congelado, não uma medição direta.
+
+Artefatos `original-series/<resolução>/...` reutilizam o journal; a resolução
+24–360 é parte da identidade, nunca um fallback silencioso para180. A referência
+de conclusão atual usa180, correspondente ao pai publicado atual. Isso não
+encerra o gate futuro do leitor genérico/ativo24–360. Não houve DDL/schema/GC novo.
+
+Cada bin separa streams de início/fim para permitir busca indexada antes do
+LIMIT. A varredura mescla no máximo dois lotes, ordenados por tempo, delta e
+segmento; fins precedem inícios no mesmo instante. Não faz COUNT, JOIN/scan de
+backlog por bin nem usa ordenação global de eventos. Soma de workers permanece
+inteira mesmo acima de2^53. Cursores, acumuladores e eventos são atômicos no
+savepoint; falta de fim/início ou bin impede conclusão, sem inventar zero.
+
+Corpos, identidade de PK, protocolo/resolução, bounds, totais de fase e EOF
+são verificados antes de leitura, sobrescrita e retirada. Kinds dinâmicos têm
+parser estrito; nomes/protocolos futuros são preservados. A página privada lê
+somente bins selados, traz metadata estável e cursor físico mesmo em bins sem
+ponto. Dados originais/ledger/produtor não são fallback. A referência ainda não
+é MATCH: faltam confronto integral pai/textos e fence operacional independente,
+além dos consumidores/gates restantes do plano.

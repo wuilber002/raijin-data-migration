@@ -162,7 +162,7 @@ def _load_point(reference, connection, current, job, state, ordinal):
 def _seal(reference, connection, current, job, state):
     state['sealed'] = True
     _write(reference, connection, current, job, state)
-    reference.reference_idle.start(connection, current, job)
+    reference.reference_series.start(connection, current, job)
 
 
 def _select(reference, connection, current, job, state, limit):

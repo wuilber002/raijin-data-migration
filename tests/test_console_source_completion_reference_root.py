@@ -79,10 +79,17 @@ def test_real_root_resumes_bounded_original_capture_preserves_flags_and_holds_du
                 curve_points.append(item)
             after = page['next_after']
             if after is None: break
+        series_points, after, series_metadata = [], -1, None
+        while True:
+            page = reference.captured_series_page(connection,current,job,limit=5,after=after)
+            if series_metadata is not None: assert page['metadata'] == series_metadata
+            series_metadata = page['metadata'];series_points.extend(page['points']);after=page['next_after']
+            if after is None:break
         assert list(connection.execute(select(rm.routes)))==flags
         assert reference.next_due(connection,current) is None
     with Session(model) as session:
         native = main.source_completion_statistics(session, session.get(main.Source, 1), completed=True)
+        native_series = main.source_throughput_samples(1,buckets=180,session=session)
     assert geometry['restore_expected']['active_seconds'] == native['restore']['estimated_seconds']
     assert geometry['restore_actual']['active_seconds'] == native['restore']['actual_seconds']
     assert geometry['transfer_actual']['active_seconds'] == native['transfer']['actual_seconds']
@@ -95,6 +102,10 @@ def test_real_root_resumes_bounded_original_capture_preserves_flags_and_holds_du
     assert {name: batch_metrics[name] for name in ('samples', 'peak_workers', 'average_workers')} == {
         name: native['autoscaling'][name] for name in ('samples', 'peak_workers', 'average_workers')}
     assert curve_points == [dict(item, at=reference.reference_windows._time(item['at'])) for item in native['autoscaling']['curve']]
+    for field in ('started_at','completed_at'):
+        if field in native_series:native_series[field]=reference.reference_windows._time(native_series[field])
+    native_series['points']=[dict(item,at=reference.reference_windows._time(item['at'])) for item in native_series['points']]
+    assert dict(series_metadata,points=series_points) == native_series
     assert any(' from objects ' in statement and 'limit' in statement for statement in statements)
     assert not any(statement.startswith(('update objects ','delete from objects ','insert into objects ',
         'update waves ','insert into tasks ')) for statement in statements)

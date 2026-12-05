@@ -5454,3 +5454,34 @@ Evidências terminais, sem somar coletas sobrepostas:
   Não há processo de testes pendente desta rodada. `py_compile`/diff-check limpos.
 - Sem DDL/produção/liberação de leitor. Referência integral e demais gates do
   plano continuam pendentes; automação CSV/PAR não foi iniciada.
+
+### Continuação F4 — série temporal original independente
+
+- Novo motor pago sobre journal original: último segmento próprio positivo
+  fechado por fila, rejeição de duração depois da deduplicação, medições
+  autoritativas, link congelado e zero sem limite. Não reutiliza kernel do
+  produtor ou consulta domínio vivo como oráculo.
+- Bounds e bins retomáveis, uma distribuição de overlap por unidade, medições
+  cronológicas, streams de eventos por bin/sign com merge limitado e fim antes
+  de início. Preserva operações float, bordas fracionárias e soma inteira.
+- Namespace por resolução24–360 no journal atual, sem DDL/GC novo; referência
+  de conclusão usa180 como o pai atual. Gate genérico/ativo24–360 ainda pendente.
+- Validação de protocolo, PK/corpo, cursores, fase, EOF, totais e conservação
+  de workers; savepoint atômico e limpeza tipada preservam versões futuras.
+  Páginas privadas exigem bins selados, sem ausência convertida em zero.
+- Primeira bateria corrigida SQLite:47 aprovados,18 desmarcados/26,81s,
+  `source-reference-series-strict-sqlite.xml`. O ensaio anterior tinha quatro
+  falhas no harness de injeção, corrigido para acionar o argumento correto.
+- Bateria ampliada:102 aprovados,2 skips e1 falha/375,40s em
+  `source-reference-series-root-current.xml`. A única falha era massa de workers
+  acima do SQL INTEGER original; ajustada a observação e acrescentado contrato
+  de soma acumulada acima de2^53 com cada worker dentro do tipo físico.
+- Bateria final concluída:111 aprovados,2 skips/360,912s, em
+  `.worktrees/test-env/source-reference-series-root-final.xml`. O handle60259
+  não existe mais e o XML terminal confirma zero falhas/erros. Os skips são
+  somente as variantes SQLite dos EXPLAIN PostgreSQL; ambas as variantes
+  PostgreSQL passaram, assim como Root real nos dois bancos. Não somar as
+  coletas sobrepostas. Banco exclusivamente local recuperado antes do teste;
+  não confundir startup desse container com intervenção em VM.
+- Confronto integral pai/textos, fence operacional e demais consumidores/gates
+  seguem pendentes. Nenhuma mudança em main/VM/cloud ou início da automação.
