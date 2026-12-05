@@ -14,14 +14,16 @@ import time
 from uuid import uuid4
 
 from sqlalchemy import (BigInteger, Column, DateTime, Index, Integer, MetaData,
-    String, Table, delete, func, select, update)
+    String, Table, delete, func, select, tuple_, update)
 
 from app import (console_export_jobs as jobs, console_export_inputs as inputs,
     console_export_resources as resources, console_export_store as files)
+from app import console_export_report_snapshot as native_inputs, console_export_report_integrity as native_integrity
 
 VERSION = 1
 PIN_SECONDS = 60
-STAGES = ('PARTS', 'DIRECTORY_VALIDATE', 'DIRECTORY_REMOVE', 'INPUT_NODES', 'INPUT_PARTS', 'INPUT_FRAME', 'FINALIZE', 'DONE')
+STAGES = ('PARTS', 'DIRECTORY_VALIDATE', 'DIRECTORY_REMOVE', 'INPUT_NODES', 'INPUT_PARTS', 'INPUT_FRAME',
+    'NATIVE_ROWS', 'NATIVE_CELLS', 'NATIVE_WAVES', 'NATIVE_FRAME', 'FINALIZE', 'DONE')
 metadata = MetaData()
 pins = Table('console_export_download_pins', metadata,
     Column('pin_id', String(32), primary_key=True), Column('token', String(32), nullable=False),
@@ -266,6 +268,14 @@ def _input(connection, row):
     columns = [func.substr(column, 1, column.type.length+1).label(column.name)
         if isinstance(column.type, String) else column for column in columns]
     frame = connection.execute(select(*columns).where(inputs.frames.c.input_id == row['job_id'])).mappings().first()
+    native = _native_input(connection, row)
+    if frame is not None and native is not None:
+        raise jobs.Unavailable('EXPORT_INPUT_FORMAT_CONFLICT')
+    if native is not None:
+        for table in (inputs.nodes, inputs.fragments):
+            if connection.execute(select(table.c.input_id).where(table.c.input_id == row['job_id']).limit(1)).first():
+                raise jobs.Unavailable('EXPORT_INPUT_FORMAT_CONFLICT')
+        return native
     if frame is None:
         for table in (inputs.nodes, inputs.fragments):
             if connection.execute(select(table.c.input_id).where(table.c.input_id == row['job_id']).limit(1)).first():
@@ -276,7 +286,35 @@ def _input(connection, row):
             or (frame['tenant_id'], frame['kind'], frame['scope_id']) != (row['tenant_id'], row['kind'], row['scope_id'])
             or frame['state'] not in inputs.STATES or not jobs._int(frame['raw_bytes'], 1, inputs.MAX_RAW_BYTES)):
         raise jobs.Unavailable('EXPORT_INPUT_INCOMPATIBLE')
-    return frame
+    return dict(frame, format='json')
+
+
+def _native_input(connection, row):
+    from app import console_export_runtime as runtime, console_read_models as rm
+    if not runtime.native_mode(connection):
+        return None
+    if not native_integrity.ready(connection):
+        raise jobs.Unavailable('EXPORT_INPUT_GUARD_UNAVAILABLE')
+    # Do not parse source/totals/CSV bodies to retire a corrupt input. Only
+    # fixed owner/protocol/resource fields authorize deleting its bounded PKs.
+    fields = ('protocol', 'tenant_id', 'source_id', 'root_contract', 'state', 'used_bytes', 'input_limit')
+    columns = [native_inputs.frames.c[name] for name in fields]
+    columns = [func.substr(column,1,column.type.length+1).label(column.name)
+        if isinstance(column.type,String) else column for column in columns]
+    frame = connection.execute(select(*columns).where(native_inputs.frames.c.input_id == row['job_id'])).mappings().first()
+    if frame is None:
+        for table in (native_inputs.rows, native_inputs.cells, native_inputs.waves, native_inputs.control):
+            if connection.execute(select(table.c.input_id).where(table.c.input_id == row['job_id']).limit(1)).first():
+                raise jobs.Unavailable('EXPORT_INPUT_ORPHANED')
+        return None
+    if (type(frame['protocol']) is not int or frame['protocol'] != native_inputs.VERSION
+            or frame['root_contract'] != rm.CONTRACT_VERSION or row['kind'] != 'source-report'
+            or (frame['tenant_id'], frame['source_id']) != (row['tenant_id'], row['scope_id'])
+            or frame['state'] not in {'CAPTURING','SEALED','ABORTED','RETIRING'}
+            or not jobs._int(frame['input_limit'],native_inputs.FRAME_BYTES)
+            or not jobs._int(frame['used_bytes'],native_inputs.FRAME_BYTES,frame['input_limit'])):
+        raise jobs.Unavailable('EXPORT_INPUT_INCOMPATIBLE')
+    return dict(frame,format='native')
 
 
 def _ticket(connection, identity):
@@ -306,6 +344,23 @@ def _erase_page(connection, identity, table, key, budget):
     return bool(values)
 
 
+def _erase_native_cells(connection, identity, budget):
+    maximum = min(200,budget.entities-budget.used_entities)
+    if maximum < 1:
+        raise inputs.Deferred('EXPORT_INPUT_UNIT_EXHAUSTED')
+    budget.pay(maximum,maximum*2048)
+    table = native_inputs.cells
+    keys = list(connection.execute(select(table.c.wave_id,func.substr(table.c.dimension,1,257)).where(
+        table.c.input_id == identity).order_by(table.c.wave_id,table.c.dimension).limit(maximum)))
+    if any(not jobs._int(wave,1) or type(dimension) is not str or not 1<=len(dimension)<=256 for wave,dimension in keys):
+        raise jobs.Unavailable('EXPORT_INPUT_INCOMPATIBLE')
+    budget.used_entities -= maximum-max(1,len(keys))
+    if keys:
+        connection.execute(delete(table).where(table.c.input_id == identity,
+            tuple_(table.c.wave_id,table.c.dimension).in_([tuple(key) for key in keys])))
+    return bool(keys)
+
+
 def _release(connection, config, control, allocation, row):
     identity = row['job_id']
     if not config.store.job_absent(identity, _identity(config)) or _any_pin(connection, identity):
@@ -314,6 +369,11 @@ def _release(connection, config, control, allocation, row):
             (inputs.fragments, inputs.fragments.c.input_id), (inputs.nodes, inputs.nodes.c.input_id)):
         if connection.execute(select(key).where(key == identity).limit(1)).first():
             raise jobs.Unavailable('EXPORT_RETIREMENT_NOT_EMPTY')
+    from app import console_export_runtime as runtime
+    if runtime.native_mode(connection):
+        for table in native_inputs.metadata.sorted_tables:
+            if connection.execute(select(table.c.input_id).where(table.c.input_id == identity).limit(1)).first():
+                raise jobs.Unavailable('EXPORT_RETIREMENT_NOT_EMPTY')
     account = resources._owner(connection, allocation['tenant_id'], allocation['owner_id'])
     for value in (control, account):
         if (value['reserved_jobs'] < 1 or value['output_bytes'] < allocation['output_bytes']
@@ -349,7 +409,11 @@ def retire(connection, current, identity, config, budget):
     if ticket is None:
         budget.pay(1)
         if frame is not None and frame['state'] != 'RETIRING':
-            connection.execute(update(inputs.frames).where(inputs.frames.c.input_id == identity).values(state='RETIRING'))
+            table = native_inputs.frames if frame['format']=='native' else inputs.frames
+            connection.execute(update(table).where(table.c.input_id == identity).values(state='RETIRING'))
+            if frame['format']=='native':
+                connection.execute(update(native_inputs.control).where(native_inputs.control.c.id==1,
+                    native_inputs.control.c.input_id==identity).values(input_id=None))
         connection.execute(retirements.insert().values(job_id=identity, protocol=VERSION, binding=config.binding,
             storage_identity=config.storage_identity, stage='PARTS', transaction_id=jobs._transaction(connection), updated_at=jobs.now()))
         resources.served(connection, identity, next_at=jobs.now(), retiring=True)
@@ -379,7 +443,7 @@ def retire(connection, current, identity, config, budget):
     elif stage == 'DIRECTORY_REMOVE':
         budget.pay(1)
         config.store.remove_empty_job(identity, config.storage_identity)
-        _stage(connection, identity, 'INPUT_NODES')
+        _stage(connection, identity, 'NATIVE_ROWS' if frame and frame['format']=='native' else 'INPUT_NODES')
     elif stage in {'INPUT_NODES', 'INPUT_PARTS'}:
         table, key = (inputs.nodes, inputs.nodes.c.node_id) if stage == 'INPUT_NODES' else (inputs.fragments, inputs.fragments.c.ordinal)
         if not _erase_page(connection, identity, table, key, budget):
@@ -391,6 +455,27 @@ def retire(connection, current, identity, config, budget):
         if frame is not None:
             connection.execute(delete(inputs.frames).where(inputs.frames.c.input_id == identity, inputs.frames.c.protocol == inputs.VERSION))
         _stage(connection, identity, 'FINALIZE')
+    elif stage in {'NATIVE_ROWS','NATIVE_CELLS','NATIVE_WAVES'}:
+        if frame is None or frame['format']!='native':
+            raise jobs.Unavailable('EXPORT_INPUT_INCOMPATIBLE')
+        if stage=='NATIVE_CELLS':
+            present = _erase_native_cells(connection,identity,budget)
+        else:
+            table,key = ((native_inputs.rows,native_inputs.rows.c.ordinal) if stage=='NATIVE_ROWS'
+                else (native_inputs.waves,native_inputs.waves.c.wave_id))
+            present = _erase_page(connection,identity,table,key,budget)
+        if not present:
+            _stage(connection,identity,{'NATIVE_ROWS':'NATIVE_CELLS','NATIVE_CELLS':'NATIVE_WAVES','NATIVE_WAVES':'NATIVE_FRAME'}[stage])
+        else:
+            resources.served(connection,identity,next_at=jobs.now(),retiring=True)
+    elif stage=='NATIVE_FRAME':
+        budget.pay(1,native_inputs.FRAME_BYTES)
+        if frame is not None:
+            if frame['format']!='native':
+                raise jobs.Unavailable('EXPORT_INPUT_INCOMPATIBLE')
+            connection.execute(delete(native_inputs.frames).where(native_inputs.frames.c.input_id==identity,
+                native_inputs.frames.c.protocol==native_inputs.VERSION,native_inputs.frames.c.state=='RETIRING'))
+        _stage(connection,identity,'FINALIZE')
     elif stage == 'FINALIZE':
         budget.pay(1)
         _release(connection, config, control, allocation, row)

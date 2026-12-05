@@ -8780,3 +8780,102 @@ locks reais e SQL inválido real após before-image são exercitados.
   não execução única de468 nem suíte global. Os5 skips SQLite são variantes de
   concorrência/lock executadas com sucesso no PostgreSQL. Duração concorrente
   deste ensaio não é baseline de performance ou aceite F5. Nenhum teste vivo.
+
+### Schema99 — integração do source-report incremental ao Root e aos jobs
+
+Esta etapa substitui o limite de "coordenador somente em fixtures" do checkpoint
+3082007 acima. O formato JSON96 permanece SOMENTE para jobs antigos/admitidos
+nesse formato. Após schema99, um job novo de source-report usa linhas nativas
+congeladas, sem copiar o relatório JSON inteiro e sem o teto raw8MiB desse
+normalizador. O limite de input/output reservado do próprio job continua valendo.
+Não há ativação automática de captura, flag de leitor, recursos ou storage.
+
+- Migração99 cria tabelas/índices/guardas vazios e reseta somente checkpoints
+  `sources`/`waves` das duas posições fixas do Root. O replay lê ledger em
+  páginas e enfileira metadata sem a versão nova; pacotes atuais não são
+  repetidos. Não enumera objects nem cria jobs, arquivos ou autorização.
+  Descrições/checksums1–98 e fixtures main21 não são reescritos.
+- `console_export_report_integrity.py` verifica shape, evento, estado e corpo
+  das15 guardas. Leitura não instala/repara nada. Reinstalação preserva conjuntos
+  parciais/custom/disabled; uma ausência SQLite com outras guardas presentes é
+  tratada como possível desativação, não reparada silenciosamente. Guards/funções
+  desconhecidos bloqueiam o uso. Contrato Root também integra o seed imutável.
+- Guardas impedem edição dos inputs/linhas selados e abandono de captura ativa;
+  retirada exige job terminal mais reserva RETIRING com dono/tenant/scope exatos.
+  Frame não é apagado com filhos ou ponteiro ativo. Dados/protocolos futuros
+  são preservados, não adotados nem liberados por suposição.
+- `_flush` chama COW ANTES de células/ledger e do `facts.sync` posterior.
+  São escritas derivadas do lote original já admitido, não outro worker/replay:
+  até8*n+1 operações antes-imagem, teto1000, deadline do Root e16MiB lógico
+  compartilhado com o filho de exportação na MESMA transação externa.
+  `export_cow_processed` mede esse fanout separado das entidades originais;
+  não somar essas duas unidades como se fossem objetos independentes.
+- Se não couber orçamento/quota, aborta apenas a captura e mantém os inputs
+  para retirada. Se nem o fence puder ser persistido (por exemplo, guarda
+  custom bloqueando o aborto), a transação DERIVADA é revertida; estado/outbox
+  originais e workers de transferência são independentes. Não permitir que
+  uma futura reparação retome um snapshot que perdeu suas antes-imagens.
+- Uma reserva real de job ainda sem ponto pode receber uma unidade quieta a
+  cada32 versões: lote original vazio antes do início, mesmo sob tráfego
+  contínuo. Unidades naturalmente vazias também são elegíveis. Essa fronteira
+  é explícita e transacional; não rotular células já novas com versão antiga.
+  Não exigir inbox global vazio: o ponto é aplicado, não o ORM mais recente.
+  Metadata/checkpoints ainda em preparo aguardam; source recém-criada sem
+  primeiro packet aguarda sua publicação, sem falhar/inventar relatório zero.
+- `console_export_native_report.py` usa os mesmos intents/partes/manifesto
+  assinados. Checkpoint privado v2 carrega cadeia do input, cursor e última wave.
+  Reconstrução de parte usa exatamente o cursor planejado, inclusive se mudar
+  o orçamento seguinte. Header/linhas progridem com uma entidade por unidade.
+  CSV mantém16 campos, QUOTE_MINIMAL/CRLF, NULL vazio, UTC e inteiros exatos.
+- Runtime não mistura os dois formatos de input. Jobs96 existentes usam seu
+  adapter anterior; ausência de tabelas esperadas num banco99 não vira fallback
+  JSON silencioso. Não adota job interno sem reserva. Nenhum caminho lê AWS/OCI.
+- Retirada acrescenta fases ROWS/CELLS/WAVES/FRAME nativas, cada uma com páginas
+  PK limitadas, incluindo chave composta das células. Não interpreta corpos
+  JSON durante limpeza. Pins/locks de download e ausência física continuam
+  obrigatórios; quota só sai após último arquivo, parte, input e ponteiro.
+  Cancelados/falhos não são agendados para limpeza apenas na expiração futura.
+  GC v42 continua imutável e não inclui esses dados globais.
+
+Evidências intermediárias observadas: adapter assinado14 aprovados/16,05s;
+guardas+adapter24/25,79s; runtime+guardas22/47,01s; Root real2/60,67s (SQLite/PG)
+sob mudanças contínuas em objetos E nome da source, verificando CSV do ponto
+anterior. Integração schema/runtime/guardas/adapter/Root42/137,34s; replay
+seletivo8/4,79s; HTTP nativo autenticado2/14,33s, sem fallback para JSON e com
+isolamento de dono. Falhas iniciais foram chamadas de fixture sem owner e uso
+do serviço Download sem `chunks()`, corrigidas; não contar rodadas interrompidas.
+Resultados se sobrepõem; não somar. Regressores finais são registrados abaixo.
+
+Ainda NÃO encerra F4/F5. Permanecem builder/painel JSON source-report de array
+inteiro, cinco outros adapters e seis URLs CSV diretas do servidor, administração
+de quotas por CLI, medição de espaço/bloat do PostgreSQL, escala/UX geral e aceite
+operacional. UI/jobs de exportação e mounts continuam opt-in. Main/VM/cloud
+intactas; automação executiva/cron/PAR não iniciadas.
+
+Fechamentos focados observados, ainda sem somar casos repetidos:
+
+- `prm-export-native-admission-final.xml`:30 aprovados/121,80s, incluindo
+  preparo de source nova, HTTP, Root e migração99/replay source/wave.
+- `prm-export-native-fencing-final.xml`:24 aprovados/49,53s, todos os casos
+  do runtime nativo. Guarda desativada invalida captura; guarda custom que
+  impede fence reverte transação derivada. Protocolo futuro não é modificado
+  nem adotado/automaticamente falhado. COW e produtor compartilham bytes.
+- `prm-export-native-root-boundary-final.xml`:51 aprovados/111,44s, incluindo
+  Root e integração geral após limpar marcador por unidade lógica.
+- `prm-export-native-root-nested-final.xml`:2 aprovados/45,25s, substitui os
+  dois Root reais anteriores. Além do tráfego contínuo, exige dentro de uma
+  mesma transação que marcador de unidade vazia anterior NÃO permita capturar
+  depois de um lote sujo novo; verifica defer explícito e ausência do frame.
+- Fechamento ampliado `prm-export-native-schema99-regression.xml`:525 aprovados/
+  5 skips/1443,96s em530 casos (Root/novos e antigos adapters/jobs/API/pins/
+  retenção/migrações95–99/main21/canon). Começou antes dos ajustes finais de
+  admissão/fence e marcador por unidade: auditoria por identidade aplica30
+  de admissão (+12 novos),24 de fencing (+8 novos),51 de Root e os2 Root reais
+  estendidos por último. Resultado COMPOSTO:550 casos distintos,545 aprovações/
+  5 skips, sem falhas/ausências. Não é execução única de550 nem suíte global.
+  Todos os skips são variantes SQLite de locks/concorrência aprovadas no PG.
+  Não usar duração de testes concorrentes como baseline de performance/F5.
+- Compilação/diff, manifesto99 e hashes main21 conferidos. XMLs preservados
+  em `.worktrees/test-env/`; nenhum processo de teste permaneceu vivo. A única
+  informação não rastreada prévia (`.worktrees/`) foi preservada. Sem VM/cloud,
+  promoção main ou automação executiva nesta etapa.

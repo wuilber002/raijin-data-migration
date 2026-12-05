@@ -14,11 +14,13 @@ import stat
 import time
 
 from sqlalchemy.exc import DBAPIError, IntegrityError
-from sqlalchemy import select
+from sqlalchemy import func, inspect, select, text, update
 
 from app import (console_export_jobs as jobs, console_export_inputs as inputs,
     console_export_resources as resources, console_export_source_report as report,
     console_export_store as files, console_generation_context as context)
+from app import (console_export_native_report as native_report, console_export_report_snapshot as native_inputs,
+    console_export_report_integrity as native_integrity)
 
 ADAPTERS = frozenset({'source-report'})
 _cache = None
@@ -136,6 +138,173 @@ def _input_usage(frame):
     return 2*frame['raw_bytes']+frame['next_fragment']*256+frame['node_count']*4096+inputs.FRAME_UNIT_BYTES
 
 
+def native_mode(connection):
+    """Known pre99 journals keep their adapter; schema damage is not fallback."""
+    if inspect(connection).has_table(native_inputs.frames.name):
+        return True
+    if inspect(connection).has_table('raijin_schema_revisions'):
+        revision = connection.scalar(text('SELECT max(version) FROM raijin_schema_revisions'))
+        return revision is not None and revision >= 99
+    return False
+
+
+def _bytes_used(connection):
+    value = connection.info.get('console_export_byte_usage')
+    return value[1] if value and value[0] is connection.get_transaction() else 0
+
+
+def _pay_bytes(connection, size):
+    connection.info['console_export_byte_usage'] = (connection.get_transaction(), _bytes_used(connection)+size)
+
+
+def quiet_turn_pending(connection, current, at):
+    """Only a real charged, not-yet-frozen native request needs a quiet turn."""
+    config = configured()
+    owner = _enabled(connection, current, config)
+    if owner is None or not native_mode(connection):
+        return False
+    identity = resources.next_job(connection, owner, at)
+    if identity is None:
+        return False
+    state = connection.scalar(select(jobs.jobs.c.state).where(jobs.jobs.c.job_id == identity,
+        jobs.jobs.c.protocol == jobs.VERSION))
+    return (state == 'PREPARING' and connection.scalar(select(inputs.frames.c.input_id).where(
+        inputs.frames.c.input_id == identity)) is None and connection.scalar(select(native_inputs.frames.c.input_id)
+        .where(native_inputs.frames.c.input_id == identity)) is None)
+
+
+def _abort_capture(connection, identity, code):
+    """Fixed closing writes, not another scan after Root's deadline.
+
+    If a custom guard prevents fencing, the derived Root transaction MUST roll
+    back. Domain/outbox transactions and transfer workers are independent.
+    """
+    connection.execute(update(native_inputs.frames).where(native_inputs.frames.c.input_id == identity,
+        native_inputs.frames.c.protocol == native_inputs.VERSION, native_inputs.frames.c.state == 'CAPTURING')
+        .values(state='ABORTED', error_code=code))
+    connection.execute(update(native_inputs.control).where(native_inputs.control.c.id == 1,
+        native_inputs.control.c.input_id == identity).values(input_id=None))
+
+
+def observe_root(connection, current, batch):
+    """Derived fixed-fanout COW of ALREADY paid original Root entities.
+
+    Never another worker or domain replay. Each original batch has at most
+    8*n+1 admitted before-image operations (hard cap1000), 16MiB shared with
+    the export child and the same deadline. Operations are reported separately
+    from original entities, like the existing contribution-cell write fanout.
+    """
+    if context.slot() != 1 or not native_mode(connection):
+        return 0
+    identity = connection.scalar(select(native_inputs.control.c.input_id).where(native_inputs.control.c.id == 1))
+    if identity is None:
+        return 0
+    header = connection.execute(select(native_inputs.frames.c.protocol, native_inputs.frames.c.state,
+        native_inputs.frames.c.root_namespace, native_inputs.frames.c.root_generation,
+        native_inputs.frames.c.root_contract, native_inputs.frames.c.tenant_id, native_inputs.frames.c.source_id,
+        native_inputs.frames.c.input_limit).where(native_inputs.frames.c.input_id == identity)).mappings().first()
+    from app import console_read_models as rm
+    if (header is None or type(header['protocol']) is not int or header['protocol'] != native_inputs.VERSION
+            or type(header['root_contract']) is not int or header['root_contract'] != rm.CONTRACT_VERSION
+            or header['state'] not in {'CAPTURING','SEALED','ABORTED','RETIRING'}):
+        raise jobs.Unavailable('EXPORT_REPORT_CAPTURE_UNSUPPORTED')
+    if header['state'] != 'CAPTURING':
+        connection.execute(update(native_inputs.control).where(native_inputs.control.c.id == 1,
+            native_inputs.control.c.input_id == identity).values(input_id=None))
+        return 0
+    if ((header['root_namespace'], header['root_generation'], header['root_contract'])
+            != (current['tenant_id'], current['generation'], rm.CONTRACT_VERSION)
+            or current['state'] != 'SHADOW' or not current['baseline_complete'] or configured() is None):
+        _abort_capture(connection, identity, 'EXPORT_REPORT_ROOT_CHANGED')
+        return 0
+    if not native_integrity.ready(connection):
+        _abort_capture(connection, identity, 'EXPORT_REPORT_GUARD_CHANGED')
+        return 0
+    allocation = resources.reservation(connection, identity)
+    job = connection.execute(select(jobs.jobs.c.protocol, jobs.jobs.c.tenant_id, jobs.jobs.c.owner_id,
+        jobs.jobs.c.scope_id, jobs.jobs.c.kind, jobs.jobs.c.state, jobs.jobs.c.expires_at)
+        .where(jobs.jobs.c.job_id == identity)).mappings().first()
+    if (allocation is None or job is None or type(job['protocol']) is not int or job['protocol'] != jobs.VERSION
+            or (allocation['tenant_id'], allocation['input_bytes']) != (header['tenant_id'], header['input_limit'])
+            or (job['tenant_id'], job['owner_id'], job['scope_id'], job['kind']) !=
+                (allocation['tenant_id'], allocation['owner_id'], header['source_id'], 'source-report')):
+        _abort_capture(connection, identity, 'EXPORT_RESERVATION_JOB_MISMATCH')
+        return 0
+    if allocation['state'] != 'LIVE' or job['state'] != 'PREPARING' or jobs._time(job['expires_at']) <= jobs.now():
+        _abort_capture(connection, identity, 'EXPORT_REPORT_JOB_ENDED')
+        return 0
+    if not batch['ledger'] and not batch['deltas']:
+        return 0
+    paid = connection.info.get('console_projection_budget')
+    if not paid or paid[0] is not connection.get_transaction():
+        raise jobs.Unavailable('EXPORT_ROOT_UNIT_REQUIRED')
+    available = inputs.MAX_UNIT_BYTES-_bytes_used(connection)
+    if available <= 0 or time.monotonic() >= paid[1]:
+        _abort_capture(connection, identity, 'EXPORT_INPUT_UNIT_EXHAUSTED')
+        return 0
+    budget = inputs.Budget(min(1000, 1+8*max(1, len(batch['ledger']))), available, paid[1])
+    try:
+        native_inputs.observe(connection, current, batch['ledger'], batch.get('previous', {}), batch['deltas'], budget)
+    except inputs.Deferred:
+        _abort_capture(connection, identity, 'EXPORT_INPUT_UNIT_EXHAUSTED')
+    finally:
+        _pay_bytes(connection, budget.used_bytes)
+    connection.info['console_export_copy_work'] = (connection.get_transaction(), budget.used_entities)
+    return budget.used_entities
+
+
+def _metadata_ready(connection, current):
+    from app import console_read_models as rm
+    rows = dict(connection.execute(select(rm.facts.checkpoint.c.entity_type, rm.facts.checkpoint.c.done).where(
+        rm.facts.checkpoint.c.tenant_id == current['tenant_id'],
+        rm.facts.checkpoint.c.entity_type.in_(['sources', 'waves'])).limit(2)).all())
+    if set(rows) != {'sources', 'waves'} or not all(rows.values()):
+        raise inputs.Deferred('EXPORT_REPORT_METADATA_PREPARING')
+    # This is an APPLIED point, not a comparison against live ORM fields.
+    # Completed replay waits for its own queued pages to be acknowledged.
+    # Requiring an empty metadata inbox here would starve new captures under
+    # continuous source/wave changes; their before-images belong to COW.
+
+
+def _prepare_native(connection, current, row, lease, allocation, budget, frame):
+    identity = row['job_id']
+    if frame is not None and ((frame['tenant_id'], frame['source_id'], frame['input_limit']) !=
+            (row['tenant_id'], row['scope_id'], allocation['input_bytes'])):
+        raise jobs.Unavailable('EXPORT_INPUT_OWNER_MISMATCH')
+    if frame is None:
+        if connection.info.get('console_export_capture_boundary') is not connection.get_transaction():
+            raise inputs.Deferred('EXPORT_REPORT_BOUNDARY_PENDING')
+        from app import console_read_models as rm
+        if not rm.scopes.source_allowed(connection,row['scope_id']):
+            raise jobs.Unavailable('EXPORT_REPORT_SCOPE_CHANGED')
+        _metadata_ready(connection, current)
+        try:
+            frame = native_inputs.start(connection, current, identity, row['scope_id'], budget,
+                tenant_id=row['tenant_id'], input_limit=allocation['input_bytes'])
+        except native_inputs.values.UpgradePending:
+            raise inputs.Deferred('EXPORT_REPORT_METADATA_PREPARING') from None
+        except jobs.Unavailable as error:
+            if str(error)=='EXPORT_REPORT_SOURCE_MISSING':
+                # A just-created source may be visible to HTTP before its
+                # first Root packet. This PK is admission only, never data
+                # used in the frozen header/counters.
+                exists=connection.execute(text('SELECT id FROM sources WHERE id=:id'),dict(id=row['scope_id'])).first()
+                if exists is not None:
+                    raise inputs.Deferred('EXPORT_REPORT_SCOPE_PREPARING') from None
+            raise
+    elif frame['state'] == 'CAPTURING':
+        frame = native_inputs.advance(connection, current, identity, budget)
+    elif frame['state'] == 'SEALED':
+        budget.pay(1, native_inputs.FRAME_BYTES)
+        lease = native_report.bind(connection, lease)
+    else:
+        raise jobs.Unavailable('EXPORT_REPORT_CAPTURE_ABORTED')
+    if ((frame['tenant_id'], frame['source_id']) != (row['tenant_id'], row['scope_id'])
+            or frame['used_bytes'] > allocation['input_bytes']):
+        raise jobs.Unavailable('EXPORT_INPUT_RESERVATION_EXCEEDED')
+    return lease
+
+
 def _space(config, policy):
     # Artifact volume only: this is not telemetry for PostgreSQL on a separate
     # volume. Database layout/bloat/headroom remains an operational gate.
@@ -160,7 +329,8 @@ def _phase(connection, current, allocation, config, budget):
         return
     if row['state'] not in jobs.ACTIVE:
         budget.pay(1)
-        resources.served(connection, identity, next_at=row['expires_at'], retiring=row['state'] != 'READY')
+        resources.served(connection, identity, next_at=row['expires_at'] if row['state']=='READY' else jobs.now(),
+            retiring=row['state'] != 'READY')
         return
     if row['kind'] not in ADAPTERS:
         raise inputs.Deferred('EXPORT_ADAPTER_UNAVAILABLE')
@@ -169,19 +339,30 @@ def _phase(connection, current, allocation, config, budget):
     lease = jobs.claim(connection, identity)
     if lease is None:
         raise inputs.Deferred('EXPORT_WRITER_BUSY')
+    old_frame = inputs._frame(connection, identity)
+    use_native = native_mode(connection)
+    new_frame = native_inputs._frame(connection, identity) if use_native else None
+    if old_frame is not None and new_frame is not None:
+        raise jobs.Unavailable('EXPORT_INPUT_FORMAT_CONFLICT')
+    use_native = use_native and old_frame is None
+    adapter = native_report if use_native else report
+    if use_native and not native_integrity.ready(connection):
+        raise inputs.Deferred('EXPORT_INPUT_GUARD_UNAVAILABLE')
     if row['state'] == 'PREPARING':
-        frame = inputs._frame(connection, identity)
-        if frame is None:
+        frame = old_frame
+        if use_native:
+            lease = _prepare_native(connection, current, row, lease, allocation, budget, new_frame)
+        elif frame is None:
             frame = inputs.capture_source_report(connection, lease, current, budget)
         elif frame['state'] != 'READY':
             frame = inputs.advance(connection, lease, budget)
         else:
             budget.pay(1, inputs.FRAME_UNIT_BYTES)
             lease = jobs.bind_point(connection, lease, inputs.point(connection, identity), verifier=report.verifier(identity))
-        if _input_usage(frame) > allocation['input_bytes']:
+        if not use_native and _input_usage(frame) > allocation['input_bytes']:
             raise jobs.Unavailable('EXPORT_INPUT_RESERVATION_EXCEEDED')
     else:
-        proof = report.verifier(identity)
+        proof = adapter.verifier(identity)
         if proof(connection, row['point'], row['checkpoint'], complete=True):
             budget.pay(1, inputs.FRAME_UNIT_BYTES)
             jobs.finish(connection, lease, verifier=proof, signing_key=config.signing_key,
@@ -190,12 +371,12 @@ def _phase(connection, current, allocation, config, budget):
             return
         intent = jobs._intent(connection, identity, row['next_part'])
         if intent is None:
-            lease = report.plan(connection, lease, budget)
+            lease = adapter.plan(connection, lease, budget)
         else:
             # The intent came from an EARLIER committed Root unit. Only now
             # may the private directory/part be materialized on disk.
             config.store.create_job(identity)
-            lease = report.commit(connection, lease, config.store, budget)
+            lease = adapter.commit(connection, lease, config.store, budget)
     jobs.release(connection, lease)
     resources.served(connection, identity, next_at=jobs.now())
 
@@ -260,7 +441,8 @@ def _advance_unit(connection, current, at, limit, *, deadline, budget):
         resources.served(connection, identity, next_at=jobs.now()+timedelta(seconds=row['policy'].retry_seconds), wait_code=code)
     except (jobs.Unavailable, inputs.parser.InvalidArchiveJSON, IntegrityError) as error:
         if isinstance(error, jobs.Unavailable) and str(error) in {'EXPORT_LEASE_STALE', 'EXPORT_JOB_CHANGED',
-                'EXPORT_JOB_INCOMPATIBLE', 'EXPORT_INPUT_INCOMPATIBLE', 'EXPORT_RESERVATION_JOB_MISMATCH'}:
+                'EXPORT_JOB_INCOMPATIBLE', 'EXPORT_INPUT_INCOMPATIBLE', 'EXPORT_RESERVATION_JOB_MISMATCH',
+                'EXPORT_REPORT_FRAME_INCOMPATIBLE', 'EXPORT_REPORT_CONTRACT_CHANGED'}:
             resources.served(connection, identity, next_at=jobs.now()+timedelta(seconds=row['policy'].retry_seconds), wait_code='EXPORT_JOURNAL_RETRY')
         else:
             # Claim again AFTER rolling back the unsuccessful phase. Never
@@ -294,7 +476,10 @@ def guarded_advance(connection, current, at, limit, *, deadline):
     if (not isinstance(paid, tuple) or len(paid) != 2 or paid[0] is not connection.get_transaction()
             or deadline > paid[1]):
         raise jobs.Unavailable('EXPORT_ROOT_UNIT_REQUIRED')
-    budget = inputs.Budget(min(limit, 200), inputs.MAX_UNIT_BYTES, deadline)
+    available = inputs.MAX_UNIT_BYTES-_bytes_used(connection)
+    if available <= 0:
+        return 0
+    budget = inputs.Budget(min(limit, 200), available, deadline)
     connection.info['console_export_turn'] = connection.get_transaction()
     try:
         # The singleton lock itself belongs inside the savepoint. Catching a
@@ -305,3 +490,5 @@ def guarded_advance(connection, current, at, limit, *, deadline):
         # Never "repair" a future journal or emit provider/SQL details. Keep
         # attempted work charged even when the private phase was rolled back.
         return max(1, budget.used_entities)
+    finally:
+        _pay_bytes(connection, budget.used_bytes)

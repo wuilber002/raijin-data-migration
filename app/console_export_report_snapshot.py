@@ -32,7 +32,8 @@ frames = Table('console_export_report_frames', metadata,
     Column('input_id', String(32), primary_key=True), Column('protocol', Integer, nullable=False),
     Column('tenant_id', String(64), nullable=False), Column('source_id', BigInteger, nullable=False),
     Column('root_namespace', String(64), nullable=False), Column('root_generation', String(32), nullable=False),
-    Column('root_version', BigInteger, nullable=False), Column('sampled_at', DateTime(timezone=True), nullable=False),
+    Column('root_version', BigInteger, nullable=False), Column('root_contract', Integer, nullable=False),
+    Column('sampled_at', DateTime(timezone=True), nullable=False),
     Column('state', String(16), nullable=False), Column('source_json', Text, nullable=False),
     Column('wave_frontier', BigInteger, nullable=False), Column('wave_after', BigInteger, nullable=False),
     Column('current_wave', BigInteger), Column('cell_after', String(256), nullable=False),
@@ -118,13 +119,14 @@ def _frame(connection, identity):
     if row is None:
         return None
     if (type(row['protocol']) is not int or row['protocol'] != VERSION
-            or row['state'] not in {'CAPTURING', 'SEALED', 'ABORTED'}
+            or row['state'] not in {'CAPTURING', 'SEALED', 'ABORTED', 'RETIRING'}
             or not jobs._int(row['row_count']) or not jobs._int(row['used_bytes'], FRAME_BYTES)
             or not jobs._int(row['input_limit'], FRAME_BYTES)
             or row['used_bytes'] > row['input_limit'] or not jobs._hex(row['chain'], 64)
             or not jobs._hex(row['initial_chain'], 64) or not jobs._tenant(row['tenant_id'])
             or not jobs._tenant(row['root_namespace']) or not jobs._hex(row['root_generation'])
             or not jobs._int(row['source_id'], 1) or not jobs._int(row['root_version'])
+            or not jobs._int(row['root_contract'], 1)
             or not jobs._int(row['wave_frontier']) or not jobs._int(row['wave_after'], 0, row['wave_frontier'])
             or row['row_count'] > row['wave_after']
             or type(row['cell_after']) is not str or len(row['cell_after']) > values.MAX_DIMENSION
@@ -156,11 +158,14 @@ def _root_owned(connection, current, budget):
 
 
 def _owned(connection, current, frame, budget):
+    from app import console_read_models as rm
     _root_owned(connection, current, budget)
     if (frame['root_namespace'], frame['root_generation']) != (current['tenant_id'], current['generation']):
         raise jobs.Unavailable('EXPORT_REPORT_ROOT_CHANGED')
     if frame['state'] != 'CAPTURING':
         raise jobs.Unavailable('EXPORT_REPORT_NOT_CAPTURING')
+    if frame['root_contract'] != rm.CONTRACT_VERSION:
+        raise jobs.Unavailable('EXPORT_REPORT_CONTRACT_CHANGED')
 
 
 def _save(connection, frame, **changes):
@@ -211,12 +216,13 @@ def start(connection, current, identity, source_id, budget, *, input_limit, tena
         rm.facts.facts.c.tenant_id == current['tenant_id'], rm.facts.facts.c.entity_type == 'waves')
         .order_by(rm.facts.facts.c.entity_id.desc()).limit(1)) or 0
     source_raw = _json(source, values.MAX_PACKET)
-    seed = _json(dict(protocol=VERSION, input_id=identity, tenant_id=tenant_id, namespace=current['tenant_id'],
+    seed = _json(dict(protocol=VERSION, input_id=identity, tenant_id=tenant_id, namespace=current['tenant_id'], root_contract=rm.CONTRACT_VERSION,
         generation=current['generation'], version=current['version'], source=source,
         sampled_at=jobs._time(current['updated_at']).isoformat(), wave_frontier=frontier), FRAME_BYTES)
     initial_chain = hashlib.sha256(seed.encode()).hexdigest()
     frame = dict(input_id=identity, protocol=VERSION, tenant_id=tenant_id, source_id=source_id,
         root_namespace=current['tenant_id'], root_generation=current['generation'], root_version=current['version'],
+        root_contract=rm.CONTRACT_VERSION,
         sampled_at=current['updated_at'], state='CAPTURING', source_json=source_raw, wave_frontier=frontier,
         wave_after=0, current_wave=None, cell_after='', cell_frontier=None,
         totals_json=_json(values.empty_totals(), FRAME_BYTES), row_count=0,
@@ -231,6 +237,9 @@ def point(connection, identity):
     frame = _frame(connection, identity)
     if frame is None or frame['state'] != 'SEALED':
         raise jobs.Unavailable('EXPORT_REPORT_INPUT_NOT_SEALED')
+    from app import console_read_models as rm
+    if frame['root_contract'] != rm.CONTRACT_VERSION:
+        raise jobs.Unavailable('EXPORT_REPORT_CONTRACT_CHANGED')
     return dict(protocol=VERSION, tenant_id=frame['tenant_id'], root_namespace=frame['root_namespace'],
         root_generation=frame['root_generation'], root_version=frame['root_version'], input_id=identity,
         input_sha256=frame['chain'], kind='source-report', scope_id=frame['source_id'],

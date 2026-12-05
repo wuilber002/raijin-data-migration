@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 98
+PRODUCTION_SCHEMA_VERSION = 99
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -109,6 +109,7 @@ MIGRATION_DESCRIPTIONS = {
     96: "Install inactive job-owned export input frames, fragments and indexes without copying published data or enrolling producers",
     97: "Install empty export resource quotas and fair work reservations without configuring runtime, admitting jobs or releasing physical storage",
     98: "Install empty export retirement and download pin journals and harden only the known input delete guard without configuring storage or deleting data",
+    99: "Install guarded incremental source report export inputs and request bounded source wave metadata replay without admitting jobs or activating exports",
 }
 
 
@@ -1284,6 +1285,14 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (98, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[98], 'checksum': migration_checksum(98,MIGRATION_DESCRIPTIONS[98])})
             revision=98
+        if revision < 99:
+            from app import console_export_report_integrity
+            console_export_report_integrity.install(connection)
+            console_export_report_integrity.prepare_metadata(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (99, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[99], 'checksum': migration_checksum(99,MIGRATION_DESCRIPTIONS[99])})
+            revision=99
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

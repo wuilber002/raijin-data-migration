@@ -1091,6 +1091,10 @@ def _apply(connection, current, entity_type, identity, payload, batch=None):
 
 def _flush(connection, current, batch):
     """Apply one delta per cell, not dozens of SQL writes per object."""
+    # This must precede cell/ledger overwrites AND the later facts.sync call.
+    # Failure to fence a damaged capture rolls back this derived transaction;
+    # original domain/outbox writes and transfer workers are independent.
+    export_runtime.observe_root(connection, current, batch)
     from app import console_completion_contexts
     console_completion_contexts.observe(connection, current, batch['ledger'], batch.get('previous', {}))
     from app import console_source_series_inputs
@@ -1403,6 +1407,9 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
     started = time.monotonic() if _started is None else _started
     with (projection_transaction(engine) if _connection is None else nullcontext(_connection)) as connection:
         connection.info['console_projection_budget'] = (connection.get_transaction(), started+budget_seconds)
+        if generation_context.slot() == 1:
+            connection.info['console_export_copy_work'] = (connection.get_transaction(),0)
+            connection.info.pop('console_export_capture_boundary',None)
         if _connection is None and not _lock(connection):
             return {"state": "BUSY", "processed": 0}
         current = state(connection)
@@ -1491,6 +1498,12 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         if batch_size==1 and source_series_reserved:reserve=1
         if batch_size == 1 and source_raw_replay.one_entity_turn(connection,current):
             reserve = 0
+        if (export_pending and int(current['version']) % 32 == 24
+                and export_runtime.quiet_turn_pending(connection, current, now())):
+            # Start a new frozen point even under continuous object traffic.
+            # Other units keep the usual fair shares; this one has no applied
+            # domain batch before its export phase.
+            reserve = batch_size
         source_raw_inputs=source_raw_replay.fetch(connection,current,batch_size-reserve)
         selected=source_raw_inputs['selected']
         work=source_raw_inputs['work']
@@ -1559,6 +1572,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         export_attempted = False
         cost_attempted = False
         remaining = batch_size - processed - source_raw_inputs['overhead']
+        if not processed and not batch['ledger'] and not batch['deltas'] and not source_raw_inputs['overhead']:
+            connection.info['console_export_capture_boundary'] = connection.get_transaction()
         if (remaining > 0 and export_pending and int(current['version']) % 32 == 24
                 and time.monotonic()-started < budget_seconds):
             export_attempted = True
@@ -1819,6 +1834,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 'batch_diagnostic_due': batch_diagnostics.work_pending(connection, current, now()),
                 'archive_processed': archive_processed,
                 'export_processed': export_processed,
+                'export_cow_processed': (connection.info.get('console_export_copy_work', (None,0))[1]
+                    if generation_context.slot()==1 and connection.info.get('console_export_copy_work', (None,0))[0] is connection.get_transaction() else 0),
                 'export_due': export_runtime.work_pending(connection, current, now()),
                 'archive_pending': archive_index.pending(connection, current),
                 'failure_group_processed': failure_processed,

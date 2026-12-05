@@ -7294,3 +7294,43 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   COMPOSTA, não execução única/global nem baseline F5. Os5 skips são variantes
   SQLite de concorrência/locks aprovadas no PostgreSQL. Nenhum teste ficou
   vivo. Evidências em `.worktrees/test-env/`, preservando dados locais prévios.
+
+### Continuação F4 — source-report incremental integrado, schema99
+
+- Superado o limite de núcleo privado do checkpoint3082007: inputs COW agora
+  instalados vazios pela migração99 e conectados ao Root, jobs/partes assinados,
+  download com pins e retirada física/quota. Flag/storage/recursos seguem opt-in;
+  não criar jobs nem executar backfill original no startup ou em GET.
+- Migração adiciona15 guardas verificáveis e pede somente replay limitado de
+  metadata source/wave nas duas posições do Root. Pacotes atuais não repetem;
+  disabled/custom/parciais/futuros não são reparados/adotados silenciosamente.
+  Contrato Root integra o ponto. Histórico1–98 e referência main21 preservados.
+- Antes-imagens são escritas antes de células/ledger/fatos. Fanout derivado
+  limitado8*n+1 (teto1000), mesmo deadline e16MiB compartilhados com o filho.
+  Unidade quieta reservada para novo ponto evita starvation sob tráfego; não
+  exigir inbox global vazio. Source nova sem packet espera, não vira zero.
+  Se não for possível persistir fence, reverter transação derivada, não emitir
+  snapshot sem prova; workers e transações originais continuam independentes.
+- Novo adapter usa linhas seladas, sem relatório JSON inteiro/teto raw8MiB.
+  Layout16 campos preservado, checkpoint privado v2 com cadeia e replay exato
+  de intents. Formato antigo continua para jobs96 existentes; schema99 danificado
+  não aciona fallback silencioso. Orçamentos mínimos de uma entidade progridem.
+- Retirada nativa por páginas/PK composto, sem parse do corpo, com guarda de
+  dono/tenant/scope, pins e ausência de todos os filhos antes de devolver quota.
+  Corrigido adiamento indevido da limpeza de cancelados/falhos até o TTL futuro.
+  Dados globais novos NÃO entram no GC v42; flags públicas não são promovidas.
+- Evidências intermediárias: adapter14/16,05s; guardas+adapter24/25,79s;
+  runtime+guardas22/47,01s; Root real SQLite/PG2/60,67s sob mudanças contínuas;
+  grupo integrado42/137,34s; replay seletivo8/4,79s; HTTP autenticado2/14,33s.
+  Rodadas se sobrepõem, não somar. Regressores finais ainda em execução.
+- Builder JSON source-report inteiro, outros cinco adapters, seis URLs CSV
+  diretas, CLI de quotas, telemetria PostgreSQL, escala/UX/F5 permanecem abertos.
+  Main/VM/cloud intactas, sem iniciar automação executiva.
+- Fechamento: regressão530 casos,525 aprovados/5 skips/1443,96s. Substituição
+  por identidade com admissão30, fencing24, Root51 e Root real/nested2 finais:
+  550 distintos,545 aprovações/5 skips, sem falhas/ausências. COMPOSTO, não
+  execução única/global nem baseline F5; skips SQLite cobertos no PostgreSQL.
+  Inclui API do novo formato e source nova aguardando packet; guardas inválidas,
+  protocolo futuro e orçamento compartilhado; marker não vaza entre unidades
+  na mesma transação. Manifesto99/compilação/diff/hashes main21 conferidos;
+  XMLs preservados e nenhum teste vivo. Não fechar F4/F5 nem ativar em VM.
