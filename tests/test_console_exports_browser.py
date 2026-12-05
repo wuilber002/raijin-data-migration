@@ -219,3 +219,112 @@ def test_pending_uncertain_intent_never_falls_back_to_legacy_when_configuration_
     page.locator('#export').click()
     page.wait_for_function("document.querySelector('#console-exports-modal [role=status]').textContent.includes('pendente de confirmação')")
     assert page.url=='https://raijin.test/' and len(mutations(page))==1
+
+
+def enter_direct_csv(page,query='?export=source-report&scope_id=11'):
+    page.evaluate('query=>history.replaceState(null,"",query)',query)
+    page.evaluate('window.raijinConsoleRole="VIEWER";document.dispatchEvent(new Event("raijin:auth-ready"))')
+
+
+def test_direct_csv_entry_waits_for_auth_and_requires_explicit_generation(page):
+    page.evaluate('history.replaceState(null,"","?export=source-report&scope_id=11")')
+    page.evaluate('document.dispatchEvent(new Event("DOMContentLoaded"))')
+    assert page.evaluate('calls.length')==0
+    enter_direct_csv(page)
+    button=page.locator('#console-exports-prepare')
+    button.wait_for(state='visible')
+    page.wait_for_function("document.querySelector('#console-exports-modal [role=status]').textContent.includes('abrir esta página não gera')")
+    assert 'source #11' in button.inner_text()
+    assert mutations(page)==[] and 'abrir esta página não gera' in state(page).inner_text()
+    page.evaluate('document.dispatchEvent(new Event("raijin:auth-ready"))')
+    assert mutations(page)==[]
+    button.click()
+    page.wait_for_function("rows.length===1&&document.querySelector('#console-exports-modal tbody')")
+    assert len(mutations(page))==1
+    assert '"scope_id":11,' in mutations(page)[0]['body']
+    assert button.is_visible()  # A failed/uncertain request can be retried here.
+
+
+def test_direct_csv_entry_without_storage_never_redirects_back_to_sync_get(page):
+    page.evaluate('cap.configured=false;cap.accepting=false;cap.kinds=[]')
+    enter_direct_csv(page)
+    button=page.locator('#console-exports-prepare');button.wait_for(state='visible')
+    page.wait_for_function("document.querySelector('#console-exports-modal [role=status]').textContent.includes('não inicia um download legado')")
+    button.click()
+    page.wait_for_function("document.querySelector('#console-exports-modal [role=status]').textContent.includes('Nenhum download legado')")
+    assert mutations(page)==[] and page.url=='https://raijin.test/?export=source-report&scope_id=11'
+    assert button.is_visible() and button.is_enabled()
+
+
+def test_direct_csv_entry_keeps_explicit_retry_when_capability_read_fails(page):
+    page.evaluate('''() => {const original=api;window.failCapability=true;
+      api=async(path,options={})=>{if(path.endsWith('/capabilities')&&failCapability){
+        calls.push({path,method:'GET'});throw Error('Configuração temporariamente indisponível')};return original(path,options)};
+    }''')
+    enter_direct_csv(page)
+    button=page.locator('#console-exports-prepare');button.wait_for(state='visible')
+    page.wait_for_function("document.querySelector('#console-exports-modal [role=status]').textContent.includes('temporariamente indisponível')")
+    assert mutations(page)==[] and button.is_enabled()
+    page.evaluate('window.failCapability=false');button.click()
+    page.wait_for_function('rows.length===1')
+    assert len(mutations(page))==1
+
+
+def test_closed_direct_entry_cannot_replace_message_in_reopened_menu(page):
+    page.evaluate('''() => {const original=api;window.holdFirstList=true;rows=[item('READY')];
+      api=async(path,options={})=>{if(path.startsWith('/api/console-exports?')&&holdFirstList){
+        holdFirstList=false;return new Promise(resolve=>window.finishFirstList=()=>resolve({protocol:1,items:rows,next:null}))};return original(path,options)};
+    }''')
+    enter_direct_csv(page)
+    page.wait_for_function('window.finishFirstList!==undefined')
+    modal(page).get_by_role('button',name='Fechar',exact=True).click()
+    page.locator('#console-exports-menu').click()
+    page.wait_for_selector('#console-exports-modal tbody')
+    page.evaluate('''async()=>{finishFirstList();await new Promise(requestAnimationFrame)}''')
+    assert page.locator('#console-exports-prepare').is_hidden()
+    assert 'Este CSV usa geração assíncrona' not in state(page).inner_text()
+    assert mutations(page)==[]
+
+
+def test_direct_csv_entry_retries_uncertain_intent_without_duplicate_request_key(page):
+    page.evaluate('window.failCreate=true')
+    enter_direct_csv(page)
+    button=page.locator('#console-exports-prepare');button.wait_for(state='visible');button.click()
+    page.wait_for_function("document.querySelector('#console-exports-modal [role=status]').textContent.includes('mesmo pedido')")
+    first=mutations(page)[0]['body'];button.click()
+    page.wait_for_function("calls.filter(call=>call.method==='POST').length===2")
+    assert mutations(page)[1]['body']==first
+
+
+@pytest.mark.parametrize('query',[
+    '?export=source-report&scope_id=0','?export=source-report&scope_id=-1',
+    '?export=source-report&scope_id=9223372036854775808',
+    '?export=source-report&scope_id=11&scope_id=12',
+    '?export=source-report&export=tasks&scope_id=11','?export=tasks&scope_id=11',
+    '?export=source-report&scope_id=11%22%3E%3Cscript%3E',
+])
+def test_invalid_direct_csv_entry_is_not_an_export_intent(page,query):
+    enter_direct_csv(page,query)
+    assert page.evaluate('calls.length')==0
+    assert page.locator('#console-exports-modal').count()==0
+
+
+def test_direct_csv_entry_preserves_bigint_scope_exactly(page):
+    enter_direct_csv(page,'?export=source-report&scope_id=9223372036854775807')
+    button=page.locator('#console-exports-prepare');button.wait_for(state='visible');button.click()
+    page.wait_for_function("calls.some(call=>call.method==='POST')")
+    assert '"scope_id":9223372036854775807,' in mutations(page)[0]['body']
+
+
+@pytest.mark.parametrize('width',[1440,720,390])
+def test_direct_entry_confirmation_fits_viewport_without_hiding_actions(page,width):
+    page.set_viewport_size(dict(width=width,height=900))
+    page.evaluate("rows=Array.from({length:20},(_,index)=>item('READY',index.toString(16).padStart(32,'a')))")
+    enter_direct_csv(page,'?export=source-report&scope_id=9223372036854775807')
+    button=page.locator('#console-exports-prepare');button.wait_for(state='visible')
+    rectangle=modal(page).locator('.modal-panel').bounding_box()
+    for box in (rectangle,button.bounding_box()):
+        assert box['x']>=0 and box['x']+box['width']<=width+1
+        assert box['y']>=0 and box['y']+box['height']<=901
+    assert mutations(page)==[] and modal(page).locator('tbody tr').count()==20
+    if width==390:page.screenshot(path='/tmp/prm-export-direct-entry-mobile.png')

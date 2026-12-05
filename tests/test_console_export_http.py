@@ -105,6 +105,61 @@ def test_default_off_capability_never_reads_journals_or_creates_files(service,mo
     assert {path.name for path in service.store.root.iterdir()}=={files.ROOT_MARKER,files.IDENTITY_MARKER}
 
 
+@pytest.mark.parametrize('mode',['configured','disabled','promoted-without-storage','broken-storage'])
+def test_direct_csv_get_cannot_bypass_async_mode_or_admit_work(service,monkeypatch,mode):
+    def forbidden(*_a,**_k):pytest.fail('A migrated CSV GET generated, serialized or admitted work')
+    monkeypatch.setattr(main,'source_report',forbidden)
+    monkeypatch.setattr(resources,'request',forbidden)
+    for method in ('create_job','write_part','initialize'):
+        monkeypatch.setattr(files.Store,method,forbidden)
+    if mode=='disabled':
+        with service.engine.begin() as connection:connection.execute(resources.control.update().values(enabled=False))
+    elif mode=='promoted-without-storage':
+        monkeypatch.setattr(runtime,'configured',lambda:None)
+        with service.engine.begin() as connection:
+            current=rm.state(connection)
+            rm._upsert(connection,rm.routes,dict(tenant_id=rm.route_owner(current),route='source-report',scope_id=11,
+                enabled=True,verified_version=17,verified_at=AT),('tenant_id','route','scope_id'),('enabled',))
+    elif mode=='broken-storage':
+        def broken():raise jobs.Unavailable('EXPORT_RUNTIME_CONFIGURATION_INVALID')
+        monkeypatch.setattr(runtime,'configured',broken)
+    statements=[]
+    def observe(_c,_cur,sql,*_a):statements.append(' '.join(sql.lower().split()))
+    event.listen(service.engine,'before_cursor_execute',observe)
+    try:
+        result=service.viewer.get('/api/sources/11/report.csv',follow_redirects=False)
+        assert result.status_code==303,result.text
+        assert result.headers['location']=='/?export=source-report&scope_id=11'
+        assert result.headers['cache-control']=='no-store'
+        # No public argument can request the internal reference bypass.
+        assert service.viewer.get('/api/sources/11/report.csv?console_projection_validation=true',follow_redirects=False).status_code==303
+    finally:event.remove(service.engine,'before_cursor_execute',observe)
+    assert not any(token in sql for sql in statements for token in ('from objects','from waves','from transfer_queue_items','from transfer_lane_segments','from console_read_snapshots','from console_export_parts'))
+    with service.engine.connect() as connection:
+        assert connection.scalar(select(func.count()).select_from(jobs.jobs))==0
+    # Delete the SAME promoted scope. A different, unpromoted source would
+    # intentionally retain default-OFF behavior in a per-source rollout.
+    with service.engine.begin() as connection:connection.execute(text('DELETE FROM sources WHERE id=11'))
+    assert service.viewer.get('/api/sources/11/report.csv',follow_redirects=False).status_code==404
+
+
+def test_direct_csv_default_off_and_internal_reference_keep_legacy_bytes(service,monkeypatch):
+    monkeypatch.setattr(runtime,'configured',lambda:None)
+    monkeypatch.setattr(main,'source_report',lambda *_a,**_k:payload())
+    result=service.viewer.get('/api/sources/11/report.csv',follow_redirects=False)
+    assert result.status_code==200 and result.content==legacy_csv(payload())
+    assert result.headers['content-type'].startswith('text/csv')
+
+
+@pytest.mark.parametrize('identity',[0,-1,2**63,10**80])
+def test_direct_csv_rejects_invalid_scope_before_any_sql_binding(service,monkeypatch,identity):
+    def forbidden(*_a,**_k):pytest.fail('Invalid scope reached SQL/configuration or serialization')
+    monkeypatch.setattr(main,'source_report',forbidden)
+    monkeypatch.setattr(runtime,'configured',forbidden)
+    result=service.viewer.get(f'/api/sources/{identity}/report.csv',follow_redirects=False)
+    assert result.status_code==422 and result.json()['code']=='EXPORT_SCOPE_INVALID'
+
+
 def test_admission_scope_root_readiness_and_quotas_do_not_fallback_or_build(service,monkeypatch):
     def forbidden(*_a,**_k):pytest.fail('HTTP admission generated/read files')
     for method in ['create_job','write_part','available_bytes','initialize']:

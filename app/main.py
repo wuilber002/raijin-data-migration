@@ -14425,6 +14425,10 @@ def source_report(source_id: int, session: Session = Depends(get_session)) -> di
 
 @app.get("/api/sources/{source_id}/report.csv")
 def source_report_csv(source_id: int, session: Session = Depends(get_session)) -> StreamingResponse:
+    from app.console_export_http import legacy_source_report_redirect
+    navigation = legacy_source_report_redirect(session, source_id)
+    if navigation is not None:
+        return navigation
     report = source_report(source_id, session)
     content = io.StringIO()
     writer = csv.writer(content)

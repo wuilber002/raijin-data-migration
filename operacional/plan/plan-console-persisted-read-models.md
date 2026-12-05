@@ -7356,3 +7356,29 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   sem falha/erro. Cobertura composta, não execução única/global nem aceite F5.
   Skips SQLite de locks/quota exercitados no PostgreSQL. XMLs preservados;
   nenhum teste vivo. Sem fechar F4/F5, atualizar main/VM ou iniciar automação.
+
+### Continuação F4 — retirar o bypass HTTP do CSV consolidado da source
+
+- A URL `.csv` direta passa a redirecionar para o pedido assíncrono explícito
+  se os paths estiverem configurados ou o leitor desse escopo estiver promovido.
+  GET não gera/admite job, lê snapshot inteiro, inventário ou waves; somente
+  metadados pequenos. Ausência/falha/desabilitação não reativa caminho pesado.
+  Barreira HTTP preexistente preservada, inclusive423 durante manutenção;
+  operação curta encerrada ao retornar303, sem liberar CSV legado na manutenção.
+- Entrada do modal espera autenticação e exige clique separado para gerar;
+  refresh/abertura/reload não fazem POST. Inteiros grandes exatos, validação de
+  parâmetros e reuso da chave após resposta perdida. Continua disponível a ação
+  para retentar quando a configuração voltar, sem loop para a URL síncrona.
+- Default-OFF conserva download/formato. Referência interna continua explícita,
+  sem query de usuário para habilitar o bypass. Schema99 e limites mantidos.
+- Revisão final:browser32/31,27s e API autenticada SQLite/PostgreSQL48/215,23s
+  aprovados;80 casos distintos, sem skips/falhas/erros, não suíte global/F5.
+  Captura390px inspecionada e XMLs finais preservados em `.worktrees/test-env/`.
+  Falha anterior no teste de source inexistente era uso de OUTRO escopo não promovido;
+  corrigido para validar a exclusão do próprio escopo promovido, sem ampliar o
+  rollout nem alterar o comportamento default-OFF das demais sources. Últimos
+  resultados substituem os anteriores, sem somar repetições. Compilação/diff
+  conferidos; nenhum teste vivo. Retry após falha de configuração e resposta
+  obsoleta de modal fechado/reaberto também cobertos.
+- Apenas1/6 URLs grandes migrada. Builder source-report inteiro, outros cinco
+  adapters/URLs, escala/telemetria e F5 seguem abertos. Sem main/VM/cloud/automação.

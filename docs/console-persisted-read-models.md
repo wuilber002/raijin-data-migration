@@ -33,7 +33,8 @@ ativo, SSE e preferência de atualização; não multiplicar cálculo por navega
 | Operações em andamento, `/api/active-operations` | Últimos itens RUNNING e eventos, antes obtidos do histórico | Snapshot completo; índice esparso RUNNING limitado a vinte por tipo; shadow/opt-in |
 | Avisos operacionais, `/api/operational-alerts` | Última tarefa por wave, leases e cópias sem progresso | Snapshot global opt-in; contribuição compensável por wave e relógios derivados, sem varrer histórico no GET |
 | Auditorias profundas, `/api/deep-audits` | Carregava todos os objetos de até 25 waves | Contadores compensáveis, extremos e eventos por identidade; shadow/opt-in, sem alterar autorização/execução |
-| Relatório consolidado da source e seu CSV | Totais e extremos por wave | Mesmo snapshot publicado, extremos indexados de segmentos com payload; shadow/opt-in |
+| Relatório consolidado JSON da source | Totais/extremos por wave; builder ainda monta array inteiro | Snapshot publicado opt-in; produtor genérico crescente ainda precisa de substituição limitada |
+| Source `/report.csv` | Download direto podia contornar o fluxo assíncrono | Insumo COW nativo, job owner-bound, partes duráveis e retenção. GET opt-in responde303 para confirmação explícita na console; sem fallback pesado se indisponível. Demais cinco exporters continuam pendentes |
 | Relatório de wave, `/api/waves/{id}/report` | Totais, integridade, restore e históricos crescentes | Pai CURRENT/SAVED completo e assinado, páginas limitadas de detalhes; leitor e CLI opt-in registrados. Leitura promovida não calcula nem usa fallback pesado; finalização de source permanece separada |
 | Relatório final/encerramento de source | Agregações de objetos, união de intervalos e histórico de uso da lane | Migração ainda **pendente**; comandos continuarão validando domínio real |
 | Custo por wave, `/api/waves/{id}/cost-estimate` | Antes carregava todos os objetos da wave | Snapshot financeiro `wave-cost` opt-in, com tarifas/quantidades versionadas, invalidação limitada e relógio de restauração aberta; GET promovido não calcula nem lê preços/inventário |
@@ -1525,7 +1526,7 @@ Famílias administrativas disponíveis:
 | `sources` | 0 | Catálogo completo, inclusive flags de rota/execução e pipelines |
 | `projects` | 0 | Catálogo completo, conclusão e scheduler |
 | `discovery-queue` | 0 ou ID do projeto | Fila completa compacta, checkpoints e histórico limitado |
-| `source-report` | ID da source | Relatório consolidado e o mesmo CSV manual, sem recontagem |
+| `source-report` | ID da source | JSON consolidado publicado; promoção também fecha o bypass síncrono de `/report.csv`, que navega para um job explícito com ponto COW próprio |
 | `deep-audits` | 0 ou ID do projeto | Progresso, falhas e evidências de auditorias, sem reler o inventário |
 | `active-operations` | 0 ou ID do projeto | Até vinte pesquisas e vinte tarefas RUNNING com o último evento pertinente |
 | `transfer-queue` | 0 ou ID do projeto | Fila rica, controles por escopo, restores e workers; exige captura ALL, não um cohort de sources |
@@ -8936,3 +8937,48 @@ falha/erro. Não é execução única/global nem aceite F5. Skips: contenção R
 e dois testes de locking/quota só exercitados de verdade no PostgreSQL.
 XMLs `prm-export-admin-runtime-integration.xml` e
 `prm-export-admin-readiness-final.xml` preservados em `.worktrees/test-env/`.
+
+### URL direta do relatório CSV sem bypass do produtor assíncrono
+
+`GET /api/sources/{id}/report.csv` agora responde303 para
+`/?export=source-report&scope_id={id}` quando os paths privados de exportação
+estão configurados OU o leitor `source-report` está promovido nesse escopo.
+Não lê o corpo do snapshot, monta StringIO, admite job, enumera objetos/waves,
+consulta cloud ou escreve arquivos. A existência da source é um PK de metadados.
+Configuração quebrada, produtor desabilitado e storage ausente num escopo já
+promovido não reabrem o caminho síncrono. IDs fora de int64 positivo retornam422
+antes de binding/configuração. A resposta não contém caminhos, tokens ou chaves.
+A barreira HTTP preexistente continua autoritativa: durante manutenção ela pode
+responder423 antes do handler. Um303 encerra sua operação de admissão curta;
+não há registro de execução de geração CSV nem enfraquecimento da barreira para
+o caminho legado. O modal de pedidos/downloads continua com suas próprias regras.
+
+A console espera a autenticação e abre o modal com um botão explícito **Gerar
+relatório consolidado CSV**, identificando a source por seu ID exato. Navegar,
+recarregar, atualizar estado ou repetir o evento de autenticação não faz POST.
+O botão usa o mesmo fluxo owner-bound/idempotente já existente. Resposta perdida
+preserva a chave do pedido; falha de configuração nunca redireciona essa entrada
+de volta à URL antiga. O botão continua disponível para retentar a confirmação.
+Parâmetros repetidos, outro kind e IDs inválidos não criam uma intenção.
+
+Default-OFF, sem paths e sem promoção desse leitor, mantém os bytes/formato do
+download anterior. Rollback síncrono exige essa combinação explícita; desabilitar
+somente quotas não é um fallback. Referências administrativas internas continuam
+podendo exercitar o CSV nativo, sem parâmetro público que habilite esse bypass.
+Não houve nova flag automática, mudança de schema ou ação na VM.
+
+Revisão final:Chromium32 testes/31,27s e API autenticada SQLite/PostgreSQL48
+testes/215,23s, todos aprovados, sem skips/falhas/erros.80 casos distintos,
+não suíte global/aceite F5. Confirmação verificada a1440/720/390px; captura móvel
+inspecionada sem sobreposição ou botões fora do viewport. O browser usa fixtures
+locais e a API somente bancos locais; sem contato cloud. Cobertos também falha
+inicial de configuração e resposta obsoleta após fechar/reabrir o modal.
+XMLs finais `prm-source-report-direct-csv-browser-accepted.xml` e
+`prm-source-report-direct-csv-http-final.xml`, além da captura móvel,
+preservados em `.worktrees/test-env/`. Rodada anterior teve2 falhas no teste
+que consultava outro escopo não promovido; a revisão final substitui essa
+evidência, não soma repetições. Compilação/diff conferidos; nenhum teste vivo.
+
+Isso migra UMA das seis URLs grandes. Os cinco outros adapters/URLs e o builder
+genérico de JSON source-report inteiro continuam pendentes; não confundir a
+remoção do bypass HTTP com fechamento desse produtor ou de F4/F5.

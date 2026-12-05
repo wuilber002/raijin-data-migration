@@ -227,12 +227,17 @@ def test_source_report_uses_payload_intervals_and_compensates_changes(fixture, m
         with factory() as session:
             assert main.source_report(source, session)["waves"][0]["objects"] == 1
             download = main.source_report_csv(source, session)
-            assert download.media_type == "text/csv"
-            assert asyncio.run(csv_content(download)) == expected_csv
+            assert download.status_code == 303
+            assert download.headers['location'] == f'/?export=source-report&scope_id={source}'
     finally:
         event.remove(engine, "before_cursor_execute", capture)
     assert not any(marker in sql for sql in queries for marker in (
         "from objects", "from transfer_queue_items", "from transfer_lane_segments", "count(", "sum("))
+    # The explicitly admitted internal reference may still exercise the
+    # canonical native CSV bytes; it is not a public request fallback.
+    with factory() as session:
+        session.info['console_projection_validation'] = True
+        assert asyncio.run(csv_content(main.source_report_csv(source, session))) == expected_csv
     with engine.begin() as connection:
         connection.execute(text("UPDATE transfer_lane_segments SET bytes_transferred=0 WHERE id=:id"), {"id": segment_id})
     settle(engine)

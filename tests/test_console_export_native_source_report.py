@@ -436,6 +436,7 @@ def test_native_input_from_real_root_producer_matches_actual_existing_csv(fixtur
     async def content(response):
         return b''.join([part.encode() if isinstance(part, str) else part async for part in response.body_iterator])
     with factory() as session:
+        session.info['console_projection_validation'] = True
         expected = asyncio.run(content(main.source_report_csv(source_id, session)))
     with engine.begin() as connection:
         jobs.metadata.create_all(connection)

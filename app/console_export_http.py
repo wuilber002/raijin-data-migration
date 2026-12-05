@@ -1,7 +1,8 @@
 """Explicit, owner-bound generated exports; no request builds or cloud calls.
 
-Only adapters actually implemented in the Root may be admitted. Existing CSV
-routes are not replaced here. Pagination, status and cancellation read/write
+Only adapters actually implemented in the Root may be admitted. The migrated
+source-report CSV GET redirects without admission. Other CSV routes remain
+legacy. Pagination, status and cancellation read/write
 small metadata, not domain inventory, parts, or raw input. Public JSON is an
 allowlist, never a serialized internal job/lease/signature/configuration.
 """
@@ -17,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, text, tuple_
 from sqlalchemy.exc import DBAPIError
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 
 from app import (console_export_jobs as jobs, console_export_resources as resources,
     console_export_runtime as runtime, console_export_lifecycle as lifecycle,
@@ -113,6 +114,36 @@ def safe(function):
                 'EXPORT_JOB_READERS_BUSY', 'EXPORT_STORE_MISSING', 'EXPORT_PART_INTEGRITY'}
             return _error(str(error) if str(error) in admitted else 'EXPORT_UNAVAILABLE')
     return invoke
+
+
+@safe
+def legacy_source_report_redirect(session, identity):
+    """A migrated CSV GET is navigation, never admission or a heavy fallback.
+
+    Default-OFF preserves the old download. Once the source reader is promoted
+    OR artifact paths are configured, an absent/broken/disabled producer must
+    not revive synchronous serialization. Explicit reference comparisons are
+    internal callers, not a user-selectable query/body escape hatch.
+    """
+    from app import console_read_panels as panels
+    if panels.current(session) is not None or session.info.get('console_projection_validation'):
+        return None
+    if not jobs._int(identity, 1):
+        _failure('EXPORT_SCOPE_INVALID', 422)
+    try:
+        opted = runtime.configured() is not None
+    except jobs.Unavailable:
+        opted = True  # Broken opt-in configuration is not permission to scan.
+    connection = session.connection()
+    if not opted and connection.dialect.has_table(connection, rm.control.name):
+        opted = rm.route_enabled(connection, 'source-report', identity, fallback_global=True)
+    if not opted:
+        return None
+    if connection.execute(text('SELECT id FROM sources WHERE id=:id'), dict(id=identity)).first() is None:
+        _failure('EXPORT_SCOPE_NOT_FOUND', 404)
+    # Only a validated signed-int ID crosses into the same-origin landing URL.
+    return RedirectResponse(f'/?export=source-report&scope_id={identity}', status_code=303,
+        headers={'Cache-Control': 'no-store'})
 
 
 def _context(connection):
