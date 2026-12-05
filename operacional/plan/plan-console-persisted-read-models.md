@@ -5761,6 +5761,12 @@ baixa confiança. Comunicado no consumo acumulado próximo de210461 segundos;
 próximo resumo em215861 segundos de trabalho acumulado. Ainda não pronto para
 atualizar a plataforma.
 
+Resumo periódico seguinte comunicado no consumo próximo de215861 segundos:
+aproximadamente85% implementado/refatorado;18–30 horas técnicas restantes,
+mais homologação, baixa confiança. Preparo raw retomável já validado/publicado;
+closure e relay de mudanças anteriores ao enrollment em implementação. Próximo
+resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar.
+
 ### Continuação F4 — isolamento de sources e orçamento físico do replay raw
 
 - Reprodução determinística antes da mudança:5 falhas/7,57s em
@@ -5932,3 +5938,55 @@ atualizar a plataforma.
   relay pré-enrollment, fence independente ou MATCH. Esses gates, reconciliação
   de migrações/GC, demais consumidores e aceite F5 permanecem pendentes. Nenhum
   leitor promovido, main/VM alterada ou trabalho CSV iniciado nesta rodada.
+
+### Continuação F4 — relay de alterações anteriores ao enrollment
+
+- Lacuna tratada: inscrição de uma dependência só cobre notificações futuras.
+  A alteração anterior do owner estrangeiro pode já ter sido consumida pelo
+  Root. Copiar apenas seu receipt sobrevivente deixaria esse caso sem replay.
+  `console_source_raw_epochs.enroll_and_replay` agora inscreve e emite dívida
+  **incondicional** no input raw do mesmo Root, atomicamente por página. Não
+  lê/atualiza o domínio, não faz ACK nem altera estados operacionais/cloud.
+- PKs exatas de objetos/waves/filas reaplicados entram automaticamente; grupos
+  de membership continuam explícitos. União de dependências limitada a100 e
+  replay limitado a100 identidades; source/settings e tipos são validados.
+  O Root resolve valor atual/tombstone e só confirma depois do apply/syncs.
+  Cookies novos e sequência de cauda impedem ACK antigo de remover nova dívida.
+  Settings pertencem à source0 global, não à source que pediu a inscrição.
+- Protocolos/tracking/corpos desconhecidos e HELD não são sobrescritos ou
+  desbloqueados silenciosamente. O predicado de UPSERT protege inclusive um
+  vencedor incompatível após a sondagem de ausência. Controle de linhagem
+  fica fixado sob lock SHARE exclusivo da metadata Root/admin; não é lock por
+  source operacional. Teste concorrente confirma writer não relacionado livre.
+  Dependência ainda em uso cede após10ms; falha da segunda identidade reverte
+  primeira dívida e inscrições de toda a página. Gaps de sequência são normais.
+- Primeira rodada parou em falha de fixture: `change_page(lock=False)` também
+  exige admissão explícita, ausente na asserção. O teste passou a usar o contexto
+  admitido, sem relaxar o guard.28 aprovados/31,67s, handle21132 terminal,
+  `source-raw-enrollment-relay-current.xml`; ampliação32 aprovados/38,04s,
+  handle38891 terminal, `source-raw-enrollment-relay-expanded.xml`.
+  Pin de linhagem e writer independente:33 aprovados/38,74s, handle85427
+  terminal, `source-raw-enrollment-relay-lineage.xml`. Não somar sobreposições.
+- Integração inicial Root PostgreSQL:2 aprovados,52 desmarcados/83,88s,
+  handle89129 terminal, `source-raw-enrollment-relay-real-root.xml`. Um objeto
+  passa a pertencer a source estrangeira; sua mudança/exclusão seguinte não
+  invalida a source ainda não inscrita. Após inscrição+relay o Root compensa
+  a contribuição uma única vez, confirma ambas as dívidas e invalida o stamp
+  anterior, sem habilitar rotas. Rollback ampliado:2 aprovados,52 desmarcados/
+  85,187s, handle65967 terminal, `source-raw-enrollment-relay-root-rollback.xml`.
+  Falha injetada após ACK real reverte dados e ambos os pendings; retomada
+  aplica/compensa corretamente sem dupla contagem. Regressão integrada final
+  de guards, scheduler, MVCC, preparo, relay e worker:167 aprovados,
+  2 desmarcados/197,84s, handle64325 terminal,
+  `source-raw-enrollment-relay-kernel-final.xml`, XML conferido sem falhas/
+  erros/skips. Os dois desmarcados são benchmarks WAL deliberadamente separados
+  da carga concorrente. Não somar33+167 nem os Root repetidos. Todas as suítes
+  desta rodada terminaram, sem reinício por timeout de observação. Sintaxe e
+  `git diff --check` válidos.
+- Ainda falta o driver durável de closure integral original, com grupos e
+  referências ausentes/estrangeiras, drain e verificação posterior somente
+  leitura. Não reutilizar stamp anterior ao replay (que o próprio replay
+  invalida), nem tratar esse helper como certificado. Após drain, vincular
+  pai/geração coerente e validar cobertura original estável antes do confronto
+  independente no mesmo ponto. Migrações/GC, demais consumidores e F5 seguem
+  pendentes; nenhuma mudança em main/VM, leitor promovido ou CSV iniciado.

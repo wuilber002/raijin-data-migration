@@ -145,6 +145,44 @@ def test_raw_wakeup_without_generic_inbox_runs_full_root_compensation(model):
         assert connection.execute(select(rm.routes).where(rm.routes.c.enabled.is_(True))).first() is None
 
 
+@pytest.mark.parametrize('remove',[False,True])
+def test_new_foreign_enrollment_replays_a_pre_subscription_change_through_real_root(model,monkeypatch,remove):
+    with Session(model) as session:
+        session.add(main.Source(id=2,name='Foreign raw source',s3_bucket='foreign',destination_bucket='foreign',
+            aws_region='sa-east-1',aws_connection_id=1,migration_project_id=1))
+        session.flush()
+        session.execute(update(main.ObjectRecord).where(main.ObjectRecord.id==8).values(source_id=2,wave_id=None))
+        session.commit()
+    drain(model,limit=12)
+    before=packet(model,8)
+    with model.connect() as connection:stamp=raw.snapshot(connection,1)
+    mutate_without_generic_wakeup(model,remove=remove,identity=8)
+    with model.connect() as connection:
+        assert raw.unchanged(connection,stamp)  # Exact foreign dependency not enrolled yet.
+        assert raw.pending(connection,2) and not raw.pending(connection,1)
+    with model.begin() as connection:
+        connection.info['console_projection_budget']=(connection.get_transaction(),time.monotonic()+30)
+        result=raw.enroll_and_replay(connection,1,[],[('objects',8)])
+        assert result['replayed']==1 and not result['matches']
+        assert raw.pending(connection,1)
+    if not remove:
+        original=raw.acknowledge
+        def fail(connection,receipts):
+            applied=original(connection,receipts)
+            assert applied['acknowledged']>=1
+            raise RuntimeError('fault after enrollment replay ACK')
+        monkeypatch.setattr(raw,'acknowledge',fail)
+        with pytest.raises(RuntimeError,match='after enrollment replay ACK'):tick(model,limit=12)
+        assert packet(model,8)==before
+        with model.connect() as connection:assert raw.pending(connection,1) and raw.pending(connection,2)
+        monkeypatch.setattr(raw,'acknowledge',original)
+    assert drain(model,limit=12)==2  # One identity, two independently owed ACKs.
+    assert packet(model,8) is None if remove else packet(model,8)['b']==before['b']+7
+    with model.connect() as connection:
+        assert not raw.pending(connection,1) and not raw.unchanged(connection,stamp)
+        assert connection.execute(select(rm.routes).where(rm.routes.c.enabled.is_(True))).first() is None
+
+
 def test_fanout_receipts_share_apply_and_count_against_one_root_budget(model):
     before=packet(model)
     with model.begin() as connection:

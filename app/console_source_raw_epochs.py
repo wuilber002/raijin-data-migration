@@ -261,6 +261,72 @@ def enroll(connection,source,dependencies):
     return dict(enrolled=len(dependencies),source_id=source,tracking=current['tracking'],matches=False)
 
 
+def enroll_and_replay(connection,source,dependencies,identities):
+    """One atomic dependency page plus unconditional native-input replay debt.
+
+    Enrollment alone cannot relay a mutation that an unsubscribed owner's
+    Root already consumed. Queue fresh identities even when no old signal
+    survives. The SAME Root must apply/ACK them; this call never reads domain
+    bodies, changes operational state, ACKs anything, or certifies closure.
+
+    Exact replayable objects/waves/queues are subscribed automatically. Group
+    subscriptions for ownership/membership remain an explicit closure-driver
+    obligation. A later read-only verification pass must validate the complete
+    dependency graph AFTER this replay debt drains, not reuse a pre-relay stamp.
+    """
+    _admitted(connection)
+    if (not originals._integer(source,minimum=1) or not isinstance(dependencies,list)
+            or len(dependencies)>MAX_PAGE or any(not isinstance(key,tuple) or len(key)!=2
+                or not isinstance(key[0],str) or key[0] not in KINDS
+                or not originals._integer(key[1],minimum=1) for key in dependencies)
+            or len(set(dependencies))!=len(dependencies)
+            or not isinstance(identities,list) or not 1<=len(identities)<=MAX_PAGE
+            or any(not isinstance(key,tuple) or len(key)!=2 or not isinstance(key[0],str) or key[0] not in TRACKED
+                or not originals._integer(key[1],minimum=1)
+                or key[0]=='sources' and key[1]!=source
+                or key[0]=='runtime_settings' and key[1]!=1 for key in identities)
+            or len(set(identities))!=len(identities)):
+        raise ValueError('Exact bounded enrollment and native replay page required')
+    dependency_set=set(dependencies)|{key for key in identities if key[0] in EXACT}
+    if len(dependency_set)>MAX_PAGE:raise ValueError('Combined dependency page exceeds admission')
+    from sqlalchemy.dialects.postgresql import insert
+    cookie=uuid4().hex
+    with connection.begin_nested():
+        # Only Root/admin owns this row; native writers never lock/read its
+        # service clock. Pin the metadata lineage, not an operational source.
+        connection.execute(select(control.c.id).where(control.c.id==1).with_for_update(read=True))
+        if not ready(connection):raise Unavailable('RAW_EPOCH_RELAY_GUARDS_NOT_READY')
+        current=_read_control(connection)
+        enrolled=enroll(connection,source,sorted(dependency_set))
+        scopes=set()
+        for scope,kind,identity in sorted((0 if kind=='runtime_settings' else source,kind,identity)
+                for kind,identity in identities):
+            _admitted(connection)
+            previous=connection.execute(select(changes).where(changes.c.source_id==scope,
+                changes.c.kind==kind,changes.c.identity_id==identity).limit(1).with_for_update()).mappings().first()
+            if previous:
+                previous=_receipt(dict(previous),current)
+                if previous['schedule_state']!='READY':raise Unavailable('RAW_EPOCH_RELAY_HELD_PRESERVED')
+            statement=insert(changes).values(source_id=scope,kind=kind,identity_id=identity,
+                protocol=VERSION,tracking=current['tracking'],cookie=cookie)
+            # An absent row may have been inserted concurrently since our PK
+            # probe. Validate its complete known scheduling envelope in SQL;
+            # never overwrite a future/corrupt/HELD winner of that race.
+            known=(changes.c.protocol==VERSION)&(changes.c.tracking==current['tracking'])&(
+                changes.c.schedule_state=='READY')&changes.c.hold_reason.is_(None)&(
+                changes.c.queue_seq>0)&changes.c.cookie.op('~')('^[0-9a-f]{32}$')
+            statement=statement.on_conflict_do_update(index_elements=[changes.c.source_id,changes.c.kind,
+                changes.c.identity_id],set_=dict(cookie=cookie,queue_seq=text('DEFAULT')),where=known).returning(*changes.c)
+            row=connection.execute(statement).mappings().first()
+            if row is None:raise Unavailable('RAW_EPOCH_RELAY_RECEIPT_PRESERVED')
+            _receipt(dict(row),current)
+            if row['cookie']!=cookie:raise Unavailable('RAW_EPOCH_RELAY_RECEIPT_CHANGED')
+            scopes.add(scope)
+    return dict(enrolled=enrolled['enrolled'],replayed=len(identities),source_id=source,
+        scopes=sorted(scopes),tracking=current['tracking'],replay_cookie=cookie,
+        matches=False,readers_enabled=False)
+
+
 def prime_groups(connection,dependencies):
     """Admitted legacy-parent warmup, not original enumeration/activation.
 

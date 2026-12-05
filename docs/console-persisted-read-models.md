@@ -6827,3 +6827,53 @@ metadata raw. Os testes anteriores sobrepostos não aumentam esses totais.
 Compatibilidade SQLite:68 aprovados/35,949s,21 skips específicos de PostgreSQL.
 Todos os processos dessas rodadas terminaram. Não houve teste/alteração na VM,
 mudança em `main`, aceite de performance representativa ou promoção de leitores.
+
+### Enrollment com dívida de replay anterior à inscrição
+
+O helper privado `console_source_raw_epochs.enroll_and_replay` une, em um
+savepoint, inscrição de uma página de dependências e emissão **incondicional**
+de dívida de replay no mesmo input raw já consumido pelo Root. Não copia nem
+confirma o sinal antigo de outra source: ele pode ter sido consumido antes da
+inscrição. A nova dívida existe mesmo nesse caso e mesmo se o registro agora
+estiver ausente; o apply normal do Root resolve valores atuais ou tombstone.
+
+Objetos/waves/filas reaplicados são inscritos também por sua PK exata. Grupos
+`wave-objects`/`queue-segments` continuam obrigação explícita do driver de
+closure, não são inferidos de um corpo possivelmente antigo. O conjunto de
+dependências explícitas e PKs automáticas cabe na mesma admissão de100 chaves;
+há no máximo100 identidades nativas por chamada. Nenhum corpo original, texto,
+credencial ou operação cloud é lido/executado por esse helper.
+
+Somente protocolo/tracking/recibo e agendamento conhecidos podem ser
+republicados. Um receipt HELD exige a liberação explícita já existente; o
+enrollment não reverte a quarentena. Um vencedor futuro/incompatível inserido
+depois da sondagem de ausência também é preservado pelo predicado do UPSERT.
+Falha em qualquer identidade desfaz tanto as dívidas anteriores da página
+quanto as novas inscrições. Sequências PostgreSQL podem ter gaps normais.
+
+Cada chamada emite cookie novo e recoloca dívida anterior na cauda; ACK de
+um receipt antigo não pode remover a nova obrigação. Configuração global só
+usa `(source0,runtime_settings,1)`, nunca uma linha de settings por source.
+O controle de linhagem é fixado por lock SHARE de metadata Root/admin; writers
+nativos não leem/bloqueiam esse relógio e um arquivo não relacionado continua
+avançando enquanto essa inscrição está aberta. Locks de dependências em uso
+cedem em10ms, como o kernel existente, em vez de aguardar a rede do worker.
+
+Essa operação **não prova closure/MATCH e não autoriza leitor**. A dívida
+impede reutilizar um stamp original anterior à inscrição. O driver durável
+ainda deve enumerar a closure original e os grupos completos, drenar o replay
+pelo apply/ACK real, escolher um pai publicado coerente e verificar novamente
+a cobertura original sem novas inscrições/replays dentro do intervalo que
+pretende certificar. Só depois cabe o confronto independente no mesmo ponto.
+Não adicionar inscrição/reparo oportunista em GET, startup ou comparação final.
+
+Validação local:167 aprovados/197,84s em
+`source-raw-enrollment-relay-kernel-final.xml`, incluindo os33 casos do novo
+helper; dois benchmarks WAL desmarcados para não misturar cargas. Root real
+PostgreSQL:2 aprovados/85,187s em
+`source-raw-enrollment-relay-root-rollback.xml`. Cobrem dependência estrangeira
+com alteração ou exclusão anterior à inscrição, compensação sem dupla contagem
+e rollback dos dados/pendings após falha injetada depois do ACK. XMLs terminais
+conferidos, zero falhas/erros/skips remanescentes nessas baterias. As rodadas
+intermediárias sobrepostas não são casos adicionais. Nenhum novo schema,
+startup/GET/CLI, leitor ou operação na VM/cloud foi ativado nesta etapa.
