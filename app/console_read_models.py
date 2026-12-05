@@ -57,6 +57,8 @@ from app import console_report_statistics as report_statistics
 from app import console_report_vectors as report_vectors
 from app import console_export_jobs as export_jobs
 from app import console_export_inputs as export_inputs
+from app import console_export_resources as export_resources
+from app import console_export_runtime as export_runtime
 from app import console_batch_results as batch_results
 from app import console_batch_recovery as batch_recovery
 from app import console_batch_reasons as batch_reasons
@@ -228,7 +230,7 @@ def register_tables(target):
         table.to_metadata(target)
     for owner in (cost_parent_builds.metadata, cost_frames.metadata, cost_wave_frames.metadata,
             cost_parents.metadata, cost_parents.comparison_metadata, report_vectors.metadata, export_jobs.metadata,
-            export_inputs.metadata):
+            export_inputs.metadata, export_resources.metadata):
         for table in owner.sorted_tables:
             table.to_metadata(target)
 
@@ -340,6 +342,7 @@ def install(connection, *, entities=None):
     wave_report_frames.metadata.create_all(connection)
     archive_index.metadata.create_all(connection)
     export_inputs.install(connection)
+    export_resources.metadata.create_all(connection)
     from app import console_report_validation_tracking
     console_report_validation_tracking.install(connection)
     from app import console_source_generation
@@ -1425,6 +1428,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         batch_pending = (batch_driver.work_pending(connection, current)
             or batch_diagnostics.work_pending(connection, current, now()))
         archive_pending = archive_index.work_pending(connection, current, now())
+        export_pending = export_runtime.work_pending(connection, current, now())
         failure_pending = failure_groups.work_pending(connection, current, now())
         geometry_pending = completion_geometry.work_pending(connection, current)
         completion_membership_pending = completion_membership.work_pending(connection, current)
@@ -1435,7 +1439,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         source_series_reserved=(source_series_pending and int(current['version'])%8==0
             and source_series_driver.reserve_source_turn(connection,current))
         reserve = min(max(1, batch_size // 4), batch_size - 1) if (
-            batch_pending or archive_pending or failure_pending or geometry_pending or completion_membership_pending or completion_queue_pending or completion_event_pending or source_completion_pending or current["baseline_complete"] and (inventory.pending(connection, current["tenant_id"])
+            batch_pending or archive_pending or export_pending or failure_pending or geometry_pending or completion_membership_pending or completion_queue_pending or completion_event_pending or source_completion_pending or current["baseline_complete"] and (inventory.pending(connection, current["tenant_id"])
                                              or not facts.ready(connection, current["tenant_id"])
                                              or panels.pending(connection, current["tenant_id"])
                                              or not membership.ready(connection, current["tenant_id"])
@@ -1463,6 +1467,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         if batch_size == 1 and batch_pending and int(current['version']) % 8 == 4:
             reserve = 1
         if batch_size == 1 and archive_pending and int(current['version']) % 16 == 8:
+            reserve = 1
+        if batch_size == 1 and export_pending and int(current['version']) % 32 == 24:
             reserve = 1
         if batch_size == 1 and failure_pending and int(current['version']) % 32 == 16:
             reserve = 1
@@ -1543,8 +1549,17 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         completion_event_processed = 0
         source_completion_processed = 0
         source_series_processed = 0
+        export_processed = 0
+        export_attempted = False
         cost_attempted = False
         remaining = batch_size - processed - source_raw_inputs['overhead']
+        if (remaining > 0 and export_pending and int(current['version']) % 32 == 24
+                and time.monotonic()-started < budget_seconds):
+            export_attempted = True
+            export_processed = export_runtime.guarded_advance(connection, current, now(), max(1, remaining//4),
+                deadline=started+budget_seconds)
+            inventory_processed += export_processed
+            remaining -= export_processed
         if (remaining > 0 and source_completion_pending and (int(current['version']) % 1024 == 512 or source_series_reserved)
                 and time.monotonic()-started < budget_seconds):
             source_completion_processed=source_series_driver.shared_source_turn(connection,current,max(1,remaining//4))
@@ -1747,11 +1762,18 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         for scope, identity in sorted(touched):
             _publish(connection, current, scope, identity, version)
         _publish_projects(connection, current, general_touched, version,
-            force=bool(inventory_processed-source_raw_inputs['overhead']-cost_processed-cost_publication_processed-cost_parent_processed-report_vector_processed-batch_processed-batch_diagnostic_processed-archive_processed-failure_processed-geometry_processed-completion_membership_processed-completion_queue_processed-completion_event_processed-source_completion_processed))
+            force=bool(inventory_processed-source_raw_inputs['overhead']-cost_processed-cost_publication_processed-cost_parent_processed-report_vector_processed-batch_processed-batch_diagnostic_processed-archive_processed-export_processed-failure_processed-geometry_processed-completion_membership_processed-completion_queue_processed-completion_event_processed-source_completion_processed))
         panels.publish(connection, current, general_touched, version)
         for mode, dirty in batch["panel_scopes"].items():
             if mode is not None:
                 panels.publish(connection, current, dirty, version, families=panels.PROGRESS_FAMILIES[mode])
+        if (remaining > 0 and export_pending and not export_attempted and next_state == 'SHADOW'
+                and time.monotonic()-started < budget_seconds):
+            export_processed = export_runtime.guarded_advance(connection, current, now(), remaining, deadline=started+budget_seconds)
+            inventory_processed += export_processed
+            remaining -= export_processed
+            if export_processed:
+                version = int(current['version'])+1
         if remaining > 0 and next_state == "SHADOW" and time.monotonic() - started < budget_seconds:
             seeded = panels.seed(connection, current, int(current["version"]) + 1, remaining)
             inventory_processed += seeded
@@ -1790,6 +1812,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 'batch_diagnostic_pending': batch_diagnostics.pending(connection, current),
                 'batch_diagnostic_due': batch_diagnostics.work_pending(connection, current, now()),
                 'archive_processed': archive_processed,
+                'export_processed': export_processed,
+                'export_due': export_runtime.work_pending(connection, current, now()),
                 'archive_pending': archive_index.pending(connection, current),
                 'failure_group_processed': failure_processed,
                 'failure_group_due': failure_groups.work_pending(connection, current, now()),

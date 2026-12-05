@@ -7121,3 +7121,37 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   Cobertura composta explícita, não soma de rodadas sobrepostas nem regressão
   global do repositório. Artefatos/limites no runbook. Compilação/diff conferidos;
   checkpoint pronto para commit exclusivamente na feature, sem fechar F4/F5.
+
+### Continuação F4 — quotas e execução como filho orçado do Root
+
+- Checkpoint anterior efetivamente publicado em `e2719a9`, só na feature.
+  Implementados agora admissão global/por dono por contadores bloqueados,
+  reserva idempotente por job e diretório justo indexado, sem agregação de
+  histórico no pedido. Schema97 cria somente três tabelas vazias; preserva
+  histórico1..96, flags/outbox/protocolos futuros e contratoGC42.
+- Executor ligado a `_consume`, sem novo daemon ou acionamento automático:
+  precisa mount/chave configurados, binding/controle habilitado explicitamente
+  e Root ativo/completo. Uma fase por transação, inclusive entre gerações e
+  após timeout. Usa sobra de entidades/deadline, slot reservado sob tráfego e
+  contadores de processamento. Export não força republicação de projetos.
+- Fluxo nativo fonte→Root→insumo→partes→READY passa pelo Root real com orçamento
+  de uma entidade; manutenção bloqueia o turno. Retentativa de SQL/baixo espaço,
+  replay após rollback/fsync e seis admissões concorrentes testados localmente.
+  Lock de quota foi movido para savepoint externo para não abortar outras
+  famílias; guarda de turno cobre até falha na admissão. Revalidação final viva.
+- Cancelamento/expiração invalidam executor, mas NÃO liberam quota nem apagam
+  bytes sem comprovar limpeza física. RETIRING fica ocupado. Cleanup, download
+  leases/pins/locks, identidade do store, mount/provisionamento, espaço físico
+  do banco, API/RBAC/UX e demais cinco adapters continuam necessários. Teto
+  temporário8MiB/builder source-report inteiro também permanecem pendentes.
+- Evidências/limites no runbook: regressão antes do último isolamento361
+  aprovados/3 skips/325,77s; consolidador default49 aprovados/17,34s; lock+
+  migração37 aprovados/2 skips/82,73s antes da guarda final. Sem contar sobreposição
+  como casos adicionais. F4/F5 continuam abertos; não atualizar main/VM nem
+  iniciar plano executivo, cron ou PAR nesta etapa.
+- Rodada final do runtime terminou:33 aprovados/2 skips/46,04s. Auditoria dos
+  IDs dos casos substituiu33 anteriores pelos35 finais e acrescentou49 da
+  regressão default:415 casos exigidos,411 com aprovação observada/4 skips
+  SQLite, sem ausências/falhas. Cobertura composta, não soma de execuções nem
+  teste operacional. Compilação/diff/hashes main21 conferidos e XMLs retidos.
+  Checkpoint técnico pronto para commit só na feature; limites acima continuam.

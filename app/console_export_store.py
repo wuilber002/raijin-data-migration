@@ -207,6 +207,13 @@ class Store:
                 os.close(fd)
 
     @_safe_errors
+    def available_bytes(self):
+        """Writer-side O(1) headroom probe on the verified private mount."""
+        with self._root() as fd:
+            space = os.fstatvfs(fd)
+            return space.f_bavail * space.f_frsize
+
+    @_safe_errors
     def initialize(self):
         """Explicit deployment/writer operation, only a new/empty private root."""
         with self._parent() as parent:

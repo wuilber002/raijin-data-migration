@@ -8354,3 +8354,93 @@ Validação observada do checkpoint96:
   não foram alterados pelo último substr. XMLs retidos em `.worktrees/test-env/`.
 - Compilação/diff e hashes main21 conferidos. Nenhuma ativação/publicação em
   main/VM, migração de endpoint ou aceite F4/F5 decorre desses resultados.
+
+### Admissão de recursos e executor no Root (schema97; rollout ainda bloqueado)
+
+`console_export_resources` acrescenta contadores globais/por dono e uma
+reserva durável por pedido. O singleton é bloqueado ANTES de job/dono; seis
+admissões concorrentes no PostgreSQL não ultrapassam a quota. O pedido consulta
+somente metadados indexados, sem SUM/COUNT da tabela de jobs, inventário, arquivo
+ou preparação. Retry da mesma chave não duplica reserva nem estende retenção;
+insumo/output/escopo/dono divergentes falham. Jobs antigos sem reserva NÃO são
+adotados automaticamente. A instalação97 cria somente três tabelas/índices
+vazios, preservando1..96, flags, outbox e protocolos futuros; GC42 não muda.
+
+A política é explícita, numérica, versionada por revisão/hash e persistida.
+Os limites globais/por dono cobrem número de jobs retidos, bytes de output e
+admissão lógica dos insumos; prazo máximo e piso de espaço também são definidos.
+Diminuir limites não apaga dados nem refaz a contabilidade; novas admissões
+esperam espaço. READY, FAILED, CANCELLED e EXPIRED continuam ocupando reserva
+enquanto houver dados a limpar. **Não há helper que simplesmente zere/libere
+quota**: a confirmação da limpeza física ainda precisa ser implementada.
+
+`console_export_runtime` é filho do consolidador existente, não novo daemon:
+
+- Sem os dois envs `RAIJIN_CONSOLE_EXPORT_STORE` e
+  `RAIJIN_CONSOLE_EXPORT_KEY_FILE`, não consulta o diretório de trabalho nem
+  cria arquivos. Somente caminhos configurados também não bastam: exigem
+  controle explicitamente habilitado com binding correspondente e Root ativo
+  SHADOW/completo. Migração/startup/GET não configuram/habilitam esse controle.
+- Configuração carrega uma vez por processo um arquivo regular privado de até
+  512bytes, formato `protocol:1`, `generation:<32hex>`, `key:<64hex>`; recusa
+  symlink final, arquivo público, JSON ambíguo/duplicado e versão desconhecida.
+  Nunca mostra a chave em repr/erros. Binding liga path/geração/chave por hash;
+  trocar binding com reservas pendentes é recusado. Não há rotação live/keyring
+  nem provisionamento/mount no bootstrap ainda; não orientar ativação na VM.
+- Diretório indexado por tenant/protocolo/estado/data/revisão é consultado com
+  LIMIT1. Contador de serviço garante alternância mesmo com relógio congelado.
+  Protocolo futuro não é reescrito/falhado; metadado incompatível para só essa
+  família, sem reparo automático. Seleção não percorre histórico de domínio.
+- Uma fase por transação externa do Root: captura, preparo/indexação, binding,
+  plano, commit da parte, conclusão. Plano e commit não podem cair na mesma
+  unidade, nem pela candidata de reconstrução nem por segunda chamada após
+  timeout. Namespace candidato nunca executa essa lane global.
+- Usa somente o restante do orçamento de entidades/deadline do Root, com
+  teto privado de200 entidades e16MiB lógicos por fase. Slot prioritário a cada
+  32 versões, reserva de uma entidade sob tráfego original contínuo e fallback
+  quando há sobra. Contagens entram em `export_processed`/`export_due` e no
+  consumo total; não forçam republicação de catálogos/projetos sem mudanças.
+- Admissão de manutenção existente cobre o turno completo, inclusive fsync;
+  sua entrada impede nova unidade. Falha/retry usa savepoints, preserva intenção
+  já commitada e não expõe SQL/params. Até aquisição do lock de quota fica num
+  savepoint: seu lock_timeout não aborta o trabalho já feito em outras famílias.
+- Falta de espaço, insumo ainda indisponível, lease em disputa e falha transitória
+  adiam só o job. Input excedendo a reserva desfaz a fase e falha o job, sem
+  confirmar CSV truncado. Erro permanente não é reenviado como restore/cloud.
+- Probe fstatvfs é O(1) e só no mount privado de artefatos, por turno; piso mais
+  uma unidade são preservados. NÃO é telemetria de PostgreSQL em outro volume
+  nem prova sobre bloat/páginas físicas. Estimativa de insumos é lógica e
+  conservadora (corpo/fragmentos/nós), não contabilização física exata do banco.
+
+Expiração/cancelamento aqui são apenas **fences de metadados**: invalidam
+executor e põem a reserva em RETIRING, sem deletar parte, insumo ou reduzir
+contadores. Isso não completa retenção. Antes de expor API/UX faltam cleanup
+retomável comprovado, pins/leases de download e locks contra cliente lento,
+identidade persistente do store/mount, monitoramento/espaço do banco, montagem e
+provisionamento do runtime e RBAC. O único adapter é source-report, ainda com
+normalização temporária de8MiB e builder de waves inteiro a migrar. Demais
+cinco famílias e os seis endpoints legados continuam no escopo, sem redirecionar
+ou fallback que finja insumos novos. Nenhuma automação executiva/cron/PAR inicia.
+
+Evidência intermediária: SQLite inicial13 aprovados/2 falhas/1 skip/11,97s
+(fixtures de contexto candidato e nome do método de manutenção corrigidas);
+SQLite/PG29 aprovados/1 skip/40,45s; runtime+instalação97,36 aprovados/1 skip/
+88,76s. Regressão ampla antes do último isolamento do lock:361 aprovados/
+3 skips/325,77s, `prm-export-root-runtime-schema97-final.xml`, incluindo main21
+congelada→97. Regressão default do consolidador/worker:49 aprovados/17,34s,
+`prm-export-root-default-regression97.xml`. Isolamento de lock+migração:
+37 aprovados/2 skips/82,73s, `prm-export-root-quota-lock-isolation97.xml`, antes
+do ajuste final que consome o turno também quando falha a própria admissão.
+Repetição final do runtime em andamento; não somar rodadas sobrepostas ou
+declarar validação global/operacional a partir delas.
+
+Fechamento deste checkpoint técnico: `prm-export-root-runtime-once-final97.xml`,
+33 aprovados/2 skips/46,04s, repetindo todos os35 casos finais do runtime após
+ambas as guardas de isolamento/turno. Auditoria por identidade substitui os33
+casos do runtime na rodada maior pelos35 finais e acrescenta os49 da regressão
+default, sem sobreposição:415 casos no conjunto,411 aprovações observadas/
+4 skips, sem falhas/ausências. Evidência COMPOSTA, não uma execução única de415
+nem prova de escala/VM/repositório inteiro. Os quatro skips são variantes SQLite
+de concorrência/row-lock exercitadas no PostgreSQL. Migração não é alterada pela
+última guarda. Compilação/diff/hashes main21 conferidos; XMLs preservados em
+`.worktrees/test-env/`. Não fecha F4/F5 nem habilita API/limpeza física.
