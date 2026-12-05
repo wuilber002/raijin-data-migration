@@ -7180,3 +7180,35 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
 - Informe de90min na referência253808s:88–90% estimados,14–26h técnicas mais
   homologação, confiança baixa. Próximo informe a partir259208s. Não é medida
   de conclusão nem prontidão para atualizar main/VM.
+
+### Continuação F4 — preparação explícita e montagem privada dos artefatos
+
+- Checkpoint de retenção/pins publicado em `275bb90`, só na feature. Adicionado
+  agora CLI de initialize/check sem banco, cloud ou import de startup da API.
+  Gera chave/identidade privadas somente com confirmação e em store vazio;
+  intenção de chave durável precede store e publicação definitiva não substitui
+  arquivo. Retomada reaproveita a chave; configuração definitiva existente
+  nunca autoriza recriar volume ou identidade perdida.
+- Launcher opt-in por marcador vazio/root-owned/privado; verifica a imagem sem
+  rede e monta chave read-only, store RO na API/RW somente no controller. Sem
+  marcador não cria diretórios/chaves nem chama inicializador. Workers isolados
+  de restore/discovery/auditoria/transferência não dependem desse preflight.
+  Override Compose separado recusa criar bind paths ausentes. Nenhum controle
+  de recursos/Root é habilitado por esse provisionamento.
+- Testes locais finais de preparação/launcher/controller/barreira:66 aprovados/
+  2,66s, `prm-export-setup-final.xml`, após o isolamento por componente.
+  Regressão ampliada concluída:705 aprovados/4 skips/515,45s,
+  `prm-export-setup-schema98-regression.xml`. Auditoria substitui os66 testes
+  finais (path/isolamento ajustados durante a rodada) pelos mesmos IDs na suíte
+  maior:709 distintos,705 aprovados/4 skips, sem falhas/ausências. Evidência
+  composta, não soma de execuções nem rodada única posterior ao último shell.
+  Contratos de mounts são testados com mocks/validação estática, não
+  representam ensaio real Podman/Compose/SELinux ou homologação na VM.
+- Runbook registra procedimento futuro condicionado à janela/gates, sem
+  executá-lo. Faltam API/RBAC/UX, administração de quotas, insumos escaláveis e
+  demais adapters, migração dos seis endpoints, escala/telemetria e aceite F5.
+  Main/VM intactos; automação executiva/cron/PAR não iniciados.
+- Compilação, `bash -n`, diff e hashes main21 conferidos. XMLs retidos em
+  `.worktrees/test-env/`; schema98 preservado. Próxima implementação deve ligar
+  administração/API/RBAC/UX e avançar os insumos nativos escaláveis, sem tomar
+  a primeira família limitada a8MiB como entrega dos seis exports completos.

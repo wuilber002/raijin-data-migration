@@ -16,6 +16,15 @@ runtime_component="${RAIJIN_RUNTIME_COMPONENT:-full}"
   exit 2
 }
 
+# Generated exports are an explicit deployment opt-in, independent from DB
+# enrollment. Default deployments add no mounts/envs or initialization work.
+console_export_web=()
+console_export_controller=()
+if [[ "$runtime_component" == full || "$runtime_component" == web || "$runtime_component" == controller ]]; then
+  source "$install_root/scripts/console-export-mounts.sh"
+  raijin_console_export_mounts
+fi
+
 # The log collector and console exchange only bounded request/result files in
 # this root. Ensure a release that introduces the mount can start on an
 # existing host before the collector timer has had a chance to create it.
@@ -156,6 +165,7 @@ fi
       -e POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password \
       "${web_auth_environment[@]}" \
       "${web_auth_secret_mounts[@]}" \
+      "${console_export_web[@]}" \
       -e OCI_RUNTIME_CONFIG_FILE=/run/oci-runtime/oci-runtime.json \
       -e RAIJIN_WEB_BIND_REQUEST_FILE=/run/web-bind-control/request.json \
       -e RAIJIN_WEB_BIND_RESULT_FILE=/run/web-bind-control/result.json \
@@ -198,6 +208,7 @@ fi
       if [[ "$worker_role" == raikou-shin ]]; then
         worker_command=(python3 -m app.controller_worker)
         worker_runtime+=(
+          "${console_export_controller[@]}"
           -e "RAIJIN_CONSOLE_READ_BATCH_SIZE=${RAIJIN_CONSOLE_READ_BATCH_SIZE-200}"
           -e "RAIJIN_CONSOLE_READ_BUDGET_SECONDS=${RAIJIN_CONSOLE_READ_BUDGET_SECONDS-2}"
           -e "RAIJIN_CONSOLE_READ_IDLE_SECONDS=${RAIJIN_CONSOLE_READ_IDLE_SECONDS-5}"

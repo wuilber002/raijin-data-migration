@@ -10,7 +10,6 @@ import hashlib
 import json
 import math
 import os
-from pathlib import Path
 import stat
 import time
 
@@ -56,12 +55,40 @@ class Config:
         return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def configured():
-    """One immutable per-process configuration; key rotation needs restart.
+def read_config(store_path, key_path):
+    """Explicit, read-only configuration probe, with no process cache or DB."""
+    try:
+        path = files.Store(key_path).root
+        # Pin each parent too: a private final key through a symlinked parent
+        # must not silently select another deployment's signing material.
+        with files.Store(path)._parent() as parent:
+            fd = os.open(path.name, files.READ_FLAGS, dir_fd=parent)
+            try:
+                before = os.fstat(fd)
+                if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.geteuid()
+                        or before.st_mode & 0o077 or not 0 < before.st_size <= 512):
+                    raise ValueError()
+                raw = os.read(fd, 513)
+                after = os.fstat(fd)
+                if (len(raw) != before.st_size or (before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                        != (after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+                    raise ValueError()
+            finally:
+                os.close(fd)
+        value = json.loads(raw, object_pairs_hook=_pairs)
+        if (type(value) is not dict or type(value.get('protocol')) is not int or value['protocol'] not in {1, 2}
+                or set(value) != ({'protocol', 'generation', 'key'} if value['protocol'] == 1
+                    else {'protocol', 'generation', 'key', 'storage_identity'})):
+            raise ValueError()
+        return Config(files.Store(store_path), value['key'], value['generation'], value.get('storage_identity'))
+    except (OSError, ValueError, TypeError):
+        raise jobs.Unavailable('EXPORT_RUNTIME_CONFIGURATION_INVALID') from None
 
-    Deployment must explicitly provide/init the persistent private mount and
-    provision a private signing key. Merely importing/configuring paths never
-    creates directories or jobs. Invalid configuration is cached fail-closed.
+
+def configured():
+    """Immutable per-process configuration; provision/rotation need explicit work.
+
+    Merely configuring paths, importing, or issuing GET never creates files.
     """
     global _cache
     paths = (os.getenv('RAIJIN_CONSOLE_EXPORT_STORE'), os.getenv('RAIJIN_CONSOLE_EXPORT_KEY_FILE'))
@@ -72,31 +99,8 @@ def configured():
             raise jobs.Unavailable(_cache[1])
         return _cache[1]
     try:
-        if not all(paths):
-            raise ValueError()
-        path = Path(paths[1])
-        if not path.is_absolute() or '..' in path.parts or '\x00' in str(path):
-            raise ValueError()
-        fd = os.open(path, files.READ_FLAGS)
-        try:
-            before = os.fstat(fd)
-            if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.geteuid()
-                    or before.st_mode & 0o077 or not 0 < before.st_size <= 512):
-                raise ValueError()
-            raw = os.read(fd, 513)
-            after = os.fstat(fd)
-            if (len(raw) != before.st_size or (before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
-                    != (after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
-                raise ValueError()
-        finally:
-            os.close(fd)
-        value = json.loads(raw, object_pairs_hook=_pairs)
-        if (type(value) is not dict or type(value.get('protocol')) is not int or value['protocol'] not in {1, 2}
-                or set(value) != ({'protocol', 'generation', 'key'} if value['protocol'] == 1
-                    else {'protocol', 'generation', 'key', 'storage_identity'})):
-            raise ValueError()
-        config = Config(files.Store(paths[0]), value['key'], value['generation'], value.get('storage_identity'))
-    except (OSError, ValueError, TypeError):
+        config = read_config(*paths)
+    except jobs.Unavailable:
         _cache = (paths, 'EXPORT_RUNTIME_CONFIGURATION_INVALID')
         raise jobs.Unavailable('EXPORT_RUNTIME_CONFIGURATION_INVALID') from None
     _cache = (paths, config)

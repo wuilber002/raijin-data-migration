@@ -8503,3 +8503,90 @@ públicas, substituir o builder source-report de array completo e o frame
 temporário limitado a8MiB por insumos nativos escaláveis, além dos gates de
 espaço físico do banco, escala e aceite operacional. Nenhum endpoint CSV foi
 redirecionado; F4/F5 e o gate da automação executiva seguem abertos.
+
+### Provisionamento explícito do storage de exportações (sem ativação)
+
+`scripts/console-export-storage.py` oferece somente `initialize` e `check`.
+Não importa `app.main`, não lê credenciais de banco nem configura recursos ou
+Root. `initialize` exige `--confirm`, pais já existentes e diretório vazio/novo.
+Usa lock não bloqueante no pai da chave, gera chave forte/geração/identidade,
+grava e fsync uma chave pendente privada, inicializa o store e publica a chave
+definitiva por hardlink sem substituição. Interrupções entre essas fases retomam
+a mesma chave; pendência inválida fica preservada para revisão. Não gera chave
+nova para store antigo, não adota jobs legados, não rotaciona configuração.
+
+Depois da publicação definitiva, até `initialize` vira verificação do store:
+volume ausente/substituído ou identidade removida NÃO são recriados. `check`
+é estritamente de leitura, sem criar sequer o lock de setup; informa binding,
+identidade, geração e espaço disponível, nunca a chave. Loader compartilhado
+recusa também pais symlink; cache do runtime segue imutável por processo.
+
+O launcher Podman só monta esse storage se existir o marcador vazio, privado e
+root-owned `/etc/raijin-data-migration/console-export-storage.enabled`. Não
+interpreta seu conteúdo como shell. Valida tipos/donos/modos e pais sem symlink;
+faz `check` na imagem escolhida, com rede desativada e mounts read-only, antes de
+subir os componentes. Store host fixo:
+`/var/lib/raijin-data-migration/console-exports`; chave host separada:
+`/etc/raijin-data-migration/console-exports/signing.json`. Não monta a pasta de
+senhas existente. API recebe store/key read-only; somente controller recebe
+store gravável. Outros workers e migração não recebem esses mounts/envs.
+Ausência do marcador mantém o comportamento default, sem criar diretórios,
+chaves ou enviar comando de preparação ao Podman. Falha de check aborta o
+launcher; nunca oferece storage vazio de fallback.
+
+Procedimento para uma futura janela autorizada de homologação — **não executado
+na VM e ainda não habilita API/recursos nem substitui gates F4/F5**:
+
+1. Em manutenção, conferir imagem/revisão, disco/inodes, backup e dono root.
+   Criar explicitamente os dois diretórios vazios acima, modo0700. NÃO aplicar
+   chmod/limpeza a dados existentes ou usar inicialização para recuperar mount.
+2. Executar na imagem da revisão, sem rede/banco, montando o diretório do store
+   em `/var/lib/raijin-console-exports` e APENAS a nova pasta de chave em
+   `/run/export-signing`, ambos graváveis e com rótulo SELinux compartilhado.
+   Comando a executar **dentro desse container explicitamente montado**:
+
+   ```bash
+   env PYTHONPATH=/app python3 scripts/console-export-storage.py initialize \
+     --store /var/lib/raijin-console-exports \
+     --key-file /run/export-signing/signing.json --confirm
+   ```
+
+3. Repetir com `check` e mounts read-only. Preservar chave e identidade em backup
+   restrito junto com a configuração; perder a chave não autoriza regenerá-la
+   para artefatos antigos. Não copiar a chave para chat, logs ou env.
+4. Somente após conferir resultados, criar explicitamente o marcador vazio
+   root-owned0600. O próximo launcher verifica e monta, mas **não** configura
+   quotas, habilita recursos/Root ou inscreve jobs automaticamente. Essa
+   administração/integração pública ainda é pendente neste checkpoint.
+
+Para Compose, `docker-compose.console-exports.yml` é um override opt-in separado
+do arquivo default; exige `RAIJIN_EXPORT_STORE_HOST` e `RAIJIN_EXPORT_KEY_HOST`
+apontando a paths já inicializados. Usa bind `create_host_path:false`, chave
+read-only e store read-only na API/RW no controller. Deve-se executar o mesmo
+check read-only na imagem antes de subir o override. Não há volume anônimo nem
+inicializador automático. Validação sintática/contratos locais não equivale à
+montagem real com Podman/Compose/SELinux, que ainda precisa ser ensaiada.
+A sintaxe de `create_host_path:false` e `bind.selinux:z` foi conferida na
+[referência oficial de volumes do Compose](https://docs.docker.com/reference/compose-file/container-spec/#long-syntax);
+opções Podman foram conferidas no manual local de `podman-run(1)`.
+
+Evidências locais:
+
+- `prm-export-setup-schema98-regression.xml`:705 aprovados/4 skips/515,45s,
+  incluindo encoder/store/jobs/quotas/runtime/retirada, insumos nativos,
+  migrações, main21 congelada, Root/worker, contratos frontend e orquestração
+  inerte da manutenção. Não é suíte inteira do repositório nem ensaio de escala.
+- Durante essa rodada, o path dedicado da chave e isolamento por componente
+  foram ajustados após os testes iniciais de setup. Repetição do conjunto final
+  de preparação/launcher/worker/manutenção:66 aprovados/2,66s,
+  `prm-export-setup-final.xml`. Auditoria por identidade substitui esses66 casos
+  na rodada maior:709 casos distintos,705 aprovações/4 skips, sem ausências ou
+  falhas. Evidência COMPOSTA explicitamente, não soma705+66 nem uma nova rodada
+  única após o último ajuste de shell.
+- Os quatro skips são locks/concorrência SQLite exercitados em PostgreSQL.
+  Hashes das fixtures main21, compilação e `bash -n`/diff conferidos; XMLs em
+  `.worktrees/test-env/`. Preparação pode ser repetida com banco indisponível;
+  teste em subprocesso usa URL de banco inválida e confirma ausência de acesso.
+- Mounts reais/SELinux/Compose ainda não exercitados; sem VM/cloud, ativação,
+  mudança de endpoint, API/RBAC/UX ou aceite F5. Quotas administrativas e demais
+  insumos/adapters seguem no escopo. Schema permanece98, sem nova migração.

@@ -1,0 +1,33 @@
+# Explicit optional override; never loaded by the default compose file.
+# Initialize/check with console-export-storage.py BEFORE starting this profile.
+# Required host paths must already exist; never create an empty replacement.
+services:
+  app:
+    environment:
+      RAIJIN_CONSOLE_EXPORT_STORE: /var/lib/raijin-console-exports
+      RAIJIN_CONSOLE_EXPORT_KEY_FILE: /run/secrets/console-export-key.json
+    volumes:
+      - type: bind
+        source: ${RAIJIN_EXPORT_STORE_HOST:?set initialized RAIJIN_EXPORT_STORE_HOST}
+        target: /var/lib/raijin-console-exports
+        read_only: true
+        bind: {create_host_path: false, selinux: z}
+      - type: bind
+        source: ${RAIJIN_EXPORT_KEY_HOST:?set initialized RAIJIN_EXPORT_KEY_HOST}
+        target: /run/secrets/console-export-key.json
+        read_only: true
+        bind: {create_host_path: false, selinux: z}
+  raikou-shin:
+    environment:
+      RAIJIN_CONSOLE_EXPORT_STORE: /var/lib/raijin-console-exports
+      RAIJIN_CONSOLE_EXPORT_KEY_FILE: /run/secrets/console-export-key.json
+    volumes:
+      - type: bind
+        source: ${RAIJIN_EXPORT_STORE_HOST:?set initialized RAIJIN_EXPORT_STORE_HOST}
+        target: /var/lib/raijin-console-exports
+        bind: {create_host_path: false, selinux: z}
+      - type: bind
+        source: ${RAIJIN_EXPORT_KEY_HOST:?set initialized RAIJIN_EXPORT_KEY_HOST}
+        target: /run/secrets/console-export-key.json
+        read_only: true
+        bind: {create_host_path: false, selinux: z}
