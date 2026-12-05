@@ -22,6 +22,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from app import console_source_completion_originals as originals
 from app import console_source_completion_publication as publication
 from app import console_source_completion_watch as watch
+from app import console_source_reference_windows as reference_windows
 from app.console_completion_windows import _time
 
 VERSION = 1
@@ -31,7 +32,7 @@ MAX_METADATA = 12 * originals.MAX_BASIS + 2 * originals.ROW_BYTES
 KINDS = ('waves', 'objects', 'transfer_queue_items', 'transfer_lane_segments',
     'transfer_dispatch_batches', 'transfer_lane_measurements', 'events')
 PHASES = ('METADATA', 'FRONTIERS', 'PAGES', 'FOREIGN_QUEUES', 'FOREIGN_OBJECTS',
-    'FOREIGN_WAVES', 'TEXTS', 'DONE', 'CLEAR')
+    'FOREIGN_WAVES', *reference_windows.PHASES, 'TEXTS', 'DONE', 'CLEAR')
 STATES = {'WORKING', 'INPUTS_CAPTURED', 'STALE', 'BLOCKED', 'CANCELLED'}
 COUNTERS = ('current_objects', 'current_bytes', 'verified_objects', 'accepted_objects',
     'transferred_objects', 'waves', 'items_with_retry', 'lane_segments', 'empty_lane_segments',
@@ -332,6 +333,11 @@ def captured_text(connection, current, job, batch, field, offset=0):
     return body
 
 
+def captured_windows(connection, current, job):
+    """Original-journal geometry only, not a snapshot or promotion receipt."""
+    return reference_windows.captured(connection, current, job)
+
+
 def _page_stored(connection, current, job, kind, limit):
     selected = list(connection.execute(select(rows.c.entity_id).where(
         *_request_key(rows, current, job['request_id']), rows.c.entity_type == kind,
@@ -403,7 +409,7 @@ def _pages(connection, current, job, limit):
 def _foreign(connection, current, job, limit):
     specification = {'FOREIGN_QUEUES': ('transfer_lane_segments', 'queue_item_id', 'transfer_queue_items', 'FOREIGN_OBJECTS'),
         'FOREIGN_OBJECTS': ('transfer_queue_items', 'object_id', 'objects', 'FOREIGN_WAVES'),
-        'FOREIGN_WAVES': ('transfer_lane_segments', 'wave_id', 'waves', 'TEXTS')}
+        'FOREIGN_WAVES': ('transfer_lane_segments', 'wave_id', 'waves', 'WAVE_WINDOWS')}
     owner, field, kind, following = specification[job['phase']]
     records = _page_stored(connection, current, job, owner, limit)
     ids = list({record['body'][field] for record in records if record['body'] is not None and record['body'][field] is not None})
@@ -447,11 +453,20 @@ def _clear(connection, current, job, limit):
             or row['source_id'] != job['source_id'] for row in selected):
         raise ValueError('Future/foreign reference artifact preserved')
     if table is rows:
-        known = {*KINDS, 'wave-objects', *('text/'+field for field in originals.TEXT_FIELDS)}
+        known = {*KINDS, 'wave-objects', *reference_windows.ARTIFACTS,
+            *('text/'+field for field in originals.TEXT_FIELDS)}
         if any(row['entity_type'] not in known or not originals._integer(row['entity_id'], minimum=1)
                 or (not originals._integer(row['part_id'], maximum=2**31-1) if row['entity_type'].startswith('text/')
                     else row['part_id'] != -1) for row in selected):
             raise ValueError('Future/unknown reference row preserved')
+        # Window folds have their own nested protocol inside the v1 journal
+        # envelope. Validate that contract too before retiring a known page;
+        # an older binary must not delete a future fold with a valid checksum.
+        previous = dict(job, request_id=job['previous_request_id'])
+        for kind in reference_windows.ARTIFACTS:
+            identities = [row['entity_id'] for row in selected if row['entity_type'] == kind]
+            for body in _stored(connection, current, previous, kind, identities).values():
+                reference_windows.validate_artifact(kind, body)
     if selected:
         query = delete(table).where(*_request_key(table, current, job['previous_request_id']))
         if pk: query = query.where(tuple_(*pk).in_([tuple(row[column.name] for column in pk) for row in selected]))
@@ -484,6 +499,8 @@ def _advance(connection, current, job, limit):
         return 1
     if job['phase'] == 'PAGES': return _pages(connection, current, job, limit)
     if job['phase'].startswith('FOREIGN_'): return _foreign(connection, current, job, limit)
+    if job['phase'] in reference_windows.PHASES:
+        return reference_windows.advance(connection, current, job, limit)
     if job['phase'] == 'TEXTS': return _texts(connection, current, job)
     raise ValueError('Invalid original reference continuation')
 

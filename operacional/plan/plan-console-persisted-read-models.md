@@ -5294,9 +5294,66 @@ Evidências terminais, sem somar coletas sobrepostas:
   **2 aprovados/145,94s**, `source-reference-capture-root-live-inbox.xml`.
 - Root com guards atuais terminou **2 aprovados/136,75s**,
   `source-reference-capture-root-current-guards.xml`. Regressão ampla schema80/
-  GC32 continua em execução separada: ainda observar resultado terminal, sem
-  reiniciar por timeout/nome de artefato. Artefatos em `.worktrees/test-env/`.
+  GC32 terminou **442 aprovados/2 skips/1589,80s** em `eb92bbc`,
+  `source-reference-schema80-gc32-full.xml`. Skips: EXPLAIN PostgreSQL nas
+  variantes SQLite. Não foi reiniciada por timeout de observação.
+  Artefatos em `.worktrees/test-env/`.
 - Resumo periódico comunicado nesta etapa: aproximadamente83% do plano,
   estimativa revisada de20–32h técnicas restantes mais homologação. É estimativa
   de trabalho, não prova de gates. Main/VM/cloud/automação executiva intocados;
   fonte de autoridade continua feature/console-persisted-read-models.
+
+### Continuação F4 — geometria independente do journal original
+
+- `console_source_reference_windows` integrado à captura por três fases pagas
+  do Root, sem novo DDL/migração, trabalho automático na instalação ou leitor.
+  Deriva restore previsto/observado e intervalos de cópia dos originais já
+  congelados no journal, com joins e dependências estrangeiras compatíveis.
+- União temporal independente do kernel do produtor, por keyset no índice
+  cronológico existente; checkpoint constante, até100 candidatos por unidade,
+  frações acumuladas e truncadas só no resultado final. Gaps de cópia persistidos
+  para a classificação de idle posterior, sem contar setup/pós-conclusão.
+- Artefatos/gap/checkpoint/cursor confirmam juntos; falha reverte a unidade.
+  Leitura interna só aceita três checkpoints selados com checksum/escopo/índices
+  válidos, sem fallback aos originais ou a zero. Captura antiga já em TEXTS/DONE
+  sem folds precisa de novo pedido explícito, não upgrade/cálculo por GET.
+  Limpeza tipada incorpora artefatos novos; futuro/desconhecido preservado,
+  incluindo protocolo interno futuro em envelope/checksum conhecidos.
+- Não conclui a família nem aprova reader. Permanecem abertos fence operacional
+  (inclusive transações REPEATABLE READ anteriores à inscrição e foreign links),
+  classificação independente de idle, batches/curva/série e comparação integral
+  do pai/textos. INPUTS_CAPTURED continua não sendo MATCH; flags permanecem OFF.
+- Evidências iniciais sobrepostas:7 aprovados/7 desmarcados/18,62s em SQLite
+  (`source-reference-independent-windows-first.xml`); captura+janelas em
+  SQLite/PostgreSQL46 aprovados/139,09s
+  (`source-reference-independent-windows-and-capture.xml`).
+- Primeiro ensaio de plano natural:1 falha/1 skip/14 desmarcados/5,77s
+  (`source-reference-windows-natural-plan.xml`): teste PostgreSQL competiu com
+  outra suíte pelo advisory lock global intencional do Root. Não foi relaxado
+  o bloqueio; repetido sequencialmente abaixo. Foi corrigido o import de `text`
+  no próprio ensaio antes de ele alcançar EXPLAIN.
+- Root SQLite inicial1 aprovado/1 desmarcado/38,84s
+  (`source-reference-windows-root-sqlite.xml`), antes de acrescentar comparação
+  das janelas ao relatório original. Restore fracionário/múltiplas waves e
+  contratos de checkpoint:9 aprovados/1 skip/16 desmarcados/5,73s
+  (`source-reference-windows-restore-extra.xml`); skip é a variante PostgreSQL
+  sem URL nesse comando.
+- Root real/comparação nativa/plano natural: **49 aprovados/1 skip/332,75s**,
+  `source-reference-independent-windows-root-plan-final.xml`. Skip: EXPLAIN
+  PostgreSQL na variante SQLite. Com10000 intervalos, as duas queries reais
+  (inicial e keyset) usam Limit→índice cronológico,5 linhas, sem Seq Scan/Sort/
+  Aggregate e sem forçar planner. Root mantém manutenção/flags/domínio sob
+  eventos irrelevantes contínuos; os sete totais comparados ao relatório nativo
+  coincidem. Ensaio anterior apenas ao guard final de limpeza aninhada.
+- Guard final de limpeza/pedido novo em SQLite:3 aprovados/57 desmarcados/
+  10,71s, `source-reference-windows-retirement-guard-sqlite.xml`. Coleta final de
+  todos os casos de janelas e limpeza selecionada com SQLite/PostgreSQL:
+  **31 aprovados/1 skip/28 desmarcados/102,12s**,
+  `source-reference-windows-final-retirement-and-contracts.xml`. Skip: EXPLAIN
+  PostgreSQL na variante SQLite. Sem handle de testes pendente nesta etapa;
+  não somar resultados sobrepostos como se fossem cobertura distinta.
+- Nenhuma alteração nesta continuação à main, à VM ou à configuração cloud.
+  Hotfixes `18ef5b6` e `baac7a9` foram publicados separadamente na main a pedido
+  explícito do operador, sem promover este desenvolvimento; reconciliar a
+  migração20 de autenticação antes da futura promoção da feature permanece
+  obrigatório. Não iniciar automação CSV/PAR antes do gate F5.

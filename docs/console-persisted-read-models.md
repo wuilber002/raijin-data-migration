@@ -6440,8 +6440,69 @@ Evidências já terminais (coletas sobrepostas, não somar):
 - Root com os guards atuais de contrato/índices/checksums:
   **2 aprovados/136,75s**, `source-reference-capture-root-current-guards.xml`.
 
-Artefatos em `.worktrees/test-env/`. A regressão ampla schema80/GC32 tem seu
-próprio handle ainda vivo: observar o resultado terminal, não reiniciar uma
-suíte apenas por timeout da observação. O ensaio Root já terminou.
+Artefatos em `.worktrees/test-env/`. A regressão ampla schema80/GC32 terminou:
+**442 aprovados/2 skips/1589,80s**, `source-reference-schema80-gc32-full.xml`,
+na revisão `eb92bbc`, antes das janelas independentes abaixo. Os skips são os
+EXPLAIN exclusivos de PostgreSQL nas variantes SQLite. Não houve reinício da
+suíte por timeout de observação. O ensaio Root anterior também já terminou.
 O plano completo, rebuild/clone, demais consumidores, escala e aceite F5 seguem
 abertos. A automação executiva/CSV/PAR não foi iniciada.
+
+### Janelas independentes da referência original
+
+`console_source_reference_windows` deriva as janelas exclusivamente do journal
+de originais, sem usar o kernel de união do produtor, o ledger ou o serializador
+do relatório como oráculo. Novos pedidos percorrem WAVE_WINDOWS, LANE_WINDOWS e
+FOLD_WINDOWS em unidades pagas do mesmo Root, antes da captura dos textos.
+Não há tabela, migração, inscrição automática ou endpoint novo; usa o journal
+e o índice cronológico existentes no schema80.
+
+As janelas previstas de restore respeitam planned/requested, duração gravada
+ou janela de serviço compatível. As observadas usam MIN/MAX já derivados dos
+objetos originais associados à wave, incluindo os de proprietário estrangeiro.
+Intervalos sem timestamps ou não positivos são descartados. Na transferência,
+reproduz os inner joins de queue/wave e o left join do objeto: proprietário
+estrangeiro é válido, falta de queue/wave não; término ausente/inválido tenta
+elapsed do objeto, depois marco terminal da wave correta do segmento.
+
+A união independente percorre `(at, entity_id)` por keyset, com páginas de até
+100 candidatos e checkpoint constante. Datas empatadas, sobreposição, intervalos
+contíguos e frações atravessam páginas/reinícios sem truncamento por intervalo:
+o inteiro é produzido apenas no resultado final. Gaps entre janelas de cópia
+são preservados em registros separados para a classificação de idle posterior;
+não conta setup nem período após o fim como idle. Registro de gap, checkpoint
+e cursor/phase confirmam no mesmo savepoint, sem escrita no domínio.
+
+`captured_windows` faz três leituras limitadas de checkpoints selados e valida
+protocolo, checksum, escopo e índices. Não reconsulta o inventário vivo, não
+recompõe um resultado parcial nem usa ausência como zero. Capturas antigas já
+em TEXTS/DONE não recebem trabalho implícito: se não contêm os folds, a leitura
+recusa; é necessário pedir nova captura explícita. A limpeza tipada do pedido
+anterior conhece os novos artefatos; tipo/protocolo futuro continua preservado.
+Também confere o protocolo **interno** dos checkpoints antes de retirar a
+página, mesmo quando o envelope do journal e seu checksum ainda são válidos.
+
+Evidência desta continuação (coletas sobrepostas, não somar): captura/janelas
+46 aprovados/139,09s; Root, comparação nativa e plano natural
+**49 aprovados/1 skip/332,75s**,
+`source-reference-independent-windows-root-plan-final.xml`. Skip: EXPLAIN
+PostgreSQL na variante SQLite. No PostgreSQL, massa de10000 intervalos: as
+páginas inicial e keyset reais usam Limit→índice cronológico existente,5 linhas,
+sem Seq Scan/Sort/Aggregate nem flags para forçar o planner. O Root real preserva
+manutenção, flags e domínio sob tráfego contínuo de eventos irrelevantes, e os
+sete totais de tempo/ociosidade/quantidade de janelas coincidem com o relatório
+original. Esse ensaio antecede apenas o guard interno de limpeza, validado em
+coleta própria posterior: **31 aprovados/1 skip/28 desmarcados/102,12s**,
+`source-reference-windows-final-retirement-and-contracts.xml`, com todos os
+casos de janelas e os pedidos/limpezas selecionados em SQLite/PostgreSQL. Skip:
+somente EXPLAIN PostgreSQL na variante SQLite. Protocolo interno futuro, mesmo
+com checksum válido, é preservado; corrupção/ausência não usa fallback.
+Artefatos em `.worktrees/test-env/`. Nenhuma suíte desta etapa ficou pendente.
+
+**Isso não completa o gate.** INPUTS_CAPTURED continua sem MATCH/flag. Ainda
+faltam fence operacional, classificação independente de idle, folds de batches,
+curva/série e comparação integral de campos e textos. O fence precisa detectar
+alterações ainda não aplicadas e relações estrangeiras, inclusive transações
+REPEATABLE READ iniciadas antes da inscrição do interesse; uma consulta a
+interesses recém-criados dentro do snapshot antigo não comprova essa cobertura.
+Não substituir isso por teto de IDs ou exigir inbox global ocioso.

@@ -4,6 +4,7 @@ import json
 
 import pytest
 from sqlalchemy import event, func, select, update
+from sqlalchemy.orm import Session
 
 from app import main, maintenance, console_read_models as rm
 from app import console_source_completion_reference as reference
@@ -57,8 +58,18 @@ def test_real_root_resumes_bounded_original_capture_preserves_flags_and_holds_du
         count,size=connection.execute(select(func.count(),func.coalesce(func.sum(original.c.size_bytes),0)).where(
             original.c.source_id==1,original.c.is_current_revision.is_(True))).one()
         assert job['summary']['current_objects']==count and job['summary']['current_bytes']==size
+        geometry = reference.captured_windows(connection, current, job)
         assert list(connection.execute(select(rm.routes)))==flags
         assert reference.next_due(connection,current) is None
+    with Session(model) as session:
+        native = main.source_completion_statistics(session, session.get(main.Source, 1), completed=True)
+    assert geometry['restore_expected']['active_seconds'] == native['restore']['estimated_seconds']
+    assert geometry['restore_actual']['active_seconds'] == native['restore']['actual_seconds']
+    assert geometry['transfer_actual']['active_seconds'] == native['transfer']['actual_seconds']
+    assert geometry['restore_actual']['idle_seconds'] == native['idle']['restore_queue_seconds']
+    assert geometry['transfer_actual']['idle_seconds'] == native['idle']['transfer_lane_seconds']
+    assert geometry['restore_actual']['windows'] == native['evidence']['restore_windows']
+    assert geometry['transfer_actual']['windows'] == native['evidence']['transfer_windows']
     assert any(' from objects ' in statement and 'limit' in statement for statement in statements)
     assert not any(statement.startswith(('update objects ','delete from objects ','insert into objects ',
         'update waves ','insert into tasks ')) for statement in statements)
