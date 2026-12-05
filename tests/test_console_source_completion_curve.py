@@ -241,7 +241,7 @@ def test_parent_phase_and_final_curve_page_rollback_as_one_transaction(model, mo
     original = builds._save
     def fail(connection, current, job, summary, **values):
         original(connection, current, job, summary, **values)
-        if values.get('phase') == 'COMPLETION_DOCUMENT': raise RuntimeError('crash after parent phase')
+        if values.get('phase') == 'LINK_CERTIFICATE': raise RuntimeError('crash after parent phase')
     monkeypatch.setattr(builds, '_save', fail)
     with root(model) as (connection, current):
         with pytest.raises(RuntimeError, match='parent phase'): builds.advance(connection, current, generation, limit=1)

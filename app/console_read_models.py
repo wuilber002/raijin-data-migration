@@ -304,6 +304,8 @@ def install(connection, *, entities=None):
     console_source_completion_builds.install(connection)
     from app import console_completion_queue_links
     console_completion_queue_links.metadata.create_all(connection)
+    from app import console_completion_link_snapshots
+    console_completion_link_snapshots.metadata.create_all(connection)
     from app import console_source_series
     console_source_series.metadata.create_all(connection)
     from app import console_source_completion_curve
@@ -319,7 +321,6 @@ def install(connection, *, entities=None):
     source_completion_driver.metadata.create_all(connection)
     source_completion_driver.retention.metadata.create_all(connection)
     source_completion_driver.watch.metadata.create_all(connection)
-    source_completion_driver.reference.metadata.create_all(connection)
     source_raw_replay.raw.install_metadata(connection)
     failure_groups.metadata.create_all(connection)
     wave_report_frames.metadata.create_all(connection)

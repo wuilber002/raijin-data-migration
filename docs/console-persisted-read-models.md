@@ -7050,8 +7050,10 @@ controle sobrevivem à troca da geração. Apenas jobs/membros de **provas**
 vinculados à geração substituída são aposentados. GC33 insere duas fases antes
 de retirar o controle privado: membros da closure e depois seus controles.
 Cancelar candidata pula essas fases, pois ela nunca é dona da captura/prova
-canônica. O mapeamento de tabelas de GC32 passa a resolver também as tabelas
-da referência, antes ausentes desse dispatcher.
+canônica. As tabelas da referência de GC32 são resolvidas pelo metadata do
+driver, que já inclui cópias dessas definições; a auditoria percorre todos os
+nomes da allowlist. Declarações explícitas redundantes foram removidas após
+conferir esse caminho, sem mudar o contrato nem a cobertura da limpeza.
 
 A retirada usa índices iniciados em root_generation e seek completo de PK,
 com LIMIT antes da validação. Cada membro ainda precisa de controle tipado do
@@ -7105,3 +7107,65 @@ concorrente são validação funcional, não benchmark de produção nem aceite 
 
 XMLs finais terminais conferidos. Sintaxe, manifesto e `git diff --check`
 válidos; nenhum serviço/VM/cloud ou configuração de produção foi alterado.
+
+### Insumos reversos imutáveis do relatório de source (feature, schema82)
+
+A união COW anterior guardava before-images de alterações, mas não todos os
+vínculos LIVE efetivamente consumidos. Isso bastava para produzir o relatório
+na captura original, não para reconstruir o mesmo ponto em outra geração após
+mudanças/discovery. Novos marcadores v2 agora materializam cada vínculo lido
+na mesma transação paga da página e de seu cursor; before-images existentes
+nunca são substituídos. As linhas de dados conservam protocolo v1.
+
+Após fechar os contextos, a fase `LINK_CERTIFICATE` percorre somente os insumos
+congelados, em seek de PK com LIMIT e prazo Root compartilhado. Seu manifesto
+guarda fronteira, cursor, contagem e hash encadeado; página/checkpoint e avanço
+do produtor são atômicos. O documento final vincula esse fingerprint à sua
+assinatura. Nenhum cálculo ou escrita nova é executado pelo GET público.
+
+Leitura reversa de contexto fechado exige manifesto SEALED, produtor DONE e
+cobertura concluída de cada fila solicitada. Só consulta aquela geração;
+não infere zero para uma fila externa e não consulta LIVE, replay ou ledger.
+Também confere por PK que cada fila consta dos insumos próprios congelados;
+uma flag derivada inserida indevidamente não amplia essa cobertura.
+Pontos legados de marcador v1 preservam sua assinatura/leitura anterior, mas
+não são reinterpretados como evidência densa apta a reconstrução histórica.
+
+Migração82 instala apenas a tabela vazia de manifestos; não refaz pontos,
+ativa captura ou cria jobs/flags. GC34 acrescenta a tabela ao namespace e
+desloca a cauda conhecida de GC33 preservando seus cursores raw não vazios.
+Retenção de pontos v3 acrescenta o manifesto ao fim e preserva cursores v2.
+Essa retenção também diferencia corretamente o marcador reverso (root próprio)
+das linhas de dados (root NULL), preservando protocolos/formato futuros.
+
+Este é um pré-requisito, **não a conclusão da validação/cutover de source**.
+Ainda falta reconstruir e comparar os pais entre gerações, mantendo o último
+inventário completo separado do parcial; demais consumidores e F5 continuam
+no escopo. A revisão82 é exclusiva da feature e ainda precisa reconciliar sua
+história com as migrações já publicadas da main antes do pacote final.
+
+Evidência local terminal, sem somar execuções sobrepostas (XMLs em
+`.worktrees/test-env`, não versionados):
+
+- `prm-link-manifest-final-closed-inputs.xml`:32 aprovados/107,23s, SQLite/PG,
+  sem falhas/erros/skips; captura, rollback após escrita, READ ONLY, manifesto
+  adulterado, cobertura própria e retenção com formatos futuros.
+- `prm-link-manifest-postgres-and-sqlite.xml`:145 aprovados/249,60s e4 skips
+  apenas PG na variante SQLite; regressão dos vínculos/documentos/retenção.
+- `prm-link-manifest-upgrade-real-cursors-final.xml`:4 aprovados/15,56s,
+  SQLite/PG, sem falhas/erros/skips; upgrade repetível com cursores antigos.
+- `prm-link-manifest-migrations-gc-sqlite-final.xml`:169 aprovados/194,78s,
+  13 skips dependentes de PG nessa rodada sem URL; histórico/GC/cutover.
+- `prm-link-manifest-real-root-and-migration.xml`:17 aprovados/918,44s,
+  1 skip de fence apenas PG na variante SQLite. Root PG com orçamento2s até
+  MATCH, promoção/GET READ ONLY/demote, dados/textos/séries nativos e último
+  completo preservado durante rediscovery com ponto parcial separado.
+- `prm-link-manifest-producer-consumers-sqlite-final.xml`:120 aprovados/
+  325,47s e11 skips de cenários/fixtures PG; produtores e HTTP sem fallback.
+
+As duas expectativas de fluxo antigo foram atualizadas sem afrouxar rollback
+nem proteção de metadados futuros. Uma tentativa restrita ficou em epoll/futex
+indefinido; somente seu processo diagnosticado foi interrompido. A repetição
+fora da restrição passou, com diagnóstico de stack habilitado; não houve
+reinício só por timeout. Todos os handles finais estão terminais. Durações
+concorrentes não são benchmark/aceite F5. Nenhuma VM/cloud/main foi modificada.

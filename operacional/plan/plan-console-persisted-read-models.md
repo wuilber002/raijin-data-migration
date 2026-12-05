@@ -6132,9 +6132,11 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
 
 - Revisão local81/manifesto expand-only instala oito tabelas vazias e dois
   índices de aposentadoria, sem hooks nativos, registros, inscrições, jobs ou
-  flags. História/checksums1–80 preservados. Corrigidos dispatcher da limpeza
-  e instalador Root: a referência já estava na allowlist GC32 mas seu metadata
-  não era resolvido/criado nesse caminho. Um teste percorre todos os nomes.
+  flags. História/checksums1–80 preservados. Auditoria do dispatcher da limpeza
+  e instalador Root percorre todos os nomes da allowlist. Revisão posterior
+  comprovou que as referências já eram incluídas pelo metadata do driver;
+  duas declarações redundantes foram retiradas, corrigindo a hipótese inicial
+  de ausência sem mudar contrato/cobertura de GC32.
 - Metadata vazia é OFF, não pedido. Captura explícita é reconhecida por PK;
   recibo de preparo sobrevivente impede usar ausência do controle como opt-out.
   Falha/futuro de formato fica em savepoint, sem abortar leitura READ ONLY.
@@ -6189,3 +6191,66 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   sem pedido/preparo implícito. Todas as suítes finais estão terminais.
   Sintaxe, manifesto e git diff --check válidos. Nenhuma VM/cloud/main ou
   configuração de produção alterada; meta geral e gate F5 permanecem abertos.
+
+### Continuação F4 — preservação dos vínculos reversos para reconstrução histórica
+
+- Auditoria encontrou dependência real: vínculos LIVE consumidos sem alteração
+  não eram necessariamente materializados no contexto selado. Marcadores novos
+  v2 preservam esses insumos na transação da página paga, sem sobrescrever COW.
+  Relatórios legados v1 mantêm seu contrato; nunca recebem prova densa fictícia.
+- Fase LINK_CERTIFICATE paga uma página de PK por unidade, conservando cursor/
+  fronteira/contagem/hash e orçamento compartilhado. Documento final vincula o
+  fingerprint selado. Leitura fechada exige produtor DONE e cobertura concluída
+  das filas exatas; não recorre a LIVE nem cria zeros para pais não cobertos.
+  Verificação fixa por PK dos próprios insumos impede ampliar o escopo apenas
+  inserindo uma flag de conclusão derivada para fila externa/ausente.
+- Migração82 instala apenas metadata vazia, sem captura/jobs/flags. GC34 e
+  retenção v3 acrescentam o manifesto às allowlists com tradução explícita dos
+  cursores conhecidos; cauda raw não vazia conserva significado. Corrigida a
+  retenção dos dados reversos com root NULL, distinta do marcador com root.
+- Ainda não conclui validação/cutover dos pais de source entre gerações. Falta
+  reconstrução do ponto selado e comparação integral, além dos consumidores/
+  escala/UX/F5 e da reconciliação da história de migrações com main20/21.
+  Nenhuma alteração na main, VM ou cloud; automação CSV permanece fora da etapa.
+- Evidência local terminal (XMLs preservados em .worktrees/test-env, sem somar
+  cenários sobrepostos):145 aprovados/4 skips/249,60s em
+  prm-link-manifest-postgres-and-sqlite.xml — vínculos, documentos e retenção,
+  SQLite/PG. Quatro skips são casos apenas PG na variante SQLite. Primeira
+  ampliação dos cenários:22 aprovados/71,68s em prm-link-manifest-final-snapshots.xml
+  e10 adicionais, não sobrepostos/32,22s em
+  prm-link-manifest-strict-signatures-and-retention.xml, zero falhas/erros/skips;
+  falha após escrita/deadline, reconexão, READ ONLY sem LIVE/ledger, fronteira/
+  hash adulterados e preservação de protocolos futuros.
+- Upgrade real SQLite/PG com cursores antigos não vazios:4 aprovados/15,56s,
+  prm-link-manifest-upgrade-real-cursors-final.xml, sem falhas/erros/skips.
+  Migrações/GC/cutover em SQLite:169 aprovados/13 skips/194,78s,
+  prm-link-manifest-migrations-gc-sqlite-final.xml;13 fixtures só PG sem URL
+  nessa rodada não contam como aprovação PG. Adaptações de fase e da cadeia
+  explícita de upgrades:4 aprovados/14,87s, SQLite/PG,
+  prm-link-manifest-phase-and-upgrade-regression.xml.
+- Tentativas iniciais não são suítes verdes: o teste da curva ainda injetava
+  falha na transição antiga direto ao documento; passou a injetá-la na mesma
+  transição atômica de fim da curva, agora LINK_CERTIFICATE, sem remover as
+  verificações de rollback. A cadeia manual do teste GC precisava incluir a
+  tradução33→34. A execução SQLite restrita dos consumidores foi interrompida
+  somente após diagnóstico de espera indefinida epoll/futex em dois threads
+  por mais de2min (PID82220, strace anexado/desanexado);114 aprovados/11 skips
+  e1 falha de expectativa antiga,500,85s, não suíte completa. Reexecução fora
+  dessa restrição com faulthandler_timeout=60 e teste corrigido, sem reinício
+  apenas por timeout.
+- Regressões finais terminais:32 aprovados/107,23s, sem falhas/erros/skips,
+  prm-link-manifest-final-closed-inputs.xml (handle96464), SQLite e PG, inclui
+  flag derivada indevida para fila externa sem ampliar cobertura. Root real,
+  migração e rediscovery:17 aprovados/1 skip/918,44s (handle32553),
+  prm-link-manifest-real-root-and-migration.xml. Skip é fence original apenas
+  PG na variante SQLite; PG percorreu captura/closure/referência com orçamento
+  2s até MATCH, promoção explícita, GET READ ONLY e demote. Também compara
+  campos nativos/textos/séries e conserva último completo com parcial separado.
+- Reexecução dos produtores/consumidores fora da restrição assíncrona:
+  120 aprovados/11 skips/325,47s,125 desmarcados, handle73151 terminal,
+  prm-link-manifest-producer-consumers-sqlite-final.xml, zero falhas/erros.
+  Skips dessa rodada sem URL são cenários/fixtures PG, não validação PG.
+  Todos os XMLs finais foram conferidos e preservados localmente. Durações
+  com testes concorrentes são evidência funcional, não baseline de produção.
+  Sintaxe/manifesto/diff válidos. Nenhuma suíte ficou ativa; plano e F5 seguem
+  abertos, sem promoção da feature nem operações de VM/cloud.

@@ -33,6 +33,12 @@ def row(table, **overrides):
     values.update(tenant_id='retention-test', generation=OLD, protocol=1, root_generation=ROOT,
         source_id=1, state='ABORTED')
     values.update(overrides)
+    if table is retention.builds.queue_links.rows:
+        values.update(present=True,valid=True,queue_id=1,started_at=AT,root_generation=None)
+    if table.name=='console_completion_link_manifests':
+        from app import console_completion_link_snapshots as snapshots
+        values.update(state='SEALED',ceiling_id=0,cursor_id=0,row_count=0,data_sha256=snapshots.INITIAL)
+        values['checksum']=snapshots._checksum(values)
     return {name:value for name,value in values.items() if name in table.c}
 
 

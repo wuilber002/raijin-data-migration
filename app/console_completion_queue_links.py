@@ -1,8 +1,9 @@
 """Applied reverse segment/queue membership with same-point before-images.
 
 Numeric rows only. LIVE is not a snapshot; a bound marker authorizes its COW
-union while the context captures. ID zero is reserved for that marker. Reads
-never create coverage or silently fall back after the context closes.
+union while the context captures. New points materialize each consumed input
+in that same producer transaction. ID zero is reserved for the marker. Closed
+reads require a sealed manifest and a completed parent, never a LIVE fallback.
 """
 import json
 
@@ -13,6 +14,7 @@ from app import console_completion_geometry as geometry, console_completion_wind
 from app import console_completion_inputs as inputs
 
 VERSION = 1
+MATERIALIZED_MARKER = 2  # Data rows/LIVE retain their v1 contract.
 LIVE = '0'*32
 KIND = 'transfer_lane_segments'
 MAX_PARENTS = 64
@@ -112,7 +114,8 @@ def work_pending(connection, current):
 def _marker(connection, current, generation):
     from app import console_read_models as rm
     marker = _stored(connection, current, generation, [0]).get(0)
-    if (not marker or marker['protocol'] != VERSION or marker['present'] is not False or marker['valid'] is not True
+    if (not marker or type(marker['protocol']) is not int or marker['protocol'] not in {VERSION,MATERIALIZED_MARKER}
+            or marker['present'] is not False or marker['valid'] is not True
             or marker['queue_id'] is not None or marker['started_at'] is not None
             or marker['root_generation'] != current['generation'] or type(marker['ceiling_id']) is not int
             or not 0 <= marker['ceiling_id'] <= windows.MAX_COUNT):
@@ -126,7 +129,7 @@ def bind(connection, current, context):
     if context['state'] != 'CAPTURING' or not context['global_coverage'] or not ready(connection, current):
         raise rm.ProjectionUnavailable('Contexto aguarda cobertura reversa global.')
     connection.execute(rows.insert().values(tenant_id=current['tenant_id'], generation=context['generation'],
-        segment_id=0, protocol=VERSION, present=False, valid=True, queue_id=None, started_at=None,
+        segment_id=0, protocol=MATERIALIZED_MARKER, present=False, valid=True, queue_id=None, started_at=None,
         root_generation=current['generation'], ceiling_id=context['frontiers'][KIND]))
 
 
@@ -239,18 +242,24 @@ def page(connection, current, generation, parents, *, after=(0, 0), limit=100):
     frames._check(connection, current, limit)
     context = contexts._get(connection, current, generation)
     marker = _marker(connection, current, generation)
-    if (not _known(_control(connection, current), current) or context['state'] != 'CAPTURING'
-            or not context['global_coverage'] or marker['ceiling_id'] != context['frontiers'][KIND]):
+    sealed=context['state']=='SEALED'
+    if (context['state'] not in {'CAPTURING','SEALED'} or not context['global_coverage']
+            or marker['ceiling_id'] != context['frontiers'][KIND]):
         raise rm.ProjectionUnavailable('Vínculos reversos exigem o mesmo contexto em captura.')
+    if sealed:
+        from app import console_completion_link_snapshots as snapshots
+        snapshots.authorize(connection,current,generation,parents)
+    elif not _known(_control(connection,current),current):
+        raise rm.ProjectionUnavailable('Cobertura reversa atual incompatível; leitura preservada.')
     candidates = []
-    for point in (LIVE, generation):
+    for point in ((generation,) if sealed else (LIVE,generation)):
         candidates += list(connection.execute(select(rows.c.queue_id, rows.c.segment_id).where(*_key(current, point),
             rows.c.queue_id.in_(parents), rows.c.segment_id > 0, rows.c.segment_id <= marker['ceiling_id'],
             tuple_(rows.c.queue_id, rows.c.segment_id) > after).order_by(rows.c.queue_id, rows.c.segment_id).limit(limit)))
     selected = sorted(set(candidates))[:limit]
     ids = sorted({identity for _queue, identity in selected})
     old = _stored(connection, current, generation, ids)
-    live = _stored(connection, current, LIVE, [identity for identity in ids if identity not in old])
+    live = {} if sealed else _stored(connection, current, LIVE, [identity for identity in ids if identity not in old])
     try:
         items = []
         for queue, identity in selected:
@@ -258,6 +267,10 @@ def page(connection, current, generation, parents, *, after=(0, 0), limit=100):
             if value is not None and value['queue_id'] == queue: items.append(value)
     except (ValueError, KeyError, TypeError) as error:
         raise rm.ProjectionUnavailable('Dependência reversa incompatível; dados preservados.') from error
+    if not sealed and marker['protocol']==MATERIALIZED_MARKER and live:
+        # Persist the exact first image actually consumed by this paid page.
+        # Later COW writes see it and cannot replace it with a newer value.
+        connection.execute(rows.insert(),[dict(row,generation=generation) for row in live.values()])
     frames._check(connection, current, limit)
     return dict(items=items, after=tuple(selected[-1]) if selected else after, done=len(selected) < limit,
         processed=max(1, len(selected)))

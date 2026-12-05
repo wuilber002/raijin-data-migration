@@ -152,7 +152,14 @@ def _contents(connection, current, job):
     from app import console_source_series as series
     frozen_series = series.result(connection, current, job['generation'])
     source, settings = values
-    proof = _hash(dict(source=source, settings=settings, summary=job['summary'], curve=frozen_curve, series=frozen_series))
+    evidence = dict(source=source, settings=settings, summary=job['summary'], curve=frozen_curve, series=frozen_series)
+    from app import console_completion_link_snapshots as snapshots
+    reverse_inputs = snapshots.fingerprint(connection, current, job['generation'])
+    # Legacy sparse points keep their historical signature, never a fabricated
+    # dense-input certificate. New points must finish their paid manifest first.
+    if reverse_inputs is not None:
+        evidence['reverse_inputs'] = reverse_inputs
+    proof = _hash(evidence)
     return compose(source, settings, job['summary'], frozen_curve['points']), proof
 
 

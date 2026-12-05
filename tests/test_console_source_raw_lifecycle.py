@@ -196,11 +196,11 @@ def test_retirement_uses_natural_generation_prefix_indexes_among_large_unrelated
 
 def test_gc33_translates_only_known_unfinished_gc32_tail_positions():
     engine=create_engine('sqlite+pysqlite:///:memory:')
-    cases=[('namespace','WORKING',0,'[1]',True),('pins','PENDING',len(cleanup.TABLES),'[9]',True),
-        ('checks','WORKING',len(cleanup.TABLES)+1,'["source",1]',True),
-        ('summary','WORKING',len(cleanup.TABLES)+2,'[]',True),('old-final','WORKING',len(cleanup.TABLES)+3,'[]',True),
-        ('bad-final','WORKING',len(cleanup.TABLES)+3,'[9]',False),('done','DONE',0,'[]',False),
-        ('past','WORKING',len(cleanup.TABLES)+len(cleanup.TAIL_V32),'[]',False)]
+    cases=[('namespace','WORKING',0,'[1]',True),('pins','PENDING',len(cleanup.NAMESPACE_TABLES_V32),'[9]',True),
+        ('checks','WORKING',len(cleanup.NAMESPACE_TABLES_V32)+1,'["source",1]',True),
+        ('summary','WORKING',len(cleanup.NAMESPACE_TABLES_V32)+2,'[]',True),('old-final','WORKING',len(cleanup.NAMESPACE_TABLES_V32)+3,'[]',True),
+        ('bad-final','WORKING',len(cleanup.NAMESPACE_TABLES_V32)+3,'[9]',False),('done','DONE',0,'[]',False),
+        ('past','WORKING',len(cleanup.NAMESPACE_TABLES_V32)+len(cleanup.TAIL_V32),'[]',False)]
     with engine.begin() as connection:
         cleanup.metadata.create_all(connection)
         for identity,state,index,cursor,_expected in cases:

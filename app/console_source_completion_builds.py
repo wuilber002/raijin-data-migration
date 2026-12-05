@@ -25,7 +25,7 @@ MAX_SUMMARY = 8192
 PHASES = ('CAPTURE_GEOMETRY', 'CAPTURE_SOURCE', 'OBJECTS', 'WAVES',
     'RESTORE_EXPECTED', 'RESTORE_ACTUAL', 'LANE_INTERVALS', 'LANE_DEPENDENCIES',
     'QUEUE_LINKS', 'QUEUE_PREFIX', 'IDLE_GAPS', 'SERIES_INPUTS', 'COMPLETION_TELEMETRY', 'AUTOSCALE_CURVE',
-    'COMPLETION_DOCUMENT')
+    'LINK_CERTIFICATE', 'COMPLETION_DOCUMENT')
 COUNTERS = ('current_objects', 'current_bytes', 'accepted_objects', 'verified_objects',
     'transferred_objects', 'historical_objects', 'waves', 'lane_segments', 'empty_lane_segments',
     'segment_bytes', 'lane_gaps', 'queue_items', 'items_with_retry', 'lease_recovery_events')
@@ -492,7 +492,13 @@ def advance(connection, current, generation, *, limit=100):
         if job['phase'] == 'COMPLETION_DOCUMENT':
             from app import console_source_completion_document as document
             return document.produce(connection, current, generation)
-        if job['phase'] == 'AUTOSCALE_CURVE':
+        if job['phase'] == 'LINK_CERTIFICATE':
+            from app import console_completion_link_snapshots as snapshots
+            page = snapshots.advance(connection, current, generation, limit=limit)
+            used = page['used']
+            if page['done']:
+                _save(connection, current, job, job['summary'], phase='COMPLETION_DOCUMENT')
+        elif job['phase'] == 'AUTOSCALE_CURVE':
             child = connection.execute(select(curve.jobs.c.state).where(*curve._key(curve.jobs, current, generation))).first()
             if child is None:
                 curve.begin(connection, current, generation)
@@ -500,7 +506,7 @@ def advance(connection, current, generation, *, limit=100):
             else:
                 used = max(1, curve.advance(connection, current, generation, limit=limit))
                 if curve._get(connection, current, generation)['state'] == 'DONE':
-                    _save(connection, current, job, job['summary'], phase='COMPLETION_DOCUMENT')
+                    _save(connection, current, job, job['summary'], phase='LINK_CERTIFICATE')
         elif job['phase'] == 'CAPTURE_GEOMETRY':
             frame = frames._get(connection, current, generation)
             used = frames.advance(connection, current, generation, limit=limit) if frame['state'] == 'CAPTURING' else 1

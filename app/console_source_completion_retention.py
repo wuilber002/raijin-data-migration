@@ -36,9 +36,12 @@ TABLE_NAMES_V1 = (
 V1_TABLE_CONTRACT = hashlib.sha256(json.dumps(
     dict(version=VERSION, tables=TABLE_NAMES_V1), sort_keys=True).encode()).hexdigest()
 # Append so every existing per-table cursor keeps its exact meaning.
-TABLE_NAMES = TABLE_NAMES_V1+('console_source_completion_dependencies',)
+TABLE_NAMES_V2 = TABLE_NAMES_V1+('console_source_completion_dependencies',)
+V2_TABLE_CONTRACT = hashlib.sha256(json.dumps(
+    dict(version=2, tables=TABLE_NAMES_V2), sort_keys=True).encode()).hexdigest()
+TABLE_NAMES = TABLE_NAMES_V2+('console_completion_link_manifests',)
 TABLE_CONTRACT = hashlib.sha256(json.dumps(
-    dict(version=2, tables=TABLE_NAMES), sort_keys=True).encode()).hexdigest()
+    dict(version=3, tables=TABLE_NAMES), sort_keys=True).encode()).hexdigest()
 metadata = MetaData()
 retired = Table('console_source_completion_retired', metadata,
     Column('tenant_id', String(64), primary_key=True),
@@ -66,9 +69,10 @@ def _key(current, generation):
 def _table(index):
     from app import console_source_completion_document as document
     from app import console_source_completion_watch as watch
+    from app import console_completion_link_snapshots as snapshots
     owners = (document.metadata, builds.curve.metadata, builds.series.metadata,
         builds.metadata, builds.contexts.metadata, builds.frames.metadata,
-        builds.queue_links.metadata,watch.metadata)
+        builds.queue_links.metadata,watch.metadata,snapshots.metadata)
     name = TABLE_NAMES[index]
     table = next(owner.tables[name] for owner in owners if name in owner.tables)
     if [column.name for column in table.primary_key][:2] != ['tenant_id', 'generation']:
@@ -81,6 +85,14 @@ def migrate_v1_checkpoints(connection):
     connection.execute(update(retired).where(retired.c.protocol == VERSION,
         retired.c.table_contract == V1_TABLE_CONTRACT,retired.c.state.in_(('WORKING','BLOCKED')),
         retired.c.table_index >= 0,retired.c.table_index < len(TABLE_NAMES_V1))
+        .values(table_contract=TABLE_CONTRACT))
+
+
+def migrate_v2_checkpoints(connection):
+    """Only append a new metadata table; existing typed cursors do not move."""
+    connection.execute(update(retired).where(retired.c.protocol == VERSION,
+        retired.c.table_contract == V2_TABLE_CONTRACT,retired.c.state.in_(('WORKING','BLOCKED')),
+        retired.c.table_index >= 0,retired.c.table_index < len(TABLE_NAMES_V2))
         .values(table_contract=TABLE_CONTRACT))
 
 
@@ -188,19 +200,46 @@ def _cursor(raw, table):
 
 def _page(connection, current, row, table, limit):
     from app import console_read_models as rm
+    from app import console_completion_link_snapshots as snapshots
     keys, cursor = _cursor(row['cursor_json'], table)
     scope = (table.c.tenant_id == current['tenant_id']) & (table.c.generation == row['generation'])
     proof=[table.c.protocol]
     if 'root_generation' in table.c: proof.append(table.c.root_generation)
     if table.name=='console_source_completion_dependencies': proof.append(table.c.source_id)
+    if table is builds.queue_links.rows:
+        proof += [table.c.present,table.c.valid,table.c.queue_id,table.c.started_at,table.c.ceiling_id]
+    if table is snapshots.manifests:
+        # Only fixed-size metadata here, never report/context Text payloads.
+        proof = [func.substr(column,1,column.type.length+1).label(column.name)
+            if isinstance(column.type,String) else column for column in table.c if column not in keys]
     query = select(*keys, *proof).where(scope)
     if cursor: query = query.where(tuple_(*keys) > tuple_(*cursor))
     page = list(connection.execute(query.order_by(*keys).limit(limit)))
     protocols = {1, 2, 3, 4, builds.JOB_VERSION} if table is builds.jobs else (
         {builds.VERSION} if table in (builds.queues, builds.ranges, builds.wave_folds) else {1})
-    if any(value[len(keys)] not in protocols for value in page):
+    if table is builds.queue_links.rows:
+        for value in page:
+            item=dict(value._mapping)
+            if item['segment_id']==0:
+                if (type(item['protocol']) is not int
+                        or item['protocol'] not in {builds.queue_links.VERSION,builds.queue_links.MATERIALIZED_MARKER}
+                        or item['present'] is not False or item['valid'] is not True
+                        or item['queue_id'] is not None or item['started_at'] is not None
+                        or item['root_generation']!=current['generation']
+                        or type(item['ceiling_id']) is not int or not 0<=item['ceiling_id']<=builds.windows.MAX_COUNT):
+                    raise rm.ProjectionUnavailable('Marcador reverso incompatível; preservado.')
+            elif item['segment_id']>0:
+                try: builds.queue_links._decode(item)
+                except (ValueError,TypeError,KeyError) as error:
+                    raise rm.ProjectionUnavailable('Insumo reverso incompatível; preservado.') from error
+            else: raise rm.ProjectionUnavailable('Identidade reversa incompatível; preservada.')
+    elif table is not snapshots.manifests and any(value[len(keys)] not in protocols for value in page):
         raise rm.ProjectionUnavailable('Página de retenção usa protocolo futuro; preservada.')
-    if ('root_generation' in table.c and any(value[len(keys)+1]!=current['generation'] for value in page)
+    if table is snapshots.manifests:
+        for value in page:
+            snapshots.validate(value._mapping,current,row['generation'],row['source_id'])
+    elif ('root_generation' in table.c and table is not builds.queue_links.rows
+            and any(value[len(keys)+1]!=current['generation'] for value in page)
             or table.name=='console_source_completion_dependencies' and any(value[-1]!=row['source_id'] for value in page)):
         raise rm.ProjectionUnavailable('Página de retenção usa outro namespace/owner; preservada.')
     if page:

@@ -17,6 +17,7 @@ from app import console_completion_contexts as completion_contexts
 from app import console_completion_membership as completion_membership
 from app import console_source_completion_builds as completion_builds
 from app import console_completion_queue_links as completion_queue_links
+from app import console_completion_link_snapshots as completion_link_snapshots
 from app import console_source_series as source_series
 from app import console_source_completion_curve as source_curve
 from app import console_completion_events as completion_events
@@ -78,7 +79,7 @@ def test_allowlist_covers_derived_namespace_tables_but_never_domain_or_evidence(
             completion_membership.metadata, completion_builds.metadata, completion_queue_links.metadata, source_series.metadata,
             source_curve.metadata, completion_events.metadata, completion_document.metadata, rm.source_completion_driver.metadata,
             rm.source_completion_driver.retention.metadata,rm.source_completion_driver.watch.metadata,
-            rm.source_completion_driver.reference.metadata)))-{
+            rm.source_completion_driver.reference.metadata,completion_link_snapshots.metadata)))-{
             'console_read_control','console_report_page_control','console_report_history_control'}
     assert set(cleanup.TABLES) == derived and len(cleanup.TABLES) == len(derived)
     assert all(cleanup._table(name).name==name for name in cleanup.TABLES)
@@ -707,6 +708,7 @@ def test_cleanup_paginates_validation_proofs_then_retains_small_outcome(db):
         cleanup.migrate_v30_checkpoints(connection)
         cleanup.migrate_v31_checkpoints(connection)
         cleanup.migrate_v32_checkpoints(connection)
+        cleanup.migrate_v33_checkpoints(connection)
     assert clean_unit(db, 2) == 2
     with db.connect() as connection:
         assert list(connection.scalars(select(validation.checks.c.scope_id).order_by(validation.checks.c.scope_id))) == [3, 4, 5, 6, 7]
