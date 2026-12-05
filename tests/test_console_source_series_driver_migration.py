@@ -6,6 +6,7 @@ from app import main,console_read_models as rm,console_source_series as series,c
 from app import console_generation_cleanup as gc
 from app.production_migrations import migrate,PRODUCTION_SCHEMA_VERSION
 from test_cost_pricing_reads_postgres import pricing_postgres
+from test_production_migrations import _series_validation_ddl_allowed
 
 
 @pytest.mark.parametrize('backend',['sqlite','postgres'])
@@ -41,6 +42,7 @@ def test_v86_installs_empty_drivers_and_preserves_old_series_history_and_gc_tail
         assert rows['known']['table_contract']==gc.TABLE_CONTRACT and rows['known']['table_index']==len(gc.TABLES)+3
         assert rows['known']['cursor_json']=='[1,"a",2,"objects",19]'
         assert rows['done']['table_contract']==gc.V37_TABLE_CONTRACT
-    assert not any(sql.startswith(('create trigger ','create or replace function ','insert into console_')) for sql in statements)
+    assert not any(sql.startswith(('create trigger ','create or replace function ','insert into console_'))
+        and not _series_validation_ddl_allowed(sql) for sql in statements)
     assert not any(' from '+name+' ' in sql for sql in statements for name in ('objects','sources','transfer_queue_items','transfer_lane_segments','transfer_lane_measurements'))
     if backend=='sqlite':engine.dispose()

@@ -33,6 +33,7 @@ def _report_validation_ddl_allowed(sql):
     if base:
         table = 'console_read_snapshots' if base[1] == 'snapshot' else 'console_read_routes'
         return re.search(r'\bon '+table+r'\b', normalized) is not None
+    if _series_validation_ddl_allowed(sql):return True
     tables = dict(frames='console_wave_report_frames', frame_heads='console_wave_report_frame_heads',
         failure_groups='console_failure_groups', failure_heads='console_failure_group_heads',
         archive_heads='console_archive_heads', archive_nodes='console_archive_nodes',
@@ -43,6 +44,16 @@ def _report_validation_ddl_allowed(sql):
             return True
         if re.match(r'create trigger (?:if not exists )?'+name+r'(?:_(?:insert|update|delete))?\b', normalized):
             return re.search(r'\bon '+table+r'\b', normalized) is not None
+    return False
+
+
+def _series_validation_ddl_allowed(sql):
+    normalized=' '.join(sql.lower().split())
+    for family,table in {'policy':'console_source_series_subscriptions','parents':'console_source_series_parents'}.items():
+        name='console_series_validation_'+family+'_v1'
+        if normalized.startswith('create or replace function '+name+'()'):return True
+        if re.match(r'create trigger '+name+r'(?:_(?:insert|update|delete))?\b',normalized):
+            return re.search(r'\bon '+table+r'\b',normalized) is not None
     return False
 
 
@@ -1535,7 +1546,7 @@ def test_v50_adds_only_physical_capture_metadata_and_orphan_cursors_without_acti
             for row in connection.execute(owners.bootstrap.select()))
         assert connection.execute(activation.control.select()).first() is None
         assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<50 ORDER BY version'))) == history
-        assert cleanup.TABLE_CONTRACT == contract == cleanup.V40_TABLE_CONTRACT
+        assert cleanup.TABLE_CONTRACT == contract == cleanup.V41_TABLE_CONTRACT
     # Latest upgrade also runs v51, whose only Batch write requests a replay
     # through these small checkpoints. It must not activate capture or touch
     # applied data/history; a repeated migrate must not issue it again.

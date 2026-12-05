@@ -94,9 +94,17 @@ def _policy(connection,current,source):
 def _semantic(policy):
     if policy is None:return None
     value=dict(policy)
-    desired,captured=value.pop('desired_revision'),value.pop('captured_revision')
+    desired,captured=value.pop('desired_revision'),value['captured_revision']
+    value.pop('cleanup_cursor_json')  # No frozen policy is executing PRUNING.
     value.update(has_capture=captured is not None,revision_gap=captured!=desired)
     return value
+
+
+def _policy_semantic(row):
+    if row is None:return None
+    value={name:row[name] for name in POLICY_FIELDS}
+    if value['retry_at'] is not None:value['retry_at']=series.windows._time(value['retry_at']).isoformat()
+    return _semantic(value)
 
 
 def _parent(connection,current,source,resolution):
@@ -370,10 +378,8 @@ def _advance(connection,current,target,pair,limit):
         expected=_mapped_policy(connection,current,target,pair);actual=driver._row(connection,target,source)
         if (expected is None)!=(actual is None):raise ValueError('Throughput policy verification failed')
         if expected is not None:
-            for name in POLICY_FIELDS:
-                left,right=expected[name],actual[name]
-                if name=='retry_at':left,right=series.windows._time(left),series.windows._time(right)
-                if left!=right:raise ValueError('Throughput policy verification failed')
+            if not driver._valid(actual,target) or _policy_semantic(expected)!=_policy_semantic(actual):
+                raise ValueError('Throughput policy verification failed')
         connection.execute(update(pairs).where(*_key(pairs,target,source)).values(state='RELEASE'));return 1
     if state=='RELEASE':
         row=connection.execute(select(*_point_columns()).where(*_key(points,target,source),points.c.state=='READY').order_by(points.c.generation).limit(1)).mappings().first()
@@ -400,10 +406,7 @@ def _cleanup(connection,current,target,pair,limit):
         if owner is not None:
             expected=_mapped_policy(connection,current,target,pair)
             if expected is None or not driver._valid(owner,target):raise ValueError('Future throughput policy preserved')
-            for name in POLICY_FIELDS:
-                left,right=owner[name],expected[name]
-                if name=='retry_at':left,right=series.windows._time(left),series.windows._time(right)
-                if left!=right:raise ValueError('Changed candidate throughput policy preserved')
+            if _policy_semantic(owner)!=_policy_semantic(expected):raise ValueError('Changed candidate throughput policy preserved')
             connection.execute(delete(driver.jobs).where(driver._key(driver.jobs,target),driver.jobs.c.source_id==source))
         connection.execute(update(pairs).where(*_key(pairs,target,source)).values(cursor=1))
         return 1

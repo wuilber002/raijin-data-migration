@@ -7634,3 +7634,86 @@ Grupos preliminares e repetidos não são somados. Um ensaio amplo anterior
 registrou NameError de fixture por asserção mal posicionada; corrigida e
 revalidada na rodada final, sem remover a cobertura de coalescimento. Todos
 esses handles terminaram; tempos concorrentes não são baseline operacional.
+
+### Validação Root por source da matriz histórica (feature, schema89/GC41)
+
+`console_source_series_validation` integra o produtor ao serviço já existente
+de reconstrução. Um head por candidata pagina inscrições e referências de
+pais dos dois namespaces por PK, sem inventário. A admissão registra provas no
+inbox `ui/source-throughput`; até terminar essa cobertura e validar a política
+de tracking, o gate permanece fechado. A cada três turnos de validação há uma
+reserva para a família; as demais famílias continuam atendidas. A source
+selecionada usa a cota restante em páginas com savepoint e prazo compartilhado.
+Desse modo fases baratas não desperdiçam uma passagem inteira do Root.
+
+Somente tabelas derivadas de inscrições/pais recebem triggers. Mudança de pai,
+owner, configuração, captura ou frescor invalida a source exata com tentativa0.
+Um incremento do contador desejado que mantém a mesma captura desatualizada
+não força reconstrução do gráfico; heartbeat/cursor tampouco. A candidata pode
+coalescer tráfego enquanto a matriz congelada é verificada: preserva-se a lacuna
+sem atribuir revisão mais nova que seus inputs ao pai reconstruído. O rebase
+conserva captura/estado/falhas/prazo, normalizando somente endereços de revisão
+e cursores inertes de políticas que não executam PRUNING.
+
+O coordenador bloqueia a linha scoped do inbox com `FOR UPDATE` **antes** das
+escritas candidatas. Os triggers também invalidam essas próprias escritas;
+somente a tentativa admitida é restaurada na mesma transação. Não há flag
+persistente de bypass. Um escritor concorrente espera a conclusão da unidade
+e depois invalida a prova, sem que essa alteração seja apagada pelo Root.
+MATCH e DONE só se tornam duráveis juntos; deadline após a escrita reverte os
+dois e mantém a tentativa anterior pendente. Reparo de trigger, mudança de
+tracking/base ou da chave de assinatura troca o witness e reencaminha provas em
+páginas finitas. Pares antigos são cancelados/retidos antes de um novo ciclo.
+
+O serviço busca um único ID não confirmado no índice parcial
+`ix_console_validation_unmatched` e só então inspeciona status/backoff. Não
+filtra muitas linhas de outro status para achar trabalho. Cursor durável faz
+rotação por source; estado futuro é preservado, contabiliza uma rotação e não
+vira MATCH. O gate READ ONLY consulta o mesmo índice e fecha inclusive para
+estados desconhecidos, sem carregar pais/inputs nem precisar de token escritor.
+Pode liberar outras comparações enquanto a família trabalha, mas não cutover
+final antes de todos os seus checks confirmarem. O helper conservador antigo
+do produtor permanece diagnóstico privado; a entrada real de cutover passou
+ao novo validador, não ignora inscrições existentes.
+
+A migração89 instala metadados/índice e triggers derivados, não inscrições,
+pares, flags ou captura nativa. GC41 inclui heads/tentativas de namespace;
+tracking global/chaves permanecem fora da limpeza de namespace. Contratos e
+cursores anteriores são traduzidos explicitamente; revisões1–88 preservadas.
+
+**Não confundir os gates:** MATCH histórico prova reconstrução dos pontos já
+congelados. Não autoriza o leitor público sem envelope/frescor e comparação
+nativa independente. Ainda há recuperação/transporte de pontos legados sem
+prova densa ou ABORTED, controles administrativos, HTTP/UX, consumidores e
+artefatos grandes, reconciliação com main20/21, escala e aceite F5. Nenhuma VM
+foi alterada e a automação CSV continua aguardando esse aceite.
+
+Evidências finais locais (XMLs preservados em `.worktrees/test-env/`):
+
+- `prm-series-scoped-validation-current-final.xml`:28 aprovados/2 skips/
+  220,98s, SQLite/PG, validador/migração. Skips são lock e plano PG na variante
+  SQLite; variantes PG aprovadas. Inclui repair/rotação, pause/freshness, erros
+  futuros, owner antigo/novo, deadlines e preservação de tentativas.
+- `prm-series-scoped-validation-root-compat-final.xml`:4 aprovados/559,57s,
+  SQLite/PG sem skips/erros. Root real mantém resumos durante redescoberta e
+  reconstrói matriz pausada; falha transacional reverte a troca e a promoção
+  seguinte preserva dados/horários/política. Não foi provocado rollback em VM.
+- `prm-series-scoped-validation-producer-compat.xml`:12 aprovados/263,82s,
+  16 desmarcados, SQLite/PG;337 resoluções, pontos mistos, estados/rebinning/
+  cancelamento após ajuste de coalescimento, sem skips/falhas.
+- `prm-series-scoped-validation-fairness-key.xml`:4 aprovados/41,20s,
+  28 desmarcados, SQLite/PG; outra source termina enquanto a primeira ainda
+  reconstrói a matriz e rotação de chave exige witness novo.
+- `prm-series-scoped-validation-index-locks-final.xml`:4 aprovados/2 skips/
+  38,13s,22 desmarcados, SQLite/PG, planos naturais entre10mil provas e corrida
+  real com unidades de2s. Sem Seq Scan/Sort; skips são exclusivamente PG.
+- `prm-series-scoped-validation-regressions.xml`:188 aprovados/3 skips/
+  412,09s,155 desmarcados, regressões SQLite de migração/GC/validação/cutover.
+  Skips exigem PG para corridas; não atribuir essa cobertura a esta rodada.
+
+Grupos parcialmente sobrepostos não são somados. O primeiro teste de repair
+retornava cedo ao ver o MATCH antigo, antes do reset reservado: agora também
+aguarda o fence sem pendências. O código da guarda não foi relaxado. A consulta
+de serviço também foi simplificada após EXPLAIN real escolher o índice parcial,
+em vez de forçar planner ou aceitar pós-filtro arbitrário por status. Handles
+terminais e checks locais válidos; tempos concorrentes não são baseline F5.

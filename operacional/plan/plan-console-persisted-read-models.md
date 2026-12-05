@@ -6607,3 +6607,71 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   localmente; sintaxe/diff conferidos. Sem baseline de performance derivado
   dos tempos concorrentes. Etapa88 só na feature; validador automático seguinte
   permanece trabalho obrigatório antes de remover a guarda de promoção.
+
+### Continuação F4 — admissão e invalidação scoped no Root
+
+- Etapa88 concluída e publicada somente na feature em c484631. Suíte ampla
+  final39 aprovados/1 skip/654,92s, Root/captura/scheduler/upgrades; main69dc6a2
+  não recebeu esse desenvolvimento. Nenhuma intervenção VM/cloud.
+- Validador `console_source_series_validation`: cobre inscrições/referências
+  por PK nos dois namespaces, reserva um turno em3 e usa a cota em unidades
+  com savepoint/prazo. Root agora chama esse serviço e usa seu fence READ ONLY
+  para cutover, não o diagnóstico conservador antigo do produtor.
+- Triggers apenas em inscrições/pais derivados invalidam a source exata.
+  Escritor reserva a tentativa com lock da linha scoped antes de publicar;
+  somente sua própria invalidação é restaurada atomicamente. Não há bypass
+  persistente. Tráfego coalescido já stale/heartbeat/cursor inerte não reinicia
+  a matriz; mudança de captura/frescor/política/pai/owner reinicia a prova.
+- Witness inclui tracking/base/chave; repair/rotação exige reset em páginas e
+  limpeza/retomada de pares. MATCH/DONE atômicos, deadline reverte a página e
+  preserva progresso anterior. Estados/protocolos futuros fecham o gate sem
+  serem sobrescritos. Source independente continua avançando durante outra.
+- Serviço e fence usam um ID não confirmado no índice parcial; status/backoff
+  são inspecionados depois da busca limitada, inclusive rotação por estado
+  futuro. Corrigido um teste que exigia outro índice: o EXPLAIN revelou seleção
+  do parcial. Em vez de forçar planner/relaxar asserção, o serviço foi simplificado
+  para esse prefixo sem pós-filtro por classe de status.
+- Schema89/GC41 instala metadados/índice e triggers derivados, não inscrições,
+  pares, flags ou captura nativa; história1–88 mantida. GC traduz somente
+  contratos conhecidos e não inclui tracking/chaves globais na limpeza.
+- Root real com matriz parcial pausada:2 aprovados/162,10s, SQLite/PG,
+  prm-series-scoped-validation-root-first.xml, handle64609 terminal. Prova
+  MATCH antes da promoção; falha transacional simulada reverte ponteiro/estado/
+  intenção de limpeza; promoção seguinte conserva corpos, horários e pausa.
+- Validador/migração finais:28 aprovados/2 skips/220,98s, SQLite/PG,
+  prm-series-scoped-validation-current-final.xml, handle2752 terminal.
+  Skips são lock/EXPLAIN PG na variante SQLite; variantes PG aprovadas.
+  Invalidação e corrida adicionais:7 aprovados/1 skip/60,49s,18 desmarcados,
+  prm-series-scoped-validation-concurrency.xml, handle70723 terminal.
+  Índices/lock com unidade2s:4 aprovados/2 skips/38,13s,22 desmarcados,
+  prm-series-scoped-validation-index-locks-final.xml, handle24436 terminal.
+  Grupos sobrepostos não são somados; planos naturais entre10mil provas, sem
+  Seq Scan/Sort, sem forçar planner e sem carregar pais no fence READ ONLY.
+- Compatibilidade de upgrades86/88:4 aprovados/32,83s, SQLite/PG,
+  prm-series-scoped-validation-older-migrations.xml, handle61344 terminal.
+  Migração89 isolada2 aprovados/20,44s, prm-series-scoped-validation-migration.xml,
+  handle40265 terminal (sobrepõe a final). Allowlists de DDL aceitam somente os
+  dois triggers novos nas tabelas derivadas exatas; continuam proibindo hooks
+  nativos/enrollment. Corrida confirma invalidação estrangeira após liberar
+  lock, sem que o Root apague esse reset com suas próprias escritas.
+- Regressões migração/GC/validação/cutover SQLite:188 aprovados/3 skips/
+  412,09s,155 desmarcados, prm-series-scoped-validation-regressions.xml,
+  handle64730 terminal. Os3 skips exigem PG para corridas, não cobertos nessa
+  rodada. Teste de repair inicialmente retornava MATCH antigo antes de o turno
+  de reset começar; helper passa a exigir também fence sem pendências de reset,
+  sem alterar a guarda da aplicação. Rodada final confirma revalidação.
+- Justiça/rotação de chave:4 aprovados/41,20s,28 desmarcados, SQLite/PG,
+  prm-series-scoped-validation-fairness-key.xml, handle48442 terminal. Source2
+  termina antes da matriz ainda ativa de source1; chave nova não reutiliza hash
+  do MATCH antigo. Compatibilidade Root final:4 aprovados/559,57s, SQLite/PG,
+  prm-series-scoped-validation-root-compat-final.xml, handle9241 terminal, sem
+  skips/falhas/erros; resumos gerenciais e throughput, troca e rollback local.
+  Produtor após coalescimento:12 aprovados/263,82s,16 desmarcados, SQLite/PG,
+  prm-series-scoped-validation-producer-compat.xml, handle90917 terminal;
+  matrizes completas, múltiplos pontos, estados e limpeza/rebinning mantidos.
+  Todos os handles finais terminais, XMLs preservados, sintaxe/manifesto/diff
+  conferidos. Durações concorrentes não são baseline operacional.
+- Faltam recuperação/transporte de legados sem selo denso/ABORTED, controles
+  administrativos, envelope/frescor/prova nativa independente/HTTP/UX,
+  consumidores/artefatos grandes, main20/21, escala e aceite F5. O gate histórico
+  não equivale a promoção do leitor público. CSV continua depois do aceite.

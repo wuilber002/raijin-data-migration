@@ -294,6 +294,20 @@ validador automático. Seu `DONE` privado não é autorização de cutover; a gu
 temporária continua obrigatória até a integração de tracking/invalidação,
 prova final e rollback, além dos gates públicos e operacionais pendentes.
 
+Schema89/GC41 integra esse produtor ao validador Root com provas por source.
+Triggers somente em pais/inscrições derivados invalidam a tentativa exata;
+contador de tráfego já desatualizado e cursores de execução não reiniciam a
+prova. O escritor bloqueia a linha da prova antes de publicar na candidata e
+restaura apenas sua própria tentativa na mesma transação. Reparo de tracking
+ou troca da chave dispara revalidação paginada. O gate de cutover é READ ONLY,
+exige cobertura e MATCH e usa índice parcial de provas não confirmadas; o
+diagnóstico conservador antigo do produtor não é mais a entrada de promoção.
+O Root real já foi validado localmente reconstruindo uma matriz parcial
+pausada, revertendo uma falha transacional e promovendo a cópia correta.
+Isso ainda não promove o leitor HTTP de throughput nem substitui sua prova
+nativa independente. Pontos legados sem selo denso/ABORTED, demais consumidores,
+envelopes/frescor/UX/escala e aceite operacional continuam gates separados.
+
 ## Manutenção persistente e atualização segura (protocolo 1)
 
 O [plano concluído de manutenção e atualização segura](../operacional/plan/ok/plan-ok-maintenance-mode-and-safe-updates.md)

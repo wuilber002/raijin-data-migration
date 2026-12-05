@@ -256,11 +256,10 @@ def work_pending(connection,current):
 
 
 def generation_fence(connection,job):
-    """Until the throughput pair bridge exists, never silently drop its policy.
+    """Conservative legacy diagnostic, not the admitted cutover entry point.
 
-    Private enrollment is opt-in. Default installs still pass this metadata-only
-    gate; an enrolled generation must have a real transfer/comparison protocol
-    before it can be replaced, not copied DTOs or an ignored subscription.
+    Actual replacement admission uses console_source_series_validation.fence
+    and its tracked scoped checks. A bare producer DONE never waives that proof.
     """
     if job['state'] not in {'COHORT','PINNING','COPYING','BUILDING','VALIDATING','READY'}:return None
     for table in (jobs,parents,broadcasts):

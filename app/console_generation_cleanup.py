@@ -279,6 +279,11 @@ TAIL_V40,CANONICAL_PROTECTED_V40=TAIL_V39,CANONICAL_PROTECTED_V39
 V40_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':40,'tables':NAMESPACE_TABLES_V40,
     'tail':TAIL_V40,'protected':sorted(CANONICAL_PROTECTED_V40)},sort_keys=True).encode()).hexdigest()
 TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V40,TAIL_V40,CANONICAL_PROTECTED_V40,V40_TABLE_CONTRACT
+NAMESPACE_TABLES_V41=NAMESPACE_TABLES_V40+('console_source_series_validation_heads','console_source_series_validation_attempts')
+TAIL_V41,CANONICAL_PROTECTED_V41=TAIL_V40,CANONICAL_PROTECTED_V40
+V41_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':41,'tables':NAMESPACE_TABLES_V41,
+    'tail':TAIL_V41,'protected':sorted(CANONICAL_PROTECTED_V41)},sort_keys=True).encode()).hexdigest()
+TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V41,TAIL_V41,CANONICAL_PROTECTED_V41,V41_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -323,6 +328,7 @@ def _table(name):
     from app import console_source_series_inputs
     from app import console_source_series_replay
     from app import console_source_series_generation
+    from app import console_source_series_validation
     from app import console_source_series
     from app import console_source_completion_curve
     from app import console_completion_events
@@ -343,7 +349,8 @@ def _table(name):
                   rm.source_completion_driver.retention.metadata,rm.source_completion_driver.watch.metadata,
                   console_completion_link_snapshots.metadata,console_source_completion_replay.metadata,console_source_generation.metadata,
                   console_source_series_inputs.metadata,console_source_series_inputs.certificates.metadata,
-                  console_source_series_replay.metadata,console_source_series_generation.metadata,rm.source_series_driver.metadata):
+                  console_source_series_replay.metadata,console_source_series_generation.metadata,console_source_series_validation.metadata,
+                  rm.source_series_driver.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -832,6 +839,17 @@ def migrate_v39_checkpoints(connection):
         (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
         .values(table_contract=V40_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+3),else_=checkpoints.c.table_index)))
+
+
+def migrate_v40_checkpoints(connection):
+    """Add scoped throughput proof metadata without changing typed tail keys."""
+    context.require_active();count=len(NAMESPACE_TABLES_V40)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract==V40_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING','WORKING')),checkpoints.c.table_index>=0,
+        checkpoints.c.table_index<count+len(TAIL_V40),
+        (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
+        .values(table_contract=V41_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+2),else_=checkpoints.c.table_index)))
 
 
 def _safe(active, job, row):

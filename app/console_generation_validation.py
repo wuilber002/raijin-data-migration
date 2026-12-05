@@ -268,7 +268,8 @@ def blocked(connection, at, *, batch_comparison=True):
         from app import console_source_generation as source_comparison
         reason=source_comparison.fence(connection,job)
         if reason:return reason
-        reason=rm.source_series_driver.generation_fence(connection,job)
+        from app import console_source_series_validation as series_comparison
+        reason=series_comparison.fence(connection,job,comparison=batch_comparison)
         if reason:return reason
         from app import console_report_validation_policy as report_policy
         reason = report_policy.fence(connection, job)
@@ -334,6 +335,9 @@ def advance(connection, job, limit):
     from app import console_source_generation as source_comparison
     reset=source_comparison.advance_policy(connection,job,limit)
     if reset:return reset
+    from app import console_source_series_validation as series_comparison
+    used=series_comparison.advance(connection,job,limit)
+    if used:return used
     stamp = rm.now()
     # An already frozen pair must keep making progress while new producer
     # traffic is applied. The common-input barrier is checked only at START,
@@ -405,6 +409,8 @@ def advance(connection, job, limit):
                 return 1
         return 0
     scope, identity = item['scope_type'], item['scope_id']
+    if scope==series_comparison.SCOPE:
+        return series_comparison.advance_source(connection,job,identity,limit)
     if scope==source_comparison.SCOPE:
         return source_comparison.advance(connection,job,identity,limit)
     if scope == 'ui/wave-report':
