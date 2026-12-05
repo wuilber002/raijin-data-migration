@@ -335,6 +335,8 @@ class Base(DeclarativeBase):
 
 
 maintenance.register_tables(Base.metadata)
+from app import aws_auth_blocker
+aws_auth_blocker.register_tables(Base.metadata)
 
 
 class ObjectState(StrEnum):
@@ -3939,6 +3941,9 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
     """
     if not source_ids:
         return None
+    source_ids = source_ids - aws_auth_blocker.blocked_source_ids(session)
+    if not source_ids:
+        return None
     reference = now or utcnow()
     # Retrieve the leading eligible item for *each* source. A former global
     # ``LIMIT 8`` could contain eight rows from one busy source, so sources
@@ -4746,6 +4751,8 @@ def connection_summary(session: Session, connection: AwsConnection) -> dict:
     return {"id": connection.id, "label": connection.label, "secret_ocid": connection.secret_ocid,
             "aws_account_id": connection.aws_account_id, "default_region": connection.default_region,
             "control_bucket": connection.control_bucket, "archived_at": connection.archived_at,
+            "auth_blocked_contexts": session.scalar(select(func.count()).select_from(aws_auth_blocker.blocks).where(
+                aws_auth_blocker.blocks.c.connection_id == connection.id, aws_auth_blocker.blocks.c.state == 'BLOCKED')) or 0,
             "migration_role_configured": bool(connection.migration_role_arn),
             "batch_operations_role_configured": bool(connection.batch_operations_role_arn),
             "regions": [{"id": region.id, "aws_region": region.aws_region,
@@ -10537,6 +10544,75 @@ def list_aws_connection_regions(connection_id: int, session: Session = Depends(g
     return [aws_connection_region_dict(item) for item in session.scalars(select(AwsConnectionRegion).where(
         AwsConnectionRegion.aws_connection_id == connection_id
     ).order_by(AwsConnectionRegion.aws_region, AwsConnectionRegion.id))]
+
+
+class AwsAuthUnlock(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    source_id: int = Field(gt=0, strict=True)
+    incident_id: str = Field(pattern=r'^[0-9a-f]{32}$')
+    confirmed: bool = Field(default=False, strict=True)
+
+
+@app.get('/api/aws-connections/{connection_id}/auth-blocks')
+def preview_aws_auth_blocks(connection_id: int, session: Session = Depends(get_session)) -> dict:
+    connection_or_404(session, connection_id)
+    return aws_auth_blocker.preview(session, connection_id)
+
+
+@app.post('/api/aws-connections/{connection_id}/auth-blocks/{context_key}/validate-unlock')
+def validate_unlock_aws_auth(connection_id: int, context_key: str, payload: AwsAuthUnlock,
+                             request: FastAPIRequest, session: Session = Depends(get_session)) -> dict:
+    """Explicit same-worker STS probe, then a compare-and-swap, not a timer."""
+    from app import real_worker
+    connection_or_404(session, connection_id)
+    if not payload.confirmed:
+        raise HTTPException(status_code=409, detail='Confirme a correção e a autorização para validar/desbloquear.')
+    if not re.fullmatch(r'[0-9a-f]{64}', context_key):
+        raise HTTPException(status_code=404, detail='Contexto de autenticação não encontrado.')
+    block = session.execute(select(aws_auth_blocker.blocks).where(
+        aws_auth_blocker.blocks.c.context_key == context_key,
+        aws_auth_blocker.blocks.c.connection_id == connection_id)).mappings().first()
+    source = session.get(Source, payload.source_id)
+    scope = aws_auth_blocker.context(source)
+    if (not block or block['state'] != 'BLOCKED' or block['incident_id'] != payload.incident_id
+            or not scope or scope['context_key'] != context_key or source.archived_at is not None
+            or source.aws_connection.archived_at is not None):
+        raise HTTPException(status_code=409, detail='O incidente/source mudou. Atualize a prévia antes de validar.')
+    before = aws_auth_blocker.configuration_fingerprint(source)
+    try:
+        # Current Vault version, frozen source profile, migration AssumeRole,
+        # GetCallerIdentity and expected-account check: the worker's path.
+        real_worker.aws_clients(runtime_settings(session), source.aws_region, source, _auth_probe=True)
+    except Exception as error:
+        record_event(session, 'AWS_AUTH_UNLOCK_VALIDATION_FAILED',
+            'AWS authentication remains blocked: '+real_worker.safe_worker_error_summary(error), source_id=source.id)
+        session.commit()
+        raise HTTPException(status_code=422, detail='Validação falhou; bloqueio mantido: '+real_worker.safe_worker_error_summary(error)) from error
+    session.expire_all()
+    # Lock only the small configuration rows for the final comparison/CAS,
+    # never while waiting on Vault/STS. An edit cannot slip between them.
+    session.scalar(select(AwsConnection.id).where(AwsConnection.id == connection_id).with_for_update())
+    session.scalar(select(Source.id).where(Source.id == payload.source_id).with_for_update())
+    source = session.get(Source, payload.source_id)
+    if source and source.aws_connection_region_id:
+        session.scalar(select(AwsConnectionRegion.id).where(
+            AwsConnectionRegion.id == source.aws_connection_region_id).with_for_update())
+    if (not source or source.archived_at is not None or not source.aws_connection or source.aws_connection.archived_at is not None
+            or aws_auth_blocker.configuration_fingerprint(source) != before):
+        raise HTTPException(status_code=409, detail='A configuração mudou durante a validação. Bloqueio mantido; atualize a prévia.')
+    result = session.execute(update(aws_auth_blocker.blocks).where(
+        aws_auth_blocker.blocks.c.context_key == context_key,
+        aws_auth_blocker.blocks.c.connection_id == connection_id,
+        aws_auth_blocker.blocks.c.state == 'BLOCKED',
+        aws_auth_blocker.blocks.c.incident_id == payload.incident_id).values(
+            state='CLEARED', unblocked_at=utcnow(), unblocked_by=str(console_principal(request)['id'])))
+    if result.rowcount != 1:
+        raise HTTPException(status_code=409, detail='Uma nova falha foi registrada. Bloqueio mantido; atualize a prévia.')
+    record_event(session, 'AWS_AUTH_CONTEXT_UNBLOCKED',
+        f'AWS authentication validated/unblocked for connection #{connection_id}, region {source.aws_region}; '
+        'pending work retains schedules, pauses and drains; no new restore.', source_id=source.id)
+    session.commit()
+    return dict(state='CLEARED', validated=True, restore_submitted=False, pauses_preserved=True)
 
 
 @app.post("/api/aws-connections/{connection_id}/regions", status_code=201)

@@ -7998,6 +7998,9 @@ def test_postgres_claims_lock_only_non_nullable_task_and_discovery_tables(monkey
     # This test captures only the generated task SQL. The real row-lock
     # barrier is covered separately by PostgreSQL concurrency integration.
     monkeypatch.setattr(real_worker.maintenance, "locked_control", lambda _connection: {"active": False})
+    # This focused SQL compiler double has no database. Persistent auth scopes
+    # and claim isolation have their own native PostgreSQL integration tests.
+    monkeypatch.setattr(real_worker.aws_auth_blocker, 'blocked_source_ids', lambda _session: set())
 
     class CaptureSession:
         def connection(self):
