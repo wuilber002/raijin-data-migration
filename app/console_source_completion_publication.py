@@ -159,13 +159,14 @@ def _freshness(connection,current,source,stamp):
     if policy.get('desired_revision')!=stamp['input_revision']: reasons.append('SOURCE_INPUTS_CHANGED')
     if policy['state'] in {'DIRTY','BUILDING','BLOCKED'}: reasons.append('SOURCE_COMPLETION_'+policy['state'])
     from app import console_source_raw_epochs as raw
-    if connection.dialect.name=='postgresql' and inspect(connection).has_table(raw.control.name):
+    if connection.dialect.name=='postgresql':
         try:
             with connection.begin_nested():
-                control=raw._read_control(connection)
-                if control['installed']!=sorted(raw.TRACKED):
-                    raise raw.Unavailable('RAW_EPOCH_GUARDS_NOT_READY')
-                if raw.pending(connection,source):reasons.append('SOURCE_ORIGINAL_INPUTS_PENDING')
+                if raw.requested(connection):
+                    control=raw._read_control(connection)
+                    if control['installed']!=sorted(raw.TRACKED):
+                        raise raw.Unavailable('RAW_EPOCH_GUARDS_NOT_READY')
+                    if raw.pending(connection,source):reasons.append('SOURCE_ORIGINAL_INPUTS_PENDING')
         except (ValueError,KeyError,TypeError,RecursionError,OverflowError):reasons.append('SOURCE_ORIGINAL_CAPTURE_UNAVAILABLE')
         except DBAPIError as error:
             if error.connection_invalidated:raise

@@ -6944,8 +6944,9 @@ PYTHONPATH=. python3 scripts/console-read-models.py cancel-source-raw-closure --
 
 O pedido apenas cria metadata e verifica existência da source por PK. O status
 é leitura constante, inclusive em transação READ ONLY; não reconta originais.
-Nenhum GET/startup registra jobs, e estas tabelas privadas ainda não estão
-registradas nas migrações da aplicação. A seção seguinte descreve a integração
+Nenhum GET/startup registra jobs. Desde a revisão local81 as tabelas são
+instaladas vazias, sem captura/inscrição; a seção de ciclo de vida abaixo
+descreve essa expansão. A seção seguinte descreve a integração
 da prova à referência independente/pai coerente; migrações/GC, demais
 consumidores e F5 permanecem pendentes. A automação CSV está fora desta etapa.
 
@@ -7025,3 +7026,82 @@ Evidências locais desta etapa (conjuntos sobrepostos, não somar):
 
 XMLs terminais conferidos, sintaxe e `git diff --check` válidos. Nenhuma VM,
 operação cloud, configuração de produção ou implementação CSV foi alterada.
+
+### Instalação inativa e ciclo de vida das provas originais (schema81, GC33)
+
+A revisão local81 instala apenas as cinco tabelas do kernel raw, o controle de
+preparo e as duas tabelas da closure. Não cria linhas, triggers/funções sobre
+originais, captura, inscrição, replay, jobs de negócio ou flags. `rm.install`
+também mantém o shell vazio, incluindo as três tabelas da referência que já
+pertenciam à revisão80. História/checksums1–80 são preservados. Instalação e
+repetição não representam autorização para ativação nem geram trabalho.
+
+`raw.requested` distingue metadata vazia de controle/preparo explícito por
+sondagens de PK. Sem pedido, o leitor diagnóstico não exige uma closure que
+nunca foi solicitada e não pode obter MATCH; tampouco se perde a reserva
+financeira de orçamento1. A ausência do controle **com recibo de preparo
+remanescente** não vira opt-out: o relatório é STALE e a prova é recusada.
+Formato futuro fica isolado em savepoint, preservando a transação READ ONLY.
+Preparo vazio informa NOT_PREPARED, não INCOMPATIBLE.
+
+Kernel raw e preparo têm proprietário canônico estável e não entram na lista
+de remoção por namespace. Inscrições, diretórios, epochs, pendings e
+controle sobrevivem à troca da geração. Apenas jobs/membros de **provas**
+vinculados à geração substituída são aposentados. GC33 insere duas fases antes
+de retirar o controle privado: membros da closure e depois seus controles.
+Cancelar candidata pula essas fases, pois ela nunca é dona da captura/prova
+canônica. O mapeamento de tabelas de GC32 passa a resolver também as tabelas
+da referência, antes ausentes desse dispatcher.
+
+A retirada usa índices iniciados em root_generation e seek completo de PK,
+com LIMIT antes da validação. Cada membro ainda precisa de controle tipado do
+mesmo proprietário, geração, execução/tracking e contrato. Membro/controle
+futuro, desconhecido, corrompido ou esquema sem índice é preservado e bloqueia
+a página, não é adivinhado. A transação confirma exclusões e cursor juntos;
+falha reverte ambos. Nenhum original, controle de captura, subscription,
+pending, pause ou restore é removido. Geração ativa nunca é alvo.
+
+O hash GC32 e seus históricos DONE não mudam. Apenas checkpoints PENDING/
+WORKING conhecidos recebem GC33: índices/cursores anteriores conservam seu
+significado; o antigo estágio final, com cursor vazio, entra na nova cauda.
+Posição posterior ao fim, estado/protocolo futuro e cursor não vazio nessa
+cauda não são reinterpretados. A expansão de schema pode adicionar os dois
+índices novos a metadata de laboratório preexistente; não substitui definições
+existentes. Instalação normal não repara índice posteriormente removido.
+
+Isso ainda é a revisão **da feature**. Reconciliar a numeração/história com
+as migrações20/21 já publicadas na main antes de qualquer pacote final.
+Validação/cutover dos pais de source entre gerações, demais consumidores,
+escala, UX e F5 continuam obrigatórios; nenhum rollout em VM é autorizado aqui.
+
+Regressões locais desta integração, sem somar casos sobrepostos:
+
+- `raw-lifecycle-migrations-gc-cutover-current.xml`:321 aprovados/1637,21s,
+  SQLite e PostgreSQL, zero falhas/erros/skips; história preservada, upgrade
+  repetível, cursores, cancelamento, aposentadoria e gates de cutover existentes.
+- `raw-lifecycle-kernel-current.xml`:185 aprovados/414,83s, zero falhas/erros/
+  skips; preparo/relay/scheduler/closure/lifecycle. Dois cenários WAL foram
+  desmarcados; os planos de seek usam naturalmente os índices de geração entre
+  10mil controles e10mil membros não relacionados, sem Sort/Seq Scan nem planner forçado.
+- `raw-lifecycle-root-admission-readers.xml`:26 aprovados/748,21s, zero
+  falhas/erros/skips; Root real com orçamento2s, prova até MATCH, promoção/GET
+  READ ONLY, manutenção/retomada e compartilhamento de orçamento1/pacing.
+- `raw-lifecycle-readonly-readers-isolated.xml`:60 aprovados/28,92s e9 skips
+  de casos apenas PG na variante SQLite. As variantes PG desses casos rodaram.
+  A fixture PG também isola a chave advisory por teste, pois o lock é global ao
+  banco, não ao schema. A aplicação conserva sua chave/semântica de bloqueio.
+- `raw-lifecycle-inactive-one-entity-financial.xml`:1 aprovado/48,30s, zero
+  falhas/erros/skips; teste isolado de16 rodadas com inbox contínua e orçamento1
+  conserva ambas as reservas financeiras originais (version%8==3/7), progresso
+  genérico e ausência de pedido/preparo implícito. Não estava no filtro da
+  integração anterior e foi executado separadamente, sem afrouxar a asserção.
+
+Tentativas iniciais incompletas não são suítes verdes: expectativa de migração
+fixada em80 foi corrigida para a revisão corrente; uma colisão entre processos
+de teste levou à correção da fixture; uma seleção de kernel foi interrompida
+antes das medições para corrigir o filtro WAL (que também atingia nomes walk).
+Nenhuma suíte foi reiniciada só por timeout de observação. Durações de carga
+concorrente são validação funcional, não benchmark de produção nem aceite F5.
+
+XMLs finais terminais conferidos. Sintaxe, manifesto e `git diff --check`
+válidos; nenhum serviço/VM/cloud ou configuração de produção foi alterado.

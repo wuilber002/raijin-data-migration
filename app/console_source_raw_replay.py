@@ -1,12 +1,12 @@
 """Optional raw wakeups share Root's existing apply/flush transaction.
 
-No automatic installation, new worker, route flag or certification lives here.
+No automatic hook installation, new worker, route flag or certification lives here.
 Root may advance an explicitly registered preparation before raw replay.
 Without that request/contract, PostgreSQL performs only small catalog probes.
 Scoped pilots and replacement contexts never drain
 canonical raw signals as if they had applied complete cross-source inputs.
-This is still staged: closure, physical cost acceptance and
-same-point certification must finish before real installation.
+Physical cost acceptance and generation/reader rollout gates still precede
+production activation; empty installed tables are not a request.
 """
 from collections import defaultdict
 from sqlalchemy import inspect, select, tuple_, update
@@ -27,8 +27,8 @@ def one_entity_turn(connection,current):
     do not lose any previously available financial reservation.
     """
     if int(current['version'])%8!=7 or context.slot()!=1 or connection.dialect.name!='postgresql':return False
+    if not raw.requested(connection):return False
     if preparation.pending(connection,current):return True
-    if not inspect(connection).has_table(raw.control.name):return False
     from app import console_read_models as rm
     return rm.scopes.configuration(connection)['source_ids'] is None
 
@@ -41,6 +41,7 @@ def _page(connection,current,limit):
     try:
         with connection.begin_nested():
             raw._admitted(connection)
+            if not raw.requested(connection):return [],'NOT_REQUESTED',0
             if not raw.ready(connection):return [],'INCOMPATIBLE',0
             control=raw._read_control(connection)
             rows=[];spent=0;visited=set()
@@ -118,6 +119,8 @@ def fetch(connection,current,limit):
     quota=min(raw.MAX_PAGE,max(1,limit//4)) if limit>1 or prefer_raw else 0
     closure_turn=int(current['version'])%2==1 if limit>1 else int(current['version'])%16==15
     def page_with_preparation(size):
+        if size and context.slot()==1 and connection.dialect.name=='postgresql' and not raw.requested(connection):
+            return [],'NOT_REQUESTED',0
         if size and preparation.pending(connection,current):
             used=preparation.advance(connection,current,limit=min(size,raw.MAX_PAGE))
             return [],'PREPARING',used

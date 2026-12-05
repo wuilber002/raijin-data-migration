@@ -236,6 +236,12 @@ TAIL_V32, CANONICAL_PROTECTED_V32 = TAIL_V31, CANONICAL_PROTECTED_V31
 V32_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version':32,'tables':NAMESPACE_TABLES_V32,
     'tail':TAIL_V32,'protected':sorted(CANONICAL_PROTECTED_V32)},sort_keys=True).encode()).hexdigest()
 TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V32, TAIL_V32, CANONICAL_PROTECTED_V32, V32_TABLE_CONTRACT
+NAMESPACE_TABLES_V33 = NAMESPACE_TABLES_V32
+TAIL_V33 = TAIL_V32[:-1]+('raw-closure-members','raw-closure-jobs')+TAIL_V32[-1:]
+CANONICAL_PROTECTED_V33 = CANONICAL_PROTECTED_V32
+V33_TABLE_CONTRACT = hashlib.sha256(json.dumps({'version':33,'tables':NAMESPACE_TABLES_V33,
+    'tail':TAIL_V33,'protected':sorted(CANONICAL_PROTECTED_V33)},sort_keys=True).encode()).hexdigest()
+TABLES, TAIL, CANONICAL_PROTECTED, TABLE_CONTRACT = NAMESPACE_TABLES_V33, TAIL_V33, CANONICAL_PROTECTED_V33, V33_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -291,7 +297,8 @@ def _table(name):
                   console_completion_membership.metadata, console_source_completion_builds.metadata, console_completion_queue_links.metadata,
                   console_source_series.metadata, console_source_completion_curve.metadata, console_completion_events.metadata,
                   console_source_completion_document.metadata,rm.source_completion_driver.metadata,
-                  rm.source_completion_driver.retention.metadata,rm.source_completion_driver.watch.metadata):
+                  rm.source_completion_driver.retention.metadata,rm.source_completion_driver.watch.metadata,
+                  rm.source_completion_driver.reference.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -685,6 +692,21 @@ def migrate_v31_checkpoints(connection):
                 else_=checkpoints.c.table_index)))
 
 
+def migrate_v32_checkpoints(connection):
+    """Known unfinished GC32 inserts proof retirement before private-control.
+
+    Earlier stages keep their exact index/cursor. The former final stage has
+    no cursor and now enters the new two-stage tail; historical DONE stays put.
+    """
+    context.require_active()
+    count=len(NAMESPACE_TABLES_V32)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract==V32_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING','WORKING')),checkpoints.c.table_index>=0,
+        checkpoints.c.table_index<count+len(TAIL_V32),
+        (checkpoints.c.table_index<count+2) | (checkpoints.c.cursor_json=='[]'))
+        .values(table_contract=V33_TABLE_CONTRACT))
+
+
 def _safe(active, job, row):
     if row['execution_id'] != job['execution_id']:
         raise RuntimeError('Cleanup execution mismatch')
@@ -839,6 +861,17 @@ def advance(connection, active, job, limit):
         connection.execute(update(validation.control).where(validation.control.c.execution_id == job['execution_id'])
             .values(state='CANCELLED' if row['purpose'] == 'CANCEL' else 'PROMOTED'))
         next_index += 1
+    elif index in (len(TABLES)+3,len(TABLES)+4):
+        if row['purpose']=='CANCEL':
+            # Canonical proof jobs are never owned by the candidate slot.
+            if cursor:raise RuntimeError('Unexpected cancelled raw proof cursor')
+            next_index+=1
+        else:
+            from app import console_source_raw_closure as raw_closure
+            page,next_cursor=raw_closure.retire_page(connection,active,job['active_generation'],
+                'members' if index==len(TABLES)+3 else 'jobs',cursor,limit)
+            used=max(1,len(page))
+            next_index+=len(page)<limit
     else:
         if row['purpose'] == 'CANCEL':
             # Only the fixed private slot, never root id=1, may be removed.

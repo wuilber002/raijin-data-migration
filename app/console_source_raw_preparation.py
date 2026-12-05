@@ -99,7 +99,9 @@ def _eligible(connection,current):
 
 def status(connection,current):
     if not _available(connection):return dict(state='NOT_PREPARED',matches=False,readers_enabled=False)
-    try:job=_decode(_row(connection),current)
+    row=_row(connection)
+    if row is None:return dict(state='NOT_PREPARED',matches=False,readers_enabled=False)
+    try:job=_decode(row,current)
     except (raw.Unavailable,ValueError,TypeError,KeyError,RecursionError,OverflowError):
         return dict(state='INCOMPATIBLE',matches=False,readers_enabled=False)
     return dict({key:job[key] for key in ('state','phase','execution_id','owner_index','child_index','failures','error_code')},

@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from queue import Queue
 
 import pytest
-from sqlalchemy import delete,event,select,text,update
+from sqlalchemy import delete,event,inspect,select,text,update
 from sqlalchemy.orm import Session
 
 from app import main,maintenance,console_read_models as rm
@@ -133,6 +133,27 @@ def test_one_entity_raw_preparation_progresses_even_with_continuously_pending_co
             assert result['source_raw_state']=='RESERVED'
             financial+=1
     assert preparing>=2 and financial>=2 and generic>0
+
+
+def test_one_entity_empty_raw_schema_keeps_both_original_financial_reservations(report_model,monkeypatch):
+    if report_model.dialect.name!='postgresql':pytest.skip('PostgreSQL inactive raw installation')
+    with report_model.connect() as connection:
+        assert inspect(connection).has_table(raw.control.name) and not raw.requested(connection)
+    monkeypatch.setattr(rm.cost_units,'work_pending',lambda *_a:True)
+    reserved=set();generic=0
+    for _ in range(16):
+        with report_model.begin() as connection:
+            current=rm.state(connection)
+            rm.enqueue(connection,current,'objects',2)
+        result=tick(report_model,limit=1)
+        generic+=result['processed']
+        if int(current['version'])%4==3:
+            assert result['source_raw_state']=='RESERVED'
+            reserved.add(int(current['version'])%8)
+    assert reserved=={3,7} and generic>0
+    with report_model.connect() as connection:
+        assert not raw.requested(connection)
+        assert connection.execute(select(preparation.jobs)).first() is None
 
 
 def test_original_dependency_closure_runs_in_real_root_without_a_second_worker_or_reader_promotion(report_model):

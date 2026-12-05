@@ -173,8 +173,8 @@ def test_v80_adds_empty_original_reference_journals_and_preserves_known_history(
     def capture(_c,_cu,statement,*_a):sql.append(' '.join(statement.lower().split()))
     event.listen(engine,'before_cursor_execute',capture)
     try:
-        assert migrate(engine,Base.metadata)==80
-        assert migrate(engine,Base.metadata)==80
+        assert migrate(engine,Base.metadata)==PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine,Base.metadata)==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(engine,'before_cursor_execute',capture)
     with engine.connect() as connection:
         assert models.state(connection)==before
@@ -1535,7 +1535,7 @@ def test_v50_adds_only_physical_capture_metadata_and_orphan_cursors_without_acti
             for row in connection.execute(owners.bootstrap.select()))
         assert connection.execute(activation.control.select()).first() is None
         assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<50 ORDER BY version'))) == history
-        assert cleanup.TABLE_CONTRACT == contract == cleanup.V32_TABLE_CONTRACT
+        assert cleanup.TABLE_CONTRACT == contract == cleanup.V33_TABLE_CONTRACT
     # Latest upgrade also runs v51, whose only Batch write requests a replay
     # through these small checkpoints. It must not activate capture or touch
     # applied data/history; a repeated migrate must not issue it again.

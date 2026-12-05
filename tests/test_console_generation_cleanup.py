@@ -77,9 +77,11 @@ def test_allowlist_covers_derived_namespace_tables_but_never_domain_or_evidence(
             rm.wave_report_frames.metadata, completion_geometry.metadata, completion_frames.metadata, completion_contexts.metadata,
             completion_membership.metadata, completion_builds.metadata, completion_queue_links.metadata, source_series.metadata,
             source_curve.metadata, completion_events.metadata, completion_document.metadata, rm.source_completion_driver.metadata,
-            rm.source_completion_driver.retention.metadata,rm.source_completion_driver.watch.metadata)))-{
+            rm.source_completion_driver.retention.metadata,rm.source_completion_driver.watch.metadata,
+            rm.source_completion_driver.reference.metadata)))-{
             'console_read_control','console_report_page_control','console_report_history_control'}
     assert set(cleanup.TABLES) == derived and len(cleanup.TABLES) == len(derived)
+    assert all(cleanup._table(name).name==name for name in cleanup.TABLES)
     assert next(iter(rm.cost_parents.comparisons.primary_key)).name == 'execution_id'
     assert rm.cost_parents.comparisons.name in rm.cost_parents.comparison_metadata.tables
     for name in ('objects', 'transfer_queue_items', evidence.HISTORY, evidence.RECEIPTS,
@@ -704,6 +706,7 @@ def test_cleanup_paginates_validation_proofs_then_retains_small_outcome(db):
         cleanup.migrate_v29_checkpoints(connection)
         cleanup.migrate_v30_checkpoints(connection)
         cleanup.migrate_v31_checkpoints(connection)
+        cleanup.migrate_v32_checkpoints(connection)
     assert clean_unit(db, 2) == 2
     with db.connect() as connection:
         assert list(connection.scalars(select(validation.checks.c.scope_id).order_by(validation.checks.c.scope_id))) == [3, 4, 5, 6, 7]

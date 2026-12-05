@@ -9,16 +9,20 @@ from sqlalchemy import create_engine, event, func, insert, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
-from app import main
+from app import main,console_read_models as rm
 
 
 @pytest.fixture
-def pricing_postgres():
+def pricing_postgres(monkeypatch):
     raw = os.getenv("RAIJIN_TEST_POSTGRES_URL")
     if not raw:
         pytest.skip("Set RAIJIN_TEST_POSTGRES_URL for isolated read-only pricing tests")
     url = make_url(raw)
     assert url.host in {"127.0.0.1", "localhost"} and url.database == "maintenance_test"
+    # These isolated schemas now exercise the real Root as well as pricing.
+    # Advisory locks are database-wide, not schema-local. Keep all connections
+    # of one test on the same key without colliding with another test process.
+    monkeypatch.setattr(rm,'LOCK_ID',uuid.uuid4().int % (2**63))
     schema = "pricing_reads_"+uuid.uuid4().hex[:12]
     admin = create_engine(url)
     with admin.begin() as connection:

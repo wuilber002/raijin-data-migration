@@ -1,6 +1,7 @@
-"""Staged original-write epochs; NOT installed by migrations or normal startup.
+"""Original-write epochs with inactive metadata, explicitly admitted hooks.
 
-An explicitly admitted laboratory/admin transaction can prepare this kernel.
+Migrations/install create empty metadata only. An explicitly admitted admin
+transaction requests preparation; the existing Root installs the hooks.
 It is not a complete source-reference fence: closure/enrollment, pending-event
 drain, generation integration, performance acceptance and rollout remain gates.
 Public source readers only probe fixed control/pending metadata for freshness;
@@ -15,6 +16,7 @@ from uuid import uuid4
 
 from sqlalchemy import (BigInteger, CheckConstraint, Column, Identity, Index, Integer, MetaData,
     String, Table, bindparam, delete, func, inspect, select, text)
+from sqlalchemy.exc import DBAPIError
 
 from app import console_source_completion_originals as originals
 from app import console_generation_context as generation_context
@@ -76,11 +78,46 @@ class Unavailable(ValueError): pass
 class AdmissionRequired(Unavailable): pass
 
 
+def install_metadata(connection,*,upgrade_retirement_indexes=False):
+    """Expand-only empty tables/indexes; no hooks, request, capture or replay."""
+    generation_context.require_active()
+    if type(upgrade_retirement_indexes) is not bool:raise ValueError('Invalid raw metadata upgrade mode')
+    from app import console_source_raw_preparation as preparation,console_source_raw_closure as closure
+    for owner in (metadata,preparation.metadata,closure.metadata):owner.create_all(connection)
+    # These additive retirement indexes also cover an explicitly prepared
+    # pre-migration laboratory schema. Existing definitions are never replaced.
+    if upgrade_retirement_indexes:
+        for table,name in ((closure.jobs,'ix_raw_closure_retired_jobs'),(closure.members,'ix_raw_closure_retired_members')):
+            next(index for index in table.indexes if index.name==name).create(connection,checkfirst=True)
+
+
 def _hex(value):
     return isinstance(value,str) and len(value)==32 and all(char in '0123456789abcdef' for char in value)
 
 
 def _json(value):return json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False)
+
+
+def requested(connection):
+    """Empty migration metadata is OFF, not an implicit capture request.
+
+    A surviving preparation receipt still makes a missing control an error;
+    deleting that control must not silently downgrade an enrolled reader.
+    Only fixed metadata PK probes belong here, never native rows or repairs.
+    """
+    if connection.dialect.name!='postgresql':return False
+    from app import console_source_raw_preparation as preparation
+    inspector=inspect(connection)
+    tables=[table for table in (control,preparation.jobs) if inspector.has_table(table.name)]
+    if not tables:return False
+    try:
+        with connection.begin_nested():
+            return any(connection.execute(select(1).select_from(table).where(table.c.id==1)).first() for table in tables)
+    except DBAPIError as error:
+        if error.connection_invalidated:raise
+        # Unknown existing metadata is not an implicit opt-out. Its owning
+        # guard reports incompatibility without poisoning the Root/GET txn.
+        return True
 
 
 def _read_control(connection):

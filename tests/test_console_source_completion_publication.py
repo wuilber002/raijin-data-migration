@@ -144,7 +144,7 @@ def test_relevant_source_change_is_stale_and_unrelated_root_revision_does_not_in
     assert 'SOURCE_INPUTS_CHANGED' in actual['read_model']['reason_codes']
 
 
-@pytest.mark.parametrize('failure',['future','partial','missing_changes'])
+@pytest.mark.parametrize('failure',['future','partial','missing_changes','shape'])
 def test_raw_metadata_failure_preserves_parent_and_readonly_transaction(db,failure):
     if db.dialect.name!='postgresql':pytest.skip('Original raw metadata requires PostgreSQL')
     from app import console_source_raw_epochs as raw
@@ -153,6 +153,7 @@ def test_raw_metadata_failure_preserves_parent_and_readonly_transaction(db,failu
         raw.control.create(connection)
         connection.execute(raw.control.insert().values(id=1,protocol=raw.VERSION+(failure=='future'),
             tracking='9'*32,fanout_limit=128,installed_json=json.dumps([] if failure=='partial' else sorted(raw.TRACKED))))
+        if failure=='shape':connection.execute(text('ALTER TABLE console_source_raw_epoch_control RENAME COLUMN id TO future_id'))
     with db.connect() as connection:
         transaction=connection.begin();connection.execute(text('SET TRANSACTION READ ONLY'))
         with Session(bind=connection) as session:
@@ -162,6 +163,27 @@ def test_raw_metadata_failure_preserves_parent_and_readonly_transaction(db,failu
         transaction.rollback()
     assert result['available'] and result['read_model']['availability']=='STALE'
     assert 'SOURCE_ORIGINAL_CAPTURE_UNAVAILABLE' in result['read_model']['reason_codes']
+
+
+@pytest.mark.parametrize('requested',[False,True])
+def test_empty_installed_metadata_is_off_but_missing_requested_control_is_stale(db,requested):
+    if db.dialect.name!='postgresql':pytest.skip('Original capture requires PostgreSQL')
+    from app import console_source_raw_epochs as raw,console_source_raw_preparation as preparation
+    enable(db)
+    with db.begin() as connection:
+        raw.install_metadata(connection)
+        if requested:
+            connection.execute(preparation.jobs.insert().values(id=1,protocol=preparation.VERSION,raw_protocol=raw.VERSION,
+                tracking='9'*32,capture_owner=TENANT,execution_id='8'*32,state='WORKING',phase='GUARD',
+                owner_index=0,child_index=0,coverage_json='{}',failures=0,retry_unix=0,last_served=0))
+    with db.connect() as connection:
+        transaction=connection.begin();connection.execute(text('SET TRANSACTION READ ONLY'))
+        result=publication.payload(connection,rm.state(connection),1)
+        assert raw.requested(connection) is requested
+        assert transaction.is_active
+        transaction.rollback()
+    assert result['read_model']['availability']==('STALE' if requested else 'AVAILABLE')
+    assert ('SOURCE_ORIGINAL_CAPTURE_UNAVAILABLE' in result['read_model']['reason_codes']) is requested
 
 
 @pytest.mark.parametrize('pending_source,stale',[(0,True),(1,True),(2,False)])

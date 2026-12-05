@@ -6127,3 +6127,65 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   no Root real, MATCH, promoção/HTTP READ ONLY e demote. Nenhuma falha/erro/skip;
   todas as suítes desta etapa estão terminais. Não somar esta regressão às seis
   verificações HTTP ou aos testes Root repetidos. Sintaxe e diff --check válidos.
+
+### Continuação F4 — instalação inativa e aposentadoria das provas raw
+
+- Revisão local81/manifesto expand-only instala oito tabelas vazias e dois
+  índices de aposentadoria, sem hooks nativos, registros, inscrições, jobs ou
+  flags. História/checksums1–80 preservados. Corrigidos dispatcher da limpeza
+  e instalador Root: a referência já estava na allowlist GC32 mas seu metadata
+  não era resolvido/criado nesse caminho. Um teste percorre todos os nomes.
+- Metadata vazia é OFF, não pedido. Captura explícita é reconhecida por PK;
+  recibo de preparo sobrevivente impede usar ausência do controle como opt-out.
+  Falha/futuro de formato fica em savepoint, sem abortar leitura READ ONLY.
+  Preparo vazio é NOT_PREPARED e orçamento1 não perde reserva financeira.
+- GC33 preserva captura canônica/preparo/pendings/inscrições e acrescenta retirada
+  de membros/controles de closure da geração antiga antes do estágio final.
+  Seek por índice de geração, paginação e validação de proprietário/execução/
+  tracking/protocolo; desconhecidos e índices incompatíveis são preservados.
+  Página/cursor atômicos, reinício retomável, candidata cancelada não toca prova
+  canônica. Só GC32 conhecido e inacabado é traduzido; histórico DONE imutável.
+- Primeira validação focada:2 aprovados/1 skip (fixture PG sem URL)/2,23s,
+  raw-lifecycle-cleanup-owner.xml. Ampliação inicial:6 aprovados/3 skips/5,65s,
+  raw-lifecycle-migration-first.xml. Novos cenários iniciais:12 aprovados/27,25s,
+  raw-lifecycle-expanded-first.xml, PG habilitado, sem falhas/erros/skips.
+- Regressão ampliada encontrou expectativa de teste fixada em80, corrigida para
+  PRODUCTION_SCHEMA_VERSION sem mudar a exigência de história preservada.
+  Outra execução paralela colidiu no lock Root entre schemas de teste: a fixture
+  pricing_postgres agora isola também a chave advisory por caso, mantendo a
+  mesma chave em suas conexões/threads; não muda lock da aplicação. Reexecuções
+  finais registradas abaixo; resultados incompletos não são aprovação.
+- Resumo periódico solicitado (~1h30, contador221261s): estimativa~86%, mais
+  16–28h técnicas e homologação, baixa confiança. Próxima referência226661s.
+  Restam cutover/validação de pais de source, reconciliação da numeração com
+  main20/21, gráfico ativo/genérico, demais consumidores/ensaios/UX/F5. Não
+  promover main nem VM, e não iniciar CSV, por causa deste checkpoint parcial.
+- Leitores + pricing após isolamento da fixture:60 aprovados/9 skips/28,92s,
+  handle64656 terminal, raw-lifecycle-readonly-readers-isolated.xml. Skips são
+  nove cenários exclusivamente PG executados também na variante SQLite; a
+  variante PG desses cenários foi executada. Inclui formato futuro de metadata
+  em savepoint e pedido sobrevivente com controle ausente, sem abortar READ ONLY.
+- Kernel/preparo/relay/scheduler/closure/lifecycle:185 aprovados,2 desmarcados/
+  414,83s, handle17551 terminal, raw-lifecycle-kernel-current.xml, sem falhas/
+  erros/skips. Dois desmarcados são as medições local_write_cost/WAL. Uma
+  seleção inicial foi interrompida após22 aprovados para corrigir o filtro:
+  «not wal» também atingia nomes walk e não excluía a medição desejada. Nenhum
+  benchmark tinha sido executado; não é reinício por timeout nem suíte verde.
+  Índices naturais foram testados com10mil controles e10mil membros de outras
+  gerações, sem Sort/Seq Scan nem planner forçado, preservando metadata futura.
+  Não somar cenários sobrepostos às validações iniciais.
+- Regressão ampla de migrações/GC/cutover:321 aprovados/1637,21s, handle44796
+  terminal, raw-lifecycle-migrations-gc-cutover-current.xml, sem falhas/erros/
+  skips, SQLite e PostgreSQL habilitados. Integração Root/admissão/leitores/
+  pacing do worker:26 aprovados,59 desmarcados/748,21s, handle7284 terminal,
+  raw-lifecycle-root-admission-readers.xml, zero falhas/erros/skips. Inclui
+  preparo/closure/referência no Root real com orçamento2s até MATCH e HTTP
+  READ ONLY, diagnóstico com shell inativo, retenção em manutenção e orçamento1
+  para preparo/raw/financeiro/inbox. Durações sob suítes concorrentes não são
+  baseline nem aceite de performance. O novo cenário cold financeiro estava
+  fora do filtro nominal: execução isolada1 aprovado,59 desmarcados/48,30s,
+  handle83258 terminal, raw-lifecycle-inactive-one-entity-financial.xml, zero
+  falhas/erros/skips;16 rodadas com inbox contínua preservam as reservas3/7
+  sem pedido/preparo implícito. Todas as suítes finais estão terminais.
+  Sintaxe, manifesto e git diff --check válidos. Nenhuma VM/cloud/main ou
+  configuração de produção alterada; meta geral e gate F5 permanecem abertos.

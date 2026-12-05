@@ -258,7 +258,7 @@ def configure(engine, source, *, cancel=False, max_bytes=originals.DEFAULT_BYTES
         ref = dict(stamp=body[publication.FIELD], version=body['read_model']['version'],
             computed_at=_time(body['read_model']['computed_at']).isoformat(),
             parent_sha256=hashlib.sha256(_json({key: value for key, value in body.items() if key != 'read_model'}).encode()).hexdigest())
-        if connection.dialect.name=='postgresql' and inspect(connection).has_table(raw_epochs.control.name):
+        if raw_epochs.requested(connection):
             ref['raw_fence']=dict(closure=raw_closure.receipt(connection,current,source),
                 parent_xmin=_parent_tuple(connection,current,source))
         values = dict(tenant_id=current['tenant_id'], source_id=source, protocol=VERSION,

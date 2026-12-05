@@ -3,8 +3,8 @@
 The first original walk enrolls and owes unconditional native replays. After
 Root drains them, a second original walk only verifies membership under a
 stable raw stamp. No Root ledger/codec is the oracle for dependency discovery.
-Metadata is staged: no automatic migration, startup request, public GET, or
-cloud operation. The existing Root is the only driver/consumer.
+Only empty metadata is installed automatically: no startup request, public GET,
+or cloud operation. The existing Root is the only driver/consumer.
 """
 import json
 import time
@@ -45,13 +45,15 @@ jobs=Table('console_source_raw_closure_jobs',metadata,
     Column('max_members',BigInteger,nullable=False),Column('last_served',BigInteger,nullable=False),
     Column('retry_unix',BigInteger,nullable=False),Column('failures',Integer,nullable=False),Column('error_code',String(64)),
     Index('ix_raw_closure_due','protocol','raw_protocol','tracking','capture_owner','root_generation','state','last_served','source_id'),
-    Index('ix_raw_closure_retry','protocol','raw_protocol','tracking','capture_owner','root_generation','state','retry_unix','source_id'))
+    Index('ix_raw_closure_retry','protocol','raw_protocol','tracking','capture_owner','root_generation','state','retry_unix','source_id'),
+    Index('ix_raw_closure_retired_jobs','root_generation','source_id'))
 members=Table('console_source_raw_closure_members',metadata,
     Column('source_id',BigInteger,primary_key=True),Column('execution_id',String(32),primary_key=True),
     Column('pass_id',Integer,primary_key=True),Column('kind',String(64),primary_key=True),Column('identity_id',BigInteger,primary_key=True),
     Column('protocol',Integer,nullable=False),Column('tracking',String(32),nullable=False),
     Column('root_generation',String(32),nullable=False),Column('owner_id',BigInteger),Column('wave_id',BigInteger),
-    Column('queue_id',BigInteger),Column('object_id',BigInteger))
+    Column('queue_id',BigInteger),Column('object_id',BigInteger),
+    Index('ix_raw_closure_retired_members','root_generation','source_id','execution_id','pass_id','kind','identity_id'))
 
 
 class Changed(ValueError):pass
@@ -211,6 +213,59 @@ def unchanged(connection,current,value):
     validate_receipt(value,current,value.get('source_id') if isinstance(value,dict) else None)
     try:return receipt(connection,current,value['source_id'])==value
     except (ValueError,KeyError,TypeError,RecursionError,OverflowError):return False
+
+
+def retire_page(connection,current,generation,part,cursor,limit):
+    """Paid obsolete proof metadata only; canonical capture is never collected.
+
+    The namespace collector supplies its already validated retired generation.
+    Members precede controls so every relation still has a typed owning job.
+    A missing/future/corrupt owner or schema is preserved, never guessed.
+    """
+    if (context.slot()!=1 or not raw._hex(generation) or generation==current['generation']
+            or part not in {'members','jobs'} or not isinstance(cursor,list)
+            or not raw.originals._integer(limit,minimum=1,maximum=1000)):
+        raise ValueError('Invalid original closure retirement scope')
+    present=[inspect(connection).has_table(table.name) for table in (jobs,members)]
+    if not any(present):
+        if cursor:raise ValueError('Original closure retirement schema disappeared')
+        return [],[]
+    if not all(present):raise ValueError('Incomplete original closure retirement schema preserved')
+    if connection.dialect.name=='postgresql' and not raw._physical_ready(connection,target=metadata):
+        raise ValueError('Future original closure retirement schema preserved')
+    table=members if part=='members' else jobs
+    names=('source_id','execution_id','pass_id','kind','identity_id') if part=='members' else ('source_id',)
+    if cursor:
+        if (len(cursor)!=len(names) or not raw.originals._integer(cursor[0],minimum=1)
+                or part=='members' and (not raw._hex(cursor[1]) or type(cursor[2]) is not int or cursor[2] not in (1,2)
+                    or not isinstance(cursor[3],str) or cursor[3] not in raw.TRACKED
+                    or not raw.originals._integer(cursor[4],minimum=1))):
+            raise ValueError('Invalid original closure retirement cursor')
+    columns=[table.c[name] for name in names]
+    query=select(*_bounded(table)).where(table.c.root_generation==generation)
+    if cursor:query=query.where(tuple_(*columns)>tuple(cursor))
+    page=list(connection.execute(query.order_by(*columns).limit(limit)).mappings())
+    retired=dict(current,generation=generation)
+    owners={}
+    for record in page:
+        raw._admitted(connection)
+        if part=='members':
+            source=record['source_id']
+            if source not in owners:owners[source]=_decode(_row(connection,source),retired)
+            owner=owners[source]
+            if (record['execution_id'] not in (owner['execution_id'],owner['previous_execution_id'])
+                    or not _valid_member(record,owner,record['pass_id'],record['execution_id'])):
+                raise ValueError('Unknown original closure retirement member preserved')
+        else:
+            _decode(record,retired)
+            if connection.execute(select(1).select_from(members).where(
+                    members.c.root_generation==generation,members.c.source_id==record['source_id']).limit(1)).first():
+                raise ValueError('Original closure members must retire before their control')
+    keys=[tuple(record[name] for name in names) for record in page]
+    if keys:
+        raw._admitted(connection)
+        connection.execute(delete(table).where(table.c.root_generation==generation,tuple_(*columns).in_(keys)))
+    return keys,list(keys[-1]) if keys else cursor
 
 
 def request(engine,source,*,cancel=False,max_members=DEFAULT_MEMBERS):

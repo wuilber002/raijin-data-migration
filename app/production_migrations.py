@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 80
+PRODUCTION_SCHEMA_VERSION = 81
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -91,6 +91,7 @@ MIGRATION_DESCRIPTIONS = {
     78: "Retire superseded private source points in paid Root pages without deleting canonical texts or operational data",
     79: "Persist explicit source completion subscriptions and bounded relevant dependency invalidation without reader activation",
     80: "Persist opt-in paged original source reference capture and independent counters without reader approval",
+    81: "Install inactive original capture metadata and indexed retired closure cleanup without operational hooks or enrollment",
 }
 
 
@@ -1084,6 +1085,15 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (80, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[80], 'checksum': migration_checksum(80, MIGRATION_DESCRIPTIONS[80])})
             revision = 80
+        if revision < 81:
+            from app.console_source_raw_epochs import install_metadata as install_raw_metadata
+            from app.console_generation_cleanup import migrate_v32_checkpoints
+            install_raw_metadata(connection,upgrade_retirement_indexes=True)
+            migrate_v32_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (81, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[81], 'checksum': migration_checksum(81, MIGRATION_DESCRIPTIONS[81])})
+            revision = 81
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:
