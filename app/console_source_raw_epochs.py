@@ -3,7 +3,8 @@
 An explicitly admitted laboratory/admin transaction can prepare this kernel.
 It is not a complete source-reference fence: closure/enrollment, pending-event
 drain, generation integration, performance acceptance and rollout remain gates.
-No public reader or route flag calls this module. Root may drain explicitly
+Public source readers only probe fixed control/pending metadata for freshness;
+they never install guards, replay or certify closure. Root drains explicitly
 installed signals through its ordinary apply path. PostgreSQL implementation;
 unsupported engines fail closed rather than use a weaker notification model.
 """

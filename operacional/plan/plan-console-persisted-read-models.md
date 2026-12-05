@@ -307,7 +307,7 @@ na VM são estados diferentes e devem constar no registro de execução.
 ### F4 — relatórios, gráficos e retirada dos caminhos caros
 
 - [ ] Séries temporais amostradas, custos e previsões acionados por mudanças relevantes.
-- [ ] Relatórios resumidos versionados; detalhes e históricos com paginação indexada: relatório completo de wave CURRENT/SAVED, referências independentes, invalidação/cutover e registro público/CLI opt-in implementados localmente; estatística final/encerramento de source e demais consumidores ainda pendentes. Registro não promove flags nem substitui F5.
+- [ ] Relatórios resumidos versionados; detalhes e históricos com paginação indexada: relatório completo de wave CURRENT/SAVED e conclusão de source com referências independentes, fence original, invalidação e CLI opt-in implementados localmente; demais consumidores e integração final ainda pendentes. Registro/MATCH não promovem flags automaticamente nem substituem F5.
 - [x] Migrar resumo executivo e leitura do CSV atual para snapshots coerentes, preservando formato público até o plano de automação: opt-in, último completo/OCI pela mesma revisão, testes locais; promoção/aceite na VM continuam em F5.
 - [x] Publicar contrato e testes para o futuro exportador: ausência, atraso, versão, cobertura, tiers, conta e timestamp em segundos; produtor compartilhado, sem iniciar cron/PAR.
 - [ ] Exportações grandes como jobs assíncronos, com artefatos e retenção definida.
@@ -6066,3 +6066,64 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   parcial ou stamp pré-replay. Gate do gráfico genérico/ativo, migrações/GC,
   demais consumidores e aceite F5 continuam pendentes; main/VM intactas e
   nenhuma implementação CSV iniciada.
+
+### Continuação F4 — fence original completo e rollout exato de source
+
+- Receipt da closure fixa source/geração Root/dono/tracking/execução e cookies
+  source/global. A referência independente com raw instalado exige esse receipt
+  vivo; diagnóstico sem raw pode conferir valores, mas não obtém MATCH nem
+  promove. A tupla exata do pai fica vinculada por xmin PostgreSQL, detectando
+  UPDATE mesmo com versão/corpo/datas idênticos. A identidade da execução da
+  closure também impede reutilizar prova anterior a novo replay.
+- O mesmo ponto é conferido antes e depois de cada unidade paga. Mudança após
+  leitura original reverte journal/folds/cursor dessa página, conserva os dados
+  anteriores e marca STALE. Comparação completa de metadados/série/curva/textos
+  com fence vivo é MATCH; divergência, incompletude e prova antiga são estados
+  distintos. Status usa artefatos selados e metadata fixa, não reconta domínio.
+- Validação e promoção explícitas de source-completion substituem a recusa
+  incondicional do checkpoint anterior. Só source exata, com barreira admin,
+  lock/prazo curto do Root e comparação integral corrente. Reconfere pai/hash
+  limitado e ponto após escrever flag; corrida desfaz a ativação. Validar não
+  ativa. Demote permanece independente da prova. Não há promoção automática.
+- GET promovido preserva último pai e usa sondagens indexadas source/global
+  para sinalizar dívida original antes do apply. Mudança de frescor entre as
+  duas cercas recusa resposta inconsistente; nunca chama cálculo/comparação
+  original, instala guard ou submete operação cloud. Textos continuam íntegros
+  por continuação autenticada. Isso não habilita flags na VM.
+- Teste inicial Root real, sem ACK manual nem candidato sintético, terminou
+  com1 aprovado/235,910s, XML source-original-fence-real-root-first.xml. Cobriu
+  preparo/closure/replay/produção/comparação integral corrente e nenhuma flag
+  automática. Integração ampliada com promoção/HTTP somente leitura em validação.
+- Duas falhas iniciais de fixtures, sem relaxar contratos: candidato repetia
+  chave canônica legítima (agora revisões distintas); cenário HTTP não criava
+  cabeçalhos privados de documento/retenção exigidos para autorizar textos.
+  Uma execução concorrente de suítes disputou o lock global Root; testes agora
+  sequenciais. Nenhuma suíte foi reiniciada apenas por timeout de observação.
+- Permanecem pendentes gráfico ativo/genérico, migrações/GC, demais consumidores,
+  ensaios/UX e F5. Desenvolvimento permanece na feature, sem VM/cloud ou CSV.
+- Bateria original PostgreSQL:11 aprovados,11 desmarcados/445,31s, handle80508
+  terminal, source-original-fence-current.xml. Inclui mismatch de metadados,
+  série e cauda de texto apesar de assinatura válida, fence estável/obsoleto,
+  rollback de página, troca de execução e promoção/demote explícitos.
+  Guards de frescor HTTP:6 aprovados,54 desmarcados/6,50s, handle93747 terminal,
+  source-original-fence-reader-guards.xml; source/global/unrelated, captura
+  parcial/futura e tabela ausente sem abortar transação READ ONLY. Não somar
+  reexecuções sobrepostas como cobertura adicional.
+- Compatibilidade inicial interrompida para diagnóstico após espera assíncrona
+  confirmada em epoll/futex (35 aprovados/35 skips até então, não suíte verde).
+  Reexecução fora dessa restrição, com faulthandler_timeout explícito:82
+  aprovados/72 skips/70,72s, handle60798 terminal,
+  source-original-fence-compatibility-final.xml, sem falhas/erros. São66 skips
+  de fixtures PG sem URL e6 testes apenas PG; não tratá-los como aprovação PG.
+  Regressão Root/promoção/HTTP ampliada:34 aprovados,57 desmarcados/537,72s,
+  handle5615 terminal, source-original-fence-root-rollout-final.xml, XML sem
+  falhas/erros/skips. Inclui Root real até MATCH, promoção, GET READ ONLY sem
+  domínio/agregações, manutenção/retomada, guards HTTP e duas corridas: mudança
+  durante leitura recusa resposta e mudança durante promoção desfaz a flag.
+  Dumps automáticos aos90s observaram cenários longos ainda ativos, não falhas
+  nem reinícios. Checagem do fluxo cercado com orçamento2s por rodada:
+  1 aprovado,3 desmarcados/257,46s, handle56594 terminal,
+  source-original-fence-root-two-seconds.xml. Inclui preparo/closure e referência
+  no Root real, MATCH, promoção/HTTP READ ONLY e demote. Nenhuma falha/erro/skip;
+  todas as suítes desta etapa estão terminais. Não somar esta regressão às seis
+  verificações HTTP ou aos testes Root repetidos. Sintaxe e diff --check válidos.

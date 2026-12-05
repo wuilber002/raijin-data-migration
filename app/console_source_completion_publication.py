@@ -11,8 +11,10 @@ import hashlib
 import hmac
 import json
 import re
+import time
 
 from sqlalchemy import func,inspect,select
+from sqlalchemy.exc import DBAPIError
 
 from app import console_report_page_tokens as signing
 from app import console_completion_texts as texts,console_completion_windows as windows
@@ -156,6 +158,18 @@ def _freshness(connection,current,source,stamp):
     if policy.get('global_invalidation_pending'): reasons.append('SOURCE_GLOBAL_INVALIDATION_PENDING')
     if policy.get('desired_revision')!=stamp['input_revision']: reasons.append('SOURCE_INPUTS_CHANGED')
     if policy['state'] in {'DIRTY','BUILDING','BLOCKED'}: reasons.append('SOURCE_COMPLETION_'+policy['state'])
+    from app import console_source_raw_epochs as raw
+    if connection.dialect.name=='postgresql' and inspect(connection).has_table(raw.control.name):
+        try:
+            with connection.begin_nested():
+                control=raw._read_control(connection)
+                if control['installed']!=sorted(raw.TRACKED):
+                    raise raw.Unavailable('RAW_EPOCH_GUARDS_NOT_READY')
+                if raw.pending(connection,source):reasons.append('SOURCE_ORIGINAL_INPUTS_PENDING')
+        except (ValueError,KeyError,TypeError,RecursionError,OverflowError):reasons.append('SOURCE_ORIGINAL_CAPTURE_UNAVAILABLE')
+        except DBAPIError as error:
+            if error.connection_invalidated:raise
+            reasons.append('SOURCE_ORIGINAL_CAPTURE_UNAVAILABLE')
     return reasons,policy
 
 
@@ -223,10 +237,11 @@ def payload(connection,current,source,*,include_tokens=True):
         contract_version=VERSION,generation=current['generation'],version=row['version'],computed_at=row['computed_at'],
         sampled_at=stamp['sampled_at'],data_generation=stamp['generation'],input_revision=stamp['input_revision'])
     latest=rm.state(connection);after=_metadata(connection,latest,source)
-    _,after_policy=_freshness(connection,latest,source,stamp)
+    after_reasons,after_policy=_freshness(connection,latest,source,stamp)
     if ((latest['tenant_id'],latest['generation'])!=(current['tenant_id'],current['generation'])
             or not _valid_metadata(after,latest) or after['version']!=row['version'] or after['computed_at']!=row['computed_at']
             or dict(_key(connection))!=dict(key) or _freshness_key(policy)!=_freshness_key(after_policy)
+            or set(reasons)!=set(after_reasons)
             or connection.scalar(select(main.Source.id).where(main.Source.id==source)) is None):
         raise rm.ProjectionUnavailable('Referência da conclusão mudou; reabra o relatório sem recálculo.')
     return dict(body,**{FIELD:stamp},read_model=info,throughput=parent['series'])
@@ -309,14 +324,31 @@ def read(session,source):
 
 
 def configure_reader(engine,source,*,promote=False,demote=False):
-    """Rollback is available now. Independent source-reference rollout is not."""
+    """Explicit exact-source rollout after a CURRENT independent full MATCH."""
     from app import console_read_models as rm,console_wave_report_gate as admission,main
     rm.generation_context.require_active()
     if type(source) is not int or not 0<source<2**63 or type(promote) is not bool or type(demote) is not bool or promote and demote:
         raise ValueError('An exact source and rollout action are required')
-    if not demote:
-        raise rm.ProjectionUnavailable('Comparação independente da conclusão ainda em implementação; nenhuma leitura promovida.')
     with admission._writer(engine) as connection:
         if connection.scalar(select(main.Source.id).where(main.Source.id==source)) is None: raise ValueError('Source not found')
-        admission._write_flag(connection,rm.state(connection),FAMILY,source,False)
-    return dict(family=FAMILY,scope_id=source,enabled=False,promoted=False)
+        current=rm.state(connection)
+        if demote:
+            admission._write_flag(connection,current,FAMILY,source,False)
+            return dict(family=FAMILY,scope_id=source,enabled=False,promoted=False)
+        from app import console_source_completion_reference as reference
+        connection.info['console_projection_budget']=(connection.get_transaction(),time.monotonic()+admission.WRITER_SECONDS)
+        if not inspect(connection).has_table(reference.jobs.name):
+            raise rm.ProjectionUnavailable('Comparação independente integral no mesmo ponto é obrigatória; nenhuma leitura promovida.')
+        result=reference.status(connection,current,source)
+        if not (result.get('matches') and result.get('original_fence_complete') and result.get('independent_comparison_complete')):
+            raise rm.ProjectionUnavailable('Comparação independente integral no mesmo ponto não está corrente; nenhuma leitura promovida.')
+        job=reference._decode(reference._row(connection,current,source),current)
+        reference._point(connection,current,job)
+        # Bounded, byte-admitted exact signed parent, never a native scan.
+        reference.reference_report._parent(reference,connection,current,job,reserve=0)
+        if promote:admission._write_flag(connection,current,FAMILY,source,True,verified=True)
+        reference._point(connection,current,job)
+        active=rm.route_enabled(connection,FAMILY,source,fallback_global=False)
+        return dict(family=FAMILY,scope_id=source,enabled=active,promoted=promote,
+            matches=True,original_fence_complete=True,independent_comparison_complete=True,
+            reference_request_id=job['request_id'],closure_execution_id=job['reference']['raw_fence']['closure']['execution_id'])

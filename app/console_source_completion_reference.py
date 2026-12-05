@@ -5,9 +5,10 @@ original page/fragment and its cursor atomically. The independent object fold
 keeps exact source counters and per-wave original MIN/MAX values, including
 foreign objects. No original inventory is copied wholesale into the journal.
 
-INPUTS_CAPTURED is deliberately NOT MATCH: the raw operational change fence
-and remaining rollout gates must finish before full-value equality can
-authorize a reader. This module never writes a route flag.
+INPUTS_CAPTURED alone is NOT MATCH. Full-value equality also needs a CURRENT
+two-pass raw closure, unchanged operational cookies and the exact published
+parent tuple throughout capture. Diagnostic requests without that fence can
+never authorize a reader. This module never writes a route flag.
 """
 from datetime import timedelta
 import hashlib
@@ -16,7 +17,7 @@ import time
 from uuid import uuid4
 
 from sqlalchemy import (BigInteger, CheckConstraint, Column, DateTime, Index,
-    Integer, MetaData, String, Table, Text, delete, func, select, tuple_, update)
+    Integer, MetaData, String, Table, Text, delete, func, inspect, select, text, tuple_, update)
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app import console_source_completion_originals as originals
@@ -28,6 +29,7 @@ from app import console_source_reference_batches as reference_batches
 from app import console_source_reference_curve as reference_curve
 from app import console_source_reference_series as reference_series
 from app import console_source_reference_report as reference_report
+from app import console_source_raw_epochs as raw_epochs, console_source_raw_closure as raw_closure
 from app.console_completion_windows import _time
 
 VERSION = 1
@@ -136,7 +138,8 @@ def _decode(row, current):
             or row['state'] == 'INPUTS_CAPTURED' and row['phase'] != 'DONE'):
         raise ValueError('Invalid source reference checkpoint')
     reference, ceilings, summary = (_parse(row[name], MAX_CONTROL) for name in ('reference_json', 'ceilings_json', 'summary_json'))
-    if (not isinstance(reference, dict) or set(reference) != {'stamp', 'version', 'computed_at', 'parent_sha256'}
+    if (not isinstance(reference, dict) or set(reference) not in (
+                {'stamp','version','computed_at','parent_sha256'}, {'stamp','version','computed_at','parent_sha256','raw_fence'})
             or not isinstance(reference['stamp'], dict) or reference['stamp'].get('source_id') != row['source_id']
             or reference['stamp'].get('root_generation') != current['generation']
             or not originals._integer(reference['version'], minimum=1)
@@ -147,6 +150,13 @@ def _decode(row, current):
             or any(type(value) is not int or value < 0 for value in summary.values())
             or row['phase'] == 'PAGES' and row['kind_index'] >= len(KINDS)):
         raise ValueError('Invalid source reference controls')
+    if 'raw_fence' in reference:
+        fence=reference['raw_fence']
+        if (not isinstance(fence,dict) or set(fence)!={'closure','parent_xmin'} or not isinstance(fence['parent_xmin'],str)
+                or not fence['parent_xmin'].isascii() or not fence['parent_xmin'].isdecimal()
+                or not 1<=len(fence['parent_xmin'])<=10 or str(int(fence['parent_xmin']))!=fence['parent_xmin']
+                or not 0<int(fence['parent_xmin'])<2**32):raise ValueError('Invalid raw original reference fence')
+        raw_closure.validate_receipt(fence['closure'],current,row['source_id'])
     _time(reference['computed_at'])
     return dict(row, reference=reference, ceilings=ceilings, summary=summary)
 
@@ -163,10 +173,23 @@ def _check(connection, current):
     rm.source_completion_driver.builds.frames._check(connection, current)
 
 
-def _point(connection, current, job):
-    """Applied local-input/parent fence, NOT the missing final original fence."""
+def _parent_tuple(connection,current,source):
     from app import console_read_models as rm
-    _check(connection, current)
+    if connection.dialect.name!='postgresql':raise Changed('REFERENCE_RAW_FENCE_CHANGED')
+    value=connection.scalar(select(text('xmin::text')).select_from(rm.snapshots).where(
+        rm.snapshots.c.tenant_id==current['tenant_id'],rm.snapshots.c.scope_type==publication.SCOPE,rm.snapshots.c.scope_id==source))
+    own=connection.scalar(text('SELECT pg_current_xact_id_if_assigned()::text'))
+    if value is None or own is not None and int(own)%(2**32)==int(value):raise Changed('REFERENCE_RAW_FENCE_CHANGED')
+    return value
+
+
+def _point(connection, current, job, *, admitted=True):
+    """Pinned applied parent and, when requested, original operational fence."""
+    from app import console_read_models as rm
+    if admitted:_check(connection, current)
+    else:rm.failure_groups._owned(connection,current)
+    if current['state']!='SHADOW' or not current['capture_enabled'] or not current['baseline_complete']:
+        raise Changed('REFERENCE_POINT_CHANGED')
     ref, source = job['reference'], job['source_id']
     parent = publication._metadata(connection, current, source)
     policy = watch.status(connection, current, source)
@@ -179,6 +202,11 @@ def _point(connection, current, job):
             or policy.get('last_generation') != stamp['generation'] or policy.get('global_invalidation_pending')):
         raise Changed('REFERENCE_POINT_CHANGED')
     if not rm.scopes.source_allowed(connection, source): raise Changed('REFERENCE_COHORT_CHANGED')
+    if 'raw_fence' in ref:
+        fence=ref['raw_fence']
+        if (not raw_closure.unchanged(connection,current,fence['closure'])
+                or _parent_tuple(connection,current,source)!=fence['parent_xmin']):
+            raise Changed('REFERENCE_RAW_FENCE_CHANGED')
 
 
 def _report(row):
@@ -191,7 +219,11 @@ def _report(row):
 def status(connection, current, source):
     row = _row(connection, current, source)
     if row is None: return dict(source_id=source, state='NOT_REQUESTED', matches=False, promoted=False)
-    try: return _report(_decode(row, current))
+    try:
+        job=_decode(row,current);result=_report(job)
+        if job['state']=='INPUTS_CAPTURED' and job['phase']=='DONE':
+            result.update(_comparison_flags(connection,current,job,reference_report.captured(connection,current,job)))
+        return result
     except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
         return dict(source_id=source, state='INCOMPATIBLE', matches=False, promoted=False)
 
@@ -226,6 +258,9 @@ def configure(engine, source, *, cancel=False, max_bytes=originals.DEFAULT_BYTES
         ref = dict(stamp=body[publication.FIELD], version=body['read_model']['version'],
             computed_at=_time(body['read_model']['computed_at']).isoformat(),
             parent_sha256=hashlib.sha256(_json({key: value for key, value in body.items() if key != 'read_model'}).encode()).hexdigest())
+        if connection.dialect.name=='postgresql' and inspect(connection).has_table(raw_epochs.control.name):
+            ref['raw_fence']=dict(closure=raw_closure.receipt(connection,current,source),
+                parent_xmin=_parent_tuple(connection,current,source))
         values = dict(tenant_id=current['tenant_id'], source_id=source, protocol=VERSION,
             root_generation=current['generation'], request_id=uuid4().hex,
             previous_request_id=previous['request_id'] if previous else None, state='WORKING',
@@ -365,8 +400,22 @@ def captured_series_page(connection, current, job, *, resolution=180, after=-1, 
 
 
 def captured_report_comparison(connection, current, job):
-    """Full-value comparison is still NOT MATCH without the raw change fence."""
-    return reference_report.captured(connection,current,job)
+    """Complete independent equality needs the same CURRENT original fence."""
+    result=reference_report.captured(connection,current,job)
+    return dict(result,**_comparison_flags(connection,current,job,result))
+
+
+def _comparison_flags(connection,current,job,comparison):
+    complete=comparison['curve_comparison_complete'] and comparison['full_text_comparison_complete']
+    equal=all(comparison[name] for name in ('metadata_equal','series_equal','curve_equal','full_text_equal'))
+    fenced=False
+    if 'raw_fence' in job['reference'] and job['state']=='INPUTS_CAPTURED' and job['phase']=='DONE':
+        try:_point(connection,current,job,admitted=False);fenced=True
+        except (Changed,ValueError,KeyError,TypeError,RecursionError,OverflowError):pass
+    state=('STALE' if 'raw_fence' in job['reference'] and not fenced else 'MISMATCH' if not equal
+        else 'INCOMPLETE' if not complete else 'MATCH' if fenced else 'FENCE_REQUIRED')
+    return dict(original_fence_complete=fenced,independent_comparison_complete=fenced and complete,
+        full_value_comparison_complete=complete,matches=fenced and complete and equal,comparison_state=state)
 
 
 def _page_stored(connection, current, job, kind, limit):
@@ -579,13 +628,14 @@ def advance(connection, current, *, limit=100):
         with connection.begin_nested():
             used = _advance(connection, current, job, min(limit, originals.MAX_PAGE))
             _check(connection, current)
+            if job['phase']!='CLEAR':_point(connection,current,job)
             _save(connection, current, job, last_served=current['version']+1, failures=0, error_code=None, retry_at=None)
         return used
     except (Changed, ValueError, KeyError, TypeError, OverflowError, RecursionError, OperationalError, IntegrityError, rm.ProjectionUnavailable) as error:
         if isinstance(error, (OperationalError, IntegrityError)) and error.connection_invalidated: raise
         failures = original['failures']+1 if originals._integer(original['failures']) else 3
         code = str(error) if isinstance(error, (Changed, originals.OriginalInputUnavailable)) else 'REFERENCE_INPUT_UNAVAILABLE'
-        if code not in {'REFERENCE_POINT_CHANGED', 'REFERENCE_COHORT_CHANGED', 'ORIGINAL_REFERENCE_BYTE_ADMISSION',
+        if code not in {'REFERENCE_POINT_CHANGED', 'REFERENCE_COHORT_CHANGED', 'REFERENCE_RAW_FENCE_CHANGED', 'ORIGINAL_REFERENCE_BYTE_ADMISSION',
                 'ORIGINAL_REFERENCE_TIME_BUDGET', 'ORIGINAL_REFERENCE_FOREIGN_TEXT', 'ORIGINAL_REFERENCE_BATCH_MISSING'}:
             code = 'REFERENCE_INPUT_UNAVAILABLE'
         state = 'STALE' if isinstance(error, Changed) else 'BLOCKED' if failures >= 3 or code == 'ORIGINAL_REFERENCE_BYTE_ADMISSION' else 'WORKING'

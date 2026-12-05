@@ -144,6 +144,48 @@ def test_relevant_source_change_is_stale_and_unrelated_root_revision_does_not_in
     assert 'SOURCE_INPUTS_CHANGED' in actual['read_model']['reason_codes']
 
 
+@pytest.mark.parametrize('failure',['future','partial','missing_changes'])
+def test_raw_metadata_failure_preserves_parent_and_readonly_transaction(db,failure):
+    if db.dialect.name!='postgresql':pytest.skip('Original raw metadata requires PostgreSQL')
+    from app import console_source_raw_epochs as raw
+    enable(db)
+    with db.begin() as connection:
+        raw.control.create(connection)
+        connection.execute(raw.control.insert().values(id=1,protocol=raw.VERSION+(failure=='future'),
+            tracking='9'*32,fanout_limit=128,installed_json=json.dumps([] if failure=='partial' else sorted(raw.TRACKED))))
+    with db.connect() as connection:
+        transaction=connection.begin();connection.execute(text('SET TRANSACTION READ ONLY'))
+        with Session(bind=connection) as session:
+            result=main.source_completion_report(1,session)
+            assert session.scalar(select(1))==1
+        assert transaction.is_active
+        transaction.rollback()
+    assert result['available'] and result['read_model']['availability']=='STALE'
+    assert 'SOURCE_ORIGINAL_CAPTURE_UNAVAILABLE' in result['read_model']['reason_codes']
+
+
+@pytest.mark.parametrize('pending_source,stale',[(0,True),(1,True),(2,False)])
+def test_original_pending_freshness_is_scoped_and_does_not_scan_history(db,pending_source,stale):
+    if db.dialect.name!='postgresql':pytest.skip('Original raw metadata requires PostgreSQL')
+    from app import console_source_raw_epochs as raw
+    enable(db)
+    with db.begin() as connection:
+        raw.control.create(connection);raw.changes.create(connection)
+        connection.execute(raw.control.insert().values(id=1,protocol=raw.VERSION,
+            tracking='9'*32,fanout_limit=128,installed_json=json.dumps(sorted(raw.TRACKED))))
+        connection.execute(raw.changes.insert().values(source_id=pending_source,
+            kind='runtime_settings' if pending_source==0 else 'objects',identity_id=1,
+            protocol=raw.VERSION,tracking='9'*32,cookie='8'*32))
+    statements,record=capture(db)
+    try:result=read(db)
+    finally:event.remove(db,'before_cursor_execute',record)
+    assert result['available'] and result['read_model']['availability']==('STALE' if stale else 'AVAILABLE')
+    assert ('SOURCE_ORIGINAL_INPUTS_PENDING' in result['read_model']['reason_codes']) is stale
+    probes=[statement for statement in statements if ' from console_source_raw_changes ' in statement]
+    assert probes and all('where console_source_raw_changes.source_id =' in statement and 'limit' in statement for statement in probes)
+    assert not any('count(' in statement or 'sum(' in statement for statement in statements)
+
+
 def test_text_fragments_only_read_one_small_parent_header_and_one_canonical_part(db,monkeypatch):
     enable(db);parent=read(db);access=parent['autoscaling']['curve'][0]['text_pages']
     def forbidden(*_a,**_k): pytest.fail('A fragment must not reread/recompose the parent')

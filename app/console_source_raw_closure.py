@@ -179,6 +179,40 @@ def ready(connection,current,source):
     except (ValueError,KeyError,TypeError,RecursionError,OverflowError):return False
 
 
+def validate_receipt(value,current,source):
+    fields={'protocol','raw_protocol','source_id','root_generation','execution_id','tracking','capture_owner','stamp'}
+    if (not isinstance(value,dict) or set(value)!=fields or type(value['protocol']) is not int or value['protocol']!=VERSION
+            or type(value['raw_protocol']) is not int or value['raw_protocol']!=raw.VERSION
+            or not raw.originals._integer(source,minimum=1) or type(value['source_id']) is not int or value['source_id']!=source
+            or value['root_generation']!=current['generation'] or value['capture_owner']!=preparation._owner(current)
+            or any(not raw._hex(value[key]) for key in ('execution_id','tracking','root_generation'))):
+        raise ValueError('Invalid original closure receipt')
+    stamp=value['stamp']
+    if (not isinstance(stamp,dict) or set(stamp)!={'protocol','tracking','source_id','source_cookie','settings_cookie'}
+            or type(stamp['protocol']) is not int or stamp['protocol']!=raw.VERSION
+            or type(stamp['source_id']) is not int or stamp['source_id']!=source or stamp['tracking']!=value['tracking']
+            or any(not raw._hex(stamp[key]) for key in ('tracking','source_cookie','settings_cookie'))):
+        raise ValueError('Invalid original closure receipt stamp')
+    return value
+
+
+def receipt(connection,current,source):
+    """Fixed metadata identity for a CURRENT covered graph, not report MATCH."""
+    if not _available(connection):raise raw.Unavailable('RAW_CLOSURE_RECEIPT_UNAVAILABLE')
+    job=_decode(_row(connection,source),current)
+    if job['state']!='COVERED':raise raw.Unavailable('RAW_CLOSURE_RECEIPT_UNAVAILABLE')
+    _live(connection,current,job)
+    return validate_receipt(dict(protocol=VERSION,raw_protocol=raw.VERSION,source_id=source,
+        root_generation=current['generation'],execution_id=job['execution_id'],tracking=job['tracking'],
+        capture_owner=job['capture_owner'],stamp=job['stamp']),current,source)
+
+
+def unchanged(connection,current,value):
+    validate_receipt(value,current,value.get('source_id') if isinstance(value,dict) else None)
+    try:return receipt(connection,current,value['source_id'])==value
+    except (ValueError,KeyError,TypeError,RecursionError,OverflowError):return False
+
+
 def request(engine,source,*,cancel=False,max_members=DEFAULT_MEMBERS):
     context.require_active()
     if (not raw.originals._integer(source,minimum=1) or type(cancel) is not bool

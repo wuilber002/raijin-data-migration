@@ -6219,11 +6219,13 @@ fallback pesado. Headers de proveniência existentes são preenchidos; root
 heartbeat/lag e revisão local/broadcast determinam frescor, não uma comparação
 ingênua com toda versão global posterior.
 
-**A promoção ainda é recusada**. O comparador independente paginado de source e
-seu fence local estão pendentes. A família está registrada para a integração,
-mas `validate-panel`/`promote-panel` não a habilitam; somente rollback/demote
-está disponível. Flags True em testes são isoladas e não constituem autorização
-nem runbook de ativação por SQL. Não marcar esse checkpoint como F4/F5 completo.
+**A promoção exige prova independente integral corrente.** O gate acrescentado
+na continuação «Fence original e promoção explícita da conclusão», abaixo,
+substitui a recusa incondicional deste primeiro checkpoint. Sem closure raw,
+comparação integral e pai exato ainda correntes, `validate-panel`/`promote-panel`
+continuam recusados; `demote-panel` permite rollback. Flags em testes são
+isoladas e não constituem autorização de ativação na VM ou por SQL. Isso não
+completa os demais consumidores nem F4/F5.
 
 Textos continuam integrais, sem colocar strings potencialmente gigantes no
 JSON principal. Cada referência da curva recebe autorização pequena HMAC para
@@ -6376,7 +6378,8 @@ metadados e fixa pai assinado, revisão local, versão e hash do corpo; não lê
 inventário nem razões. Status é somente leitura, sem confirmação, e não avança
 o trabalho. Pedido/cancelamento respeitam a barreira administrativa/manutenção.
 Esses comandos não tornam a instalação pronta para atualização nem autorizam
-operação na VM. O rollout `validate-panel`/`promote-panel` continua fechado.
+operação na VM. A continuação «Fence original e promoção explícita da conclusão»
+descreve os gates adicionais atuais de `validate-panel`/`promote-panel`.
 
 O Root paga separadamente metadados, fronteiras por categoria, páginas de
 originais, dependências estrangeiras e cada fragmento de decisão. O mesmo
@@ -6942,9 +6945,9 @@ PYTHONPATH=. python3 scripts/console-read-models.py cancel-source-raw-closure --
 O pedido apenas cria metadata e verifica existência da source por PK. O status
 é leitura constante, inclusive em transação READ ONLY; não reconta originais.
 Nenhum GET/startup registra jobs, e estas tabelas privadas ainda não estão
-registradas nas migrações da aplicação. Integração dessa prova à referência
-independente/pai coerente, migrações/GC, demais consumidores e F5 permanecem
-pendentes; a automação CSV continua fora desta etapa.
+registradas nas migrações da aplicação. A seção seguinte descreve a integração
+da prova à referência independente/pai coerente; migrações/GC, demais
+consumidores e F5 permanecem pendentes. A automação CSV está fora desta etapa.
 
 Validação integrada local:194 aprovados/451,25s, zero falhas/erros/skips,
 `source-raw-closure-kernel-final.xml`, incluindo27 casos da closure. Dois
@@ -6954,3 +6957,71 @@ com orçamento2s e coexistência de filas com orçamento1. SQLite:68 aprovados/
 10,255s e16 skips específicos de PostgreSQL em
 `source-raw-closure-sqlite-compatibility.xml`. XMLs terminais conferidos;
 rodadas sobrepostas não são testes adicionais. Nada foi ativado na VM/main.
+
+### Fence original e promoção explícita da conclusão
+
+A referência independente pode obter `MATCH` somente com comparação integral
+de metadados, série, curva e textos, além de uma closure original `COVERED`
+ainda corrente. Um receipt pequeno fixa protocolo, source, geração Root,
+proprietário da captura, execução da closure, tracking e cookies source/global.
+Trocar a execução, mesmo antes de emitir novo replay, invalida a prova antiga.
+Com metadata raw instalada, captura sem closure válida é recusada: não há
+fallback para um fence mais fraco. Capturas diagnósticas anteriores/sem raw
+podem comparar valores, mas permanecem `FENCE_REQUIRED`, nunca `MATCH`.
+
+O pai assinado também fica vinculado ao `xmin` exato da tupla PostgreSQL.
+Isso detecta inclusive UPDATE que preserva corpo, versão pública e datas.
+Não usa hash de um prefixo nem aceita pai escrito pela própria transação de
+captura. O Root verifica o ponto antes **e depois** de cada unidade de leitura;
+mudança nesse intervalo reverte journal/folds/cursores da página e marca
+`STALE/REFERENCE_RAW_FENCE_CHANGED`. Nenhum polling reconstrói a prova.
+
+Status corrente verifica apenas artefatos de comparação já selados e metadata
+limitada de guards/closure/pai; não percorre inventário, séries ou textos.
+`INPUTS_CAPTURED` continua sendo o estado do job, não uma promessa de igualdade:
+`comparison_state` distingue `MATCH`, `MISMATCH`, `INCOMPLETE`, `STALE` e
+`FENCE_REQUIRED`. Os indicadores `matches`, `original_fence_complete` e
+`independent_comparison_complete` explicitam as condições verificadas.
+
+`validate-panel --panel source-completion --scope-id ID` apenas valida;
+`promote-panel` exige essa prova inteira corrente para a source exata.
+Ambos usam a barreira administrativa e o lock/deadline curto do Root. Promoção
+reconfere o pai assinado integral limitado por bytes e o ponto após gravar a
+flag, na mesma transação. Uma mudança concorrente desfaz a ativação. Não há
+promoção global, automática, por GET ou decorrente do simples `MATCH`.
+`demote-panel` continua disponível independentemente da prova.
+
+Depois de promovido, o GET lê o mesmo pai limitado e metadata por chave.
+Dívida original source/global pendente marca o último pai como `STALE` antes
+do apply normal do Root, sem esconder dados nem chamar o comparador original.
+Controle incompatível/indisponível também sinaliza desatualização. As duas
+cercas da resposta comparam tanto política quanto motivos de frescor; mudança
+durante a leitura recusa a resposta inconsistente, sem cálculo/reparo na API.
+
+São mecanismos de implementação e testes locais, **não autorização de rollout
+na VM**. Preparação/closure/captura/comparação continuam explícitas. Gate da
+série ativa geral, reconciliação de migrações/GC, demais consumidores, escala,
+UX e aceite F5 ainda precisam ser concluídos antes da atualização final.
+
+Evidências locais desta etapa (conjuntos sobrepostos, não somar):
+
+- `source-original-fence-current.xml`:11 aprovados/445,31s, PostgreSQL, sem
+  falhas/erros/skips; assinatura válida com dados divergentes não passa.
+- `source-original-fence-reader-guards.xml`:6 aprovados/6,50s, PostgreSQL;
+  captura parcial/futura/tabela ausente preserva relatório e transação READ ONLY,
+  dívida global/local invalida frescor e dívida de outra source não invalida.
+- `source-original-fence-root-rollout-final.xml`:34 aprovados/537,72s,
+  PostgreSQL; Root real até MATCH, promoção/rollback, leitura sem cálculos,
+  manutenção/retomada e corridas durante leitura e ativação. Os dumps de
+  diagnóstico aos90s observaram testes longos ativos, não erros ou reinícios.
+- `source-original-fence-root-two-seconds.xml`:1 aprovado/257,46s,
+  PostgreSQL; fluxo cercado com orçamento2s por rodada para preparo/closure e
+  referência, terminando em MATCH, promoção, HTTP READ ONLY e demote.
+- `source-original-fence-compatibility-final.xml`:82 aprovados/70,72s,
+  SQLite;72 skips (66 fixtures PG sem URL e6 testes apenas PG), sem falhas/erros.
+  Uma tentativa anterior restrita foi interrompida para diagnosticar espera
+  assíncrona confirmada, não é evidência verde nem reinício por timeout de
+  observação. A repetição com acesso local adequado terminou normalmente.
+
+XMLs terminais conferidos, sintaxe e `git diff --check` válidos. Nenhuma VM,
+operação cloud, configuração de produção ou implementação CSV foi alterada.

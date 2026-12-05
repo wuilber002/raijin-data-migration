@@ -3,13 +3,81 @@ from datetime import timedelta
 import json
 
 import pytest
-from sqlalchemy import event, func, select, update
+from sqlalchemy import event, func, select, text, update
 from sqlalchemy.orm import Session
 
 from app import main, maintenance, console_read_models as rm
 from app import console_source_completion_reference as reference
 from app import console_source_completion_watch as watch
+from app import console_source_raw_preparation as raw_preparation, console_source_raw_closure as raw_closure
 from test_console_source_completion_watch_root import model, report_model, cost_model, pricing_postgres, prepared_geometry, root, until
+
+
+def test_real_root_original_reference_reaches_same_point_match_only_after_raw_closure(model,monkeypatch):
+    if model.dialect.name!='postgresql':pytest.skip('Original operational fence requires PostgreSQL')
+    with model.begin() as connection:
+        connection.execute(update(main.TransferDispatchBatch).where(main.TransferDispatchBatch.id==1)
+            .values(host_capacity_reason='original fenced host 😀',autoscale_reason='original fenced decision'))
+    raw_preparation.request(model)
+    for _ in range(80):
+        result=rm.consume(model,batch_size=100,budget_seconds=2)
+        assert result['processed']+result['inventory_processed']<=100
+        with model.connect() as connection:
+            if raw_preparation.ready(connection,rm.state(connection)):break
+    else:pytest.fail('Actual Root did not prepare the original hooks')
+    raw_closure.request(model,1,max_members=1000)
+    for _ in range(220):
+        result=rm.consume(model,batch_size=100,budget_seconds=2)
+        assert result['processed']+result['inventory_processed']<=100
+        with model.connect() as connection:
+            closure=raw_closure.status(connection,rm.state(connection),1)
+        if closure['state'] not in {'WORKING','BACKOFF'}:break
+    else:pytest.fail('Actual Root did not close original dependencies')
+    assert closure['closure_complete'],closure
+    watch.configure(model,1,enable=True)
+    until(model,monkeypatch,lambda item:item['subscription']['state']=='CURRENT')
+    reference.configure(model,1)
+    with model.connect() as connection:
+        current=rm.state(connection)
+        job=reference._decode(reference._row(connection,current,1),current)
+        assert job['reference']['raw_fence']['closure']['execution_id']==closure['execution_id']
+    for _ in range(450):
+        result=rm.consume(model,batch_size=100,budget_seconds=2)
+        assert result['processed']+result['inventory_processed']<=100
+        with model.connect() as connection:status=reference.status(connection,rm.state(connection),1)
+        if status['state']!='WORKING':break
+    else:pytest.fail('Actual Root original reference did not finish: '+str(status))
+    assert status['state']=='INPUTS_CAPTURED' and status['comparison_state']=='MATCH',status
+    assert status['matches'] and status['original_fence_complete'] and status['independent_comparison_complete']
+    assert not status['promoted'] and not status['readers_enabled']
+    with model.connect() as connection:
+        current=rm.state(connection)
+        job=reference._decode(reference._row(connection,current,1),current)
+        outcome=reference.captured_report_comparison(connection,current,job)
+        assert outcome['metadata_equal'] and outcome['series_equal'] and outcome['curve_equal'] and outcome['full_text_equal']
+        assert outcome['full_text_comparison_complete'] and outcome['matches']
+        assert connection.execute(select(rm.routes).where(rm.routes.c.enabled.is_(True))).first() is None
+    # Exercise the real published parent, not a fixture-seeded candidate.
+    publication=reference.publication
+    checked=publication.configure_reader(model,1)
+    assert checked['matches'] and not checked['enabled']
+    assert publication.configure_reader(model,1,promote=True)['promoted']
+    def forbidden(*_args,**_kwargs):raise AssertionError('HTTP attempted to calculate original inputs')
+    monkeypatch.setattr(main,'source_completion_statistics',forbidden)
+    monkeypatch.setattr(publication.document,'result',forbidden)
+    statements=[]
+    def capture(_connection,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
+    with model.connect() as connection:
+        transaction=connection.begin()
+        connection.execute(text('SET TRANSACTION READ ONLY'))
+        event.listen(connection,'before_cursor_execute',capture)
+        with Session(bind=connection) as session:body=main.source_completion_report(1,session)
+        transaction.rollback()
+    assert body['available'] and body['read_model']['availability']=='AVAILABLE'
+    assert not any(statement.startswith(('insert ','update ','delete ','create ','alter ')) for statement in statements)
+    assert not any(' from '+kind+' ' in statement for statement in statements for kind in reference.KINDS)
+    assert not any('count(' in statement or 'sum(' in statement for statement in statements)
+    assert publication.configure_reader(model,1,demote=True)['enabled'] is False
 
 
 def test_real_root_resumes_bounded_original_capture_preserves_flags_and_holds_during_maintenance(model, monkeypatch):

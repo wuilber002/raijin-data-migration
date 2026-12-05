@@ -75,7 +75,7 @@ def completed(engine, tables, *, link=0, frozen=None):
             for index in range(4)])
 
 
-def candidate(engine, *, mutation=None, full_curve=False, text_mutation=None):
+def candidate(engine, *, mutation=None, full_curve=False, text_mutation=None,revision='2'*32):
     """Fixture-only candidate; native parity is proved by the real Root test.
 
     This deliberately reuses expected values to isolate the comparator's
@@ -117,7 +117,7 @@ def candidate(engine, *, mutation=None, full_curve=False, text_mutation=None):
                         chain=canonical.chain(chain,ordinal,fragment,digest)
                         connection.execute(canonical.fragments.insert().values(artifact_id=artifact,part_id=ordinal,body=fragment,checksum=digest))
                     ref=dict(v=1,artifact_id=artifact,batch_id=point['batch_id'],source_id=1,wave_id=batch['wave_id'],
-                        tracking='1'*32,revision='2'*32,chars=len(raw),parts=(len(raw)+8191)//8192,
+                        tracking='1'*32,revision=revision,chars=len(raw),parts=(len(raw)+8191)//8192,
                         checksum=chain,signature=hashlib.sha256(raw.encode('ascii')).hexdigest())
                     connection.execute(canonical.documents.insert().values(protocol=1,created_at=AT,
                         **{key:value for key,value in ref.items() if key!='v'}))
