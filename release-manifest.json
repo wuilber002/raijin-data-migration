@@ -3,11 +3,11 @@
   "contracts": {
     "web_api": 1,
     "worker_protocol": 1,
-    "database_schema": 78,
+    "database_schema": 79,
     "maintenance_protocol": 1
   },
   "database_migration": {
-    "required_revision": 78,
+    "required_revision": 79,
     "mode": "EXPAND_ONLY"
   },
   "selective_rollout": {

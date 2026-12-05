@@ -49,6 +49,7 @@ def db(request, monkeypatch):
             capture_enabled=True, baseline_complete=True, state='SHADOW', generation=ROOT,
             version=10, updated_at=AT))
         driver.metadata.create_all(connection)
+        driver.watch.metadata.create_all(connection)
         retention.metadata.create_all(connection)
         for index in range(len(retention.TABLE_NAMES)):
             table = retention._table(index)
@@ -81,6 +82,33 @@ def unit(db):
 
 def intent(db):
     with unit(db) as (connection, current): retention.retire(connection, current, OLD, 1)
+
+
+def test_subscription_last_complete_protects_point_even_when_driver_last_is_a_newer_partial(db,monkeypatch):
+    intent(db)
+    with unit(db) as (connection,current):
+        connection.execute(driver.watch.policies.insert().values(tenant_id='retention-test',source_id=1,protocol=1,
+            root_generation=ROOT,enabled=True,state='WAITING',desired_revision=10,last_revision=1,last_generation=OLD,
+            last_served=0,max_text_bytes=1024,failures=0))
+        connection.execute(update(retention.retired).values(not_before=AT-timedelta(seconds=1)))
+        before=list(connection.execute(select(retention.builds.frames.frames)))
+        assert retention.advance(connection,current,limit=1)==1
+        assert connection.scalar(select(retention.retired.c.state))=='BLOCKED'
+        assert list(connection.execute(select(retention.builds.frames.frames)))==before
+
+
+@pytest.mark.parametrize('values',[{'root_generation':'f'*32},{'source_id':99},{'protocol':99}])
+def test_dependency_retirement_never_deletes_unknown_namespace_owner_or_protocol(db,values):
+    intent(db)
+    table=driver.watch.dependencies
+    with unit(db) as (connection,current):
+        connection.execute(update(table).where(table.c.generation==OLD).values(**values))
+        connection.execute(update(retention.retired).values(not_before=AT-timedelta(seconds=1),
+            table_index=retention.TABLE_NAMES.index(table.name)))
+        before=list(connection.execute(select(table)))
+        assert retention.advance(connection,current,limit=1)==1
+        assert connection.scalar(select(retention.retired.c.state))=='BLOCKED'
+        assert list(connection.execute(select(table)))==before
 
 
 def due(monkeypatch):

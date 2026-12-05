@@ -22,7 +22,7 @@ GRACE_SECONDS = 3600
 MAX_CURSOR = 2048
 # Static order is a persisted protocol. Keep identity headers until children
 # are gone. LIVE reverse links, singleton heads and canonical text are excluded.
-TABLE_NAMES = (
+TABLE_NAMES_V1 = (
     'console_source_completion_documents',
     'console_source_completion_curve_points', 'console_source_completion_curve_jobs',
     'console_source_series_events', 'console_source_series_bins',
@@ -33,8 +33,12 @@ TABLE_NAMES = (
     'console_completion_queue_links', 'console_source_completion_builds',
     'console_completion_context_jobs', 'console_completion_frames',
 )
+V1_TABLE_CONTRACT = hashlib.sha256(json.dumps(
+    dict(version=VERSION, tables=TABLE_NAMES_V1), sort_keys=True).encode()).hexdigest()
+# Append so every existing per-table cursor keeps its exact meaning.
+TABLE_NAMES = TABLE_NAMES_V1+('console_source_completion_dependencies',)
 TABLE_CONTRACT = hashlib.sha256(json.dumps(
-    dict(version=VERSION, tables=TABLE_NAMES), sort_keys=True).encode()).hexdigest()
+    dict(version=2, tables=TABLE_NAMES), sort_keys=True).encode()).hexdigest()
 metadata = MetaData()
 retired = Table('console_source_completion_retired', metadata,
     Column('tenant_id', String(64), primary_key=True),
@@ -61,14 +65,23 @@ def _key(current, generation):
 
 def _table(index):
     from app import console_source_completion_document as document
+    from app import console_source_completion_watch as watch
     owners = (document.metadata, builds.curve.metadata, builds.series.metadata,
         builds.metadata, builds.contexts.metadata, builds.frames.metadata,
-        builds.queue_links.metadata)
+        builds.queue_links.metadata,watch.metadata)
     name = TABLE_NAMES[index]
     table = next(owner.tables[name] for owner in owners if name in owner.tables)
     if [column.name for column in table.primary_key][:2] != ['tenant_id', 'generation']:
         raise RuntimeError('Retirement requires a tenant/generation PK prefix')
     return table
+
+
+def migrate_v1_checkpoints(connection):
+    """Append dependency GC only for known active cursors; never future data."""
+    connection.execute(update(retired).where(retired.c.protocol == VERSION,
+        retired.c.table_contract == V1_TABLE_CONTRACT,retired.c.state.in_(('WORKING','BLOCKED')),
+        retired.c.table_index >= 0,retired.c.table_index < len(TABLE_NAMES_V1))
+        .values(table_contract=TABLE_CONTRACT))
 
 
 def _identity(connection, current, generation, source, *, deleting_index=None):
@@ -142,6 +155,10 @@ def _protected(connection, current, row):
     if owner and (owner['protocol'] != driver.VERSION or owner['root_generation'] != current['generation']
             or generation in (owner['generation'], owner['last_generation'])):
         raise rm.ProjectionUnavailable('Trabalho ativo/último resultado protege o ponto.')
+    subscription=driver.watch._policy(connection,current,row['source_id'])
+    if subscription and (subscription['protocol'] != driver.watch.VERSION
+            or subscription['root_generation'] != current['generation'] or subscription['last_generation']==generation):
+        raise rm.ProjectionUnavailable('Último resultado completo inscrito/futuro protege o ponto.')
 
 
 def _cursor(raw, table):
@@ -173,18 +190,24 @@ def _page(connection, current, row, table, limit):
     from app import console_read_models as rm
     keys, cursor = _cursor(row['cursor_json'], table)
     scope = (table.c.tenant_id == current['tenant_id']) & (table.c.generation == row['generation'])
-    query = select(*keys, table.c.protocol).where(scope)
+    proof=[table.c.protocol]
+    if 'root_generation' in table.c: proof.append(table.c.root_generation)
+    if table.name=='console_source_completion_dependencies': proof.append(table.c.source_id)
+    query = select(*keys, *proof).where(scope)
     if cursor: query = query.where(tuple_(*keys) > tuple_(*cursor))
     page = list(connection.execute(query.order_by(*keys).limit(limit)))
     protocols = {1, 2, 3, 4, builds.JOB_VERSION} if table is builds.jobs else (
         {builds.VERSION} if table in (builds.queues, builds.ranges, builds.wave_folds) else {1})
-    if any(value[-1] not in protocols for value in page):
+    if any(value[len(keys)] not in protocols for value in page):
         raise rm.ProjectionUnavailable('Página de retenção usa protocolo futuro; preservada.')
+    if ('root_generation' in table.c and any(value[len(keys)+1]!=current['generation'] for value in page)
+            or table.name=='console_source_completion_dependencies' and any(value[-1]!=row['source_id'] for value in page)):
+        raise rm.ProjectionUnavailable('Página de retenção usa outro namespace/owner; preservada.')
     if page:
         condition = scope
-        if keys: condition &= tuple_(*keys).in_([tuple(value[:-1]) for value in page])
+        if keys: condition &= tuple_(*keys).in_([tuple(value[:len(keys)]) for value in page])
         connection.execute(delete(table).where(condition))
-    return len(page), list(page[-1][:-1]) if page and keys else []
+    return len(page), list(page[-1][:len(keys)]) if page and keys else []
 
 
 def advance(connection, current, *, limit=100):

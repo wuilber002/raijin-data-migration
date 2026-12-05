@@ -317,6 +317,7 @@ def install(connection, *, entities=None):
     completion_events.metadata.create_all(connection)
     source_completion_driver.metadata.create_all(connection)
     source_completion_driver.retention.metadata.create_all(connection)
+    source_completion_driver.watch.metadata.create_all(connection)
     failure_groups.metadata.create_all(connection)
     wave_report_frames.metadata.create_all(connection)
     archive_index.metadata.create_all(connection)
@@ -1111,6 +1112,7 @@ def _flush(connection, current, batch):
     console_completion_queue_links.sync(connection, current, batch['ledger'])
     completion_events.sync(connection, current, batch['ledger'])
     source_completion_driver.record_applied(connection,current,batch['ledger'])
+    source_completion_driver.watch.notify(connection,current,batch['ledger'],batch.get('previous',{}))
     if batch["history"]:
         previous = dict(connection.execute(select(history.c.source_id, history.c.last_transfer_unix).where(
             history.c.tenant_id == tenant, history.c.source_id.in_(batch["history"]))).all())

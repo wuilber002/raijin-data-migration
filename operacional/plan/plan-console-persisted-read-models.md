@@ -5025,3 +5025,92 @@ Evidências terminais, sem somar coletas sobrepostas:
   `.worktrees/test-env/source-retention-cli-current-guards.xml`. Retenção local
   concluída nesta etapa; HTTP/publicação/invalidação por source e F5 continuam
   abertos. Nenhuma flag pública, VM, cloud ou main foi alterada.
+
+### Continuação F4 — inscrição e invalidação por source (schema79/GC31 da feature)
+
+- Inscrição administrativa explícita `watch-source-completion`/`unwatch-source-completion`,
+  com ID exato, confirmação, manutenção, cobertura preparada e lock Root. Só
+  registra intenção; não produz em CLI/GET/startup, não amplia cohort nem
+  promove leitura. O pedido manual privado continua separado da inscrição.
+- O Root só enfileira automaticamente o histórico final quando o status e os
+  contadores correntes satisfazem o predicado exato de conclusão, incluindo
+  verificação ou entrega OCI aceita. Revalida antes de começar um job automático
+  já enfileirado. Em discovery/inventário parcial espera por nova alteração,
+  sem heartbeat de reconstrução. Preserva o último ponto completo mesmo quando
+  um pedido manual produz um ponto parcial; retenção protege essa referência.
+- Invalida na mesma transação dos insumos aplicados, comparando apenas os campos
+  relevantes normalizados (incluindo referências integrais de decisões). Ignora
+  aliases/heartbeat/eventos alheios e medições não positivas. Mudanças de owner
+  alcançam antigo/novo; novos objetos/segmentos estrangeiros alcançam os owners
+  aplicados de wave/fila. Não consulta originais para determinar invalidação.
+- Lookup estrangeiro real durante captura registra interesse por PK, inclusive
+  tombstone; compara primeira imagem congelada com estado aplicado atual para
+  fechar a corrida de registro tardio. Before-images de alterações alheias não
+  inscrevem interesses. Leitura selada/GET não escreve, repara ou reinscreve.
+- Um limite compartilhado de fanout por página manda overflow/configuração
+  global para rodadas paginadas por source inscrita. Nova versão não reinicia
+  cursor/ceiling em curso; é coalescida para a próxima rodada. Trabalho e GC
+  dividem o mesmo orçamento/fairness. Falhas conhecidas têm backoff/quarentena;
+  cancelamento manual não é desfeito por um novo heartbeat.
+- A migração cria3 tabelas vazias, sem backfill/inventário ou flags. GC31 e
+  contrato2 de retenção por ponto acrescentam a nova tabela de dependências
+  sem mudar cursores antigos. Só checkpoints de contratos conhecidos são
+  traduzidos; versões futuras permanecem preservadas. Revisões1–78 mantêm seus
+  checksums. A compatibilização futura com o hotfix AWS separado continua exigida.
+- Evidência inicial SQLite:26 aprovados/1 falha/17 skips/5,64s; fixture de
+  manutenção tentava coluna `protocol` inexistente. Corrigido teste, sem mudar
+  barreira. Contrato nativo inicial:44 aprovados/14,62s,
+  `.worktrees/test-env/source-watch-native-first.xml`, anterior aos últimos
+  guards/proteção de parcial. Diagnóstico posterior:4 aprovados/2 falhas/3,33s,
+  `.worktrees/test-env/source-watch-guards-diagnostic.xml`; assert de SQL não
+  reconhecia leitura singleton por PK tenant do broadcast. Corrigida a asserção
+  mantendo a proibição de catálogo/histórico sem limites. Migração nova/guards
+  isolados:10 aprovados/44,60s,
+  `.worktrees/test-env/source-watch-new-migration-diagnostic.xml`.
+- Root inicial real:9 aprovados/37 desmarcados/453,37s,
+  `.worktrees/test-env/source-watch-root-first.xml`, antes da proteção adicional
+  contra substituição por parcial manual. Contrato/Root finais e regressão de
+  schema/GC em execução; não apresentar esses recortes como aceite integral.
+- Resumo periódico em188.614s: aproximadamente82%,16–28 horas técnicas mais
+  homologação; próximo em194.014s de trabalho acumulado. A estimativa não é
+  prontidão de atualização. Ainda faltam publicação assinada, invalidação/frescor
+  consumidos no HTTP/UX e comparação independente, séries ativas24–360, clone de
+  inscrição no rebuild, consumidores restantes e F5. Automação CSV/PAR não iniciada.
+- Rodadas terminais adicionais, sem somar sobreposições: contrato/índices/
+  retenção108 aprovados/3 skips/42,35s,
+  `.worktrees/test-env/source-watch-final-shared-fanout-protection.xml`; guards
+  finais de namespace/owner/backoff e CLI154 aprovados/3 skips/47,25s,
+  `.worktrees/test-env/source-watch-final-guards-cli-retention.xml`; Root final
+  inicial6 aprovados/351,40s, `.worktrees/test-env/source-watch-root-final.xml`;
+  contextos existentes40 aprovados/174,49s,
+  `.worktrees/test-env/source-watch-existing-context-regression.xml`.
+- Revisão adicional encontrou risco de repetir o mesmo histórico quando o
+  predicado de objetos está satisfeito mas o resultado continua indisponível
+  (source sem waves). Agora espera alteração relevante; uma alteração posterior
+  à captura continua DIRTY e não é perdida. Preserva o último completo. Contrato
+  final67 aprovados/1 skip/16,75s,
+  `.worktrees/test-env/source-watch-unavailable-contract-final.xml`; Root real
+  sem busy loop + parcial manual4 aprovados/4 desmarcados/259,14s,
+  `.worktrees/test-env/source-watch-unavailable-no-spin-root.xml`. Skips são
+  restrições PG/SQLite do recorte de índice/fixture na variante oposta.
+- Cancelar antes de existir job também bloqueia a inscrição pendente. Complemento
+  CLI/fanout/cancelamento8 aprovados/58 desmarcados/3,56s,
+  `.worktrees/test-env/source-watch-last-cancel-guards.xml`. Reinscrever não
+  contorna job já BLOCKED: para ele, após corrigir a causa, também é exigido
+  pedido administrativo explícito do driver, respeitando admissão/manutenção.
+- Regressão inicial de schema/contrato teve157 aprovados/17 falhas/2 skips/
+  2 desmarcados/503,14s (`source-watch-schema79-gc31-first.xml`): asserção de
+  singleton já corrigida, fixture antiga sem a tabela de inscrições e índices
+  esperados de tail sem as3 novas tabelas. Fixtures e expectativas atualizadas
+  mantendo os guards e todos os checksums históricos. Regressão integral nova
+  de migrações/GC ainda em andamento (`source-watch-schema79-gc31-full.xml`);
+  observada uma falha de allowlist do teste por não incluir o novo metadata.
+  Correção isolada1 aprovado/2,50s (`source-watch-gc-allowlist-final.xml`), após
+  diagnóstico1 falha/1,83s. A suíte em andamento carregou a fixture anterior;
+  não registrar seu resultado como verde integral por esse complemento.
+- Próxima unidade deve ligar o ponto a um pai público assinado e ao gate de
+  comparação/promoção HTTP, usando a revisão local e pendência do broadcast,
+  sem recompor o DTO ou ler todo texto por GET/fragmento. Rota atual ainda
+  executa4 contagens de inventário e cálculo final; gráfico ainda lê histórico.
+  Remover “Calculando” no modal, exibir frescor e cancelar respostas de seleção
+  antiga. Não substituir essa integração por outro checkpoint só de compatibilidade.

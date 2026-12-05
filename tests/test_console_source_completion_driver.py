@@ -24,6 +24,7 @@ def test_default_empty_queue_does_not_even_load_the_cohort_catalog(monkeypatch):
     with engine.begin() as connection:
         driver.metadata.create_all(connection)
         driver.retention.metadata.create_all(connection)
+        driver.watch.metadata.create_all(connection)
         assert not driver.work_pending(connection,current)
     engine.dispose()
 

@@ -15,6 +15,7 @@ from sqlalchemy.exc import OperationalError
 from app import console_source_completion_builds as builds, console_source_completion_document as document
 from app import console_completion_texts as texts, console_completion_windows as windows
 from app import console_source_completion_retention as retention
+from app import console_source_completion_watch as watch
 
 VERSION = 1
 MAX_CONTROL = 20000
@@ -109,6 +110,37 @@ def _eligible(connection,current):
         and rm.scopes.configuration(connection)['source_ids'] is None)
 
 
+def _admit(connection,current,source_id):
+    from app import console_read_models as rm
+    if not _eligible(connection,current) or not rm.scopes.source_allowed(connection,source_id):
+        raise rm.ProjectionUnavailable('Trabalho exige baseline/captura e cobertura global preparadas.')
+    if (not builds.queue_links.ready(connection,current) or not builds.completion_events.ready(connection,current)
+            or not builds.contexts.membership.ready(connection,current)
+            or not all(builds.frames.geometry.ready(connection,current,kind) for kind in builds.frames.KINDS)):
+        raise rm.ProjectionUnavailable('Prepare cobertura de geometria, pertencimento, fila e eventos antes do trabalho.')
+    if connection.scalar(select(rm.ledger.c.entity_id).where(rm.ledger.c.tenant_id == current['tenant_id'],
+            rm.ledger.c.entity_type == 'sources',rm.ledger.c.entity_id == source_id)) is None:
+        raise rm.ProjectionUnavailable('Source sem metadados aplicados.')
+
+
+def _request(connection,current,source_id,max_text_bytes):
+    """Caller already holds admission/Root lock; no nested engine transaction."""
+    from app import console_read_models as rm
+    _admit(connection,current,source_id)
+    previous=_row(connection,current,source_id)
+    if previous:
+        job=_decode(previous,current)
+        if job['request_version'] == windows.MAX_COUNT:raise rm.ProjectionUnavailable('Sequência de trabalho esgotada; checkpoint preservado.')
+        _save(connection,current,job,request_version=job['request_version']+1,max_text_bytes=max_text_bytes,
+            state='WORKING',phase='QUEUED' if job['state'] in {'IDLE','CANCELLED'} else job['phase'],
+            retry_at=None,error_code=None,failures=0,requested_at=rm.now())
+    else:
+        connection.execute(jobs.insert().values(tenant_id=current['tenant_id'],source_id=source_id,protocol=VERSION,
+            root_generation=current['generation'],state='WORKING',phase='QUEUED',request_version=1,started_version=None,
+            generation=None,last_generation=None,last_served=0,requested_at=rm.now(),failures=0,
+            max_text_bytes=max_text_bytes,**_empty()))
+
+
 def request(engine,source_id,*,max_text_bytes=texts.DEFAULT_MAX_BYTES):
     """Explicit administration; enqueue only, no body I/O or reader promotion."""
     import time
@@ -121,27 +153,7 @@ def request(engine,source_id,*,max_text_bytes=texts.DEFAULT_MAX_BYTES):
         rm.generation_rebuild.require_idle(connection)
         connection.info['console_projection_budget']=(connection.get_transaction(),time.monotonic()+2)
         current=rm.state(connection)
-        if not _eligible(connection,current) or not rm.scopes.source_allowed(connection,source_id):
-            raise rm.ProjectionUnavailable('Trabalho exige baseline/captura e cobertura global preparadas.')
-        if (not builds.queue_links.ready(connection,current) or not builds.completion_events.ready(connection,current)
-                or not builds.contexts.membership.ready(connection,current)
-                or not all(builds.frames.geometry.ready(connection,current,kind) for kind in builds.frames.KINDS)):
-            raise rm.ProjectionUnavailable('Prepare cobertura de geometria, pertencimento, fila e eventos antes do trabalho.')
-        if connection.scalar(select(rm.ledger.c.entity_id).where(rm.ledger.c.tenant_id == current['tenant_id'],
-                rm.ledger.c.entity_type == 'sources',rm.ledger.c.entity_id == source_id)) is None:
-            raise rm.ProjectionUnavailable('Source sem metadados aplicados.')
-        previous=_row(connection,current,source_id)
-        if previous:
-            job=_decode(previous,current)
-            if job['request_version'] == windows.MAX_COUNT:raise rm.ProjectionUnavailable('Sequência de trabalho esgotada; checkpoint preservado.')
-            _save(connection,current,job,request_version=job['request_version']+1,max_text_bytes=max_text_bytes,
-                state='WORKING',phase='QUEUED' if job['state'] in {'IDLE','CANCELLED'} else job['phase'],
-                retry_at=None,error_code=None,failures=0,requested_at=rm.now())
-        else:
-            connection.execute(jobs.insert().values(tenant_id=current['tenant_id'],source_id=source_id,protocol=VERSION,
-                root_generation=current['generation'],state='WORKING',phase='QUEUED',request_version=1,started_version=None,
-                generation=None,last_generation=None,last_served=0,requested_at=rm.now(),failures=0,
-                max_text_bytes=max_text_bytes,**_empty()))
+        _request(connection,current,source_id,max_text_bytes)
         return status(connection,current,source_id)
 
 
@@ -155,7 +167,9 @@ def cancel(engine,source_id):
         rm.generation_rebuild.require_idle(connection)
         connection.info['console_projection_budget']=(connection.get_transaction(),time.monotonic()+2)
         current=rm.state(connection);row=_row(connection,current,source_id)
-        if row is None:return status(connection,current,source_id)
+        if row is None:
+            watch.held(connection,current,source_id,'MANUAL_CANCELLATION')
+            return status(connection,current,source_id)
         try:job=_decode(row,current)
         except rm.ProjectionUnavailable:
             # Explicit cancellation can discard known damaged control, but
@@ -168,6 +182,7 @@ def cancel(engine,source_id):
         if job['generation'] and job['generation'] != job['last_generation']:
             retention.retire(connection,current,job['generation'],source_id)
         _save(connection,current,job,state='CANCELLED',phase='CANCELLED',generation=None,retry_at=None,error_code=None,**_empty())
+        watch.held(connection,current,source_id,'MANUAL_CANCELLATION')
         return status(connection,current,source_id)
 
 
@@ -193,16 +208,17 @@ def diagnostics(connection,current):
         jobs.c.retry_at,jobs.c.error_code,jobs.c.generation,jobs.c.last_generation).where(
             jobs.c.tenant_id == current['tenant_id']).order_by(jobs.c.source_id).limit(11)).mappings())
     return dict(readers_enabled=False,automatic_enrollment=False,jobs=[dict(row) for row in selected[:10]],more=len(selected)>10,
-        retention=retention.diagnostics(connection,current))
+        retention=retention.diagnostics(connection,current),subscriptions=watch.diagnostics(connection,current))
 
 
 def status(connection,current,source_id):
     row=_row(connection,current,source_id)
-    if row is None:return dict(source_id=source_id,state='NOT_REQUESTED',readers_enabled=False)
+    if row is None:return dict(source_id=source_id,state='NOT_REQUESTED',readers_enabled=False,subscription=watch.status(connection,current,source_id))
     job=_decode(row,current)
     return dict({name:job[name] for name in ('source_id','state','phase','request_version','started_version','generation',
         'last_generation','retry_at','failures','error_code','max_text_bytes','scan_seen','normalize_cursor','receipt_cursor')},
-        selected_missing_texts=len(job['pending']),waiting_receipts=len(job['waiting']),readers_enabled=False)
+        selected_missing_texts=len(job['pending']),waiting_receipts=len(job['waiting']),readers_enabled=False,
+        subscription=watch.status(connection,current,source_id))
 
 
 def _next(connection,current):
@@ -220,7 +236,8 @@ def _next_query(current):
 
 
 def work_pending(connection,current):
-    return _next(connection,current) is not None or retention.next_due(connection,current) is not None
+    return (_next(connection,current) is not None or retention.next_due(connection,current) is not None
+        or watch.next_due(connection,current) is not None)
 
 
 def _scan(connection,current,job,limit):
@@ -325,6 +342,12 @@ def advance(connection,current,*,limit=100):
     identity=_next(connection,current)
     original=_row(connection,current,identity) if identity is not None else None
     cleanup=retention.next_due(connection,current)
+    subscription=watch.next_due(connection,current)
+    if subscription and (identity is None or type(original['last_served']) is int
+            and type(subscription[1]['last_served']) is int and subscription[1]['last_served'] <= original['last_served']) and (
+                cleanup is None or type(cleanup['last_served']) is int and type(subscription[1]['last_served']) is int
+                and subscription[1]['last_served'] <= cleanup['last_served']):
+        return watch.advance(connection,current,limit=limit)
     # Malformed known metadata is quarantined by its own paid unit, never
     # allowed to fail comparison here and roll back unrelated Root work.
     if cleanup and (identity is None or type(cleanup['last_served']) is not int
@@ -337,6 +360,7 @@ def advance(connection,current,*,limit=100):
                 _abort_generation(connection,current,original)
                 builds.frames._check(connection,current,limit)
                 _save(connection,current,original,state='BLOCKED',retry_at=None,last_served=current['version']+1)
+                watch.held(connection,current,identity,'DRIVER_REQUIRES_ACTION')
                 return 1
             job=_decode(original,current)
             used=_advance(connection,current,job,limit)
@@ -347,6 +371,7 @@ def advance(connection,current,*,limit=100):
         if isinstance(error,OperationalError) and error.connection_invalidated:raise
         if original['state'] == 'RELEASING':
             _save(connection,current,original,state='BLOCKED',error_code='RELEASE_INCOMPATIBLE',retry_at=None)
+            watch.held(connection,current,identity,'DRIVER_REQUIRES_ACTION')
             return 1
         # Unknown protocols are never selected. Known damaged controls retain
         # their payload, but enter quarantine instead of repeatedly spinning.
@@ -356,9 +381,11 @@ def advance(connection,current,*,limit=100):
                 jobs.c.root_generation == current['generation']).values(
                     state='RELEASING' if _capturing(connection,current,original) else 'BLOCKED',
                     retry_at=None,error_code='CONTROL_INCOMPATIBLE'))
+            watch.held(connection,current,identity,'DRIVER_REQUIRES_ACTION')
             return 1  # Preserve the corrupt/future payload, but do not spin.
         failures=job['failures']+1
         blocked=failures>=3 or isinstance(error,_AdmissionRequired)
+        if blocked: watch.held(connection,current,job['source_id'],'DRIVER_REQUIRES_ACTION')
         _save(connection,current,job,failures=failures,state=('RELEASING' if _capturing(connection,current,job) else 'BLOCKED') if blocked else 'WORKING',
             retry_at=None if failures>=3 or isinstance(error,_AdmissionRequired) else rm.now()+timedelta(seconds=30),
             error_code='TEXT_ADMISSION_REQUIRED' if isinstance(error,_AdmissionRequired) else 'INPUT_OR_BUDGET_UNAVAILABLE',
@@ -370,10 +397,12 @@ def _advance(connection,current,job,limit):
     from app import console_read_models as rm
     generation=job['generation']
     if job['phase'] == 'QUEUED':
+        if not watch.before_begin(connection,current,job): return 1
         if any(head and head['capturing_generation'] for head in (
                 builds.contexts._head(connection,current),builds.frames._head(connection,current))):
             _save(connection,current,job,retry_at=rm.now()+timedelta(seconds=1));return 1
         point=builds.begin(connection,current,job['source_id'])
+        watch.bind(connection,current,job['source_id'],point['generation'])
         _save(connection,current,job,phase='BUILDING',generation=point['generation'],
             started_version=job['request_version'],retry_at=None,**_empty());return 1
     parent=builds._get(connection,current,generation)
@@ -385,9 +414,11 @@ def _advance(connection,current,job,limit):
         if parent['phase'] == 'AUTOSCALE_CURVE' and not job['texts_checked']:
             _save(connection,current,job,phase='TEXT_SCAN');return 1
         if parent['state'] == 'DONE':
-            document.result(connection,current,generation)
+            complete_document=document.result(connection,current,generation)
+            watch.finished(connection,current,job['source_id'],generation,available=complete_document['statistics']['available'])
             queued=job['request_version'] != job['started_version']
-            if job['last_generation'] and job['last_generation'] != generation:
+            if (job['last_generation'] and job['last_generation'] != generation
+                    and not watch.protects_last(connection,current,job['source_id'],job['last_generation'])):
                 retention.retire(connection,current,job['last_generation'],job['source_id'])
             _save(connection,current,job,last_generation=generation,generation=None,
                 phase='QUEUED' if queued else 'COMPLETE',state='WORKING' if queued else 'IDLE',retry_at=None,**_empty())

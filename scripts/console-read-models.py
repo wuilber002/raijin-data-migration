@@ -31,6 +31,7 @@ def main():
                                            'prepare-completion-geometry', 'prepare-completion-membership', 'prepare-completion-queue-links',
                                            'prepare-completion-events', 'build-source-completion','cancel-source-completion','source-completion-status',
                                            'retry-source-completion-retention',
+                                           'watch-source-completion','unwatch-source-completion',
                                            'enable-batch-results', 'disable-batch-results',
                                            'inspect-recovery-archive', 'normalize-recovery-archive', 'rebuild-recovery-archive',
                                            'compare-current-wave-report',
@@ -64,7 +65,8 @@ def main():
     archive_actions={'inspect-recovery-archive',*archive_work}
     failure_actions={'normalize-failure-evidence','rebuild-failure-evidence'}
     text_work = options.action == 'normalize-completion-text'
-    source_build = options.action in {'build-source-completion','cancel-source-completion','source-completion-status','retry-source-completion-retention'}
+    source_build = options.action in {'build-source-completion','cancel-source-completion','source-completion-status','retry-source-completion-retention',
+        'watch-source-completion','unwatch-source-completion'}
     if options.action=='retry-source-completion-retention':
         if not re.fullmatch(r'[0-9a-f]{32}',options.point_generation or ''):
             parser.error('Retention retry requires an exact --point-generation')
@@ -82,7 +84,7 @@ def main():
             parser.error('Completion text normalization accepts one exact batch, not a wider scope')
     elif options.batch_id is not None:
         parser.error('--batch-id is only accepted for explicit completion text normalization')
-    if options.max_text_bytes is not None and (not (text_work or options.action == 'build-source-completion')
+    if options.max_text_bytes is not None and (not (text_work or options.action in {'build-source-completion','watch-source-completion'})
             or not 1 <= options.max_text_bytes <= completion_texts.MAX_BYTES):
         parser.error('--max-text-bytes requires explicit text normalization/source completion work within the physical limit')
     report_work={'compare-current-wave-report'}
@@ -250,6 +252,9 @@ def main():
                 max_text_bytes=options.max_text_bytes if options.max_text_bytes is not None else completion_texts.DEFAULT_MAX_BYTES)
         elif options.action == 'cancel-source-completion':
             result=models.source_completion_driver.cancel(engine,options.source_id)
+        elif options.action in {'watch-source-completion','unwatch-source-completion'}:
+            result=models.source_completion_driver.watch.configure(engine,options.source_id,
+                enable=options.action == 'watch-source-completion',max_text_bytes=options.max_text_bytes)
         elif options.action == 'source-completion-status':
             with engine.connect() as connection:
                 result=models.source_completion_driver.status(connection,models.state(connection),options.source_id)

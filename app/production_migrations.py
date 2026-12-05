@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 78
+PRODUCTION_SCHEMA_VERSION = 79
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -89,6 +89,7 @@ MIGRATION_DESCRIPTIONS = {
     76: "Persist sealed final source completion documents without enabling public readers or automatic work",
     77: "Persist explicit source completion Root jobs and admitted sampled text preparation without public rollout",
     78: "Retire superseded private source points in paid Root pages without deleting canonical texts or operational data",
+    79: "Persist explicit source completion subscriptions and bounded relevant dependency invalidation without reader activation",
 }
 
 
@@ -1062,6 +1063,17 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (78, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[78], 'checksum': migration_checksum(78, MIGRATION_DESCRIPTIONS[78])})
             revision = 78
+        if revision < 79:
+            from app.console_source_completion_watch import metadata as completion_watch_metadata
+            from app.console_source_completion_retention import migrate_v1_checkpoints
+            from app.console_generation_cleanup import migrate_v30_checkpoints
+            completion_watch_metadata.create_all(connection)
+            migrate_v1_checkpoints(connection)
+            migrate_v30_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (79, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[79], 'checksum': migration_checksum(79, MIGRATION_DESCRIPTIONS[79])})
+            revision = 79
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

@@ -287,6 +287,9 @@ def lookup(connection, current, generation, kind, ids, *, _owned=False):
             # image, without proving that a foreign physical dependency did
             # not exist. Only source membership may discard that tombstone.
             raise rm.ProjectionUnavailable('Cohort parcial não comprova ausência dessa dependência.')
+        if job['state'] == 'CAPTURING' and not _owned:
+            from app import console_source_completion_watch
+            console_source_completion_watch.observe_lookup(connection,current,generation,kind,output,source=job['source_id'])
         frames._check(connection, current, max(1, len(ids)))
         return output
 

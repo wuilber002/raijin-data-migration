@@ -77,7 +77,7 @@ def test_allowlist_covers_derived_namespace_tables_but_never_domain_or_evidence(
             rm.wave_report_frames.metadata, completion_geometry.metadata, completion_frames.metadata, completion_contexts.metadata,
             completion_membership.metadata, completion_builds.metadata, completion_queue_links.metadata, source_series.metadata,
             source_curve.metadata, completion_events.metadata, completion_document.metadata, rm.source_completion_driver.metadata,
-            rm.source_completion_driver.retention.metadata)))-{
+            rm.source_completion_driver.retention.metadata,rm.source_completion_driver.watch.metadata)))-{
             'console_read_control','console_report_page_control','console_report_history_control'}
     assert set(cleanup.TABLES) == derived and len(cleanup.TABLES) == len(derived)
     assert next(iter(rm.cost_parents.comparisons.primary_key)).name == 'execution_id'

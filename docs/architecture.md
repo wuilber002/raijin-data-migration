@@ -201,8 +201,18 @@ IDs aplicados e captura um novo ponto; não repara um contexto antigo. Não há
 enrollment automático por GET/startup nem promoção de leitores. Em erros
 repetidos, uma unidade paga libera somente sua captura antes do bloqueio.
 Schema77/GC29 acrescenta jobs e recibos derivados, vazios por instalação.
-Ainda faltam enrollment/invalidação relevante, publicação/frescor HTTP, UX/textos,
-retenção por geração/artefato e os demais consumidores/ensaios de toda a ferramenta.
+A inscrição explícita por source agora pode acompanhar mudanças relevantes dos
+insumos aplicados. Enquanto o inventário não satisfaz o predicado exato de
+conclusão, aguarda sem reconstruir seu histórico; um ponto parcial manual não
+substitui seu último completo. As dependências estrangeiras realmente lidas,
+inclusive ausências, têm interesses reversos por ponto e proteção contra corrida
+de registro tardio. Configuração global/fanout excessivo usa rodadas paginadas
+coalescidas, sem reiniciar o cursor a cada alteração. Nenhum GET/startup inscreve
+sources. Schema79/GC31 é exclusivo da feature, sem ativar leitores públicos.
+Retenção individual inclui interesses derivados e protege também o último
+completo da inscrição. Ainda faltam publicação/frescor/comparação HTTP, UX/textos,
+clone de intenção no rebuild, séries ativas, retenção canônica e os demais
+consumidores/ensaios de toda a ferramenta. O plano não está concluído.
 
 ## Manutenção persistente e atualização segura (protocolo 1)
 

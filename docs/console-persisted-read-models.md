@@ -6078,3 +6078,122 @@ Complemento final dos guards atuais/compatibilidade CLI:20 aprovados,1 ignorado,
 68 desmarcados/9,20s, `.worktrees/test-env/source-retention-cli-current-guards.xml`.
 Etapa local de retenção concluída, não a entrega integral: inscrição/invalidação
 por source, publicação/comparação, HTTP/UX, séries ativas e F5 permanecem abertos.
+
+### Inscrição explícita e invalidação aplicada por source — schema79/GC31
+
+Somente em ambiente autorizado e depois da preparação da cobertura global,
+o administrador pode manter uma source inscrita no produtor privado. Exemplo
+ilustrativo, sem execução automática na VM:
+
+```sh
+PYTHONPATH=. python3 scripts/console-read-models.py watch-source-completion --source-id 1 --confirm
+PYTHONPATH=. python3 scripts/console-read-models.py source-completion-status --source-id 1
+PYTHONPATH=. python3 scripts/console-read-models.py unwatch-source-completion --source-id 1 --confirm
+```
+
+`watch` apenas persiste intenção e admissão máxima de textos (opcional
+`--max-text-bytes`, mesma semântica do pedido manual). Passa pela manutenção,
+Root lock e cobertura, sem selecionar inventário nem alterar flags. `unwatch`
+impede futuros pedidos automáticos; não cancela uma captura já admitida, não
+apaga o último completo nem desfaz pausas de negócio. Cancelamento explícito
+do job coloca a inscrição em bloqueio administrativo; um heartbeat não a retoma.
+Reinscrição após corrigir a causa é explícita. Não existe inscrição por GET,
+startup, criação de tabela ou leitura de status. O modo manual continua válido.
+Se o próprio job do driver já estiver BLOCKED, reinscrever não contorna seu
+bloqueio: após corrigir a causa, use também o pedido administrativo explícito
+`build-source-completion` com a admissão de texto apropriada. O checkpoint é
+preservado e só o Root o retoma; não se desbloqueia job por evento automático.
+
+O estado `WAITING` significa que os contadores correntes aplicados ainda não
+satisfazem o mesmo predicado da estatística final: status DISCOVERED, inventário
+corrente não vazio e todos verificados, ou todos transferidos/verificados com
+aceitação OCI de todos. Não usa somente validação do destino como atalho. Uma
+leitura pequena e limitada dos cells da source faz essa checagem. Enquanto
+incompleta, não repete o histórico a cada evento/heartbeat. Alterações relevantes
+a deixam `DIRTY`; ao completar, uma unidade paga enfileira o job. O estado é
+revalidado antes de começar um job automático já enfileirado. Pedidos manuais
+de parciais continuam privados e não substituem o último completo da inscrição.
+
+Durante `BUILDING`, alterações atualizam uma revisão desejada coalescida, sem
+enfileirar vários históricos. O começo do novo ponto vincula essa revisão num
+marcador por geração. Ao concluir, o job só marca `CURRENT` se o documento
+congelado está disponível e nenhuma revisão relevante posterior está pendente.
+`CURRENT` nesta etapa é estado privado, **não é promoção HTTP nem certificado
+público**. A versão global Root não é confundida com revisão local dos insumos.
+
+A invalidação acompanha a aplicação de inserts/updates/deletes no Root e usa
+somente inputs tipados da conclusão, owners antes/depois e referências canônicas
+das decisões. Heartbeats/aliases, eventos não relacionados e medições não
+positivas não invalidam. Novos objetos estrangeiros vinculados às waves e novos
+segmentos vinculados às filas também acordam o owner aplicado, antes de qualquer
+snapshot anterior poder conhecer esses IDs. Não interpreta originais atuais
+para adivinhar o que foi congelado.
+
+Lookup efetivo de dependência durante CAPTURING registra interesse reverso
+`(tenant,ponto,kind,id)`, inclusive quando o ID era ausente. Before-images
+capturadas incidentalmente não registram interesses de outras sources. No
+registro tardio compara o primeiro input congelado com o input aplicado atual:
+se mudou antes do registro, a inscrição fica suja mesmo sem interesse anterior.
+Lookup SEALED é somente leitura. Marcadores/dependências futuros não são
+reparados; envelope reverso desconhecido provoca invalidação paginada conservadora.
+
+Fanout por página tem limite compartilhado1000, não1000 por entidade. Overflow
+ou mudança de configuração global inicia uma rodada paginada sobre inscrições
+existentes, com ceiling/cursor estáveis e versão pendente coalescida. Novas
+alterações não zeram o cursor em curso; depois do EOF uma nova rodada começa se
+necessário. Status inclui pendência/incompatibilidade dessa rodada, para que o
+futuro publicador não certifique ponto antigo durante a propagação. As unidades
+compartilham orçamento/manutenção/fairness com driver e GC; falhas conhecidas têm
+backoff30s e quarentena após3 tentativas. Cursores e invalidações são atômicos.
+
+A migração79 instala3 tabelas vazias, sem enrollment, domínio, backfill ou flags.
+GC31 acrescenta esses derivados ao namespace. Retenção individual contrato2
+acrescenta dependências depois dos17 estágios anteriores, sem reinterpretar seus
+cursores, e protege também o último completo inscrito. Essa referência só é
+aposentada quando substituída por outro completo; uma saída manual parcial não
+a torna elegível a GC. Textos canônicos continuam com sua política separada.
+Só contratos conhecidos são traduzidos; versões futuras não são alteradas.
+Não houve autorização de VM/main nem resolução do conflito futuro de schema20
+com o hotfix AWS separado.
+
+Evidências iniciais e não sobrepostas de escopo: contrato nativo44 aprovados/
+14,62s (`source-watch-native-first.xml`), nova migração/guards10 aprovados/
+44,60s (`source-watch-new-migration-diagnostic.xml`) e Root inicial9 aprovados/
+37 desmarcados/453,37s (`source-watch-root-first.xml`), em
+`.worktrees/test-env/`. São anteriores aos últimos guards e à proteção adicional
+de parciais manuais; não somar suítes sobrepostas. Rodadas finais estão em
+execução. A primeira rodada SQLite teve26 aprovados/1 falha/17 skips por fixture
+com coluna de manutenção inexistente; corrigida sem relaxar a barreira. Outra
+asserção SQL não reconhecia singleton por PK tenant (4 aprovados/2 falhas no
+diagnóstico), corrigida mantendo proibição de histórico/catálogo sem limites.
+
+Permanecem abertos publicação assinada/comparação/frescor HTTP e UX, tokens de
+texto com TTL/pins, clone de inscrição ao reconstruir geração, séries ativas
+24–360, consumidores restantes e F5. Esta etapa não torna a atualização pronta.
+Resumo periódico188.614s: aproximadamente82%,16–28 horas técnicas mais
+homologação; próximo194.014s. CSV/PAR consumidor permanece não iniciado.
+
+Complementos terminais: contrato/retenção108 aprovados/3 skips/42,35s
+(`source-watch-final-shared-fanout-protection.xml`), guards/CLI154 aprovados/
+3 skips/47,25s (`source-watch-final-guards-cli-retention.xml`), Root6 aprovados/
+351,40s (`source-watch-root-final.xml`) e contextos existentes40 aprovados/
+174,49s (`source-watch-existing-context-regression.xml`). Não somar sobreposições.
+
+Resultado indisponível estável, como source verificada sem waves, agora espera
+mudança relevante em vez de reconstruir indefinidamente o mesmo histórico.
+Alteração posterior à captura continua pendente e não é perdida. Complementos
+mais recentes: contrato67 aprovados/1 skip/16,75s
+(`source-watch-unavailable-contract-final.xml`); Root real sem busy loop e com
+parcial manual4 aprovados/4 desmarcados/259,14s
+(`source-watch-unavailable-no-spin-root.xml`). Cancelar mesmo antes de criar o
+job bloqueia a inscrição pendente; complemento8 aprovados/58 desmarcados/3,56s
+(`source-watch-last-cancel-guards.xml`). Skips são recortes específicos de backend.
+
+Migração/GC inicial:157 aprovados/17 falhas/2 skips/2 desmarcados/503,14s
+(`source-watch-schema79-gc31-first.xml`), por fixtures/asserções anteriores às
+novas tabelas e ao novo deslocamento do tail. Corrigidas sem alterar checksums
+históricos ou relaxar o guard de futuro. Regressão integral nova está ativa
+(`source-watch-schema79-gc31-full.xml`) e carregou uma expectativa antiga do
+allowlist de teste; esse caso foi corrigido e passou isoladamente1/2,50s
+(`source-watch-gc-allowlist-final.xml`). Não apresentar esse recorte como verde
+integral da execução ainda em andamento. Artefatos em `.worktrees/test-env/`.
