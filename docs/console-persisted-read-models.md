@@ -6670,3 +6670,69 @@ somente bins selados, traz metadata estável e cursor físico mesmo em bins sem
 ponto. Dados originais/ledger/produtor não são fallback. A referência ainda não
 é MATCH: faltam confronto integral pai/textos e fence operacional independente,
 além dos consumidores/gates restantes do plano.
+
+### Confronto independente do pai, série, curva e textos completos
+
+`console_source_reference_report` recompõe os campos do relatório de conclusão
+usando somente metadata e folds do journal original. Não usa `compose` do
+produtor, seus contadores/packets, configurações atuais ou um relatório nativo
+como oráculo em runtime. Preserva o gate estrito de conclusão, distinção entre
+source incompleta e sem waves, estimate congelado, basis JSON completo, link
+inteiro na estatística versus float na série, truncamentos nativos, cobertura
+OCI/auditoria, diferenças do destino, overhead, idle, autoscale e telemetria.
+
+Depois do idle, `REPORT_METADATA/SERIES/CURVE/TEXT` executam no Root admitido. O
+checkpoint pequeno contém resultados e cursores, nunca o documento crescente.
+O candidato é o pai publicado assinado, com admissão de bytes **antes** da
+leitura e verificação do hash exato registrado no pedido; mudar o candidato
+não autoriza comparar com a nova versão silenciosamente. Assinatura é apenas
+identidade/integridade: totais diferentes continuam sendo divergências.
+
+O confronto de metadados remove **somente** a curva de ambos os lados; as fases
+seguintes comparam a membership, todos os valores e textos dessa curva.
+Os demais campos e chaves extras são comparados canonicamente. A série
+é comparada em páginas físicas limitadas de bins, inclusive bins sem ponto;
+metadata, valores de todos os pontos e EOF/tamanho final precisam coincidir.
+Não aceita apenas amostras/prefixos. Progresso e resultado confirmam no mesmo
+savepoint; a retomada não pula uma página. A limpeza valida o protocolo interno
+antes de excluir e preserva versões futuras/incompatíveis.
+
+A curva é percorrida uma posição por unidade e vinculada aos IDs originais de
+batch/source/wave, não só ao número do ponto. Membership/tamanho diferentes,
+inclusive ponto extra no candidato, não recebem cobertura textual completa.
+Cada referência canônica precisa continuar apontando para seu documento
+imutável exato; nenhuma busca no domínio vivo ou versão mais recente a substitui.
+
+`console_source_reference_text_encoding` emite a codificação canônica original
+em unidades de até512 caracteres Unicode/6144 ASCII. O progresso contém apenas
+posição/modo/bytes, nunca a string acumulada. Preserva NULL/vazio, escapes,
+combinações Unicode e a cauda inteira. Cada unidade compara no máximo duas
+partes canônicas de8192 caracteres, verifica hashes de parte e mantém a cadeia
+durável até comprimento, quantidade e checksum final do descriptor. Falha de
+fragmento/checkpoint reverte a unidade, não inventa texto vazio ou sucesso.
+
+A admissão inclui corpo candidato e os limites de entrada dos journals/partes
+usados pela unidade. Isso não equivale a uma medição exata do heap Python.
+Nenhum hashlib não serializável é persistido, e não se usa a assinatura do
+produtor como substituto de comparar todos os bytes do texto original.
+
+`captured_report_comparison` é privado, expõe separadamente igualdade/cobertura
+de cada família e mantém `matches=False` e `original_fence_complete=False`.
+Mesmo igualdade integral dos valores NÃO promove a família, habilita rotas ou
+conclui o plano. Fence operacional independente, gate do gráfico genérico/ativo,
+compatibilização de migrações e consumidores/gates restantes seguem obrigatórios.
+
+Validação da revisão integrada:201 aprovados,2 skips/1020,46s em
+`.worktrees/test-env/source-reference-full-value-root-final.xml`. O XML terminal
+confirma zero falhas/erros. Inclui captura, codec, curvas/séries e Root real em
+SQLite/PostgreSQL, comparação do DTO integral ao nativo, textos/cauda/NULL,
+rollback/retomada, fragmento ausente, assinatura com valores incorretos,
+membership extra e preservação de artefatos futuros. Os skips são somente
+EXPLAIN PostgreSQL na variante SQLite; ambos os testes PostgreSQL passaram.
+As rodadas anteriores sobrepostas não devem ser somadas a esse total.
+
+O experimento isolado `test_console_raw_fence_mvcc_probe.py` teve4 aprovados
+no PostgreSQL local, mas testa somente UPSERT/enrollment concorrente em uma
+tabela descartável: não instala fence, trigger, schema da aplicação ou leitor.
+Protocolo raw completo e seus impactos ainda precisam ser implementados e
+validados. Nenhum processo dessas duas baterias continua ativo.

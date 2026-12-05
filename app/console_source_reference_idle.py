@@ -110,8 +110,8 @@ def start(connection, current, job):
     body = dict(protocol=VERSION, cursor_at=None, cursor_id=0, max_started_at=None, first_available_at=None,
         prefix_done=empty, reasons_done=empty, sealed=empty, totals=dict.fromkeys(CATEGORIES, 0))
     _write(reference, connection, current, job, CONTROL, job['source_id'], body, create=True)
-    reference._save(connection, current, job, phase='DONE' if empty else 'IDLE_QUEUES',
-        state='INPUTS_CAPTURED' if empty else 'WORKING', cursor_id=0, kind_index=0, text_field=0, text_offset=0)
+    if empty: reference.reference_report.start(connection,current,job)
+    else: reference._save(connection,current,job,phase='IDLE_QUEUES',cursor_id=0,kind_index=0,text_field=0,text_offset=0)
 
 
 def _queues(reference, connection, current, job, limit):
@@ -285,8 +285,8 @@ def _gaps(reference, connection, current, job, limit):
     done = len(records) < limit
     state['sealed'] = done
     _write(reference, connection, current, job, CONTROL, job['source_id'], state)
-    reference._save(connection, current, job, phase='DONE' if done else 'IDLE_GAPS',
-        state='INPUTS_CAPTURED' if done else 'WORKING', cursor_id=0 if done else records[-1]['entity_id'])
+    if done: reference.reference_report.start(connection,current,job)
+    else: reference._save(connection,current,job,phase='IDLE_GAPS',cursor_id=records[-1]['entity_id'])
     return max(1, len(records))
 
 

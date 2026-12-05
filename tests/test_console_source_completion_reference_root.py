@@ -59,6 +59,8 @@ def test_real_root_resumes_bounded_original_capture_preserves_flags_and_holds_du
             original.c.source_id==1,original.c.is_current_revision.is_(True))).one()
         assert job['summary']['current_objects']==count and job['summary']['current_bytes']==size
         geometry = reference.captured_windows(connection, current, job)
+        original_statistics = reference.reference_report.statistics(connection,current,job)
+        comparison = reference.captured_report_comparison(connection,current,job)
         classified_idle = reference.captured_idle(connection, current, job)
         batch_metrics = reference.captured_batches(connection, current, job)
         curve_points, after = [], -1
@@ -102,6 +104,14 @@ def test_real_root_resumes_bounded_original_capture_preserves_flags_and_holds_du
     assert {name: batch_metrics[name] for name in ('samples', 'peak_workers', 'average_workers')} == {
         name: native['autoscaling'][name] for name in ('samples', 'peak_workers', 'average_workers')}
     assert curve_points == [dict(item, at=reference.reference_windows._time(item['at'])) for item in native['autoscaling']['curve']]
+    original_statistics['autoscaling']['curve'] = curve_points
+    assert reference._json(original_statistics) == reference._json(native)
+    assert comparison['metadata_equal'] and comparison['series_equal'], comparison
+    assert comparison['compared_series_points'] == len(series_points)
+    assert comparison['curve_comparison_complete'] and comparison['full_text_comparison_complete']
+    assert comparison['curve_equal'] and comparison['full_text_equal']
+    assert comparison['compared_curve_points']==comparison['compared_full_texts']==len(curve_points)
+    assert not comparison['matches'] and not comparison['original_fence_complete']
     for field in ('started_at','completed_at'):
         if field in native_series:native_series[field]=reference.reference_windows._time(native_series[field])
     native_series['points']=[dict(item,at=reference.reference_windows._time(item['at'])) for item in native_series['points']]

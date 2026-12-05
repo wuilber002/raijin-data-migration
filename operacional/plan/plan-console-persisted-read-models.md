@@ -5485,3 +5485,132 @@ Evidências terminais, sem somar coletas sobrepostas:
   não confundir startup desse container com intervenção em VM.
 - Confronto integral pai/textos, fence operacional e demais consumidores/gates
   seguem pendentes. Nenhuma mudança em main/VM/cloud ou início da automação.
+
+### Continuação F4 — metadados completos e confronto da série do pai
+
+- Composição independente dos campos escalares/metadata do relatório nativo a
+  partir do journal: gate de conclusão, basis inteiro, limites/estimate
+  congelados, datas, closure, overhead, idle, autoscale e telemetria. Sem usar
+  serializer/accumulator do produtor ou domínio vivo como resultado esperado.
+- `REPORT_METADATA/REPORT_SERIES` pagos depois do idle; candidato assinado
+  admitido por bytes antes do corpo e fixado pelo hash do pedido. Metadados
+  confrontados integralmente **exceto curva**, que continua explicitamente
+  pendente. Série inteira em páginas limitadas, incluindo tail/EOF e bins vazios.
+- Resultados/cursores atômicos, retomada e limpeza tipada no journal existente;
+  sem novo DDL/GC/rotas. Resultado privado não é MATCH e não libera leitores.
+- Primeiro SQLite:16 aprovados/15,73s nos contratos de captura; depois22
+  aprovados/28,04s no comparator (`source-reference-report-sqlite-corrected.xml`).
+  O ensaio anterior teve5 falhas do fixture, que passava datetime ao codec
+  `default=str` da publicação em vez de ISO já serializado como o produtor;
+  corrigido o fixture, sem relaxar o confronto. Não somar coletas sobrepostas.
+- Root real SQLite/PostgreSQL:2 aprovados/182,28s em
+  `.worktrees/test-env/source-reference-parent-root-first.xml`. Compara todos
+  os campos ao relatório nativo (incluindo curva original reconstruída no
+  teste) e série inteira, mantendo orçamento, manutenção e flags fechadas.
+- Regressão ampliada da revisão intermediária (ainda sem curva/textos runtime)
+  concluída:331 aprovados,6 skips/1108,61s no handle29578 terminal,
+  `.worktrees/test-env/source-reference-report-regression.xml`. Inclui os demais folds e casos
+  novos de gate indisponível, assinatura válida com valores incorretos, tail,
+  retomada e preservação de protocolo futuro.
+- Ainda faltam confronto runtime de curva/textos completos, fence operacional
+  independente e os demais itens do plano, incluindo compatibilização do
+  histórico de migrações com a main antes de qualquer promoção futura.
+
+### Continuação F4 — confronto runtime da curva e textos canônicos inteiros
+
+- `REPORT_CURVE/TEXT` acrescentados após a série: pontos originais por ordinal,
+  igualdade de todos os escalares e vínculo com batch/source/wave do descriptor
+  imutável. EOF/membership com ponto extra ou ausente não certifica cobertura.
+- Encoder independente resumível de JSON original, até512 caracteres Unicode
+  e6144 ASCII por unidade; estado pequeno, sem concatenar strings em runtime.
+  Comparação lê até duas partes canônicas, verifica hashes e cadeia até o EOF
+  e totais/checksum do descriptor, distinguindo NULL de vazio e toda a cauda.
+- Admissão de bytes passa a incluir candidato mais os limites dos journals e
+  partes usados pela fase. Sem incremento de schema/GC ou alteração de leitores.
+- Resultados das etapas intermediárias são sobrepostos, não somar: encoder
+  28 aprovados/0,39s (`source-reference-text-encoding-first.xml`); relatório
+  SQLite35 aprovados/34,45s (`source-reference-full-parent-sqlite.xml`);
+  primeiros5 casos de texto24,71s (`source-reference-full-text-sqlite.xml`).
+- Guards/rollback/fragmento ausente e membership atualizados:8 aprovados/34,52s,
+  `source-reference-full-text-current-sqlite.xml`. Root/SQLite com confronto
+  textual integrado:1 aprovado,1 desmarcado/34,43s,
+  `source-reference-full-parent-root-sqlite.xml`. Guards de reserva/identidade
+  foram reforçados depois; validação final ainda necessária.
+- Suite SQLite final concluída:70 aprovados/73,05s no handle79749 terminal,
+  `.worktrees/test-env/source-reference-full-value-current-sqlite.xml`, com
+  zero falhas/erros. Não somar os testes intermediários sobrepostos.
+  Depois do terminal de29578, bateria final da revisão corrente de
+  relatório/encoder/captura/série/Root concluída nos dois bancos:201 aprovados,
+  2 skips/1020,46s, handle40887 terminal, em
+  `.worktrees/test-env/source-reference-full-value-root-final.xml`.
+  XML conferido: zero falhas/erros; skips somente dos dois EXPLAIN PostgreSQL
+  na variante SQLite, ambos executados/aprovados em PostgreSQL. Root real passou
+  em SQLite e PostgreSQL com todos os campos, séries e textos comparados ao
+  nativo, manutenção/retomada e orçamento preservados. Nenhum teste dessa
+  bateria segue em execução. Não somar as coletas intermediárias sobrepostas.
+- `matches=False` e `original_fence_complete=False` permanecem explícitos,
+  inclusive quando todos os valores coincidem. Fence independente operacional,
+  demais consumidores, migrações e gates F0–F5 continuam pendentes; CSV/PAR não
+  foi iniciado. Somente desenvolvimento local na branch dedicada.
+
+### Auditoria do fence operacional — ainda sem autorização de MATCH
+
+- Inspeção atual: a captura genérica usa predicados de cohort constantes no
+  corpo do trigger (`console_read_scope.capture_predicate`), não uma consulta
+  de membership por linha. O inbox tem identidade estável, mas isso não prova
+  por si só a invalidação raw das dependências estrangeiras ainda pendentes.
+- Candidato de horizonte finito após enrollment exige prova adicional, não
+  foi implementado como gate. A documentação PostgreSQL16 confirma o lock
+  exclusivo de VXID durante a transação; VXID pode ter `database=NULL`.
+  [Contrato pg_locks](https://www.postgresql.org/docs/16/view-pg-locks.html).
+  Consulta somente no banco local de testes confirmou VXIDs com databaseNULL
+  e `fastpath=true`; filtrar apenas pela coluna database descartaria esses
+  VXIDs. A coleta fast-path não é um snapshot global atômico,
+  logo qualquer protocolo precisa justificar a cobertura dos antigos ainda
+  vivos, não presumir atomicidade de toda a view.
+- Prepared transactions precisam de tratamento próprio: a documentação
+  registra locks com PIDNULL que sobrevivem ao PREPARE. Desaparecer o VXID
+  sozinho não deve ser aceito como prova de término/commit de todos os efeitos.
+- Sem decisão fechada sobre esse candidato. Também provar pending raw local,
+  commits tardios/IDs baixos, ausências e novas dependências estrangeiras, sem
+  depender de inbox global vazio ou impedir progresso com tráfego não relacionado.
+  Igualdade integral dos valores continua insuficiente para habilitar leitores.
+
+#### Próximo experimento local de fence (não implementado/aprovado)
+
+- Avaliar epochs raw por source/configuração e uma linha por chave estrangeira
+  observável com lista **limitada** de sources interessadas, inclusive chaves
+  ausentes. Mutação e enrollment disputariam a mesma PK por UPSERT, sem
+  consultar membership opcional e depois presumir que o snapshot estava atual.
+  A notificação usaria a lista retornada pelo próprio UPSERT, não outro SELECT.
+- Base documentada: READ COMMITTED pode atualizar a versão conflitante ainda
+  invisível ao snapshot da instrução; em REPEATABLE READ conflitos de atualização
+  podem exigir retry integral. Isso é somente fundamento para ensaio, não prova
+  desse protocolo. [Isolamento PostgreSQL16](https://www.postgresql.org/docs/16/transaction-iso.html).
+- Verificar primeiro, em schemas isolados, RC e RR anteriores ao enrollment,
+  linha ausente/criada depois, conflito com retorno da lista nova, commit/rollback
+  e mutação posterior na mesma transação. Um SELECT condicional que retorna
+  ausência não pode permitir perder uma inscrição recente em RR.
+- Depois provar enrollment de toda a closure do ponto, pending raw anterior,
+  descoberta de dependência nova, fonte reatribuída/ausência/ID baixo e settings,
+  sem esvaziamento global. Captura da referência precisa nascer depois desse
+  preparo; qualquer mudança relevante posterior deve invalidar seu epoch.
+- Fanout precisa de admissão explícita: eventual limite deve recusar novas
+  inscrições acima da capacidade, nunca truncar notificações existentes. Ainda
+  não há valor escolhido nem alteração do comportamento dos writers.
+- Medir contenção/WAL/storage da metadata por chave e epochs por source,
+  considerar coalescer a rotação no mesmo xid se isso for comprovadamente seguro,
+  e comprovar progresso com tráfego não relacionado. Só depois propor/instalar
+  um contrato físico novo, reconciliando as migrações privadas com a main.
+
+Ensaio da primitiva concluído, **não do protocolo/fence**:
+`tests/test_console_raw_fence_mvcc_probe.py`,4 aprovados/3,65s no PostgreSQL
+local, XML `.worktrees/test-env/raw-fence-mvcc-probe.xml` conferido, handle54236
+terminal. Os dois casos RC comprovam bloqueio real da instrução começada antes
+do commit de enrollment e retorno da lista nova pelo próprio UPSERT, com chave
+preexistente ou criada depois. Os dois RR iniciam snapshot antes do enrollment,
+inclusive ausência; o UPSERT aborta com40001 em vez de retornar lista vazia.
+Usa tabela descartável de schemaUUID validado na fixture, sem triggers ou
+alterações nas tabelas operacionais. Ainda faltam protocolo completo, rollback,
+fanout/admissão, pending/closure, coalescing e performance. O candidato agora
+tem evidência local para o próximo experimento, não autorização de MATCH.

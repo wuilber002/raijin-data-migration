@@ -5,9 +5,9 @@ original page/fragment and its cursor atomically. The independent object fold
 keeps exact source counters and per-wave original MIN/MAX values, including
 foreign objects. No original inventory is copied wholesale into the journal.
 
-INPUTS_CAPTURED is deliberately NOT MATCH: local operational change fencing,
-remaining independent folds and full parent/text comparison must finish before
-this reference can authorize a reader. This module never writes a route flag.
+INPUTS_CAPTURED is deliberately NOT MATCH: the raw operational change fence
+and remaining rollout gates must finish before full-value equality can
+authorize a reader. This module never writes a route flag.
 """
 from datetime import timedelta
 import hashlib
@@ -27,6 +27,7 @@ from app import console_source_reference_idle as reference_idle
 from app import console_source_reference_batches as reference_batches
 from app import console_source_reference_curve as reference_curve
 from app import console_source_reference_series as reference_series
+from app import console_source_reference_report as reference_report
 from app.console_completion_windows import _time
 
 VERSION = 1
@@ -37,7 +38,7 @@ KINDS = ('waves', 'objects', 'transfer_queue_items', 'transfer_lane_segments',
     'transfer_dispatch_batches', 'transfer_lane_measurements', 'events')
 PHASES = ('METADATA', 'FRONTIERS', 'PAGES', 'FOREIGN_QUEUES', 'FOREIGN_OBJECTS',
     'FOREIGN_WAVES', *reference_windows.PHASES, 'TEXTS', *reference_batches.PHASES, *reference_curve.PHASES,
-    *reference_series.PHASES, *reference_idle.PHASES, 'DONE', 'CLEAR')
+    *reference_series.PHASES, *reference_idle.PHASES, *reference_report.PHASES, 'DONE', 'CLEAR')
 STATES = {'WORKING', 'INPUTS_CAPTURED', 'STALE', 'BLOCKED', 'CANCELLED'}
 COUNTERS = ('current_objects', 'current_bytes', 'verified_objects', 'accepted_objects',
     'transferred_objects', 'waves', 'items_with_retry', 'lane_segments', 'empty_lane_segments',
@@ -363,6 +364,11 @@ def captured_series_page(connection, current, job, *, resolution=180, after=-1, 
     return reference_series.page(connection,current,job,resolution=resolution,after=after,limit=limit)
 
 
+def captured_report_comparison(connection, current, job):
+    """Full-value comparison is still NOT MATCH without the raw change fence."""
+    return reference_report.captured(connection,current,job)
+
+
 def _page_stored(connection, current, job, kind, limit):
     selected = list(connection.execute(select(rows.c.entity_id).where(
         *_request_key(rows, current, job['request_id']), rows.c.entity_type == kind,
@@ -479,7 +485,7 @@ def _clear(connection, current, job, limit):
         raise ValueError('Future/foreign reference artifact preserved')
     if table is rows:
         known = {*KINDS, 'wave-objects', *reference_windows.ARTIFACTS, *reference_idle.ARTIFACTS,
-            *reference_batches.ARTIFACTS, *reference_curve.ARTIFACTS,
+            *reference_batches.ARTIFACTS, *reference_curve.ARTIFACTS, *reference_report.ARTIFACTS,
             *('text/'+field for field in originals.TEXT_FIELDS)}
         if any((row['entity_type'] not in known and not reference_series.recognizes(row['entity_type'])) or not originals._integer(row['entity_id'], minimum=1)
                 or (not originals._integer(row['part_id'], maximum=2**31-1) if row['entity_type'].startswith('text/')
@@ -505,6 +511,10 @@ def _clear(connection, current, job, limit):
             identities = [row['entity_id'] for row in selected if row['entity_type'] == kind]
             for body in _stored(connection, current, previous, kind, identities).values():
                 reference_curve.validate_artifact(kind, body)
+        for kind in reference_report.ARTIFACTS:
+            identities = [row['entity_id'] for row in selected if row['entity_type'] == kind]
+            for identity,body in _stored(connection, current, previous, kind, identities).items():
+                reference_report.validate_artifact(kind,body,identity=identity,source=job['source_id'])
         for kind in {row['entity_type'] for row in selected if reference_series.recognizes(row['entity_type'])}:
             identities = [row['entity_id'] for row in selected if row['entity_type'] == kind]
             for identity,body in _stored(connection,current,previous,kind,identities).items():
@@ -551,6 +561,8 @@ def _advance(connection, current, job, limit):
         return reference_curve.advance(connection, current, job, limit)
     if job['phase'] in reference_series.PHASES:
         return reference_series.advance(connection,current,job,limit)
+    if job['phase'] in reference_report.PHASES:
+        return reference_report.advance(connection,current,job,limit)
     if job['phase'] == 'TEXTS': return _texts(connection, current, job)
     raise ValueError('Invalid original reference continuation')
 
