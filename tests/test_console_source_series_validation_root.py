@@ -2,7 +2,7 @@
 import pytest
 from sqlalchemy import select
 
-from app import console_read_models as rm,console_source_series_driver as driver
+from app import console_read_models as rm,console_source_series_driver as driver,console_source_series_publication as publication
 from app import console_source_series_validation as comparison,console_generation_rebuild as rebuild
 from app import console_generation_cutover as cutover,console_generation_cleanup as cleanup
 from test_console_completion_geometry import report_model,cost_model,pricing_postgres,prepared_geometry,root
@@ -61,3 +61,6 @@ def test_real_root_validates_partial_paused_matrix_and_switches_only_after_atomi
         for resolution,row in after.items():
             assert row.payload_json==before[resolution].payload_json
             assert row.sampled_at==before[resolution].sampled_at and row.generation!=before[resolution].generation
+            body,signed=publication.read_parent(connection,current,1,resolution)
+            assert body['source_id']==1 and signed['signature_protocol']==publication.VERSION
+            assert signed['published_version']<=current['version'] and signed['signature']!=before[resolution].signature

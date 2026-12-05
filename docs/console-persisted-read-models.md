@@ -1,4 +1,4 @@
-# Console: leituras persistidas (schema 49)
+# Console: leituras persistidas
 
 Estado em 03/12/2026: **fundação, executivo e famílias de navegação/atividade/relatório/alertas/custo de wave opt-in implementadas; plano integral
 ainda em andamento**. O operador confirmou aplicação à ferramenta inteira, não
@@ -7717,3 +7717,58 @@ aguarda o fence sem pendências. O código da guarda não foi relaxado. A consul
 de serviço também foi simplificada após EXPLAIN real escolher o índice parcial,
 em vez de forçar planner ou aceitar pós-filtro arbitrário por status. Handles
 terminais e checks locais válidos; tempos concorrentes não são baseline F5.
+
+### Pais assinados de throughput (feature, schema90/GC41)
+
+O produtor contínuo e o reconstrutor histórico assinam o pai existente por
+source/resolução, sem duplicar seu corpo. A assinatura inclui namespace,
+geração Root, ponto congelado, revisão de entrada, datas, checksum do corpo,
+versão publicada e época da chave. Somente a transação Root admitida pode
+produzi-la. Na reconstrução, a assinatura usa o contexto candidato; publicação,
+avanço da versão candidata e checkpoint permanecem na mesma unidade atômica.
+
+O leitor interno faz uma busca exata pela PK e limita o texto no SQL antes de
+validar MAC, checksum e formato. Não acessa insumos/histórico nem precisa de
+token escritor. Chave rotacionada, assinatura ausente/incompleta/futura,
+identidade adulterada ou versão à frente do Root são indisponibilidade, não
+motivo para recalcular/reparar na leitura. O produtor preserva pais de protocolo
+ou versão de assinatura futuros, em vez de sobrescrevê-los.
+
+Migração90: quatro campos anuláveis na tabela existente, sem backfill,
+assinatura retroativa, inscrições ou alteração das flags. Os triggers derivados
+v2 passam a invalidar também mudanças de data e metadados de assinatura; a
+troca da época exige reset paginado das provas anteriores. Somente os triggers
+v1 conhecidos são aposentados. Tracking de protocolo desconhecido é preservado
+e não recebe uma alegação de compatibilidade. Histórico1–89 não é reescrito.
+
+**Ainda não é o leitor público:** o endpoint legado de throughput permanece
+inalterado. Assinatura não prova igualdade nativa. Faltam a referência original
+independente do mesmo ponto, o contrato de frescor e a integração HTTP/UX antes
+da inscrição/promoção dessa família; demais pendências integrais e gate F5
+continuam válidos. Não há autorização implícita de update da VM.
+
+Evidências locais finais, preservadas em `.worktrees/test-env/`:
+
+- `prm-series-signed-parents-migrations.xml`:44 aprovados/225,63s,
+  SQLite/PG, leitura assinada e migrações86/89/90, inclusive tabela legada
+  realmente sem os novos campos e tracking de protocolo futuro.
+- `prm-series-signed-generation-validation-fixed.xml`:58 aprovados/2 skips/
+  561,14s, SQLite/PG, matrizes históricas e validador scoped integrais.
+- `prm-series-signed-driver-guards.xml`:35 aprovados/1 skip/531,68s,
+  SQLite/PG, produtor contínuo, invalidação de prova por metadado assinado e
+  manifesto. Skips dos dois grupos são locks/planos PG na variante SQLite;
+  as variantes PostgreSQL passaram.
+- `prm-series-signed-parents-real-root.xml`:4 aprovados/456,70s,
+  SQLite/PG,337 resoluções, reconstrução pausada, rollback da troca e promoção
+  seguinte com assinatura verificada por resolução.
+- `prm-series-signed-future-parents.xml`:4 aprovados/27,39s, SQLite/PG;
+  protocolo ou assinatura futura não são sobrescritos.
+- `prm-series-signed-candidate-version-rollback.xml`:2 aprovados/13,44s,
+  SQLite/PG; deadline reverte também a nova versão de publicação candidata.
+- `prm-series-signed-native-shape-fixed.xml`:6 aprovados/3,27s,
+  36 desmarcados; formato mantém a referência matemática nativa para dados
+  vazios, intervalos degenerados/adjacentes, medições e bytes grandes.
+
+Grupos sobrepostos não são somados; tempos concorrentes não são baseline F5.
+A primeira execução de integração rejeitou corretamente o contexto ativo no
+bind candidato: corrigido o contexto, sem relaxar a barreira de namespace.

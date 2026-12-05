@@ -6675,3 +6675,55 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   administrativos, envelope/frescor/prova nativa independente/HTTP/UX,
   consumidores/artefatos grandes, main20/21, escala e aceite F5. O gate histórico
   não equivale a promoção do leitor público. CSV continua depois do aceite.
+
+### Continuação F4 — publicação assinada privada de throughput
+
+- Referência de progresso237584s: estimativa informal de implementação mantida
+  em~88%, sem medição objetiva e sem confundir com aceite. Restante estimado
+  em14–26h técnicas, baixa confiança, mais homologação/UX. Não pronto para
+  atualizar. Próximo resumo periódico de1h30 na referência242984s.
+- Iniciada assinatura do pai existente por source/resolução/ponto, sem duplicar
+  o corpo nem registrar leitor/promover flags. Assinatura não é aprovação nativa
+  independente. Contrato HTTP/UX e gates de frescor/referência continuam abertos.
+- Implementado envelope assinado no próprio pai, com identidade, ponto,
+  revisão, datas, checksum, versão de publicação e época da chave vinculados.
+  Produtor contínuo e reconstrução histórica usam a mesma função admitida;
+  contexto candidato explícito e avanço da sua versão na mesma unidade atômica.
+  A primeira integração detectou uso do contexto ativo no bind candidato; foi
+  corrigido o contexto, sem relaxar a validação de namespace.
+- Leitor interno faz busca exata e substr limitado no SQL; não busca histórico,
+  não materializa nem repara chave. MAC, checksum e formato são independentes
+  de mera confiança no corpo. Rejeita assinatura ausente/parcial/futura,
+  rotação de chave, identidade adulterada, período vazio inventado, JSON
+  duplicado/não finito e versão à frente do Root. Produtor preserva assinatura
+  futura em vez de sobrescrevê-la.
+- Schema90/GC41: quatro campos anuláveis, sem cópia de corpo ou backfill;
+  triggers derivados v2 invalidam também datas e metadados de assinatura.
+  Instalação aposenta somente v1 conhecido e exige época/reset finito novo;
+  tracking futuro é preservado e recusa compatibilidade. Revisões1–89 não
+  foram reescritas; flags, inscrições e captura nativa não são ativadas.
+- Evidências já encerradas nesta rodada:44 aprovados/225,63s,
+  prm-series-signed-parents-migrations.xml, SQLite/PG, pais assinados e
+  migrações86/89/90 inclusive tabela realmente sem os novos campos e tracking
+  futuro;4 aprovados/27,39s, prm-series-signed-future-parents.xml, preservação
+  de protocolo/assinatura futuros;2 aprovados/13,44s,
+  prm-series-signed-candidate-version-rollback.xml, deadline reverte também a
+  versão candidata. Grupos sobrepostos não são somados; estes números não são
+  baseline de performance nem F5.
+- Integração Root real encerrada:4 aprovados/456,70s,
+  prm-series-signed-parents-real-root.xml, SQLite/PG,337 resoluções no fluxo
+  contínuo, reconstrução parcial pausada, falha que reverte cutover e promoção
+  seguinte com verificação de assinatura por resolução.6 aprovados/3,27s,
+  36 desmarcados, prm-series-signed-native-shape-fixed.xml: formato preserva
+  aritmética nativa vazia, degenerada, adjacente, medições e bytes grandes.
+  Essa comparação matemática de teste não é o fence nativo operacional.
+- Regressões ampliadas encerradas:58 aprovados/2 skips/561,14s,
+  prm-series-signed-generation-validation-fixed.xml, produtor histórico e
+  validador scoped integrais, SQLite/PG;35 aprovados/1 skip/531,68s,
+  prm-series-signed-driver-guards.xml, produtor contínuo, invalidação após
+  alteração de metadado da assinatura e manifesto/schema. Skips são somente
+  locks/planos PostgreSQL na variante SQLite; as variantes PG passaram.
+  XMLs finais preservados em .worktrees/test-env, sintaxe e diff conferidos;
+  todos os handles finais terminais. A referência nativa operacional, frescor,
+  HTTP/UX e demais requisitos do plano continuam pendentes. Apenas branch
+  feature; main/VM e automação CSV não foram alteradas nesta etapa.

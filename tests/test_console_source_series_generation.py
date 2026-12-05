@@ -21,6 +21,9 @@ def model(replay_model):
     with root(replay_model) as (connection,current):
         comparison.metadata.create_all(connection)
         rm.generation_rebuild.metadata.create_all(connection)
+        from app import console_source_completion_publication as publication
+        publication.signing.metadata.create_all(connection)
+        connection.execute(publication.signing.control.insert().values(id=1,protocol=1,generation='c'*32,signing_key='d'*64))
     return replay_model
 
 
@@ -165,6 +168,8 @@ def test_cancel_releases_original_pins_and_retires_only_owned_candidate_points_i
 def test_deadline_after_candidate_parent_write_rolls_back_publication_and_reference_cursor(model,monkeypatch):
     original=point(model,monkeypatch,1000,resolutions=(24,))
     policy(model,original);request(model);drive(model,until='MATRIX')
+    with root(model) as (connection,current):
+        with context.candidate():version_before=rm.state(connection)['version']
     active=[]
     def expired(_c,_cu,sql,*_a):
         if sql.lower().startswith('insert into console_source_series_parents '):
@@ -180,6 +185,7 @@ def test_deadline_after_candidate_parent_write_rolls_back_publication_and_refere
     else:pytest.fail('Candidate publication was never reached')
     with root(model) as (connection,current):
         with context.candidate():target=rm.state(connection)
+        assert target['version']==version_before
         assert connection.execute(select(driver.parents).where(driver.parents.c.tenant_id==target['tenant_id'])).first() is None
         assert connection.scalar(select(comparison.references.c.state))=='FROZEN'
     drive(model)

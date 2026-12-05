@@ -16,8 +16,8 @@ def db(producer_model):
     with root(producer_model) as (connection,current):
         validation.install(connection)
         comparison.publication.signing.metadata.create_all(connection)
-        connection.execute(comparison.publication.signing.control.insert().values(id=1,protocol=1,
-            generation='c'*32,signing_key='d'*64))
+        rm._upsert(connection,comparison.publication.signing.control,dict(id=1,protocol=1,
+            generation='c'*32,signing_key='d'*64),('id',),('protocol','generation','signing_key'))
         connection.execute(base_tracking.control.insert().values(id=1,protocol=1,generation='a'*32))
         with context.candidate():target=rm.state(connection)
         connection.execute(rm.generation_rebuild.jobs.insert().values(**values(rm.generation_rebuild.jobs,id=1,
@@ -98,6 +98,24 @@ def test_parent_change_after_match_invalidates_its_source(db,monkeypatch):
         row=connection.execute(select(validation.checks).where(*comparison._check_key(job(connection),1))).mappings().one()
         assert row['status']=='PENDING' and row['attempts']==0
         assert comparison.fence(connection,job(connection))=='SOURCE_SERIES_COMPARISON_PENDING'
+
+
+def test_signature_metadata_change_after_match_invalidates_candidate_without_body_change(db,monkeypatch):
+    prepared(db,monkeypatch);drive(db)
+    with root(db) as (connection,current):
+        with context.candidate():target=rm.state(connection)
+        table=comparison.producer.driver.parents
+        before=dict(connection.execute(select(table).where(table.c.tenant_id==target['tenant_id'],table.c.resolution==180)).mappings().one())
+        assert before['signature'] is not None
+        connection.execute(update(table).where(table.c.tenant_id==target['tenant_id'],table.c.resolution==180)
+            .values(published_version=before['published_version']+1))
+        row=connection.execute(select(validation.checks).where(*comparison._check_key(job(connection),1))).mappings().one()
+        assert row['status']=='PENDING' and row['attempts']==0
+        assert comparison.fence(connection,job(connection))=='SOURCE_SERIES_COMPARISON_PENDING'
+        after=connection.execute(select(table).where(table.c.tenant_id==target['tenant_id'],table.c.resolution==180)).mappings().one()
+        assert after['payload_json']==before['payload_json'] and after['checksum']==before['checksum']
+        from app import console_source_series_publication as signed
+        with pytest.raises(rm.ProjectionUnavailable):signed.verify(connection,target,after)
 
 
 def test_fence_is_readonly_metadata_and_requires_no_writer_budget(db,monkeypatch):

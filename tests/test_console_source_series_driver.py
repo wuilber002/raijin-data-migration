@@ -21,6 +21,9 @@ def model(input_model):
         driver.metadata.create_all(connection)
         replay.metadata.create_all(connection)
         comparison.metadata.create_all(connection)
+        from app import console_source_completion_publication as publication
+        publication.signing.metadata.create_all(connection)
+        connection.execute(publication.signing.control.insert().values(id=1,protocol=1,generation='c'*32,signing_key='d'*64))
         maintenance.metadata.create_all(connection)
         rm.generation_rebuild.metadata.create_all(connection)
         mutate(connection,current,'runtime_settings',1,payload('runtime_settings',max_throughput_mbps=1000))
@@ -303,12 +306,14 @@ def test_status_and_diagnostics_are_readonly_metadata_without_starting_the_queue
         ' from console_source_series_input_rows ',' from console_source_series_bins '))
 
 
-def test_future_parent_is_not_overwritten_when_rebuilding_the_same_resolution(model):
+@pytest.mark.parametrize('protocol,signature_protocol',[(999,None),(driver.VERSION,999)])
+def test_future_parent_is_not_overwritten_when_rebuilding_the_same_resolution(model,protocol,signature_protocol):
     driver.configure(model,1);started=unit(model,1)
     with root(model) as (connection,current):
         point=capture._get(connection,current,started['generation'])
         connection.execute(driver.parents.insert().values(tenant_id=current['tenant_id'],source_id=1,resolution=24,
-            protocol=999,root_generation=current['generation'],generation=point['generation'],input_revision=1,
+            protocol=protocol,signature_protocol=signature_protocol,
+            root_generation=current['generation'],generation=point['generation'],input_revision=1,
             sampled_at=AT,computed_at=AT,payload_json='FUTURE_PARENT_MUST_SURVIVE',checksum='f'*64))
         before=list(connection.execute(select(driver.parents)))
     for _ in range(20):

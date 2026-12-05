@@ -120,6 +120,8 @@ def _parent(connection,current,source,resolution):
             or not isinstance(row['payload_json'],str) or len(row['payload_json'])>driver.MAX_BODY
             or hashlib.sha256(row['payload_json'].encode('ascii')).hexdigest()!=row['checksum']):
         raise ValueError('Unknown throughput parent')
+    from app import console_source_series_publication as publication
+    if publication.signed(row):publication.verify(connection,current,row)
     return row
 
 
@@ -261,7 +263,11 @@ def _matrix(connection,current,target,pair,limit):
         sampled_at=row['sampled_at'],computed_at=rm.now(),payload_json=raw,checksum=row['checksum'])
     previous=_parent(connection,target,source,resolution)
     if previous is not None:raise ValueError('Candidate throughput parent already exists')
-    connection.execute(driver.parents.insert().values(**values))
+    from app import console_source_series_publication as publication
+    with context.candidate():
+        values=publication.bind(connection,target,values)
+        connection.execute(driver.parents.insert().values(**values))
+        connection.execute(update(rm.control).where(rm.control.c.id==2).values(version=target['version']+1,updated_at=rm.now()))
     connection.execute(update(references).where(*_key(references,target,source),references.c.resolution==resolution)
         .values(state='PRUNING',cleanup_cursor='[]'))
     return 1

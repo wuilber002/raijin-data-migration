@@ -9,7 +9,7 @@ import json
 import time
 from datetime import timedelta
 
-from sqlalchemy import BigInteger,Boolean,Column,DateTime,Float,Index,Integer,MetaData,String,Table,Text,delete,func,select,text,update
+from sqlalchemy import BigInteger,Boolean,Column,DateTime,Float,Index,Integer,MetaData,String,Table,Text,delete,func,inspect,select,text,update
 
 from app import console_source_series as series,console_source_series_inputs as capture
 from app import console_source_completion_retention as retention,console_generation_context as context
@@ -45,6 +45,8 @@ parents=Table('console_source_series_parents',metadata,
     Column('input_revision',BigInteger,nullable=False),Column('sampled_at',DateTime(timezone=True),nullable=False),
     Column('computed_at',DateTime(timezone=True),nullable=False),Column('payload_json',Text,nullable=False),
     Column('checksum',String(64),nullable=False),
+    Column('signature_protocol',Integer),Column('signing_generation',String(32)),
+    Column('published_version',BigInteger),Column('signature',String(64)),
     Index('ix_source_series_parent_point','tenant_id','generation','source_id','resolution'))
 broadcasts=Table('console_source_series_broadcasts',metadata,
     Column('tenant_id',String(64),primary_key=True),Column('protocol',Integer,nullable=False),
@@ -67,6 +69,14 @@ retired=Table('console_source_series_retired',metadata,
 
 
 def _key(table,current):return table.c.tenant_id==current['tenant_id']
+
+
+def install(connection):
+    metadata.create_all(connection);retry_index.create(connection,checkfirst=True)
+    columns={column['name'] for column in inspect(connection).get_columns(parents.name)}
+    for name,kind in (('signature_protocol','INTEGER'),('signing_generation','VARCHAR(32)'),
+            ('published_version','BIGINT'),('signature','VARCHAR(64)')):
+        if name not in columns:connection.execute(text(f'ALTER TABLE {parents.name} ADD COLUMN {name} {kind}'))
 
 
 def _row(connection,current,source):
@@ -366,9 +376,12 @@ def _advance(connection,current,row,limit):
     values=dict(tenant_id=current['tenant_id'],source_id=row['source_id'],resolution=row['resolution'],protocol=VERSION,
         root_generation=current['generation'],generation=row['generation'],input_revision=row['captured_revision'],
         sampled_at=point['sampled_at'],computed_at=rm.now(),payload_json=raw,checksum=hashlib.sha256(raw.encode('ascii')).hexdigest())
-    previous=connection.execute(select(parents.c.protocol,parents.c.root_generation).where(_key(parents,current),
+    from app import console_source_series_publication as publication
+    values=publication.bind(connection,current,values)
+    previous=connection.execute(select(parents.c.protocol,parents.c.root_generation,parents.c.signature_protocol).where(_key(parents,current),
         parents.c.source_id==row['source_id'],parents.c.resolution==row['resolution'])).first()
-    if previous and tuple(previous)!=(VERSION,current['generation']):raise ValueError('Future series parent preserved')
+    if previous and (tuple(previous[:2])!=(VERSION,current['generation']) or previous[2] not in (None,publication.VERSION)):
+        raise ValueError('Future series parent preserved')
     rm._upsert(connection,parents,values,('tenant_id','source_id','resolution'),tuple(name for name in values if name not in ('tenant_id','source_id','resolution')))
     _save(connection,current,row,state='PRUNING',cleanup_cursor_json='[]',retry_at=None)
     return 1

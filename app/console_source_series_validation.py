@@ -15,6 +15,7 @@ from app import console_source_completion_publication as publication
 from app import console_generation_validation as validation
 
 VERSION=1
+TRIGGER_VERSION=2
 SCOPE='ui/source-throughput'
 LIVE="('COHORT','PINNING','COPYING','BUILDING','VALIDATING','READY')"
 metadata=MetaData()
@@ -45,7 +46,7 @@ def _sources():return (('policy',producer.driver.jobs),('parents',producer.drive
 def _states(connection):
     result=[]
     for family,table in _sources():
-        name='console_series_validation_'+family+'_v1'
+        name='console_series_validation_'+family+'_v'+str(TRIGGER_VERSION)
         if connection.dialect.name=='postgresql':
             state=connection.scalar(text('SELECT tgenabled FROM pg_trigger WHERE tgrelid=to_regclass(:table) '
                 'AND tgname=:name AND NOT tgisinternal'),dict(table=table.name,name=name))
@@ -104,7 +105,8 @@ def install(connection):
             continue
         fields=(('tenant_id','source_id','protocol','root_generation','enabled','state','generation','last_generation',
             'resolution','captured_revision','failures','error_code','retry_at') if family=='policy' else
-            ('tenant_id','source_id','resolution','protocol','root_generation','generation','input_revision','sampled_at','checksum','payload_json'))
+            ('tenant_id','source_id','resolution','protocol','root_generation','generation','input_revision','sampled_at','computed_at',
+                'checksum','payload_json','signature_protocol','signing_generation','published_version','signature'))
         same=' AND '.join('OLD.'+field+(' IS NOT DISTINCT FROM ' if operation is None else ' IS ')+'NEW.'+field for field in fields)
         if family=='policy':
             equal=' IS NOT DISTINCT FROM ' if operation is None else ' IS '
@@ -128,6 +130,13 @@ def install(connection):
             dirty=''.join(validation._dirty_sql(alias+'.tenant_id',"'"+SCOPE+"'",alias+'.source_id') for alias in aliases)
             connection.execute(text(f'CREATE TRIGGER {name}_{operation} AFTER {operation} ON {table.name} WHEN {guard} '
                 f'BEGIN {dirty}{invalidate} END'))
+    for family,table in _sources():
+        name='console_series_validation_'+family+'_v1'
+        if connection.dialect.name=='postgresql':
+            connection.execute(text(f'DROP TRIGGER IF EXISTS {name} ON {table.name}'))
+            connection.execute(text(f'DROP FUNCTION IF EXISTS {name}()'))
+        else:
+            for operation in ('insert','update','delete'):connection.execute(text(f'DROP TRIGGER IF EXISTS {name}_{operation}'))
     return ready(connection)
 
 
