@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy import create_engine, delete, event, select, text, update
 from sqlalchemy.exc import IntegrityError, DBAPIError
 
@@ -416,7 +417,12 @@ def test_corrupt_part_checksum_is_bounded_before_driver_and_fails_closed(native)
 
 
 def test_native_input_from_real_root_producer_matches_actual_existing_csv(fixture, tmp_path, monkeypatch):
-    """Full domain -> Root panel -> frozen native input -> durable file bytes."""
+    """A retained pre100 JSON input remains readable after the panel upgrade.
+
+    New exports use the COW coordinator (covered in native_root), not this
+    retired whole-JSON producer. Archive the actual native legacy DTO only in
+    this compatibility fixture before freezing it into the old input journal.
+    """
     from app import main, console_read_panels as panels
     engine, factory, _project_id, source_id = fixture
     monkeypatch.setattr(jobs, 'now', lambda: AT)
@@ -438,13 +444,19 @@ def test_native_input_from_real_root_producer_matches_actual_existing_csv(fixtur
     with factory() as session:
         session.info['console_projection_validation'] = True
         expected = asyncio.run(content(main.source_report_csv(source_id, session)))
+        archived = jsonable_encoder(main.source_report(source_id,session))
     with engine.begin() as connection:
         jobs.metadata.create_all(connection)
         job = jobs.request(connection, tenant='installation', owner=7, kind='source-report', scope=source_id,
             request_key=uuid4().hex, byte_limit=2**24, retention_seconds=3600)
         lease = jobs.claim(connection, job['job_id'])
         current = rm.state(connection)
+        header = rm.published_payload(connection,'ui/source-report',source_id)
+        header.pop('read_model')
+        rm._store(connection,current,'ui/source-report',source_id,current['version'],archived,computed_at=AT)
     store = files.Store(tmp_path/'native-real-root'); store.initialize(); store.create_job(job['job_id'])
     native = SimpleNamespace(engine=engine, job=job, lease=lease, current=current, store=store)
     bind(native)
+    with engine.begin() as connection:
+        rm._store(connection,current,'ui/source-report',source_id,current['version'],header,computed_at=AT)
     assert downloaded(native) == expected

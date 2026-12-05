@@ -30,6 +30,11 @@ class MembershipPending(RuntimeError):
 
 
 def panel_blocked(connection, tenant, family, identity):
+    if family == 'source-report-wave':
+        from app.console_read_facts import facts
+        source=connection.scalar(select(facts.c.source_id).where(facts.c.tenant_id==tenant,
+            facts.c.entity_type=='waves',facts.c.entity_id==identity))
+        return blocked(connection,tenant,[source]) if source is not None else False
     if family in {"waves", "source-report"}:
         return blocked(connection, tenant, [identity])
     if family not in {"transfer-queue", "deep-audits", "operations", "observability"}:

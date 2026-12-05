@@ -396,6 +396,9 @@ def read(session, family, identity=0):
     from fastapi import HTTPException
     if current(session) is not None or session.info.get("console_projection_validation"):
         return None
+    if family == 'source-report':
+        from app import console_source_report_pages
+        return console_source_report_pages.read(session,identity)
     if family in SOURCE_REPORT_FAMILIES:
         if family=='source-throughput':
             from app import console_source_series_reader as publication
@@ -466,6 +469,7 @@ def publish(connection, control, touched, version, *, families=None):
     if not source_ids and not any(scope in {"project", "global"} for scope, _ in touched):
         return
     pairs = {(family, identity) for identity in source_ids for family in ("source-summary", "waves", "source-report")}
+    pairs.update(('source-report-wave',identity) for scope,identity in touched if scope=='wave')
     pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0), ("transfer-queue", 0), ("operational-alerts", 0), ("operations", 0), ("observability", 0)})
     pairs.add(("console-security", 0))
     project_ids = {identity for scope, identity in touched if scope == "project"}
@@ -516,7 +520,7 @@ def seed_pending(connection, tenant):
         return False
     row = connection.execute(select(facts.panel_bootstrap).where(
         facts.panel_bootstrap.c.tenant_id == tenant)).mappings().first()
-    return row is None or not (row["sources_done"] and row["projects_done"])
+    return row is None or not (row["sources_done"] and row["projects_done"] and row['waves_done'])
 
 
 def seed(connection, control, version, limit):
@@ -533,7 +537,7 @@ def seed(connection, control, version, limit):
     pairs = set()
     if row is None:
         row = dict(tenant_id=control["tenant_id"], source_cursor=0, project_cursor=0,
-            sources_done=False, projects_done=False)
+            sources_done=False, projects_done=False,wave_cursor=0,waves_done=False)
         connection.execute(facts.panel_bootstrap.insert().values(**row))
         pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0), ("transfer-queue", 0), ("operational-alerts", 0), ("operations", 0), ("observability", 0)})
         pairs.add(("console-security", 0))
@@ -549,6 +553,13 @@ def seed(connection, control, version, limit):
             .order_by(main.MigrationProject.id).limit(limit)).scalars())
         pairs.update((family, identity) for identity in ids for family in ("project-summary", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"))
         values = dict(project_cursor=ids[-1] if ids else row["project_cursor"], projects_done=len(ids) < limit)
+    elif not row['waves_done']:
+        names={column['name'] for column in inspect(connection).get_columns('waves')}
+        predicate=text(models.scopes.enumeration_predicate(connection,'waves',names))
+        ids=list(connection.scalars(select(main.Wave.id).where(main.Wave.id>row['wave_cursor'],predicate)
+            .order_by(main.Wave.id).limit(limit)))
+        pairs.update(('source-report-wave',identity) for identity in ids)
+        values=dict(wave_cursor=ids[-1] if ids else row['wave_cursor'],waves_done=len(ids)<limit)
     else:
         return 0
     stamp = models.now()
@@ -653,7 +664,11 @@ def build_payload(session, family, identity):
     if family == "source-summary":
         return main._calculate_source_summary(identity, session) if session.get(main.Source, identity) else None
     if family == "source-report":
-        return main.source_report(identity, session) if session.get(main.Source, identity) else None
+        from app import console_source_report_pages
+        return console_source_report_pages.header(current(session),identity)
+    if family == 'source-report-wave':
+        from app import console_source_report_pages
+        return console_source_report_pages.row(current(session),identity)
     if family == "waves":
         return {"items": main.list_waves(identity, session)} if session.get(main.Source, identity) else None
     if family == "sources":
@@ -718,6 +733,10 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False,
     models.generation_context.require_active()
     if not valid_scope(family, identity):
         raise ValueError("Invalid panel scope")
+    if family == 'source-report':
+        from app import console_source_report_pages
+        return console_source_report_pages.configure_reader(engine,identity,promote=promote,demote=demote,
+            max_bytes=max_report_bytes,budget_seconds=report_budget_seconds)
     if family in SOURCE_REPORT_FAMILIES:
         if max_report_bytes is not None or report_budget_seconds is not None:
             raise ValueError('Source reference resource admission is not registered yet')

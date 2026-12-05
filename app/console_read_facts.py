@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 import json
 
 from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, MetaData,
-                        String, Table, delete, inspect, or_, select, update)
+                        String, Table, delete, inspect, or_, select, text, update)
 
 metadata = MetaData()
 TIMES = ("started_at", "completed_at", "requested_at", "restored_at", "expires_at", "verified_at", "observed_at", "available_requested_at")
@@ -66,6 +66,8 @@ panel_bootstrap = Table("console_read_panel_bootstrap", metadata,
     Column("project_cursor", BigInteger, nullable=False),
     Column("sources_done", Boolean, nullable=False),
     Column("projects_done", Boolean, nullable=False),
+    Column('wave_cursor', BigInteger, nullable=False, server_default=text('0')),
+    Column('waves_done', Boolean, nullable=False, server_default=text('false')),
 )
 for name in TIMES:
     Index("ix_console_facts_wave_" + name, facts.c.tenant_id, facts.c.entity_type, facts.c.wave_id, facts.c[name],
@@ -229,6 +231,7 @@ def replay(connection, tenant, limit):
     """Existing ledgers upgrade through the same outbox, never a raw scan."""
     from app.console_read_models import changes, ledger, _upsert, now, cost_inputs, cost_wave_metadata, report_statistics, report_timeline, report_records
     from app import console_export_report_values as export_values
+    from app import console_source_report_metadata as report_metadata
     prepare(connection, tenant)
     job = connection.execute(select(checkpoint).where(checkpoint.c.tenant_id == tenant, checkpoint.c.done.is_(False))
         .order_by(checkpoint.c.entity_type).limit(1)).mappings().first()
@@ -256,6 +259,7 @@ def replay(connection, tenant, limit):
                 or (job["entity_type"] == "objects" and payload.get("forecast_version") != 1)
                 or (job["entity_type"] == "waves" and payload.get("deadline_version") != 1)
                 or (job["entity_type"] == "waves" and cost_wave_metadata.needs_replay(payload))
+                or (job['entity_type'] == 'waves' and report_metadata.needs_replay(payload))
                 or (job['entity_type'] in report_statistics.KINDS
                     and payload.get('report_statistics_version') != report_statistics.VERSION)
                 or (job['entity_type'] in report_timeline.KINDS

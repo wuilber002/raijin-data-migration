@@ -1526,7 +1526,7 @@ Famílias administrativas disponíveis:
 | `sources` | 0 | Catálogo completo, inclusive flags de rota/execução e pipelines |
 | `projects` | 0 | Catálogo completo, conclusão e scheduler |
 | `discovery-queue` | 0 ou ID do projeto | Fila completa compacta, checkpoints e histórico limitado |
-| `source-report` | ID da source | JSON consolidado publicado; promoção também fecha o bypass síncrono de `/report.csv`, que navega para um job explícito com ponto COW próprio |
+| `source-report` | ID da source | Cabeçalho publicado e páginas indexadas de até20 waves publicadas individualmente (protocolo2); promoção por source/geração após comparação completa. `/report.csv` navega para job explícito com ponto COW próprio |
 | `deep-audits` | 0 ou ID do projeto | Progresso, falhas e evidências de auditorias, sem reler o inventário |
 | `active-operations` | 0 ou ID do projeto | Até vinte pesquisas e vinte tarefas RUNNING com o último evento pertinente |
 | `transfer-queue` | 0 ou ID do projeto | Fila rica, controles por escopo, restores e workers; exige captura ALL, não um cohort de sources |
@@ -8982,3 +8982,105 @@ evidência, não soma repetições. Compilação/diff conferidos; nenhum teste v
 Isso migra UMA das seis URLs grandes. Os cinco outros adapters/URLs e o builder
 genérico de JSON source-report inteiro continuam pendentes; não confundir a
 remoção do bypass HTTP com fechamento desse produtor ou de F4/F5.
+
+### Relatório consolidado da source sem array integral — schema100
+
+Esta continuação substitui o builder inteiro citado na pendência acima. O Root
+publica somente metadados pequenos em `ui/source-report`, com `report_protocol:2`,
+e uma linha por job interno `source-report-wave`. Esse job NÃO é outra flag de
+leitor público. Cada linha inclui todos os campos anteriores da wave: contagens,
+bytes, restore, previsão de serviço, intervalo de transferência e planejamento.
+A publicação numérica lê apenas as células derivadas de dimensão `all:` (teto256
+chaves, corpo4096 caracteres), metadados aplicados e extrema indexados. Não lê
+inventário original nem enumera waves, tentativas ou histórico para produzir
+uma linha. O header lê a source por PK e seus prefixos limitados em uma única
+instrução SQL, evitando misturar duas versões em READ COMMITTED. Mantém o limite
+existente de1000 prefixos de1024 caracteres, com admissão de8MiB para o header.
+Snapshots desse relatório são serializados em UTF-8, com admissão de bytes
+reais. Não expandir caracteres fora do BMP em pares ASCII `\\u`: esse detalhe
+ultrapassaria8MiB no escopo máximo já permitido. Isso não aumenta o limite do
+frame legado nem permite um array integral de inventário/waves dentro do header.
+
+`GET /api/sources/{id}/report?limit=20&after=<cursor>` lê o header, até21 IDs de
+membership derivados e no máximo20 snapshots de16KiB por página. Não faz
+COUNT/SUM, lê células, waves originais ou inventário; não enfileira jobs nem
+exportações. A seleção é keyset por ID de wave; cursor vinculado ao tenant,
+geração e source. Cursor inválido/incompatível exige recomeçar (409); limite
+fora de1..20 é422. Não há contagem global obrigatória. Snapshot ausente,
+protocolo desconhecido ou corpo inválido é503/Retry-After, nunca um relatório
+vazio inventado nem fallback para cálculo síncrono. Se há atualização pendente,
+mantém a última linha publicada e indica STALE/REPORT_ROWS_PENDING.
+
+O contrato é **LIVE_PUBLISHED_ROWS**, não um relatório congelado entre páginas.
+`pagination.wave_points` identifica os pontos individuais; a versão/data do
+envelope nunca parece mais nova que sua linha mais antiga. Inserções/remoções
+podem ser observadas ao seguir as páginas. Quem precisa de um ponto único
+imutável usa o CSV assíncrono COW, cujo layout de16 colunas não mudou. Um GET
+neste JSON não cria esse ponto, não chama cloud nem altera estado operacional.
+Default-OFF continua usando o relatório legado, sem paginação; passar `after`
+sem promoção retorna409. A interface CSV já segue o modal de jobs explícitos.
+
+Schema100 acrescenta somente `wave_cursor`/`waves_done` no pequeno controle de
+bootstrap e reinicia os checkpoints de metadados de waves dos dois slots Root.
+O preenchimento acontece em páginas pagas pelo mesmo tick, sem scan de inventário
+no startup/migração. Planejamento é versionado no ledger; packet inválido
+conhecido não causa replay infinito. Não há novas tabelas de dados, alteração
+de GCv42, habilitação automática de flags ou execução de jobs no upgrade.
+
+Uma aprovação antiga do JSON inteiro não aprova o protocolo2. A promoção exige
+comparação completa da source na geração atual, com páginas de20 waves e SQL
+nativo independente de referência por wave. Essa referência pode ler inventário:
+é uma ação administrativa explícita, nunca um fallback de HTTP ou do Root. Há
+lock Root, transação de referência consistente, barreira de manutenção e limites
+de tempo/bytes. Exceder qualquer limite recusa a promoção completa; nenhum prefixo
+é aprovado. A prova fica no journal de rotas existente (`sr2:` + UUID em base64,
+26 caracteres), vinculada à geração. Regenerar Root exige outra prova; os registros
+de prova antigos ainda não têm retirada específica, pendência de retenção de
+metadados administrativos, não autorização para crescimento de snapshots CSV.
+
+Comandos para uma futura janela autorizada, NÃO executados em VM:
+
+```sh
+python3 scripts/console-read-models.py validate-panel --panel source-report --scope-id 34 --confirm
+python3 scripts/console-read-models.py promote-panel --panel source-report --scope-id 34 --confirm --max-report-bytes 134217728 --report-budget-seconds 120
+python3 scripts/console-read-models.py demote-panel --panel source-report --scope-id 34 --confirm
+```
+
+Admissão padrão64MiB/30s; bytes8MiB..2GiB e tempo até120s. A CLI repassa os limites
+ao gate, exige confirmação e não permite recursos para demote. O teto é orçamento
+de comparação, não permissão para materializar um documento desse tamanho. Uma
+source cuja referência completa não caiba nessa janela continua sem aprovação;
+não elevar limites automaticamente nem alegar escala global comprovada.
+
+A regressão de restore sem `restore_requested_at` confirmou a exclusão já
+existente dos extrema/expiração, incluindo adicionar e remover o pedido depois
+da primeira publicação. SQL nativo, linha JSON e primitiva temporal do CSV
+concordam nos dois bancos. Não foi necessária alteração da regra operacional.
+Uma execução intermediária falhou somente na comparação textual de UTC do
+SQLite (com/sem offset), não nos contadores ou instantes; o teste compara agora
+os instantes normalizados. Demote explícito também cria um OFF por source,
+mesmo quando antes havia somente uma política global herdada, sem mudar outras
+sources nem admitir jobs.
+
+Evidência final COMPOSTA desta continuação:45 casos distintos aprovados de
+API/Root/CLI source-report. A execução principal43 teve42 aprovações e1 falha
+numa asserção nova que rejeitava o `OFFSET 0` implícito do LIMIT do SQLite;
+não era leitura crescente. Os dois casos desse teste foram substituídos pelos
+dois casos corrigidos do overlay, que também acrescenta dois casos de demote:
+41+4=45 aprovados, sem falha pendente. Não apresentar o XML principal isolado
+como uma execução toda verde. O overlay4 passou em79,24s; principal43 em603,52s.
+Unicode1000x1024 e catálogo com2002 waves derivados estão cobertos, mas não
+substituem uma baseline real de milhões de objetos ou multi-console.
+
+Regressão atual de painéis/COW/CSV retido/API nativa:56 aprovados/334,91s.
+Migrações e compatibilidade main21:91 aprovados/658,45s. CLI ampliada:56
+aprovados/2,79s (9 já incluídos nos45 acima;47 complementares). Sem skips nessas
+execuções, nem falhas de produto conhecidas neste recorte; não é suíte global
+ou aceite F5. XMLs `prm-source-report-schema100-accepted.xml` (com a falha de
+asserção substituída), `prm-source-report-schema100-overlay.xml`,
+`prm-source-report-schema100-regression-accepted.xml`,
+`prm-source-report-schema100.xml` e `prm-source-report-pages-cli.xml`
+preservados em `.worktrees/test-env/`. Compilação/diff/história main21 conferidos;
+nenhum processo de teste vivo ao fechar este registro.
+Não encerra F4/F5: cinco adapters/URLs grandes, outros leitores de catálogos,
+escala/telemetria, mounts reais e homologação continuam pendentes. Sem main/VM.

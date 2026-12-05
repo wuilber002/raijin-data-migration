@@ -18,7 +18,6 @@ def calls(session, project, source):
     return {
         ("sources", 0): {"items": main.list_sources(session, compact=False)},
         ("source-summary", source): main._calculate_source_summary(source, session),
-        ("source-report", source): main.source_report(source, session),
         ("projects", 0): {"items": main.list_migration_projects(False, session)},
         ("project-summary", project): main.migration_project_metrics(
             session, session.get(main.MigrationProject, project), include_costs=False),
@@ -215,9 +214,10 @@ def test_source_report_uses_payload_intervals_and_compensates_changes(fixture, m
     settle(engine)
     with engine.connect() as connection:
         payload = rm.published_payload(connection, "ui/source-report", source)
-    payload.pop("read_model")
-    assert_contract(payload, expected)
-    assert payload["waves"][0]["transfer_calendar_elapsed_seconds"] == 20
+        row = rm.published_payload(connection, 'ui/source-report-wave', wave.id)['wave']
+    assert payload['source'] == expected['source'] and 'waves' not in payload
+    assert_contract(row, expected['waves'][0])
+    assert row['transfer_calendar_elapsed_seconds'] == 20
     panels.configure_reader(engine, "source-report", source, promote=True)
     queries = []
     def capture(_c, _cur, sql, *_args):
@@ -242,7 +242,7 @@ def test_source_report_uses_payload_intervals_and_compensates_changes(fixture, m
         connection.execute(text("UPDATE transfer_lane_segments SET bytes_transferred=0 WHERE id=:id"), {"id": segment_id})
     settle(engine)
     with engine.connect() as connection:
-        assert rm.published_payload(connection, "ui/source-report", source)["waves"][0]["transfer_calendar_elapsed_seconds"] is None
+        assert rm.published_payload(connection, 'ui/source-report-wave', wave.id)['wave']['transfer_calendar_elapsed_seconds'] is None
 
 
 def test_expanding_capture_registers_resume_checkpoints_without_backfill(fixture):

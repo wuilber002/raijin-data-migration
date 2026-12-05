@@ -7382,3 +7382,40 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   obsoleta de modal fechado/reaberto também cobertos.
 - Apenas1/6 URLs grandes migrada. Builder source-report inteiro, outros cinco
   adapters/URLs, escala/telemetria e F5 seguem abertos. Sem main/VM/cloud/automação.
+
+### Continuação F4 — relatório de source em publicações paginadas, schema100
+
+- Root deixa de montar um array completo de waves para `ui/source-report`.
+  Publica header limitado e linhas independentes em jobs internos por wave,
+  usando somente células/ledger/extrema derivados limitados. Planejamento
+  preservado por packet versionado. Não introduz outro consolidador.
+- GET promovido: até20 waves, membership derivado indexado, cursor vinculado a
+  source/tenant/geração e referência por linha. Falha fechada sem fallback,
+  enqueue, COUNT/SUM ou inventário. Linhas pendentes mantêm último dado/STALE.
+  LIVE_PUBLISHED_ROWS explícito; não confundir com o ponto congelado do CSV COW.
+- Upgrade100 somente dois campos de controle e replay paginado de metadados de
+  waves; não enumera objetos, promove flags ou admite exports. Novas provas de
+  comparação completas por source/geração; aprovação antiga não ativa protocolo2.
+  CLI preserva limites explícitos de referência, incluindo tempo/bytes.
+- Resultado final COMPOSTO de API/Root/CLI source-report:45 distintos aprovados.
+  Principal43 teve42 aprovações/1 asserção indevida contra o OFFSET0 do LIMIT
+  SQLite. Os2 casos desse teste foram substituídos pelos2 corrigidos do overlay,
+  mais2 novos de demote:41+4=45. Não alegar execução única toda verde. Overlay4
+  em79,24s; principal43 em603,52s. Catálogo2002 waves e1000 prefixos Unicode de
+  1024 caracteres sem truncamento cobertos, não baseline de milhões/multi-console.
+- Migrações/compatibilidade91/658,45s e regressão atual painéis/COW/CSV retido/API
+  nativa56/334,91s aprovados. CLI ampliada56/2,79s (9 sobrepostos aos45;47
+  complementares). Sem skips/falhas pendentes neste recorte, não suíte global/F5.
+  XMLs preservados em `.worktrees/test-env/`; compilação/diff/main21 conferidos;
+  nenhum teste vivo. Limites repassados pela CLI e recusa de promoção parcial
+  por prazo esgotado também verificados.
+- Restore sem pedido: encoder já possui a exclusão necessária; testes SQL/Root/
+  CSV confirmaram nos dois bancos, inclusive adicionar/remover o pedido depois.
+  Falha intermediária era somente comparação textual de UTC SQLite; corrigida
+  por normalização de instantes, sem alterar regra operacional. Demote por
+  source agora prevalece sobre uma flag global herdada, sem afetar outras.
+- Permanecem cinco adapters/URLs grandes, catálogos restantes, escala,
+  telemetria, mounts reais e F5. Nenhuma mudança em main/VM/cloud/automação.
+  Incluir na auditoria de retenção a retirada limitada das provas `sr2:` de
+  gerações substituídas; não confundir o journal administrativo com snapshots
+  de exportação nem removê-lo na leitura HTTP.

@@ -106,6 +106,8 @@ def main():
     report_panel = options.action in panel_actions and options.panel == 'wave-report'
     report_comparison = options.action in {'validate-panel', 'promote-panel'} and report_panel and (
         options.scope_id is not None and options.scope_id > 0)
+    source_report_comparison = (options.action in {'validate-panel','promote-panel'} and options.panel=='source-report'
+        and options.scope_id is not None and 0<options.scope_id<2**63)
     report_source_actions = {'promote-report-source', 'demote-report-source'}
     if options.action in report_source_actions and (
             options.source_id is None or not 0 < options.source_id < 2**63
@@ -134,13 +136,13 @@ def main():
             parser.error('Report/archive administration uses only an explicit --wave-id, never a scope expansion')
     elif options.wave_id is not None:
         parser.error('--wave-id is only accepted for explicit report/archive administration')
-    if options.max_report_bytes is not None and (options.action not in report_work and not report_comparison
+    if options.max_report_bytes is not None and (options.action not in report_work and not report_comparison and not source_report_comparison
             and options.action != 'capture-source-completion-reference'
-            or not 1<=options.max_report_bytes<=wave_report_inputs.MAX_BYTES):
-        parser.error('--max-report-bytes requires an exact-wave report comparison within its resource limit')
-    if options.report_budget_seconds is not None and (options.action not in report_work and not report_comparison
-            or not .01<=options.report_budget_seconds<=wave_report_inputs.MAX_SECONDS):
-        parser.error('--report-budget-seconds requires an exact-wave report comparison and must be .01..900')
+            or not (8*1024**2 if source_report_comparison else 1)<=options.max_report_bytes<=(2**31 if source_report_comparison else wave_report_inputs.MAX_BYTES)):
+        parser.error('--max-report-bytes requires explicit report work within its byte admission (source-report: 8MiB..2GiB)')
+    if options.report_budget_seconds is not None and (options.action not in report_work and not report_comparison and not source_report_comparison
+            or not .01<=options.report_budget_seconds<=(120 if source_report_comparison else wave_report_inputs.MAX_SECONDS)):
+        parser.error('--report-budget-seconds requires explicit report work within its time admission (source-report: .01..120)')
     if options.max_archive_bytes is not None and (options.action not in archive_work
             or not 1<=options.max_archive_bytes<=archive_normalize.MAX_BYTES):
         parser.error('--max-archive-bytes is only accepted for explicit archive work and must fit the physical archive limit')
@@ -233,7 +235,7 @@ def main():
                 grace_seconds=options.grace_seconds if options.grace_seconds is not None else cutover.DEFAULT_GRACE_SECONDS)
         elif options.action in {"validate-panel", "promote-panel", "demote-panel"}:
             report_options = {}
-            if report_panel:
+            if report_panel or source_report_comparison:
                 if options.max_report_bytes is not None:
                     report_options['max_report_bytes'] = options.max_report_bytes
                 if options.report_budget_seconds is not None:

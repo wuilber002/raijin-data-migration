@@ -20,7 +20,7 @@ import math
 from contextlib import contextmanager, nullcontext
 
 from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, Integer, MetaData,
-                        String, Table, Text, and_, delete, inspect, insert,
+                        String, Table, Text, and_, delete, func, inspect, insert,
                         select, text, tuple_, update)
 
 from app.console_read_contracts import CONTRACT_VERSION, source_contract, executive_contract
@@ -28,6 +28,7 @@ from app import console_inventory_generations as inventory
 from app import console_read_facts as facts
 from app import console_read_panels as panels
 from app import console_export_report_values as export_report_values
+from app import console_source_report_metadata as source_report_metadata
 from app import console_read_scope as scopes
 from app import console_object_statistics as object_statistics
 from app import console_queue_index as queue_index
@@ -687,6 +688,7 @@ def _encode_payload(entity_type, row):
     if entity_type == 'waves':
         result.update(cost_wave_metadata.encode(row))
     result.update(export_report_values.encode(entity_type,row))
+    result.update(source_report_metadata.encode(entity_type,row))
     if entity_type == 'sources':
         stamp = facts.timestamp(row.get('discovery_completed_at'))
         result['report_discovery_completed_at'] = stamp.isoformat() if stamp is not None else None
@@ -850,6 +852,7 @@ def _payloads(connection, work):
                 columns += f",substr(message,1,{event_statistics.CATEGORY_PREFIX_LENGTH}) AS message"
         if kind in {'sources','waves'}:
             columns += ''.join(','+field for field in export_report_values.columns(kind,available))
+        columns += ''.join(','+field for field in source_report_metadata.columns(kind,available))
         if kind in completion_inputs.FIELDS:
             selected = set(columns.split(','))
             columns += ''.join(','+field for field in completion_inputs.columns(kind, available, selected))
@@ -1245,8 +1248,15 @@ def scope_payload(connection, current, scope, identity, *, observe=False):
 
 
 def _store(connection, current, scope, identity, version, payload, *, computed_at=None):
-    serialized = dumps(payload)
-    previous = connection.execute(select(snapshots.c.payload_json, snapshots.c.generation,
+    old_payload=snapshots.c.payload_json
+    if scope in {'ui/source-report','ui/source-report-wave'}:
+        from app import console_source_report_pages
+        maximum=console_source_report_pages.MAX_HEADER if scope=='ui/source-report' else console_source_report_pages.MAX_ROW
+        serialized=console_source_report_pages._json(payload,maximum)
+        old_payload=func.substr(old_payload,1,maximum+1)
+    else:
+        serialized=dumps(payload)
+    previous = connection.execute(select(old_payload, snapshots.c.generation,
         snapshots.c.contract_version, snapshots.c.version).where(
         snapshots.c.tenant_id == current["tenant_id"], snapshots.c.scope_type == scope,
         snapshots.c.scope_id == identity)).first()
@@ -1279,6 +1289,12 @@ def _notify_publication(connection, scope, identity, version):
     if generation_context.slot() != 1 or connection.dialect.name != "postgresql":
         return
     family = scope[3:] if scope.startswith("ui/") else "executive" if scope == "executive" else None
+    if family == 'source-report-wave':
+        source=connection.scalar(select(facts.facts.c.source_id).where(facts.facts.c.tenant_id==state(connection)['tenant_id'],
+            facts.facts.c.entity_type=='waves',facts.facts.c.entity_id==identity))
+        if source is None:
+            return
+        family,identity='source-report',source
     if family == "console-security":
         # ADMIN telemetry, including its publication cadence, is not a public
         # operational hint. Its existing ADMIN-only timer reads this snapshot.

@@ -14365,14 +14365,40 @@ def reprocess_modified_discovery_objects(source_id: int, session: Session = Depe
     return {"source_id": source.id, "created": created, "status": "DISCOVERED"}
 
 
+def source_report_wave_reference(wave, session):
+    """Independent native SQL for one explicitly admitted reference wave."""
+    total, size, transferred, transferred_bytes, failed = session.execute(select(
+        func.count(ObjectRecord.id),func.coalesce(func.sum(ObjectRecord.size_bytes),0),
+        func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED,ObjectState.VERIFIED]),1),else_=0)),0),
+        func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED,ObjectState.VERIFIED]),ObjectRecord.size_bytes),else_=0)),0),
+        func.coalesce(func.sum(case((ObjectRecord.state==ObjectState.FAILED,1),else_=0)),0),
+    ).where(ObjectRecord.wave_id==wave.id)).one()
+    timing=restore_timing(session,wave.id)
+    first,last=session.execute(select(func.min(TransferLaneSegment.started_at),func.max(TransferLaneSegment.completed_at))
+        .where(TransferLaneSegment.wave_id==wave.id,TransferLaneSegment.bytes_transferred>0)).one()
+    elapsed=max(0,int((utc_timestamp(last)-utc_timestamp(first)).total_seconds())) if first and last else None
+    return dict(wave_id=wave.id,wave_name=wave.name,status=wave.status,objects=int(total),bytes=int(size),
+        transferred_objects=int(transferred),transferred_bytes=int(transferred_bytes),failed_objects=int(failed),
+        restore=timing,predicted_transfer_seconds=int(wave.predicted_transfer_seconds or 0),
+        predicted_transfer_service_seconds=int(wave.predicted_transfer_seconds or 0),
+        transfer_calendar_elapsed_seconds=elapsed,transfer_forecast_basis='EXCLUSIVE_LANE_SERVICE',
+        planned_restore_at=wave.planned_restore_at,planned_transfer_start_at=wave.planned_transfer_start_at)
+
+
 @app.get("/api/sources/{source_id}/report")
-def source_report(source_id: int, session: Session = Depends(get_session)) -> dict:
+def source_report(source_id: int, session: Session = Depends(get_session),
+                  after: str | None = None, limit: int = 20) -> dict:
     """Consolidated local report; never contacts AWS or OCI."""
-    source = source_or_404(session, source_id)
-    persisted = console_read_panels.read(session, "source-report", source_id)
+    from app import console_source_report_pages
+    persisted = console_source_report_pages.read(session,source_id,after=after,limit=limit)
     if persisted is not None:
         return persisted
     projection = console_read_panels.current(session)
+    if projection is not None:
+        return console_source_report_pages.header(projection,source_id)
+    if after is not None:
+        raise HTTPException(409,detail='Leitura paginada ainda não promovida para esta source.')
+    source = source_or_404(session, source_id)
     waves = list(session.scalars(select(Wave).where(Wave.source_id == source.id).order_by(Wave.id)))
     items = []
     for wave in waves:
