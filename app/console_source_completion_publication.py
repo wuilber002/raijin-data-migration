@@ -79,6 +79,10 @@ def publish(connection,current,point,*,frozen_series=None):
     previous=_metadata(connection,current,source)
     if previous and not _valid_metadata(previous,dict(current,version=current['version']+1)):
         raise rm.ProjectionUnavailable('Publicação futura/incompatível preservada.')
+    if point['statistics'].get('available') is False and policy['last_generation'] is not None:
+        # A manual partial point is diagnostic, not a replacement for the last
+        # completed parent. finished() deliberately preserves that old pointer.
+        return False
     key=_key(connection)
     statistics=json.loads(rm.dumps(point['statistics']))
     frozen_series=json.loads(rm.dumps(series.result(connection,current,generation) if frozen_series is None else frozen_series))

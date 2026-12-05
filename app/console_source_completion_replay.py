@@ -116,13 +116,25 @@ def _page(connection,current,target,row,limit):
             or any((type(value) is not int or not 0<=value<2**63) if isinstance(column.type,Integer)
                 else (not isinstance(value,str) or len(value)>column.type.length) for column,value in zip(keys,cursor))):
         raise ValueError('Invalid historical replay cursor')
-    width=contexts.inputs.MAX_PACKET+2048 if table is contexts.copies else 1024
+    kind=None
+    if table is contexts.copies:
+        probe=select(func.substr(table.c.entity_type,1,65)).where(table.c.tenant_id==row['source_tenant'],
+            table.c.generation==row['source_generation'])
+        if cursor:probe=probe.where(tuple_(*keys)>tuple(cursor))
+        kind=connection.scalar(probe.order_by(*keys).limit(1))
+        if kind is None:
+            connection.execute(update(jobs).where(*_key(target,row['generation'])).values(
+                table_index=row['table_index']+1,cursor_json='[]'))
+            return 1
+        if kind not in (*contexts.KINDS,'sources','runtime_settings'):raise ValueError('Unknown historical input kind')
+    width=contexts._packet_bound(kind)+2048 if kind else 1024
     count=min(limit,max(1,PAGE_BYTES//width))
-    query=select(*(func.substr(column,1,contexts._packet_bound('sources')+1).label(column.name)
+    query=select(*(func.substr(column,1,contexts._packet_bound(kind)+1).label(column.name)
         if column.name=='payload_json' else func.substr(column,1,column.type.length+1).label(column.name)
         if isinstance(column.type,String) and column.type.length else column for column in table.c)).where(
             table.c.tenant_id==row['source_tenant'],table.c.generation==row['source_generation'])
     if cursor:query=query.where(tuple_(*keys)>tuple(cursor))
+    if kind:query=query.where(table.c.entity_type==kind)
     page=list(connection.execute(query.order_by(*keys).limit(count)).mappings())
     output=[]
     for item in page:
@@ -148,7 +160,7 @@ def _page(connection,current,target,row,limit):
         if table is links.rows and item['segment_id']==0:value['root_generation']=target['generation']
         output.append(value)
     if output:connection.execute(table.insert(),output)
-    done=len(page)<count
+    done=len(page)<count and table is not contexts.copies
     connection.execute(update(jobs).where(*_key(target,row['generation'])).values(
         table_index=row['table_index']+int(done),copied=row['copied']+len(page),
         cursor_json='[]' if done else rm.dumps([page[-1][column.name] for column in keys])))

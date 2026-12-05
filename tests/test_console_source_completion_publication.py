@@ -82,6 +82,34 @@ def capture(db):
     return statements,record
 
 
+@pytest.mark.parametrize('generation',[POINT,'4'*32])
+def test_diagnostic_partial_cannot_replace_last_complete_signed_parent(db,generation):
+    with db.begin() as connection:
+        current=rm.state(connection)
+        before=list(connection.execute(select(rm.snapshots)))
+        if generation!=POINT:
+            connection.execute(watch.dependencies.insert().values(tenant_id=TENANT,generation=generation,entity_type=watch.MARKER,
+                entity_id=0,protocol=1,root_generation=ROOT,source_id=1,input_revision=1))
+        connection.info['console_projection_budget']=(connection.get_transaction(),time.monotonic()+10)
+        point=dict(source_id=1,generation=generation,source_version=3,sampled_at=AT,computed_at=AT,
+            checksum='5'*64,statistics=dict(available=False,reason=publication.document.NOT_COMPLETED))
+        assert publication.publish(connection,current,point,frozen_series=dict(source_id=1,points=[])) is False
+        assert list(connection.execute(select(rm.snapshots)))==before
+
+
+def test_first_unavailable_parent_is_still_published_without_inventing_a_completed_point(db):
+    with db.begin() as connection:
+        current=rm.state(connection)
+        connection.execute(delete(rm.snapshots))
+        connection.execute(update(watch.policies).values(last_generation=None,last_revision=None))
+        connection.info['console_projection_budget']=(connection.get_transaction(),time.monotonic()+10)
+        point=dict(source_id=1,generation=POINT,source_version=3,sampled_at=AT,computed_at=AT,
+            checksum='5'*64,statistics=dict(available=False,reason=publication.document.NO_WAVES))
+        assert publication.publish(connection,current,point,frozen_series=dict(source_id=1,points=[])) is True
+        value=json.loads(connection.scalar(select(rm.snapshots.c.payload_json)))
+        assert value['statistics']==dict(available=False,reason=publication.document.NO_WAVES)
+
+
 def test_http_serves_single_signed_parent_without_producer_original_inventory_or_normalization(db,monkeypatch):
     enable(db)
     def forbidden(*_a,**_k): pytest.fail('HTTP attempted original report, private recomposition or production')

@@ -6305,3 +6305,43 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   natural exclusivamente PG na variante SQLite. Todos os handles desta etapa
   estão terminais; sintaxe/diff/manifesto válidos. Durações concorrentes não
   são aceite de performance. Main/VM/cloud e flags de produção não alteradas.
+
+### Continuação F4 — preservar também a publicação pública e empacotar por tipo
+
+- Auditoria para o gate de geração encontrou lacuna real: o ponteiro e os
+  documentos privados do último completo eram preservados, mas um pedido manual
+  parcial ainda podia substituir seu pai público assinado. publish() agora
+  conserva esse pai quando há último completo, inclusive se um chamador informar
+  o mesmo UUID. O primeiro resultado indisponível continua publicável quando
+  nunca houve completo, sem inventar totais ou sucesso. Teste Root passou a
+  conferir o snapshot público antes/depois, não apenas documentos privados.
+- O replay aplicava o pior caso de800mil caracteres da configuração da source
+  também aos pacotes pequenos de objetos: reduzia todo lote de contextos a2
+  linhas. Agora faz seek por tipo e usa seu envelope específico, mantendo2MiB
+  e limite de entidades. Objetos usam o lote solicitado; perfis grandes seguem
+  restritos. Cursor PK mantém o significado antigo, sem schema novo/reinterpretação.
+- Resumo periódico de1h30 (referência226661s): estimativa heurística~87% de
+  implementação, mais16–28h técnicas e homologação, baixa confiança. Próxima
+  referência232061s. Ainda não pronto: pareamento/agendamento/cutover de source,
+  consumidores restantes, reconciliação da história de schema com main20/21,
+  escala/UX/F5. Não iniciar CSV nem atualizar VM/main neste checkpoint.
+- Validação terminal:17 aprovados/1 skip/105,68s,
+  prm-source-history-preservation-packing.xml (handle59009), SQLite/PG,
+  incluindo lote de100 objetos e envelopes; skip é plano PG na variante SQLite.
+  Leitores/publicação:63 aprovados/9 skips/34,01s,
+  prm-source-publication-parent-guards-final.xml (handle31045), SQLite/PG.
+  Nove skips são casos apenas PG na variante SQLite. Root real com verificação
+  do pai público:2 aprovados/174,68s, zero skips,
+  prm-source-public-parent-preserved-root.xml (handle49400), SQLite/PG.
+  Sem falhas/erros nos três grupos; XMLs finais locais preservados, sintaxe/
+  diff válidos, nenhum handle ativo. Não somar repetição das guardas isoladas
+  às suítes finais nem considerar duração concorrente como baseline de VM.
+- Próxima ação obrigatória: coordenador de pares source por execução, com
+  invalidade escopada a snapshot/política/assinatura; sem reler payload inteiro
+  a cada página. Copiar dependências e política preservando CURRENT/WAITING/
+  DISABLED/BLOCKED e a distinção entre revisão desejada e último completo;
+  esperar/reiniciar com segurança um produtor que esteja BUILDING. Candidata
+  não deve rodar produtor independente e sobrescrever o ponto em comparação.
+  Pares obsoletos exigem cancelamento/limpeza por ponto paginados antes do novo
+  replay, não abortar toda a geração a cada mudança de uma source. Sem pai
+  válido e promovido, manter indisponibilidade/erro, nunca um MATCH de zero.

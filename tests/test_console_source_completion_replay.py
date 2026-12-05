@@ -164,3 +164,22 @@ def test_unknown_input_protocol_preserves_original_pin_and_unadvanced_copy_page(
         assert list(connection.execute(select(table).where(table.c.generation==old)))==before
         assert connection.execute(select(table).where(table.c.generation==new)).first() is None
         assert replay.protects(connection,current,old)
+
+
+def test_small_context_packets_use_entity_budget_without_paying_source_profile_worst_case(model):
+    # Synthetic unrelated COW before-images isolate packing, not graph closure.
+    old,new=prepared(model)
+    with root(model) as (connection,current):
+        builds.contexts._store(connection,current,old,'objects',{
+            identity:payload('objects',2,wave_id=55) for identity in range(400,600)})
+    for _ in range(20):
+        with root(model) as (connection,current):
+            with scope.candidate():row=replay._get(connection,rm.state(connection),new)
+            if row['table_index']==1:break
+            replay.advance(connection,current,new,limit=100)
+    else:pytest.fail('Frame copy did not reach context inputs')
+    with root(model) as (connection,current):
+        before=row['copied']
+        assert replay.advance(connection,current,new,limit=100)==100
+        with scope.candidate():after=replay._get(connection,rm.state(connection),new)
+        assert after['copied']-before==100 and json.loads(after['cursor_json'])[0]=='objects'

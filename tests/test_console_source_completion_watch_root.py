@@ -45,11 +45,15 @@ def test_explicit_watch_completes_then_waits_on_rediscovery_preserving_last_comp
         assert connection.scalar(select(driver.jobs.c.request_version))==requests
         assert driver.document.result(connection,rm.state(connection),old)['statistics']['available']
     driver.request(model,1)  # Explicit private partial report, not enrollment or a GET.
+    with model.connect() as connection:
+        from app import console_source_completion_publication as publication
+        published_before=list(connection.execute(select(rm.snapshots).where(rm.snapshots.c.scope_type==publication.SCOPE)))
     partial=until(model,monkeypatch,lambda row:row['state']=='IDLE' and row['last_generation']!=old
         and row['subscription']['state']=='WAITING')
     assert partial['subscription']['last_generation']==old
     with model.connect() as connection:
         ctx=rm.state(connection)
+        assert list(connection.execute(select(rm.snapshots).where(rm.snapshots.c.scope_type==publication.SCOPE)))==published_before
         assert not driver.document.result(connection,ctx,partial['last_generation'])['statistics']['available']
         assert driver.document.result(connection,ctx,old)['statistics']['available']
         assert connection.execute(select(driver.retention.retired).where(driver.retention.retired.c.generation==old)).first() is None

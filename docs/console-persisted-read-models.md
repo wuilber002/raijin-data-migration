@@ -7232,3 +7232,34 @@ e mudança da mensagem de recusa sem autorização. Ambas foram corrigidas sem
 retirar rollback nem liberar leituras LIVE. Não houve reinício por timeout.
 Todos os processos finais terminaram. Durações concorrentes são funcionais,
 não baseline de VM, autorização de rollout ou aceite F5.
+
+### Pai completo público e empacotamento do replay por tipo
+
+A política já guardava o último ponto completo, mas um pedido manual parcial
+ainda podia substituir seu snapshot público por um DTO indisponível. A
+publicação agora preserva o pai assinado se existe last_generation completo,
+inclusive contra uma tentativa contraditória de usar o mesmo UUID. Quando
+nunca houve completo, o primeiro indisponível continua sendo publicado sem
+inventar sucesso/totais. O teste de rediscovery do Root confere agora bytes e
+metadados do snapshot público, além dos documentos privados e da inscrição.
+
+A cópia de contextos passou a buscar um tipo por página, com envelope SQL
+específico. O pior caso do perfil de source (800mil caracteres) não reduz
+mais a duas linhas todos os lotes de objetos pequenos. Mantém2MiB, prazo
+compartilhado e limite de entidades; perfis grandes conservam o limite menor.
+O cursor (tipo,ID) preserva seu significado e ordem, sem mudança de schema.
+
+Evidências terminais em `.worktrees/test-env`, sem somar sobreposições:
+
+- `prm-source-history-preservation-packing.xml`:17 aprovados/1 skip/
+  105,68s, SQLite/PG. Cópia de100 objetos por unidade, envelopes, MATCH/
+  MISMATCH, rollback/reconexão/pin e guarda inicial. Skip é plano PG na variante SQLite.
+- `prm-source-publication-parent-guards-final.xml`:63 aprovados/9 skips/
+  34,01s, SQLite/PG; inclui último completo versus primeiro indisponível,
+  tokens, assinaturas, READ ONLY e corridas. Skips são casos apenas PG na variante SQLite.
+- `prm-source-public-parent-preserved-root.xml`:2 aprovados/174,68s,
+  SQLite/PG, sem falhas/erros/skips; Root preserva literalmente o pai completo
+  durante pedido parcial manual e volta a CURRENT com um novo completo.
+
+A integração automática da comparação/cutover ainda está pendente. Estes
+testes não promovem leitores, não concluem F5 e não autorizam VM ou CSV.
