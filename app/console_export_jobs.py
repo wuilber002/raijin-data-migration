@@ -153,6 +153,10 @@ def _scope(kind,scope):
 
 
 def _point(row,value):
+    if type(value) is dict and value.get('protocol') == 2:
+        from app import console_export_pg_point as native
+        if not native.valid(row,value):raise Unavailable('EXPORT_POINT_INCOMPATIBLE')
+        return _json(value,POINT_BYTES)
     if (type(value) is not dict or set(value)!=POINT_KEYS or type(value['protocol']) is not int
             or value['protocol']!=VERSION or value['tenant_id']!=row['tenant_id']
             or not _tenant(value['root_namespace'])

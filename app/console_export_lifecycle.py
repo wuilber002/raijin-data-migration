@@ -205,7 +205,7 @@ class Download:
                 self.row = activate_download(connection, config, self.pin_id, self.token)
             self.iterator = jobs.output(engine, reader, self.row, signing_key=config.signing_key,
                 signing_generation=config.signing_generation)
-            self.first = next(self.iterator)
+            self.first = next(self.iterator, None)
             self.heartbeat_at = time.monotonic()
         except BaseException:
             self.close()
@@ -218,7 +218,8 @@ class Download:
         if self.closed:
             raise jobs.Unavailable('EXPORT_DOWNLOAD_CLOSED')
         try:
-            yield self.first
+            if self.first is not None:
+                yield self.first
             for body in self.iterator:
                 if time.monotonic()-self.heartbeat_at >= 15:
                     with _download_transaction(self.engine) as connection:
@@ -412,6 +413,10 @@ def _erase_native_cells(connection, identity, budget):
 
 def _release(connection, config, control, allocation, row, budget):
     identity = row['job_id']
+    from app import console_export_pg_attempts as pg_attempts
+    if (pg_attempts.optional(connection, identity) is not None
+            or row['point'] is not None and row['point'].get('protocol') == 2):
+        raise jobs.Unavailable('EXPORT_NATIVE_RETIREMENT_PENDING')
     if not config.store.job_absent(identity, _identity(config)) or _any_pin(connection, identity):
         raise jobs.Unavailable('EXPORT_RETIREMENT_NOT_EMPTY')
     for table, key in ((jobs.parts, jobs.parts.c.job_id), (inputs.frames, inputs.frames.c.input_id),
@@ -458,6 +463,10 @@ def _retire(connection,current,identity,config,budget):
     row = _job(connection, control, allocation)
     if allocation['state'] != 'RETIRING' or row['state'] not in {'EXPIRED', 'CANCELLED', 'FAILED'}:
         raise jobs.Unavailable('EXPORT_RETIREMENT_NOT_FENCED')
+    from app import console_export_pg_attempts as pg_attempts
+    if (pg_attempts.optional(connection, identity) is not None
+            or row['point'] is not None and row['point'].get('protocol') == 2):
+        raise inputs.Deferred('EXPORT_NATIVE_RETIREMENT_PENDING')
     if row['kind'] not in {'source-report','source-inventory'}:
         raise jobs.Unavailable('EXPORT_RETIREMENT_ADAPTER_UNAVAILABLE')
     config.store.verify_identity(_identity(config))

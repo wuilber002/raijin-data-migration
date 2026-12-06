@@ -88,7 +88,7 @@ class Snapshot:
     backend/snapshot gone, not expire it by lease/heartbeat alone.
     """
 
-    def __init__(self, engine, *, limits=None, stop=None, clock=time.monotonic):
+    def __init__(self, engine, *, limits=None, stop=None, clock=time.monotonic, participant=None):
         self.engine = engine
         self.limits = Limits() if limits is None else limits
         if not isinstance(self.limits, Limits):
@@ -98,11 +98,13 @@ class Snapshot:
         self._stop = stop or (lambda: False)
         self._clock = clock
         self._connection = None
+        self._read_transaction = None
         self._result = None
         self._used = False
         self._closed = False
         self._generation = None
         self._deadline = None
+        self._participant = participant
         self.operation_id = None
         self.provenance = None
         self.acknowledged = False
@@ -121,6 +123,8 @@ class Snapshot:
             connection.execute(insert(maintenance.operations).values(id=token,
                 component=COMPONENT, process_id=maintenance.PROCESS_ID,
                 generation=current['generation'], started_at=maintenance.now()))
+            if self._participant is not None:
+                self._participant.registered(connection, token, current['generation'])
             generation = current['generation']
         # Expose the token only after the registration transaction commits.
         self.operation_id = token
@@ -135,6 +139,8 @@ class Snapshot:
     def check(self):
         if self._closed or self._connection is None:
             raise Unavailable('EXPORT_SNAPSHOT_CLOSED')
+        if self._connection.get_transaction() is not self._read_transaction:
+            raise Unavailable('EXPORT_SNAPSHOT_TRANSACTION_LOST')
         self._remaining_ms()
         if self._stop():
             raise Unavailable('EXPORT_SNAPSHOT_STOPPED')
@@ -151,6 +157,10 @@ class Snapshot:
                 raise Unavailable('EXPORT_SNAPSHOT_MAINTENANCE_UNKNOWN')
             if current.active or current.generation != self._generation:
                 raise Unavailable('EXPORT_SNAPSHOT_MAINTENANCE')
+            if self._participant is not None:
+                with self.engine.begin() as connection:
+                    _timeouts(connection, self.limits, self._remaining_ms())
+                    self._participant.check(connection)
         except SQLAlchemyError:
             raise Unavailable('EXPORT_SNAPSHOT_CONTROL_UNAVAILABLE') from None
 
@@ -169,8 +179,13 @@ class Snapshot:
             self._connection = self._connection.execution_options(
                 isolation_level='REPEATABLE READ', postgresql_readonly=True,
                 postgresql_deferrable=False)
-            self._connection.begin()
+            self._read_transaction = self._connection.begin()
             _timeouts(self._connection, self.limits, self._remaining_ms())
+            if self._participant is not None:
+                guarded = self._connection.scalar(text('SELECT pg_try_advisory_xact_lock(:key)'),
+                    {'key': self._participant.guard_key})
+                if not guarded:
+                    raise Unavailable('EXPORT_SNAPSHOT_GUARD_BUSY')
             self._connection.execute(text("SELECT "
                 "set_config('idle_in_transaction_session_timeout', :idle, true), "
                 "set_config('max_parallel_workers_per_gather', '0', true), "
@@ -185,10 +200,15 @@ class Snapshot:
             if row['isolation'] != 'repeatable read' or row['read_only'] != 'on' or row['backend_start'] is None:
                 raise Unavailable('EXPORT_SNAPSHOT_ISOLATION_INVALID')
             self.provenance = Provenance(PROTOCOL, 'postgresql-repeatable-read',
-                uuid4().hex, row['digest'], row['pid'],
+                self._participant.attempt_id if self._participant is not None else uuid4().hex,
+                row['digest'], row['pid'],
                 row['backend_start'].astimezone(timezone.utc).isoformat(),
                 row['sampled_at'].astimezone(timezone.utc).isoformat(),
                 'REPEATABLE READ', True)
+            if self._participant is not None:
+                with self.engine.begin() as connection:
+                    _timeouts(connection, self.limits, self._remaining_ms())
+                    self._participant.opened(connection, self.provenance)
             self.check()
             return self
         except SQLAlchemyError:
@@ -284,12 +304,13 @@ class Snapshot:
                     _timeouts(control, self.limits)
                     control.execute(select(maintenance.control.c.id).where(
                         maintenance.control.c.id == 1).with_for_update()).one()
+                    already = (self._participant.closed(control) if self._participant is not None else False)
                     removed = control.execute(delete(maintenance.operations).where(
                         maintenance.operations.c.id == self.operation_id,
                         maintenance.operations.c.component == COMPONENT,
                         maintenance.operations.c.process_id == maintenance.PROCESS_ID,
                         maintenance.operations.c.generation == self._generation))
-                    if removed.rowcount != 1:
+                    if removed.rowcount != 1 and not already:
                         raise Unavailable('EXPORT_SNAPSHOT_ACK_PENDING')
                 self.acknowledged = True
             except SQLAlchemyError:

@@ -78,6 +78,15 @@ def test_read_only_refresh_and_exact_ready_link_with_large_integers(page):
     assert mutations(page)==[]
 
 
+def test_native_snapshot_is_not_labelled_root_version_or_advertised_before_public_adapter(page):
+    page.evaluate("rows=[{...item('READY'),kind:'source-inventory',data_origin:'POSTGRESQL_SNAPSHOT',data_version:null,download_url:null}];RaijinConsoleExports.open()")
+    page.wait_for_selector('#console-exports-modal tbody')
+    assert 'snapshot PostgreSQL' in modal(page).inner_text()
+    assert 'versão null' not in modal(page).inner_text()
+    assert modal(page).get_by_role('link',name='Baixar CSV').count()==0
+    assert mutations(page)==[]
+
+
 def test_uncertain_post_retry_reuses_intent_and_keeps_error_visible(page):
     page.evaluate('window.failCreate=true')
     page.locator('#export').click()

@@ -44,6 +44,18 @@ def test_existing_unmarked_data_is_never_adopted_or_changed(tmp_path):
     assert list(root.iterdir())==[original]
 
 
+def test_idle_probe_accepts_marker_only_before_first_write_but_never_foreign_files(store):
+    identity='e'*32
+    store.bind_identity(identity)
+    assert not (store.root/JOB/'.writer').exists()
+    assert store.probe_idle(JOB,identity)
+    foreign=store.root/JOB/'unknown'
+    foreign.write_bytes(b'preserve')
+    with pytest.raises(files.Unavailable,match='DIRECTORY_UNRECOGNIZED'):
+        store.probe_idle(JOB,identity)
+    assert foreign.read_bytes()==b'preserve' and not (store.root/JOB/'.writer').exists()
+
+
 def test_public_root_is_not_silently_chmodded(tmp_path):
     root=tmp_path/'public';root.mkdir(mode=0o755)
     with pytest.raises(files.Unavailable,match='NOT_PRIVATE'):files.Store(root).initialize()

@@ -203,8 +203,10 @@ def _view(row):
         completed_at=jobs._time(row['completed_at']).isoformat() if row['completed_at'] else None,
         size_bytes=str(row['size_bytes']), error_code=row['error_code'],
         data_as_of=point['sampled_at'] if point else None,
-        data_version=str(point['root_version']) if point else None,
-        download_url=f"/api/console-exports/{row['job_id']}/download" if state == 'READY' else None)
+        data_version=str(point['root_version']) if point and point['protocol'] == 1 else None,
+        data_origin=('POSTGRESQL_SNAPSHOT' if point['protocol'] == 2 else 'PERSISTED_ROOT') if point else None,
+        download_url=f"/api/console-exports/{row['job_id']}/download"
+            if state == 'READY' and row['kind'] in runtime.ADAPTERS else None)
 
 
 def _cursor(value):

@@ -47,9 +47,10 @@
       const row=node('tr'),name=node('td',`${item.kind==='source-report'?'Relatório consolidado':item.kind} · #${item.scope_id}`);
       name.append(node('small',`\n${item.job_id}`));name.style.overflowWrap='anywhere';
       const state=node('td',labels[item.state]||item.state);if(item.error_code)state.append(node('p',item.error_code,'warning'));
-      const stamp=node('td',item.data_as_of?`${item.data_as_of} · versão ${item.data_version}`:'Aguardando captura de uma versão publicada');
+      const reference=item.data_origin==='POSTGRESQL_SNAPSHOT'?'snapshot PostgreSQL':`versão ${item.data_version}`;
+      const stamp=node('td',item.data_as_of?`${item.data_as_of} · ${reference}`:'Aguardando captura de uma versão publicada');
       stamp.append(node('p',`Disponível até: ${item.expires_at}`,'hint'));const actions=node('td');
-      if(item.state==='READY'){
+      if(item.state==='READY'&&item.download_url!==null){
         const link=node('a','Baixar CSV');link.href=`${root}/${item.job_id}/download`;link.setAttribute('download','');actions.append(link);
       }
       if(['PREPARING','BUILDING'].includes(item.state)){

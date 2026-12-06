@@ -310,6 +310,13 @@ class Store:
                         return True
                 except Busy:
                     return False
+                except FileNotFoundError:
+                    # An admitted writer may have created only the marker and
+                    # then failed its verifier BEFORE its first write_part.
+                    # No reader can hold a missing lock in this recognized
+                    # empty namespace. Never extend this to orphan/foreign parts.
+                    self._empty_entries(fd, job, marker_required=True)
+                    return True
             finally:
                 os.close(fd)
 
@@ -494,6 +501,19 @@ class Store:
                 fcntl.flock(lock, fcntl.LOCK_UN)
         finally:
             os.close(lock)
+
+    @_safe_errors
+    def create_empty_job(self, job, identity):
+        """Explicit admitted writer only; empty files still need reader fencing.
+
+        No synthetic zero-byte part and no adoption of unjournaled entries.
+        The caller must already own the committed job/attempt authorization.
+        """
+        self.verify_identity(identity)
+        self.create_job(job)
+        with self._job(job) as fd, self._writer(fd):
+            self._empty_entries(fd, job, marker_required=True)
+            os.fsync(fd)
 
     def _pending(self, fd, name):
         return _clear_pending(fd, name, PART_BYTES)

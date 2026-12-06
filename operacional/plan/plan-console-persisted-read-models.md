@@ -22,6 +22,14 @@ Isso não transforma autorização de implementação local em promoção global
 antes da [automação do resumo executivo](plan-executive-summary-export-automation.md),
 que consumirá os mesmos modelos de leitura, sem outro consolidador.
 
+**CSV detalhado — decisão aprovada em 06/12/2026:** inventários de source/projeto,
+manifesto, tarefas e eventos terão exportador separado somente leitura, com
+snapshot PostgreSQL e limites próprios, sem geração na requisição. Perda do
+snapshot reinicia apenas a tentativa parcial, após retirada segura dos parciais;
+arquivos concluídos são preservados. Executivo/automação permanecem nos modelos
+persistidos, sem outro consolidador. Essa decisão substitui o desenho privado
+de inventário na fila Root como solução de escala, não os gates nem o escopo.
+
 **Responsáveis:** operador/proprietário do produto nas decisões; implementação e validação técnica pelo desenvolvimento.
 
 **Referência inicial:** conversa sobre calcular fora da requisição e servir dados persistidos, retomada em 01/12/2026.
@@ -7744,3 +7752,65 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   provedores dos cinco tipos, executor/processo, migração/admissão/URLs/UX e F5.
   Fonte/relatório executivo existentes inalterados; schema100 e capabilities
   públicas preservados. Nenhum main/VM/cloud/cron/PAR/automação executiva.
+
+### Continuação F4 — journal e reinício seguro das tentativas nativas
+
+- Nova família privada `console_export_pg_attempts`, de preparo explícito,
+  registra um job estável, epoch/identidade de tentativa, operação de manutenção,
+  proveniência e checkpoint de limpeza. Não há cursor nativo durável/reutilizável.
+  Uma nova tentativa só pode iniciar quando o parcial anterior estiver vazio.
+- Descritor de ponto nativo protocol2 é distinto do ponto Root protocol1;
+  envelope de jobs/parts/assinaturas existente permanece compatível. As cinco
+  categorias detalhadas compartilham artefatos/limites/assinatura, não outro
+  consolidador executivo. O journal genérico não implementa seus cinco CSVs.
+- Registro da operação e vínculo da tentativa são atômicos. A conexão READ ONLY
+  mantém um advisory lock transacional por job; antes de entregar o snapshot ao
+  provedor, confirma o ponto em outra conexão sob a reserva/lease vigente. Uma
+  abertura atrasada após fencing é rejeitada antes de ler os originais.
+- O verifier compara também o testemunho do ponto mantido pelo leitor vivo,
+  PID/início do backend e lock conhecido. Alterar coerentemente os dois registros
+  de proveniência no banco não substitui o snapshot observado. Para limpar,
+  primeiro confirma o fencing em transação anterior e obtém o lock transacional:
+  isso comprova o fim do snapshot, não necessariamente a morte de um backend
+  ocioso que pode voltar ao pool. Lease vencida/heartbeat ausente não bastam.
+- Limpeza paginada reutiliza intents/parts/diretório seguros; plano de remoção
+  do diretório precisa estar confirmado. Rollback após unlink/remoção SQL é
+  retomável. Só então zera ponto/checkpoint/chain do job e o recoloca PREPARING;
+  mantém quota inteira reservada, mesmo quando a tentativa não escreveu bytes.
+  Jobs cancelados/expirados não são recolocados na fila. READY não é reiniciado.
+- Pins de download, inclusive expirados, e flock vivo protegem arquivos. CSV
+  vazio válido usa diretório/lock seguro sem criar parte de zero bytes; download
+  trata EOF vazio sem StopIteration. Não adota partes/entradas desconhecidas.
+- Root não executa nem reserva turno quieto para jobs desse journal. Retenção
+  Root mantém o accounting enquanto o journal nativo existir: integração final
+  de retirada terminal/crédito da quota ainda pendente, sem habilitação pública.
+  Metadados HTTP/UX diferenciam snapshot PostgreSQL de versão Root; adaptador
+  ainda indisponível não anuncia link de download. Não há migração automática.
+- Permanecem pendentes executor/dispatcher, recuperação automática, liberação
+  terminal integrada, política de recursos operacionais, provedores em lotes dos
+  cinco CSVs, migração/CLI/admissão/URLs e escala/UX/F5. Schema100 mantido, somente
+  feature, sem main/VM/cloud/automação executiva.
+- Confirmação final: journal/armazenamento104 aprovados/77,91s; integração de
+  nativo/snapshot/células/store/lifecycle/HTTP228 aprovados/538,51s; regressão
+  compartilhada260 casos,256 aprovados/4 skips/1038,56s; fronteiras Root reais
+  e privadas4 aprovados/204,28s; modal Chromium33 aprovados/39,33s. Suítes são
+  sobrepostas, não somar como testes distintos. Skips apenas contratos PG na
+  variante SQLite. Quatro avisos FastAPI preexistentes nas suítes de backend.
+  Compilação/diff conferidos; nenhum processo de teste vivo. Não é suíte global,
+  baseline de milhões/armazenamento físico ou aceite F5.
+- Evidência em `.worktrees/test-env/`: `prm-pg-attempts-journal-store-final.xml`,
+  `prm-pg-attempts-final-confirmed.xml`, `prm-pg-attempts-shared-regression.xml`,
+  `prm-pg-attempts-root-regression.xml`, `prm-pg-attempts-browser-confirmed.xml`.
+  Complemento do finalizador3 aprovados/10,61s
+  (`prm-pg-attempts-finalizer-confirmed.xml`): nem ausência do journal autoriza
+  o Root a creditar quota de um ponto nativo ainda não suportado pela retenção.
+  Os complementos de corrupção/turno quieto são sobrepostos. A seleção inicial
+  com -k não exercitou os casos Root antigos; os quatro nós explícitos acima
+  confirmam a regressão real. Chromium usou dependências locais já existentes
+  em /tmp, substituindo a primeira execução sem Playwright, que só pulou casos.
+- Ensaios intermediários descobriram dois casos de artefatos vazios: EOF de
+  download não pode propagar StopIteration; diretório criado antes de uma
+  verificação falhar pode ainda não ter .writer. Foram corrigidos com namespace
+  vazio/lock seguro e probe que só reconhece marker conhecido SEM outros arquivos.
+  Bytes/entradas desconhecidos continuam preservados. O testemunho nativo agora
+  bloqueia publicação quando a proveniência persistida foi alterada em conjunto.

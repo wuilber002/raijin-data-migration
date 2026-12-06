@@ -183,6 +183,11 @@ def quiet_turn_pending(connection, current, at):
     job=connection.execute(select(jobs.jobs.c.kind,jobs.jobs.c.state).where(jobs.jobs.c.job_id==identity,
         jobs.jobs.c.protocol==jobs.VERSION)).first()
     if job is None or job.state!='PREPARING':return False
+    from app import console_export_pg_attempts as pg_attempts
+    try:
+        if pg_attempts.optional(connection,identity) is not None:return False
+    except jobs.Unavailable:
+        return False  # Unknown native metadata cannot reserve a Root boundary.
     if job.kind=='source-inventory':
         if not inspect(connection).has_table(inventory_inputs.frames.name):return False
         frame=connection.execute(select(inventory_inputs.frames.c.protocol,
@@ -414,6 +419,15 @@ def _phase(connection, current, allocation, config, budget):
         resources.served(connection, identity, next_at=row['expires_at'] if row['state']=='READY' else jobs.now(),
             retiring=row['state'] != 'READY')
         return
+    # Native snapshots have their own executor and MUST NOT be resumed through
+    # the older private inventory/Root producer, including before point binding.
+    from app import console_export_pg_attempts as pg_attempts
+    try:
+        native_attempt = pg_attempts.optional(connection, identity)
+    except jobs.Unavailable:
+        raise inputs.Deferred('EXPORT_NATIVE_ATTEMPT_REVIEW') from None
+    if native_attempt is not None or row['point'] is not None and row['point'].get('protocol') == 2:
+        raise inputs.Deferred('EXPORT_NATIVE_EXECUTOR_REQUIRED')
     if row['kind'] not in ADAPTERS|INTERNAL_ADAPTERS:
         raise inputs.Deferred('EXPORT_ADAPTER_UNAVAILABLE')
     owner = resources.state(connection)

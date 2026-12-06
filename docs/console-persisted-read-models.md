@@ -9691,3 +9691,89 @@ dos parciais, reinício seguro com cleanup, cinco provedores, executor integrado
 preparo/migração/admissão pública, URLs/UX e escala/F5. Nada aqui habilita jobs ou
 instala schema no startup/GET. Schema100 e capacidades públicas mantidos; o
 executivo e os relatórios existentes não mudam de produtor. Feature somente.
+
+### Journal privado de tentativas nativas e reaproveitamento de artefatos
+
+`console_export_pg_attempts` mantém um job estável e uma tentativa identificada
+por epoch/UUID. O preparo é explícito; não existe migração/startup/GET que crie
+ou repare a família. Colunas/PKs/tipos e marker desconhecidos, metadados futuros
+ou corrompidos mantêm arquivos e quota, sem adotar um formato novo.
+
+O ponto protocol2 contém proveniência PostgreSQL própria. O envelope comum de
+jobs e a cadeia/HMAC/parts protocol1 continuam os mesmos, preservando artefatos
+Root existentes. Não há `root_version` ou `root_generation` fictícios. O ponto
+nativo é imutável dentro da tentativa; o progresso não autoriza retomar um
+cursor em outra conexão. O fim real do provedor ainda será responsabilidade dos
+cinco adaptadores detalhados, não um agregado paralelo de indicadores.
+
+A operação de manutenção e seu vínculo ao journal são confirmados juntos. O
+snapshot mantém um advisory lock transacional derivado do job. Após obtê-lo,
+precisa confirmar a proveniência sob a reserva/lease correta em outra conexão
+antes de ficar disponível ao provedor. Uma abertura atrasada, ainda que já
+tivesse registrado operação, não pode ler originais depois de ter sido cercada
+e substituída. A conexão nunca inicia outra transação implicitamente para
+continuar um cursor cujo snapshot acabou.
+
+O verifier confere o ponto contra o testemunho mantido pelo leitor vivo e o lock
+com PID/início do backend correspondente. Alterar os dois registros de
+proveniência no banco, ainda que coerentemente, não muda o snapshot observado.
+A limpeza só começa após fencing durável e obtenção daquele lock na conexão
+de controle. Isso é prova de fim do snapshot anterior, mesmo em perda de rede;
+não depender de TTL/heartbeat nem exigir que um backend ocioso já devolvido ao
+pool deixe de existir. Registro de manutenção antigo só é retirado sob essa
+prova. Fechamento tardio não afeta a operação de uma tentativa mais nova.
+
+`PARTS → DIRECTORY_VALIDATE → DIRECTORY_REMOVE → RESET` remove no máximo uma
+parte por chamada. O intento de fencing e as etapas de diretório devem vir de
+transações confirmadas. Unlink/fsync e rollback SQL podem ser reexecutados sem
+recriar/adotar bytes desconhecidos. Somente após ausência física do diretório e
+das parts, o job ativo retorna PREPARING, sem ponto/checkpoint/chain anterior.
+O accounting permanece integralmente reservado ao mesmo owner/job. Cancelado
+ou expirado termina STOPPED, nunca reentra na fila. READY assinado não reinicia.
+
+Pins, inclusive vencidos, e locks reais de leitores impedem limpar um arquivo
+pronto expirado ainda em uso. Um artefato vazio também usa diretório e flock
+verificados, sem parte artificial de zero bytes; o download aceita EOF vazio.
+Entradas desconhecidas no diretório são preservadas. A reserva lógica mínima
+de metadados não é medição de ocupação física ou um teto global de RAM/I/O.
+
+O Root não captura/produz esses jobs nem lhes reserva turnos quietos. Sua
+limpeza/finalização retém a quota enquanto existir journal nativo: a integração
+de retirada terminal/crédito ainda falta. HTTP/UX já distinguem a origem nativa
+e não anunciam download de adaptador não habilitado; isso não publica novos
+tipos nem migra os cinco links legados ainda em uso.
+
+Ainda faltam o executor/dispatcher de concorrência limitada e sua recuperação
+automática, política operacional de recursos, liberação terminal integrada,
+provedores em lotes, migração/CLI/admissão pública/URLs e escala/UX/F5. Nada
+altera o produtor do executivo/futura automação ou autoriza main/VM/cloud.
+
+Provas finais locais desta etapa (sobrepostas, não somar):
+
+- Journal/armazenamento104 aprovados/77,91s;
+  `prm-pg-attempts-journal-store-final.xml`.
+- Nativo/snapshot/células/store/lifecycle/HTTP228 aprovados/538,51s;
+  `prm-pg-attempts-final-confirmed.xml`.
+- Jobs, recursos, lifecycle, inventário privado, HTTP e migrações260 casos,
+  256 aprovados/4 skips/1038,56s; `prm-pg-attempts-shared-regression.xml`.
+- Quatro casos explícitos de fronteira/agendamento Root4 aprovados/204,28s;
+  `prm-pg-attempts-root-regression.xml`.
+- Modal completo Chromium33 aprovados/39,33s;
+  `prm-pg-attempts-browser-confirmed.xml`.
+- Complemento do finalizador3 aprovados/10,61s;
+  `prm-pg-attempts-finalizer-confirmed.xml`. Perder a linha do journal não é
+  permissão para o Root creditar quota de um ponto nativo ainda não integrado.
+
+XMLs em `.worktrees/test-env/`; skips apenas contratos PostgreSQL na variante
+SQLite. Quatro avisos FastAPI preexistentes nas rodadas de backend. A primeira
+execução Chromium sem pacote disponível só pulou os casos; a confirmação usou
+as dependências locais existentes em `/tmp/raijin-prm-browser-deps` e
+`/tmp/raijin-prm-browsers`. A primeira seleção -k de fronteiras só confirmou
+nove casos nativos; os quatro nós explícitos posteriores cobrem o Root antigo.
+
+Os ensaios intermediários de artefatos vazios identificaram/fixaram EOF sem parte
+no download e o diretório marker-only anterior à primeira publicação: reconhecer
+ausência de .writer exige verificar que NÃO existem partes/arquivos desconhecidos.
+O storage não adota nem remove esses arquivos para permitir retry. Compilação/diff
+conferidos; nenhum teste vivo. Não é validação de milhões de registros, limite
+físico de armazenamento ou aceite operacional F5.
