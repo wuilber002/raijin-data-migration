@@ -9084,3 +9084,82 @@ preservados em `.worktrees/test-env/`. Compilação/diff/história main21 confer
 nenhum processo de teste vivo ao fechar este registro.
 Não encerra F4/F5: cinco adapters/URLs grandes, outros leitores de catálogos,
 escala/telemetria, mounts reais e homologação continuam pendentes. Sem main/VM.
+
+### Inventários grandes — revisão original e insumos escalares privados
+
+`console_export_original_versions` e `console_export_inventory_values` iniciam
+a preparação dos cinco adapters restantes. São primitivas privadas e ainda
+NÃO estão ligadas ao Root, à migração/startup, a CLI pública, a uma URL ou a um
+job. Schema de produção continua100. Importar, consultar prontidão ou instalar
+as duas tabelas vazias NÃO cria controle de captura nem hooks nos originais.
+Nenhum comando desta seção foi executado em VM.
+
+Uma preparação explícita, com transação/orçamento do Root, pode instalar
+marcadores baratos de revisão em oito categorias: objetos, sources, prefixos,
+projetos, waves, tarefas, eventos e snapshot de recovery. Cada mutação relevante
+troca somente um UUID por identidade; mudanças de PK invalidam também a antiga.
+Exclusões deixam tombstone e reinserções/IDs baixos não podem reaproveitar o
+marcoZERO. Antes de preparar guardas conhecidos, ZERO não é evidência válida de
+estabilidade. Atualizações em campos não utilizados pelo CSV não alteram esse
+marco. Triggers não copiam chaves, tags, metadata, erros, manifestos ou mensagens.
+O próprio DML e a revisão confirmam/retrocedem na mesma transação.
+
+Controle/protocolo desconhecido, definição customizada e guardas ausentes ou
+desabilitados são recusados, não adotados/reparados. A validação PostgreSQL
+confere corpo da função, linguagem, volatilidade, invocador, argumentos, eventos,
+colunas observadas e estado do trigger. A comparação não colapsa espaços dentro
+de literais/identificadores: dois schemas com nomes distintos continuam distintos.
+SQLite confere a definição integral conhecida dos seus três triggers. Expandir
+uma instalação íntegra preserva o UUID de tracking; não é uma operação de reset.
+Todos os autores das mutações deverão ter privilégios necessários sobre esses
+marcadores ANTES de uma ativação real; o módulo não concede permissões.
+
+O header de um objeto faz um único SELECT por PK, incluindo o stamp e todos os
+campos escalares dos dois CSVs de inventário. Identidade, revisão atual/histórica,
+chaves de origem/destino, versão, bytes inteiros, tiers, estados e datas são
+preservados, inclusive vazio/null. Para metadata/tags entram apenas seus tamanhos
+em bytes, não os corpos. Strings VARCHAR têm substr limitado antes do driver;
+valor incompatível é erro explícito, não truncamento. O packet é limitado64KiB.
+Datas preservam o isoformat nativo usado no CSV legado; isto não cria outro
+layout público ou um timestamp de transferência inferido.
+
+Cada unidade paga entidades/bytes antes das leituras e compartilha o prazo do
+chamador em TODAS as instruções. PostgreSQL recebe statement_timeout pelo tempo
+restante e lock_timeout250ms. Prazo esgotado após DDL parcial desfaz o savepoint;
+o callback é retirado antes da recuperação/fechamento da transação. Um writer
+operacional ativo faz a preparação ceder, não esperar indefinidamente.
+
+Limites importantes: stamp é somente um fence de linha. Header + tamanhos não
+retêm textos e NÃO provam inventário completo, ordenação, ausência de phantoms,
+snapshot por source/projeto ou EOF. Não registrar/promover adapter com essa
+evidência. Ainda implementar, usando o mesmo produtor/lane e serviço de jobs:
+
+- A ligação do stamp ao payload aplicado na mesma leitura do Root; original
+  mais novo que a revisão aplicada não pode ser rotulado com o ponto antigo.
+- Captura lossless, imutável e retomável dos textos, incluindo orçamento de
+  buffers/TOAST, revisões concorrentes e admissão/retirada física dos insumos.
+- Membership congelado e before-images de inserts/deletes/reparenting, com
+  cursores indexados para milhões de chaves e ordem/valores do CSV anterior.
+- Publicação de ponto/EOF, adaptação dos cinco layouts, replay exato dos parts,
+  integração de quotas/retention/download pins e migração das cinco URLs.
+- Migração metadata-only, preparação administrativa sob manutenção e política
+  explícita para retirada dos epochs/tombstones globais, fora do GC de namespace.
+
+Evidência final única:149 casos,146 aprovados/3 skips/50,56s, sem falhas/erros,
+em `prm-export-inventory-originals-final.xml`. Os três skips são somente as
+variantes SQLite de testes PostgreSQL (corpo da função ainda habilitada,
+contenção DDL real e buffers/TOAST); as respectivas variantes PostgreSQL passaram.
+Inclui os codecs CSV existentes, mas NÃO é teste end-to-end dos cinco adapters
+ainda ausentes nem suíte global/F5. As execuções iniciais menores foram
+substituídas: corrigidos o consumo de CursorResult no catálogo e um tipo errado
+de fixture (`version_id` não é ID numérico), sem casts que ocultassem a diferença.
+
+Um metadata JSON PostgreSQL de2MiB pouco compressível foi criado apenas no banco
+local. O SELECT nativo real do header devolveu tamanho exato e seus buffers
+ficaram dentro da margem fixa de16 blocos sobre o caso pequeno. Não extrapolar
+essa evidência para captura de textos em blocos, rollout ou milhões de objetos:
+esses caminhos ainda não existem neste recorte. Nenhum campo foi truncado para
+fazer o teste passar. Compilação/diff conferidos e nenhum teste vivo no fechamento;
+XML final preservado em `.worktrees/test-env/`.
+Este recorte não ativa captura, não altera contadores/transferências e não
+encerra F4/F5 ou a automação posterior.

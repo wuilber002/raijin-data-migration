@@ -7419,3 +7419,35 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   Incluir na auditoria de retenção a retirada limitada das provas `sr2:` de
   gerações substituídas; não confundir o journal administrativo com snapshots
   de exportação nem removê-lo na leitura HTTP.
+
+### Continuação F4 — insumos privados de inventário e revisão dos originais
+
+- Implementado marcador transacional barato por identidade em oito categorias
+  necessárias aos CSVs restantes. Preparo explícito e pago; dois metadados
+  vazios não instalam hooks nem ativam controle. Triggers só trocam UUID, sem
+  copiar Text/chaves. Rollback, exclusão/reinserção, PK move e IDs baixos cobertos.
+- Corpo/estado/eventos/colunas dos guardas são conferidos; protocolo futuro,
+  customização, ausência ou desabilitação não são reparados/adotados. Extensão
+  preserva tracking. Mesmo prazo SQL e rollback de DDL parcial; prioridade do
+  writer real perante a preparação. Não conceder privilégios automaticamente.
+- Header original por PK preserva todos os campos escalares dos inventários,
+  incluindo chaves e valores nullable/históricos, e só tamanhos para tags/metadata.
+  Stamp + valores no mesmo SELECT, strings limitadas antes do driver e packet
+  até64KiB. Não carregar corpos para calcular o tamanho ou fingir arquivo vazio.
+- Ainda privado: sem import/hook do Root, migração, CLI, UI, URL, quota/job ou
+  ativação. Schema100 permanece. NÃO é snapshot ou certificado de inventário/EOF.
+- Próximo fechamento necessário: acoplar stamp ao ponto aplicado do Root,
+  normalizar/reter textos lossless por unidades, congelar membership/preimages,
+  integrar os cinco adapters/URLs e ciclo de quotas/retirada física. Não resolver
+  milhões de chaves elevando limite do frame JSON nem descartando metadados.
+- Final único149 casos:146 aprovados/3 skips/50,56s, sem falha/erro. Skips são
+  somente variantes SQLite de três contratos PostgreSQL, exercitados no PG:
+  definição de função habilitada, contenção DDL e buffers de campo TOAST2MiB.
+  Inclui codecs CSV existentes; não é teste end-to-end dos cinco adapters ou
+  suíte global/F5. Corrigidos consumo de CursorResult e tipo `version_id` de
+  fixture em rodadas anteriores, substituídas por essa execução final.
+- Header nativo com metadata JSON2MiB devolveu tamanho exato, buffers dentro da
+  margem fixa de16 blocos sobre o caso pequeno. Não inferir disso captura de
+  Texts ou baseline de milhões. XML `prm-export-inventory-originals-final.xml`
+  preservado em `.worktrees/test-env/`; compilação/diff conferidos, sem testes
+  vivos. Sem main/VM/cloud/automação e sem habilitar os novos helpers no runtime.
