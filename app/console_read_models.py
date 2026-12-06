@@ -57,6 +57,7 @@ from app import console_cost_parent_state as cost_parents
 from app import console_cost_parent_driver as cost_parent_driver
 from app import console_report_statistics as report_statistics
 from app import console_pipeline_statistics as pipeline_statistics
+from app import console_pipeline_history as pipeline_history
 from app import console_report_vectors as report_vectors
 from app import console_export_jobs as export_jobs
 from app import console_export_inputs as export_inputs
@@ -236,7 +237,7 @@ def register_tables(target):
         table.to_metadata(target)
     for owner in (cost_parent_builds.metadata, cost_frames.metadata, cost_wave_frames.metadata,
             cost_parents.metadata, cost_parents.comparison_metadata, report_vectors.metadata, export_jobs.metadata,
-            export_inputs.metadata, export_resources.metadata, export_lifecycle.metadata):
+            export_inputs.metadata, export_resources.metadata, export_lifecycle.metadata,pipeline_history.metadata):
         for table in owner.sorted_tables:
             table.to_metadata(target)
 
@@ -280,6 +281,7 @@ def install(connection, *, entities=None):
     capture_namespace.ensure_column(connection)
     inventory.metadata.create_all(connection)
     facts.metadata.create_all(connection)
+    pipeline_history.metadata.create_all(connection)
     scopes.metadata.create_all(connection)
     queue_index.metadata.create_all(connection)
     membership.metadata.create_all(connection)
@@ -699,6 +701,8 @@ def _encode_payload(entity_type, row):
         result['report_discovery_completed_at'] = stamp.isoformat() if stamp is not None else None
     result.update(report_statistics.encode(entity_type, row))
     result.update(pipeline_statistics.encode(entity_type, row))
+    if entity_type == 'dynamic_pipeline_runs':
+        result['pipeline_history_metadata_version'] = pipeline_history.VERSION
     result.update(report_timeline.encode(entity_type, row))
     result.update(report_records.encode(entity_type, row))
     result.update(completion_inputs.encode(entity_type, row))
@@ -936,6 +940,8 @@ def _contributions(entity_type, payload):
         return {}
     if entity_type == 'waves':
         return pipeline_statistics.contributions(payload)
+    if entity_type=='dynamic_pipeline_runs':
+        return pipeline_history.run_contributions(payload)
     if entity_type == batch_results.capture.RESULTS:
         return batch_results.contributions(payload)
     if entity_type in auth_statistics.KINDS:
@@ -1062,6 +1068,8 @@ def _apply(connection, current, entity_type, identity, payload, batch=None):
         touched.add(("source", int(identity)))
     if entity_type == "waves":
         touched.add(("wave", int(identity)))
+    if entity_type == 'dynamic_pipeline_runs':
+        touched.add(('pipeline-run',int(identity)))
     if entity_type == "transfer_queue_items":
         touched.update(("project", int(data["project_id"])) for data in (previous, payload)
                        if data and data.get("project_id") is not None)
@@ -1191,7 +1199,7 @@ def scope_payload(connection, current, scope, identity, *, observe=False):
     Validation uses the pure default, never repairing inventory heads as a side
     effect of comparing a candidate. Normal publication retains its observation.
     """
-    if scope in {"global", batch_results.SCOPE}:
+    if scope in {"global", batch_results.SCOPE, 'pipeline-run'}:
         return  # Private global counters are consumed by their panel builders.
     if scope == "source" and not scopes.source_allowed(connection, identity):
         return
@@ -1262,9 +1270,9 @@ def scope_payload(connection, current, scope, identity, *, observe=False):
 
 def _store(connection, current, scope, identity, version, payload, *, computed_at=None):
     old_payload=snapshots.c.payload_json
-    if scope in {'ui/source-report','ui/source-report-wave','ui/restore-monitor-wave',pipeline_statistics.SCOPE}:
+    if scope in {'ui/source-report','ui/source-report-wave','ui/restore-monitor-wave',pipeline_statistics.SCOPE,pipeline_history.SCOPE,'ui/pipeline-history'}:
         from app import console_source_report_pages
-        if scope==pipeline_statistics.SCOPE:
+        if scope in {pipeline_statistics.SCOPE,pipeline_history.SCOPE,'ui/pipeline-history'}:
             maximum=pipeline_statistics.MAX_POINT
         elif scope=='ui/restore-monitor-wave':
             from app import console_restore_monitor
@@ -1325,6 +1333,10 @@ def _notify_publication(connection, scope, identity, version):
         if source is None:
             return
         family,identity='source-report',source
+    if family=='pipeline-run':
+        source=connection.scalar(text('SELECT source_id FROM dynamic_pipeline_runs WHERE id=:id'),dict(id=identity))
+        if source is None:return
+        family,identity='pipeline-history',source
     if family == "console-security":
         # ADMIN telemetry, including its publication cadence, is not a public
         # operational hint. Its existing ADMIN-only timer reads this snapshot.
@@ -1338,9 +1350,9 @@ def _notify_publication(connection, scope, identity, version):
         "active-operations": ["operations"], "transfer-queue": ["queue"],
         "operational-alerts": ["operations"], "operations": ["operations"], 'wave-cost': ['cost'],
         'source-cost': ['cost'], 'project-cost': ['cost'], 'wave-report': ['waves'], 'source-completion':['sources'],
-        'source-throughput':['sources']}.get(family, ["operations"])
+        'source-throughput':['sources'],'pipeline-history':['waves']}.get(family, ["operations"])
     wave_id = identity if family in {'wave-cost', 'wave-report'} else None
-    source_id = identity if family in {"source-summary", "source-report", "waves", 'source-cost','source-completion','source-throughput'} else None
+    source_id = identity if family in {"source-summary", "source-report", "waves", 'source-cost','source-completion','source-throughput','pipeline-history'} else None
     if wave_id:
         source_id = connection.execute(text('SELECT source_id FROM waves WHERE id=:id'), {'id': wave_id}).scalar_one_or_none()
     project_id = identity if family in {"project-summary", "executive", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations", 'project-cost'} and identity else None
@@ -1907,7 +1919,10 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
 def read_snapshot(connection, scope, identity, *, allow_building=False):
     """Read only. Missing/stale projections never enqueue or call a fallback."""
     current = state(connection)
-    row = connection.execute(select(snapshots).where(
+    bounded_pipeline=scope in {pipeline_statistics.SCOPE,pipeline_history.SCOPE,'ui/pipeline-history'}
+    columns=[func.substr(column,1,pipeline_history.MAX_POINT+1).label(column.name)
+        if column.name=='payload_json' else column for column in snapshots.c] if bounded_pipeline else list(snapshots.c)
+    row = connection.execute(select(*columns).where(
         snapshots.c.tenant_id == current["tenant_id"], snapshots.c.scope_type == scope,
         snapshots.c.scope_id == identity)).mappings().first()
     retained = not current["baseline_complete"] and scopes.retain_during_expansion(connection, scope, identity)
@@ -1916,6 +1931,8 @@ def read_snapshot(connection, scope, identity, *, allow_building=False):
                 "contract_version": CONTRACT_VERSION, "generation": current["generation"],
                 "reason_codes": ["SNAPSHOT_MISSING" if not row else "BASELINE_NOT_COMPLETE"]}
     incompatible = []
+    if bounded_pipeline and len(row['payload_json'])>pipeline_history.MAX_POINT:
+        incompatible.append('OVERSIZED_PIPELINE_POINT')
     if row["contract_version"] != CONTRACT_VERSION:
         incompatible.append("UNSUPPORTED_CONTRACT")
     if row["generation"] != current["generation"]:

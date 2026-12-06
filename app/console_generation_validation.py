@@ -16,7 +16,7 @@ from sqlalchemy import (BigInteger, Column, DateTime, Index, Integer, MetaData,
                         String, Table, inspect, select, text, tuple_, update)
 
 metadata = MetaData()
-POLICY_VERSION = 1
+POLICY_VERSION = 2
 control = Table('console_generation_validation_control', metadata,
     Column('execution_id', String(32), primary_key=True),
     Column('state', String(24), nullable=False),
@@ -237,7 +237,16 @@ def seed(connection, job, limit):
         merged=select(pages[0].c.source_id).union(select(pages[1].c.source_id)).subquery()
         keys=list(connection.scalars(select(merged.c.source_id).order_by(merged.c.source_id).limit(limit)))
         _enroll(connection,job['execution_id'],[(source_comparison.SCOPE,identity) for identity in keys])
-        values=dict(seed_phase='DONE' if len(keys)<limit else 'SOURCE_WATCHES',cursor_id=keys[-1] if keys else row['cursor_id'])
+        finished=len(keys)<limit
+        values=dict(seed_phase='PIPELINE_RUNS' if finished else 'SOURCE_WATCHES',cursor_id=0 if finished else keys[-1])
+    elif row['seed_phase']=='PIPELINE_RUNS':
+        if inspect(connection).has_table('dynamic_pipeline_runs'):
+            from app import main
+            keys=list(connection.scalars(select(main.DynamicPipelineRun.id).where(main.DynamicPipelineRun.id>row['cursor_id'])
+                .order_by(main.DynamicPipelineRun.id).limit(limit)))
+            _enroll(connection,job['execution_id'],[('ui/pipeline-run',identity) for identity in keys])
+        else:keys=[]
+        values=dict(seed_phase='DONE' if len(keys)<limit else 'PIPELINE_RUNS',cursor_id=keys[-1] if keys else row['cursor_id'])
     else:
         raise RuntimeError('Unknown validation seed phase')
     connection.execute(update(control).where(control.c.execution_id == job['execution_id']).values(**values))

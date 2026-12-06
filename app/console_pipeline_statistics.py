@@ -66,7 +66,7 @@ def _fail():
     raise rm.ProjectionUnavailable('Insumos de histórico de pipelines em preparação ou incompatíveis.')
 
 
-def counts(view, identity):
+def counts(view, identity, *, require_caught_up=True):
     """Two exact cell PKs (unknown guard + totals), never an HTTP API."""
     from app import main, console_read_models as rm, console_read_panels as panels
     if panels.current(view.session) is not view or type(identity) is not int or not 0 < identity < 2**63:
@@ -86,7 +86,7 @@ def counts(view, identity):
         facts.checkpoint.c.tenant_id == view.tenant, facts.checkpoint.c.entity_type == 'waves'))
     if checkpoint is not True:
         _fail()
-    if rm.capture_namespace.pending(view.connection, view.tenant, entity_type='waves'):
+    if require_caught_up and rm.capture_namespace.pending(view.connection, view.tenant, entity_type='waves'):
         _fail()
     invalid = view.connection.scalar(select(func.substr(rm.cells.c.metrics_json, 1, MAX_POINT+1)).where(
         rm.cells.c.tenant_id == view.tenant, rm.cells.c.scope_type == 'global', rm.cells.c.scope_id == 0,

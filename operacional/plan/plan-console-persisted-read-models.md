@@ -93,11 +93,12 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    flight board, detalhes de observabilidade, grupos, previews, objetos de wave,
    sessões e GETs de validação cloud. Distinguida de legados corretamente atrás
    de flags OFF; não é auditoria integral nem prova de planos/carga.
-   Consumidor de histórico de pipelines agora usa uma resposta para tabela e
-   ações, com cancelamento por source/projeto, descarte de respostas antigas,
-   preservação em erro e backoff do coordenador já existente. O GET ainda
-   agrega inventário e atualiza lifecycle: continua pendente de migração,
-   sem alegar que reduzir a duplicação resolve seu custo por requisição.
+   Consumidor de histórico de pipelines migrado localmente: uma resposta
+   paginada de20 execuções para tabela e ações, com cancelamento por
+   source/projeto, descarte de respostas antigas, preservação em erro e
+   backoff do coordenador existente. Leitor opt-in usa pontos persistidos;
+   GET não atualiza lifecycle/commit. O controller assume os manuais sem
+   duplicar o refresh dos agendados nem liberar gates NEEDS_ATTENTION.
    Recorte validado em252 casos distintos (33 Chromium,210 contratos frontend,
    9 bordo/validação isolada),0 skips. XMLs `prm-pipeline-*` no diretório de
    evidências; não somar às rodadas anteriores nem considerar aceite F4/F5.
@@ -105,12 +106,31 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    por execução e pontos de tempos por wave limitados a2KiB, sem tabelas ou
    consolidador adicional. Schema104 solicita somente replay/paginação de
    metadados ativos; manifesto de atualização alinhado. Não ativa leitores nem
-   muda o GET. Pai/navegação/lifecycle/gate de comparação continuam pendentes.
+   muda o GET nessa revisão104. A revisão105 conecta pai, navegação,
+   lifecycle operacional e gate independente de comparação/rollback por source.
    Insumos validados em248 casos distintos,0 skips (descontadas sobreposições):
    captura/compensação/replay, isolamento de falha do job, gerações, CSVs,
    prontidão e migrações. PostgreSQL readonly e EXPLAIN com20mil fatos
    sintéticos comprovaram os dois seeks; não é prova de escala integral/F5.
    XMLs `prm-pipeline-*` e discriminação no runbook. Nenhuma mudança na VM.
+   Integração105: edges de pertencimento/tempos, contadores compensáveis do
+   conjunto publicado e guardas antiga/nova execução são atômicos com o ponto
+   da wave. Publicação avança sob tráfego contínuo de waves irmãs, mantendo
+   STALE enquanto houver pendência; primeira cobertura incompleta responde503.
+   Parâmetros/estado também geram atualização dirigida, sem depender de mudança
+   nas contagens. Migração somente de metadados e GC V42→V43; política de
+   comparação2 inclui execuções ausentes nos dois namespaces. Flags OFF por
+   padrão e nenhuma ativação na VM. O contrato antigo SEM `limit` ainda
+   devolve lista completa por compatibilidade: pendência explícita de
+   crescimento de clientes antigos antes do aceite integral, não fallback
+   do consumidor paginado. Demais leitores, escala/interferência e F5 abertos.
+   Validação da integração105:595 casos distintos aprovados, sem opt-outs
+   pendentes, descontadas sobreposições (60 backend,176 GC,65 operacional/HTTP,
+   15 migrações,33 prontidão,246 frontend). XMLs `prm-pipeline-history-*` e
+   discriminação no runbook; não somar aos checkpoints anteriores. Primeira
+   página e cursor ensaiados com20mil execuções por índice composto; PG readonly,
+   notificação dirigida real e histórico vazio após upgrade confirmados. Não
+   equivale a regressão integral, carga representativa ou aceite operacional.
 4. **Escala/falhas/retomada — PENDENTE.** Medir carga representativa e interferência;
    exercitar falhas nas fronteiras, reinício, manutenção, quotas e downloads.
    Testes pequenos verdes não substituem esses critérios.

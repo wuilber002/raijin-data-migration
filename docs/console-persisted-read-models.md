@@ -195,7 +195,7 @@ legado atrás de uma flag OFF não é, por si só, fallback de leitor promovido.
 
 | Caminho / função no código | Uso e lacuna confirmada | Trabalho necessário para fechar |
 | --- | --- | --- |
-| `source_pipeline_history` (`/sources/{id}/pipeline-history`) | Chamado automaticamente por mudanças/refresh. GET agrega `objects` junto de waves, carrega todas as execuções/recuperações e chama `refresh_dynamic_pipeline_run` + `commit`. | Pontos por execução e navegação limitada; lifecycle no domínio, não no GET. Preservar contagens, tempos, parâmetros, validação isolada e reassimilação. Não remover o refresh sem substituir seus efeitos operacionais. |
+| `source_pipeline_history` (`/sources/{id}/pipeline-history`) | Consumidor da console migrado localmente: páginas indexadas de até20 execuções, pontos persistidos por execução e nenhuma escrita no GET. Lifecycle manual movido ao controller; agendados conservam o refresh do horizonte. | Opt-in por source após comparação independente. A forma antiga sem `limit` ainda preserva a lista completa para compatibilidade e precisa de tratamento de crescimento antes do aceite integral. OFF usa referência original, nunca fallback silencioso do leitor promovido. |
 | `flight_board` e `flight_board_availability` | Bordo por source/run/projeto agrega objetos e carrega históricos de tarefas/restore attempts; cap500 não limita esses históricos. Há decoradores frontend com nova consulta do mesmo bordo. | Dados de fases/tempos e índices já aplicados; paginação sem perder fases, previsão ou ações. Eliminar releitura dos decoradores usando a mesma resposta. |
 | `observability_details` | O painel principal é persistido, mas detalhes consultam últimas tarefas por wave, eventos `%FAILED%`24h e objetos multipart/sem progresso. Alguns decoradores repetem a consulta. | Seleção limitada por índices derivados e detalhes por PK; preservar severidade, recuperação e evidência completa, incluindo texto paginável. |
 | `migration_project_wave_groups` | Enumera sources/waves/tarefas, reestima custo por wave e conta objetos do grupo. | Consumir pais financeiros publicados e contadores/grupos persistidos; manter totais e ações de cada grupo. |
@@ -215,8 +215,8 @@ isolada, sem segunda consulta. Troca de source/projeto cancela e invalida
 imediatamente a leitura, inclusive ao sair/voltar ao mesmo escopo; erro mantém
 a última tabela do MESMO escopo com aviso e backoff. Respostas iguais preservam
 o DOM. Nenhuma ação financeira é executada pelo carregamento. Isso corrige
-duplicação/race no consumidor, NÃO transforma o GET legado em modelo persistido:
-agregações e lifecycle desse endpoint continuam pendentes na primeira linha.
+duplicação/race no consumidor, mas não eliminava os agregados nem o lifecycle
+no GET. Essa migração foi conectada posteriormente na revisão105 abaixo.
 
 Validação deste recorte:252 casos distintos aprovados,0 skips —33 Chromium
 (componente e coordenador real),210 contratos de frontend e9 contratos de
@@ -270,11 +270,10 @@ dos CSVs permanece intacto. Manifesto de release declara104 para schema e
 required_revision (estava em101 antes deste recorte), sem mudar os demais
 contratos ou o modo EXPAND_ONLY. Continua exclusivo da feature.
 
-PENDENTE: pai por execução com pertencimento/versão coerentes, navegação
-limitada da lista, lifecycle exclusivamente no domínio operacional, comparação
-independente/gate e integração do GET. Insumos privados não significam que o
-histórico já deixou de agregar inventário/alterar estado. Demais linhas da
-auditoria, escala/interferência e F5 permanecem abertas.
+Esse checkpoint104 era somente a fundação privada. O consumidor opt-in e seu
+gate foram conectados na revisão105, descrita abaixo. Demais linhas da
+auditoria, compatibilidade não paginada, escala/interferência e F5 continuam
+abertas; nenhuma dessas revisões foi promovida à main ou aplicada à VM.
 
 Validação local deste recorte:248 casos distintos aprovados,0 skips, contando
 38 de insumos na versão final,38 adicionais de validação entre gerações,
@@ -296,6 +295,101 @@ manifesto antigo não foram contadas. A rodada de smoke anterior às alteraçõe
 nos jobs foi interrompida por não representar mais a versão corrente, não
 por timeout; o caso passou na regressão final específica. Permanecem quatro
 avisos FastAPI preexistentes, sem falhas ou skips nas suítes concluídas.
+
+### Histórico de pipelines ponta a ponta — opt-in por source, schema105
+
+`console_pipeline_history` publica no mesmo Root pontos `ui/pipeline-run`
+de até2KiB e um cabeçalho `ui/pipeline-history` por source. O índice derivado
+`console_pipeline_wave_edges` guarda pertencimento e tempos do último ponto
+de wave confirmado. Contadores compensáveis de pertencimento publicado e
+guardas de alterações cobrem execução anterior e nova. Ponto, índice,
+compensação e confirmação da wave são atômicos; uma falha conserva o pai
+anterior e recebe a recuperação/backoff da fila existente, não outro serviço.
+
+Pais já completos podem avançar durante tráfego contínuo de waves irmãs a
+partir do MESMO conjunto publicado: contagens e extremos nunca misturam
+conjuntos aplicados/publicados distintos. Enquanto houver inputs pendentes,
+o GET é identificado como STALE. Sem primeira cobertura completa, responde503
+com Retry-After, não contagens zero inventadas. A inclusão de uma nova mudança
+não acorda repetidamente o pai antes dos seus filhos. Uma assinatura limitada
+dos metadados faz alterações de parâmetros/estado publicarem a dica dirigida
+mesmo quando as contagens e os tempos não mudaram.
+
+A console consulta `?limit=20` e cursor opaco vinculado à source, ordenado por
+`created_at DESC,id DESC`. Preserva parâmetros, tempos, reassimilação, vínculo
+de recuperação, validação isolada e botão de bordo. Navegação/falhas mantêm a
+última página confirmada; troca de source/projeto cancela e invalida respostas
+anteriores. Publicação dirigida atualiza só esse histórico e invalida só suas
+páginas em cache. Não inicia cálculo, backfill ou chamada cloud pelo navegador.
+
+A seleção primeiro busca até21 chaves no índice composto por source/data/ID
+e só então carrega os metadados por PK. Bounds iguais de source preservam a
+chave líder na ordenação do PostgreSQL: a forma com igualdade simples levou
+o planner a escolher o índice só de data e filtrar outras sources depois.
+Primeira página e cursor são ensaiados sem hints nem alteração das opções do
+planner. Isso não substitui F4 para todas as distribuições/cargas reais.
+
+GET promovido consulta metadados pequenos indexados e pontos publicados, sem
+objetos, fila de transferência, células, edges, agregados ou writes. Falta,
+oversize, corrupção ou geração divergente resultam em503 sem fallback. O
+controller atualiza o lifecycle de execuções manuais; agendadas continuam com
+seu dono operacional existente. NEEDS_ATTENTION não é implicitamente liberado
+por leitura nem por uma execução vazia. Comandos de recuperação/liberação
+continuam validando o estado real e as confirmações existentes.
+
+O gate administrativo compara todas as páginas/execuções com COUNT/DISTINCT,
+MIN e MAX do inventário original em transação consistente, com prazo30s,
+statement_timeout3s/lock_timeout500ms no PostgreSQL. Não basta comparar o pai
+com seus próprios filhos. Divergência impede promoção; rollback da flag é
+explícito. Somente para ambiente isolado já preparado, usando o CLI existente:
+
+```sh
+python3 scripts/console-read-models.py validate-panel --panel pipeline-history --scope-id SOURCE_ID
+python3 scripts/console-read-models.py promote-panel --panel pipeline-history --scope-id SOURCE_ID
+python3 scripts/console-read-models.py demote-panel --panel pipeline-history --scope-id SOURCE_ID
+```
+
+Esses comandos não foram executados na VM. A revisão105 instala a tabela vazia
+e índices, pede replay limitado de sources/waves/execuções, traduz apenas checkpoints GC
+V42 conhecidos paraV43 e reabre provas da política1 ativa. Recibos concluídos,
+políticas desconhecidas, dados operacionais e flags de leitura são preservados.
+A política2 inclui execuções ausentes em ambos os namespaces na comparação,
+evitando aceite baseado apenas nas chaves que chegaram a ser publicadas.
+O replay de sources também publica cabeçalhos vazios: uma source sem execuções
+não pode depender de um evento de pipeline inexistente para sair de preparação.
+
+Validação local da integração105: **595 casos distintos aprovados**, deduplicados
+por módulo/nome, sem opt-outs pendentes:60 backend de pipeline/Root,176 limpeza,
+65 configurações/HTTP/bordo,15 migrações,33 prontidão e246 frontend (36 Chromium
+e210 contratos estáticos). Não somar aos checkpoints anteriores. O caso PG de
+prontidão inicialmente opt-out foi executado separadamente e aprovado. Resultados
+válidos foram reutilizados para código não afetado; navegação/índices/notificações
+e upgrade de históricos vazios foram reexecutados após os ajustes finais.
+
+PostgreSQL real confirma GET somente leitura sem inventário/agregados e
+pg_notify da source/projeto corretos após edição somente de parâmetros.
+EXPLAIN ANALYZE com20mil edges e20mil execuções distribuídas entre sources
+confirma os dois seeks de uma linha e primeira página/cursor pelo índice
+composto, com no máximo21 chaves/detalhes e sem Seq Scan. Teste com mudanças
+contínuas em waves irmãs confirma avanço do pai STALE sem exceder o lote10 do
+Root; falha injetada conserva/recupera compensações sem duplicar pertencimento.
+São evidências dessas consultas/fluxos, não escala/interferência integral.
+
+XMLs em `.worktrees/test-env/`, prefixo `prm-pipeline-history-`:
+`backend-complete`, `browser-contract-complete`, `cleanup-complete`,
+`upgrade-final`, `indexed-reader-complete`, `operational-neighbors`,
+`index-range-final`, `empty-upgrade-final`, `readiness-final` e
+`readiness-pg-final`. Tentativas iniciais com falha de teste/índice/upgrade não
+foram contadas como aprovação. O ensaio do índice detectou e corrigiu o plano
+inadequado da navegação; a regressão de upgrade detectou e corrigiu a tentativa
+de criar índice de domínio em schemas mínimos sem a tabela correspondente.
+Avisos FastAPI/httpx de depreciação são preexistentes. Não houve VM/cloud.
+
+Limites ainda abertos: o contrato compatível sem `limit` devolve lista completa
+e não é prova de trabalho/memória limitados para clientes antigos; a console
+não o utiliza. OFF ainda agrega a referência original. Não houve promoção
+global, ensaio de interferência representativo nem aceite F4/F5. O segundo
+plano de automação executiva permanece não iniciado.
 
 Os limites locais do piloto são 200 entidades/unidade, compartilhadas entre
 outbox e pertencimento de inventário, teto administrativo

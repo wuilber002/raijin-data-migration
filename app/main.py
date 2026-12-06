@@ -996,6 +996,7 @@ class DynamicPipelineRun(Base):
 
 from app import console_pipeline_order
 console_pipeline_order.register(DynamicPipelineRun.__table__)
+Index('ix_dynamic_pipeline_source_history',DynamicPipelineRun.source_id,DynamicPipelineRun.created_at,DynamicPipelineRun.id)
 
 
 class WaveCreationConfiguration(Base):
@@ -10192,21 +10193,19 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
 
 
 @app.get("/api/sources/{source_id}/pipeline-history")
-def source_pipeline_history(source_id: int, session: Session = Depends(get_session)) -> list[dict]:
+def source_pipeline_history(source_id: int, session: Session = Depends(get_session),after: str='',limit: int|None=None) -> list[dict]|dict:
     """Durable dynamic-pipeline runs attached to a source, including completed ones."""
     source_or_404(session, source_id)
-    runs = list(session.scalars(select(DynamicPipelineRun).where(
-        DynamicPipelineRun.source_id == source_id
-    ).order_by(DynamicPipelineRun.created_at.desc(), DynamicPipelineRun.id.desc())))
+    from app import console_pipeline_history
+    # Validate cursors even when the promoted snapshot is not ready.
+    if (limit is not None and (type(limit) is not int or not 1<=limit<=20)) or len(after)>512:
+        raise HTTPException(422,detail='Página de histórico inválida.')
+    published=console_pipeline_history.read(session,source_id,after=after,limit=limit)
+    if published is not None:return published
+    runs,cursor=console_pipeline_history.metadata_page(session,source_id,after,limit)
     if not runs:
-        return []
+        return console_pipeline_history.envelope([],source_id,cursor,limit)
     run_ids = [run.id for run in runs]
-    recoveries = list(session.scalars(select(PipelineRecovery).where(
-        or_(PipelineRecovery.original_run_id.in_(run_ids),
-            PipelineRecovery.successor_run_id.in_(run_ids))
-    )))
-    successor_by_original = {item.original_run_id: item.successor_run_id for item in recoveries}
-    original_by_successor = {item.successor_run_id: item.original_run_id for item in recoveries}
     counts = {
         run_id: (int(total), int(completed), started_at, completed_at)
         for run_id, total, completed, started_at, completed_at in session.execute(
@@ -10217,9 +10216,18 @@ def source_pipeline_history(source_id: int, session: Session = Depends(get_sessi
             .where(Wave.pipeline_run_id.in_(run_ids)).group_by(Wave.pipeline_run_id)
         )
     }
-    for run in runs:
-        refresh_dynamic_pipeline_run(session, run)
-    session.commit()
+    return console_pipeline_history.envelope(pipeline_history_rows(session,runs,counts),source_id,cursor,limit)
+
+
+def pipeline_history_rows(session,runs,counts):
+    run_ids=[run.id for run in runs]
+    if not run_ids:return []
+    # Two exact unique-key branches, not an OR over the complete lineage.
+    recoveries=[]
+    for column in (PipelineRecovery.original_run_id,PipelineRecovery.successor_run_id):
+        recoveries.extend(session.scalars(select(PipelineRecovery).where(column.in_(run_ids))))
+    successor_by_original={item.original_run_id:item.successor_run_id for item in recoveries}
+    original_by_successor={item.successor_run_id:item.original_run_id for item in recoveries}
     return [{"id": run.id, "status": run.status, "planner_version": run.planner_version,
              "restore_validation_wave_id": run.restore_validation_wave_id,
              "restore_validation_can_release": bool(

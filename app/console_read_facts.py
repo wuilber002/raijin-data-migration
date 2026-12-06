@@ -233,7 +233,7 @@ def replay(connection, tenant, limit):
     """Existing ledgers upgrade through the same outbox, never a raw scan."""
     from app.console_read_models import changes, ledger, _upsert, now, cost_inputs, cost_wave_metadata, report_statistics, report_timeline, report_records
     from app import console_export_report_values as export_values
-    from app import console_source_report_metadata as report_metadata, console_restore_monitor, console_pipeline_statistics
+    from app import console_source_report_metadata as report_metadata, console_restore_monitor, console_pipeline_statistics, console_pipeline_history
     prepare(connection, tenant)
     job = connection.execute(select(checkpoint).where(checkpoint.c.tenant_id == tenant, checkpoint.c.done.is_(False))
         .order_by(checkpoint.c.entity_type).limit(1)).mappings().first()
@@ -266,6 +266,8 @@ def replay(connection, tenant, limit):
                 or (job['entity_type'] == 'waves' and report_metadata.needs_replay(payload))
                 or (job['entity_type'] == 'waves'
                     and payload.get('pipeline_statistics_version') != console_pipeline_statistics.VERSION)
+                or (job['entity_type'] == 'dynamic_pipeline_runs'
+                    and payload.get('pipeline_history_metadata_version') != console_pipeline_history.VERSION)
                 or (job['entity_type'] in report_statistics.KINDS
                     and payload.get('report_statistics_version') != report_statistics.VERSION)
                 or (job['entity_type'] in report_timeline.KINDS

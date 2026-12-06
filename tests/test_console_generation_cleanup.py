@@ -46,6 +46,28 @@ def clean_unit(db, limit=3):
         maintenance.finish(db, token, 'console-consolidator')
 
 
+@pytest.mark.parametrize('phase,cursor,state,upgrade',[
+    ('table','["source",5]','WORKING',True),
+    ('pins','[5]','PENDING',True),
+    ('proof','[]','WORKING',True),
+    ('proof','[5]','WORKING',False),
+    ('after','[]','PENDING',False),
+    ('table','[]','DONE',False),
+])
+def test_pipeline_edge_upgrade_preserves_known_v42_cursors_and_done_receipts(db,phase,cursor,state,upgrade):
+    requested=rebuild.request(db);cleanup.cancel(db,requested['execution_id'])
+    count=len(cleanup.NAMESPACE_TABLES_V42)
+    index={'table':0,'pins':count+1,'proof':count+2,'after':count+len(cleanup.TAIL_V42)}[phase]
+    with db.begin() as connection:
+        connection.execute(update(cleanup.checkpoints).values(table_contract=cleanup.V42_TABLE_CONTRACT,
+            table_index=index,cursor_json=cursor,state=state))
+        cleanup.migrate_v42_checkpoints(connection)
+        row=connection.execute(select(cleanup.checkpoints)).mappings().one()
+        assert row['table_contract']==(cleanup.V43_TABLE_CONTRACT if upgrade else cleanup.V42_TABLE_CONTRACT)
+        assert row['table_index']==index+int(upgrade and index>=count)
+        assert row['cursor_json']==cursor and row['state']==state
+
+
 def finish(db, *, through_worker=True, limit=20):
     for _ in range(300):
         if through_worker:
@@ -77,7 +99,7 @@ def test_allowlist_covers_derived_namespace_tables_but_never_domain_or_evidence(
         rm.facts.metadata, rm.scopes.metadata, rm.queue_index.metadata, rm.membership.metadata,
         rm.event_recovery.metadata, rm.cost_units.metadata, rm.cost_publications.metadata,
         rm.cost_parent_builds.metadata, rm.cost_frames.metadata, rm.cost_wave_frames.metadata,
-        rm.cost_parents.metadata, rm.report_vectors.metadata,
+        rm.cost_parents.metadata, rm.report_vectors.metadata,rm.pipeline_history.metadata,
         rm.batch_recovery.metadata, rm.batch_reasons.metadata, rm.batch_validation.metadata,
         rm.report_page_tokens.metadata, rm.report_records.metadata, rm.report_history_pages.metadata,
         rm.batch_diagnostics.metadata, rm.archive_index.metadata, rm.failure_groups.metadata,
@@ -725,6 +747,7 @@ def test_cleanup_paginates_validation_proofs_then_retains_small_outcome(db):
         cleanup.migrate_v39_checkpoints(connection)
         cleanup.migrate_v40_checkpoints(connection)
         cleanup.migrate_v41_checkpoints(connection)
+        cleanup.migrate_v42_checkpoints(connection)
     assert clean_unit(db, 2) == 2
     with db.connect() as connection:
         assert list(connection.scalars(select(validation.checks.c.scope_id).order_by(validation.checks.c.scope_id))) == [3, 4, 5, 6, 7]

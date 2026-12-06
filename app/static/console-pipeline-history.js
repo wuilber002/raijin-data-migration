@@ -1,22 +1,39 @@
-/* One source-scoped response owns both the history and its actions. This
-   reuses panel cancellation/error retention; it is NOT yet a persisted reader. */
+/* One paged response owns the history and actions, including opt-in published
+   points. Cursor navigation never clears a confirmed page on read failure. */
 (() => {
   const card = document.querySelector('#pipeline-history-card');
   const target = document.querySelector('#pipeline-history');
   if (!card || !target) return;
   const context = () => JSON.stringify([String(window.raijinSelectedProjectId || ''),
     String(selectedSource || ''), window.raijinLocale?.() || 'pt-BR']);
-  let shownContext = null;
+  let shownContext = null,cursor='',desiredPage=0,confirmedPage=0,tokens=[''],nextCursor=null,busy=false,epoch=0;
+  const navigate=(value,number)=>{if(busy)return;cursor=value;desiredPage=number;++epoch;reader.reset();void load()};
+  function navigation(){
+    const previous=target.querySelector('[data-pipeline-previous]'),next=target.querySelector('[data-pipeline-next]');
+    if(previous)previous.disabled=busy||confirmedPage===0;
+    if(next)next.disabled=busy||nextCursor==null;
+    card.setAttribute('aria-busy',String(busy));
+  }
   const reader = RaijinPanelReads.create({
-    path: () => `/api/sources/${encodeURIComponent(selectedSource)}/pipeline-history`,
+    path: () => `/api/sources/${encodeURIComponent(selectedSource)}/pipeline-history?limit=20${cursor?`&after=${encodeURIComponent(cursor)}`:''}`,
     target: '#pipeline-history', contextKey: context,
-    prepare: runs => {
+    prepare: response => {
+      const data=Array.isArray(response)?{source_id:Number(selectedSource),items:response,next_cursor:null,has_more:false}:response;
+      if(!data||data.source_id!==Number(selectedSource)||!Array.isArray(data.items)
+          ||!Array.isArray(response)&& (data.items.length>20||data.page_size!==20||typeof data.has_more!=='boolean'
+            ||data.has_more!==(typeof data.next_cursor==='string'&&Boolean(data.next_cursor))
+            ||data.next_cursor!=null&&(typeof data.next_cursor!=='string'||data.next_cursor.length>512)))
+        throw new Error('Página de histórico incompatível.');
+      const runs=data.items;
       if (!Array.isArray(runs) || runs.some(run => !run || !Number.isSafeInteger(run.id) || run.id < 1)
           || new Set(runs.map(run => run.id)).size !== runs.length)
         throw new Error('Resposta de histórico incompatível.');
-      return runs;
+      return {...data,requestedCursor:cursor,requestedPage:desiredPage};
     },
-    render: runs => {
+    render: data => {
+      const runs=data.items;
+      confirmedPage=data.requestedPage;cursor=data.requestedCursor;nextCursor=data.next_cursor;
+      tokens=tokens.slice(0,confirmedPage+1);tokens[confirmedPage]=cursor;if(nextCursor)tokens[confirmedPage+1]=nextCursor;
       shownContext = context();
       card.classList.toggle('hidden', !runs.length);
       card.dataset.sourceId = String(selectedSource);
@@ -44,18 +61,40 @@
         }
         cell.prepend(button);
       });
+      if(data.read_model){
+        const info=document.createElement('p');info.className=data.read_model.availability==='STALE'?'warning':'hint';
+        const stamp=new Date(data.read_model.computed_at);
+        info.textContent=`${data.read_model.availability==='STALE'?'Histórico desatualizado':'Histórico consolidado'}${Number.isFinite(stamp.getTime())?` · ${stamp.toLocaleString('pt-BR')}`:''}`;
+        target.prepend(info);
+      }
+      if(runs.length||confirmedPage){
+        const nav=document.createElement('div');nav.className='pipeline-history-navigation';
+        nav.style.cssText='display:flex;align-items:center;justify-content:center;gap:.6rem;margin-top:.8rem';
+        nav.setAttribute('role','navigation');nav.setAttribute('aria-label','Páginas do histórico de pipelines');
+        const previous=document.createElement('button'),next=document.createElement('button'),label=document.createElement('span');
+        previous.type=next.type='button';previous.className=next.className='secondary';
+        previous.textContent='<';next.textContent='>';previous.dataset.pipelinePrevious='';next.dataset.pipelineNext='';
+        previous.setAttribute('aria-label','Pipelines anteriores');next.setAttribute('aria-label','Próximos pipelines');
+        label.textContent=`Página ${confirmedPage+1}`;label.setAttribute('aria-live','polite');
+        previous.onclick=()=>navigate(tokens[confirmedPage-1]||'',confirmedPage-1);
+        next.onclick=()=>navigate(nextCursor,confirmedPage+1);
+        nav.append(previous,label,next);target.append(nav);navigation();
+      }
+      // A deleted final page must retain its Previous control, not hide it.
+      if(confirmedPage)card.classList.remove('hidden');
     },
   });
   function changed() {
     reader.scopeChanged();
     if (shownContext !== context()) {
+      ++epoch;cursor='';desiredPage=confirmedPage=0;tokens=[''];nextCursor=null;busy=false;
       shownContext = null; card.classList.add('hidden');
       delete card.dataset.sourceId; target.textContent = '';
     }
   }
   for (const name of ['raijin:source-changed', 'raijin:project-changed'])
     document.addEventListener(name, changed);
-  window.raijinRefreshPipelineHistory = options => {
+  function load(options){
     changed();
     if (!selectedSource) { reader.reset(); card.classList.add('hidden'); return Promise.resolve(false); }
     // Show preparation/failure on the first read, but never blank a confirmed
@@ -63,6 +102,8 @@
     if (shownContext !== context()) {
       card.classList.remove('hidden'); target.textContent = 'Carregando histórico do pipeline…';
     }
-    return reader.load(options);
-  };
+    busy=true;navigation();const generation=epoch;
+    return reader.load(options).finally(()=>{if(generation===epoch){busy=false;navigation()}});
+  }
+  window.raijinRefreshPipelineHistory = load;
 })();

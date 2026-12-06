@@ -313,12 +313,12 @@ def test_schema104_upgrade_is_metadata_only_idempotent_and_preserves_native103_r
     def observe(_c,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
     event.listen(engine,'before_cursor_execute',observe)
     try:
-        assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION==104
+        assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
         with engine.begin() as connection:
             # A repeated startup must not re-request already progressing work.
             connection.execute(update(rm.facts.checkpoint).where(rm.facts.checkpoint.c.entity_type=='waves')
                 .values(cursor_id=77,done=True))
-        assert migrate(engine,main.Base.metadata)==104
+        assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(engine,'before_cursor_execute',observe)
     with engine.connect() as connection:
         assert connection.execute(text('SELECT * FROM raijin_schema_revisions WHERE version=103')).one()==native_receipt

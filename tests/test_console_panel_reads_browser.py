@@ -91,6 +91,33 @@ def install_routing(page):
     script(page, "console-publication-refresh.js")
 
 
+def test_pipeline_publication_refreshes_only_selected_history_and_its_cached_pages(page):
+    install_routing(page)
+    page.evaluate('''() => {
+      window.raijinRefreshPipelineHistory=async options=>{calls.push('history');window.historyOptions=options};
+      for(const path of ['/api/sources/64/pipeline-history?limit=20',
+        '/api/sources/64/pipeline-history?limit=20&after=next',
+        '/api/sources/65/pipeline-history?limit=20','/api/sources/64/waves'])
+        apiReadCache.set(path,{pending:false});
+      const pub=(project,source)=>({kind:'CONSOLE_PROJECTION_PUBLISHED',family:'pipeline-history',
+        migration_project_id:project,source_id:source});
+      return RaijinPublicationRefresh.refresh([pub(3,64),pub(2,65)],
+        {view:'migrations',projectId:'2',sourceId:'64'});
+    }''')
+    assert page.evaluate('calls')==[]
+    page.evaluate('''()=>RaijinPublicationRefresh.refresh([
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'pipeline-history',migration_project_id:2,source_id:64},
+      {kind:'CONSOLE_PROJECTION_PUBLISHED',family:'pipeline-history',migration_project_id:2,source_id:64}
+    ],{view:'migrations',projectId:'2',sourceId:'64'})''')
+    assert page.evaluate('calls')==['history']
+    assert page.evaluate('historyOptions.background') is True
+    assert page.evaluate('[...apiReadCache.keys()]')==['/api/sources/65/pipeline-history?limit=20','/api/sources/64/waves']
+    assert page.evaluate("RaijinPublicationRefresh.published('pipeline-history',{sourceId:'64'})")
+    page.evaluate('''()=>RaijinPublicationRefresh.observe('/api/sources/64/pipeline-history?limit=20',
+      {ok:true,headers:new Headers()})''')
+    assert not page.evaluate("RaijinPublicationRefresh.published('pipeline-history',{sourceId:'64'})")
+
+
 def test_project_cost_publication_refreshes_only_its_project_summary(page):
     install_routing(page)
     page.evaluate("""() => RaijinPublicationRefresh.refresh([

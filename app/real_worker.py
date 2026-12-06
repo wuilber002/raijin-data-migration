@@ -4044,6 +4044,24 @@ def reconcile_completed_continuous_task_anchors(session, source: Source) -> int:
     return reconciled
 
 
+def refresh_pipeline_lifecycles(session, source: Source) -> None:
+    """Operational lifecycle only; never implicitly release an attention gate."""
+    for run in session.scalars(select(DynamicPipelineRun).where(DynamicPipelineRun.source_id==source.id,
+            DynamicPipelineRun.status.not_in(('COMPLETED','HISTORICAL')),
+            # Scheduled runs already refresh inside the admitted horizon.
+            # Attention runs are deliberately excluded from that loop and
+            # need the guarded terminal reconciliation below.
+            or_(DynamicPipelineRun.scheduled_restores.is_(False),DynamicPipelineRun.status=='NEEDS_ATTENTION'))):
+        if run.status=='NEEDS_ATTENTION':
+            if not run.generation_completed_at or session.scalar(select(Wave.id).where(
+                Wave.pipeline_run_id==run.id,Wave.status.not_in(('COMPLETED','VERIFIED','TRANSFERRED'))).limit(1)):
+                continue
+            if not session.scalar(select(Wave.id).where(Wave.pipeline_run_id==run.id,
+                    Wave.status.in_(('COMPLETED','VERIFIED','TRANSFERRED'))).limit(1)):
+                continue
+        refresh_dynamic_pipeline_run(session,run)
+
+
 def reconcile_continuous_source_waves(session, source: Source) -> None:
     """Derive wave status from object truth and durable lane entries."""
     superseded_wave_ids = set(session.scalars(
@@ -5045,6 +5063,8 @@ def run_once(role: str = WORKER_ROLE) -> None:
                 MigrationProject, Source.migration_project_id == MigrationProject.id
             ).where(Source.archived_at.is_(None), or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"))):
                 reconcile_continuous_source_waves(session, source)
+                # The console only observes stored state, including manual runs.
+                refresh_pipeline_lifecycles(session,source)
             refresh_due_global_aws_pricing(session)
             replan_dynamic_pipeline(session, settings)
             session.commit()

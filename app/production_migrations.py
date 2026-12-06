@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 104
+PRODUCTION_SCHEMA_VERSION = 105
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -115,6 +115,7 @@ MIGRATION_DESCRIPTIONS = {
     102: "Replay bounded task and event navigation receipts for lifecycle-ordered five-wave monitoring without domain scans or reader promotion",
     103: "Install inactive native detailed CSV attempt journals and mandatory deployment receipt without enrollment, resource changes or reader promotion",
     104: "Request bounded wave metadata replay for compensable pipeline counts and paid per-wave history inputs without reader activation",
+    105: "Install run-owned pipeline time edges, bounded dirty guards and namespace retirement without reader activation",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -1371,6 +1372,26 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (104, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[104], 'checksum': migration_checksum(104,MIGRATION_DESCRIPTIONS[104])})
             revision=104
+        if revision < 105:
+            from app import console_pipeline_history
+            from app.console_generation_cleanup import migrate_v42_checkpoints
+            console_pipeline_history.metadata.create_all(connection)
+            history_index=next(index for index in metadata.tables['dynamic_pipeline_runs'].indexes
+                if index.name=='ix_dynamic_pipeline_source_history') if 'dynamic_pipeline_runs' in metadata.tables else None
+            if history_index is not None and inspect(connection).has_table('dynamic_pipeline_runs'):
+                if connection.dialect.name=='sqlite':
+                    # SQLite cannot reflect unrelated expression indexes. A
+                    # fixed-name metadata seek avoids warnings and redundant DDL.
+                    exists=connection.scalar(text("SELECT name FROM sqlite_master WHERE type='index' "
+                        "AND tbl_name='dynamic_pipeline_runs' AND name=:name LIMIT 1"),dict(name=history_index.name))
+                    if exists is None:history_index.create(connection,checkfirst=False)
+                else:history_index.create(connection,checkfirst=True)
+            console_pipeline_history.prepare_upgrade(connection)
+            migrate_v42_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (105, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[105], 'checksum': migration_checksum(105,MIGRATION_DESCRIPTIONS[105])})
+            revision=105
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

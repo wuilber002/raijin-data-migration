@@ -22,7 +22,7 @@ _active = ContextVar("console_panel_builder", default=None)
 _reference_time = ContextVar("console_panel_reference_time", default=None)
 _http_reads = ContextVar("console_projection_http_reads", default=None)
 _point_read = ContextVar("console_projection_point_read", default=None)
-FAMILIES = {"sources", "source-summary", "projects", "project-summary", "waves", "discovery-queue", "source-report", "deep-audits", "active-operations", "transfer-queue", "operational-alerts", "operations", "observability", "console-security", 'wave-cost'}
+FAMILIES = {"sources", "source-summary", "projects", "project-summary", "waves", "discovery-queue", "source-report", "deep-audits", "active-operations", "transfer-queue", "operational-alerts", "operations", "observability", "console-security", 'wave-cost','pipeline-history'}
 # Parent reports have a paged producer/reference, NEVER a generic serializer
 # that walks an entire source/project inside one Root unit.
 PARENT_FAMILIES = frozenset({'source-cost', 'project-cost'})
@@ -31,7 +31,7 @@ PARENT_FAMILIES = frozenset({'source-cost', 'project-cost'})
 REPORT_FAMILIES = frozenset({'wave-report'})
 SOURCE_REPORT_FAMILIES = frozenset({'source-completion','source-throughput'})
 READERS = FAMILIES | PARENT_FAMILIES | REPORT_FAMILIES | SOURCE_REPORT_FAMILIES
-INTERNAL_FAMILIES = frozenset({'source-report-wave','restore-monitor-wave','pipeline-wave'})
+INTERNAL_FAMILIES = frozenset({'source-report-wave','restore-monitor-wave','pipeline-wave','pipeline-run'})
 PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts", "operations", "observability", 'restore-monitor-wave'}), "audit": frozenset({"deep-audits"}),
                      "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations", "observability", 'restore-monitor-wave'}),
                      "security": frozenset({"console-security"}), 'cost': frozenset(), 'report': frozenset()}
@@ -371,7 +371,8 @@ def building(connection, tenant):
         facts.metadata, models.scopes.metadata, models.queue_index.metadata, models.membership.metadata,
         models.event_recovery.metadata, models.cost_units.metadata, models.cost_publications.metadata,
         models.cost_parent_builds.metadata, models.cost_frames.metadata, models.cost_wave_frames.metadata,
-        models.cost_parents.metadata, models.cost_parents.comparison_metadata, models.report_vectors.metadata)))
+        models.cost_parents.metadata, models.cost_parents.comparison_metadata, models.report_vectors.metadata,
+        models.pipeline_history.metadata)))
     token = _active.set(view)
     def guard(_connection, _cursor, statement, *_args):
         normalized = " ".join(statement.lower().split())
@@ -469,7 +470,7 @@ def publish(connection, control, touched, version, *, families=None):
     source_ids = {identity for scope, identity in touched if scope == "source" and models.scopes.source_allowed(connection, identity)}
     if not source_ids and not any(scope in {"project", "global"} for scope, _ in touched):
         return
-    pairs = {(family, identity) for identity in source_ids for family in ("source-summary", "waves", "source-report")}
+    pairs = {(family, identity) for identity in source_ids for family in ("source-summary", "waves", "source-report",'pipeline-history')}
     pairs.update((family,identity) for scope,identity in touched if scope=='wave'
         for family in ('source-report-wave','restore-monitor-wave','pipeline-wave'))
     pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0), ("transfer-queue", 0), ("operational-alerts", 0), ("operations", 0), ("observability", 0)})
@@ -481,8 +482,12 @@ def publish(connection, control, touched, version, *, families=None):
     pairs.update((family, identity) for identity in project_ids for family in ("project-summary", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"))
     if families is not None:
         pairs = {(family, identity) for family, identity in pairs if family in families}
+    if families is None:
+        pairs.update(('pipeline-run',identity) for scope,identity in touched if scope=='pipeline-run')
     if not pairs:
         return
+    models.pipeline_history.dirty_waves(connection,control,
+        [identity for family,identity in pairs if family=='pipeline-wave'],version)
     stamp = models.now()
     rows = [dict(tenant_id=control["tenant_id"], family=family, scope_id=identity,
         queued_at=stamp, due_at=stamp, attempts=0, error_code=None, requested_version=version) for family, identity in pairs]
@@ -548,7 +553,7 @@ def seed(connection, control, version, limit):
         predicate = text(models.scopes.enumeration_predicate(connection, "sources", names))
         ids = list(connection.execute(select(main.Source.id).where(main.Source.id > row["source_cursor"], predicate)
             .order_by(main.Source.id).limit(limit)).scalars())
-        pairs.update((family, identity) for identity in ids for family in ("source-summary", "waves", "source-report"))
+        pairs.update((family, identity) for identity in ids for family in ("source-summary", "waves", "source-report",'pipeline-history'))
         values = dict(source_cursor=ids[-1] if ids else row["source_cursor"], sources_done=len(ids) < limit)
     elif not row["projects_done"]:
         ids = list(connection.execute(select(main.MigrationProject.id).where(main.MigrationProject.id > row["project_cursor"])
@@ -566,6 +571,8 @@ def seed(connection, control, version, limit):
         return 0
     stamp = models.now()
     if pairs:
+        models.pipeline_history.dirty_waves(connection,control,
+            [identity for family,identity in pairs if family=='pipeline-wave'],version)
         models._upsert(connection, facts.panel_jobs, [dict(tenant_id=control["tenant_id"], family=family,
             scope_id=identity, queued_at=stamp, due_at=stamp, attempts=0, error_code=None,
             requested_version=version) for family, identity in pairs],
@@ -617,7 +624,12 @@ def tick(connection, control, version, *, preferred_family=None):
                         models.snapshots.c.scope_type == "ui/" + family, models.snapshots.c.scope_id == identity))
                     if family == 'wave-cost':
                         models.cost_publications.discard(connection, control, identity)
+                if family=='pipeline-wave':
+                    models.pipeline_history.complete_wave(view,control,identity,payload,version,stamp)
                 connection.execute(delete(facts.panel_jobs).where(condition))
+    except models.pipeline_history.InputsPending:
+        connection.execute(update(facts.panel_jobs).where(condition).values(attempts=0,
+            error_code='PIPELINE_INPUT_PENDING',due_at=models.now()+timedelta(seconds=1)))
     except models.membership.MembershipPending:
         # Expected preparation, not an exponential error/backoff. A long
         # materialization must become publishable soon after its final ack.
@@ -677,6 +689,12 @@ def build_payload(session, family, identity):
     if family == 'pipeline-wave':
         from app import console_pipeline_statistics
         return console_pipeline_statistics.build_wave(current(session), identity)
+    if family == 'pipeline-run':
+        from app import console_pipeline_history
+        return console_pipeline_history.build_run(current(session),identity)
+    if family=='pipeline-history':
+        from app import console_pipeline_history
+        return console_pipeline_history.source_header(current(session),identity)
     if family == "waves":
         return {"items": main.list_waves(identity, session)} if session.get(main.Source, identity) else None
     if family == "sources":
@@ -741,6 +759,11 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False,
     models.generation_context.require_active()
     if not valid_scope(family, identity):
         raise ValueError("Invalid panel scope")
+    if family=='pipeline-history':
+        if max_report_bytes is not None or report_budget_seconds is not None:
+            raise ValueError('Pipeline history reference uses its fixed administrative budget')
+        from app import console_pipeline_history
+        return console_pipeline_history.configure_reader(engine,identity,promote=promote,demote=demote)
     if family == 'source-report':
         from app import console_source_report_pages
         return console_source_report_pages.configure_reader(engine,identity,promote=promote,demote=demote,

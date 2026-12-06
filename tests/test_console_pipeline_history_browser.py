@@ -38,7 +38,7 @@ def test_one_response_renders_counts_parameters_recovery_and_validation_actions(
       return raijinRefreshPipelineHistory();
     }''')
     assert page.evaluate('calls.length') == 1
-    assert page.evaluate('calls[0].path') == '/api/sources/64/pipeline-history'
+    assert page.evaluate('calls[0].path') == '/api/sources/64/pipeline-history?limit=20'
     assert page.locator('tbody tr').count() == 4
     first = page.locator('tbody tr').first
     assert '2 / 5' in first.inner_text() and '1024 B' in first.inner_text()
@@ -152,4 +152,46 @@ def test_inline_entry_point_is_wired_to_single_component_not_old_decorators():
     assert '<script src="/static/console-pipeline-history.js"></script>' in html
     assert 'loadPipelineHistoryWithoutRecovery' not in html
     assert 'loadPipelineHistoryWithRecovery' not in html
-    assert component.count('/pipeline-history`') == 1
+    assert component.count('/pipeline-history?limit=20') == 1
+
+
+def test_paged_history_keeps_confirmed_page_on_failed_navigation_and_shows_publication(page):
+    install(page)
+    page.evaluate('''()=>{
+      window.api=async(path)=>{calls.push({path});const second=path.includes('after=');
+        if(window.failPage)throw Error('503 consolidação em preparação');
+        return {source_id:64,items:second?[run(1)]:Array.from({length:20},(_,index)=>run(30-index)),
+          next_cursor:second?null:'cursor-a',has_more:!second,page_size:20,total_runs:21,
+          read_model:{availability:'STALE',computed_at:'2026-12-06T12:00:00Z'}}};
+      return raijinRefreshPipelineHistory();
+    }''')
+    assert page.locator('tbody tr').count()==20
+    assert 'Histórico desatualizado' in page.locator('#pipeline-history').inner_text()
+    assert page.get_by_role('button',name='Pipelines anteriores',exact=True).is_disabled()
+    page.get_by_role('button',name='Próximos pipelines',exact=True).click()
+    page.wait_for_function("document.querySelector('[data-pipeline-run-id]')?.dataset.pipelineRunId==='1'")
+    assert 'Página 2' in page.locator('.pipeline-history-navigation').inner_text()
+    assert page.evaluate('calls.at(-1).path')=='/api/sources/64/pipeline-history?limit=20&after=cursor-a'
+    page.evaluate('failPage=true')
+    page.get_by_role('button',name='Pipelines anteriores',exact=True).click()
+    page.get_by_role('status').wait_for()
+    assert page.locator('tbody tr').get_attribute('data-pipeline-run-id')=='1'
+    assert 'Página 2' in page.locator('.pipeline-history-navigation').inner_text()
+    page.evaluate('failPage=false')
+    page.get_by_role('button',name='Pipelines anteriores',exact=True).click()
+    page.wait_for_function("document.querySelectorAll('tbody tr').length===20")
+    assert 'Página 1' in page.locator('.pipeline-history-navigation').inner_text()
+    assert page.locator('[data-panel-read-error]').count()==0
+
+
+def test_source_change_resets_page_cursor_before_reopening_history(page):
+    install(page)
+    page.evaluate('''()=>{window.api=async(path)=>{calls.push({path});return {
+      source_id:Number(selectedSource),items:[run(17)],next_cursor:path.includes('after=')?null:'cursor-a',
+      has_more:!path.includes('after='),page_size:20}};return raijinRefreshPipelineHistory()}''')
+    page.get_by_role('button',name='Próximos pipelines',exact=True).click()
+    page.wait_for_function("document.querySelector('.pipeline-history-navigation').textContent.includes('Página 2')")
+    page.evaluate('''()=>{selectedSource='65';document.dispatchEvent(new Event('raijin:source-changed'));
+      return raijinRefreshPipelineHistory()}''')
+    assert page.evaluate('calls.at(-1).path')=='/api/sources/65/pipeline-history?limit=20'
+    assert 'Página 1' in page.locator('.pipeline-history-navigation').inner_text()

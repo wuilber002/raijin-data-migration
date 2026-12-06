@@ -14,13 +14,13 @@
     let family = ({'/api/sources':'sources','/api/deep-audits':'deep-audits',
       '/api/transfer-queue':'transfer-queue','/api/active-operations':'active-operations',
       '/api/discovery-queue':'discovery-queue', '/api/operations':'operations', '/api/observability':'observability'})[route], scope = url.searchParams.get('project_id');
-    const source = route.match(/^\/api\/sources\/(\d+)\/(summary|waves)$/);
-    if (source) { family = source[2] === 'summary' ? 'source-summary' : 'waves'; scope = source[1]; }
+    const source = route.match(/^\/api\/sources\/(\d+)\/(summary|waves|pipeline-history)$/);
+    if (source) { family = source[2] === 'summary' ? 'source-summary' : source[2]; scope = source[1]; }
     if (['sources', 'observability'].includes(family)) scope = null;
     if (family) recordMode(family, scope, Boolean(response.headers.get('X-Raijin-Read-State')));
   };
   const published = (family, {projectId, sourceId} = {}) => modes.get(modeKey(family,
-    ['waves','source-summary'].includes(family) ? sourceId : ['sources', 'observability'].includes(family) ? null : projectId)) === true;
+    ['waves','source-summary','pipeline-history'].includes(family) ? sourceId : ['sources', 'observability'].includes(family) ? null : projectId)) === true;
   const actions = (change, {view, projectId, sourceId}) => {
     if (change.kind !== 'CONSOLE_PROJECTION_PUBLISHED') return [];
     if (change.family === 'operational-alerts') return ['alerts'];
@@ -44,6 +44,7 @@
       return result;
     }
     if (family === 'source-summary' && source && String(change.source_id || '') === source) return ['summary'];
+    if (family === 'pipeline-history' && source && String(change.source_id || '') === source) return ['pipelines'];
     // Source report is a download; the executive modal keeps its explicitly
     // opened version. Neither has to reload the source selector behind it.
     return [];
@@ -63,13 +64,14 @@
     for (const change of changes) if (change.family === 'wave-report') window.RaijinWaveReportPublication?.publication(change);
     for (const change of changes) if (change.family === 'source-completion') window.RaijinSourceCompletionPublication?.publication(change);
     for (const change of changes) recordMode(change.family,
-      ['waves','source-summary','source-report','source-completion'].includes(change.family) ? change.source_id
+      ['waves','source-summary','source-report','source-completion','pipeline-history'].includes(change.family) ? change.source_id
         : projectFamilies.has(change.family) ? change.migration_project_id : null, true);
     const requested = new Set(changes.flatMap(change => actions(change, context)));
     for (const action of requested) {
       let path = paths[action];
       if (action === 'summary') path = `/api/sources/${context.sourceId}/summary`;
       if (action === 'waves') path = `/api/sources/${context.sourceId}/waves`;
+      if (action === 'pipelines') path = `/api/sources/${context.sourceId}/pipeline-history`;
       if (action === 'project-summary') path = `/api/migration-projects/${context.projectId}/summary`;
       if (action === 'project-waves') path = `/api/migration-projects/${context.projectId}/waves`;
       if (path) for (const [key, entry] of apiReadCache) {
@@ -85,7 +87,7 @@
       sources: () => loadSources(), projects: () => window.raijinRefreshProjectCatalog?.(),
       'queue-projects': () => window.raijinRefreshQueueProjectCatalog?.(),
       'project-summary': () => window.raijinRefreshProjectSummary?.(), 'project-waves': () => window.raijinRefreshProjectWaves?.(),
-      summary: () => loadSummary(), waves: () => loadWaves(),
+      summary: () => loadSummary(), waves: () => loadWaves(),pipelines:()=>window.raijinRefreshPipelineHistory?.({background:true}),
     };
     const results = await Promise.allSettled([...requested].map(action => Promise.resolve().then(loaders[action])));
     return results.filter(result => result.status === 'fulfilled' && result.value !== false).length;
