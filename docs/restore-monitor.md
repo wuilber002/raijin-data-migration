@@ -32,6 +32,15 @@ Falhas de rede preservam os dados com aviso de desatualização; respostas de
 outro projeto ou anteriores a uma remoção confirmada não substituem a lista.
 O renderer não reordena nem acrescenta waves de um segundo snapshot da fila.
 
+A troca do projeto invalida o acompanhamento imediatamente, sem esperar a
+consulta da fila terminar: cancela a leitura anterior e descarta sua resposta,
+inclusive ao sair e voltar ao mesmo projeto. A resposta precisa identificar o
+projeto solicitado e trazer página, contagem e quantidade de linhas coerentes.
+Respostas incompatíveis preservam a última página válida do mesmo projeto, com
+aviso; nunca a substituem por um subconjunto. Durante a troca, dados de outro
+projeto são limpos. A validação não impede reduções legítimas de contagem após
+conclusão/remoção ou mudança real de estado.
+
 A remoção é somente visual, compartilhada e persistida: vale após recarregar,
 reiniciar o Raijin ou abrir outra sessão. A wave continua em Migrações, nos
 relatórios e na timeline. Não apaga objetos, tarefas ou eventos, não muda o

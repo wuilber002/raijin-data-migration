@@ -3,10 +3,44 @@
   const baseRender=renderTransferQueue;
   let context=null,queue=null,page=null,request=0,epoch=0,pending=null,removing=null,error='';
   const canWrite=()=>['ADMIN','OPERATOR'].includes(window.raijinConsoleRole);
+  const selected=()=>window.raijinSelectedProjectId==null?context:Number(window.raijinSelectedProjectId||0);
+  const isCurrent=(project,token=request)=>token===request&&project===context&&project===selected();
   const scope=()=>context?`project_id=${encodeURIComponent(context)}&`:'';
   const url=number=>`/api/restore-monitor?${scope()}page=${number}&limit=5`;
+  function changeContext(project){
+    if(context===project)return;
+    context=project;queue=null;page=null;++epoch;++request;
+    pending?.controller.abort();pending=null;removing=null;error='';
+    // Invalidate on SELECTION, not on the next (potentially slow) queue read.
+    // Never keep another project's waves visible under the new project filter.
+    const target=document.querySelector('#transfer-queue');
+    if(target){
+      const note=document.createElement('p');note.className='hint';note.setAttribute('role','status');
+      note.textContent='Carregando acompanhamento do projeto selecionado…';
+      target.replaceChildren(note);
+    }
+  }
+  function validPage(value,project,number){
+    const integer=Number.isSafeInteger;
+    return value&&Object.hasOwn(value,'project_id')&&(value.project_id??0)===project
+      &&Array.isArray(value.items)&&integer(value.total_items)&&value.total_items>=0
+      &&integer(value.page)&&value.page>=1&&integer(value.total_pages)
+      &&value.total_pages===Math.max(1,Math.ceil(value.total_items/5))
+      &&value.page===Math.min(number,value.total_pages)
+      &&value.items.length===Math.min(5,Math.max(0,value.total_items-(value.page-1)*5))
+      &&value.items.every(wave=>wave&&integer(wave.wave_id)&&wave.wave_id>0)
+      &&new Set(value.items.map(wave=>wave.wave_id)).size===value.items.length;
+  }
   function draw(){
-    if(!queue)return;
+    if(!isCurrent(context))return;
+    if(!queue){
+      const note=document.querySelector('#transfer-queue>[role=status],#transfer-queue>[role=alert]');
+      if(note){
+        note.className=error?'warning':'hint';note.setAttribute('role',error?'alert':'status');
+        note.textContent=error||'Carregando acompanhamento do projeto selecionado…';
+      }
+      return;
+    }
     const live=new Map((queue.waves||[]).map(wave=>[wave.wave_id,wave]));
     const items=(page?.items||[]).map(wave=>{
       const current=live.get(wave.wave_id),same=current?.status===wave.status;
@@ -21,6 +55,7 @@
     });
     baseRender({...queue,waves:items,planned_lookahead:[],restore_monitor:true});
     const panel=document.querySelector('#transfer-queue .restore-operation');if(!panel)return;
+    panel.dataset.projectId=String(context);
     const heading=panel.querySelector('.queue-panel-heading .hint');
     if(heading)heading.textContent=page?`${page.total_items} wave(s) no acompanhamento`:'Carregando acompanhamento…';
     panel.setAttribute('aria-busy',String(Boolean(pending||removing)));
@@ -56,42 +91,52 @@
     if(error){const note=document.createElement('p');note.className='warning';note.setAttribute('role','alert');note.textContent=error;panel.append(note);}
   }
   async function load(number=page?.page||1){
-    if(pending||removing)return;
+    if(context==null||!isCurrent(context)||pending||removing)return;
     const token=++request,project=context,path=url(number),controller=new AbortController();
     pending={path,controller};draw();
     try{
       const result=await window.api(path,{signal:controller.signal});
-      if(token!==request||project!==context)return;
+      if(!isCurrent(project,token))return;
+      if(!validPage(result,project,number)){
+        console.warn('Raijin: resposta de acompanhamento rejeitada',{project_id:project||null,
+          response_project_id:result?.project_id,page:number});
+        throw new Error('Resposta de acompanhamento incompatível');
+      }
       page=result;error='';
-    }catch(_){if(token===request)error='Não foi possível atualizar o acompanhamento. A lista pode estar desatualizada; aguarde a próxima atualização.';}
+    }catch(_){if(isCurrent(project,token))error='Não foi possível atualizar o acompanhamento. A lista pode estar desatualizada; aguarde a próxima atualização.';}
     finally{if(token===request){pending=null;draw();}}
   }
   async function dismiss(id){
     if(!canWrite()||removing)return;
     const generation=epoch,project=context;
     if(!await window.ask(`Remover a wave #${id} somente desta lista? A wave e seu histórico continuarão disponíveis em Migrações. Nenhuma transferência ou restore será alterado.`))return;
-    if(project!==context||generation!==epoch||removing)return;
+    if(!isCurrent(project)||generation!==epoch||removing)return;
     ++request;pending?.controller.abort();pending=null;removing=id;draw();
     try{
       await window.api(`/api/waves/${id}/restore-monitor/dismiss${project?`?project_id=${encodeURIComponent(project)}`:''}`,
         {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed:true})});
-      if(project!==context||generation!==epoch)return;
+      if(!isCurrent(project)||generation!==epoch)return;
       ++request;pending?.controller.abort();pending=null;
       // Remove only after acknowledgement; the subsequent read also fills
       // this page from the durable list. Other sessions see the same result.
       if(page)page={...page,items:page.items.filter(wave=>wave.wave_id!==id)};
       removing=null;draw();await load();
     }catch(_){
-      if(project!==context||generation!==epoch)return;
+      if(!isCurrent(project)||generation!==epoch)return;
       removing=null;error='Não foi possível confirmar a remoção. Atualize o acompanhamento antes de tentar novamente.';draw();
     }
   }
   renderTransferQueue=function(value){
     const project=Number(value.project_id||0);
     if(window.raijinSelectedProjectId!=null&&project!==Number(window.raijinSelectedProjectId||0))return;
-    if(context!==project){context=project;page=null;++epoch;++request;pending?.controller.abort();pending=null;removing=null;error='';}
+    changeContext(project);
     queue=value;draw();void load();
   };
+  document.addEventListener('raijin:project-changed',()=>{
+    const project=selected();
+    if(project==null||project===context)return;
+    changeContext(project);void load();
+  });
   document.addEventListener('raijin:auth-ready',draw);
   const style=document.createElement('style');
   style.textContent='.restore-monitor-dismiss{display:block;max-width:6rem;margin:.45rem auto 0;padding:.3rem .4rem;font-size:.72rem;white-space:normal}.restore-monitor-navigation{display:flex;align-items:center;justify-content:center;gap:.6rem;margin-top:.8rem}.restore-monitor-navigation button{font-size:.8rem;min-width:2.2rem}.restore-monitor-page{font-variant-numeric:tabular-nums}';

@@ -26,9 +26,11 @@ def setup(browser,role='OPERATOR'):
           items=items.filter(wave=>wave.wave_id!==110);return {dismissed:true};
         }
         if(window.failRead)throw new Error('network failed');
-        const number=Number(new URL('http://local'+path).searchParams.get('page'));
-        const result=number===2?{items:[{wave_id:150,status:'COMPLETED',wave_name:'next page'}],page:2,total_pages:2,total_items:6}
-          :{items:[...items],page:1,total_pages:2,total_items:items.length+1};
+        const params=new URL('http://local'+path).searchParams;
+        const number=Number(params.get('page')),project_id=Number(params.get('project_id'))||null;
+        const total=items.length===5?6:items.length;
+        const result=number===2&&total>5?{project_id,items:[{wave_id:150,status:'COMPLETED',wave_name:'next page'}],page:2,total_pages:2,total_items:6}
+          :{project_id,items:[...items],page:1,total_pages:Math.max(1,Math.ceil(total/5)),total_items:total};
         if(window.deferRead)return new Promise(resolve=>window.finishRead=()=>resolve(result));
         return result;
       };
@@ -94,6 +96,118 @@ def test_old_project_read_cannot_replace_new_context_or_reappear_after_dismissal
     page.wait_for_function("document.querySelector('.restore-operation .queue-wave-link')?.textContent==='#200'")
     page.evaluate('oldFinish()')
     assert page.locator('.restore-operation .queue-wave-link').all_text_contents()==['#200']
+    page.close()
+
+
+def test_project_change_invalidates_monitor_before_the_new_queue_response(browser):
+    page=setup(browser)
+    page.evaluate('''()=>{
+      window.raijinSelectedProjectId='1';
+      window.api=async(path,options={})=>{
+        const project=Number(new URL('http://local'+path).searchParams.get('project_id'));
+        if(project===1){window.oldSignal=options.signal;return new Promise(resolve=>window.finishOldScope=()=>resolve({
+          project_id:1,items:[{wave_id:57,status:'TRANSFER_DRAINING'},{wave_id:58,status:'TRANSFER_DRAINING'}],
+          page:1,total_items:2,total_pages:1}));}
+        return {project_id:2,items:[67,109,110,111,68].map(wave_id=>({wave_id,status:'RESTORING'})),
+          page:1,total_items:55,total_pages:11};
+      };
+      renderTransferQueue({project_id:1,waves:[],continuous_lane:{}});
+    }''')
+    page.wait_for_function('Boolean(window.finishOldScope)')
+    # The queue is slow/unavailable. Selection changes first; its old response
+    # must not be allowed to repaint the restore table in the meantime.
+    page.evaluate('''()=>{window.raijinSelectedProjectId='2';
+      document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId:'2'}}));}''')
+    assert page.evaluate('oldSignal.aborted')
+    page.evaluate('finishOldScope()')
+    assert '#57' not in page.locator('#transfer-queue').inner_text()
+    assert '#58' not in page.locator('#transfer-queue').inner_text()
+    page.evaluate('renderTransferQueue({project_id:2,waves:[],continuous_lane:{}})')
+    page.wait_for_function("document.querySelector('.restore-monitor-page')?.textContent==='1/11'")
+    assert page.locator('.restore-operation .queue-wave-link').all_text_contents()==['#67','#109','#110','#111','#68']
+    page.close()
+
+
+@pytest.mark.parametrize('damage',['wrong-project','missing-project','partial-page','wrong-page','bad-total'])
+def test_mismatched_or_partial_response_preserves_the_confirmed_page(browser,damage):
+    page=setup(browser)
+    page.evaluate('''damage=>{
+      window.raijinSelectedProjectId='2';
+      window.api=async()=>{
+        const result={project_id:2,items:[...items],page:1,total_pages:11,total_items:55};
+        if(window.damage==='wrong-project')return {...result,project_id:1,items:items.slice(0,2),total_pages:1,total_items:2};
+        if(window.damage==='missing-project')delete result.project_id;
+        if(window.damage==='partial-page')result.items=items.slice(0,2);
+        if(window.damage==='wrong-page')result.page=2;
+        if(window.damage==='bad-total')result.total_items=-1;
+        return result;
+      };
+      window.damage='';renderTransferQueue({project_id:2,waves:[],continuous_lane:{}});
+      window.nextDamage=damage;
+    }''',damage)
+    page.wait_for_function("document.querySelector('.restore-monitor-page')?.textContent==='1/11'")
+    before=page.locator('.restore-operation .queue-wave-link').all_text_contents()
+    page.evaluate("damage=nextDamage;renderTransferQueue({project_id:2,waves:[],continuous_lane:{}})")
+    page.get_by_role('alert').wait_for()
+    assert page.locator('.restore-operation .queue-wave-link').all_text_contents()==before
+    assert page.locator('.restore-monitor-page').inner_text()=='1/11'
+    assert '55 wave(s)' in page.locator('.restore-operation').inner_text()
+    # A subsequent valid refresh recovers without a manual reload.
+    page.evaluate("damage='';renderTransferQueue({project_id:2,waves:[],continuous_lane:{}})")
+    page.wait_for_function("!document.querySelector('.restore-operation [role=alert]')")
+    assert page.locator('.restore-operation .queue-wave-link').all_text_contents()==before
+    page.close()
+
+
+def test_returning_to_same_project_cannot_accept_a_response_from_its_previous_visit(browser):
+    page=setup(browser)
+    page.evaluate('''()=>{
+      window.raijinSelectedProjectId='1';window.visits=0;
+      window.api=async(path,options={})=>{
+        const project=Number(new URL('http://local'+path).searchParams.get('project_id'));
+        if(project===1&&++visits===1)return new Promise(resolve=>window.finishPriorVisit=()=>resolve({
+          project_id:1,items:[{wave_id:57,status:'TRANSFER_DRAINING'},{wave_id:58,status:'TRANSFER_DRAINING'}],
+          page:1,total_items:2,total_pages:1}));
+        return {project_id:project,items:[...items],page:1,total_items:55,total_pages:11};
+      };
+      renderTransferQueue({project_id:1,waves:[],continuous_lane:{}});
+    }''')
+    page.wait_for_function('Boolean(window.finishPriorVisit)')
+    page.evaluate('''()=>{for(const project of ['2','1']){
+      window.raijinSelectedProjectId=project;
+      document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId:project}}));
+    }renderTransferQueue({project_id:1,waves:[],continuous_lane:{}});}''')
+    page.wait_for_function("document.querySelector('.restore-monitor-page')?.textContent==='1/11'")
+    page.evaluate('finishPriorVisit()')
+    assert page.locator('.restore-monitor-page').inner_text()=='1/11'
+    assert '#57' not in page.locator('.restore-operation').inner_text()
+    page.close()
+
+
+def test_project_change_cancels_an_unconfirmed_dismissal_even_before_queue_refresh(browser):
+    page=setup(browser)
+    page.evaluate('''()=>{window.ask=()=>new Promise(resolve=>window.finishAsk=resolve)}''')
+    page.get_by_role('button',name='Remover wave #110 somente desta lista',exact=True).click()
+    page.wait_for_function('Boolean(window.finishAsk)')
+    page.evaluate('''()=>{window.raijinSelectedProjectId='2';
+      document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId:'2'}}));
+      finishAsk(true);}''')
+    assert not page.evaluate("calls.some(call=>call.options.method==='POST')")
+    page.close()
+
+
+@pytest.mark.parametrize('remaining',[0,2,5])
+def test_valid_count_reduction_and_last_page_clamp_are_not_rejected(browser,remaining):
+    page=setup(browser)
+    page.get_by_role('button',name='Próxima página',exact=True).click()
+    page.wait_for_function("document.querySelector('.restore-monitor-page')?.textContent==='2/2'")
+    page.evaluate('''remaining=>{
+      window.api=async()=>({project_id:null,items:items.slice(0,remaining),page:1,total_pages:1,total_items:remaining});
+      renderTransferQueue({project_id:null,waves:[],continuous_lane:{}});
+    }''',remaining)
+    page.wait_for_function("document.querySelector('.restore-monitor-page')?.textContent==='1/1'")
+    assert page.locator('.restore-operation .queue-wave-link').count()==remaining
+    assert page.locator('.restore-operation [role=alert]').count()==0
     page.close()
 
 
