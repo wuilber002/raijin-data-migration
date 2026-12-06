@@ -9163,3 +9163,91 @@ fazer o teste passar. Compilação/diff conferidos e nenhum teste vivo no fecham
 XML final preservado em `.worktrees/test-env/`.
 Este recorte não ativa captura, não altera contadores/transferências e não
 encerra F4/F5 ou a automação posterior.
+
+### Blocos imutáveis de registros de inventário — estágio privado
+
+`console_export_object_block` e `console_export_object_inputs` acrescentam
+captura real de registros completos pequenos em blocos compactos, vinculados
+ao job e à sua reserva. Continuam sem migração, import/hook do Root, adapter,
+URL ou comando público: schema100 e os CSVs públicos permanecem como antes.
+O job fica PREPARING e seu ponto continua ausente. Um bloco não é inventário
+completo, membership congelado, COW de source/projeto ou EOF de exportação.
+
+O acesso original agora oferece uma página de até64 PKs explícitos, com stamp,
+todos os campos escalares e os dois textos no MESMO SELECT. Os textos entram
+inteiros somente quando cada campo tem até32KiB; CASE aplica essa admissão no
+banco antes do driver. Acima disso entram tamanho/stamp e o campo é marcado
+para streaming, não substituído por vazio. IDs ausentes são retornados como
+ausentes. Não há filtro que varra um prefixo até achar64 registros, COUNT/SUM,
+OFFSET de catálogo ou busca crescente acionada pela console.
+
+O codec compacto guarda nomes de campos uma vez no protocolo, não em cada
+objeto. Blocos têm até1MiB e preservam Unicode, aspas, newlines, null, strings
+vazias, inteiros e revisões históricas. Empacotamento é incremental: se o limite
+atinge somente um prefixo da página, os IDs não consumidos retornam explicitamente.
+Não serializar a página inteira num JSON crescente antes de testar seu tamanho.
+O decoder verifica checksum, schema/protocolo, tipos/ordem, tracking e tamanhos;
+chaves duplicadas, floats/inteiros enormes inesperados e dados malformados são
+recusados. Não é novo layout do CSV: são insumos privados para seus serializers.
+
+Um diretório pequeno por job controla ordinal e bytes imputados à reserva de
+input existente. Append exige lease atual, PREPARING, source compatível,
+recursos habilitados, orçamento e lock Root. O mesmo ordinal/pedido, após
+resposta perdida, retorna o bloco ANTIGO sem reler originais nem cobrar outra
+vez. Pedido divergente no mesmo ordinal é erro. Blocos permanecem legíveis
+pela lease autorizada mesmo após alteração/exclusão do original, e outra lease
+de outro job não adota esse bloco. Não há liberação contábil por ele ter sido
+capturado: os inputs continuam cobrados até a retirada física.
+
+O diretório declara input máximo e quota usada sem agregar a tabela de jobs ou
+registros. O frame cobra4KiB; cada bloco cobra seu corpo real mais4KiB de
+metadados. São limites lógicos conservadores, NÃO uma medida de bloat/RSS ou
+garantia de espaço PostgreSQL. Campo/ordem/contagem/checksum do bloco são
+imutáveis; guardas conhecidos recusam alteração e exclusão de inputs de job
+vivo, protocolos futuros e customizações não são reparados. Scope inválido ou
+quota excedida desfaz todo o append/savepoint. Quantum de uma entidade já pode
+capturar uma linha ou retirar um bloco.
+
+Retirada de input é paginada, apenas para source-inventory terminal e reserva
+RETIRING compatível. Valida metadados/protocolo antes de excluir; remove o owner
+somente após não restar bloco. Recursos desabilitados também pausam a retirada.
+NÃO libera a reserva global, apaga outputs ou altera download pins: o dispatcher
+de lifecycle ainda deverá provar e integrar o restante do protocolo antes de
+habilitar esse adapter. Dados globais desses inputs não pertencem ao GC de
+namespace; a migração/allowlist de proteção continua pendente.
+
+Também há leitor privado de fragmento nativo por campo, mantendo o stamp e o
+corpo no mesmo SELECT. Confere revisão, source, wave, flag de revisão e tamanho;
+atualização, reparenting, exclusão/reinserção interrompem a captura antiga. EOF
+retornado é só candidato: seu consumidor ainda deve verificar toda a sequência,
+contagens e retenção. Não há atalho que aceite só o último fragmento como campo
+completo. O caminho ainda não está conectado ao estágio durável de linhas grandes.
+
+Para UTF-8, `substring` PostgreSQL pode buscar um prefixo desde o início, e a
+conversão para saída binária não equivale a uma fatia barata do armazenamento.
+Isso foi verificado no [código-fonte primário do PostgreSQL16](https://raw.githubusercontent.com/postgres/postgres/REL_16_STABLE/src/backend/utils/adt/varlena.c).
+O leitor cobra conservadoramente dois tamanhos INTEIROS do campo mais output
+antes do SQL, com deadline compartilhado. Ele recusa admissão maior que a unidade
+Root, sem elevar o teto16MiB, truncar o texto, repetir eternamente uma operação
+que nunca caberá ou fingir que8192 caracteres limitam o trabalho interno do banco.
+Isso NÃO define um limite de negócio permanente: a política/estratégia para
+células individuais de dezenas/centenas de MiB permanece pendente da decisão
+solicitada ao operador e de um provedor adequadamente admitido. TB/PB por bucket
+não implica células grandes. Banco não-UTF8 é recusado, evitando contagens de
+bytes inconsistentes com o artefato UTF-8.
+
+Ainda faltam acoplamento ao stamp APLICADO do Root, atualização durável por
+mudanças dos campos de exportação, membership/COW e índice por registro sobre
+esses blocos, captura durável das linhas que exigem streaming, source/projeto
+metadata congelados, adapters/renderização/point+EOF e integração completa do
+lifecycle. Não ativar source-inventory com uma página parcial ou com WAITING:
+MISSING/STREAM_REQUIRED. Os demais quatro adapters permanecem igualmente no
+escopo; não trocar CSVs grandes por amostras nem aumentar o frame JSON antigo.
+
+Execução final deste recorte:192 casos,189 aprovados/3 skips/80,43s, sem falhas
+ou erros. Os skips são variantes SQLite de contratos exercitados no PostgreSQL.
+Inclui rollback da transação externa após append, pausa de cleanup com recursos
+desabilitados e recusa de retirar bloco de protocolo futuro, desfazendo também
+as exclusões anteriores daquela unidade. Não é suíte global, validação de escala
+ou aceite F5. XML `prm-export-object-inputs-final.xml` preservado localmente.
+Sem main/VM/cloud/automação ou autorização de ativação.

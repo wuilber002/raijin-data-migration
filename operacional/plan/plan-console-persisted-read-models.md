@@ -7451,3 +7451,37 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   Texts ou baseline de milhões. XML `prm-export-inventory-originals-final.xml`
   preservado em `.worktrees/test-env/`; compilação/diff conferidos, sem testes
   vivos. Sem main/VM/cloud/automação e sem habilitar os novos helpers no runtime.
+
+### Continuação F4 — captura durável em blocos compactos, ainda privada
+
+- Implementado lote original de até64 PKs, snapshot por registro com stamp,
+  escalares e textos pequenos completos no mesmo SQL. CASE impede carregar
+  textos maiores que32KiB no driver; eles e IDs ausentes ficam explícitos para
+  tratamento, sem avanço silencioso de cursor ou substituição por vazio.
+- Codec compacto + diretório de inputs por job: blocos imutáveis até1MiB,
+  checksum, prefixo aceito e IDs restantes. Quota real de input, lease, source,
+  ordinal e recursos habilitados exigidos. Retry de resposta perdida retoma o
+  bloco antigo sem nova leitura/cobrança. Não cria ponto nem muda job para READY.
+- Guarda DB verifica mutações; exclusão física paginada só com job terminal e
+  reserva RETIRING. Não libera quota global, outputs ou pins de download; sua
+  integração ao lifecycle ainda é obrigatória. Pausa de recursos inclui cleanup.
+  Captura/retirada com quantum1 verificadas; nunca criar um arquivo/fragmento
+  permanente por cada pequeno campo de cada um dos milhões de objetos.
+- Leitor nativo de fragmentos mantém fence por versão/source e não declara EOF
+  completo. Custo PostgreSQL UTF8/TOAST não pode ser tratado como só tamanho do
+  fragmento: reserva conservadora de dois campos inteiros mais output e prazo
+  comum. Admissão que não caiba é explícita, sem truncar ou aumentar teto Root.
+- Solicitada ao operador a expectativa de tamanho de células individuais
+  metadata/tags/error/message. Não confundir tamanho TB/PB do bucket com uma
+  célula. Política/provedor para textos enormes permanece pendente, não decidir
+  um limite de negócio permanente por conveniência de teste.
+- Sem Root hook/migração/URL/adapter/CLI ou ativação; schema100. Faltam stamp
+  aplicado, fila durável de mudanças desses campos, membership/COW/índice por
+  registro, streaming durável, Source/Project metadata e cinco serializers/URLs,
+  ponto+EOF e lifecycle completo. Não apresentar blocos capturados como CSV
+  pronto ou inventário integral. Sem main/VM/cloud/automação.
+- Testes finais192 casos:189 aprovados/3 skips/80,43s, sem falhas/erros. Skips
+  somente SQLite de contratos exercitados no PostgreSQL. Rollback externo,
+  recursos desabilitados e protocolo futuro durante GC também cobertos. XML
+  `prm-export-object-inputs-final.xml` preservado localmente. Não é suíte global,
+  baseline de escala ou aceite F5; não ativar os novos helpers por esse resultado.
