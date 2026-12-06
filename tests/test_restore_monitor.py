@@ -31,16 +31,17 @@ def samples(http_runtime):
         return {'project':project.id,'other':other.id,'source':source.id,'waves':waves}
 
 
-def test_all_states_without_tasks_are_present_and_completed_stats_are_preserved(samples):
+def test_only_processable_or_attempted_states_are_present_and_completed_stats_are_preserved(samples):
     result=client_for('VIEWER').get(f"/api/restore-monitor?project_id={samples['project']}")
     assert result.status_code==200,result.text
     rows=result.json()['items']
-    assert [row['wave_id'] for row in rows]==list(reversed(samples['waves']))
+    assert [row['wave_id'] for row in rows]==[samples['waves'][i] for i in (3,2,7)]
     assert [row['wave_id'] for row in rows if row['can_dismiss']]==samples['waves'][-1:]
-    completed=rows[0]
+    completed=rows[-1]
     assert completed['transferred_files']==completed['total_files']==2
     assert completed['transferred_bytes']==completed['total_bytes']==722+2*1024**4
-    assert result.json()['next_after_id'] is None
+    assert result.json()['page']==result.json()['total_pages']==1
+    assert result.json()['total_items']==3 and result.json()['page_size']==5
 
 
 def test_removal_is_global_persistent_idempotent_and_does_not_delete_or_reprocess(samples):
@@ -79,15 +80,21 @@ def test_completed_is_checked_in_backend_and_confirmation_role_csrf_are_required
 
 
 def test_pagination_covers_every_wave_without_silent_limit_and_rejects_invalid_cursor(samples):
-    client=client_for('VIEWER');after=0;found=[]
+    client=client_for('VIEWER');page=1;found=[]
+    with main.SessionLocal() as session:
+        for identity in samples['waves'][:-1]:
+            session.add(main.Task(wave_id=identity,kind='SUBMIT_BATCH_RESTORE',state='FAILED',attempts=1))
+        session.commit()
     while True:
-        response=client.get(f"/api/restore-monitor?project_id={samples['project']}&after_id={after}&limit=3")
+        response=client.get(f"/api/restore-monitor?project_id={samples['project']}&page={page}")
         assert response.status_code==200,response.text
         data=response.json();found.extend(row['wave_id'] for row in data['items'])
-        if data['next_after_id'] is None:break
-        after=data['next_after_id']
-    assert found==list(reversed(samples['waves']))
-    for query in ('after_id=-1','after_id=9223372036854775808','limit=26','limit=0'):
+        assert len(data['items'])<=5
+        if page==data['total_pages']:break
+        page+=1
+    assert found==[samples['waves'][i] for i in (3,2,0,1,4,5,6,7)]
+    assert len(set(found))==8
+    for query in ('page=-1','page=2147483648','page=0','page=no','limit=25','limit=0'):
         assert client.get('/api/restore-monitor?'+query).status_code==422
 
 
@@ -98,6 +105,138 @@ def test_reopened_wave_is_visible_even_with_an_old_display_acknowledgement(sampl
         session.get(main.Wave,identity).status='TRANSFER_DRAINING';session.commit()
     row=next(row for row in client_for('VIEWER').get('/api/restore-monitor').json()['items'] if row['wave_id']==identity)
     assert row['status']=='TRANSFER_DRAINING' and not row['can_dismiss']
+
+
+def test_inactive_states_require_real_attempts_not_merely_created_or_cancelled_tasks(samples):
+    with main.SessionLocal() as session:
+        # A scheduled task that was never claimed does not make a draft or
+        # paused wave into a processed wave.
+        session.add(main.Task(wave_id=samples['waves'][0],kind='SUBMIT_BATCH_RESTORE',state='READY'))
+        session.add(main.Task(wave_id=samples['waves'][4],kind='SUBMIT_BATCH_RESTORE',state='CANCELLED'))
+        session.add(main.Task(wave_id=samples['waves'][5],kind='SUBMIT_BATCH_RESTORE',state='READY',attempts=1))
+        session.add(main.RestoreAttempt(wave_id=samples['waves'][6],aws_region='us-east-1',failure_summary='dummy error'))
+        session.commit()
+    client=client_for('VIEWER')
+    result=client.get(f"/api/restore-monitor?project_id={samples['project']}").json()
+    assert [row['wave_id'] for row in result['items']]==[samples['waves'][i] for i in (3,2,5,6,7)]
+    with main.SessionLocal() as session:
+        session.get(main.Wave,samples['waves'][4]).transfer_observed_started_at=main.utcnow()
+        session.commit()
+    ids=[]
+    for page in (1,2):
+        ids.extend(row['wave_id'] for row in client.get(f"/api/restore-monitor?project_id={samples['project']}&page={page}").json()['items'])
+    assert samples['waves'][4] in ids and samples['waves'][0] not in ids
+
+
+def test_priority_is_global_before_pagination_numeric_and_stable_across_refresh(samples):
+    with main.SessionLocal() as session:
+        extra=[]
+        for index in range(30):
+            wave=main.Wave(source_id=samples['source'],name=f'finished-{index}',status='COMPLETED',max_bytes=1,restore_days=3,restore_tier='BULK')
+            session.add(wave);session.flush();extra.append(wave.id)
+        # Newest ID wins by lifecycle priority, NOT latest-ID paging. In the
+        # old implementation an older active wave could leave the first page.
+        session.get(main.Wave,extra[-1]).status='TRANSFER_DRAINING'
+        session.get(main.Wave,extra[-2]).status='TRANSFERRING'
+        session.get(main.Wave,extra[-3]).status='RESTORING'
+        session.get(main.Wave,extra[-4]).status='RESTORE_SCHEDULED'
+        session.commit()
+    client=client_for('VIEWER');path=f"/api/restore-monitor?project_id={samples['project']}"
+    expected=[extra[-2],extra[-1],samples['waves'][3],extra[-3],samples['waves'][2]]
+    first=client.get(path).json()
+    assert [row['wave_id'] for row in first['items']]==expected
+    assert first['total_items']==33 and first['total_pages']==7
+    assert [row['wave_id'] for row in client.get(path).json()['items']]==expected
+    with main.SessionLocal() as session:
+        session.add(main.ObjectRecord(source_id=samples['source'],wave_id=extra[-3],object_key='progress',size_bytes=900,state=main.ObjectState.RESTORED))
+        session.commit()
+    assert [row['wave_id'] for row in client.get(path).json()['items']]==expected
+    all_ids=[]
+    for page in range(1,8):
+        result=client.get(path+f'&page={page}').json()
+        assert result['page']==page
+        assert len(result['items'])==5 if page<7 else len(result['items'])==3
+        all_ids.extend(row['wave_id'] for row in result['items'])
+    assert len(all_ids)==len(set(all_ids))==33
+    assert all_ids[:6]==expected+[extra[-4]]
+
+
+def test_dismissal_clamps_last_page_and_empty_list_has_one_page(samples):
+    with main.SessionLocal() as session:
+        for identity in samples['waves']:
+            session.get(main.Wave,identity).status='COMPLETED'
+        session.commit()
+    client=client_for('OPERATOR');path=f"/api/restore-monitor?project_id={samples['project']}"
+    for identity in samples['waves'][5:]:
+        assert client.post(f'/api/waves/{identity}/restore-monitor/dismiss',json={'confirmed':True}).status_code==200
+    result=client.get(path+'&page=2').json()
+    assert result['page']==result['total_pages']==1 and len(result['items'])==5
+    for identity in samples['waves'][:5]:
+        client.post(f'/api/waves/{identity}/restore-monitor/dismiss',json={'confirmed':True})
+    result=client.get(path+'&page=99').json()
+    assert result['page']==result['total_pages']==1 and result['total_items']==0 and result['items']==[]
+
+
+def test_postgres_lifecycle_page_query_uses_real_window_order_and_clamps(postgres):
+    # The migration fixture starts with minimal task/queue tables; build only
+    # an isolated test schema, never a cloud/provider resource.
+    with postgres.begin() as connection:
+        connection.execute(text('DROP TABLE tasks, transfer_queue_items'))
+    main.Base.metadata.create_all(postgres)
+    from sqlalchemy.orm import Session
+    with Session(postgres) as session:
+        source=main.Source(name='pg-monitor',s3_bucket='dummy',aws_region='us-east-1',destination_bucket='dummy')
+        session.add(source);session.flush()
+        for identity,status in enumerate(('COMPLETED','RESTORING','PAUSED','RESTORE_SCHEDULED','TRANSFERRING','RESTORE_DRAINING','COMPLETED'),1):
+            session.add(main.Wave(id=identity,source_id=source.id,name=f'pg-{identity}',status=status,max_bytes=1,restore_days=3,restore_tier='BULK'))
+        session.commit()
+        first=main.restore_monitor(session,page=1)
+        assert [row['wave_id'] for row in first['items']]==[5,6,2,4,1]
+        assert first['total_items']==6 and first['total_pages']==2
+        last=main.restore_monitor(session,page=100)
+        assert last['page']==2 and [row['wave_id'] for row in last['items']]==[7]
+
+
+def test_failure_event_alone_preserves_a_previously_attempted_paused_wave(samples):
+    with main.SessionLocal() as session:
+        session.add(main.Event(wave_id=samples['waves'][4],kind='CONTINUOUS_TRANSFER_SETUP_FAILED',message='dummy setup failure'))
+        session.add(main.Event(wave_id=samples['waves'][0],kind='WAVE_CREATED',message='not processing'))
+        session.commit()
+    result=client_for('VIEWER').get(f"/api/restore-monitor?project_id={samples['project']}").json()
+    assert [row['wave_id'] for row in result['items']]==[samples['waves'][i] for i in (3,2,4,7)]
+
+
+def test_active_copy_in_restoring_wave_has_transfer_priority(samples):
+    with main.SessionLocal() as session:
+        # The lifecycle may still be RESTORING while a newly available object
+        # is already assigned to a Raiju. The indexed lease is authoritative.
+        wave=main.Wave(source_id=samples['source'],name='overlap',status='RESTORING',max_bytes=1,restore_days=3,restore_tier='BULK')
+        session.add(wave);session.flush();identity=wave.id
+        obj=main.ObjectRecord(source_id=samples['source'],wave_id=identity,object_key='copying',size_bytes=1,state=main.ObjectState.TRANSFERRING)
+        session.add(obj);session.flush()
+        session.add(main.TransferQueueItem(source_id=samples['source'],wave_id=identity,object_id=obj.id,size_bytes=1,state='LEASED'))
+        session.commit()
+    result=client_for('VIEWER').get(f"/api/restore-monitor?project_id={samples['project']}").json()
+    assert [row['wave_id'] for row in result['items']]==[identity]+[samples['waves'][i] for i in (3,2,7)]
+
+
+def test_objects_are_only_aggregated_for_the_five_selected_waves(samples,http_runtime):
+    with main.SessionLocal() as session:
+        for identity in samples['waves']:
+            session.get(main.Wave,identity).status='COMPLETED'
+        session.commit()
+    statements=[]
+    def observe(_c,_cur,sql,parameters,*_args):statements.append((sql.lower(),parameters))
+    event.listen(http_runtime[0],'before_cursor_execute',observe)
+    try:
+        response=client_for('VIEWER').get(f"/api/restore-monitor?project_id={samples['project']}")
+        assert response.status_code==200
+    finally:event.remove(http_runtime[0],'before_cursor_execute',observe)
+    aggregates=[(sql,parameters) for sql,parameters in statements if 'from objects' in sql]
+    assert len(aggregates)==1
+    sql,parameters=aggregates[0]
+    assert 'objects.wave_id in (?, ?, ?, ?, ?)' in sql
+    assert list(parameters[-5:])==samples['waves'][:5]
 
 
 @pytest.mark.parametrize('backend',['sqlite','postgresql'])

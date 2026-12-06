@@ -8385,20 +8385,59 @@ class RestoreMonitorDismiss(BaseModel):
 
 @app.get("/api/restore-monitor")
 def restore_monitor(session: Session = Depends(get_session), project_id: int | None = None,
-                    after_id: int = 0, limit: int = 25) -> dict:
-    """All wave lifecycles, paged before object aggregates; no cloud operations."""
-    if type(after_id) is not int or not 0 <= after_id < 2**63 or type(limit) is not int or not 1 <= limit <= 25:
+                    page: int = 1, limit: int = 5) -> dict:
+    """One authoritative lifecycle order, paged BEFORE object aggregates."""
+    if type(page) is not int or not 1 <= page < 2**31 or type(limit) is not int or limit != 5:
         raise HTTPException(status_code=422, detail="Página de acompanhamento inválida")
     bound_operational_read(session)
     project = migration_project_or_404(session, project_id) if project_id is not None else None
-    rows = list(session.execute(select(Wave, Source).join(Source).where(
+    transferring = ("TRANSFERRING", "TRANSFER_DRAINING", "RESTORE_DRAINING")
+    restoring = ("RESTORE_REQUESTED", "RESTORE_REQUEST_ACCEPTED", "RESTORING", "RESTORED")
+    scheduled = ("RESTORE_SCHEDULED", "READY_FOR_RESTORE")
+    copying = select(TransferQueueItem.id).where(TransferQueueItem.wave_id == Wave.id,
+        TransferQueueItem.state == "LEASED").exists()
+    # A ready/cancelled, never claimed task is not evidence of processing.
+    # These indexed historical receipts survive a pause/failure/restart; do
+    # not scan millions of objects merely to decide which waves to display.
+    attempted = or_(
+        Wave.restore_observed_at.is_not(None), Wave.first_restore_available_at.is_not(None),
+        Wave.transfer_observed_started_at.is_not(None), Wave.transfer_observed_completed_at.is_not(None),
+        Wave.restore_reapproval_detected_at.is_not(None), Wave.batch_job_id.is_not(None),
+        Wave.poll_count > 0, copying,
+        select(Task.id).where(Task.wave_id == Wave.id, or_(
+            Task.attempts > 0, Task.failure_count > 0, Task.error.is_not(None),
+            Task.state.in_(("RUNNING", "SUCCEEDED", "FAILED")))).exists(),
+        select(RestoreAttempt.id).where(RestoreAttempt.wave_id == Wave.id).exists(),
+        select(TransferLaneSegment.id).where(TransferLaneSegment.wave_id == Wave.id).exists(),
+        select(Event.id).where(Event.wave_id == Wave.id, Event.kind.in_((
+            "BATCH_RESTORE_SUBMITTED", "RESTORE_REQUEST_ACCEPTED", "RESTORE_REQUEST_FAILED",
+            "CONTINUOUS_TRANSFER_SETUP_FAILED", "TASK_FAILED_PERMANENTLY",
+            "RESTORE_OBJECTS_RELEASED", "RESTORE_AVAILABLE", "CONTINUOUS_WAVE_COMPLETED",
+        ))).exists(),
+    )
+    priority = case((or_(Wave.status.in_(transferring), and_(Wave.status.in_(restoring), copying)), 0), (Wave.status.in_(restoring), 1),
+        (Wave.status.in_(scheduled), 2), (Wave.status.in_(("COMPLETED", "VERIFIED")), 4), else_=3)
+    eligible = select(Wave.id.label("wave_id"),
+        func.row_number().over(order_by=(priority, Wave.id)).label("position"),
+        func.count().over().label("total"),
+    ).select_from(Wave).join(Source).where(
         Source.migration_project_id == project.id if project else True,
-        Wave.id < after_id if after_id else True,
+        or_(Wave.status.in_(transferring + restoring + scheduled + ("COMPLETED", "VERIFIED")), attempted),
         # A reprocessed wave must reappear even after an earlier dismissal.
         or_(Wave.status != "COMPLETED", Wave.restore_monitor_dismissed_at.is_(None)),
-    ).order_by(Wave.id.desc()).limit(limit + 1)))
-    more = len(rows) > limit
-    rows = rows[:limit]
+    ).cte("restore_monitor_page")
+    offset = (page - 1) * limit
+    # Count and page membership share ONE SQL snapshot. If the last page
+    # shrinks after a dismissal, return the new last page, never a blank flash.
+    start = case((eligible.c.total <= offset,
+        eligible.c.total - ((eligible.c.total - 1) % limit + 1)), else_=offset)
+    selected = list(session.execute(select(Wave, Source, eligible.c.total, eligible.c.position)
+        .select_from(Wave).join(eligible, eligible.c.wave_id == Wave.id).join(Source)
+        .where(eligible.c.position > start, eligible.c.position <= start + limit)
+        .order_by(eligible.c.position)))
+    total_items = int(selected[0][2]) if selected else 0
+    current_page = (int(selected[0][3]) - 1) // limit + 1 if selected else 1
+    rows = [(wave, source) for wave, source, _total, _position in selected]
     ids = [wave.id for wave, _source in rows]
     restored = ObjectRecord.state.in_([ObjectState.RESTORED, ObjectState.TRANSFERRING,
         ObjectState.TRANSFERRED, ObjectState.VERIFIED])
@@ -8424,7 +8463,8 @@ def restore_monitor(session: Session = Depends(get_session), project_id: int | N
             **totals.get(wave.id, {name: 0 for name in ("total_files", "total_bytes", "restored_files",
                 "restored_bytes", "transferred_files", "transferred_bytes", "failed_files", "failed_bytes")})}
             for wave, source in rows],
-        "next_after_id": rows[-1][0].id if more else None,
+        "page": current_page, "page_size": limit, "total_items": total_items,
+        "total_pages": max(1, (total_items + limit - 1) // limit),
         "generated_at": utcnow()}
 
 

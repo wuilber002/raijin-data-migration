@@ -1,11 +1,29 @@
 # Acompanhamento de restores e transferência
 
-“Restores por wave” inclui waves em todos os estados, mesmo sem tarefas ou
-arquivos pendentes na fila contínua. Uma wave COMPLETED permanece visível até
-um operador usar **Remover da lista** e confirmar. A seleção do projeto é
-respeitada. O histórico prioriza as páginas mais recentes e tem até 25 waves
-por página, com navegação anterior e próxima; não há um limite silencioso de
-registros históricos.
+“Restores por wave” acompanha waves processáveis e as que já tiveram uma
+tentativa de processamento. A seleção do projeto é respeitada. A ordem é:
+transferência (inclusive restore + transferência), restore, agendadas/prontas
+para restore, tentativas interrompidas e, ao final, concluídas. Dentro de cada
+grupo, o ID da wave é crescente. Quantidade restaurada e expiração não mudam
+a ordenação. Uma mudança real de estado pode mudar o grupo da wave.
+
+Cada página tem no máximo **5 waves**. O controle centralizado `< 1/5 >`
+mostra a página atual/total. A API aceita `page=1&limit=5`, aplica a seleção e
+ordenação globais antes da paginação e calcula o total na mesma consulta SQL.
+Se a última página diminuir, retorna a nova última página válida.
+
+Waves pausadas, drafts, planejadas ainda não enfileiradas ou com outro estado
+impeditivo não aparecem sem evidência de tentativa. Evidência inclui tarefa
+executada/falha, restore attempt, marcos observados, segmento de transferência
+ou evento de execução/falha; criar/cancelar uma tarefa nunca iniciada não basta.
+Isso usa metadados indexados, sem varrer objetos para decidir a elegibilidade.
+Waves que falharam ou foram pausadas após uma tentativa continuam acompanhadas.
+Uma wave COMPLETED permanece até um operador usar **Remover da lista**.
+
+O refresh e a navegação mantêm a última página confirmada até a nova resposta.
+Falhas de rede preservam os dados com aviso de desatualização; respostas de
+outro projeto ou anteriores a uma remoção confirmada não substituem a lista.
+O renderer não reordena nem acrescenta waves de um segundo snapshot da fila.
 
 A remoção é somente visual, compartilhada e persistida: vale após recarregar,
 reiniciar o Raijin ou abrir outra sessão. A wave continua em Migrações, nos

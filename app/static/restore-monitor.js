@@ -1,10 +1,10 @@
 /* Durable, project-scoped presentation acknowledgement, never wave deletion. */
 (() => {
   const baseRender=renderTransferQueue;
-  let context=null,queue=null,page=null,offsets=[0],index=0,request=0,pending=null,error='';
+  let context=null,queue=null,page=null,request=0,epoch=0,pending=null,removing=null,error='';
   const canWrite=()=>['ADMIN','OPERATOR'].includes(window.raijinConsoleRole);
   const scope=()=>context?`project_id=${encodeURIComponent(context)}&`:'';
-  const url=()=>`/api/restore-monitor?${scope()}after_id=${offsets[index]}&limit=25`;
+  const url=number=>`/api/restore-monitor?${scope()}page=${number}&limit=5`;
   function draw(){
     if(!queue)return;
     const live=new Map((queue.waves||[]).map(wave=>[wave.wave_id,wave]));
@@ -22,7 +22,10 @@
     baseRender({...queue,waves:items,planned_lookahead:[],restore_monitor:true});
     const panel=document.querySelector('#transfer-queue .restore-operation');if(!panel)return;
     const heading=panel.querySelector('.queue-panel-heading .hint');
-    if(heading)heading.textContent=page?`Página ${index+1} · ${items.length} wave(s) · ${items.filter(w=>w.status==='COMPLETED').length} concluída(s)`:'Carregando todas as waves do acompanhamento…';
+    if(heading)heading.textContent=page?`${page.total_items} wave(s) no acompanhamento`:'Carregando acompanhamento…';
+    panel.setAttribute('aria-busy',String(Boolean(pending||removing)));
+    const help=panel.querySelector('h3 .help');
+    if(help)help.dataset.help='Em transferência, em restore, agendadas, tentativas interrompidas e concluídas, nesta ordem. Dentro de cada grupo, ID crescente. Waves pausadas ou impedidas só aparecem se já tiveram tentativa de processamento.';
     if(!items.length&&page){const empty=panel.querySelector('td[colspan]');if(empty)empty.textContent='Nenhuma wave pendente de remoção nesta página.';}
     if(!page){const empty=panel.querySelector('td[colspan]');if(empty)empty.textContent=error?'Acompanhamento indisponível no momento.':'Carregando acompanhamento…';}
     for(const link of panel.querySelectorAll('.queue-wave-link')){
@@ -32,23 +35,29 @@
       const button=document.createElement('button');button.type='button';button.className='secondary restore-monitor-dismiss';
       button.textContent='Remover da lista';button.dataset.restoreMonitorDismiss=String(id);
       button.setAttribute('aria-label',`Remover wave #${id} somente desta lista`);
-      button.disabled=!canWrite();button.dataset.requiredRole='OPERATOR';
+      button.disabled=!canWrite()||Boolean(removing);button.dataset.requiredRole='OPERATOR';
+      if(removing===id)button.textContent='Removendo…';
       button.dataset.help='Retira esta wave concluída somente do acompanhamento. A wave, os arquivos e o histórico são preservados.';
-      button.addEventListener('click',()=>void dismiss(id,button));link.parentElement.append(button);
+      button.addEventListener('click',()=>void dismiss(id));link.parentElement.append(button);
     }
     const nav=document.createElement('div');nav.className='restore-monitor-navigation';
-    const previous=document.createElement('button'),next=document.createElement('button');
+    const previous=document.createElement('button'),next=document.createElement('button'),counter=document.createElement('span');
     previous.type=next.type='button';previous.className=next.className='secondary';
-    previous.textContent='Página anterior';next.textContent='Próxima página';
-    previous.disabled=index===0||Boolean(pending);next.disabled=page?.next_after_id==null||Boolean(pending);
-    previous.addEventListener('click',()=>{if(index){index--;page=null;void load();}});
-    next.addEventListener('click',()=>{if(page?.next_after_id!=null){offsets[++index]=page.next_after_id;offsets.length=index+1;page=null;void load();}});
-    nav.append(previous,next);panel.append(nav);
+    previous.textContent='<';next.textContent='>';
+    previous.setAttribute('aria-label','Página anterior');next.setAttribute('aria-label','Próxima página');
+    counter.className='restore-monitor-page';counter.setAttribute('aria-live','polite');
+    counter.textContent=`${page?.page||1}/${page?.total_pages||1}`;
+    previous.disabled=!page||page.page<=1||Boolean(pending||removing);
+    next.disabled=!page||page.page>=page.total_pages||Boolean(pending||removing);
+    previous.addEventListener('click',()=>void load(page.page-1));
+    next.addEventListener('click',()=>void load(page.page+1));
+    nav.setAttribute('role','navigation');nav.setAttribute('aria-label','Páginas de restores por wave');
+    nav.append(previous,counter,next);panel.append(nav);
     if(error){const note=document.createElement('p');note.className='warning';note.setAttribute('role','alert');note.textContent=error;panel.append(note);}
   }
-  async function load(){
-    if(pending)return;
-    const token=++request,project=context,path=url(),controller=new AbortController();
+  async function load(number=page?.page||1){
+    if(pending||removing)return;
+    const token=++request,project=context,path=url(number),controller=new AbortController();
     pending={path,controller};draw();
     try{
       const result=await window.api(path,{signal:controller.signal});
@@ -57,34 +66,34 @@
     }catch(_){if(token===request)error='Não foi possível atualizar o acompanhamento. A lista pode estar desatualizada; aguarde a próxima atualização.';}
     finally{if(token===request){pending=null;draw();}}
   }
-  async function dismiss(id,button){
-    if(!canWrite())return;
-    const token=request,project=context;
+  async function dismiss(id){
+    if(!canWrite()||removing)return;
+    const generation=epoch,project=context;
     if(!await window.ask(`Remover a wave #${id} somente desta lista? A wave e seu histórico continuarão disponíveis em Migrações. Nenhuma transferência ou restore será alterado.`))return;
-    if(project!==context||token!==request)return;
-    button.disabled=true;button.textContent='Removendo…';
+    if(project!==context||generation!==epoch||removing)return;
+    ++request;pending?.controller.abort();pending=null;removing=id;draw();
     try{
       await window.api(`/api/waves/${id}/restore-monitor/dismiss${project?`?project_id=${encodeURIComponent(project)}`:''}`,
         {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed:true})});
-      if(project!==context)return;
+      if(project!==context||generation!==epoch)return;
       ++request;pending?.controller.abort();pending=null;
       // Remove only after acknowledgement; the subsequent read also fills
       // this page from the durable list. Other sessions see the same result.
       if(page)page={...page,items:page.items.filter(wave=>wave.wave_id!==id)};
-      draw();await load();
+      removing=null;draw();await load();
     }catch(_){
-      if(project!==context)return;
-      error='Não foi possível confirmar a remoção. Atualize o acompanhamento antes de tentar novamente.';draw();
+      if(project!==context||generation!==epoch)return;
+      removing=null;error='Não foi possível confirmar a remoção. Atualize o acompanhamento antes de tentar novamente.';draw();
     }
   }
   renderTransferQueue=function(value){
     const project=Number(value.project_id||0);
     if(window.raijinSelectedProjectId!=null&&project!==Number(window.raijinSelectedProjectId||0))return;
-    if(context!==project){context=project;page=null;offsets=[0];index=0;++request;pending?.controller.abort();pending=null;error='';}
+    if(context!==project){context=project;page=null;++epoch;++request;pending?.controller.abort();pending=null;removing=null;error='';}
     queue=value;draw();void load();
   };
   document.addEventListener('raijin:auth-ready',draw);
   const style=document.createElement('style');
-  style.textContent='.restore-monitor-dismiss{display:block;margin:.45rem auto 0;padding:.3rem .4rem;font-size:.72rem;white-space:normal}.restore-monitor-navigation{display:flex;justify-content:space-between;gap:.6rem;margin-top:.8rem}.restore-monitor-navigation button{font-size:.8rem}';
+  style.textContent='.restore-monitor-dismiss{display:block;max-width:6rem;margin:.45rem auto 0;padding:.3rem .4rem;font-size:.72rem;white-space:normal}.restore-monitor-navigation{display:flex;align-items:center;justify-content:center;gap:.6rem;margin-top:.8rem}.restore-monitor-navigation button{font-size:.8rem;min-width:2.2rem}.restore-monitor-page{font-variant-numeric:tabular-nums}';
   document.head.append(style);
 })();
