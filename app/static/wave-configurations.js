@@ -20,6 +20,57 @@
   const sameSource = () => context && String(selectedSource) === context;
   const canWrite = () => !currentSource()?.deactivated && (!window.raijinConsoleRole || ['ADMIN','OPERATOR'].includes(window.raijinConsoleRole));
   const date = value => value ? new Date(value).toLocaleString(raijinLocale()) : '—';
+  let draftEpoch=0, creationRequests=0;
+  const draftChannels=new Map(), draftControllers=new Set(), initialControls=new Map();
+  const previewDefaults=new Map([...document.querySelectorAll('#wave-creation-card [id$="-preview"]')].map(node=>[node,node.textContent]));
+  function rememberDefaults() {
+    if(initialControls.size)return;
+    // Capture actual initial values after operational defaults have loaded,
+    // before the user can modify a draft. File contents are never retained.
+    for(const field of document.querySelectorAll('#wave-creation-card input,#wave-creation-card select,#wave-creation-card textarea')) {
+      initialControls.set(field,{value:field.type==='file'?'':field.value,checked:field.checked,max:field.getAttribute('max'),unit:field.dataset.unit});
+    }
+  }
+  function resetDraft() {
+    ++draftEpoch;draftChannels.clear();
+    for(const controller of draftControllers)controller.abort();
+    draftControllers.clear();
+    for(const form of document.querySelectorAll('#wave-creation-card form,#wave-configuration-edit-form'))form.reset();
+    for(const [field,initial] of initialControls) {
+      field.value=initial.value;field.checked=initial.checked;
+      if(initial.max===null)field.removeAttribute('max');else field.setAttribute('max',initial.max);
+      if(initial.unit===undefined)delete field.dataset.unit;else field.dataset.unit=initial.unit;
+    }
+    el('wave-creation-method').value='manual';
+    for(const section of document.querySelectorAll('#wave-creation-card .wave-method'))section.classList.toggle('hidden',section.id!=='wave-method-manual');
+    if(typeof prioritizedWaveImportContent!=='undefined')prioritizedWaveImportContent='';
+    if(typeof importPipelineContent!=='undefined')importPipelineContent='';
+    if(typeof dynamicPipelineWatchToken!=='undefined')dynamicPipelineWatchToken++;
+    for(const [node,message] of previewDefaults)node.textContent=message;
+    el('continuous-pipeline-launch-status').textContent='';el('continuous-pipeline-launch-status').classList.add('hidden');
+    el('wave-creation-card').classList.add('hidden');
+    closeEditor();el('wave-configuration-save-message').textContent='';
+    el('wave-configuration-edit-context').textContent='';
+  }
+  window.raijinWaveDraft=Object.freeze({capture(channel){
+    const epoch=draftEpoch,sequence=(draftChannels.get(channel)||0)+1;
+    draftChannels.set(channel,sequence);
+    return {current:()=>epoch===draftEpoch&&sequence===draftChannels.get(channel)&&sameSource()&&visible()&&!el('wave-creation-card').classList.contains('hidden')};
+  }});
+  const originalCloseModal=closeModal;
+  closeModal=function(id) {
+    if(id===modalId){
+      if(sameSource()&&(saving||creationRequests))return say('Há uma solicitação já enviada ao servidor. Aguarde a confirmação; cancelar a janela não desfaz uma operação enviada.',true);
+      resetDraft();++requestId;rows=[];nextBefore=null;context=null;
+    }
+    return originalCloseModal(id);
+  };
+  const originalAsk=ask;
+  ask=async function(...args){
+    const isDraft=visible()&&!el('wave-creation-card').classList.contains('hidden'),epoch=draftEpoch;
+    const result=await originalAsk(...args);
+    return isDraft&&epoch!==draftEpoch?false:result;
+  };
   const launch = el('wave-configure-open');
   const launchParking = el('wave-configuration-entry');
   // The summary is replaced on refresh. Preserve the one launch button and its
@@ -64,19 +115,19 @@
 
   function sync() {
     const source = currentSource();
-    launch.disabled = !source || saving;
-    el('wave-configuration-new').disabled = !source || !canWrite() || saving;
+    launch.disabled = !source || saving || Boolean(creationRequests);
+    el('wave-configuration-new').disabled = !source || !canWrite() || saving || Boolean(creationRequests);
     if (visible() && !sameSource()) {
       ++requestId; rows = []; editing = null; context = null;
       closeModal(modalId);
     }
     const method = el('wave-creation-method');
-    method.disabled = !source || !canWrite();
+    method.disabled = !source || !canWrite() || Boolean(creationRequests);
     for (const option of method.options) option.disabled = Boolean(source?.pipeline_wave_creation_locked) && !['dynamic','import-pipeline'].includes(option.value);
     if (method.selectedOptions[0]?.disabled) {method.value = 'import-pipeline';showWaveCreationMethod();}
     const action = el('wave-create-submit');
     if (!action.classList.contains('wave-create-busy')) {
-      action.disabled = !source || !canWrite();
+      action.disabled = !source || !canWrite() || Boolean(creationRequests);
       action.textContent = 'Salvar nova configuração';
       action.setAttribute('aria-disabled', String(action.disabled));
     }
@@ -117,8 +168,9 @@
     } catch(error) {if(token===requestId&&sameSource())el('wave-configurations-list').textContent=`Não foi possível carregar as configurações: ${error.message}`;return false;}
   };
   window.openWaveConfigurations = function() {
-    if(saving)return say('Há uma alteração de configuração em andamento. Aguarde a confirmação antes de abrir outra edição.',true);
+    if(saving||creationRequests)return say('Há uma alteração de configuração em andamento. Aguarde a confirmação antes de abrir outra edição.',true);
     if(!selectedSource)return say('Selecione uma origem.',true);
+    rememberDefaults();resetDraft();
     context = String(selectedSource);editing=null;syncSourceDependentControls();
     el('wave-configurations-source').textContent = `Source: ${currentSource()?.name||context}`;
     el('wave-creation-card').classList.add('hidden');
@@ -127,13 +179,14 @@
   };
   window.cancelWaveConfigurationEdit = function(){if(!saving)closeEditor();};
   window.newWaveConfiguration = function() {
-    if(!sameSource()||!canWrite()||saving)return;
+    if(!sameSource()||!canWrite()||saving||creationRequests)return;
+    rememberDefaults();resetDraft();
     cancelWaveConfigurationEdit();el('wave-creation-card').classList.remove('hidden');syncSourceDependentControls();
     el('wave-creation-method').focus();
   };
   function editConfiguration(id) {
     const item=rows.find(row=>row.id===id);
-    if(!item?.can_edit||!sameSource()||!canWrite()||saving)return;
+    if(!item?.can_edit||!sameSource()||!canWrite()||saving||creationRequests)return;
     editing=item;
     el('wave-configuration-save-status').classList.add('hidden');
     const p=item.parameters, factor={MB:1024**2,GB:1024**3,TB:1024**4}[p.size_unit]||1024**4;
@@ -153,7 +206,7 @@
     const maxBytes=Math.round(Number(el('wave-configuration-size').value)*{MB:1024**2,GB:1024**3,TB:1024**4}[unit]);
     if(!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>10*1024**4)return say('Informe um tamanho válido, até 10 TB por wave.',true);
     const form=event.target,button=form.querySelector('[type=submit]'),label=button.textContent;
-    const controls=[...form.querySelectorAll('input,select,button'),el('wave-configuration-new'),el('wave-configurations-refresh'),el('wave-configurations-more'),launch,
+    const controls=[...form.querySelectorAll('input,select,button'),el('wave-configuration-new'),el('wave-configurations-refresh'),el('wave-configurations-more'),el('wave-configurations-cancel'),launch,
       ...el('wave-configurations-list').querySelectorAll('[data-config-edit],[data-config-delete]')];
     const disabled=new Map(controls.map(control=>[control,control.disabled]));
     // Read all values before disabling the form; submit uses exactly this payload.
@@ -194,7 +247,7 @@
   });
   async function removeConfiguration(id) {
     const item=rows.find(row=>row.id===id),source=context;
-    if(!item?.can_delete||!sameSource()||saving||!canWrite())return;
+    if(!item?.can_delete||!sameSource()||saving||creationRequests||!canWrite())return;
     if(!await ask(`Remover a configuração #${id} da fila? Apenas uma configuração que nunca iniciou pode ser removida; suas reservas serão liberadas.`))return;
     if(!sameSource()||context!==source)return;
     saving=true;
@@ -238,9 +291,19 @@
       if(method==='import-pipeline')data.transfer_release_policy=el('import-pipeline-transfer-release-policy').value;
       options={...options,body:JSON.stringify(data)};
     }
-    const result=await originalApi(path,options);
+    const preview=/^\/api\/sources\/\d+\/waves\/(?:preview(?:\?|$)|dynamic-preview(?:\?|$)|prioritized-import\/preview(?:\?|$))/.test(path);
+    const epoch=draftEpoch,controller=preview?new AbortController():null;
+    if(controller){draftControllers.add(controller);options={...options,signal:controller.signal};}
+    if(create){creationRequests++;el('wave-configurations-cancel').disabled=true;sync();}
+    let result;
+    try {result=await originalApi(path,options);}
+    finally {
+      if(controller)draftControllers.delete(controller);
+      if(create){creationRequests--;el('wave-configurations-cancel').disabled=Boolean(saving||creationRequests);sync();}
+    }
+    if(preview&&epoch!==draftEpoch)throw new DOMException('Discarded wave draft','AbortError');
     if(create&&sameSource()&&match[1]===context) {
-      el('wave-creation-card').classList.add('hidden');
+      resetDraft();
       void loadWaveConfigurations();
       if(result.status==='QUEUED')say(`Pipeline #${result.pipeline_run_id} cadastrado na fila da source.`);
     }

@@ -4,6 +4,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_wave_configuration_cancel_discards_local_draft_and_fences_late_previews():
+    page = (ROOT / 'app/static/index.html').read_text()
+    script = (ROOT / 'app/static/wave-configurations.js').read_text()
+    assert 'id="wave-configurations-cancel"' in page
+    assert 'closeModal(\'#wave-configurations-modal\')">Cancelar</button>' in page
+    assert 'function resetDraft()' in script
+    assert "prioritizedWaveImportContent=''" in script and "importPipelineContent=''" in script
+    assert 'controller.abort()' in script
+    assert 'window.raijinWaveDraft=Object.freeze' in script
+    assert "window.raijinWaveDraft?.capture('import-pipeline-file')" in page
+    assert 'const content=await file.text();if((draft&&!draft.current())' in page
+    assert 'const originalCloseModal=closeModal' in script
+
+
 def test_wave_configuration_edit_announces_pending_save_and_separate_reload_phase():
     page = (ROOT / 'app/static/index.html').read_text()
     script = (ROOT / 'app/static/wave-configurations.js').read_text()

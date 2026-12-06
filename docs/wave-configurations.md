@@ -10,6 +10,15 @@ Use **Nova configuração** para acessar os métodos de criação existentes.
 A antiga seção **Criar ondas** não é mais exibida na tela de Migrações;
 o formulário existe somente dentro desse modal.
 
+**Cancelar**, Escape, clique fora do modal ou troca de source descartam o
+rascunho local: restauram os valores iniciais, limpam os arquivos selecionados,
+buffers de importação, prévias e avisos. Respostas de prévias e leituras de
+arquivo atrasadas não repopulam a próxima abertura. As configurações já salvas
+não são removidas nem alteradas por esse cancelamento. Uma solicitação de
+gravação já enviada ao servidor não pode ser desfeita fechando a janela; o
+cancelamento fica bloqueado até a confirmação, exceto a troca de contexto da
+console, que não interrompe a operação no servidor.
+
 ## Pipelines contínuos
 
 É possível cadastrar vários pipelines (normais e por import de arquivo) para
