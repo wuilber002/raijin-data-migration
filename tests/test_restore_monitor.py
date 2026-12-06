@@ -105,6 +105,12 @@ def test_reopened_wave_is_visible_even_with_an_old_display_acknowledgement(sampl
         session.get(main.Wave,identity).status='TRANSFER_DRAINING';session.commit()
     row=next(row for row in client_for('VIEWER').get('/api/restore-monitor').json()['items'] if row['wave_id']==identity)
     assert row['status']=='TRANSFER_DRAINING' and not row['can_dismiss']
+    with main.SessionLocal() as session:
+        session.get(main.Wave,identity).status='PAUSED';session.commit()
+    # Even if older task receipts have been pruned, the previous completed
+    # acknowledgement proves this isn't a never-processed paused draft.
+    row=next(row for row in client_for('VIEWER').get('/api/restore-monitor').json()['items'] if row['wave_id']==identity)
+    assert row['status']=='PAUSED' and not row['can_dismiss']
 
 
 def test_inactive_states_require_real_attempts_not_merely_created_or_cancelled_tasks(samples):

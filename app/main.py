@@ -8400,6 +8400,9 @@ def restore_monitor(session: Session = Depends(get_session), project_id: int | N
     # These indexed historical receipts survive a pause/failure/restart; do
     # not scan millions of objects merely to decide which waves to display.
     attempted = or_(
+        # A previous completed-only acknowledgement is itself durable
+        # lifecycle evidence if this wave is subsequently reopened/paused.
+        Wave.restore_monitor_dismissed_at.is_not(None),
         Wave.restore_observed_at.is_not(None), Wave.first_restore_available_at.is_not(None),
         Wave.transfer_observed_started_at.is_not(None), Wave.transfer_observed_completed_at.is_not(None),
         Wave.restore_reapproval_detected_at.is_not(None), Wave.batch_job_id.is_not(None),
