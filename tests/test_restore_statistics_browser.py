@@ -61,6 +61,7 @@ def test_metrics_have_aligned_baselines_icons_and_numeric_stage_totals(browser, 
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.evaluate('waves=>renderTransferQueue({waves})', [wave()])
     panel = page.locator('.restore-operation')
+    assert panel.locator('h3').inner_text().replace(' i', '').strip() == 'Acompanhamento de waves'
     assert panel.locator('table').count() == 1
     assert [text.replace(' i', '').strip() for text in panel.locator('th').all_text_contents()] == [
         'Wave', 'Estado', '', 'Totais', 'Restore', 'Transfer', 'Failure', 'Progresso']

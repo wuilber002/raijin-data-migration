@@ -1,6 +1,6 @@
 # Acompanhamento de restores e transferência
 
-“Restores por wave” acompanha waves processáveis e as que já tiveram uma
+“Acompanhamento de waves” acompanha waves processáveis e as que já tiveram uma
 tentativa de processamento. A seleção do projeto é respeitada. A ordem é:
 transferência (inclusive restore + transferência), restore, agendadas/prontas
 para restore, tentativas interrompidas e, ao final, concluídas. Dentro de cada

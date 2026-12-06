@@ -51,7 +51,7 @@
     next.disabled=!page||page.page>=page.total_pages||Boolean(pending||removing);
     previous.addEventListener('click',()=>void load(page.page-1));
     next.addEventListener('click',()=>void load(page.page+1));
-    nav.setAttribute('role','navigation');nav.setAttribute('aria-label','Páginas de restores por wave');
+    nav.setAttribute('role','navigation');nav.setAttribute('aria-label','Páginas do acompanhamento de waves');
     nav.append(previous,counter,next);panel.append(nav);
     if(error){const note=document.createElement('p');note.className='warning';note.setAttribute('role','alert');note.textContent=error;panel.append(note);}
   }

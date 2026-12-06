@@ -163,7 +163,7 @@ def test_paging_and_refresh_keep_last_good_rows_until_success_or_on_failure(brow
 @pytest.mark.parametrize('width',[1440,390])
 def test_page_controls_are_centered_and_accessible(browser,width):
     page=setup(browser);page.set_viewport_size({'width':width,'height':900})
-    nav=page.get_by_role('navigation',name='Páginas de restores por wave')
+    nav=page.get_by_role('navigation',name='Páginas do acompanhamento de waves')
     assert nav.locator('button').all_text_contents()==['<','>']
     assert nav.locator('.restore-monitor-page').inner_text()=='1/2'
     box=nav.bounding_box();label=nav.locator('span').bounding_box()
