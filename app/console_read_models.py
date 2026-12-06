@@ -60,6 +60,7 @@ from app import console_report_vectors as report_vectors
 from app import console_export_jobs as export_jobs
 from app import console_export_inputs as export_inputs
 from app import console_export_original_versions as export_originals
+from app import console_export_inventory_snapshot as export_inventory
 from app import console_export_resources as export_resources
 from app import console_export_lifecycle as export_lifecycle
 from app import console_export_runtime as export_runtime
@@ -1103,6 +1104,7 @@ def _flush(connection, current, batch):
     # Failure to fence a damaged capture rolls back this derived transaction;
     # original domain/outbox writes and transfer workers are independent.
     export_runtime.observe_root(connection, current, batch)
+    export_inventory.observe_root(connection, current, batch)
     from app import console_completion_contexts
     console_completion_contexts.observe(connection, current, batch['ledger'], batch.get('previous', {}))
     from app import console_source_series_inputs

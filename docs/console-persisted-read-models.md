@@ -9330,3 +9330,88 @@ auditada, o contexto candidato do teste e a espera indevida por todos os clocks
 futuros dos painéis. O teste de aplicação da inbox não equivale a declarar todos
 os painéis quiescentes. Não é baseline de milhões, medição de bloat/espaço físico
 ou aceite UX/F5. Sem promover main/VM ou começar o plano de automação.
+
+### Inventário materializado antes da fronteira final — estágio privado
+
+`console_export_inventory_snapshot` implementa agora o coordenador de inputs
+completos da source, compartilhando lock, aplicação e orçamento do Root. Não
+há outro consumidor, migração/startup que o ative, CLI, adapter registrado ou
+rota CSV alterada por esse estágio. Schema100 e o contrato público permanecem.
+O job ainda PREPARING não vira artefato READY por ter um snapshot SEALED.
+
+O início exige lease/reserva reais, Source coberta, baseline/live membership
+completos e guardas originais preparados. Guarda namespace, geração e contrato
+Root; uma mudança antes do congelamento invalida a captura, sem rebatizá-la.
+O inventário detalhado mantém a semântica de revisões atuais da rota legada;
+isso não troca o resumo gerencial do último discovery completo pelo parcial.
+
+Fases: seed finito pelo índice derivado source/object_id; captura em blocos;
+conferência com o stamp aplicado; replay explícito quando o packet é anterior
+ao preparo; congelamento na fronteira quieta; selagem ordenada com cadeia e EOF.
+Durante o preparo, o hook antes do flush acompanha inclusões, exclusões,
+reparenting e mudança de revisão, inclusive IDs abaixo do cursor. Não copia
+Text/chaves no observador. Alterações puramente numéricas com stamp idêntico
+não provocam recaptura. Revisão nova antes da primeira leitura de texto espera
+o Root correspondente, em vez de fabricar um corpo antigo inexistente.
+
+Somente seed concluído, todos os membros conferidos e ausência de pendentes
+permitem escolher Root version/time. A partir de FROZEN, mapa e blocos não
+podem mudar; a selagem é retomável em ordem de object_key/id e certifica todas
+as linhas. SEAL não procura novamente os originais. Leitura usa ordinais,
+blocos/checksums e stamps retidos: excluir originais ou trocar a geração Root
+depois não muda os dados. O protocolo inteiro e a retirada admitem quantum1.
+
+O diretório tem uma linha por identidade; os corpos continuam em blocos
+compactos de até1MiB, normalmente até16 registros por captura paga, sem arquivo
+por objeto/campo. A quota inclui frame, diretório, maior cobrança de chave já
+observada e todos os blocos, inclusive versões substituídas. Guardas cruzados
+impedem que o writer de blocos ignore a quota do mapa ou acrescente dados após
+o freeze. Não aumentar quotas por conta própria: os defaults podem não admitir
+sources com milhões de linhas; dimensionar por dados/overhead e espaço físico,
+não pelo tamanho TB/PB dos objetos. Contabilidade lógica não mede bloat/RSS.
+
+A fila pendente tem índice parcial ordenado com predicado literal, utilizável
+também em plano preparado genérico. Índices/PKs/uniques, validade, método,
+ordem, collation/opclasses e predicado conhecido são conferidos; ausência ou
+customização não é reparada durante leitura/install repetido. Um ensaio local
+PG com10k registros e um pendente confirmou esse índice sem Sort/Seq Scan.
+A selagem usa frame numérico/ready/key/id, e a leitura usa job/ordinal; não há
+COUNT/SUM, OFFSET nem varredura do inventário original no coordenador.
+
+Só uma captura ativa: source-report nativo e esse preparo se excluem; entradas
+já congeladas podem terminar depois. Fanout/bytes do observador compartilham
+o orçamento existente. Falta de quota/prazo, término do job ou mudança Root
+aborta apenas a captura conhecida e preserva inputs; a aplicação numérica pode
+continuar. Protocolo desconhecido não é adotado nem consertado silenciosamente.
+
+Retirada física privada é paginada: job terminal + reserva RETIRING compatível,
+remover referências conhecidas, depois blocos/owner, por último frame. Não
+apagar bloco ainda referenciado; recursos desabilitados pausam a retirada;
+protocolo futuro mantém a unidade sem apagar seus inputs. Não libera quota
+global nem outputs/pins. As três tabelas são globais e ficam fora do GC42.
+Integração do lifecycle completo e de seu dispatcher ainda é obrigatória.
+
+Limites ainda ABERTOS: os campos maiores que o inline continuam explicitamente
+pendentes para provedor durável, sem truncamento ou ponto parcial. Não é limite
+de negócio aprovado. Faltam serializers/adapters e URLs, spool de saída durável
+para juntar muitas pequenas linhas em partes próximas de1MiB através de várias
+unidades Root (não criar centenas de milhares de arquivos por orçamento),
+lifecycle/publicação e demais quatro conjuntos de inputs. O CSV de projeto
+exigirá roster/metadados congelados e UMA fronteira comum: juntar snapshots de
+sources com versões distintas não fecha esse contrato. Escala de milhões,
+montagens reais, baseline físico e UX/F5 permanecem pendentes.
+
+Evidência final composta: confirmação do snapshot/Root45 casos,44 aprovados/
+1 skip/178,00s; regressão de quotas/runtime/guardas/Root143 casos,142 aprovados/
+1 skip/173,99s; integração/coexistência Root30 aprovados/535,40s. O skip é só
+a variante SQLite do plano genérico PostgreSQL. Há37 casos de snapshot e6 de
+integração sobrepostos às baterias; não somar repetições como uma suíte única.
+A confirmação substitui esses casos anteriores após acrescentar o fence de
+contrato. O contrato de índices PostgreSQL foi corrigido para comparar os
+valores de collation independentemente do limite inferior dos arrays de catálogo.
+
+XMLs `prm-inventory-materialization-confirmed.xml`,
+`prm-inventory-materialization-regression-final.xml` e
+`prm-inventory-materialization-root-final.xml` preservados em `.worktrees/test-env/`.
+Compilação/diff conferidos, nenhum teste vivo. Isso não fecha a escala de
+milhões, armazenamento físico, adapters/URLs ou F5. Não ativar na VM ou main.

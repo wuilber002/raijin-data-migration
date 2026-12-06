@@ -267,11 +267,14 @@ def _metadata_ready(connection, current):
 
 
 def _prepare_native(connection, current, row, lease, allocation, budget, frame):
+    from app import console_export_inventory_snapshot as inventory
     identity = row['job_id']
     if frame is not None and ((frame['tenant_id'], frame['source_id'], frame['input_limit']) !=
             (row['tenant_id'], row['scope_id'], allocation['input_bytes'])):
         raise jobs.Unavailable('EXPORT_INPUT_OWNER_MISMATCH')
     if frame is None:
+        if inventory.busy(connection):
+            raise inputs.Deferred('EXPORT_CAPTURE_BUSY')
         if allocation['input_bytes']<native_inputs.FRAME_BYTES:
             raise jobs.Unavailable('EXPORT_INPUT_RESERVATION_EXCEEDED')
         if connection.info.get('console_export_capture_boundary') is not connection.get_transaction():

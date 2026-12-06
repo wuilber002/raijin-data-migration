@@ -7523,3 +7523,40 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   e diff conferidos, sem testes vivos. Correções de fixture/assertions em rodadas
   intermediárias registradas no runbook; última evidência as substitui. Não é
   suíte global, baseline de milhões, teste físico de storage ou aceite F5.
+
+### Continuação F4 — materialização coerente do inventário antes do ponto final
+
+- Implementado coordenador privado que retém blocos completos e reconcilia
+  stamps antes de escolher a fronteira. Seed usa índice derivado de membership,
+  com teto finito; Root observa mudanças inclusive abaixo do cursor e exclusão
+  anterior à primeira captura. Sem inventário nativo, agregação ou outro worker.
+- Namespace/geração/contrato vinculados. Conferência/replay pelo mesmo Root;
+  freeze somente quando completo/sem pendentes, depois ordenação/selagem com
+  cadeia+EOF. Inputs congelados não dependem de originais ou da geração atual.
+  Quantum1, rollback, restart/reabertura e quota conjunta mapa+blocos cobertos.
+- Guardas cruzados protegem mapa, corpos e quota; índices/uniques/PKs conferidos,
+  sem reparo implícito. Fila parcial literal mostrou índice ordenado em plano
+  genérico real PostgreSQL com10k registros/um pendente, sem Sort/Seq Scan.
+- Hook Root antes do flush integrado, sem admissão automática. Capturas de
+  inventário e source-report se excluem. Quota insuficiente interrompe só a
+  captura conhecida, preservando a consolidação numérica. Campos maiores que
+  o inline continuam pendentes explícitos, sem ponto incompleto ou dado vazio.
+- Retirada privada de inputs é terminal/fenced, limitada e não libera quota
+  global/outputs/pins. Três tabelas globais fora do GC42. Nenhuma migração,
+  CLI, URL/adapter registrado ou ativação foi acrescentada; schema100 permanece.
+- Próximo: provedor de textos/saída durável que empacote partes através de várias
+  unidades (não um arquivo por poucas linhas), adapter/URL e lifecycle completo.
+  Projeto exige roster/meta e fronteira comum; não combinar versões de sources
+  como se fossem um snapshot coerente. Demais conjuntos, auditoria global,
+  escala/montagens/UX/F5 seguem abertos. Sem main/VM/cloud/automação.
+- Evidência final composta: snapshot/Root45 casos,44 aprovados/1 skip/178,00s;
+  regressão143 casos,142 aprovados/1 skip/173,99s; integração/coexistência Root30
+  aprovados/535,40s. Há37 casos de snapshot e6 de integração sobrepostos; não
+  somar repetições nem alegar execução única/global. Confirmação substitui os
+  casos anteriores após fence de contrato; skip apenas SQLite de plano PG.
+- XMLs `prm-inventory-materialization-confirmed.xml`,
+  `prm-inventory-materialization-regression-final.xml` e
+  `prm-inventory-materialization-root-final.xml` preservados localmente.
+  Compilação/diff conferidos, sem teste vivo. Corrigida a verificação PG de
+  collation para ignorar limites inferiores distintos de arrays de catálogo.
+  Escala/armazenamento físico, download/artefatos completos e F5 não encerrados.

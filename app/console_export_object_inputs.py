@@ -170,13 +170,14 @@ def _job(connection,lease,*,writing=False):
 
 
 @jobs._atomic
-def append(connection,lease,ordinal,identities,budget,*,maximum=codec.BLOCK_BYTES):
+def append(connection,lease,ordinal,identities,budget,*,maximum=codec.BLOCK_BYTES,external_bytes=0):
     """Capture an explicit PK prefix once; retry returns the retained old block.
 
     Missing/large rows are never skipped. They stop the accepted prefix and
     remain explicit work for the parent coordinator. No whole-job EOF/point.
     """
-    if (not jobs._int(ordinal) or type(identities) not in (list,tuple) or not 1<=len(identities)<=values.MAX_OBJECT_PAGE
+    if (not jobs._int(ordinal) or not jobs._int(external_bytes)
+            or type(identities) not in (list,tuple) or not 1<=len(identities)<=values.MAX_OBJECT_PAGE
             or any(not jobs._int(item,1) for item in identities) or list(identities)!=sorted(set(identities))):
         raise ValueError('Exact ordered bounded object block request required')
     with original.admitted_unit(connection,budget,0,extra_bytes=GUARD_BYTES+codec.BLOCK_BYTES):
@@ -210,7 +211,7 @@ def append(connection,lease,ordinal,identities,budget,*,maximum=codec.BLOCK_BYTE
             prefix.append(record)
         if not prefix:return dict(state='WAITING',stop=stop,object_ids=[],ordinal=ordinal)
         packed=codec.pack(prefix,budget,maximum=maximum)
-        if owner['used_bytes']+len(packed['body'])+META_BYTES>owner['input_limit']:
+        if owner['used_bytes']+len(packed['body'])+META_BYTES+external_bytes>owner['input_limit']:
             raise jobs.Unavailable('EXPORT_OBJECT_INPUT_BYTE_ADMISSION')
         connection.execute(blocks.insert().values(job_id=lease.job_id,ordinal=ordinal,protocol=VERSION,
             body=packed['body'],size_bytes=len(packed['body']),sha256=packed['sha256'],row_count=len(packed['object_ids']),
