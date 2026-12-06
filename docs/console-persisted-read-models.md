@@ -6,6 +6,64 @@ somente ao executivo. Não equivale a promoção da console inteira nem a aceite
 na VM. O plano central é
 [plan-console-persisted-read-models.md](../operacional/plan/plan-console-persisted-read-models.md).
 
+## Entrega ativa: executor dos CSVs detalhados (feature, 06/12/2026)
+
+`app.console_export_pg_supervisor` conecta a seleção automática dos jobs já
+cadastrados aos cinco provedores existentes: inventários de source/projeto,
+manifesto, tarefas e eventos. Usa os mesmos journals, quotas, partes, assinaturas,
+pins e intenções de limpeza. Não cria outro consolidador de indicadores nem
+tabelas. O Root deixa de selecionar produção, retenção e pins desses jobs;
+relatórios resumidos continuam na sua fila original.
+
+O processo é **OFF por padrão**. Import, `--help`, configuração ausente e modo
+OFF não inicializam store/schema, não admitem jobs e não carregam o engine da
+aplicação. A invocação explícita de desenvolvimento é:
+
+```sh
+RAIJIN_CONSOLE_EXPORT_NATIVE_ENABLED=1 python3 -m app.console_export_pg_supervisor --once
+```
+
+Esse comando pressupõe **ambiente isolado**, schema/guards existentes, store e
+chave provisionados, quotas configuradas e job nativo previamente cadastrado.
+Não é instrução de implantação na VM: migração, launcher/mounts/limites físicos,
+readiness, admissão pública e UX dos cinco CSVs ainda precisam ser fechados.
+Sem `--once`, o serviço usa espera interrompível e SIGINT/SIGTERM. O JSON de
+saída é estado/código/ID do job; exit 0 não afirma que um job aguardando terminou.
+
+Limites próprios, separados do orçamento do Root. As variáveis abaixo têm
+prefixo `RAIJIN_CONSOLE_EXPORT_NATIVE_`:
+
+| Sufixo | Padrão | Finalidade |
+| --- | --- | --- |
+| `RATE_BYTES_PER_SECOND` | 16777216 | Pacing de saída; não é limite físico de I/O/CPU |
+| `BATCH_ROWS` | 128 | Transporte do snapshot; provedores também limitam seus lotes |
+| `LIFETIME_SECONDS` | 21600 | Vida máxima de uma tentativa/snapshot |
+| `STATEMENT_MS` / `LOCK_MS` / `IDLE_MS` | 2000 / 250 / 30000 | Timeouts das conexões de leitura |
+| `PHASE_SECONDS` | 2 | Prazo lógico de seleção/recuperação/limpeza |
+| `POLL_SECONDS` / `IDLE_SECONDS` | 0.25 / 5 | Esperas entre progresso e ausência de trabalho/recusa |
+
+Valores inválidos recusam o início. Cada fase inclui suas validações de catálogo;
+chamadas aninhadas compartilham um único guard e o menor deadline, sem cachear
+validações de integridade. Não há transação de controle mantida aberta entre
+lotes durante o percurso do CSV. O slot global e a prova de vida pertencem à transação de dados real,
+em PostgreSQL REPEATABLE READ/READ ONLY; somente journals/controle são escritos.
+
+| Situação | Comportamento |
+| --- | --- |
+| Job enfileirado e autorizado | Novo snapshot; nunca retoma cursor nativo antigo |
+| Backend ainda com guard, mesmo com lease vencida | Aguarda; não presume que o processo morreu |
+| Parcial interrompido | Fence confirmado, prova de fechamento, limpeza em fases e reinício do zero com a mesma reserva |
+| READY | Preserva até exclusão explícita/TTL; não gera novamente |
+| Falha/cancelamento/expiração | Limpa somente artefatos comprovados e libera quota apenas ao fim |
+| Manutenção ativa | Apenas fence/ack de backend comprovadamente encerrado; sem novos leitores, exclusão física ou crédito de quota |
+
+Downloads ativos mantêm a proteção de flock mesmo após o TTL do pin. O supervisor
+pode recolher pins nativos expirados/ociosos, inclusive com novas admissões
+desativadas. Protocolos futuros, estado contraditório, identidade de store
+divergente ou arquivos desconhecidos não são adotados nem reparados. Registros
+históricos abaixo descrevem etapas anteriores; não substituem este checkpoint
+nem comprovam escala/F5. A automação executiva/cron/PAR continua fora desta etapa.
+
 ## Matriz de leituras e destino
 
 Inventário estático de `app/main.py` e `app/static/index.html`. Cardinalidades

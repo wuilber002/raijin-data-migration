@@ -31,9 +31,26 @@ def _bounded(connection, seconds):
     if type(seconds) not in (int, float) or not math.isfinite(seconds) or not .01 <= seconds <= 10:
         raise jobs.Unavailable('EXPORT_NATIVE_RETENTION_BUDGET_INVALID')
     deadline = time.monotonic() + seconds
+    key = 'console_export_native_phase_deadlines'
+    transaction = connection.get_transaction()
+    inherited = connection.info.get(key)
+    if inherited is not None and inherited[0] is transaction:
+        # Supervisor/retirement helpers share one guard, not two SET round
+        # trips per statement per nesting level. Keep the earliest deadline;
+        # never cache schema/ownership/guard validation across phases.
+        _transaction, deadlines, check = inherited
+        deadlines.append(deadline)
+        try:
+            check()
+            yield
+            check()
+        finally:
+            deadlines.pop()
+        return
+    deadlines = [deadline]
 
     def check():
-        remaining = int(1000*(deadline-time.monotonic()))
+        remaining = int(1000*(min(deadlines)-time.monotonic()))
         if remaining < 1:
             raise inputs.Deferred('EXPORT_NATIVE_RETENTION_BUDGET_EXHAUSTED')
         return remaining
@@ -49,6 +66,8 @@ def _bounded(connection, seconds):
         cursor.execute(f"SET LOCAL statement_timeout='{min(2000,remaining)}ms'")
         cursor.execute(f"SET LOCAL lock_timeout='{min(250,remaining)}ms'")
 
+    state = (transaction, deadlines, check)
+    connection.info[key] = state
     event.listen(connection, 'before_cursor_execute', guard)
     try:
         check()
@@ -58,6 +77,8 @@ def _bounded(connection, seconds):
         # Rollback/release of the caller's savepoint must remain possible even
         # after its paid unit is exhausted. No listener leaks to pooled reuse.
         event.remove(connection, 'before_cursor_execute', guard)
+        if connection.info.get(key) is state:
+            connection.info.pop(key)
 
 
 def _shape(inspector, table):

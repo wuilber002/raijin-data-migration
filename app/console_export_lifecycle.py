@@ -246,19 +246,21 @@ class Download:
                     pass  # Expired-pin reaper safely retries after proving idle.
 
 
-def expired_pin(connection, control, at):
+def expired_pin(connection, control, at, *, native=None):
     identity = connection.scalar(select(func.substr(pins.c.pin_id, 1, 33)).where(pins.c.tenant_id == control['tenant_id'],
-        pins.c.protocol == VERSION, pins.c.next_at <= at, pins.c.expires_at <= at)
+        pins.c.protocol == VERSION, pins.c.next_at <= at, pins.c.expires_at <= at,
+        resources.native_membership(connection, pins.c.job_id, native))
         .order_by(pins.c.next_at, pins.c.pin_id).limit(1))
     if identity is not None and not jobs._hex(identity):
         raise jobs.Unavailable('EXPORT_PIN_INCOMPATIBLE')
     return identity
 
 
-def retiring_job(connection, control, at):
+def retiring_job(connection, control, at, *, native=None):
     identity = connection.scalar(select(func.substr(resources.reservations.c.job_id, 1, 33)).where(
         resources.reservations.c.tenant_id == control['tenant_id'], resources.reservations.c.protocol == resources.VERSION,
-        resources.reservations.c.state == 'RETIRING', resources.reservations.c.next_at <= at)
+        resources.reservations.c.state == 'RETIRING', resources.reservations.c.next_at <= at,
+        resources.native_membership(connection, resources.reservations.c.job_id, native))
         .order_by(resources.reservations.c.next_at, resources.reservations.c.last_served_revision,
             resources.reservations.c.job_id).limit(1))
     if identity is not None and not jobs._hex(identity):
@@ -578,8 +580,8 @@ def _retire(connection,current,identity,config,budget):
         raise jobs.Unavailable('EXPORT_RETIREMENT_ALREADY_RELEASED')
 
 
-def reap_pin(connection, identity, config, budget):
-    control = _control(connection, config)
+def reap_pin(connection, identity, config, budget, *, enabled=True):
+    control = _control(connection, config, enabled=enabled)
     pin = _pin(connection, identity)
     if pin is None or pin['tenant_id'] != control['tenant_id'] or jobs._time(pin['expires_at']) > jobs.now():
         return

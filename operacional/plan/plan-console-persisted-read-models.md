@@ -45,11 +45,22 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    feature → main nem aceite operacional.
    Hotfix de contexto incorporado com 24 testes Chromium aprovados, inclusive
    indicação de publicação persistida antiga/em preparação.
-2. **CSV ponta a ponta — PENDENTE.** Fechar solicitação/autorização na interface,
+2. **CSV ponta a ponta — EM ANDAMENTO.** Fechar solicitação/autorização na interface,
    admissão, supervisor/inicialização/configuração, snapshot somente leitura,
    geração limitada, download e retenção/limpeza. Reutilizar os cinco provedores
    já implementados; concluir todos os formatos do escopo. Primeiro fluxo
    operacional completo serve de base comum, não de substituto dos demais.
+   Supervisor e CLI privada já conectam os cinco provedores, recuperação e
+   retenção aos journals compartilhados, fora do Root. Ainda faltam migração,
+   launcher/mounts/limites físicos/readiness, admissão/URLs/UX públicas e aceite
+   completo. Configuração OFF por padrão; nenhum job/serviço habilitado na VM.
+   Validação desta integração: 51 casos distintos aprovados, sem skips,
+   incluindo PostgreSQL real e regressão do Root/retenção/downloads. Artefatos
+   `prm-native-supervisor-{final,ready-guards,phase-budget,neighbor-regression}.xml`
+   em `.worktrees/test-env/`. O profiling com prazo estendido foi somente
+   diagnóstico; a aceitação usou o limite original de 2s por fase. Antes da
+   admissão pública, a migração/preflight também deve impedir fallback do Root
+   quando o journal nativo obrigatório estiver ausente ou incompatível.
 3. **Auditoria dos leitores — PENDENTE.** Conferir matriz de rotas e usos reais
    da interface; comprovar leituras limitadas, estados ausente/antigo, ações,
    permissões e isolamento. Nenhuma consulta pesada como fallback silencioso.

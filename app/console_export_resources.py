@@ -184,9 +184,30 @@ def request(connection, *, binding, owner, kind, scope, request_key, byte_limit,
     return created
 
 
-def next_job(connection, current, at):
+def native_membership(connection, column, native):
+    """Partition the existing fair directory; never enroll or adopt a job.
+
+    Absence is the known historical Root-only deployment. Partial/future
+    native journals must not fall through to a different producer or GC.
+    """
+    if native is None:
+        return True
+    if type(native) is not bool:
+        raise jobs.Unavailable('EXPORT_DIRECTORY_MODE_INVALID')
+    from app import console_export_pg_attempts as attempts
+    present = attempts._present(connection)
+    if not any(present):
+        return not native
+    if not all(present) or not attempts.ready(connection):
+        raise jobs.Unavailable('EXPORT_NATIVE_ATTEMPT_SCHEMA_UNAVAILABLE')
+    enrolled = select(attempts.attempts.c.job_id).where(attempts.attempts.c.job_id == column).exists()
+    return enrolled if native else ~enrolled
+
+
+def next_job(connection, current, at, *, native=None):
     identity = connection.scalar(select(func.substr(reservations.c.job_id, 1, 33)).where(reservations.c.tenant_id == current['tenant_id'],
-        reservations.c.protocol == VERSION, reservations.c.state == 'LIVE', reservations.c.next_at <= at).order_by(reservations.c.next_at,
+        reservations.c.protocol == VERSION, reservations.c.state == 'LIVE', reservations.c.next_at <= at,
+        native_membership(connection, reservations.c.job_id, native)).order_by(reservations.c.next_at,
         reservations.c.last_served_revision, reservations.c.job_id).limit(1))
     if identity is not None and not jobs._hex(identity):
         raise jobs.Unavailable('EXPORT_DIRECTORY_INCOMPATIBLE')

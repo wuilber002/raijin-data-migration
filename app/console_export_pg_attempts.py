@@ -321,12 +321,20 @@ class Participant:
             return True
         if (attempt['attempt_id'], attempt['epoch']) != (self.attempt_id, self.epoch):
             raise jobs.Unavailable('EXPORT_NATIVE_ATTEMPT_FENCED')
+        if attempt['operation_id'] is None and attempt['state'] in {'RETIRING', 'DONE'}:
+            # The supervisor can acknowledge the exact closed read backend
+            # before this process finishes its own close/ack transaction.
+            return True
         if job['state'] == 'READY':
             connection.execute(update(attempts).where(attempts.c.job_id == self.identity).values(state='DONE'))
         elif attempt['state'] != 'RETIRING':
             _fence(connection, job)
             connection.execute(update(attempts).where(attempts.c.job_id == self.identity).values(state='RETIRING',
                 stage='PARTS', stage_transaction=jobs._transaction(connection)))
+        # This shares Snapshot.close's acknowledgement transaction; rollback
+        # restores the receipt if deleting the exact maintenance op fails.
+        connection.execute(update(attempts).where(attempts.c.job_id == self.identity).values(
+            operation_id=None, process_id=None, maintenance_generation=None))
         return False
 
     def finish(self, connection, *, rows, size_bytes, config):
@@ -354,6 +362,35 @@ def _finish(connection, participant, *, rows, size_bytes, config):
     participant.lease = jobs._advance(connection, job, checkpoint_json=jobs._checkpoint(checkpoint))
     return jobs.finish(connection, participant.lease, verifier=participant.verifier,
         signing_key=config.signing_key, signing_generation=config.signing_generation)
+
+
+@jobs._atomic
+def acknowledge_closed(connection, identity, config):
+    """Proven backend acknowledgement only, safe while maintenance is active.
+
+    Never removes files, releases quota or requeues work. A disappeared lease
+    or process heartbeat is insufficient: the actual read transaction's guard
+    must be obtainable. READY output is preserved, including its signed point.
+    """
+    job, attempt, _allocation = _locked(connection, identity, config)
+    if attempt is None or not (attempt['state'] == 'RETIRING'
+            or job['state'] == 'READY' and attempt['state'] in {'EOF', 'DONE'}):
+        raise jobs.Unavailable('EXPORT_NATIVE_ACK_NOT_FENCED')
+    if attempt['state'] == 'RETIRING' and attempt['stage_transaction'] == jobs._transaction(connection):
+        raise jobs.Unavailable('EXPORT_NATIVE_CLEANUP_NOT_COMMITTED')
+    if not _guard(connection, identity):
+        raise snapshot.Unavailable('EXPORT_SNAPSHOT_STILL_ACTIVE')
+    if attempt['operation_id'] is None:
+        return False
+    connection.execute(delete(maintenance.operations).where(
+        maintenance.operations.c.id == attempt['operation_id'],
+        maintenance.operations.c.component == snapshot.COMPONENT,
+        maintenance.operations.c.process_id == attempt['process_id'],
+        maintenance.operations.c.generation == attempt['maintenance_generation']))
+    connection.execute(update(attempts).where(attempts.c.job_id == identity).values(
+        operation_id=None, process_id=None, maintenance_generation=None,
+        state='DONE' if job['state'] == 'READY' else 'RETIRING'))
+    return True
 
 
 @jobs._atomic

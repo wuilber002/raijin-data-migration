@@ -374,6 +374,39 @@ def test_one_deadline_includes_catalog_reads_and_guard_is_removed_before_rollbac
     reclaim(service)
 
 
+def test_nested_phase_reuses_one_listener_and_restores_the_outer_deadline(service,monkeypatch):
+    clock=[0.0]
+    monkeypatch.setattr(retention.time,'monotonic',lambda:clock[0])
+    with service.engine.begin() as connection:
+        before=list(connection.dispatch.before_cursor_execute)
+        with retention._bounded(connection,2):
+            listeners=list(connection.dispatch.before_cursor_execute)
+            assert len(listeners)==len(before)+1
+            with retention._bounded(connection,1):
+                assert list(connection.dispatch.before_cursor_execute)==listeners
+                clock[0]=.9
+                assert connection.scalar(select(1))==1
+            clock[0]=1.5
+            assert connection.scalar(select(1))==1
+        assert list(connection.dispatch.before_cursor_execute)==before
+        assert 'console_export_native_phase_deadlines' not in connection.info
+
+
+def test_nested_longer_budget_cannot_extend_outer_deadline_or_leak_on_error(service,monkeypatch):
+    clock=[0.0]
+    monkeypatch.setattr(retention.time,'monotonic',lambda:clock[0])
+    with service.engine.begin() as connection:
+        before=list(connection.dispatch.before_cursor_execute)
+        with pytest.raises(inputs.Deferred,match='BUDGET_EXHAUSTED'):
+            with retention._bounded(connection,1):
+                with retention._bounded(connection,2):
+                    clock[0]=1.1
+                    connection.scalar(select(1))
+        assert list(connection.dispatch.before_cursor_execute)==before
+        assert 'console_export_native_phase_deadlines' not in connection.info
+        assert connection.scalar(select(1))==1
+
+
 @pytest.mark.parametrize('seconds',[True,0,-1,11,float('inf'),'1'])
 def test_invalid_phase_budget_cannot_mutate_journal_or_quota(service,seconds):
     cancel(service)

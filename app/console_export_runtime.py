@@ -135,12 +135,12 @@ def work_pending(connection, current, at):
     try:
         config = configured()
         row = _enabled(connection, current, config)
-        identity = resources.next_job(connection, row, at) if row is not None else None
+        identity = resources.next_job(connection, row, at, native=False) if row is not None else None
         if identity is not None and resources.reservation(connection, identity) is not None:
             return True
         if row is not None and config.storage_identity is not None:
             from app import console_export_lifecycle as lifecycle
-            return lifecycle.retiring_job(connection, row, at) is not None or lifecycle.expired_pin(connection, row, at) is not None
+            return lifecycle.retiring_job(connection, row, at, native=False) is not None or lifecycle.expired_pin(connection, row, at, native=False) is not None
         return False
     except jobs.Unavailable:
         return False  # Administrative diagnostic, never break other families.
@@ -177,7 +177,7 @@ def quiet_turn_pending(connection, current, at):
     owner = _enabled(connection, current, config)
     if owner is None:
         return False
-    identity = resources.next_job(connection, owner, at)
+    identity = resources.next_job(connection, owner, at, native=False)
     if identity is None:
         return False
     job=connection.execute(select(jobs.jobs.c.kind,jobs.jobs.c.state).where(jobs.jobs.c.job_id==identity,
@@ -498,11 +498,11 @@ def _advance_unit(connection, current, at, limit, *, deadline, budget):
     row = resources.state(connection, locked=True)
     if not row['enabled'] or row['binding'] != config.binding:
         return 0
-    identity = resources.next_job(connection, row, at)
+    identity = resources.next_job(connection, row, at, native=False)
     if config.storage_identity is not None:
         from app import console_export_lifecycle as lifecycle
-        choices = [('produce', identity), ('retire', lifecycle.retiring_job(connection, row, at)),
-            ('pin', lifecycle.expired_pin(connection, row, at))]
+        choices = [('produce', identity), ('retire', lifecycle.retiring_job(connection, row, at, native=False)),
+            ('pin', lifecycle.expired_pin(connection, row, at, native=False))]
         start = row['revision'] % len(choices)
         selected = next((choices[(start+offset) % len(choices)] for offset in range(len(choices))
             if choices[(start+offset) % len(choices)][1] is not None), None)
