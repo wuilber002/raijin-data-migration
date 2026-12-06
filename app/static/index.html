@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>RAIJIN — S3 → OCI Migration</title>
+  <script src="/static/update-session.js"></script>
   <link rel="stylesheet" href="/static/operational-shell.css?v=20260909-7">
   <link rel="stylesheet" href="/static/project-waves.css?v=20261206-1">
   <style>
@@ -787,9 +788,11 @@ const apiReadCache=new Map();
 const apiConditionalCache=new Map();
 const operationalInventoryKnown=new Map();
 const API_READ_CACHE_MS=5_000,API_READ_TIMEOUT_MS=30_000;
+const sayOutsidePlatformUpdate=say;
+say=function(...args){if(!window.raijinUpdateSession?.active())return sayOutsidePlatformUpdate(...args)};
 function invalidateCompletedApiReads(){for(const [path,entry] of apiReadCache){if(!entry.pending)apiReadCache.delete(path)}}
 function consoleCsrfToken(){const stored=sessionStorage.getItem('raijin_csrf');if(stored)return stored;const cookie=document.cookie.match(/(?:^|; )raijin_csrf=([^;]+)/);return cookie?decodeURIComponent(cookie[1]):''}
-function consoleAuthenticationRequired(code){if(code==='AUTH_REQUIRED'||code==='PASSWORD_CHANGE_REQUIRED'){sessionStorage.removeItem('raijin_csrf');location.assign(code==='PASSWORD_CHANGE_REQUIRED'?'/login?change-password=1':'/login');return true}return false}
+function consoleAuthenticationRequired(code){if(window.raijinUpdateSession?.active())return false;if(code==='AUTH_REQUIRED'||code==='PASSWORD_CHANGE_REQUIRED'){sessionStorage.removeItem('raijin_csrf');location.assign(code==='PASSWORD_CHANGE_REQUIRED'?'/login?change-password=1':'/login');return true}return false}
 async function api(path, options={}){
   // Project navigation uses durable discovery checkpoints. The transfer
   // queue retains its detailed operational payload until persisted summaries
@@ -1739,7 +1742,7 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
     const relevantToSelectedSource=()=>pending.fullRefresh||!pending.sourceIds.size||pending.sourceIds.has(String(selectedSource||''));
     const flush=()=>{
       refreshTimer=null;
-      if(document.hidden)return;
+      if(document.hidden||window.raijinUpdateSession?.active())return;
       const view=activeView();
       const topics=pending.topics,projectRelevant=relevantToSelectedProject(),relevant=projectRelevant&&relevantToSelectedSource();
       const queue=topics.has('queue'),discovery=topics.has('discovery'),tasks=topics.has('tasks'),sourcesChanged=topics.has('sources'),waves=topics.has('waves'),events=topics.has('events');
@@ -1784,13 +1787,13 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
     // outage poll every 15 s; after one minute reduce to every 45 s. Hidden
     // tabs do not poll and perform one full resync when they become visible.
     setInterval(()=>{
-      if(document.hidden||syncState==='connected'||syncState==='paused')return;
+      if(document.hidden||window.raijinUpdateSession?.active()||syncState==='connected'||syncState==='paused')return;
       fallbackTicks+=1;
       if(Date.now()-disconnectedAt>=60000&&fallbackTicks%3!==0)return;
       schedule({kind:'RESYNC',topics:['operations','sources','waves','queue','tasks','events','discovery']});
     },15000);
     const connect=()=>{
-      if(!sseSupported||document.hidden||stream)return;
+      if(!sseSupported||document.hidden||window.raijinUpdateSession?.active()||stream)return;
       setSyncState('connecting');
       stream=new EventSource('/api/stream/operations');
       stream.addEventListener('change',event=>{try{const change=JSON.parse(event.data);schedule(change);document.dispatchEvent(new CustomEvent('raijin:operation-change',{detail:change}))}catch(_){invalidateCompletedApiReads()}});

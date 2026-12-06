@@ -761,6 +761,7 @@
     };
     const showUpdateWorkflow = state => {
       latestUpdateState = {...(latestUpdateState || {}), ...state};
+      if(window.raijinUpdateSession?.active())return;
       const progress = updateWorkflowProgress(state);
       const finalSuccess = state.state === "SUCCEEDED";
       const finalFailure = ["FAILED", "ROLLED_BACK", "REJECTED"].includes(state.state);
@@ -817,34 +818,15 @@
     };
     const monitorUpdateRestart = async () => {
       if (!updateWorkflowActive || updateWorkflowSelective || !updateWorkflowRequestId) return;
-      try {
-        const response = await fetch("/healthz", {cache:"no-store"});
-        const health = response.ok ? await response.json() : null;
-        const terminal = ["SUCCEEDED", "FAILED", "ROLLED_BACK", "REJECTED"].includes(latestUpdateState?.state) && !latestUpdateState?.pending;
-        if (health?.status === "ok" && (terminal || (health.revision && health.revision !== updateRestartRevision))) {
-          // /healthz is a liveness probe. The login API can still be coming
-          // online, so only leave the update screen after auth responds too.
-          const auth = await fetch("/api/auth/me", {cache:"no-store"});
-          if (auth.status === 401 || auth.ok) {
-            updateReadyProbes += 1;
-            if (updateReadyProbes >= 2) {
-              updateWorkflowStream?.close(); updateWorkflowStream = null;
-              location.assign("/login");
-              return;
-            }
-          } else updateReadyProbes = 0;
-        } else updateReadyProbes = 0;
-      } catch (_) { updateReadyProbes = 0; /* The host may still be restarting. */ }
-      if (Date.now() > updateRestartDeadline) {
-        showUpdateWorkflow({state:"RECONNECTING", progress:90,
-          message:uiText("A plataforma ainda não voltou. Verifique o serviço no host e recarregue a página para consultar o resultado persistido.")});
-        return;
-      }
-      updateRestartTimer = window.setTimeout(monitorUpdateRestart, 3000);
+      // A different /healthz revision is NOT proof that workers finished
+      // booting. Delegate to the persistent, unauthenticated correlated gate.
+      if(window.raijinUpdateSession&&!window.raijinUpdateSession.active())
+        window.raijinUpdateSession.begin({request_id:updateWorkflowRequestId,revision:latestUpdateState?.available_revision||null});
     };
     let updateRestartRevision = null;
     const acceptUpdateState = async state => {
       if (!updateWorkflowActive || state.request_id !== updateWorkflowRequestId) return;
+      if(window.raijinUpdateSession?.active())return;
       latestUpdateState = state;
       showUpdateWorkflow(state);
       if (state.state === "RESTARTING" && !updateWorkflowSelective && !updateRestartTimer) {
@@ -939,16 +921,25 @@
         updateModal.querySelector("h2").dataset.consoleI18n = "Atualização da plataforma em andamento";
         updateModal.querySelector("h2").textContent = uiText("Atualização da plataforma em andamento");
         showUpdateWorkflow({state:"VALIDATING", progress:10, message:uiText("Validando a revisão aprovada e a fila drenada.")});
+        const requestId=Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,'0')).join('');
+        const expectedRevision=latestUpdateState.available_revision;
+        window.raijinUpdateSession?.begin({request_id:requestId,revision:expectedRevision});
         try {
-          const accepted = await apiCall("/api/admin/updates/apply", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({revision:latestUpdateState.available_revision,enter_maintenance:true})});
+          const accepted = await apiCall("/api/admin/updates/apply", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({revision:expectedRevision,enter_maintenance:true,request_id:requestId})});
           void window.raijinMaintenance?.refresh();
           updateWorkflowRequestId = accepted.request_id;
           updateRestartObserved = false;
           updateReadyProbes = 0;
           updateWorkflowResumed = false;
           sessionStorage.setItem("raijin-update-request-id", updateWorkflowRequestId);
-          connectUpdateWorkflow();
+          if(!window.raijinUpdateSession?.active())connectUpdateWorkflow();
         } catch (error) {
+          if(window.raijinUpdateSession?.active()){
+            // Only a definitive client rejection proves the request was not
+            // admitted. A lost reply/500 may follow a durable host request.
+            if(error.status>=400&&error.status<500)window.raijinUpdateSession.rejectUnsent();
+            else return;
+          }
           updateWorkflowLocked = false;
           showUpdateWorkflow({state:"FAILED", progress:0, message:error.message});
         }

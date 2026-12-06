@@ -467,7 +467,10 @@ def test_worker_components_have_isolated_entrypoint_and_heartbeats():
 def test_selective_worker_rollout_requires_a_ready_heartbeat_not_only_a_file():
     launcher = (ROOT / "scripts/start-runtime.sh").read_text(encoding="utf-8")
     assert "worker_heartbeat_ready()" in launcher
-    assert 'heartbeat.get("state") == "READY"' in launcher
+    assert 'from app.update_readiness import heartbeat_ready' in launcher
+    proof=(ROOT / 'app/update_readiness.py').read_text()
+    assert "value.get('state') == 'READY'" in proof
+    assert "value.get('revision') == revision" in proof
     assert 'worker_heartbeat_ready "$runtime_root/${worker_role}.json" "$worker_role"' in launcher
     assert '[[ "$worker_role" == raikou-shin ]] && ready_attempts=300' in launcher
 
@@ -636,7 +639,7 @@ def test_update_workflow_uses_sse_with_request_identity_and_poll_fallback():
     assert "state.request_id !== updateWorkflowRequestId" in script
     assert "updateWorkflowStream.onerror" in script
     assert "pollUpdateWorkflow()" in script
-    assert 'fetch("/healthz", {cache:"no-store"})' in script
+    assert 'window.raijinUpdateSession.begin' in script
     assert 'sessionStorage.setItem("raijin-update-request-id", updateWorkflowRequestId)' in script
     assert "await waitForUpdateCheck(accepted.request_id)" in script
     assert "state.request_id !== requestId" in script
@@ -645,12 +648,13 @@ def test_update_workflow_uses_sse_with_request_identity_and_poll_fallback():
 
 def test_update_waits_for_auth_api_before_opening_login_after_restart():
     script = (ROOT / "app/static/console-auth-ui.js").read_text(encoding="utf-8")
-    monitor = script[script.index("const monitorUpdateRestart = async () => {"):script.index("let updateRestartRevision = null;")]
-    assert 'fetch("/healthz", {cache:"no-store"})' in monitor
-    assert 'fetch("/api/auth/me", {cache:"no-store"})' in monitor
-    assert 'if (auth.status === 401 || auth.ok)' in monitor
-    assert 'if (updateReadyProbes >= 2)' in monitor
-    assert monitor.index('if (auth.status === 401 || auth.ok)') < monitor.index('location.assign("/login")')
+    monitor = (ROOT / "app/static/update-session.js").read_text(encoding="utf-8")
+    assert "nativeFetch('/api/update-readiness?'" in monitor
+    assert "nativeFetch('/api/auth/me'" in monitor
+    assert "validProof=auth.ok||auth.status===401" in monitor
+    assert 'if(data.ready&&proofs>=2)' in monitor
+    assert 'location.replace(\'/login\')' in monitor
+    assert 'health.revision !== updateRestartRevision' not in script
     terminal = script[script.index('if (["SUCCEEDED", "FAILED", "ROLLED_BACK", "REJECTED"].includes(state.state)'):]
     assert 'updateRestartTimer = window.setTimeout(monitorUpdateRestart, 0)' in terminal
     assert 'if (!updateWorkflowSelective && updateRestartObserved) { location.assign("/login")' not in script
@@ -1701,7 +1705,7 @@ def test_console_uses_sse_invalidation_with_targeted_refresh_and_polling_fallbac
     assert "function pollOperationalMessages()" in page
     assert "setInterval(pollOperationalMessages,30000)" in page
     assert "const sseSupported=Boolean(window.EventSource)" in page
-    assert "if(!sseSupported||document.hidden||stream)return" in page
+    assert "if(!sseSupported||document.hidden||window.raijinUpdateSession?.active()||stream)return" in page
     assert "if(Date.now()-disconnectedAt>=60000&&fallbackTicks%3!==0)return" in page
     assert "schedule({kind:'RESYNC',topics:['operations','sources','waves','queue','tasks','events','discovery']})" in page
 

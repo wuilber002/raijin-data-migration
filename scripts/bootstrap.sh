@@ -16,7 +16,7 @@ bootstrap_complete=false
 service_version="${RAIJIN_SERVICE_VERSION:-$(tr -d '[:space:]' <"$install_root/VERSION")}"
 build_revision="${RAIJIN_BUILD_REVISION:-}"
 if [[ -z "$build_revision" ]]; then
-  build_revision="$(git -C "$install_root" rev-parse --short HEAD 2>/dev/null || basename "$(readlink -f "$install_root")")"
+  build_revision="$(git -C "$install_root" rev-parse HEAD 2>/dev/null || basename "$(readlink -f "$install_root")")"
 fi
 [[ -n "$service_version" && -n "$build_revision" ]] || {
   echo "Release version and revision must not be empty" >&2
