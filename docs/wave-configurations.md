@@ -62,6 +62,10 @@ gravação pode ter ocorrido. Valores digitados são preservados em caso de erro
 Esse feedback não muda as validações, locks ou duração do processamento no
 servidor, nem solicita novos restores.
 
+Os indicadores do botão e do aviso giram durante a espera. Se o navegador
+solicitar movimento reduzido, ambos usam pulsação suave, sem rotação, em vez
+de ficarem estáticos. A animação termina com a confirmação ou falha da operação.
+
 **Ver waves e seus parâmetros** mostra os valores recebidos por cada wave.
 Os demais métodos de criação permitem somente consultar os parâmetros.
 

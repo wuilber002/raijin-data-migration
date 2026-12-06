@@ -98,7 +98,18 @@
   style.textContent = '#wave-configurations-modal .modal-panel{overflow:auto;max-height:calc(100vh - 2rem)}#wave-configurations-list{overflow-x:auto;margin:1rem 0}#wave-configurations-list td{vertical-align:top}#wave-configurations-list details{min-width:220px}#wave-configurations-list dl{display:grid;grid-template-columns:auto 1fr;gap:.4rem 1rem}#wave-configurations-list dd{margin:0;overflow-wrap:anywhere}#wave-configurations-modal #wave-creation-card{margin-top:1rem}';
   document.head.append(style);
   const feedbackStyle = document.createElement('style');
-  feedbackStyle.textContent = '.wave-configuration-save-status{display:flex;align-items:center;gap:.7rem;margin:.8rem 0;padding:.8rem;border:1px solid #60a5fa;border-radius:7px;background:#102b52;color:#dbeafe;line-height:1.4}.wave-configuration-save-status.hidden{display:none}.wave-configuration-save-status[data-state=error]{border-color:#f87171;background:#451a1a;color:#fee2e2}.wave-configuration-save-spinner{flex:none;width:1.1rem;height:1.1rem;border:2px solid #60a5fa55;border-top-color:#93c5fd;border-radius:50%;animation:wave-config-save-spin .8s linear infinite}.wave-configuration-save-status[data-state=error] .wave-configuration-save-spinner{display:none}.wave-config-save-busy::before{content:"";flex:none;width:.85rem;height:.85rem;margin-right:.45rem;border:2px solid #93c5fd55;border-top-color:#dbeafe;border-radius:50%;animation:wave-config-save-spin .8s linear infinite}@keyframes wave-config-save-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.wave-configuration-save-spinner,.wave-config-save-busy::before{animation:none;border-style:dotted}}';
+  feedbackStyle.textContent = `
+    .wave-configuration-save-status{display:flex;align-items:center;gap:.7rem;margin:.8rem 0;padding:.8rem;border:1px solid #60a5fa;border-radius:7px;background:#102b52;color:#dbeafe;line-height:1.4}
+    .wave-configuration-save-status.hidden{display:none}
+    .wave-configuration-save-status[data-state=error]{border-color:#f87171;background:#451a1a;color:#fee2e2}
+    .wave-configuration-save-spinner{display:inline-block;flex:none;width:1.1rem;height:1.1rem;border:2px solid #60a5fa55;border-top-color:#93c5fd;border-radius:50%;animation:wave-config-save-spin .8s linear infinite}
+    .wave-configuration-save-status[data-state=error] .wave-configuration-save-spinner{display:none}
+    .wave-config-save-busy{display:inline-flex;align-items:center;justify-content:center}
+    .wave-config-save-busy::before{content:"";display:inline-block;flex:none;width:.85rem;height:.85rem;margin-right:.45rem;border:2px solid #93c5fd55;border-top-color:#dbeafe;border-radius:50%;animation:wave-config-save-spin .8s linear infinite}
+    @keyframes wave-config-save-spin{to{transform:rotate(360deg)}}
+    @keyframes wave-config-save-pulse{0%,100%{opacity:1}50%{opacity:.45}}
+    @media(prefers-reduced-motion:reduce){.wave-configuration-save-spinner,.wave-config-save-busy::before{animation:wave-config-save-pulse 1.6s ease-in-out infinite}}
+  `;
   document.head.append(feedbackStyle);
   function saveFeedback(message, state='busy') {
     const status=el('wave-configuration-save-status');

@@ -135,3 +135,31 @@ def test_cancel_and_new_configuration_are_guarded_while_request_is_pending(page)
     assert not page.locator('#wave-creation-card').is_visible()
     page.evaluate('finishSave()')
     page.wait_for_function('notes.length===1')
+
+
+@pytest.mark.parametrize('motion', ['no-preference', 'reduce'])
+def test_both_save_indicators_keep_visible_animation_while_waiting(page,motion):
+    page.emulate_media(reduced_motion=motion)
+    start_save(page)
+    page.clock.resume()
+    states=page.evaluate('''() => [
+      ['.wave-configuration-save-spinner',null],['.wave-config-save-busy','::before']
+    ].map(([selector,pseudo])=>{
+      const node=document.querySelector(selector),style=getComputedStyle(node,pseudo);
+      return {selector,pseudo,name:style.animationName,state:style.animationPlayState,
+        display:style.display,transform:style.transform,opacity:style.opacity};
+    })''')
+    for state in states:
+        assert state['name']==('wave-config-save-pulse' if motion=='reduce' else 'wave-config-save-spin')
+        assert state['state']=='running'
+        # A non-replaced inline box cannot visibly rotate.
+        assert state['display'] not in ('inline','none')
+        property_name='opacity' if motion=='reduce' else 'transform'
+        page.wait_for_function('''({selector,pseudo,property,previous}) =>
+          getComputedStyle(document.querySelector(selector),pseudo)[property]!==previous''',
+          arg={**state,'property':property_name,'previous':state[property_name]},timeout=3000)
+    assert page.evaluate("calls.filter(call=>call.options.method==='PUT').length")==1
+    page.evaluate('failSave()')
+    page.wait_for_function("document.querySelector('#wave-configuration-save-status').dataset.state==='error'")
+    assert not page.locator('.wave-configuration-save-spinner').is_visible()
+    assert page.evaluate("getComputedStyle(document.querySelector('#wave-configuration-edit-form button[type=submit]'),'::before').content") in ('none','normal')
