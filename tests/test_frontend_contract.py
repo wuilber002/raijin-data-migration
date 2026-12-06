@@ -4,6 +4,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_wave_configuration_edit_announces_pending_save_and_separate_reload_phase():
+    page = (ROOT / 'app/static/index.html').read_text()
+    script = (ROOT / 'app/static/wave-configurations.js').read_text()
+    assert 'id="wave-configuration-save-status"' in page
+    assert 'aria-live="polite" aria-atomic="true"' in page
+    assert "button.textContent='Salvando…'" in script
+    assert "form.setAttribute('aria-busy','true')" in script
+    assert 'setTimeout(slow,10000)' in script
+    assert "button.textContent='Atualizando lista…'" in script
+    assert 'Não foi possível confirmar o salvamento' in script
+    assert 'clearTimeout(timer);saving=false' in script
+
+
 def test_buttons_use_shared_tooltip_component_instead_of_browser_and_css_duplicates():
     page = (ROOT / 'app/static/index.html').read_text()
     component = (ROOT / 'app/static/button-tooltips.js').read_text()

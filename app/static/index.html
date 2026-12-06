@@ -502,9 +502,10 @@
   <div id="wave-configurations-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="wave-configurations-title" onclick="if(event.target===this)closeModal('#wave-configurations-modal')"><div class="modal-panel wide">
   <div class="modal-header"><h2 id="wave-configurations-title">Configurar onda</h2><button type="button" class="secondary modal-close" onclick="closeModal('#wave-configurations-modal')">Fechar</button></div>
   <p id="wave-configurations-source" class="hint"></p><p class="hint">Pipelines executam sequencialmente por source. Alterações valem somente para waves futuras; waves existentes e jobs AWS são preservados. Apenas configurações em fila, nunca iniciadas, podem ser removidas.</p>
-  <div class="row"><button id="wave-configuration-new" type="button" onclick="newWaveConfiguration()">Nova configuração</button><button type="button" class="secondary" onclick="loadWaveConfigurations()">Atualizar lista</button></div>
+  <div class="row"><button id="wave-configuration-new" type="button" onclick="newWaveConfiguration()">Nova configuração</button><button id="wave-configurations-refresh" type="button" class="secondary" onclick="loadWaveConfigurations()">Atualizar lista</button></div>
   <div id="wave-configurations-list" class="report-content" aria-live="polite"></div><button id="wave-configurations-more" type="button" class="secondary hidden" onclick="loadWaveConfigurations(true)">Mais configurações</button>
   <section id="wave-configuration-editor" class="hidden"><h3 id="wave-configuration-editor-title">Editar configuração</h3><p id="wave-configuration-edit-context" class="hint"></p>
+  <div id="wave-configuration-save-status" class="hidden wave-configuration-save-status" role="status" aria-live="polite" aria-atomic="true"><span class="wave-configuration-save-spinner" aria-hidden="true"></span><span id="wave-configuration-save-message"></span></div>
   <form id="wave-configuration-edit-form" class="grid">
     <label class="field"><span>Tamanho máximo por wave</span><input id="wave-configuration-size" type="number" min="0.000000001" step="any" required></label>
     <label class="field"><span>Unidade</span><select id="wave-configuration-unit"><option>MB</option><option>GB</option><option>TB</option></select></label>

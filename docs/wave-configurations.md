@@ -43,6 +43,16 @@ Alterações valem somente para waves futuras; os parâmetros originais e as
 alterações ficam registrados. A criação da última wave encerra a edição, mesmo
 que ainda falte transferir seus arquivos.
 
+Ao salvar, o formulário mostra **Salvando…**, um indicador de atividade e
+bloqueia alterações/envios duplicados até a resposta. Após dez segundos,
+explica que ainda aguarda confirmação, sem inventar porcentagem ou prazo.
+Depois da confirmação, informa **Atualizando lista…** até reler o histórico.
+Falha nessa releitura não é apresentada como falha de gravação. Em erro de
+rede/timeout, a mensagem orienta conferir a lista antes de reenviar, pois a
+gravação pode ter ocorrido. Valores digitados são preservados em caso de erro.
+Esse feedback não muda as validações, locks ou duração do processamento no
+servidor, nem solicita novos restores.
+
 **Ver waves e seus parâmetros** mostra os valores recebidos por cada wave.
 Os demais métodos de criação permitem somente consultar os parâmetros.
 

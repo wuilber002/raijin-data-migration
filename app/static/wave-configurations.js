@@ -46,11 +46,26 @@
   const style = document.createElement('style');
   style.textContent = '#wave-configurations-modal .modal-panel{overflow:auto;max-height:calc(100vh - 2rem)}#wave-configurations-list{overflow-x:auto;margin:1rem 0}#wave-configurations-list td{vertical-align:top}#wave-configurations-list details{min-width:220px}#wave-configurations-list dl{display:grid;grid-template-columns:auto 1fr;gap:.4rem 1rem}#wave-configurations-list dd{margin:0;overflow-wrap:anywhere}#wave-configurations-modal #wave-creation-card{margin-top:1rem}';
   document.head.append(style);
+  const feedbackStyle = document.createElement('style');
+  feedbackStyle.textContent = '.wave-configuration-save-status{display:flex;align-items:center;gap:.7rem;margin:.8rem 0;padding:.8rem;border:1px solid #60a5fa;border-radius:7px;background:#102b52;color:#dbeafe;line-height:1.4}.wave-configuration-save-status.hidden{display:none}.wave-configuration-save-status[data-state=error]{border-color:#f87171;background:#451a1a;color:#fee2e2}.wave-configuration-save-spinner{flex:none;width:1.1rem;height:1.1rem;border:2px solid #60a5fa55;border-top-color:#93c5fd;border-radius:50%;animation:wave-config-save-spin .8s linear infinite}.wave-configuration-save-status[data-state=error] .wave-configuration-save-spinner{display:none}.wave-config-save-busy::before{content:"";flex:none;width:.85rem;height:.85rem;margin-right:.45rem;border:2px solid #93c5fd55;border-top-color:#dbeafe;border-radius:50%;animation:wave-config-save-spin .8s linear infinite}@keyframes wave-config-save-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.wave-configuration-save-spinner,.wave-config-save-busy::before{animation:none;border-style:dotted}}';
+  document.head.append(feedbackStyle);
+  function saveFeedback(message, state='busy') {
+    const status=el('wave-configuration-save-status');
+    status.dataset.state=state;
+    status.setAttribute('role',state==='error'?'alert':'status');
+    el('wave-configuration-save-message').textContent=message;
+    status.classList.remove('hidden');
+  }
+  function closeEditor() {
+    editing=null;
+    el('wave-configuration-editor').classList.add('hidden');
+    el('wave-configuration-save-status').classList.add('hidden');
+  }
 
   function sync() {
     const source = currentSource();
-    launch.disabled = !source;
-    el('wave-configuration-new').disabled = !source || !canWrite();
+    launch.disabled = !source || saving;
+    el('wave-configuration-new').disabled = !source || !canWrite() || saving;
     if (visible() && !sameSource()) {
       ++requestId; rows = []; editing = null; context = null;
       closeModal(modalId);
@@ -98,10 +113,11 @@
       const data = await api(`/api/sources/${source}/wave-configurations${append&&nextBefore?`?before_id=${nextBefore}`:''}`);
       if(token!==requestId||!sameSource()||context!==source)return;
       rows = append ? [...rows,...data.items] : data.items;
-      nextBefore = data.next_before_id;render();
-    } catch(error) {if(token===requestId&&sameSource())el('wave-configurations-list').textContent=`Não foi possível carregar as configurações: ${error.message}`;}
+      nextBefore = data.next_before_id;render();return true;
+    } catch(error) {if(token===requestId&&sameSource())el('wave-configurations-list').textContent=`Não foi possível carregar as configurações: ${error.message}`;return false;}
   };
   window.openWaveConfigurations = function() {
+    if(saving)return say('Há uma alteração de configuração em andamento. Aguarde a confirmação antes de abrir outra edição.',true);
     if(!selectedSource)return say('Selecione uma origem.',true);
     context = String(selectedSource);editing=null;syncSourceDependentControls();
     el('wave-configurations-source').textContent = `Source: ${currentSource()?.name||context}`;
@@ -109,9 +125,9 @@
     el('wave-configuration-editor').classList.add('hidden');
     openModal(modalId);void loadWaveConfigurations();
   };
-  window.cancelWaveConfigurationEdit = function(){editing=null;el('wave-configuration-editor').classList.add('hidden');};
+  window.cancelWaveConfigurationEdit = function(){if(!saving)closeEditor();};
   window.newWaveConfiguration = function() {
-    if(!sameSource()||!canWrite())return;
+    if(!sameSource()||!canWrite()||saving)return;
     cancelWaveConfigurationEdit();el('wave-creation-card').classList.remove('hidden');syncSourceDependentControls();
     el('wave-creation-method').focus();
   };
@@ -119,6 +135,7 @@
     const item=rows.find(row=>row.id===id);
     if(!item?.can_edit||!sameSource()||!canWrite()||saving)return;
     editing=item;
+    el('wave-configuration-save-status').classList.add('hidden');
     const p=item.parameters, factor={MB:1024**2,GB:1024**3,TB:1024**4}[p.size_unit]||1024**4;
     el('wave-creation-card').classList.add('hidden');
     el('wave-configuration-editor-title').textContent=`Editar configuração #${item.id}`;
@@ -135,14 +152,45 @@
     const source=context,item=editing,unit=el('wave-configuration-unit').value;
     const maxBytes=Math.round(Number(el('wave-configuration-size').value)*{MB:1024**2,GB:1024**3,TB:1024**4}[unit]);
     if(!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>10*1024**4)return say('Informe um tamanho válido, até 10 TB por wave.',true);
-    saving=true;const button=event.target.querySelector('[type=submit]');button.disabled=true;
+    const form=event.target,button=form.querySelector('[type=submit]'),label=button.textContent;
+    const controls=[...form.querySelectorAll('input,select,button'),el('wave-configuration-new'),el('wave-configurations-refresh'),el('wave-configurations-more'),launch,
+      ...el('wave-configurations-list').querySelectorAll('[data-config-edit],[data-config-delete]')];
+    const disabled=new Map(controls.map(control=>[control,control.disabled]));
+    // Read all values before disabling the form; submit uses exactly this payload.
+    const payload={revision:item.revision,max_bytes:maxBytes,size_unit:unit,restore_days:Number(el('wave-configuration-days').value),
+      restore_tier:el('wave-configuration-tier').value,transfer_strategy:el('wave-configuration-strategy').value};
+    saving=true;for(const control of controls)control.disabled=true;
+    form.setAttribute('aria-busy','true');button.classList.add('wave-config-save-busy');button.textContent='Salvando…';
+    saveFeedback('Salvando configuração… Aguarde a confirmação do servidor. Waves existentes e jobs AWS serão preservados.');
+    let confirmed=false;
+    const slow=()=>{if(saving&&sameSource()&&context===source&&editing===item)saveFeedback(confirmed
+      ?'Configuração salva no servidor. A lista ainda está sendo atualizada; aguarde.'
+      :'Ainda aguardando a confirmação do servidor. O processamento pode levar alguns segundos. Não reenvie a alteração.');};
+    let timer=setTimeout(slow,10000);
     try {
-      await api(`/api/sources/${source}/wave-configurations/${item.id}`,{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({
-        revision:item.revision,max_bytes:maxBytes,size_unit:unit,restore_days:Number(el('wave-configuration-days').value),
-        restore_tier:el('wave-configuration-tier').value,transfer_strategy:el('wave-configuration-strategy').value})});
-      if(sameSource()&&context===source){cancelWaveConfigurationEdit();await loadWaveConfigurations();say('Configuração salva. Somente as próximas waves usarão os novos parâmetros.');}
-    } catch(error) {if(sameSource())say(`Configuração não salva: ${error.message} Atualize a lista antes de tentar novamente.`,true);}
-    finally {saving=false;button.disabled=false;}
+      await api(`/api/sources/${source}/wave-configurations/${item.id}`,{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
+      confirmed=true;clearTimeout(timer);
+      if(sameSource()&&context===source){
+        button.textContent='Atualizando lista…';
+        saveFeedback('Configuração salva no servidor. Atualizando a lista de configurações…');
+        timer=setTimeout(slow,10000);
+        const refreshed=await loadWaveConfigurations();
+        if(sameSource()&&context===source){closeEditor();say(refreshed
+          ?'Configuração salva. Somente as próximas waves usarão os novos parâmetros.'
+          :'Configuração salva no servidor, mas não foi possível atualizar a lista. Clique em Atualizar lista para conferir.',!refreshed);}
+      }
+    } catch(error) {
+      if(sameSource()&&context===source){
+        const message=confirmed?'A gravação foi confirmada, mas a atualização da tela falhou. Atualize a lista para conferir.'
+          :`Não foi possível confirmar o salvamento: ${error.message} Atualize a lista para conferir antes de tentar novamente.`;
+        saveFeedback(message,'error');say(message,true);
+      }
+    }
+    finally {
+      clearTimeout(timer);saving=false;form.removeAttribute('aria-busy');button.classList.remove('wave-config-save-busy');button.textContent=label;
+      for(const [control,wasDisabled] of disabled)control.disabled=wasDisabled;
+      sync();
+    }
   });
   async function removeConfiguration(id) {
     const item=rows.find(row=>row.id===id),source=context;
@@ -152,7 +200,7 @@
     saving=true;
     try {
       await api(`/api/sources/${source}/wave-configurations/${id}?revision=${item.revision}`,{method:'DELETE'});
-      if(sameSource()){cancelWaveConfigurationEdit();await loadWaveConfigurations();say('Configuração removida da fila.');}
+      if(sameSource()){closeEditor();await loadWaveConfigurations();say('Configuração removida da fila.');}
     } catch(error) {if(sameSource())say(`Não foi possível remover: ${error.message}`,true);}
     finally {saving=false;}
   }
