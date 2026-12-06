@@ -1,5 +1,6 @@
 """Persistent display acknowledgement, real API authorization, no provider I/O."""
 from fastapi.testclient import TestClient
+import json
 import pytest
 from sqlalchemy import MetaData, create_engine, event, select, text
 
@@ -92,8 +93,8 @@ def test_pagination_covers_every_wave_without_silent_limit_and_rejects_invalid_c
         assert len(data['items'])<=5
         if page==data['total_pages']:break
         page+=1
-    assert found==[samples['waves'][i] for i in (3,2,0,1,4,5,6,7)]
-    assert len(set(found))==8
+    assert found==[samples['waves'][i] for i in (3,2,0,1,4,5,7)]
+    assert len(set(found))==7
     for query in ('page=-1','page=2147483648','page=0','page=no','limit=25','limit=0'):
         assert client.get('/api/restore-monitor?'+query).status_code==422
 
@@ -124,7 +125,7 @@ def test_inactive_states_require_real_attempts_not_merely_created_or_cancelled_t
         session.commit()
     client=client_for('VIEWER')
     result=client.get(f"/api/restore-monitor?project_id={samples['project']}").json()
-    assert [row['wave_id'] for row in result['items']]==[samples['waves'][i] for i in (3,2,5,6,7)]
+    assert [row['wave_id'] for row in result['items']]==[samples['waves'][i] for i in (3,2,5,7)]
     with main.SessionLocal() as session:
         session.get(main.Wave,samples['waves'][4]).transfer_observed_started_at=main.utcnow()
         session.commit()
@@ -132,6 +133,68 @@ def test_inactive_states_require_real_attempts_not_merely_created_or_cancelled_t
     for page in (1,2):
         ids.extend(row['wave_id'] for row in client.get(f"/api/restore-monitor?project_id={samples['project']}&page={page}").json()['items'])
     assert samples['waves'][4] in ids and samples['waves'][0] not in ids
+
+
+def test_superseded_is_excluded_despite_receipts_without_removing_historical_evidence(samples):
+    identity=samples['waves'][6]
+    saved_report=json.dumps({'objects':4,'bytes':1024,'timeline':[{'stage':'RESTORE','status':'FAILED'}]})
+    with main.SessionLocal() as session:
+        wave=session.get(main.Wave,identity)
+        wave.restore_observed_at=wave.transfer_observed_started_at=wave.restore_monitor_dismissed_at=main.utcnow()
+        wave.poll_count=2
+        session.add(main.DynamicPipelineRun(id=900,source_id=samples['source']))
+        session.flush()
+        session.add_all([
+            main.Task(wave_id=identity,kind='SUBMIT_BATCH_RESTORE',state='FAILED',attempts=1,error='historical failure'),
+            main.RestoreAttempt(wave_id=identity,aws_region='us-east-1',failure_summary='historical failure'),
+            main.Event(wave_id=identity,kind='RESTORE_REQUEST_FAILED',message='historical failure'),
+            main.WaveRecoverySnapshot(wave_id=identity,successor_run_id=900,report_json=saved_report,
+                objects_json='[]',manifest_csv='dummy,historical-key\n'),
+        ])
+        session.commit()
+    client=client_for('VIEWER')
+    for query in ('',f"?project_id={samples['project']}"):
+        result=client.get('/api/restore-monitor'+query).json()
+        assert identity not in [row['wave_id'] for row in result['items']]
+        assert result['total_items']==(4 if not query else 3)
+    migrations=client.get(f"/api/migration-projects/{samples['project']}/waves?operational=true")
+    assert migrations.status_code==200,migrations.text
+    assert any(row['id']==identity and row['status']=='SUPERSEDED' for row in migrations.json()['waves'])
+    report=client.get(f'/api/waves/{identity}/report')
+    assert report.status_code==200,report.text
+    assert report.json()['status']=='SUPERSEDED'
+    assert report.json()['timeline']==json.loads(saved_report)['timeline']
+    assert report.json()['recovery']['successor_run_id']==900
+    with main.SessionLocal() as session:
+        assert session.get(main.Wave,identity).status=='SUPERSEDED'
+        assert session.get(main.WaveRecoverySnapshot,identity).report_json==saved_report
+        assert session.scalar(select(main.Task.id).where(main.Task.wave_id==identity)) is not None
+        assert session.scalar(select(main.RestoreAttempt.id).where(main.RestoreAttempt.wave_id==identity)) is not None
+        assert session.scalar(select(main.Event.id).where(main.Event.wave_id==identity)) is not None
+
+
+def test_superseded_removal_updates_counts_pages_and_clamps_an_obsolete_page(samples):
+    with main.SessionLocal() as session:
+        for identity in samples['waves']:
+            session.get(main.Wave,identity).status='COMPLETED'
+            session.add(main.Task(wave_id=identity,kind='SUBMIT_BATCH_RESTORE',state='FAILED',attempts=1))
+        session.commit()
+    client=client_for('VIEWER');path=f"/api/restore-monitor?project_id={samples['project']}"
+    before=client.get(path+'&page=2').json()
+    assert before['total_items']==8 and before['total_pages']==2 and before['page']==2
+    with main.SessionLocal() as session:
+        for identity in samples['waves'][:6]:session.get(main.Wave,identity).status='SUPERSEDED'
+        session.commit()
+    after=client.get(path+'&page=2').json()
+    assert after['total_items']==2 and after['total_pages']==after['page']==1
+    assert [row['wave_id'] for row in after['items']]==samples['waves'][6:]
+    assert all(row['can_dismiss'] for row in after['items'])
+    with main.SessionLocal() as session:
+        for identity in samples['waves'][6:]:session.get(main.Wave,identity).status='SUPERSEDED'
+        session.commit()
+    empty=client.get(path+'&page=99').json()
+    assert empty['items']==[] and empty['total_items']==0
+    assert empty['page']==empty['total_pages']==1
 
 
 def test_priority_is_global_before_pagination_numeric_and_stable_across_refresh(samples):
@@ -193,8 +256,10 @@ def test_postgres_lifecycle_page_query_uses_real_window_order_and_clamps(postgre
     with Session(postgres) as session:
         source=main.Source(name='pg-monitor',s3_bucket='dummy',aws_region='us-east-1',destination_bucket='dummy')
         session.add(source);session.flush()
-        for identity,status in enumerate(('COMPLETED','RESTORING','PAUSED','RESTORE_SCHEDULED','TRANSFERRING','RESTORE_DRAINING','COMPLETED'),1):
+        for identity,status in enumerate(('COMPLETED','RESTORING','PAUSED','RESTORE_SCHEDULED','TRANSFERRING','RESTORE_DRAINING','COMPLETED','SUPERSEDED'),1):
             session.add(main.Wave(id=identity,source_id=source.id,name=f'pg-{identity}',status=status,max_bytes=1,restore_days=3,restore_tier='BULK'))
+        session.flush()
+        session.add(main.Task(id=100,wave_id=8,kind='SUBMIT_BATCH_RESTORE',state='FAILED',attempts=1))
         session.commit()
         first=main.restore_monitor(session,page=1)
         assert [row['wave_id'] for row in first['items']]==[5,6,2,4,1]

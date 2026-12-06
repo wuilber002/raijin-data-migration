@@ -20,6 +20,13 @@ Isso usa metadados indexados, sem varrer objetos para decidir a elegibilidade.
 Waves que falharam ou foram pausadas após uma tentativa continuam acompanhadas.
 Uma wave COMPLETED permanece até um operador usar **Remover da lista**.
 
+Waves SUPERSEDED são sempre excluídas deste acompanhamento, mesmo com
+tentativas anteriores ou outros marcos de processamento. São waves
+substituídas pela reassimilação, não trabalho aguardando retomada. A exclusão
+ocorre no backend antes da contagem e da paginação; não ocupa páginas nem
+exige remoção manual. Seus registros, snapshots, relatórios e histórico
+continuam disponíveis em Migrações. Nenhum objeto ou trabalho é alterado.
+
 O refresh e a navegação mantêm a última página confirmada até a nova resposta.
 Falhas de rede preservam os dados com aviso de desatualização; respostas de
 outro projeto ou anteriores a uma remoção confirmada não substituem a lista.

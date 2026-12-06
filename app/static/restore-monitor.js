@@ -25,7 +25,7 @@
     if(heading)heading.textContent=page?`${page.total_items} wave(s) no acompanhamento`:'Carregando acompanhamento…';
     panel.setAttribute('aria-busy',String(Boolean(pending||removing)));
     const help=panel.querySelector('h3 .help');
-    if(help)help.dataset.help='Em transferência, em restore, agendadas, tentativas interrompidas e concluídas, nesta ordem. Dentro de cada grupo, ID crescente. Waves pausadas ou impedidas só aparecem se já tiveram tentativa de processamento.';
+    if(help)help.dataset.help='Em transferência, em restore, agendadas, tentativas interrompidas e concluídas, nesta ordem. Dentro de cada grupo, ID crescente. Waves pausadas ou impedidas só aparecem se já tiveram tentativa de processamento. SUPERSEDED não aparece aqui: permanece somente no histórico em Migrações.';
     if(!items.length&&page){const empty=panel.querySelector('td[colspan]');if(empty)empty.textContent='Nenhuma wave pendente de remoção nesta página.';}
     if(!page){const empty=panel.querySelector('td[colspan]');if(empty)empty.textContent=error?'Acompanhamento indisponível no momento.':'Carregando acompanhamento…';}
     for(const link of panel.querySelectorAll('.queue-wave-link')){

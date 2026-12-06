@@ -8515,6 +8515,9 @@ def restore_monitor(session: Session = Depends(get_session), project_id: int | N
         func.count().over().label("total"),
     ).select_from(Wave).join(Source).where(
         Source.migration_project_id == project.id if project else True,
+        # Reassimilated waves are history, not interrupted work. Exclude
+        # them before window counts/paging, even if processing receipts exist.
+        Wave.status != "SUPERSEDED",
         or_(Wave.status.in_(transferring + restoring + scheduled + ("COMPLETED", "VERIFIED")), attempted),
         # A reprocessed wave must reappear even after an earlier dismissal.
         or_(Wave.status != "COMPLETED", Wave.restore_monitor_dismissed_at.is_(None)),
