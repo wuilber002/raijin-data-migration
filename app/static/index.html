@@ -2016,6 +2016,7 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
       'RESTORING':['waiting','RESTORING'],
       'RESTORE + TRANSFER':['transferring','RESTORE + TRANSFER'],
       'RESTORE COMPLETED':['completed','RESTORE COMPLETED'],
+      'COMPLETED':['completed','COMPLETED'],
       'TRANSFER DRAINING':['transferring','TRANSFER DRAINING'],
       'RESTORE REAPPROVAL REQUIRED':['error','RESTORE REAPPROVAL REQUIRED'],
       'RESTORE REQUEST FAILED':['error','RESTORE REQUEST FAILED'],
@@ -2054,7 +2055,7 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
       const target=$('#transfer-queue');if(!target)return;
       const lane=queue.continuous_lane||{};
       const allWaves=queue.waves||[];
-      const restoring=allWaves.filter(w=>w.status!=='COMPLETED'&&(restoreStates.has(w.status)||w.restore?.requested_at||w.status==='READY_FOR_RESTORE')&&w.status!=='RESTORE_SCHEDULED').sort((left,right)=>{
+      const restoring=allWaves.filter(w=>(queue.restore_monitor||(w.status!=='COMPLETED'&&(restoreStates.has(w.status)||w.restore?.requested_at||w.status==='READY_FOR_RESTORE')))&&w.status!=='RESTORE_SCHEDULED').sort((left,right)=>{
         const leftAvailable=Number(left.restore?.available_objects||0),rightAvailable=Number(right.restore?.available_objects||0);
         if(leftAvailable!==rightAvailable)return rightAvailable-leftAvailable;
         const leftExpiry=left.restore?.earliest_expiry_at||left.continuous_lane?.earliest_expiry_at||'9999';
@@ -3252,6 +3253,7 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
 <script src="/static/copy-retry.js"></script>
 <script src="/static/aws-auth-blocks.js"></script>
 <script src="/static/wave-configurations.js"></script>
+<script src="/static/restore-monitor.js"></script>
 <link rel="stylesheet" href="/static/button-tooltips.css">
 <script src="/static/button-tooltips.js"></script>
 </body></html>

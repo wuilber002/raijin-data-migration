@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 21
+PRODUCTION_SCHEMA_VERSION = 22
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -32,6 +32,7 @@ MIGRATION_DESCRIPTIONS = {
     19: "Add persistent maintenance barrier, executor acknowledgements and operation registry",
     20: "Persist scoped AWS STS authentication blocks with explicit validated administrative unlock",
     21: "Persist source wave configurations, serial pipeline admission and generation completion",
+    22: "Persist manual dismissal of completed waves from restore monitoring",
 }
 
 
@@ -441,6 +442,15 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (21, :description, :checksum)"
             ), {"description": MIGRATION_DESCRIPTIONS[21], "checksum": migration_checksum(21, MIGRATION_DESCRIPTIONS[21])})
             revision = 21
+        if revision < 22:
+            if connection.dialect.has_table(connection, "waves"):
+                columns = {column["name"] for column in inspect(connection).get_columns("waves")}
+                if "restore_monitor_dismissed_at" not in columns:
+                    connection.execute(text("ALTER TABLE waves ADD COLUMN restore_monitor_dismissed_at TIMESTAMP WITH TIME ZONE"))
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (22, :description, :checksum)"
+            ), {"description": MIGRATION_DESCRIPTIONS[22], "checksum": migration_checksum(22, MIGRATION_DESCRIPTIONS[22])})
+            revision = 22
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

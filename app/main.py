@@ -899,6 +899,8 @@ class Wave(Base):
         String(32), default="AS_OBJECTS_AVAILABLE"
     )
     status: Mapped[str] = mapped_column(String(32), default="DRAFT")
+    # Presentation acknowledgement only; never changes wave execution/history.
+    restore_monitor_dismissed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     batch_job_id: Mapped[str | None] = mapped_column(String(128), nullable=True, unique=True)
     batch_job_status: Mapped[str | None] = mapped_column(String(64), nullable=True)
     manifest_key: Mapped[str | None] = mapped_column(String(2048), nullable=True)
@@ -8375,6 +8377,73 @@ def wave_state_history(events: list[Event], current_state: str, state_since: dat
             "current": index + 1 == len(transitions),
         })
     return result
+
+
+class RestoreMonitorDismiss(BaseModel):
+    confirmed: bool = Field(strict=True)
+
+
+@app.get("/api/restore-monitor")
+def restore_monitor(session: Session = Depends(get_session), project_id: int | None = None,
+                    after_id: int = 0, limit: int = 25) -> dict:
+    """All wave lifecycles, paged before object aggregates; no cloud operations."""
+    if type(after_id) is not int or not 0 <= after_id < 2**63 or type(limit) is not int or not 1 <= limit <= 25:
+        raise HTTPException(status_code=422, detail="Página de acompanhamento inválida")
+    bound_operational_read(session)
+    project = migration_project_or_404(session, project_id) if project_id is not None else None
+    rows = list(session.execute(select(Wave, Source).join(Source).where(
+        Source.migration_project_id == project.id if project else True,
+        Wave.id < after_id if after_id else True,
+        # A reprocessed wave must reappear even after an earlier dismissal.
+        or_(Wave.status != "COMPLETED", Wave.restore_monitor_dismissed_at.is_(None)),
+    ).order_by(Wave.id.desc()).limit(limit + 1)))
+    more = len(rows) > limit
+    rows = rows[:limit]
+    ids = [wave.id for wave, _source in rows]
+    restored = ObjectRecord.state.in_([ObjectState.RESTORED, ObjectState.TRANSFERRING,
+        ObjectState.TRANSFERRED, ObjectState.VERIFIED])
+    transferred = ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED])
+    failed = ObjectRecord.state == ObjectState.FAILED
+    totals = {}
+    if ids:
+        for row in session.execute(select(ObjectRecord.wave_id,
+                func.count(ObjectRecord.id).label("total_files"),
+                func.coalesce(func.sum(ObjectRecord.size_bytes), 0).label("total_bytes"),
+                *[expression.label(name) for condition, prefix in ((restored, "restored"),
+                    (transferred, "transferred"), (failed, "failed"))
+                    for expression, name in ((func.coalesce(func.sum(case((condition, 1), else_=0)), 0), prefix+"_files"),
+                        (func.coalesce(func.sum(case((condition, ObjectRecord.size_bytes), else_=0)), 0), prefix+"_bytes"))],
+            ).where(ObjectRecord.wave_id.in_(ids)).group_by(ObjectRecord.wave_id)).mappings():
+            totals[row["wave_id"]] = {key: int(value) for key, value in row.items() if key != "wave_id"}
+    return {"project_id": project.id if project else None,
+        "items": [{"wave_id": wave.id, "wave_name": wave.name,
+            "source_id": source.id, "source_name": source.name, "status": wave.status,
+            "operational_state": wave.status, "planned_restore_at": wave.planned_restore_at,
+            "restore": {"requested_at": wave.restore_observed_at},
+            "can_dismiss": wave.status == "COMPLETED",
+            **totals.get(wave.id, {name: 0 for name in ("total_files", "total_bytes", "restored_files",
+                "restored_bytes", "transferred_files", "transferred_bytes", "failed_files", "failed_bytes")})}
+            for wave, source in rows],
+        "next_after_id": rows[-1][0].id if more else None,
+        "generated_at": utcnow()}
+
+
+@app.post("/api/waves/{wave_id}/restore-monitor/dismiss")
+def dismiss_restore_monitor_wave(wave_id: int, payload: RestoreMonitorDismiss,
+                                session: Session = Depends(get_session), project_id: int | None = None) -> dict:
+    if not payload.confirmed:
+        raise HTTPException(status_code=409, detail="Confirme a remoção somente desta lista")
+    wave = session.scalar(select(Wave).where(Wave.id == wave_id).with_for_update())
+    if wave is None or project_id is not None and wave.source.migration_project_id != project_id:
+        raise HTTPException(status_code=404, detail="Wave não encontrada neste projeto")
+    if wave.status != "COMPLETED":
+        raise HTTPException(status_code=409, detail="Somente waves COMPLETED podem ser removidas do acompanhamento")
+    if wave.restore_monitor_dismissed_at is None:
+        wave.restore_monitor_dismissed_at = utcnow()
+        record_event(session, "WAVE_RESTORE_MONITOR_DISMISSED", "Wave removida somente do acompanhamento de restore e transferência",
+            source_id=wave.source_id, wave_id=wave.id)
+    session.commit()
+    return {"wave_id": wave.id, "dismissed": True, "wave_preserved": True}
 
 
 @app.get("/api/transfer-queue")
