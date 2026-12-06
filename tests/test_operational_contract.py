@@ -6353,10 +6353,28 @@ def test_transfer_queue_exposes_byte_and_file_progress_with_state_history():
         assert queued["restored_bytes"] == 300
         assert queued["transferred_files"] == 1
         assert queued["transferred_bytes"] == 200
+        assert queued["failed_files"] == queued["failed_bytes"] == 0
         assert [entry["state"] for entry in queued["state_history"]] == [
             "RESTORE REQUESTED", "RESTORE ACCEPTED", "RESTORING"
         ]
         assert queued["state_history"][-1]["current"] is True
+
+        # Failures are current object outcomes, not Batch attempt counters.
+        session.add_all([
+            ObjectRecord(source_id=source.id, wave_id=wave.id, object_key="failed",
+                         size_bytes=17, state=ObjectState.FAILED),
+            ObjectRecord(source_id=source.id, wave_id=wave.id, object_key="failed-empty",
+                         size_bytes=0, state=ObjectState.FAILED),
+            ObjectRecord(source_id=source.id, object_key="outside-wave",
+                         size_bytes=9999, state=ObjectState.FAILED),
+        ])
+        session.commit()
+        queued = transfer_queue(session)["waves"][0]
+        assert queued["failed_files"] == 2
+        assert queued["failed_bytes"] == 17
+        assert queued["total_files"] == 5
+        assert queued["total_bytes"] == 1017
+        assert queued["transferred_files"] == 1
 
 
 def test_transfer_queue_omits_completed_wave_even_with_stale_ready_task():

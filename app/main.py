@@ -8506,10 +8506,12 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             "total_bytes": int(total_bytes or 0),
             "restored_bytes": int(restored_bytes or 0),
             "transferred_bytes": int(transferred_bytes or 0),
+            "failed_files": int(failed_files or 0),
+            "failed_bytes": int(failed_bytes or 0),
             "elapsed_seconds": int(elapsed or 0),
             "transfer_started_at": transfer_started_at,
         }
-        for wave_id, total_files, restored_files, transferred_files, total_bytes, restored_bytes, transferred_bytes, elapsed, transfer_started_at in session.execute(
+        for wave_id, total_files, restored_files, transferred_files, total_bytes, restored_bytes, transferred_bytes, failed_files, failed_bytes, elapsed, transfer_started_at in session.execute(
             select(
                 ObjectRecord.wave_id,
                 func.count(ObjectRecord.id),
@@ -8528,6 +8530,8 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
                 func.coalesce(func.sum(case((ObjectRecord.state.in_([
                     ObjectState.TRANSFERRED, ObjectState.VERIFIED,
                 ]), ObjectRecord.size_bytes), else_=0)), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, 1), else_=0)), 0),
+                func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.FAILED, ObjectRecord.size_bytes), else_=0)), 0),
                 func.coalesce(func.sum(ObjectRecord.transfer_elapsed_seconds), 0),
                 func.min(ObjectRecord.transfer_started_at).filter(
                     ObjectRecord.state == ObjectState.TRANSFERRING
@@ -8636,6 +8640,8 @@ def transfer_queue(session: Session = Depends(get_session), project_id: int | No
             "transferred_files": totals.get("transferred_files", 0), "total_files": totals.get("total_files", 0),
             "restored_bytes": totals.get("restored_bytes", 0),
             "transferred_bytes": totals.get("transferred_bytes", 0),
+            "failed_files": totals.get("failed_files", 0),
+            "failed_bytes": totals.get("failed_bytes", 0),
             "total_bytes": totals.get("total_bytes", 0),
             "state_history": wave_state_history(
                 events_by_wave.get(int(wave.id), []), operational_state, state_since, now

@@ -1071,14 +1071,17 @@ def test_source_summary_identifies_its_aws_connection_with_an_orange_tag():
 def test_restore_by_wave_uses_combined_progress_and_status_history_tooltip():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     queue_renderer = page[page.index('// Day-to-day operations are two independent flows.'):]
-    assert '<th>Totais</th><th>Batch</th><th>Progresso</th><th>Expiração</th>' in queue_renderer
+    assert '<th scope="col">Totais</th><th scope="col">Restore</th><th scope="col">Transfer</th><th scope="col">Failure</th><th scope="col">Progresso</th>' in queue_renderer
     assert '<th>Arquivos</th><th>Restore</th>' not in queue_renderer
     assert 'const fixedBytes=' in queue_renderer
     assert 'minimumFractionDigits:2,maximumFractionDigits:2' in queue_renderer
     assert "const displayPercent=" in queue_renderer
     assert "value>=99.95?'100%'" in queue_renderer
-    assert 'Arquivos (${displayPercent(transferredFiles,totalFiles)})' in queue_renderer
-    assert 'Tamanho (${displayPercent(transferredBytes,totalBytes)})' in queue_renderer
+    assert "stageCell(wave,'restored')" in queue_renderer
+    assert "stageCell(wave,'transferred')" in queue_renderer
+    assert 'displayPercent(Number(wave.transferred_files||0),Number(wave.total_files||0))' in queue_renderer
+    assert "metricIcon('files')" in queue_renderer
+    assert 'fill="none" stroke="currentColor"' in queue_renderer
     assert 'stateTagLabel=label' in queue_renderer
     assert "<br>${escape(words.join(' '))}" in queue_renderer
     assert 'state-history-trigger' in queue_renderer
@@ -1292,8 +1295,8 @@ def test_restore_queue_state_help_lists_all_operational_states_with_colored_tags
     assert "const restoreRow=wave=>" in page
     assert "const totalCell=wave=>" in page
     assert "const waveProgressCell=wave=>" in page
-    assert "<th>Totais</th>" in page
-    assert "<th>Expiração</th>" in page
+    assert '<th scope="col">Totais</th>' in page
+    assert '<th scope="col">Failure</th>' in page
     assert ".restore-operation th,.restore-operation td{min-width:0;padding-inline:.42rem;text-align:center" in page
     assert ".restore-operation th:first-child,.restore-operation td:first-child{width:auto;min-width:0;text-align:left" in page
     assert ".restore-operation .queue-cell-line{text-align:center}" in page
@@ -1686,12 +1689,14 @@ def test_realtime_migration_refresh_and_timeout_notices_are_coalesced():
     assert "A tela manterá os últimos dados disponíveis" in page
 
 
-def test_restore_queue_shows_batch_progress_before_and_after_submission():
+def test_restore_queue_uses_stage_statistics_instead_of_batch_job_counters():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert "const batchCell=wave=>" in page
-    assert "progress.expected" in page and "progress.succeeded" in page
-    assert "<th>Batch</th>" in page
-    assert "w.status==='READY_FOR_RESTORE'" in page
+    renderer = page.split('// Day-to-day operations are two independent flows.', 1)[1].split('// Make efetivo-time semantics explicit', 1)[0]
+    assert "${stageCell(wave,'restored')}" in renderer
+    assert "${stageCell(wave,'transferred')}" in renderer
+    assert "${failureCell(wave)}" in renderer
+    assert '<th scope="col">Batch</th>' not in renderer
+    assert "w.status==='READY_FOR_RESTORE'" in renderer
 
 
 def test_console_shows_realtime_state_and_filters_project_scoped_changes():
