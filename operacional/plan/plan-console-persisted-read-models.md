@@ -469,14 +469,15 @@ Questões restantes / próxima revisão:
   retomada. A política de branch acima prevalece sobre o objetivo histórico da
   tarefa interna que ainda menciona publicação em `main`.
 - Percentual é estimativa técnica do escopo inteiro, não razão de testes verdes
-  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 75%** do primeiro
+  nem contagem bruta de checkboxes. Última estimativa comunicada: **aproximadamente 90%** do primeiro
   plano; automação CSV/PAR ainda não iniciada. Sem prazo confiável, informar a
   incerteza explicitamente em vez de inventar um horário.
 - Conferir o tempo acumulado da tarefa interna durante a execução e ao retomar
-  contexto. Referência do último informe periódico: `timeUsedSeconds=145040`;
-  próximo checkpoint em aproximadamente `150440` segundos acumulados. Tempo restante
-  revisado comunicado: **20–35 horas de trabalho local, baixa confiança**,
-  sem incluir espera por janela/aceite da VM. A comparação financeira entre
+  contexto. Referência do último informe periódico: `timeUsedSeconds=270007`;
+  próximo checkpoint em aproximadamente `275407` segundos acumulados. Houve
+  também resposta de status solicitada pelo operador em `273674` segundos.
+  **Sem estimativa de prazo confiável no momento**; não repetir as faixas antigas
+  de horas como se ainda fossem previsões válidas. A comparação financeira entre
   gerações e os leitores ainda não migrados ampliaram a incerteza. Custos pais, séries,
   exportações grandes e relatórios concentram a incerteza. Revisão
   do prazo considera publicação coerente por partes e os consumidores ainda
@@ -7560,3 +7561,37 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   Compilação/diff conferidos, sem teste vivo. Corrigida a verificação PG de
   collation para ignorar limites inferiores distintos de arrays de catálogo.
   Escala/armazenamento físico, download/artefatos completos e F5 não encerrados.
+
+### Continuação F4 — CSV de inventário e acumulador durável de saída
+
+- Adapter privado produz as14 colunas/formato do inventário legado a partir do
+  ponto SEALED. Preserva bytes inteiros, Unicode/aspas/newlines e valores vazios;
+  inventário vazio completo continua com cabeçalho. Não relê os originais.
+- Acumulador junta várias unidades Root antes de publicar uma parte de até1MiB;
+  chunks SQL de16KiB + cauda append-only, sem arquivo por linha ou BLOB de1MiB
+  regravado a cada fragmento. Leitura e montagem/hash ocorrem em unidades
+  separadas (PACKED), evitando retry sem progresso no limite do orçamento.
+- Intent precisa estar commitado antes de criar/escrever arquivos. Confirmação,
+  checkpoint e esvaziamento do spool são atômicos; perda de resposta após fsync
+  retoma a mesma parte. READY exige spool vazio/DONE + cadeia/EOF dos inputs.
+- Reserva de input inclui staging, além de mapa/blocos retidos. Sem espaço de
+  admissão, erro explícito; não truncar, criar ponto parcial ou aumentar quota.
+  Contabilidade lógica não representa bytes físicos/bloat/WAL do PostgreSQL.
+- Guardas conhecidas validam vínculos, crescimento append-only, selagem e quota
+  de saída; cancelamento impede append. Guarda desabilitada não é reparada.
+  Cleanup privado terminal/RETIRING por páginas, quantum1, sem liberar reservas
+  globais, inputs, outputs ou pins. Tabelas fora do GC42 de namespace.
+- Evidência final composta: CSV37 aprovados/188,76s; admissão6 aprovados/26,06s
+  (quatro sobrepostos); confronto final com serializer real/Root2 aprovados/
+  42,74s. Regressão308 casos,303 aprovados/5 skips/467,60s, sem falhas/erros.
+  Skips são variantes SQLite de contratos PostgreSQL. Corrigidas duas fixtures
+  antigas: tamanho efetivo do Unicode após normalização e preparo do journal99
+  no teste Root/manutenção. Sem relaxar invariantes nem mudar produção legada.
+  XMLs `prm-inventory-csv-final.xml`, `prm-inventory-csv-admission.xml`,
+  `prm-inventory-csv-root-final.xml` e `prm-inventory-csv-regression-final.xml`
+  preservados localmente. Não somar repetições nem alegar execução única/global.
+  Compilação/diff conferidos; nenhum teste vivo. Não encerra escala/UX/F5.
+- Nenhuma migração/dispatcher/URL/ativação foi alterada; schema100. Ainda faltam
+  streaming de células grandes, lifecycle integrado e inscrição/URL de inventário,
+  outros quatro conjuntos/exportadores, regressão/escala/UX/F5. Não atualizar
+  main/VM/cloud nem iniciar automação executiva por esta entrega parcial.

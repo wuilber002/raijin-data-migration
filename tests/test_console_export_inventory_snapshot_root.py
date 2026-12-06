@@ -1,5 +1,6 @@
 """Actual Root apply/flush cooperates with complete inventory materialization."""
 from uuid import uuid4
+import asyncio
 import json
 
 import pytest
@@ -14,6 +15,8 @@ from app import console_export_inputs as inputs
 from test_console_export_native_root import root,fixture,pricing_postgres
 from test_console_export_original_versions import unit,prepare
 from test_console_export_original_root import apply_inbox
+from app import console_export_native_inventory as csv_adapter,console_export_spool as spool
+from app import console_export_spool_integrity as spool_integrity,console_export_store as files
 
 
 def install(root):
@@ -89,3 +92,38 @@ def test_report_capture_defers_while_inventory_materialization_owns_the_root_cap
         with pytest.raises(inputs.Deferred,match='CAPTURE_BUSY'):
             runtime._prepare_native(connection,rm.state(connection),jobs._get(connection,lease.job_id),lease,
                 resources.reservation(connection,lease.job_id),budget,None)
+
+
+def test_complete_csv_matches_real_legacy_serializer_without_reading_changed_originals(root,tmp_path,monkeypatch):
+    engine,factory,_project,source_id=root;install(root)
+    at=jobs.now();monkeypatch.setattr(jobs,'now',lambda:at)
+    with factory.begin() as session:
+        obj=session.scalar(select(main.ObjectRecord).where(main.ObjectRecord.source_id==source_id).limit(1))
+        obj.tags_json='{"title":"ação 😀, \\"quoted\\""}'
+    apply_inbox(engine)
+    async def content(response):
+        return b''.join([piece.encode('utf-8') if isinstance(piece,str) else piece async for piece in response.body_iterator])
+    with factory() as session:expected=asyncio.run(content(main.export_inventory(source_id,session)))
+    lease=begin(root)
+    for _ in range(50):
+        result=step(root,lease)
+        if result['phase']=='REPLAY':apply_inbox(engine)
+        if result['phase']=='SEALED':break
+    else:pytest.fail('Inventory input did not seal')
+    with unit(engine) as (connection,budget):
+        assert spool_integrity.install(connection)
+        lease=csv_adapter.bind(connection,lease,budget)
+    with factory.begin() as session:
+        session.execute(update(main.ObjectRecord).where(main.ObjectRecord.source_id==source_id).values(tags_json='changed after freeze'))
+    apply_inbox(engine)
+    store=files.Store(tmp_path/'real-inventory-csv');store.initialize()
+    for _ in range(50):
+        with unit(engine,entities=1) as (connection,budget):
+            frame=spool._buffer(connection,lease.job_id);row=jobs._get(connection,lease.job_id)
+            if frame['state'] in {'OPEN','PACKED'}:csv_adapter.advance(connection,lease,budget)
+            elif frame['state']=='SEALED':
+                if jobs._intent(connection,lease.job_id,row['next_part']) is None:lease=csv_adapter.plan(connection,lease,budget)
+                else:lease=csv_adapter.commit(connection,lease,store,budget)
+            else:ready=csv_adapter.finish(connection,lease,budget,signing_key='a'*64,signing_generation='b'*32);break
+    else:pytest.fail('CSV did not reach READY')
+    assert b''.join(jobs.output(engine,store,ready,signing_key='a'*64,signing_generation='b'*32))==expected

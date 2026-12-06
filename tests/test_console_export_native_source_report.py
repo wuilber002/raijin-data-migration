@@ -160,7 +160,9 @@ def test_native_adapter_is_domain_free_and_matches_minimal_crlf_and_integer_prec
 def test_one_entity_units_resume_normalization_indexing_and_seal_without_skips(native):
     with native.engine.begin() as connection:
         value = payload(2)
-        value['unused_large_text'] = 'α😀"\n'*10000
+        # The normalizer preserves Unicode rather than expanding it as ASCII
+        # escapes. Keep the intended >10-part fixture large in that encoding.
+        value['unused_large_text'] = 'α😀"\n'*20000
         rm._store(connection, native.current, 'ui/source-report', 11, 17, value, computed_at=AT)
     point = bind(native, entities=1)
     assert point['rows'] == 2

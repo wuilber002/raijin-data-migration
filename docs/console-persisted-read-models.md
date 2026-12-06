@@ -9415,3 +9415,74 @@ XMLs `prm-inventory-materialization-confirmed.xml`,
 `prm-inventory-materialization-root-final.xml` preservados em `.worktrees/test-env/`.
 Compilação/diff conferidos, nenhum teste vivo. Isso não fecha a escala de
 milhões, armazenamento físico, adapters/URLs ou F5. Não ativar na VM ou main.
+
+### CSV privado de inventário com empacotamento durável de saída
+
+`console_export_native_inventory` converte o inventário SEALED em um artefato
+assinado pelo protocolo de jobs existente. Preserva as14 colunas, ordem,
+valores, aspas mínimas, UTF-8 e LF do serializer legado de inventário. Retém
+metadados/tags completos dentro da admissão inline atual, sem reler originais
+depois do freeze. Valores inteiros de bytes não passam por float. Inventário
+vazio completo deve produzir o cabeçalho, não um arquivo ausente ou ponto parcial.
+
+O novo `console_export_spool` persiste o progresso entre unidades Root. Usa
+blocos SQL de16KiB, imutáveis salvo a cauda append-only, e no máximo uma parte
+de até1MiB em preparo por job. Assim não cria um arquivo por linha nem regrava
+um BLOB de1MiB por pequena linha. `OPEN` acumula bytes/cursor atomicamente;
+`PACKED` separa o fim da leitura da montagem/hash; a próxima unidade paga e
+selagem muda para `SEALED`. Essa separação evita retentar indefinidamente um
+último registro quando o leitor já gastou quase todo o orçamento de16MiB.
+
+Somente parte cheia ou EOF comprovado admite um intent de saída. A escrita
+física exige esse intent COMMITADO em transação anterior. Após fsync, confirmação
+do journal, avanço do checkpoint e esvaziamento do acumulador são atômicos.
+Rollback/resposta perdida deixa bytes e intent retomáveis, sem duplicar conteúdo.
+Partes podem cortar uma linha/UTF-8 em qualquer byte; só sua concatenação binária
+é o CSV, não arquivos de texto independentes. Não materializa o CSV inteiro.
+
+O cursor inclui cabeçalho, número de registros completos, offset da linha e
+cadeia dos inputs. READY requer EOF dos inputs e spool DONE vazio vinculado ao
+mesmo produtor/ponto/checkpoint, além da assinatura existente. Sem completar
+todas as linhas, não há artefato READY. Admissão de saída nunca trunca o CSV;
+quota insuficiente é erro explícito. A quota de inputs reserva também o staging
+inteiro antes do bind, somado aos mapas/blocos congelados. Essa é contabilidade
+lógica; não mede disco PostgreSQL, MVCC/bloat, WAL ou RSS.
+
+Guardas de banco impedem reescrever cauda, alterar parte selada, mudar vínculo,
+apagar dados vivos ou continuar append após cancelamento. Leitura verifica
+protocolo, diretório limitado, tamanho e hash. Guarda ausente/desabilitada não é
+reparada implicitamente. Retirada privada aceita só job terminal com reserva
+RETIRING, paga/exclui filhos conhecidos em páginas e por último o buffer. Não
+libera quota global, inputs congelados, outputs ou pins. As três tabelas são
+globais e estão fora da allowlist de GC por namespace.
+
+Continua privado: sem migração, registro no dispatcher/ADAPTERS, URL, startup,
+CLI de admissão ou ativação. Schema100 inalterado; `inventory.csv` público ainda
+é legado. Faltam provedor de células grandes/encoder correspondente, integração
+do lifecycle/dispatcher/URL, os outros quatro conjuntos/exportadores e aceite
+global/escala/UX/F5. O teto de linha do encoder deriva exclusivamente do formato
+inline já admitido; não estabelece limite permanente de negócio. Não iniciar
+automação, atualizar main ou operar VM/cloud por este checkpoint.
+
+Na regressão foram corrigidas duas fixtures antigas, sem mudar código produtivo
+dos adapters já existentes: texto Unicode passou a exceder de fato dez partes
+após normalização sem escapes ASCII; o ensaio Root/manutenção passou a preparar
+o journal nativo que a migração99 instala. Um cabeçalho paginado de publicação
+não é o corpo JSON histórico para exportação. O teste agora recusa imediatamente
+job FAILED e inclui diagnóstico limitado, em vez de aguardar mais unidades sem
+execução. Os casos focados foram confirmados, sem alteração produtiva legada.
+
+Evidência do CSV:37 casos aprovados/188,76s; complemento final de admissão6
+aprovados/26,06s (quatro repetem a comparação exata com quantum1/100); confronto
+final com serializer REAL/Root2 aprovados/42,74s. Sem falhas/erros/skips nessas
+baterias. XMLs `prm-inventory-csv-final.xml`, `prm-inventory-csv-admission.xml` e
+`prm-inventory-csv-root-final.xml`. A confirmação anterior de40 casos é
+complementar/sobreposta, não somar repetições nem alegar uma execução única.
+Regressão final de snapshot, jobs, quotas/runtime, lifecycle/downloads, CSV de
+source-report e HTTP:308 casos,303 aprovados/5 skips/467,60s, sem falhas/erros.
+XML `prm-inventory-csv-regression-final.xml`; os cinco skips são variantes SQLite
+de contratos específicos PostgreSQL. As duas falhas da primeira regressão
+foram de fixtures legadas, explicadas acima, e a confirmação final as substitui.
+XMLs preservados em `.worktrees/test-env/`; compilação/diff conferidos, nenhum
+teste vivo. Evidência composta, não uma suíte global única. Não confundir testes
+locais com baseline físico, aceite geral, escala de milhões ou produção.

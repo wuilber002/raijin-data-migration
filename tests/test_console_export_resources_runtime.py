@@ -15,6 +15,7 @@ from sqlalchemy import event, select, text, update
 from app import (console_export_jobs as jobs, console_export_inputs as inputs,
     console_export_resources as resources, console_export_runtime as runtime,
     console_export_store as files, console_read_models as rm, maintenance)
+from app import console_export_report_integrity as native_integrity,console_export_report_snapshot as native_inputs
 from test_console_export_native_source_report import native, pricing_postgres, fixture, AT, KEY, KEY_GENERATION, legacy_csv
 
 
@@ -318,6 +319,11 @@ def test_actual_root_consume_drives_export_and_maintenance_holds_it(fixture, tmp
     config = runtime.Config(store, KEY, KEY_GENERATION)
     monkeypatch.setattr(runtime, 'configured', lambda: config)
     with engine.begin() as connection:
+        # Full current installs have schema99's native input journal. The
+        # minimal rm.install fixture alone intentionally models pre99 input
+        # tables, while today's source-report panel is a paged publication.
+        # Never parse that reference header as the historical JSON payload.
+        assert native_integrity.install(connection)
         resources.configure(connection, tenant='installation', binding=config.binding, enabled=True,
             policy=resources.Policy(min_free_bytes=1))
         value = resources.request(connection, binding=config.binding, owner=7, kind='source-report', scope=source,
@@ -326,6 +332,7 @@ def test_actual_root_consume_drives_export_and_maintenance_holds_it(fixture, tmp
     assert rm.consume(engine, batch_size=1)['state'] == 'PAUSED'
     with engine.connect() as connection:
         assert inputs._frame(connection, value['job_id']) is None
+        assert native_inputs._frame(connection,value['job_id']) is None
     for component in maintenance.COMPONENTS:
         assert maintenance.admit(engine, component, worker=True) is None
     maintenance.resume(engine, execution_id=held['execution_id'])
@@ -336,8 +343,14 @@ def test_actual_root_consume_drives_export_and_maintenance_holds_it(fixture, tmp
             current = jobs.get(connection, value['job_id'], tenant='installation', owner=7)
             if current['state'] == 'READY':
                 break
+            assert current['state'] in jobs.ACTIVE,current['error_code']
     else:
-        pytest.fail('Real Root did not finish native CSV')
+        with engine.connect() as connection:
+            allocation=resources.reservation(connection,value['job_id'])
+            state=rm.state(connection)
+        pytest.fail('Real Root did not finish native CSV: '+str(dict(
+            state=current['state'],error=current['error_code'],wait=allocation['wait_code'],
+            root_version=state['version'],export_turns=sum(bool(result.get('export_processed')) for result in results))))
     assert all(result['processed']+result['inventory_processed'] <= 1 for result in results)
     assert any(result.get('export_processed') for result in results)
     assert b''.join(jobs.output(engine, store, current, signing_key=KEY, signing_generation=KEY_GENERATION)).startswith(b'source,wave_id,')
