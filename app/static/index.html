@@ -2054,14 +2054,15 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
     const fixedBytes=value=>{let amount=Math.max(0,Number(value||0)),index=0;const units=['B','KB','MB','GB','TB','PB'];while(amount>=1024&&index<units.length-1){amount/=1024;index++}return `${amount.toLocaleString(raijinLocale(),{minimumFractionDigits:2,maximumFractionDigits:2})} ${units[index]}`};
     const displayPercent=(completed,total)=>{const value=total>0?Math.min(100,Math.max(0,100*completed/total)):0;return value>=99.95?'100%':`${value.toLocaleString(raijinLocale(),{minimumFractionDigits:1,maximumFractionDigits:1})}%`};
     const metricIcon=kind=>`<svg class="queue-metric-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${kind==='files'?'<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h4"/>':'<rect x="4" y="3" width="16" height="18" rx="2"/><circle cx="12" cy="10" r="4"/><path d="M12 10l3 3M8 18h.01M12 18h4"/>'}</svg>`;
-    const metricPair=(files,size,icons=false)=>`<div class="queue-metric-pair"><span class="queue-metric-line" aria-label="Arquivos: ${escape(files)}">${icons?metricIcon('files'):''}<span>${files}</span></span><span class="queue-metric-line" aria-label="Tamanho: ${escape(size)}">${icons?metricIcon('size'):''}<span>${size}</span></span></div>`;
-    const totalCell=wave=>metricPair(fmt(Number(wave.total_files||0)),fixedBytes(wave.total_bytes),true);
+    const metricPair=(files,size)=>`<div class="queue-metric-pair"><span class="queue-metric-line" aria-label="Arquivos: ${escape(files)}"><span>${files}</span></span><span class="queue-metric-line" aria-label="Tamanho: ${escape(size)}"><span>${size}</span></span></div>`;
+    const metricIconsCell=`<div class="queue-metric-pair"><span class="queue-metric-line">${metricIcon('files')}</span><span class="queue-metric-line">${metricIcon('size')}</span></div>`;
+    const totalCell=wave=>metricPair(fmt(Number(wave.total_files||0)),fixedBytes(wave.total_bytes));
     const stageCell=(wave,stage)=>metricPair(fmt(Number(wave[`${stage}_files`]||0)),fixedBytes(wave[`${stage}_bytes`]));
     // Preserve the existing confirmed-delivery definition of wave progress.
     const waveProgressCell=wave=>metricPair(displayPercent(Number(wave.transferred_files||0),Number(wave.total_files||0)),displayPercent(Number(wave.transferred_bytes||0),Number(wave.total_bytes||0)));
     const failureCell=wave=>metricPair(wave.failed_files==null?'—':fmt(wave.failed_files),wave.failed_bytes==null?'—':fixedBytes(wave.failed_bytes));
-    const restoreRow=wave=>`<tr><td>${waveLink(wave)}</td><td>${restoreStateCell(wave)}</td><td>${totalCell(wave)}</td><td>${stageCell(wave,'restored')}</td><td>${stageCell(wave,'transferred')}</td><td>${failureCell(wave)}</td><td>${waveProgressCell(wave)}</td></tr>`;
-    const restoreTable=(waves,empty)=>`<div class="queue-table-wrap"><table class="queue-list queue-restore-statistics"><thead><tr><th scope="col">Fonte / wave</th><th scope="col">Estado</th><th scope="col">Totais</th><th scope="col">Restore</th><th scope="col">Transfer</th><th scope="col">Failure</th><th scope="col">Progresso</th></tr></thead><tbody>${waves.map(restoreRow).join('')||`<tr><td colspan="7" class="hint">${empty}</td></tr>`}</tbody></table></div>`;
+    const restoreRow=wave=>`<tr><td>${waveLink(wave)}</td><td>${restoreStateCell(wave)}</td><td class="queue-metric-icon-column" aria-hidden="true">${metricIconsCell}</td><td>${totalCell(wave)}</td><td>${stageCell(wave,'restored')}</td><td>${stageCell(wave,'transferred')}</td><td>${failureCell(wave)}</td><td>${waveProgressCell(wave)}</td></tr>`;
+    const restoreTable=(waves,empty)=>`<div class="queue-table-wrap"><table class="queue-list queue-restore-statistics"><thead><tr><th scope="col">Fonte / wave</th><th scope="col">Estado</th><th scope="col" class="queue-metric-icon-column" aria-hidden="true"></th><th scope="col">Totais</th><th scope="col">Restore</th><th scope="col">Transfer</th><th scope="col">Failure</th><th scope="col">Progresso</th></tr></thead><tbody>${waves.map(restoreRow).join('')||`<tr><td colspan="8" class="hint">${empty}</td></tr>`}</tbody></table></div>`;
     renderTransferQueue=function(queue){
       const target=$('#transfer-queue');if(!target)return;
       const lane=queue.continuous_lane||{};
@@ -2236,7 +2237,7 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
       const primary=tables[0],secondary=tables[1],primaryBody=primary.tBodies[0],secondaryBody=secondary.tBodies[0];
       const empty=primaryBody.querySelector('td[colspan]');if(empty)empty.closest('tr').remove();
       for(const row of [...secondaryBody.rows])if(!row.querySelector('td[colspan]'))primaryBody.append(row);
-      if(!primaryBody.rows.length)primaryBody.innerHTML='<tr><td colspan="7" class="hint">Nenhuma wave aguardando restore.</td></tr>';
+      if(!primaryBody.rows.length)primaryBody.innerHTML='<tr><td colspan="8" class="hint">Nenhuma wave aguardando restore.</td></tr>';
       for(const heading of [...panel.querySelectorAll('h4')])heading.remove();
       secondary.closest('.queue-table-wrap')?.remove();
     };
@@ -2260,7 +2261,7 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
   .queue-restore-statistics th{font-size:inherit;font-weight:700}
   .queue-metric-pair{display:grid;grid-template-rows:repeat(2,1.25rem);gap:.45rem;align-content:center}
   .queue-metric-line{display:flex;align-items:center;justify-content:center;gap:.65rem;line-height:1.25rem;white-space:nowrap}
-  .queue-restore-statistics td:nth-child(3) .queue-metric-line{display:grid;grid-template-columns:1rem max-content;text-align:left}
+  .queue-operation-panel.restore-operation .queue-restore-statistics .queue-metric-icon-column{width:1%;padding-inline:.35rem}
   .queue-metric-icon{display:block;width:1rem;height:1rem;flex:none;color:currentColor}
   .queue-restore-statistics .queue-state{font-size:.75rem}
   .queue-restore-statistics .queue-restore-state{display:grid;justify-items:center;align-content:center;gap:.3rem;text-align:center}
