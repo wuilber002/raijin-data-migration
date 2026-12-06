@@ -100,8 +100,14 @@ def _existing(connection,table,name):
 
 
 def ready(connection):
-    if not all(inspect(connection).has_table(table.name) for table in (control,owners,blocks)):return False
-    if connection.scalar(select(control.c.protocol).where(control.c.id==1))!=VERSION:return False
+    inspector=inspect(connection)
+    for table in (control,owners,blocks):
+        if (not inspector.has_table(table.name)
+                or {row['name'] for row in inspector.get_columns(table.name)}!=set(table.c.keys())
+                or inspector.get_pk_constraint(table.name).get('constrained_columns')!=[column.name for column in table.primary_key]):
+            return False
+    marker=connection.scalar(select(control.c.protocol).where(control.c.id==1))
+    if type(marker) is not int or marker!=VERSION:return False
     for table,operation,name,body,_create in _definitions(connection):
         state=_existing(connection,table,name)
         if (not state or state[0]!='O' or state[3] is not True or type(state[2]) is not str or len(state[2])>MAX_GUARD

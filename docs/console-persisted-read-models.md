@@ -9486,3 +9486,61 @@ foram de fixtures legadas, explicadas acima, e a confirmação final as substitu
 XMLs preservados em `.worktrees/test-env/`; compilação/diff conferidos, nenhum
 teste vivo. Evidência composta, não uma suíte global única. Não confundir testes
 locais com baseline físico, aceite geral, escala de milhões ou produção.
+
+### Lifecycle de inventário integrado ao mecanismo comum
+
+`console_export_lifecycle` agora reconhece a retirada de jobs `source-inventory`
+já explicitamente preparados. Depois dos intents de partes e da validação/
+remoção do diretório, `SPOOL` retira o acumulador; `INVENTORY_INPUTS` retira o
+mapa de referências, blocos/owner e frame congelado, em unidades paginadas.
+Só então FINALIZE pode creditar a reserva. Não há segundo processo de GC,
+deleção recursiva, descoberta de arquivos por prefixo ou consulta do domínio.
+Guardas/protocolos/descritores conhecidos continuam obrigatórios; um input de
+versão futura não pode ser apagado só porque o job ficou EXPIRED.
+
+A proteção existente de downloads vale também para inventário: um pin vencido
+não comprova que o cliente morreu. Antes de retirá-lo, o reaper prova ausência
+do lock real do leitor. Enquanto houver pin, nenhuma parte, input ou quota é
+removida. O intent de aposentadoria pode ser criado, mas a execução física
+espera. Rollback após remover arquivo ou linhas derivadas preserva o mesmo
+estágio/intent para replay; nunca repetir o crédito global.
+
+Toda fase compartilha o prazo/byte budget da unidade Root e a ordem de locks
+Root → recurso → job. Preflight confere guarda/owner/source/admissão e mistura
+de formatos; sem copiar textos originais, ler corpos retidos de1MiB ou fazer
+COUNT/SUM/OFFSET. O helper privado suporta cancelamento antes de existir um
+snapshot, no meio da captura, já congelado ou durante staging/publicação.
+Controle desabilitado pausa a limpeza; não reativar nem preparar por leitura.
+Captura esperando célula grande, com owner e zero blocos, também é retirável.
+A troca da geração/namespace ativo não invalida a retirada dos inputs globais
+de um job antigo: autorização vem do job/reserva/vínculos retidos, não de uma
+nova leitura do domínio ou da geração atual.
+
+O finalizador comum verifica também as famílias opcionais dos novos inputs e
+spool, inclusive ao liberar um relatório antigo. Um grupo deve estar ausente,
+ou integralmente preparado com o protocolo/guardas conhecidos e sem registros
+daquele job. Outros jobs são preservados; schema/guarda/versão desconhecidos
+mantêm a quota, sem reparo/adoção. `object_inputs.ready` passou a conferir
+colunas/PKs e tipo inteiro do protocolo, alinhado às outras famílias privadas.
+Essa conferência é de catálogo fixo e PKs determinados, nunca de inventário.
+
+A retirada terminal é executável pelo filho existente do Root, sem registrar
+`source-inventory` em ADAPTERS para gerar jobs vivos. Não há migração/startup,
+URL de inventário substituída, nova CLI, autoenrollment ou operação cloud.
+Schema100 e flags existentes permanecem. O preparo das novas tabelas ainda é
+explícito/privado. Streaming de células grandes, admissão/geração pública e
+quatro outros exportadores, montagens reais/escala/UX/F5 continuam abertos.
+
+Evidência final composta, SQLite/PostgreSQL locais: lifecycle/compatibilidade/
+migração84 aprovados/462,74s; fronteiras de streaming pendente/troca de geração4
+aprovados/28,55s; captura/snapshot/CSV104 casos,103 aprovados/1 skip/285,08s;
+relatório nativo e HTTP28 aprovados/62,88s. Nenhuma falha/erro; skip somente
+plano genérico PostgreSQL na variante SQLite. Ensaios iniciais34/40 casos e o
+complemento anterior de streaming são sobrepostos/substituídos, não somar.
+
+XMLs `prm-inventory-lifecycle-confirmed.xml`,
+`prm-inventory-lifecycle-boundaries.xml`, `prm-inventory-lifecycle-inputs.xml` e
+`prm-inventory-lifecycle-native-report.xml` preservados em `.worktrees/test-env/`.
+Compilação/diff conferidos, nenhum teste vivo. Não é execução única/global,
+baseline de performance/armazenamento físico, escala de milhões, UX ou F5;
+não autoriza main/VM ou automação executiva.

@@ -14,16 +14,20 @@ import time
 from uuid import uuid4
 
 from sqlalchemy import (BigInteger, Column, DateTime, Index, Integer, MetaData,
-    String, Table, delete, func, select, tuple_, update)
+    String, Table, delete, func, inspect, select, tuple_, update)
 
 from app import (console_export_jobs as jobs, console_export_inputs as inputs,
     console_export_resources as resources, console_export_store as files)
 from app import console_export_report_snapshot as native_inputs, console_export_report_integrity as native_integrity
+from app import (console_export_inventory_snapshot as inventory_inputs,
+    console_export_inventory_integrity as inventory_integrity, console_export_object_inputs as object_inputs,
+    console_export_spool as spool, console_export_spool_integrity as spool_integrity,
+    console_export_original_versions as admitted)
 
 VERSION = 1
 PIN_SECONDS = 60
 STAGES = ('PARTS', 'DIRECTORY_VALIDATE', 'DIRECTORY_REMOVE', 'INPUT_NODES', 'INPUT_PARTS', 'INPUT_FRAME',
-    'NATIVE_ROWS', 'NATIVE_CELLS', 'NATIVE_WAVES', 'NATIVE_FRAME', 'FINALIZE', 'DONE')
+    'NATIVE_ROWS', 'NATIVE_CELLS', 'NATIVE_WAVES', 'NATIVE_FRAME', 'SPOOL', 'INVENTORY_INPUTS', 'FINALIZE', 'DONE')
 metadata = MetaData()
 pins = Table('console_export_download_pins', metadata,
     Column('pin_id', String(32), primary_key=True), Column('token', String(32), nullable=False),
@@ -317,6 +321,51 @@ def _native_input(connection, row):
     return dict(frame,format='native')
 
 
+def _inventory_input(connection,row,allocation):
+    """Known optional protocol only; no install, body read or format fallback."""
+    if (not object_inputs.ready(connection) or not inventory_integrity.ready(connection)
+            or not spool_integrity.ready(connection)):
+        raise jobs.Unavailable('EXPORT_INVENTORY_RETIREMENT_GUARD_UNAVAILABLE')
+    if _input(connection,row) is not None:
+        raise jobs.Unavailable('EXPORT_INPUT_FORMAT_CONFLICT')
+    frame=inventory_inputs._frame(connection,row['job_id'])
+    if frame is not None and (frame['tenant_id'],frame['source_id'],frame['input_limit'])!=\
+            (row['tenant_id'],row['scope_id'],allocation['input_bytes']):
+        raise jobs.Unavailable('EXPORT_INVENTORY_OWNER_MISMATCH')
+    # A missing frame is legal before capture or after its final cleanup unit,
+    # but not when it hides orphan inputs. The paged retire helper also checks
+    # this at its stage; checking now fences file deletion on incompatible data.
+    if frame is None:
+        for table in (inventory_inputs.members,object_inputs.owners,object_inputs.blocks):
+            if connection.execute(select(table.c.job_id).where(table.c.job_id==row['job_id']).limit(1)).first():
+                raise jobs.Unavailable('EXPORT_INVENTORY_RETIREMENT_ORPHANS')
+    return frame
+
+
+def _optional_inventory_empty(connection,identity,budget):
+    """Do not credit even an old report while private derived data still exists.
+
+    Each known optional family is either entirely absent (historical installs)
+    or has its exact enabled guards. Unknown/partial/future metadata holds the
+    quota; none is installed/repaired/adopted by this finalizer.
+    """
+    groups=((object_inputs.metadata,object_inputs.ready,object_inputs.control,None),
+        (inventory_inputs.metadata,inventory_integrity.ready,inventory_inputs.control,'active_job'),
+        (spool.metadata,spool_integrity.ready,spool.control,None))
+    with admitted.admitted_unit(connection,budget,0,extra_bytes=3*spool.GUARD_BYTES):
+        inspector=inspect(connection)
+        for metadata,ready,control,active in groups:
+            tables=metadata.sorted_tables
+            present=[inspector.has_table(table.name) for table in tables]
+            if not any(present):continue
+            if not all(present) or not ready(connection):
+                raise jobs.Unavailable('EXPORT_RETIREMENT_EXTENSION_UNAVAILABLE')
+            for table in tables:
+                key=table.c[active] if table is control and active else table.c.get('job_id')
+                if key is not None and connection.execute(select(key).where(key==identity).limit(1)).first():
+                    raise jobs.Unavailable('EXPORT_RETIREMENT_NOT_EMPTY')
+
+
 def _ticket(connection, identity):
     value = connection.execute(select(*jobs._columns(retirements)).where(retirements.c.job_id == identity)).mappings().first()
     if value is not None and (type(value['protocol']) is not int or value['protocol'] != VERSION
@@ -361,7 +410,7 @@ def _erase_native_cells(connection, identity, budget):
     return bool(keys)
 
 
-def _release(connection, config, control, allocation, row):
+def _release(connection, config, control, allocation, row, budget):
     identity = row['job_id']
     if not config.store.job_absent(identity, _identity(config)) or _any_pin(connection, identity):
         raise jobs.Unavailable('EXPORT_RETIREMENT_NOT_EMPTY')
@@ -374,6 +423,7 @@ def _release(connection, config, control, allocation, row):
         for table in native_inputs.metadata.sorted_tables:
             if connection.execute(select(table.c.input_id).where(table.c.input_id == identity).limit(1)).first():
                 raise jobs.Unavailable('EXPORT_RETIREMENT_NOT_EMPTY')
+    _optional_inventory_empty(connection,identity,budget)
     account = resources._owner(connection, allocation['tenant_id'], allocation['owner_id'])
     for value in (control, account):
         if (value['reserved_jobs'] < 1 or value['output_bytes'] < allocation['output_bytes']
@@ -393,22 +443,32 @@ def _release(connection, config, control, allocation, row):
 
 def retire(connection, current, identity, config, budget):
     """One bounded phase, called ONLY inside the admitted Root savepoint."""
+    with admitted.admitted_unit(connection,budget,0,extra_bytes=3*spool.GUARD_BYTES):
+        from app import console_read_models as rm
+        # Same order as capture/render: Root, resources, job. Reentering the
+        # already-held Root lock is cheap; a direct private caller cannot
+        # accidentally invert that order while invoking the input helpers.
+        if not rm._lock(connection):raise inputs.Deferred('EXPORT_RETIREMENT_ROOT_BUSY')
+        return _retire(connection,current,identity,config,budget)
+
+
+def _retire(connection,current,identity,config,budget):
     control = _control(connection, config)
     allocation = _allocation(connection, control, identity)
     row = _job(connection, control, allocation)
     if allocation['state'] != 'RETIRING' or row['state'] not in {'EXPIRED', 'CANCELLED', 'FAILED'}:
         raise jobs.Unavailable('EXPORT_RETIREMENT_NOT_FENCED')
-    if row['kind'] != 'source-report':
+    if row['kind'] not in {'source-report','source-inventory'}:
         raise jobs.Unavailable('EXPORT_RETIREMENT_ADAPTER_UNAVAILABLE')
     config.store.verify_identity(_identity(config))
     if not inputs.retirement_ready(connection):
         raise jobs.Unavailable('EXPORT_INPUT_GUARD_UNAVAILABLE')
-    frame = _input(connection, row)
+    frame = (_inventory_input(connection,row,allocation) if row['kind']=='source-inventory' else _input(connection,row))
     ticket = _ticket(connection, identity)
     budget.pay(size=65536)
     if ticket is None:
         budget.pay(1)
-        if frame is not None and frame['state'] != 'RETIRING':
+        if row['kind']=='source-report' and frame is not None and frame['state'] != 'RETIRING':
             table = native_inputs.frames if frame['format']=='native' else inputs.frames
             connection.execute(update(table).where(table.c.input_id == identity).values(state='RETIRING'))
             if frame['format']=='native':
@@ -443,7 +503,19 @@ def retire(connection, current, identity, config, budget):
     elif stage == 'DIRECTORY_REMOVE':
         budget.pay(1)
         config.store.remove_empty_job(identity, config.storage_identity)
-        _stage(connection, identity, 'NATIVE_ROWS' if frame and frame['format']=='native' else 'INPUT_NODES')
+        _stage(connection, identity, 'SPOOL' if row['kind']=='source-inventory' else
+            'NATIVE_ROWS' if frame and frame['format']=='native' else 'INPUT_NODES')
+    elif stage in {'SPOOL','INVENTORY_INPUTS'}:
+        if row['kind']!='source-inventory':
+            raise jobs.Unavailable('EXPORT_RETIREMENT_ADAPTER_UNAVAILABLE')
+        remaining=min(16,budget.entities-budget.used_entities)
+        if remaining<1:raise inputs.Deferred('EXPORT_INPUT_UNIT_EXHAUSTED')
+        result=(spool.retire(connection,identity,budget,limit=remaining) if stage=='SPOOL'
+            else inventory_inputs.retire(connection,identity,budget,limit=remaining))
+        if not result['processed']:budget.pay(1)
+        if result['done']:
+            _stage(connection,identity,'INVENTORY_INPUTS' if stage=='SPOOL' else 'FINALIZE')
+        else:resources.served(connection,identity,next_at=jobs.now(),retiring=True)
     elif stage in {'INPUT_NODES', 'INPUT_PARTS'}:
         table, key = (inputs.nodes, inputs.nodes.c.node_id) if stage == 'INPUT_NODES' else (inputs.fragments, inputs.fragments.c.ordinal)
         if not _erase_page(connection, identity, table, key, budget):
@@ -478,7 +550,7 @@ def retire(connection, current, identity, config, budget):
         _stage(connection,identity,'FINALIZE')
     elif stage == 'FINALIZE':
         budget.pay(1)
-        _release(connection, config, control, allocation, row)
+        _release(connection, config, control, allocation, row, budget)
     else:
         raise jobs.Unavailable('EXPORT_RETIREMENT_ALREADY_RELEASED')
 

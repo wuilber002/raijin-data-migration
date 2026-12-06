@@ -87,6 +87,34 @@ def test_one_entity_cleanup_and_repeated_final_turn_never_double_credit(live):
     assert second['job_id'] != value['job_id']
 
 
+def test_report_retirement_also_checks_known_empty_inventory_extensions(live):
+    from app import console_export_object_inputs as bodies,console_export_inventory_integrity as inventory_integrity
+    from app import console_export_spool_integrity as spool_integrity
+    with live.engine.begin() as connection:
+        assert bodies.install(connection) and inventory_integrity.install(connection) and spool_integrity.install(connection)
+    value=ready(live);retire(live,value['job_id']);reclaimed(live,value['job_id'],limit=1)
+    with live.engine.connect() as connection:assert resources.state(connection)['reserved_jobs']==0
+
+
+def test_unknown_optional_inventory_extension_does_not_allow_report_quota_credit(live):
+    from app import console_export_spool as spool,console_export_spool_integrity as spool_integrity
+    # Unknown future metadata, not something a finalizer may install/adopt.
+    spool.metadata.create_all(live.engine)
+    with live.engine.begin() as connection:connection.execute(spool.control.insert().values(id=1,protocol=999))
+    value=ready(live);retire(live,value['job_id'])
+    for _ in range(100):
+        with live.engine.connect() as connection:
+            ticket=lifecycle._ticket(connection,value['job_id'])
+            if ticket and ticket['stage']=='FINALIZE':break
+        tick(live)
+    else:pytest.fail('Finalizer not reached')
+    tick(live)
+    with live.engine.connect() as connection:
+        assert resources.state(connection)['reserved_jobs']==1
+        assert resources.reservation(connection,value['job_id'])['state']=='RETIRING'
+        assert connection.scalar(select(spool.control.c.protocol))==999 and not spool_integrity.ready(connection)
+
+
 def test_reader_paused_beyond_pin_ttl_protects_files_and_metadata_until_closed(live):
     value = ready(live, limit=2)
     stream = lifecycle.Download(live.engine, live.config, value['job_id'], 7)

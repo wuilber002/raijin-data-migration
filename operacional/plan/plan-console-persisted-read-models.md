@@ -473,8 +473,8 @@ Questões restantes / próxima revisão:
   plano; automação CSV/PAR ainda não iniciada. Sem prazo confiável, informar a
   incerteza explicitamente em vez de inventar um horário.
 - Conferir o tempo acumulado da tarefa interna durante a execução e ao retomar
-  contexto. Referência do último informe periódico: `timeUsedSeconds=270007`;
-  próximo checkpoint em aproximadamente `275407` segundos acumulados. Houve
+  contexto. Referência do último informe periódico: `timeUsedSeconds=275397`;
+  próximo checkpoint em aproximadamente `280797` segundos acumulados. Houve
   também resposta de status solicitada pelo operador em `273674` segundos.
   **Sem estimativa de prazo confiável no momento**; não repetir as faixas antigas
   de horas como se ainda fossem previsões válidas. A comparação financeira entre
@@ -7595,3 +7595,41 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   streaming de células grandes, lifecycle integrado e inscrição/URL de inventário,
   outros quatro conjuntos/exportadores, regressão/escala/UX/F5. Não atualizar
   main/VM/cloud nem iniciar automação executiva por esta entrega parcial.
+
+### Continuação F4 — lifecycle integrado de inventário, sem admissão pública
+
+- Reutilizado o lifecycle existente de intents, partes/diretório, pins e flock
+  dos downloads. Novos estágios SPOOL e INVENTORY_INPUTS retiram acumulador e
+  mapa/blocos congelados antes de FINALIZE. Sem segundo GC, worker ou deleção
+  recursiva; apenas dados gerados e IDs/descritores conhecidos.
+- Wrapper exige contexto ativo, orçamento/prazo compartilhado e ordem de locks
+  Root → recursos → job. Preflight confere protocolos/guardas/owner/source/quota
+  e não relê inventário original ou os corpos de1MiB dos inputs para excluí-los.
+- Finalização verifica também famílias opcionais de inventário/spool: ausentes
+  em instalações históricas, ou integralmente preparadas/conhecidas e sem dados
+  do job. Versão/guarda/schema desconhecidos mantêm a reserva; não instalar ou
+  reparar por limpeza. Readiness dos blocos ganhou verificação de colunas/PKs
+  e protocolo inteiro estrito para não adotar schema futuro com marker antigo.
+- Cancelamento/expiração antes da captura, durante captura, após freeze/bind,
+  staging, intent e publicação usam o mesmo fluxo paginado. Pins de leitores
+  vivos protegem dados mesmo depois do TTL; rollback após unlink/remoção SQL
+  mantém intent retomável. Quota só retorna após ausência física comprovada.
+  Captura pendente de streaming/owner sem blocos também pode ser retirada;
+  troca de geração ativa não impede limpar um job antigo de inputs globais.
+- Evidência final composta: lifecycle/compatibilidade/migração84 aprovados/
+  462,74s; streaming pendente/troca de geração4 aprovados/28,55s; inputs/snapshot/
+  CSV104 casos,103 aprovados/1 skip/285,08s; nativo/HTTP28 aprovados/62,88s.
+  Sem falhas/erros; skip só plano genérico PG na variante SQLite. Ensaios
+  iniciais34/40 e o primeiro complemento de streaming são sobrepostos e
+  substituídos; não somar repetições como uma execução única ou suíte global.
+  XMLs `prm-inventory-lifecycle-confirmed.xml`,
+  `prm-inventory-lifecycle-boundaries.xml`, `prm-inventory-lifecycle-inputs.xml` e
+  `prm-inventory-lifecycle-native-report.xml` preservados localmente. Compilação/
+  diff conferidos; nenhum teste vivo. Não encerra escala/armazenamento/UX/F5.
+- Informe periódico em275397s: aproximadamente90% estimados do código, sem
+  previsão confiável. Integrações/exportações restantes, escala e UX/F5 ainda
+  pendentes. Sem mudança de main/VM/cloud ou início da automação executiva.
+- Não habilita dispatcher de geração/ADAPTERS, migração, URL ou configuração
+  automática. Schema100 preservado; preparo dos inputs continua explícito e
+  privado. Ainda faltam streaming de células grandes, geração pública completa
+  de inventário e outros quatro exportadores, ensaios gerais e aceite F5.
