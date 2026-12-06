@@ -167,6 +167,33 @@ def test_ready_files_cannot_replace_current_generation_held_acknowledgements(rea
     assert 'executor_acknowledgements' in probe().json()['blockers']
 
 
+@pytest.mark.parametrize('proof',['missing','stale','revision','RETRYING','valid'])
+def test_native_export_is_required_only_when_explicitly_deployed_without_sixth_participant(ready,monkeypatch,proof):
+    engine,root,_=ready
+    # OFF is the same five-component installation, even without exporter files.
+    assert probe().json()['ready'] is True
+    monkeypatch.setenv('RAIJIN_CONSOLE_EXPORT_NATIVE_REQUIRED','1')
+    role='console-detailed-export'
+    if proof!='missing':
+        (root/(role+'.json')).write_text(json.dumps({'component':role,
+            'revision':'c'*40 if proof=='revision' else REVISION,
+            'state':'RETRYING' if proof=='RETRYING' else 'READY',
+            'updated_at':(main.utcnow()-timedelta(seconds=90 if proof=='stale' else 0)).isoformat()}))
+    response=probe().json()
+    assert response['ready']==(proof=='valid')
+    assert (role in response['blockers'])==(proof!='valid')
+    with engine.connect() as connection:
+        assert connection.scalar(text('SELECT count(*) FROM maintenance_participants'))==5
+    assert maintenance.status(engine)['active']
+
+
+@pytest.mark.parametrize('value',['true','', '2'])
+def test_invalid_optional_exporter_requirement_never_silently_disables_readiness(ready,monkeypatch,value):
+    monkeypatch.setenv('RAIJIN_CONSOLE_EXPORT_NATIVE_REQUIRED',value)
+    result=probe().json()
+    assert result['ready'] is False and 'exporter_configuration' in result['blockers']
+
+
 def test_a_pending_database_probe_does_not_queue_more_database_work(ready):
     main.UPDATE_READINESS_DB_LOCK.acquire()
     try:

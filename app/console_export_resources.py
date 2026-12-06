@@ -197,6 +197,8 @@ def native_membership(connection, column, native):
     from app import console_export_pg_attempts as attempts
     present = attempts._present(connection)
     if not any(present):
+        if attempts.required(connection):
+            raise jobs.Unavailable('EXPORT_NATIVE_ATTEMPT_SCHEMA_UNAVAILABLE')
         return not native
     if not all(present) or not attempts.ready(connection):
         raise jobs.Unavailable('EXPORT_NATIVE_ATTEMPT_SCHEMA_UNAVAILABLE')

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, event, select, update
+from sqlalchemy import delete, event, select, text, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import main, maintenance
@@ -88,13 +88,38 @@ def test_service_default_off_and_help_do_not_load_application_engine(monkeypatch
 
 
 def test_explicit_service_once_executes_an_enrolled_job_and_does_not_leak_configuration(native,monkeypatch,capsys):
+    import json
+    from app.update_readiness import heartbeat_ready
     identity=native.enroll()
+    # The private library fixture deliberately has no production receipt.
+    # Exercise that refusal before installing an explicit deployment proof.
     monkeypatch.setenv('RAIJIN_CONSOLE_EXPORT_NATIVE_ENABLED','1')
+    path=native.store.root.parent/'console-detailed-export.json'
+    monkeypatch.setenv('RAIJIN_COMPONENT_HEARTBEAT_FILE',str(path))
+    monkeypatch.setenv('RAIJIN_BUILD_REVISION','b'*40)
     monkeypatch.setattr(runtime,'configured',lambda:native.config)
-    assert supervisor.main(['--once'],engine=native.engine)==0
+    assert supervisor.main(['--once'],engine=native.engine)==2
+    assert json.loads(path.read_text())['state']=='STOPPED'
+    assert state(native,identity)[0]['state']=='PREPARING'
+    assert 'PREFLIGHT_UNAVAILABLE' in capsys.readouterr().err
+    from app.production_migrations import PRODUCTION_SCHEMA_VERSION, MIGRATION_DESCRIPTIONS, migration_checksum
+    with native.engine.begin() as connection:
+        connection.execute(text('CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY,description TEXT NOT NULL,checksum TEXT NOT NULL)'))
+        connection.execute(text('INSERT INTO raijin_schema_revisions VALUES (:v,:d,:c)'),
+            {'v':PRODUCTION_SCHEMA_VERSION,'d':MIGRATION_DESCRIPTIONS[103],'c':migration_checksum(103,MIGRATION_DESCRIPTIONS[103])})
+    execute=supervisor.worker.execute
+    def while_ready(*args,**kwargs):
+        assert heartbeat_ready(path,'console-detailed-export','b'*40)
+        return execute(*args,**kwargs)
+    monkeypatch.setattr(supervisor.worker,'execute',while_ready)
+    try:
+        assert supervisor.main(['--once'],engine=native.engine)==0
+    finally:
+        with native.engine.begin() as connection:connection.execute(text('DROP TABLE raijin_schema_revisions'))
     captured=capsys.readouterr()
     assert 'READY' in captured.out and identity in captured.out
     assert native.config.signing_key not in captured.out+captured.err
+    assert json.loads(path.read_text())['state']=='STOPPED'
     assert output(native,state(native,identity)[0])==legacy(native.data,'source-inventory',1)
 
 

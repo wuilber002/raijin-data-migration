@@ -6,7 +6,7 @@ bounded native snapshot. The read transaction itself owns the global reader
 slot; supervisor liveness/lease expiry never proves that reader has ended.
 """
 from dataclasses import asdict, dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import argparse
 import json
 import math
@@ -15,6 +15,7 @@ import signal
 import sys
 import threading
 import time
+from uuid import uuid4
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
@@ -67,13 +68,83 @@ def _maintenance(connection):
 
 def _owner(connection, config):
     retention._core_schema(connection)
-    if not attempts.ready(connection):
+    if attempts.required(connection):
+        if not attempts.deployment_ready(connection):
+            raise jobs.Unavailable('EXPORT_NATIVE_DEPLOYMENT_SCHEMA_UNAVAILABLE')
+    elif not attempts.ready(connection):
         raise jobs.Unavailable('EXPORT_NATIVE_ATTEMPT_SCHEMA_UNAVAILABLE')
     row = resources.state(connection, locked=True)
     if (row is None or row['binding'] != config.binding or not jobs._hex(config.storage_identity)):
         raise jobs.Unavailable('EXPORT_NATIVE_BINDING_MISMATCH')
     config.store.verify_identity(config.storage_identity)
     return row
+
+
+def service_preflight(engine, config, limits):
+    """An actual deployment needs the current migration, not private setup."""
+    if engine.dialect.name != 'postgresql' or engine.dialect.driver != 'psycopg':
+        raise jobs.Unavailable('EXPORT_SNAPSHOT_POSTGRES_REQUIRED')
+    with engine.begin() as connection, retention._bounded(connection, limits.phase_seconds):
+        _maintenance(connection)
+        if not attempts.required(connection):
+            raise jobs.Unavailable('EXPORT_NATIVE_DEPLOYMENT_SCHEMA_UNAVAILABLE')
+        _owner(connection, config)
+
+
+class Heartbeat:
+    """Liveness during a long snapshot; never evidence its backend closed.
+
+    The host supplies an existing directory. No mkdir, credentials, paths,
+    CSV data or job identifiers in the public readiness document.
+    """
+    def __init__(self, stopped):
+        raw=os.getenv('RAIJIN_COMPONENT_HEARTBEAT_FILE')
+        self.path=files.Store(raw) if raw else None
+        if self.path and self.path.root.name!='console-detailed-export.json':
+            raise jobs.Unavailable('EXPORT_NATIVE_HEARTBEAT_CONFIGURATION_INVALID')
+        self.revision=os.getenv('RAIJIN_BUILD_REVISION','unknown')
+        if self.path and not jobs._hex(self.revision,40):
+            raise jobs.Unavailable('EXPORT_NATIVE_HEARTBEAT_CONFIGURATION_INVALID')
+        self.state='STARTING'
+        self.lock=threading.Lock()
+        self.stopped=stopped
+        self.done=threading.Event()
+        self.failed=False
+        self.thread=None
+
+    def write(self, state=None):
+        with self.lock:
+            if state is not None:self.state=state
+            if self.path is None:return
+            body=json.dumps({'component':snapshots.COMPONENT,'state':self.state,
+                'revision':self.revision,'updated_at':datetime.now(timezone.utc).isoformat()}).encode()
+            temporary='.console-detailed-export.'+uuid4().hex+'.tmp'
+            with self.path._parent() as parent:
+                child=os.open(temporary,files.CREATE_FLAGS,0o600,dir_fd=parent)
+                try:
+                    with os.fdopen(child,'wb') as stream:
+                        stream.write(body);stream.flush();os.fsync(stream.fileno())
+                    os.replace(temporary,self.path.root.name,src_dir_fd=parent,dst_dir_fd=parent)
+                finally:
+                    try:os.unlink(temporary,dir_fd=parent)
+                    except FileNotFoundError:pass
+
+    def start(self):
+        self.write()
+        if self.path is None:return
+        def pulse():
+            while not self.done.wait(5):
+                try:self.write()
+                except (OSError,files.Unavailable):
+                    self.failed=True;self.stopped.set();return
+        self.thread=threading.Thread(target=pulse,name='native-export-heartbeat',daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.done.set()
+        if self.thread:self.thread.join(timeout=6)
+        try:self.write('STOPPED')
+        except (OSError,files.Unavailable):pass
 
 
 def _serve(connection, identity, *, code=None, later=False):
@@ -278,19 +349,33 @@ def main(argv=None, *, engine=None, stop_event=None):
             previous[name]=signal.getsignal(name)
             signal.signal(name,lambda *_args:stopped.set())
     last=None
+    heartbeat=None
     try:
+        heartbeat=Heartbeat(stopped)
+        heartbeat.start()
+        validated=False
         while not stopped.is_set():
+            if not validated:
+                service_preflight(engine,config,limits)
+                heartbeat.write('READY')
+                validated=True
             result=run_once(engine,config,limits=limits,stop=stopped.is_set)
+            if result.state=='UNAVAILABLE':
+                heartbeat.write('RETRYING');validated=False
             # Bounded metadata only; no SQL/provider/path/CSV/credential text.
             document=asdict(result)
             if document!=last:
                 print(json.dumps(document,sort_keys=True),flush=True)
                 last=document
             if options.once:
-                return 2 if result.state=='UNAVAILABLE' else 0
+                return 2 if result.state=='UNAVAILABLE' or heartbeat.failed else 0
             stopped.wait(idle if result.state in {'IDLE','HELD','DISABLED','UNAVAILABLE','WAITING'} else poll)
-        return 0
+        return 2 if heartbeat.failed else 0
+    except (OSError,SQLAlchemyError,jobs.Unavailable,snapshots.Unavailable,files.Unavailable):
+        print(json.dumps({'state':'UNAVAILABLE','code':'EXPORT_NATIVE_SERVICE_PREFLIGHT_UNAVAILABLE'}),file=sys.stderr)
+        return 2
     finally:
+        if heartbeat:heartbeat.close()
         for name,handler in previous.items():
             signal.signal(name,handler)
 

@@ -63,7 +63,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, mapped_col
 
 from app.cloud_backends import backend_for
 from app.console_assets import version_console_assets
-from app.update_readiness import COMPONENTS as UPDATE_COMPONENTS, heartbeat_ready as update_heartbeat_ready
+from app.update_readiness import COMPONENTS as UPDATE_COMPONENTS, heartbeat_ready as update_heartbeat_ready, heartbeat_components as update_heartbeat_components
 from app.closure_report import build_artifacts, canonical_json, safe_filename, sha256
 from app.duration_format import format_duration
 from app.throughput import capped_mbps, planning_mbps, minimum_transfer_seconds
@@ -6822,7 +6822,12 @@ def console_update_readiness(request_id: str, revision: str | None = None) -> di
     finally:
         UPDATE_READINESS_DB_LOCK.release()
     root = Path(os.getenv('RAIJIN_COMPONENT_HEARTBEAT_DIR', '/run/platform-status'))
-    for component in UPDATE_COMPONENTS:
+    try:
+        heartbeat_components=update_heartbeat_components(os.getenv('RAIJIN_CONSOLE_EXPORT_NATIVE_REQUIRED','0'))
+    except ValueError:
+        blockers.append('exporter_configuration')
+        heartbeat_components=UPDATE_COMPONENTS
+    for component in heartbeat_components:
         if not update_heartbeat_ready(root / (component + '.json'), component, actual_expected):
             blockers.append(component)
     # Recheck the atomic host result after the probes, not a previous update.

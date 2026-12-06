@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 102
+PRODUCTION_SCHEMA_VERSION = 103
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -113,6 +113,7 @@ MIGRATION_DESCRIPTIONS = {
     100: "Prepare bounded per-wave source report publication and replay small planning metadata without reading inventories or enrolling readers",
     101: "Converge canonical main22 and known private projection history with bounded queue and paged restore monitor publication, preserving receipts and reader flags",
     102: "Replay bounded task and event navigation receipts for lifecycle-ordered five-wave monitoring without domain scans or reader promotion",
+    103: "Install inactive native detailed CSV attempt journals and mandatory deployment receipt without enrollment, resource changes or reader promotion",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -216,6 +217,12 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"Database revision {revision} is newer than supported revision {PRODUCTION_SCHEMA_VERSION}"
             )
         validate_existing_revision_history(connection)
+        from app import console_export_pg_attempts
+        from app.console_export_jobs import Unavailable as ExportUnavailable
+        try:
+            console_export_pg_attempts.preflight(connection, mandatory=revision>=103)
+        except ExportUnavailable:
+            raise ProductionMigrationError('Native detailed export schema is absent or incompatible; no repair was attempted') from None
         ensure_restore_monitor_column(connection, add=False)
         # Older migration steps import the current control-table model. Add
         # this one small nullable field before they select that model; no
@@ -1347,6 +1354,15 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (102, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[102], 'checksum': migration_checksum(102,MIGRATION_DESCRIPTIONS[102])})
             revision=102
+        if revision < 103:
+            try:
+                console_export_pg_attempts.install(connection)
+            except ExportUnavailable:
+                raise ProductionMigrationError('Native detailed export schema is incompatible; no enrollment was attempted') from None
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (103, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[103], 'checksum': migration_checksum(103,MIGRATION_DESCRIPTIONS[103])})
+            revision=103
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

@@ -20,6 +20,8 @@ runtime_component="${RAIJIN_RUNTIME_COMPONENT:-full}"
 # enrollment. Default deployments add no mounts/envs or initialization work.
 console_export_web=()
 console_export_controller=()
+console_export_native=()
+console_export_native_enabled=0
 if [[ "$runtime_component" == full || "$runtime_component" == web || "$runtime_component" == controller ]]; then
   source "$install_root/scripts/console-export-mounts.sh"
   raijin_console_export_mounts
@@ -237,6 +239,24 @@ fi
         "${worker_runtime[@]}" \
         "$image" "${worker_command[@]}"
     done
+    if [[ "$runtime_component" == full && "$console_export_native_enabled" == 1 ]]; then
+      # Optional, separate read-only-data exporter. No cloud credential/config
+      # mount, host port or Root consolidator duty. Same immutable release image.
+      podman run -d --name raijin-console-detailed-export --replace --restart unless-stopped \
+        --stop-timeout 120 --cpus 1 --memory 512m --pids-limit 128 \
+        --network "$network" \
+        -e DATABASE_URL=postgresql+psycopg://migration@postgres:5432/migration \
+        -e POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password \
+        -e RAIJIN_COMPONENT_HEARTBEAT_FILE=/run/platform-status/console-detailed-export.json \
+        -v "$secret_root/postgres_password:/run/secrets/postgres_password:ro,z" \
+        -v "$runtime_root:/run/platform-status:rw,z" \
+        "${console_export_native[@]}" \
+        "$image" python3 -m app.console_export_pg_supervisor
+      # Remove AFTER replacement: an old process cannot rewrite a fresh READY
+      # file between its removal and the replacement. New process pulses in 5s.
+      rm -f "$runtime_root/console-detailed-export.json"
+      worker_roles+=(console-detailed-export)
+    fi
     for worker_role in "${worker_roles[@]}"; do
       # The controller's first reconciliation may inspect a large durable
       # backlog. Keep the readiness requirement, but do not tear down the

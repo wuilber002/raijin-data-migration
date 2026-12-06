@@ -51,16 +51,28 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    já implementados; concluir todos os formatos do escopo. Primeiro fluxo
    operacional completo serve de base comum, não de substituto dos demais.
    Supervisor e CLI privada já conectam os cinco provedores, recuperação e
-   retenção aos journals compartilhados, fora do Root. Ainda faltam migração,
-   launcher/mounts/limites físicos/readiness, admissão/URLs/UX públicas e aceite
-   completo. Configuração OFF por padrão; nenhum job/serviço habilitado na VM.
+   retenção aos journals compartilhados, fora do Root. Migração103 inativa,
+   preflight do recibo, launcher/mounts opcionais, limites físicos e readiness
+   estão implementados e validados localmente.
+   Ainda faltam admissão/URLs/UX públicas, mounts/cgroups reais e aceite completo.
+   Configuração OFF por padrão; nenhum job/serviço habilitado na VM.
    Validação desta integração: 51 casos distintos aprovados, sem skips,
    incluindo PostgreSQL real e regressão do Root/retenção/downloads. Artefatos
    `prm-native-supervisor-{final,ready-guards,phase-budget,neighbor-regression}.xml`
    em `.worktrees/test-env/`. O profiling com prazo estendido foi somente
    diagnóstico; a aceitação usou o limite original de 2s por fase. Antes da
-   admissão pública, a migração/preflight também deve impedir fallback do Root
-   quando o journal nativo obrigatório estiver ausente ou incompatível.
+   admissão pública, migração/preflight agora impedem fallback do Root quando o
+   journal nativo obrigatório estiver ausente ou incompatível, mesmo perdendo
+   ambas as tabelas. O startup FULL adiciona o serviço somente com opt-in de
+   host validado; a prontidão passa a exigi-lo sem alterar os cinco participantes
+   obrigatórios da manutenção. Detalhes no runbook, seção de implantação v103.
+   Fechamento da implantação local:167 casos distintos aprovados/0 skips, em
+   SQLite/PostgreSQL real e launcher simulado. XMLs locais
+   `prm-native-{schema103-service,supervisor-deployment,upgrade-readiness,launcher-guards}-final.xml`
+   em `.worktrees/test-env/`. Uma sobreposição entre as suítes foi descontada;
+   não somar esse número aos51 anteriores. Corrigidos teste de espaço livre
+   volátil e equivalência INTEGER64 do SQLite, mantendo recusa de int4 no PG.
+   Não é prova de mounts/cgroups, escala representativa ou aceite na VM.
 3. **Auditoria dos leitores — PENDENTE.** Conferir matriz de rotas e usos reais
    da interface; comprovar leituras limitadas, estados ausente/antigo, ações,
    permissões e isolamento. Nenhuma consulta pesada como fallback silencioso.

@@ -229,6 +229,7 @@ units=(
   raijin-mode-request.timer raijin-mode-request.service
 )
 containers=(
+  raijin-console-detailed-export
   raijin-app raijin-postgres raijin-raikou-shin raijin-raikou-sei
   raijin-raikou-ko raijin-raikou-kai raijin-transfer-worker
 )

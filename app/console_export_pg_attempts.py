@@ -20,6 +20,7 @@ from app import console_export_pg_point as point, console_export_pg_snapshot as 
 from app.console_export_store import Part
 
 VERSION = 1
+SCHEMA_REVISION = 103
 META_BYTES = 8192
 STATES = {'QUEUED', 'OPENING', 'READING', 'EOF', 'RETIRING', 'DONE', 'STOPPED'}
 STAGES = {'PARTS', 'DIRECTORY_VALIDATE', 'DIRECTORY_REMOVE', 'RESET'}
@@ -53,13 +54,19 @@ def ready(connection):
         if set(inspector.get_pk_constraint(table.name)['constrained_columns']) != {column.name for column in table.primary_key}:
             return False
         for column in columns:
+            if column['nullable'] != table.c[column['name']].nullable:
+                return False
             expected = table.c[column['name']].type
             actual = column['type']
             if isinstance(expected, String):
                 if not isinstance(actual, String) or actual.length != expected.length:
                     return False
             elif isinstance(expected, BigInteger):
-                if not isinstance(actual, BigInteger):
+                # SQLite INTEGER is a signed 64-bit storage class too. The
+                # ORM's canonical SQLite test compiler uses that spelling;
+                # PostgreSQL must still have a real BIGINT, never int4.
+                sqlite_integer=connection.dialect.name=='sqlite' and isinstance(actual,Integer)
+                if not isinstance(actual, BigInteger) and not sqlite_integer:
                     return False
             elif not isinstance(actual, Integer) or isinstance(actual, BigInteger):
                 return False
@@ -67,8 +74,42 @@ def ready(connection):
     return type(value) is int and value == VERSION
 
 
+def required(connection):
+    """A durable migration receipt survives loss of BOTH native tables."""
+    if not connection.dialect.has_table(connection, 'raijin_schema_revisions'):
+        return False  # Historical/private adapters without native deployment.
+    revision=connection.scalar(text('SELECT max(version) FROM raijin_schema_revisions'))
+    if revision is not None and not jobs._int(revision):
+        raise jobs.Unavailable('EXPORT_NATIVE_DEPLOYMENT_SCHEMA_UNAVAILABLE')
+    return type(revision) is int and revision >= SCHEMA_REVISION
+
+
+def preflight(connection, *, mandatory=False):
+    present=_present(connection)
+    if not any(present) and not mandatory:
+        return False
+    if not all(present) or not ready(connection):
+        raise jobs.Unavailable('EXPORT_NATIVE_ATTEMPT_SCHEMA_UNAVAILABLE')
+    return True
+
+
+def deployment_ready(connection):
+    """Exact current release + native receipt, metadata only; never repair."""
+    from app.production_migrations import PRODUCTION_SCHEMA_VERSION, MIGRATION_DESCRIPTIONS, migration_checksum
+    if not connection.dialect.has_table(connection, 'raijin_schema_revisions'):
+        return False
+    revision=connection.scalar(text('SELECT max(version) FROM raijin_schema_revisions'))
+    if type(revision) is not int or revision != PRODUCTION_SCHEMA_VERSION or revision < SCHEMA_REVISION:
+        return False
+    receipt=connection.execute(text('SELECT substr(description,1,8193),substr(checksum,1,65) '
+        'FROM raijin_schema_revisions WHERE version=:v'),{'v':SCHEMA_REVISION}).first()
+    expected=MIGRATION_DESCRIPTIONS[SCHEMA_REVISION]
+    return bool(receipt and tuple(receipt)==(expected,migration_checksum(SCHEMA_REVISION,expected))
+        and preflight(connection,mandatory=True))
+
+
 def install(connection):
-    """Explicit private setup only; never repair/adopt a partial or future family."""
+    """Inactive migration/private setup; never repair a partial/future family."""
     if any(_present(connection)):
         if not ready(connection):
             raise jobs.Unavailable('EXPORT_NATIVE_ATTEMPT_SCHEMA_UNAVAILABLE')
@@ -79,6 +120,8 @@ def install(connection):
 
 def optional(connection, identity):
     if not any(_present(connection)):
+        if required(connection):
+            raise jobs.Unavailable('EXPORT_NATIVE_ATTEMPT_SCHEMA_UNAVAILABLE')
         return None
     if not ready(connection):
         raise jobs.Unavailable('EXPORT_NATIVE_ATTEMPT_SCHEMA_UNAVAILABLE')

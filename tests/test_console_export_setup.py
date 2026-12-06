@@ -29,7 +29,10 @@ def test_explicit_initialization_is_private_idempotent_and_checks_are_read_only(
     value = json.loads(key_bytes)
     assert value['protocol'] == 2 and len(value['key']) == 64
     assert stat.S_IMODE(info.st_mode) == 0o400 and stat.S_IMODE(root.stat().st_mode) == 0o700
-    assert setup.initialize(root, key) == setup.check(root, key)
+    initialized, checked = setup.initialize(root, key), setup.check(root, key)
+    # Free space is a live probe shared with other local work, not identity.
+    assert initialized.pop('available_bytes') > 0 and checked.pop('available_bytes') > 0
+    assert initialized == checked
     assert key.read_bytes() == key_bytes and key.stat().st_ino == info.st_ino
     assert first['binding'] == runtime.read_config(root, key).binding
     assert not first['database_touched'] and value['key'] not in json.dumps(first)
@@ -204,10 +207,12 @@ def test_overlapping_paths_are_rejected_without_io(tmp_path):
     assert not root.exists()
 
 
-@pytest.mark.parametrize('defect', [None, 'symlink', 'public-key', 'public-store', 'foreign-key', 'nonempty-marker', 'missing-store'])
+@pytest.mark.parametrize('defect', [None, 'symlink', 'public-key', 'public-store', 'foreign-key', 'nonempty-marker', 'missing-store',
+    'native-public','native-nonempty','native-symlink','native-owner'])
 def test_host_mount_metadata_validation_is_closed_and_read_only(monkeypatch, defect):
     body = Path('scripts/console-export-mounts.sh').read_text().split("<<'PY' || return 2\n",1)[1].split('\nPY\n',1)[0]
-    paths = ['/etc/raijin-data-migration/console-export-storage.enabled', '/var/lib/raijin-data-migration/console-exports', '/etc/raijin-data-migration/console-exports/signing.json']
+    paths = ['/etc/raijin-data-migration/console-export-storage.enabled', '/var/lib/raijin-data-migration/console-exports',
+        '/etc/raijin-data-migration/console-exports/signing.json','/etc/raijin-data-migration/console-export-native.enabled']
     def information(path):
         name = str(path)
         mode, size = (stat.S_IFDIR|0o755, 0)
@@ -219,9 +224,13 @@ def test_host_mount_metadata_validation_is_closed_and_read_only(monkeypatch, def
             mode = stat.S_IFDIR|(0o755 if defect == 'public-store' else 0o700)
         elif name == paths[2]:
             mode, size = stat.S_IFREG|(0o644 if defect == 'public-key' else 0o400), 180
+        elif name == paths[3]:
+            mode, size = stat.S_IFREG|(0o644 if defect == 'native-public' else 0o600), 1 if defect=='native-nonempty' else 0
+            if defect=='native-symlink':mode=stat.S_IFLNK|0o777
         elif name == '/etc/raijin-data-migration/console-exports' and defect == 'symlink':
             mode = stat.S_IFLNK|0o777
-        return SimpleNamespace(st_mode=mode, st_size=size, st_uid=999 if defect == 'foreign-key' and name == paths[2] else 0)
+        foreign=(defect=='foreign-key' and name==paths[2]) or (defect=='native-owner' and name==paths[3])
+        return SimpleNamespace(st_mode=mode, st_size=size, st_uid=999 if foreign else 0)
     monkeypatch.setattr(Path, 'lstat', information)
     monkeypatch.setattr(sys, 'argv', ['-', *paths])
     if defect:
@@ -236,6 +245,7 @@ def test_default_launcher_no_export_mounts_or_init_and_only_controller_gets_writ
     script = Path('scripts/console-export-mounts.sh').read_text()
     marker = tmp_path/'enabled'
     script = script.replace('/etc/raijin-data-migration/console-export-storage.enabled', str(marker))
+    script = script.replace('/etc/raijin-data-migration/console-export-native.enabled', str(tmp_path/'native'))
     result = subprocess.run(['bash', '-eu', '-c', script+'\npodman() { exit 88; }; python3() { exit 89; }; raijin_console_export_mounts; '
         '[[ ${#console_export_web[@]} == 0 && ${#console_export_controller[@]} == 0 ]]'], text=True, capture_output=True)
     assert result.returncode == 0, result.stderr

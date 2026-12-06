@@ -23,10 +23,13 @@ aplicação. A invocação explícita de desenvolvimento é:
 RAIJIN_CONSOLE_EXPORT_NATIVE_ENABLED=1 python3 -m app.console_export_pg_supervisor --once
 ```
 
-Esse comando pressupõe **ambiente isolado**, schema/guards existentes, store e
-chave provisionados, quotas configuradas e job nativo previamente cadastrado.
-Não é instrução de implantação na VM: migração, launcher/mounts/limites físicos,
-readiness, admissão pública e UX dos cinco CSVs ainda precisam ser fechados.
+Esse comando pressupõe **ambiente isolado**, schema atual formalmente migrado
+(incluindo recibo103), guards existentes, store/chave provisionados, quotas
+vinculadas e job nativo previamente cadastrado. Preflight não aceita apenas
+tabelas de uma fixture privada sem recibo. Não é instrução de implantação na
+VM: migração e launcher/mounts/limites/readiness opcionais estão implementados
+localmente; admissão/URLs/UX públicas, mounts reais, escala e aceite continuam
+pendentes. Ver a seção de [implantação v103](#serviço-independente-dos-cinco-csvs-e-implantação-inativa-v103).
 Sem `--once`, o serviço usa espera interrompível e SIGINT/SIGTERM. O JSON de
 saída é estado/código/ID do job; exit 0 não afirma que um job aguardando terminou.
 
@@ -10006,6 +10009,58 @@ Não são baseline representativa, aprovação na VM ou encerramento do plano.
 Essa integração também incorpora os patches de interface autorizados na main
 (tooltips, feedback, descarte de rascunhos e animação) sem perder o modal de
 exportações da feature. Nenhuma mudança PRM foi promovida à main. Permanecem
-pendentes supervisor/launcher/configuração/CLI/admissão dos cinco CSVs nativos,
+pendentes admissão/URLs/UX públicas dos cinco CSVs nativos,
 medições representativas, auditoria final dos demais leitores e F2/F5/aceite
 operacional. Não inicia a automação executiva, cron, PAR ou operações cloud.
+
+### Serviço independente dos cinco CSVs e implantação inativa v103
+
+A migração v103 instala os dois journals nativos vazios e seu recibo. Não
+inscreve jobs, inicializa storage, muda quotas/capture ou promove leitores.
+Família parcial/futura/incompatível impede a migração antes de reparos. Depois
+de103, mesmo a perda das DUAS tabelas impede fallback para o Root: o recibo
+continua tornando a família obrigatória. O serviço exige a revisão corrente
+exata e o recibo103 íntegro, além do binding/storage e controles existentes.
+Uma fixture privada sem recibo pode testar a biblioteca, mas não iniciar o
+serviço de implantação. Import/`--help`/OFF não inicializam banco ou arquivos.
+
+O launcher de produção mantém tudo OFF por padrão. O marcador root-owned,
+privado e vazio `/etc/raijin-data-migration/console-export-native.enabled` é
+um opt-in ADICIONAL ao `console-export-storage.enabled` e ao storage/chave já
+inicializados pelo procedimento explícito. Não há criação automática desses
+marcadores, diretórios ou chave. Opt-in nativo sem storage válido é recusado.
+Não executar esse procedimento na VM antes da autorização/janela operacional.
+
+Somente o startup FULL inicia `raijin-console-detailed-export`, com a mesma
+imagem SHA dos demais componentes, sem portas ou mounts AWS/OCI: DB secret,
+storage de exportação, chave de assinatura e diretório de heartbeat. Limites
+do processo:1 CPU,512MiB,128 pids; a configuração Python conserva16MiB/s de
+pacing,128 linhas por batch, snapshot de até6h, statement2s/lock250ms/idle30s,
+fase de controle2s. CPU/memória do container NÃO limitam o backend do banco;
+planos, carga/interferência e dimensionamento continuam pendentes de F4.
+Esses defaults não autorizam diminuir validações para passar benchmarks.
+
+Heartbeat privado/atômico a cada5s mantém prontidão durante snapshots longos,
+sem certificar progresso nem encerramento. STARTING/RETRYING/STOPPED não são
+READY. Revisão completa é obrigatória. Falha de escrita sinaliza interrupção
+ao snapshot. A API exige esse heartbeat adicional somente quando o launcher
+publica `RAIJIN_CONSOLE_EXPORT_NATIVE_REQUIRED=1`; flag malformada bloqueia.
+Os cinco participantes obrigatórios de manutenção continuam os mesmos; o
+snapshot nativo participa pela operação durável, não por um sexto participante
+incondicional. Nunca libera manutenção automaticamente.
+
+Parada, bootstrap com falha/substituição, reinstalação e restore PostgreSQL
+incluem o container opcional mesmo se o marcador for removido. Bootstrap
+reconcilia presença do processo e requisito da API, evitando reaproveitar uma
+instalação que ainda tenha o antigo opt-in. WEB-only não reinicia o exportador.
+Testes de launcher usam shell fakes: não comprovam mounts/cgroups em uma VM.
+Admissão pública, compatibilidade das URLs/UX, mounts reais e escala ainda
+precisam fechar antes do gate operacional; não há feature→main ou deploy.
+
+Validação local deste fechamento:167 casos distintos,0 falhas/erros/skips nas
+quatro suítes finais `prm-native-{schema103-service,supervisor-deployment,
+upgrade-readiness,launcher-guards}-final.xml` em `.worktrees/test-env/`.
+Inclui upgrade real main22/linhagem privada, recibos sem alteração, famílias
+ausentes/futuras, recusa de int4 no PostgreSQL e serviço gerando CSV com
+heartbeat READY durante a execução/STOPPED ao encerrar. Suítes sobrepostas
+foram descontadas. Quatro avisos FastAPI preexistentes, sem relação com o patch.

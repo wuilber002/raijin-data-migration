@@ -34,6 +34,7 @@ cleanup_failed_bootstrap() {
   echo "RAIJIN bootstrap failed; stopping partially started containers" >&2
   if command -v podman >/dev/null 2>&1; then
     local containers=(
+      raijin-console-detailed-export
       raijin-governance-worker
       raijin-raikou-shin
       raijin-raikou-sei
@@ -116,14 +117,28 @@ source "$install_root/scripts/web-auth.sh"
 source "$install_root/scripts/console-auth-lifecycle.sh"
 raijin_load_web_auth
 runtime_complete=true
-for container in raijin-postgres raijin-app raijin-raikou-shin raijin-raikou-sei raijin-raikou-ko raijin-raikou-kai raijin-transfer-worker; do
+runtime_images=(raijin-app raijin-raikou-shin raijin-raikou-sei raijin-raikou-ko raijin-raikou-kai raijin-transfer-worker)
+native_export_expected=0
+if [[ -e /etc/raijin-data-migration/console-export-native.enabled || -L /etc/raijin-data-migration/console-export-native.enabled ]]; then
+  native_export_expected=1
+  runtime_images+=(raijin-console-detailed-export)
+fi
+for container in raijin-postgres "${runtime_images[@]}"; do
   if [[ "$(podman inspect --format '{{.State.Running}}' "$container" 2>/dev/null || true)" != true ]]; then
     runtime_complete=false
     break
   fi
 done
 if [[ "$runtime_complete" == true ]]; then
-  for container in raijin-app raijin-raikou-shin raijin-raikou-sei raijin-raikou-ko raijin-raikou-kai raijin-transfer-worker; do
+  native_web_requirement="$(podman inspect --format '{{range .Config.Env}}{{println .}}{{end}}' raijin-app 2>/dev/null | sed -n 's/^RAIJIN_CONSOLE_EXPORT_NATIVE_REQUIRED=//p')" || native_web_requirement=invalid
+  if [[ "$native_export_expected" == 1 && "$native_web_requirement" != 1 ]] || \
+     [[ "$native_export_expected" == 0 && -n "$native_web_requirement" && "$native_web_requirement" != 0 ]] || \
+     [[ "$native_export_expected" == 0 && "$(podman inspect --format '{{.State.Running}}' raijin-console-detailed-export 2>/dev/null || true)" == true ]]; then
+    runtime_complete=false
+  fi
+fi
+if [[ "$runtime_complete" == true ]]; then
+  for container in "${runtime_images[@]}"; do
     if [[ "$(podman inspect --format '{{.ImageName}}' "$container" 2>/dev/null || true)" != "$release_image" ]]; then
       runtime_complete=false
       break
@@ -194,7 +209,7 @@ if [[ "$postgres_secret_source" == local ]]; then
   install -o root -g root -m 0600 /dev/null "$temporary_local_secrets_marker"
 fi
 podman network exists raijin-data-migration 2>/dev/null || podman network create raijin-data-migration
-podman rm -f raijin-app raijin-postgres raijin-governance-worker raijin-raikou-shin raijin-raikou-sei raijin-raikou-ko raijin-raikou-kai raijin-transfer-worker 2>/dev/null || true
+podman rm -f raijin-console-detailed-export raijin-app raijin-postgres raijin-governance-worker raijin-raikou-shin raijin-raikou-sei raijin-raikou-ko raijin-raikou-kai raijin-transfer-worker 2>/dev/null || true
 
 podman run -d --name raijin-postgres --replace --restart unless-stopped \
   --shm-size=512m \

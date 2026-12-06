@@ -4,12 +4,22 @@
 raijin_console_export_mounts() {
   console_export_web=()
   console_export_controller=()
+  console_export_native=()
+  console_export_native_enabled=0
   local marker=/etc/raijin-data-migration/console-export-storage.enabled
+  local native_marker=/etc/raijin-data-migration/console-export-native.enabled
   local store=/var/lib/raijin-data-migration/console-exports
   local key=/etc/raijin-data-migration/console-exports/signing.json
-  [[ -e "$marker" || -L "$marker" ]] || return 0
+  [[ ! -e "$native_marker" && ! -L "$native_marker" ]] || console_export_native_enabled=1
+  if [[ ! -e "$marker" && ! -L "$marker" ]]; then
+    [[ "$console_export_native_enabled" == 0 ]] && return 0
+    echo 'Native exports require an initialized, explicitly enabled export store.' >&2
+    return 2
+  fi
+  local paths=("$marker" "$store" "$key")
+  [[ "$console_export_native_enabled" == 0 ]] || paths+=("$native_marker")
   # Explicit root-owned empty marker, not arbitrary shell/environment input.
-  python3 - "$marker" "$store" "$key" <<'PY' || return 2
+  python3 - "${paths[@]}" <<'PY' || return 2
 import os
 import pathlib
 import stat
@@ -27,7 +37,7 @@ try:
             if not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o077:
                 raise ValueError()
         elif (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077
-                or index == 0 and info.st_size != 0
+                or index in (0, 3) and info.st_size != 0
                 or index == 2 and not 0 < info.st_size <= 512):
             raise ValueError()
 except (OSError, ValueError):
@@ -48,4 +58,8 @@ PY
   )
   console_export_web=( "${shared[@]}" --mount "type=bind,src=$store,dst=/var/lib/raijin-console-exports,ro=true,relabel=shared" )
   console_export_controller=( "${shared[@]}" --mount "type=bind,src=$store,dst=/var/lib/raijin-console-exports,relabel=shared" )
+  if [[ "$console_export_native_enabled" == 1 ]]; then
+    console_export_web+=( -e RAIJIN_CONSOLE_EXPORT_NATIVE_REQUIRED=1 )
+    console_export_native=( "${console_export_controller[@]}" -e RAIJIN_CONSOLE_EXPORT_NATIVE_ENABLED=1 )
+  fi
 }
