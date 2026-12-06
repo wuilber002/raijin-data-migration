@@ -429,6 +429,20 @@ def _release(connection, config, control, allocation, row, budget):
             if connection.execute(select(table.c.input_id).where(table.c.input_id == identity).limit(1)).first():
                 raise jobs.Unavailable('EXPORT_RETIREMENT_NOT_EMPTY')
     _optional_inventory_empty(connection,identity,budget)
+    _credit_retirement(connection, control, allocation, identity)
+
+
+def _credit_retirement(connection, control, allocation, identity):
+    """Shared SQL tail AFTER a caller proves file/input/reader absence.
+
+    Private to the two retirement protocols, never an accounting API. Both
+    callers hold resources then job locks and keep their protocol-specific
+    final proof/receipt in the SAME transaction as this tail.
+    """
+    ticket = _ticket(connection, identity)
+    if (allocation['state'] != 'RETIRING' or ticket is None or ticket['stage'] != 'FINALIZE'
+            or ticket['transaction_id'] == jobs._transaction(connection)):
+        raise jobs.Unavailable('EXPORT_RETIREMENT_NOT_FENCED')
     account = resources._owner(connection, allocation['tenant_id'], allocation['owner_id'])
     for value in (control, account):
         if (value['reserved_jobs'] < 1 or value['output_bytes'] < allocation['output_bytes']

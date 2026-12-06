@@ -9838,3 +9838,55 @@ Continuam pendentes integração terminal de retenção/crédito de quota, super
 e seleção automática de jobs, launcher/configuração/migração/admissão/URLs/UX,
 medição representativa e gates operacionais. Schema100 e capabilities públicas
 continuam inalterados. Somente feature; sem main/VM/cloud/cron/PAR.
+
+### Retenção terminal privada dos artefatos PostgreSQL
+
+`console_export_pg_retention.retire` executa uma única fase confirmada pelo
+chamador. READY não é apagado por perda de heartbeat ou interrupção do processo:
+somente cancelamento, falha, expiração ou remoção explícita já admitida pelo
+lifecycle tornam o job elegível. Admissões desabilitadas não impedem retirar
+dados terminais. Não há varredura do volume nem instalação/reparo de schema.
+
+A reserva continua integralmente cobrada até a comprovação final. O ticket
+compartilhado e o journal nativo conservam intenções entre transações: no máximo
+uma parte de1MiB por chamada, validação do diretório vazio, intenção de remoção,
+remoção e confirmação de ausência. O estado STOPPED e a etapa FINALIZE precedem
+o crédito numa transação posterior. O tail SQL de contabilidade é compartilhado
+com a retenção Root, mas o Root continua recusando pontos/journals nativos.
+
+Antes da limpeza, validam-se proprietário/reserva/binding/identidade do volume,
+protocolos, estrutura conhecida das tabelas e ausência de insumos conflitantes
+Root/COW/spool. Não se selecionam Text/Binary desses insumos nem se adotam seus
+registros como nativos. Protocolo futuro, schema parcial/customizado, hash de
+parte divergente ou arquivo desconhecido conservam os dados/cotas necessários
+à investigação. O comprovante DONE e o tombstone da tentativa são preservados;
+repetir a chamada final não devolve quota outra vez.
+
+A limpeza exige a guarda transacional do snapshot antigo, além de ausência de
+pins e lock real de download. TTL não comprova morte de leitor. Queda depois de
+unlink/rmdir, mas antes do commit, repete a intenção conhecida sem apagar dados
+de outro job. Nenhum cursor nativo é retomado contra outro snapshot.
+
+Cada fase tem deadline lógico próprio de2s, configurável privadamente entre
+10ms e10s. Reflexão/SQL dividem o mesmo prazo decrescente, com timeout de statement
+até2s e lock até250ms, e a confirmação final também verifica o prazo. Rollback
+dos savepoints aninhados continua possível após esgotamento. O prazo não é
+preempção física de filesystem/I/O: se o passo físico termina tarde, sua intenção
+permanece para replay. Limites físicos e o processo independente continuam no
+escopo do launcher/supervisor, ainda pendente.
+
+Esta primitiva ainda não é seleção automática, CLI pública ou executor de
+manutenção. A integração operacional do supervisor deve admitir cada fase no
+protocolo de manutenção e recuperar sua própria operação em caso de queda.
+Capabilities públicas, schema100 da feature e flags permanecem inalterados.
+O caminho de upgrade da nova main22 também precisa ser compatibilizado antes
+de qualquer promoção: sua revisão22 não pode ser confundida com a revisão
+experimental22 desta branch, nem ter descrições/checksums relabelados.
+
+Confirmação local:107 aprovados/387,25s em retenção/journal/executor, sem
+erros/skips, e18 aprovados/113,37s na regressão selecionada dos finalizadores
+Root de relatório/inventário (62 casos fora da seleção). Quatro avisos FastAPI
+preexistentes por suíte. XMLs `.worktrees/test-env/prm-pg-retention-confirmed.xml`
+e `prm-pg-retention-root-regression.xml`. Rodadas intermediárias29/39 são
+sobrepostas; não somar como casos novos. Não comprovam escala física, ativação
+pública, aceite de produção ou conclusão do plano integral.

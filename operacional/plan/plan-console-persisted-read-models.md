@@ -7851,3 +7851,43 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
 - Relato periódico emitido ao acumulado280840s: aproximadamente90% técnico,
   estimativo, sem ETA confiável; próximo marco de90min em286240s. O trabalho
   permanece ativo e o aceite integral não foi alegado.
+
+### Continuação F4 — retenção terminal nativa e base canônica main22
+
+- Implementada a primitiva privada de retenção PostgreSQL: cancels/falhas/TTL
+  cercam o job e reutilizam o journal para provar encerramento do snapshot e
+  retirar uma parte por transação. Diretório validado/intenção confirmada/remoção
+  precedem STOPPED/FINALIZE; crédito global e do proprietário só ocorre depois,
+  no tail SQL compartilhado com o finalizador Root. Não há crédito por timeout,
+  importação de dados conflitantes ou nova tentativa implícita.
+- READY sem pedido/expiração continua preservado. Pin expirado e flock de leitor
+  vivo impedem a retirada; arquivo desconhecido/corrupção/identidade divergente
+  e schema futuro/parcial conservam quota. Repetição e rollback após exclusão
+  física são idempotentes, mantendo comprovantes. O Root continua sem autoridade
+  para limpar/creditar os jobs nativos. Não houve nova migração/capability/URL.
+- A fase divide um deadline lógico próprio de2s entre todas as consultas e a
+  confirmação após filesystem. Rollbacks de savepoints não ficam sujeitos ao
+  orçamento já esgotado. Não é limite físico de I/O: exclusão física tardia,
+  sem commit, será reavaliada pela intenção conhecida. Supervisor/admissão no
+  protocolo de manutenção, seleção automática, launcher/cgroups/configuração,
+  migração/CLI/admissão/URLs dos cinco CSVs, escala e gates F5 seguem pendentes.
+- Rodadas intermediárias locais29/39 aprovadas são sobrepostas e anteriores ao
+  fechamento do deadline. Regressão selecionada dos finalizadores Root de
+  relatório/inventário:18 aprovados/113,37s, sem skips/erros,62 casos fora dessa
+  seleção; XML `.worktrees/test-env/prm-pg-retention-root-regression.xml`.
+  Confirmação conjunta de retenção/journal/executor:107 aprovados/387,25s,
+  sem erros/skips, XML `.worktrees/test-env/prm-pg-retention-confirmed.xml`.
+  Inclui deadline de catálogo, recuperação de savepoint após exclusão física
+  tardia, orçamento inválido, cinco tipos CSV, cancelamento e schema conflitante.
+  Compilação/diff conferidos; nenhum desses processos continua em execução.
+  Quatro avisos FastAPI preexistentes por suíte. Não é suíte global, baseline
+  físico de milhões de objetos ou aceite F5.
+- Patches urgentes autorizados pelo operador foram isolados e publicados na
+  main: `77b5972` (indicadores animados) e `c18d36e` (permanência/dispensa de waves
+  concluídas, migração22). Nenhum PRM foi levado à main. A base canônica agora
+  contém uma revisão22 DIFERENTE da experimental22 desta feature. O preflight
+  estrito atual não pode ser relaxado/relabelado para ocultar essa colisão.
+  Incorporar a base real main22, preservar comprovantes e testar o caminho de
+  upgrade é uma pendência explícita anterior à promoção/F5. A nova tela também
+  deve entrar na auditoria dos leitores da console; ela ainda usa agregação
+  operacional local na main, não uma leitura PRM pronta.
