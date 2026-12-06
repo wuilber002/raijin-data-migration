@@ -7671,22 +7671,76 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   faltam provedor/encoder de células grandes, preparo/admissão pública e política
   de quotas para inventários de milhões, outros quatro exportadores e F5.
 
-### Decisão pendente — estratégia de escala dos CSVs detalhados
+### Decisão aprovada — estratégia de escala dos CSVs detalhados (2026-12-06)
 
 - Auditoria do código/defaults identificou piso teórico incompatível com tratar
   o desenho privado atual como pronto para sources grandes: seed de16 registros
   por unidade e intervalo mínimo250ms significam478.396 unidades/~33,2h só para
   percorrer7.654.322 objetos. Captura, validação, selagem, geração, I/O e contenção
   ainda não estão nesse piso; não é benchmark de VM nem previsão de duração real.
-- Solicitada escolha ao operador: (A, recomendado) exportador dedicado somente
+- Apresentada escolha ao operador: (A, recomendado) exportador dedicado somente
   leitura com snapshot consistente PostgreSQL e limites próprios, reutilizando
   artefatos/quotas/maintenance/downloads; ou (B) reprojetar lotes/estágios/inputs
-  na mesma fila Root para escala. Não implementar outro executor sem a escolha.
+  na mesma fila Root para escala. O operador aprovou explicitamente a opção A:
+  "Exportador somente leitura separado (recomendado)".
 - Na opção A, o CSV detalhado usa referência própria de snapshot do banco, não
   deve alegar o ponto aplicado Root. Executivo/automação continuam integralmente
   nos modelos persistidos, sem segundo consolidador de indicadores. Perda de
   snapshot em update/reboot/queda reinicia a tentativa parcial; CSV concluído
   permanece protegido. Essa mudança de retomada exige decisão explícita.
+- Implementar a opção A para inventários de source/projeto, manifesto, tarefas
+  e eventos. O protótipo privado Root não será promovido como solução de escala;
+  artefatos existentes e sua limpeza continuam compatíveis. Relatório nativo de
+  source, executivo e sua futura automação não ganham outro consolidador.
+- O executor terá conexão de leitura separada, snapshot REPEATABLE READ READ
+  ONLY, limites próprios e acompanhamento pelo protocolo de manutenção. Estado,
+  journal e artefatos usam conexões de controle distintas: a conexão de snapshot
+  não recebe DDL/DML. Proveniência e tentativa devem ser explícitas/versionadas.
+- Perda da conexão/processo encerra a tentativa: não retomar seu cursor contra
+  outro snapshot. Retirar os parciais com fencing/quotas antes de uma nova
+  tentativa. CSVs READY assinados e downloads vivos permanecem protegidos.
 - Não aumentar quotas/cadência Root unilateralmente ou ativar o inventário
   público para contornar o problema. Escopo integral, demais exportadores e
-  gates F5/automação permanecem. Aguardar a decisão antes da mudança de desenho.
+  gates F5/automação permanecem. A decisão desbloqueia o desenho, não comprova
+  implementação, baseline de escala ou aceite. Desenvolvimento somente na
+  feature/console-persisted-read-models; sem main/VM/cloud nesta etapa.
+
+### Continuação F4 — fronteira privada do snapshot PostgreSQL dedicado
+
+- Implementada a primitiva privada `console_export_pg_snapshot`: uma conexão
+  de dados REPEATABLE READ READ ONLY, de uso único, separada das transações de
+  controle. Proveniência própria com tentativa, hash do snapshot, PID/início do
+  backend e instante observado; não reutiliza nem finge um ponto aplicado Root.
+- Admissão e manutenção serializam na linha de controle existente. Registra
+  operação durável antes da leitura; verifica manutenção e geração em novas
+  transações entre lotes. Não instala/repara tabelas ou singleton ausentes.
+  Rollback/fechamento do snapshot precedem a confirmação de repouso. Conexão
+  perdida sem confirmação ou falha ao confirmar mantêm a operação registrada;
+  não expirar por heartbeat nem reconectar silenciosamente na mesma tentativa.
+- Limites locais de SQL/lock/idle e duração total; cursor servidor com lotes
+  limitados, paralelismo de consulta desabilitado e work_mem local de4MB.
+  Esses controles não são uma prova de limite global de RAM/CPU/I/O e ainda
+  precisam do executor/supervisor com sua configuração operacional própria.
+- Provedor privado de overflow `console_export_pg_cells` lê comprimentos e
+  flag de quoting como escalares e transporta Text em fragmentos de8192
+  caracteres no MESMO snapshot, inclusive ao lado de um cursor de linhas aberto.
+  Preserva bytes UTF-8 e QUOTE_MINIMAL/LF do contrato legado, sem carregar a
+  célula inteira no Python ou duplicá-la nos inputs Root. PostgreSQL pode ler/
+  detoastar o original para comprimentos/substring; não alegar custo constante
+  ou memória limitada no servidor. A via comum em lotes ainda será integrada;
+  não executar uma consulta de metadados por célula de cada linha normal.
+- Evidência local final conjunta:74 aprovados/83,70s em snapshot, overflow e
+  regressão de manutenção, incluindo uma célula nativa acima de2MiB, verificada
+  por hash incremental. Quatro avisos FastAPI preexistentes, sem falhas/erros.
+  XML `prm-pg-snapshot-confirmed-final.xml` em `.worktrees/test-env/`.
+  Rodadas58/45 anteriores são sobrepostas/substituídas, não somar. Uma rodada
+  intermediária reproduziu reutilização de id() de conexões já coletadas no
+  observador de teste; corrigido retendo/comparando os objetos de conexão,
+  sem relaxar a proibição de DML/commit na conexão de dados. Compilação/diff
+  conferidos; nenhum teste vivo. Não é suíte global, escala de milhões ou F5.
+- Ainda não é um exportador completo ou habilitável: faltam journal/fencing e
+  supervisão durável das tentativas, comprovação de backend antigo encerrado,
+  retirada de parciais antes do reinício, integração ao artifact/quota/lifecycle,
+  provedores dos cinco tipos, executor/processo, migração/admissão/URLs/UX e F5.
+  Fonte/relatório executivo existentes inalterados; schema100 e capabilities
+  públicas preservados. Nenhum main/VM/cloud/cron/PAR/automação executiva.
