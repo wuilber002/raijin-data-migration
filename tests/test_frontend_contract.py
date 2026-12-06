@@ -4,6 +4,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_buttons_use_shared_tooltip_component_instead_of_browser_and_css_duplicates():
+    page = (ROOT / 'app/static/index.html').read_text()
+    component = (ROOT / 'app/static/button-tooltips.js').read_text()
+    styles = (ROOT / 'app/static/button-tooltips.css').read_text()
+    assert 'src="/static/button-tooltips.js"' in page
+    assert 'href="/static/button-tooltips.css"' in page
+    assert "window.RaijinButtonTooltips?.manages(help.closest('button'))" in page
+    assert "tooltip.className='waves-action-tooltip hidden'" not in page
+    assert "window.RaijinButtonTooltips = Object.freeze" in component
+    assert "title.textContent = data.title" in component
+    assert "body.textContent = data.description" in component
+    assert "button.setAttribute('title','')" in component
+    assert '.raijin-button-tooltip.is-danger' in styles
+    assert 'button.raijin-button-help::after' in styles
+
+
 def test_persistent_notification_center_filters_durable_events_and_links_evidence():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     script = (ROOT / "app/static/notification-center.js").read_text(encoding="utf-8")

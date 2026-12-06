@@ -1,0 +1,9 @@
+/* Shared Raijin palette; red is an explicit exception for dangerous actions. */
+.raijin-button-tooltip{position:fixed;z-index:210;box-sizing:border-box;width:max-content;max-width:min(360px,calc(100vw - 24px));max-height:calc(100vh - 24px);overflow:auto;padding:.8rem .9rem;border:1px solid #52627e;border-radius:7px;background:#0d1524;color:#dbeafe;box-shadow:0 5px 18px #0009;font-size:.82rem;font-weight:400;line-height:1.45;text-align:left;white-space:normal;overflow-wrap:anywhere}
+.raijin-button-tooltip[hidden]{display:none!important}
+.raijin-button-tooltip-title{display:block;margin:0 0 .4rem;color:#f8fafc;font-size:.88rem;font-weight:800;line-height:1.35}
+.raijin-button-tooltip-body{white-space:pre-line}
+.raijin-button-tooltip.is-danger{border-color:#fca5a5;background:#450a0a;color:#fee2e2}
+.raijin-button-tooltip.is-danger .raijin-button-tooltip-title{color:#fff}
+/* Retire legacy CSS popups; the shared body-level layer cannot be clipped. */
+button.raijin-button-help::after,button.raijin-button-help .help::after{content:none!important;display:none!important}
