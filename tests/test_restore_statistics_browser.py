@@ -84,6 +84,56 @@ def test_metrics_have_aligned_baselines_icons_and_numeric_stage_totals(browser, 
     page.close()
 
 
+@pytest.mark.parametrize('width', [1440, 1050, 780, 390])
+def test_wave_is_left_aligned_and_state_stays_centered_before_the_divider(browser, tmp_path, width):
+    page = render(browser, width=width)
+    page.evaluate('waves=>renderTransferQueue({waves,restore_monitor:true})', [
+        wave(),
+        wave(wave_id=110, operational_state='RESTORE + TRANSFER',
+             restore={}, operational_state_elapsed_seconds=90061),
+        wave(wave_id=111, status='PAUSED', operational_state='PAUSED', restore={}),
+        wave(wave_id=112, status='FAILED', operational_state='RESTORE REAPPROVAL REQUIRED', restore={}),
+    ])
+    table = page.locator('.restore-operation table')
+    assert table.locator('tbody tr').count() == 4
+    geometry = table.evaluate('''table=>{
+      const center=node=>{const box=node.getBoundingClientRect();return box.x+box.width/2};
+      const left=node=>node.getBoundingClientRect().left;
+      const waveHeader=table.tHead.rows[0].cells[0],stateHeader=table.tHead.rows[0].cells[1];
+      const headerText=document.createRange();headerText.selectNodeContents(waveHeader.firstChild);
+      return {
+        waveHeaderAlign:getComputedStyle(waveHeader).textAlign,
+        stateHeaderAlign:getComputedStyle(stateHeader).textAlign,
+        headerTextLeft:headerText.getBoundingClientRect().left,
+        stateHeaderCenter:center(stateHeader),
+        divider:[stateHeader,...[...table.tBodies[0].rows].map(row=>row.cells[1])].map(cell=>({
+          width:getComputedStyle(cell).borderRightWidth,style:getComputedStyle(cell).borderRightStyle,
+          color:getComputedStyle(cell).borderRightColor,x:cell.getBoundingClientRect().right})),
+        rows:[...table.tBodies[0].rows].map(row=>({
+          waveAlign:getComputedStyle(row.cells[0]).textAlign,
+          linkAlign:getComputedStyle(row.querySelector('.queue-wave-link')).textAlign,
+          linkLeft:left(row.querySelector('.queue-wave-link')),
+          stateCenter:center(row.cells[1]),badgeCenter:center(row.querySelector('.queue-state')),
+          clockCenter:center(row.querySelector('.queue-state-elapsed')),
+        }))
+      };
+    }''')
+    assert geometry['waveHeaderAlign'] == 'left'
+    assert geometry['stateHeaderAlign'] == 'center'
+    for row in geometry['rows']:
+        assert row['waveAlign'] == row['linkAlign'] == 'left'
+        assert abs(row['linkLeft'] - geometry['headerTextLeft']) < 1
+        assert abs(row['stateCenter'] - geometry['stateHeaderCenter']) < 1
+        assert abs(row['badgeCenter'] - row['stateCenter']) < 1
+        assert abs(row['clockCenter'] - row['stateCenter']) < 1
+    assert all(line['width'] == '1px' and line['style'] == 'solid'
+               and line['color'] == 'rgb(51, 65, 85)' for line in geometry['divider'])
+    assert max(line['x'] for line in geometry['divider']) - min(line['x'] for line in geometry['divider']) < 1
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    page.screenshot(path=str(tmp_path / f'restore-column-alignment-{width}.png'), full_page=True)
+    page.close()
+
+
 @pytest.mark.parametrize('case', ['empty', 'planned', 'mixed', 'zero-byte', 'complete', 'missing-failures', 'long-state'])
 def test_empty_planned_zero_and_large_values_remain_readable(browser, case):
     page = render(browser)

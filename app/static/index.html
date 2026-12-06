@@ -2043,7 +2043,7 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
       const title=scheduled?(at?`Início previsto em ${when(at)}. A execução depende da liberação e da capacidade do pipeline.`:'Sem previsão de início persistida.'):(at?`${restoring?'Restore solicitado':'Estado ativo'} desde ${when(at)}`:'Início ainda não disponível');
       const elapsed=wave.operational_state_elapsed_seconds;
       const text=at||scheduled?restoreClockText(mode,at):(elapsed==null?'—':duration(elapsed));
-      return `<span class="queue-state status-${tone} state-history-trigger" tabindex="0" data-rich-help="${escape(stateHistoryTooltip(wave))}" title="${escape(title)}">${stateTagLabel(label)}</span><small class="queue-state-elapsed" data-restore-clock="${mode}" data-clock-at="${escape(at||'')}" title="${escape(title)}">${escape(text)}</small>`;
+      return `<div class="queue-restore-state"><span class="queue-state status-${tone} state-history-trigger" tabindex="0" data-rich-help="${escape(stateHistoryTooltip(wave))}" title="${escape(title)}">${stateTagLabel(label)}</span><small class="queue-state-elapsed" data-restore-clock="${mode}" data-clock-at="${escape(at||'')}" title="${escape(title)}">${escape(text)}</small></div>`;
     };
     const expiryCountdown=expiry=>{if(!expiry)return '—';const seconds=Math.max(0,Math.ceil((new Date(expiry).getTime()-Date.now())/1000));return duration(seconds)};
     const restoreCountdown=expiry=>expiry?`<b class="queue-restore-countdown" data-expiry-at="${escape(expiry)}" title="Expira em ${when(expiry)}">${expiryCountdown(expiry)}</b>`:'—';
@@ -2254,14 +2254,19 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
   .queue-operation-panel.restore-operation .queue-table-wrap{overflow-x:auto;scrollbar-gutter:auto}
   .queue-operation-panel.restore-operation table.queue-restore-statistics{width:100%;min-width:620px;table-layout:auto;font-size:.82rem;font-variant-numeric:tabular-nums}
   .queue-operation-panel.restore-operation .queue-restore-statistics th,.queue-operation-panel.restore-operation .queue-restore-statistics td{width:auto;min-width:0;padding:.65rem .35rem;text-align:center;vertical-align:middle;white-space:nowrap;line-height:1.4}
+  /* Separate wave identity/state from statistics without changing table sizing. */
+  .queue-operation-panel.restore-operation .queue-restore-statistics th:first-child,.queue-operation-panel.restore-operation .queue-restore-statistics td:first-child{text-align:left}
+  .queue-operation-panel.restore-operation .queue-restore-statistics th:nth-child(2),.queue-operation-panel.restore-operation .queue-restore-statistics td:nth-child(2){text-align:center;border-right:1px solid #334155}
   .queue-restore-statistics th{font-size:inherit;font-weight:700}
   .queue-metric-pair{display:grid;grid-template-rows:repeat(2,1.25rem);gap:.45rem;align-content:center}
   .queue-metric-line{display:flex;align-items:center;justify-content:center;gap:.65rem;line-height:1.25rem;white-space:nowrap}
   .queue-restore-statistics td:nth-child(3) .queue-metric-line{display:grid;grid-template-columns:1rem max-content;text-align:left}
   .queue-metric-icon{display:block;width:1rem;height:1rem;flex:none;color:currentColor}
   .queue-restore-statistics .queue-state{font-size:.75rem}
+  .queue-restore-statistics .queue-restore-state{display:grid;justify-items:center;align-content:center;gap:.3rem;text-align:center}
   .queue-restore-statistics .queue-state-elapsed{font-size:.72rem;font-weight:400;line-height:1.25rem}
-  .queue-restore-statistics .queue-wave-link{text-align:center;font-size:inherit;font-weight:700}
+  .queue-restore-statistics .queue-restore-state .queue-state-elapsed{margin-top:0}
+  .queue-restore-statistics .queue-wave-link{text-align:left;font-size:inherit;font-weight:700}
   /* The Raiju panel is an operational snapshot, not a wide data grid. Keep
      it readable inside its card and scroll only when more than eight workers
      are actually shown. */
