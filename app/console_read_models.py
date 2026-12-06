@@ -59,6 +59,7 @@ from app import console_report_statistics as report_statistics
 from app import console_report_vectors as report_vectors
 from app import console_export_jobs as export_jobs
 from app import console_export_inputs as export_inputs
+from app import console_export_original_versions as export_originals
 from app import console_export_resources as export_resources
 from app import console_export_lifecycle as export_lifecycle
 from app import console_export_runtime as export_runtime
@@ -683,6 +684,7 @@ def _encode_payload(entity_type, row):
     else:
         result = {alias: row[name] for name, alias in fields.items()}
     result["panel_version"] = 1
+    result.update(export_originals.root_packet(entity_type,row))
     if entity_type in cost_inputs.FIELDS:
         result.update(cost_inputs.encode(entity_type, row))
     if entity_type == 'waves':
@@ -861,6 +863,9 @@ def _payloads(connection, work):
             # The opaque text revision and numbers must share a SQL snapshot.
             # A later canonical head must never be attached to an older batch.
             columns += ','+','.join(completion_texts.columns())
+        revision_columns=export_originals.root_columns(connection,kind)
+        if revision_columns:
+            columns += ','+','.join(revision_columns)
         query = text(f"SELECT {columns} FROM {kind} WHERE {pk} IN :ids").bindparams(bindparam("ids", expanding=True))
         rows = connection.execute(query, {"ids": identities}).mappings()
         if text_capture:

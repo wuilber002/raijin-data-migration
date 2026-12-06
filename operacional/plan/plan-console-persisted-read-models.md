@@ -7485,3 +7485,41 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   recursos desabilitados e protocolo futuro durante GC também cobertos. XML
   `prm-export-object-inputs-final.xml` preservado localmente. Não é suíte global,
   baseline de escala ou aceite F5; não ativar os novos helpers por esse resultado.
+
+### Continuação F4 — stamp no ponto aplicado e replay limitado pelo Root
+
+- Root preparado seleciona stamp e dados nativos no mesmo SQL e conserva a
+  revisão no ledger. As oito categorias estão cobertas, inclusive mudanças só
+  de texto; não reler head depois do SELECT nem duplicar Texts no ledger.
+- Captura canônica existente já notifica alterações desses campos. Reutilizada
+  a mesma outbox/aplicação, sem novo consolidador. Ausência/preparo inválido não
+  repara guarda, certifica ZERO ou bloqueia a consolidação numérica; leitor de
+  fences exige guardas válidos. Packets anteriores continuam sem stamp.
+- Leitura privada por até32 PKs derivados, byte admission antes do driver,
+  orçamento/prazo comum, distinção entre ID ausente e packet sem stamp. Sem
+  originais, agregação ou enfileiramento por leitura. Dentro da unidade Root,
+  fronteira suja não rebatiza ledger novo com versão antiga do controle.
+- Replay EXPLÍCITO/pago para IDs determinados pela mesma fila Root; namespace
+  físico atual, preservando inbox canônica e metadados da coalescência. Não
+  enumera inventário, altera domínio/baseline, gera artefato ou confirma captura.
+  Nenhuma nova CLI/URL ou admissão automática foi habilitada.
+- Cinco tabelas globais privadas de versões/blocks foram verificadas fora da
+  allowlist GC42, que recusa resolvê-las como alvo. Não há necessidade de
+  acrescentá-las ao GC de namespace. Lifecycle próprio/retenção continuam
+  pendentes; schema100 e políticas históricas de GC permanecem inalterados.
+- Ainda faltam a integração do fence à captura completa, membership/preimages,
+  retenção e streaming de textos, metadata source/projeto, cinco adapters/URLs,
+  ponto+EOF, lifecycle/quotas e validação integral/escala/F5. Não promover main
+  ou atualizar VM/cloud por esse recorte.
+- Confirmação final71 casos:70 aprovados/1 skip/385,68s. Coexistência real com
+  CSV source-report/COW:2 aprovados/51,73s. Regressão ampliada289 casos:
+  285 aprovados/4 skips/379,68s, incluindo100k objetos/dez leitores sem queries
+  de inventário nas leituras. Há48 casos de admissão sobrepostos; não somar como
+  testes únicos ou execução única. Skips são SQLite de contratos exercitados no
+  PostgreSQL. Metadados opcionais danificados não impediram aplicação numérica.
+- XMLs finais `prm-original-applied-final.xml`,
+  `prm-original-report-coexistence.xml` e
+  `prm-original-root-regression-confirmed.xml` preservados localmente; compilação
+  e diff conferidos, sem testes vivos. Correções de fixture/assertions em rodadas
+  intermediárias registradas no runbook; última evidência as substitui. Não é
+  suíte global, baseline de milhões, teste físico de storage ou aceite F5.

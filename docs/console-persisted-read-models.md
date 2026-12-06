@@ -9214,7 +9214,8 @@ somente após não restar bloco. Recursos desabilitados também pausam a retirad
 NÃO libera a reserva global, apaga outputs ou altera download pins: o dispatcher
 de lifecycle ainda deverá provar e integrar o restante do protocolo antes de
 habilitar esse adapter. Dados globais desses inputs não pertencem ao GC de
-namespace; a migração/allowlist de proteção continua pendente.
+namespace; a verificação posterior dessa exclusão está registrada abaixo.
+Migração/admissão pública e lifecycle próprio continuam pendentes.
 
 Também há leitor privado de fragmento nativo por campo, mantendo o stamp e o
 corpo no mesmo SELECT. Confere revisão, source, wave, flag de revisão e tamanho;
@@ -9236,8 +9237,8 @@ solicitada ao operador e de um provedor adequadamente admitido. TB/PB por bucket
 não implica células grandes. Banco não-UTF8 é recusado, evitando contagens de
 bytes inconsistentes com o artefato UTF-8.
 
-Ainda faltam acoplamento ao stamp APLICADO do Root, atualização durável por
-mudanças dos campos de exportação, membership/COW e índice por registro sobre
+O acoplamento posterior ao stamp APLICADO do Root e o reaproveitamento da fila
+durável estão registrados na seção seguinte. Ainda faltam membership/COW e índice por registro sobre
 esses blocos, captura durável das linhas que exigem streaming, source/projeto
 metadata congelados, adapters/renderização/point+EOF e integração completa do
 lifecycle. Não ativar source-inventory com uma página parcial ou com WAITING:
@@ -9251,3 +9252,81 @@ desabilitados e recusa de retirar bloco de protocolo futuro, desfazendo também
 as exclusões anteriores daquela unidade. Não é suíte global, validação de escala
 ou aceite F5. XML `prm-export-object-inputs-final.xml` preservado localmente.
 Sem main/VM/cloud/automação ou autorização de ativação.
+
+### Revisões de exportação no ledger aplicado do Root — preparação explícita
+
+Depois da preparação privada dos guardas de originais, o SELECT nativo do Root
+inclui a revisão opaca no MESMO snapshot SQL dos seus campos numéricos/escalares.
+O packet aplicado conserva `export_original_stamp`; não busca uma revisão mais
+nova depois de ler a linha. Isso cobre as oito categorias do contrato privado,
+inclusive campos usados apenas em exportações, como metadata/tags, error,
+message e manifest. Não copiar esses corpos inteiros para o ledger numérico.
+
+Não foi criada outra outbox ou outro consumidor: os triggers canônicos do Root
+já capturam INSERT/UPDATE/DELETE dessas tabelas, inclusive alterações apenas de
+texto. O clock privado continua sendo somente o fence transacional da revisão;
+a notificação durável é a fila existente. Catálogos/rotas públicas e schema100
+não mudam, e nada instala os novos guardas em startup ou por leitura HTTP.
+
+Sem preparação, ou com guarda ausente/alterada/desabilitada, não há novo stamp
+no packet. Uma próxima aplicação remove o stamp anterior sem impedir o avanço
+numérico. O leitor de fences recusa a guarda inválida: não aceitar ZERO como se
+o acompanhamento estivesse íntegro, reparar automaticamente ou usar o clock
+mais recente para rebatizar um packet antigo. Linhas já aplicadas ANTES do
+preparo continuam explicitamente sem stamp até passarem novamente pelo Root.
+
+`read_applied` é um leitor privado pago de até32 PKs do ledger derivado, por
+namespace/kind/identidade. Devolve só os stamps e os IDs ausentes, com referência
+à geração/versão do controle. Packet antigo sem stamp é `None`, distinto de ID
+ausente; nenhum dos dois vira zero/prova de cobertura. CASE aplica o limite de
+64KiB em BYTES antes do driver; margem4x de trabalho, mesmo prazo SQL e contagem
+de entidades são debitados antes da consulta. O parser retém apenas stamps,
+recusa duplicatas, não finitos, tipo/identidade/protocolo incorretos e corpos
+grandes. Não consulta originais, faz agregações, instala hooks ou enfileira trabalho.
+Dentro de consume(), uma unidade suja ainda não pode usar a versão anterior do
+controle como ponto do ledger novo: exige a fronteira quieta reconhecida pelo
+próprio Root. Esse fence continua NÃO sendo um snapshot/point ou certificado EOF.
+
+Próxima integração obrigatória: um stamp não permite recuperar um Text antigo
+que mudou antes de sua captura. O coordenador deve conservar preimages completos
+ou materializar/reconciliar todos os inputs ANTES de escolher a fronteira final,
+acompanhando inclusões/exclusões/reparenting e IDs abaixo do cursor pela aplicação
+Root. Não escolher o ponto primeiro e depois tratar a ausência do corpo antigo
+como campo vazio, amostra ou linha omitida. Após selar, renderização e retomada
+precisam usar somente inputs retidos, inclusive diante de exclusão/reinserção dos
+originais. O aceite deverá simular a alteração ANTES da primeira leitura de
+texto, não somente depois de um bloco já estar protegido.
+
+O helper separado `request_applied_refresh` é uma solicitação EXPLÍCITA e paga,
+de até32 identidades, para replay pela mesma fila/aplicação do Root. Usa o
+namespace físico atual, sem mover a inbox canônica imutável dos produtores;
+coalescência preserva escopo, bootstrap e queued_at preexistentes. Não enumera
+originais, reseta baseline, cria outro driver ou devolve confirmação de captura.
+O pedido e sua confirmação são transacionais, inclusive quando o prazo acaba
+depois do INSERT. Não está ligado a GET, CLI ou admissão automática de exportação.
+
+Proteção contra GC de geração conferida: os cinco novos metadados globais de
+revisões/inputs não fazem parte da allowlist e `_table` os recusa. Não mudar o
+contrato GC42 para acrescentar tabelas globais como se fossem namespaces. Isso
+não fecha o lifecycle próprio de input/output, quotas, tombstones ou pins, nem
+autoriza ativação/migração: esses trabalhos continuam pendentes.
+
+Testes deste acoplamento incluem aplicação real, oito categorias, alteração só
+de texto, concorrência depois do SELECT e rollback; leitores/replay também
+cobrem orçamento, versão, contexto candidato, lock ocupado e prazo após SQL.
+Confirmação final do acoplamento/leitor/replay:71 casos,70 aprovados/1 skip,
+385,68s, sem falha/erro. Skip é a variante SQLite do lock advisory, coberto no
+PostgreSQL. Coexistência com o source-report nativo/COW sob alterações contínuas:
+2 aprovados/51,73s, em execução separada. Regressão ampliada:289 casos,
+285 aprovados/4 skips/379,68s; inclui o ensaio local de100 mil objetos e dez
+leitores sem SELECT do inventário nas leituras. Há48 casos de admissão comuns
+às duas primeiras baterias; não somar repetições nem chamar isso de suíte global.
+
+XMLs `prm-original-applied-final.xml`, `prm-original-report-coexistence.xml` e
+`prm-original-root-regression-confirmed.xml` preservados em `.worktrees/test-env/`.
+Compilação/diff conferidos, sem testes vivos. Rodadas anteriores substituídas:
+ajustados a serialização de chaves tuple da fixture, o nome real da tabela
+auditada, o contexto candidato do teste e a espera indevida por todos os clocks
+futuros dos painéis. O teste de aplicação da inbox não equivale a declarar todos
+os painéis quiescentes. Não é baseline de milhões, medição de bloat/espaço físico
+ou aceite UX/F5. Sem promover main/VM ou começar o plano de automação.

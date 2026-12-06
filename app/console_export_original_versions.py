@@ -15,7 +15,8 @@ import time
 from contextlib import contextmanager
 from uuid import uuid4
 
-from sqlalchemy import BigInteger,Column,Integer,MetaData,String,Table,event,func,inspect,literal,select,text
+from sqlalchemy import BigInteger,Column,Integer,LargeBinary,MetaData,String,Table,case,event,func,inspect,literal,select,text
+from sqlalchemy.exc import DBAPIError
 
 from app import console_export_inputs as inputs,console_export_jobs as jobs
 
@@ -24,6 +25,9 @@ ZERO='0'*32
 PREFIX='console_export_original_'
 MAX_BODY=16384
 VERIFY_BYTES=128*1024
+APPLIED_KEY='export_original_stamp'
+APPLIED_BYTES=65536
+MAX_APPLIED_PAGE=32
 TRACKED={
     'objects':('id','source_id','wave_id','is_current_revision','object_key','destination_object_key',
         'version_id','size_bytes','etag','storage_class','archive_status','last_modified','state',
@@ -276,6 +280,135 @@ def packet(kind,identity,row):
         raise jobs.Unavailable('EXPORT_ORIGINAL_STAMP_INCOMPATIBLE')
     return dict(protocol=VERSION,kind=kind,identity_id=identity,tracking=row['export_original_tracking'],
         revision=row['export_original_revision'])
+
+
+def root_columns(connection,kind):
+    """Optional opaque revision in Root's ORIGINAL row SELECT, never later.
+
+    Preparation remains explicit: absent, unprepared or damaged guards do not
+    install/repair anything and cannot certify a row. Removing the stamp on a
+    later apply invalidates an export fence without stopping numeric progress.
+    Existing applied rows are NOT backfilled or certified by this helper.
+    """
+    if kind not in TRACKED or not inspect(connection).has_table(control.name):return ()
+    try:
+        with connection.begin_nested():
+            if not ready(connection,kinds=(kind,)):return ()
+    except DBAPIError as error:
+        if error.connection_invalidated:raise
+        # Optional export metadata must not poison the numeric Root TX.
+        # Its paid/export reader still refuses the damaged installation.
+        return ()
+    # Root assembles fixed allowlisted SQL projections. Do not compile a
+    # standalone SQLAlchemy scalar subquery here: without its outer SELECT it
+    # would include the original table INSIDE the revision lookup as well.
+    quote=connection.dialect.identifier_preparer.quote
+    owner=quote(control.name);clock=quote(epochs.name);target=quote(kind)
+    return (f'(SELECT protocol FROM {owner} WHERE id=1) AS export_original_protocol',
+        f'(SELECT substr(tracking,1,33) FROM {owner} WHERE id=1) AS export_original_tracking',
+        f"COALESCE((SELECT substr(revision,1,33) FROM {clock} WHERE kind='{kind}' "
+        f"AND identity_id={target}.{quote(PK[kind])}),'{ZERO}') AS export_original_revision")
+
+
+def root_packet(kind,row):
+    """Only revisions selected with this row may enter its applied packet."""
+    if 'export_original_protocol' not in row:return {}
+    return {APPLIED_KEY:packet(kind,row.get(PK[kind]),row)}
+
+
+def _applied_ids(kind,identities):
+    _names((kind,))
+    if (type(identities) not in (tuple,list) or not 1<=len(identities)<=MAX_APPLIED_PAGE
+            or any(not jobs._int(identity,1) for identity in identities)
+            or list(identities)!=sorted(set(identities))):
+        raise ValueError('Exact ordered bounded applied identities required')
+
+
+def _applied_root(connection,current):
+    from app import console_read_models as rm
+    if not rm._lock(connection):raise inputs.Deferred('EXPORT_ORIGINAL_ROOT_BUSY')
+    actual=rm.state(connection)
+    if (type(current) is not dict or any(current.get(key)!=actual[key]
+            for key in ('tenant_id','generation','version')) or actual['state']!='SHADOW'
+            or not actual['capture_enabled'] or not actual['baseline_complete']):
+        raise inputs.Deferred('EXPORT_ORIGINAL_APPLIED_POINT_CHANGED')
+    return actual
+
+
+def _unique_pairs(pairs):
+    result={}
+    for key,value in pairs:
+        if key in result:raise ValueError('Duplicate applied key')
+        result[key]=value
+    return result
+
+
+def read_applied(connection,current,kind,identities,budget):
+    """Bounded applied-ledger fences, NOT original values or an export point.
+
+    Missing ledger identities and old packets without stamps remain explicit.
+    This read does not enqueue/backfill or assert membership, retained Texts,
+    COW, completeness or EOF. Only a separate coordinator can freeze those.
+    """
+    _applied_ids(kind,identities)
+    # One guard verification per page. The factor includes UTF-8/driver/parser
+    # working space; keep only stamps, never all decoded ledger bodies.
+    with admitted_unit(connection,budget,1,extra_bytes=4*APPLIED_BYTES*len(identities)):
+        budget.pay(len(identities)-1)
+        actual=_applied_root(connection,current)
+        # Inside consume(), control.version still names the previous boundary
+        # until the logical unit finishes. Do not attach it to a dirty flush.
+        transaction=connection.get_transaction()
+        if (connection.info.get('console_export_copy_work',(None,0))[0] is transaction
+                and connection.info.get('console_export_capture_boundary') is not transaction):
+            raise inputs.Deferred('EXPORT_ORIGINAL_APPLIED_BOUNDARY_PENDING')
+        if not ready(connection,kinds=(kind,)):raise jobs.Unavailable('EXPORT_ORIGINAL_GUARD_UNAVAILABLE')
+        from app import console_read_models as rm
+        body_column=rm.ledger.c.payload_json
+        size=func.octet_length(body_column) if connection.dialect.name=='postgresql' else func.length(body_column.cast(LargeBinary))
+        rows=connection.execute(select(rm.ledger.c.entity_id,
+            case((size<=APPLIED_BYTES,body_column),else_=None)).where(
+                rm.ledger.c.tenant_id==actual['tenant_id'],rm.ledger.c.entity_type==kind,
+                rm.ledger.c.entity_id.in_(identities)).order_by(rm.ledger.c.entity_id))
+        result={}
+        for identity,body in rows:
+            try:
+                if type(body) is not str or len(body)>APPLIED_BYTES:raise ValueError()
+                # Reserve UTF-8 bytes conservatively too: the ledger serializer
+                # normally escapes non-ASCII, but custom bodies are not trusted.
+                if len(body.encode('utf-8'))>APPLIED_BYTES:raise ValueError()
+                value=json.loads(body,object_pairs_hook=_unique_pairs,parse_float=rm._finite_json_float,
+                    parse_constant=rm._reject_json_constant)
+                if type(value) is not dict:raise ValueError()
+                stamp=validate(value[APPLIED_KEY]) if APPLIED_KEY in value else None
+                if stamp and (stamp['kind']!=kind or stamp['identity_id']!=identity):raise ValueError()
+            except (ValueError,TypeError,RecursionError,UnicodeError):
+                raise jobs.Unavailable('EXPORT_ORIGINAL_APPLIED_PACKET_INCOMPATIBLE') from None
+            result[identity]=stamp
+        return dict(root_namespace=actual['tenant_id'],root_generation=actual['generation'],
+            root_version=actual['version'],stamps=result,missing_ids=[identity for identity in identities if identity not in result])
+
+
+@jobs._atomic
+def request_applied_refresh(connection,current,kind,identities,budget):
+    """Explicit paid background replay into the SAME Root inbox/apply path.
+
+    No original scan/update, second consumer, reset of baseline or automatic
+    backfill on read. IDs alone are a request, never a coverage certificate.
+    Existing queued scope/bootstrap metadata survives coalescing. Internal
+    work belongs to this physical generation; domain producers keep using
+    their immutable canonical inbox.
+    """
+    _applied_ids(kind,identities)
+    with admitted_unit(connection,budget,len(identities),extra_bytes=4096*len(identities)):
+        actual=_applied_root(connection,current)
+        if not ready(connection,kinds=(kind,)):raise jobs.Unavailable('EXPORT_ORIGINAL_GUARD_UNAVAILABLE')
+        from app import console_read_models as rm
+        stamp=rm.now()
+        rm._upsert(connection,rm.changes,[dict(tenant_id=actual['tenant_id'],entity_type=kind,entity_id=identity,
+            bootstrap=False,queued_at=stamp,changed_at=stamp) for identity in identities],
+            ('tenant_id','entity_type','entity_id'),('changed_at',),bulk_parameters=True)
+        return dict(queued=len(identities),root_namespace=actual['tenant_id'],root_generation=actual['generation'])
 
 
 def stamp(connection,kind,identity,budget):
