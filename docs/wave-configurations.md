@@ -10,6 +10,15 @@ Use **Nova configuração** para acessar os métodos de criação existentes.
 A antiga seção **Criar ondas** não é mais exibida na tela de Migrações;
 o formulário existe somente dentro desse modal.
 
+**Cancelar**, Escape, clique fora do modal ou troca de source descartam o
+rascunho local: restauram os valores iniciais, limpam os arquivos selecionados,
+buffers de importação, prévias e avisos. Respostas de prévias e leituras de
+arquivo atrasadas não repopulam a próxima abertura. As configurações já salvas
+não são removidas nem alteradas por esse cancelamento. Uma solicitação de
+gravação já enviada ao servidor não pode ser desfeita fechando a janela; o
+cancelamento fica bloqueado até a confirmação, exceto a troca de contexto da
+console, que não interrompe a operação no servidor.
+
 ## Pipelines contínuos
 
 É possível cadastrar vários pipelines (normais e por import de arquivo) para
@@ -42,6 +51,20 @@ Prefixo, classe S3, source e lista importada não podem ser trocados por ediçã
 Alterações valem somente para waves futuras; os parâmetros originais e as
 alterações ficam registrados. A criação da última wave encerra a edição, mesmo
 que ainda falte transferir seus arquivos.
+
+Ao salvar, o formulário mostra **Salvando…**, um indicador de atividade e
+bloqueia alterações/envios duplicados até a resposta. Após dez segundos,
+explica que ainda aguarda confirmação, sem inventar porcentagem ou prazo.
+Depois da confirmação, informa **Atualizando lista…** até reler o histórico.
+Falha nessa releitura não é apresentada como falha de gravação. Em erro de
+rede/timeout, a mensagem orienta conferir a lista antes de reenviar, pois a
+gravação pode ter ocorrido. Valores digitados são preservados em caso de erro.
+Esse feedback não muda as validações, locks ou duração do processamento no
+servidor, nem solicita novos restores.
+
+Os indicadores do botão e do aviso giram durante a espera. Se o navegador
+solicitar movimento reduzido, ambos usam pulsação suave, sem rotação, em vez
+de ficarem estáticos. A animação termina com a confirmação ou falha da operação.
 
 **Ver waves e seus parâmetros** mostra os valores recebidos por cada wave.
 Os demais métodos de criação permitem somente consultar os parâmetros.

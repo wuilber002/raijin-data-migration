@@ -140,6 +140,7 @@ class Inputs:
             result[identity] = dict(total_files=values["objects"], total_bytes=values["bytes"],
                 restored_files=values["restored_objects"], restored_bytes=values["restored_bytes"],
                 transferred_files=values["transferred_objects"], transferred_bytes=values["transferred_bytes"],
+                failed_files=values['failed_objects'], failed_bytes=values['failed_bytes'],
                 elapsed_seconds=int(values["elapsed_seconds"]), transfer_started_at=facts.edge(
                     self.view.connection, self.view.tenant, "transferring_objects", "wave", identity, "started_at"))
         return result

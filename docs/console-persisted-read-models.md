@@ -9890,3 +9890,64 @@ preexistentes por suíte. XMLs `.worktrees/test-env/prm-pg-retention-confirmed.x
 e `prm-pg-retention-root-regression.xml`. Rodadas intermediárias29/39 são
 sobrepostas; não somar como casos novos. Não comprovam escala física, ativação
 pública, aceite de produção ou conclusão do plano integral.
+
+### Convergência explícita main22 e acompanhamento histórico paginado
+
+A base canônica `c18d36e` da main acrescentou a dispensa de waves concluídas,
+com uma revisão22 diferente da antiga revisão privada desta feature. A
+feature passa para v101, reconhecendo SOMENTE as duas descrições/checksums
+exatos de22: conserva descrição, data e checksum de cada recibo existente.
+Somente checksum legado nulo é normalizado com sua própria descrição conhecida.
+Não adota experimentos em outro número, descrição desconhecida ou hash misto.
+O preflight falha antes de DDL/normalização nesses casos e em tipo desconhecido
+do novo campo. A declaração exata `TIMESTAMP WITH TIME ZONE` da main é aceita
+no SQLite mesmo quando o driver a reflete como NUMERIC; isso não permite uma
+coluna NUMERIC/INTEGER arbitrária. Em PostgreSQL exige timestamp com timezone.
+
+O upgrade parte da main21 congelada independentemente e do delta main22 real,
+não de um ORM da feature fingindo ser a produção antiga. A main22 recebe a
+fundação antes das dependências de23; a antiga feature100 recebe o campo
+aditivo e101. Domínio, dispensas e recibos são preservados. Instalação OFF
+permanece OFF. Para gerações com captura já ativa,101 solicita a republicação
+global da fila e reinicia apenas checkpoints de metadados de projetos/waves;
+o Root enumera esses metadados em páginas. Não há replay de objetos, alteração
+de flags, ativação de capture ou promoção para main/VM.
+
+O DTO rico da fila agora inclui `failed_files/failed_bytes` já existentes nas
+células. O novo acompanhamento histórico tem um ponto independente e limitado
+por wave (`ui/restore-monitor-wave`), publicado pelo mesmo Root. GETs promovidos
+leem até25 pontos e metadados de navegação; não agregam objetos/fila nem leem
+células/ledger. Todos os estados, inclusive COMPLETED, preservam seus números.
+Dispensa/reabertura/ações continuam decididas pelo banco operacional. Pontos
+ausentes/futuros/corrompidos/owner divergente dão preparação, sem fallback caro;
+dados pendentes retêm referência temporal e estado STALE. A interface preserva
+a última página e mostra data/desatualização. A publicação notifica somente a
+fila do projeto, após commit e respeitando sua flag de rollout.
+
+O acompanhamento exige ainda comprovante próprio, vinculado sem perda à UUID
+da geração no journal administrativo de rotas. Uma flag antiga da fila não
+habilita automaticamente esse novo consumidor nem uma geração substituta.
+Validar/promover `transfer-queue` compara também todas as waves históricas,
+inclusive dispensadas, com agregação independente dos originais em páginas
+de25. Somente essa comparação administrativa admite a leitura dos objetos;
+não roda no Root, startup ou GET. Tempo/bytes lógicos de30s/16MiB e timeout SQL
+limitam o ensaio; falha/divergência/limite excedido não certificam um prefixo.
+Flag e comprovante são confirmados na mesma transação. A comparação da fila
+registra operação na barreira de manutenção, inclusive no caminho de exceção.
+
+Confirmações locais da integração:24 casos de upgrade/HTTP,252 de interface,
+63 de painéis/fila,38 do monitor/gate/fila/HTTP e109 de relatórios/migrações.
+Suítes sobrepostas, sem skips/erros; não somar como testes únicos. Testes
+complementares confirmaram PostgreSQL READ ONLY/SSE, preservação do ponto,
+limite SQL do corpo anterior e rollback por projeto sem flag exata preexistente.
+O último revelou/corrigiu UPDATE sem efeito: o rollback agora faz upsert OFF
+explícito, preservando os comprovantes existentes. Detalhes/XMLs/tempos estão
+no diário do plano. Quatro avisos FastAPI preexistentes nas suítes de backend.
+Não são baseline representativa, aprovação na VM ou encerramento do plano.
+
+Essa integração também incorpora os patches de interface autorizados na main
+(tooltips, feedback, descarte de rascunhos e animação) sem perder o modal de
+exportações da feature. Nenhuma mudança PRM foi promovida à main. Permanecem
+pendentes supervisor/launcher/configuração/CLI/admissão dos cinco CSVs nativos,
+medições representativas, auditoria final dos demais leitores e F2/F5/aceite
+operacional. Não inicia a automação executiva, cron, PAR ou operações cloud.

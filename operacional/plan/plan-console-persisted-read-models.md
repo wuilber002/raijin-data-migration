@@ -7891,3 +7891,82 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   upgrade é uma pendência explícita anterior à promoção/F5. A nova tela também
   deve entrar na auditoria dos leitores da console; ela ainda usa agregação
   operacional local na main, não uma leitura PRM pronta.
+
+### Continuação F3/F4 — convergência main22 e monitor histórico persistido
+
+- Integrados na feature os patches autorizados da main até `c18d36e`, sem
+  publicar PRM na main. Preservados o modal de exportações e os demais leitores
+  da feature. A migração privada passa a101: reconhece as DUAS descrições/hashes
+  exatas de22, preserva recibos existentes e rejeita histórico misto/desconhecido
+  antes de DDL/normalização. Só checksum nulo conhecido é normalizado com a
+  descrição original, sem relabeling. Experimento antigo em20 continua recusado.
+- Caminhos reais main21+delta main22 congelado e feature100 conhecidos foram
+  ensaiados em SQLite/PostgreSQL. Domínio e dispensa de wave concluída não são
+  reescritos. A main22 instala a fundação antes das dependências de23; feature100
+  recebe o campo aditivo e101. Tipo/nullability incompatível é recusado. SQLite
+  reflete a declaração EXATA `TIMESTAMP WITH TIME ZONE` da main como NUMERIC;
+  foi tratada essa declaração conhecida, sem aceitar NUMERIC/INTEGER arbitrário.
+- A migração altera apenas checkpoints minúsculos de projetos/waves nas duas
+  gerações que já tenham captura ativa, agendando republicação global da fila.
+  Enumeração e publicação ficam nos turnos limitados do Root; nenhum inventário
+  é percorrido no startup. Flags, estado OFF, capture e recibos são preservados.
+  `failed_files/failed_bytes` da fila rica agora usam os contadores já aplicados.
+- O novo acompanhamento histórico da main também recebe produtor persistido
+  por wave (`ui/restore-monitor-wave`), sem outro consolidador. Reutiliza o fold
+  limitado de dimensões `all:` e a barreira de pertencimento. Bootstrap de
+  metadados e mudanças de transferência agendam seus pontos. O GET promovido
+  lê até25 pontos com corpos limitados e a página de metadados, nunca objetos,
+  fila, ledger ou células. Herda a flag de fila por projeto/global e seu rollback;
+  nenhum novo leitor foi promovido automaticamente.
+- A leitura também exige comprovante próprio e lossless da geração atual no
+  journal administrativo. Aprovação antiga apenas da fila não o substitui.
+  Validar/promover a fila agora compara TODOS os pontos históricos, inclusive
+  dispensados, com SQL independente dos objetos em páginas de25. Essa leitura
+  original é exclusivamente administrativa, fora de GET/Root/startup. Admissão
+  lógica30s/16MiB e timeouts SQL recusam aprovação parcial por limite; flag e
+  comprovante só são confirmados atomicamente ao término. A comparação da
+  fila participa da barreira de manutenção. Confirmação final do monitor/fila/
+  HTTP38 aprovados/369,28s, incluindo comprovante ausente/futuro,29 waves com
+  divergência apenas na última página/dispensada, limites e manutenção.
+- Estados, dispensa e reabertura usam metadados reais; ações continuam no banco
+  operacional, com RBAC/CSRF/manutenção. Pontos antigos são identificados como
+  STALE com data de referência. Ausente/futuro/corrompido/owner divergente não
+  fabrica zero nem inicia fallback. Falha ao publicar conserva o ponto anterior.
+  Interface preserva a última página e exibe data/desatualização. Notificação
+  atualiza a fila do projeto somente após commit do ponto, respeitando a flag.
+- Confirmação atual: upgrade/HTTP24 aprovados/117,53s; Chromium/contratos252
+  aprovados/49,61s; monitor persistido inicial12 aprovados/80,66s; PostgreSQL
+  READ ONLY + SSE commit/rollback1 aprovado/37,39s; preservação do ponto/agenda
+  de progresso1 aprovado/8,56s; regressão painéis/fila63 aprovados/297,59s.
+  Nenhum skip/erro nessas confirmações; quatro avisos FastAPI preexistentes por
+  suíte de backend. As execuções são sobrepostas, não somar como casos distintos.
+  Fold de relatório e migrações antigas:109 aprovados/1447,62s, sem skips/erros.
+  XMLs em `.worktrees/test-env/`: `prm-main22-upgrade-monitor-final.xml`,
+  `prm-main22-browser-final.xml`, `prm-main22-persisted-monitor.xml`,
+  `prm-main22-monitor-postgres-final.xml`, `prm-main22-monitor-retained-final.xml`,
+  `prm-main22-panels-queue-final.xml`, `prm-main22-monitor-proof-confirmed.xml`
+  e `prm-main22-source-migration-final.xml`. Rodadas anteriores dos mesmos
+  testes não são novas provas distintas. Nenhum desses processos segue ativo.
+- O ensaio do rollback real revelou que um UPDATE de flag inexistente não
+  sobrepunha a flag global. Reproduzido em teste e corrigido com OFF explícito
+  por upsert, preservando comprovantes antigos. Regressão de promoção/desativação:
+  18 aprovados/89,58s (`prm-main22-rollback-final.xml`). O caminho de escrita do
+  monitor também limita no SQL o corpo antigo antes de reparar corrupção;
+  complemento1 aprovado/10,76s (`prm-main22-monitor-old-body-final.xml`). Sem
+  skips/erros, quatro avisos FastAPI preexistentes por suíte. Compilação/diff
+  conferidos. Não é suíte global nem comprovação de escala física.
+- A primeira rodada ampla carregara duas asserções antigas da main (`==22`),
+  embora o alvo da feature seja101:94 aprovados/2 falhas. As asserções passaram
+  a usar o alvo privado e os24 casos finais acima confirmam o caminho atual;
+  aquela primeira rodada não é declarada verde. Houve ainda o ajuste específico
+  de reflexão temporal SQLite descrito acima. Não são evidência de escala/F5.
+- Relato periódico ao acumulado286255s: mantida estimativa técnica aproximada
+  de90%, sem ETA final confiável nem aceite operacional. Próximo marco em291655s.
+  Supervisor/launcher/configuração/migração/CLI/admissão/URLs dos CSVs nativos,
+  escala representativa, auditoria final dos demais leitores e F2/F5 continuam
+  pendentes. Comparação/aceite operacional do novo monitor também faz parte
+  desses gates. Sem VM/cloud/cron/PAR/automação executiva; objetivo ativo.
+- Novo patch urgente autorizado foi publicado isoladamente na main: `7f87ea6`
+  (cabeçalho opaco/fixo da tabela de waves do projeto;225 testes locais). Nenhum
+  PRM acompanhou essa publicação. Incorporá-lo na feature não altera a base
+  congelada main22: esse patch contém somente estilos e teste de navegador.

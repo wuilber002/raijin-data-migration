@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 100
+PRODUCTION_SCHEMA_VERSION = 101
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -32,7 +32,7 @@ MIGRATION_DESCRIPTIONS = {
     19: "Add persistent maintenance barrier, executor acknowledgements and operation registry",
     20: "Persist scoped AWS STS authentication blocks with explicit validated administrative unlock",
     21: "Persist source wave configurations, serial pipeline admission and generation completion",
-    22: "Add opt-in incremental console projections, coalesced transactional outbox and resumable bootstrap",
+    22: "Persist manual dismissal of completed waves from restore monitoring",
     23: "Add bounded last-complete inventory membership and separate live partial projection",
     24: "Add indexed console facts, bounded timing refresh and shared navigation read panels",
     25: "Capture transfer lane interval changes for incremental source reports",
@@ -111,7 +111,13 @@ MIGRATION_DESCRIPTIONS = {
     98: "Install empty export retirement and download pin journals and harden only the known input delete guard without configuring storage or deleting data",
     99: "Install guarded incremental source report export inputs and request bounded source wave metadata replay without admitting jobs or activating exports",
     100: "Prepare bounded per-wave source report publication and replay small planning metadata without reading inventories or enrolling readers",
+    101: "Converge canonical main22 and known private projection history with bounded queue and paged restore monitor publication, preserving receipts and reader flags",
 }
+
+# The exact pre-main22 feature receipt was published only on the development
+# branch. Preserve it when upgrading those databases; never rewrite it to look
+# like main's unrelated revision22. No other experimental numbering is adopted.
+LEGACY_FEATURE_22_DESCRIPTION = "Add opt-in incremental console projections, coalesced transactional outbox and resumable bootstrap"
 
 
 class ProductionMigrationError(RuntimeError):
@@ -134,6 +140,13 @@ def migration_checksum(version: int, description: str) -> str:
     return hashlib.sha256(f"raijin-schema-v{version}:{description}".encode("utf-8")).hexdigest()
 
 
+def _history_description(version, description):
+    expected = MIGRATION_DESCRIPTIONS.get(version)
+    if version == 22 and description == LEGACY_FEATURE_22_DESCRIPTION:
+        return description
+    return expected
+
+
 def validate_existing_revision_history(connection) -> None:
     """Read-only preflight before DDL, including SQLite's legacy DDL mode.
 
@@ -147,7 +160,7 @@ def validate_existing_revision_history(connection) -> None:
         f'{checksum} AS checksum FROM {REVISION_TABLE} WHERE version<=:latest'),
         {'latest':PRODUCTION_SCHEMA_VERSION}).mappings()
     for row in rows:
-        version=int(row['version']);description=MIGRATION_DESCRIPTIONS.get(version)
+        version=int(row['version']);description=_history_description(version,row['description'])
         if (description is None or row['description']!=description or row['checksum'] is not None
                 and row['checksum']!=migration_checksum(version,description)):
             raise ProductionMigrationError(f'Schema migration history checksum mismatch at revision {version}')
@@ -158,9 +171,15 @@ def ensure_revision_checksums(connection) -> None:
     columns = {column["name"] for column in inspect(connection).get_columns(REVISION_TABLE)}
     if "checksum" not in columns:
         connection.execute(text(f"ALTER TABLE {REVISION_TABLE} ADD COLUMN checksum VARCHAR(64)"))
-    for version, description in MIGRATION_DESCRIPTIONS.items():
-        if version > PRODUCTION_SCHEMA_VERSION:
-            continue
+    # Validate BEFORE normalizing NULL legacy checksums. Each known lineage
+    # hashes its OWN unchanged description; no UPDATE of descriptions or of a
+    # non-NULL checksum is permitted, even at the collision revision.
+    validate_existing_revision_history(connection)
+    rows = list(connection.execute(text(
+        f"SELECT version,description FROM {REVISION_TABLE} WHERE version <= :latest AND checksum IS NULL"
+    ), {"latest": PRODUCTION_SCHEMA_VERSION}).mappings())
+    for row in rows:
+        version, description = row['version'], row['description']
         checksum = migration_checksum(version, description)
         connection.execute(text(
             f"UPDATE {REVISION_TABLE} SET checksum = :checksum "
@@ -171,7 +190,7 @@ def ensure_revision_checksums(connection) -> None:
     ), {"version": PRODUCTION_SCHEMA_VERSION}).mappings()
     for row in rows:
         version = int(row["version"])
-        expected_description = MIGRATION_DESCRIPTIONS.get(version)
+        expected_description = _history_description(version,row['description'])
         if expected_description is None:
             continue
         if row["description"] != expected_description or row["checksum"] != migration_checksum(version, expected_description):
@@ -196,6 +215,7 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"Database revision {revision} is newer than supported revision {PRODUCTION_SCHEMA_VERSION}"
             )
         validate_existing_revision_history(connection)
+        ensure_restore_monitor_column(connection, add=False)
         # Older migration steps import the current control-table model. Add
         # this one small nullable field before they select that model; no
         # original table is scanned and the enclosing migration is atomic.
@@ -548,13 +568,18 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             ), {"description": MIGRATION_DESCRIPTIONS[21], "checksum": migration_checksum(21, MIGRATION_DESCRIPTIONS[21])})
             revision = 21
         if revision < 22:
-            from app.console_read_models import install as install_console_read_models
-            install_console_read_models(connection)
+            ensure_restore_monitor_column(connection)
             connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (22, :description, :checksum)"
             ), {"description": MIGRATION_DESCRIPTIONS[22], "checksum": migration_checksum(22, MIGRATION_DESCRIPTIONS[22])})
             revision = 22
         if revision < 23:
+            # Canonical main22 installed only the display acknowledgement.
+            # Install the projection prerequisite here, before inventory and
+            # later steps. The legacy feature22 already has it; install is
+            # idempotent and keeps capture/readers OFF on a new installation.
+            from app.console_read_models import install as install_console_read_models
+            install_console_read_models(connection)
             from app.console_inventory_generations import metadata as inventory_metadata
             inventory_metadata.create_all(connection)
             connection.execute(text(
@@ -1307,11 +1332,65 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (100, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[100], 'checksum': migration_checksum(100,MIGRATION_DESCRIPTIONS[100])})
             revision=100
+        if revision < 101:
+            ensure_restore_monitor_column(connection)
+            prepare_transfer_queue_republication(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (101, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[101], 'checksum': migration_checksum(101,MIGRATION_DESCRIPTIONS[101])})
+            revision=101
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:
             raise ProductionMigrationError(f"No migration path from revision {revision}")
     return revision
+
+
+def prepare_transfer_queue_republication(connection):
+    """Two known control slots; project/wave enumeration stays in Root turns.
+
+    Existing object cells already carry failure counts/bytes. Only published
+    DTOs need the new serializer fields and per-wave monitor points; do not
+    replay the object inventory or change any existing reader approval.
+    """
+    from sqlalchemy import select, update
+    from app import console_read_models as rm
+    for slot in (1, 2):
+        control = connection.execute(select(rm.control).where(rm.control.c.id == slot)).mappings().first()
+        if control is None or not control['capture_enabled']:
+            continue
+        stamp = rm.now()
+        rm._upsert(connection, rm.facts.panel_jobs, [dict(tenant_id=control['tenant_id'],
+            family='transfer-queue', scope_id=0, queued_at=stamp, due_at=stamp,
+            attempts=0, error_code=None, requested_version=control['version'])],
+            ('tenant_id', 'family', 'scope_id'), ('requested_version',))
+        connection.execute(update(rm.facts.panel_bootstrap).where(
+            rm.facts.panel_bootstrap.c.tenant_id == control['tenant_id']).values(
+                project_cursor=0, projects_done=False, wave_cursor=0, waves_done=False))
+
+
+def ensure_restore_monitor_column(connection, *, add=True):
+    """Add the canonical nullable field; never scan/rewrite wave/domain rows."""
+    from sqlalchemy import DateTime
+    if not connection.dialect.has_table(connection, 'waves'):
+        return
+    columns = {column['name']: column for column in inspect(connection).get_columns('waves')}
+    column = columns.get('restore_monitor_dismissed_at')
+    if column is None:
+        if add:
+            connection.execute(text('ALTER TABLE waves ADD COLUMN restore_monitor_dismissed_at TIMESTAMP WITH TIME ZONE'))
+    else:
+        known_type = isinstance(column['type'], DateTime)
+        if connection.dialect.name == 'sqlite' and not known_type:
+            # SQLite reflects main's exact TIMESTAMP WITH TIME ZONE spelling
+            # as NUMERIC. Accept that declared type, NOT arbitrary NUMERIC or
+            # an INTEGER/text replacement masquerading as the canonical field.
+            declared = next((row[2] for row in connection.exec_driver_sql('PRAGMA table_info("waves")')
+                if row[1] == 'restore_monitor_dismissed_at'), None)
+            known_type = declared is not None and ' '.join(declared.upper().split()) == 'TIMESTAMP WITH TIME ZONE'
+        if (not known_type or not column['nullable']
+                or connection.dialect.name == 'postgresql' and not column['type'].timezone):
+            raise ProductionMigrationError('Unsupported waves.restore_monitor_dismissed_at column')
 
 
 def migrate_wave_configurations(connection, metadata):

@@ -1,0 +1,160 @@
+"""Abandoned drafts reset fields, file buffers and late async previews."""
+import os
+from pathlib import Path
+
+import pytest
+from test_copy_retry_browser import production_styles
+
+pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in Chromium tests')
+
+
+@pytest.fixture
+def page():
+    pw=pytest.importorskip('playwright.sync_api')
+    shell=Path('app/static/index.html').read_text()
+    start=shell.index('  <div id="wave-configuration-entry"')
+    markup=shell[start:shell.index('  <section class="card"><div class="row"><h2>Ondas</h2>',start)]
+    with pw.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True,args=['--no-sandbox'])
+        page=browser.new_page(viewport={'width':1280,'height':1000})
+        page.route('**/*',lambda route:route.abort())
+        page.set_content(f'<style>{production_styles(shell)}</style>{markup}<div id="source-summary"><div id="source-summary-actions"></div></div>')
+        page.evaluate('''() => {
+          window.$=selector=>document.querySelector(selector);window.calls=[];window.notes=[];
+          window.selectedSource=34;window.sources=[{id:34,name:'test-source',pipeline_wave_creation_locked:false}];
+          window.raijinConsoleRole='OPERATOR';window.raijinLocale=()=> 'pt-BR';
+          window.fmt=String;window.bytes=value=>value+' B';window.duration=value=>value+'s';
+          window.escape=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+          window.say=value=>notes.push(value);window.ask=async()=>true;window.loadSummary=async()=>{};
+          window.syncSourceDependentControls=()=>{
+            document.querySelector('#wave-creation-controls').classList.remove('hidden');
+            document.querySelector('#wave-creation-empty').classList.add('hidden');
+          };
+          window.storageClassValue=()=>'';window.storageClassSelectionChanged=()=>{};
+          window.finishConfirmation=()=>{};
+          window.waveBytes=(size,unit)=>Number($(size).value)*({MB:1024**2,GB:1024**3,TB:1024**4}[$(unit).value]||1);
+          // These are actual loaded operational defaults, not HTML defaults.
+          document.querySelector('#wave-size').value='6';document.querySelector('#restore-days').value='4';
+          for(const select of document.querySelectorAll('.wave-storage-class'))select.add(new Option('Deep Archive','DEEP_ARCHIVE'));
+          window.api=async(path,options={})=>{
+            calls.push({path,options});
+            if(window.delayCreate&&options.method==='POST'&&!path.endsWith('/preview'))return new Promise(resolve=>window.finishCreate=()=>resolve({status:'QUEUED',pipeline_run_id:99}));
+            if(path.includes('/preview')||path.includes('dynamic-preview')){
+              if(window.delayPreview)return new Promise(resolve=>window.finishPreview=()=>resolve({objects:999,bytes:12345,estimated_waves:99,storage_classes:[],waves:[]}));
+              return {objects:1,bytes:1,estimated_waves:1,storage_classes:[],waves:[]};
+            }
+            return {items:[],next_before_id:null};
+          };
+        }''')
+        # Global lexical file buffers and actual production readers/serializers.
+        page.add_script_tag(content="let importPipelineContent='',prioritizedWaveImportContent='',dynamicPipelineWatchToken=0;")
+        for prefix in ('const modalStack=[];', "document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;",
+                'function showWaveCreationMethod(', 'function previewAutomaticWaves(', 'function previewPrefixWaves(',
+                'async function previewWaveSet(', 'function prioritizedWaveImportPayload(',
+                'function prioritizedWaveImportPreviewMarkup(', 'async function loadPrioritizedWaveImportFile(',
+                'async function previewPrioritizedWaveImport(', 'function importPipelinePayload(',
+                'async function loadImportPipelineFile(', 'async function previewImportPipelineFile(', 'function dynamicWaveMaxBytes('):
+            offset=shell.index(prefix)
+            page.add_script_tag(content=shell[offset:shell.index('\n',offset)])
+        offset=shell.index('previewDynamicWaves=async function(){')
+        page.add_script_tag(content=shell[offset:shell.index('\n};',offset)+3])
+        page.add_script_tag(content=Path('app/static/wave-configurations.js').read_text())
+        page.get_by_role('button',name='Configurar onda',exact=True).click()
+        page.get_by_role('button',name='Nova configuração',exact=True).click()
+        yield page
+        browser.close()
+
+
+def snapshot(page):
+    return page.locator('#wave-creation-card input,#wave-creation-card select,#wave-creation-card textarea').evaluate_all(
+        "items=>items.map(el=>({id:el.id,value:el.value,checked:el.checked,max:el.getAttribute('max'),unit:el.dataset.unit||null}))")
+
+
+@pytest.mark.parametrize('exit',['cancel','escape','backdrop','programmatic'])
+def test_all_exit_paths_discard_fields_previews_and_unsaved_edit_values(page,exit):
+    before=snapshot(page)
+    page.evaluate('''() => {
+      for(const field of document.querySelectorAll('#wave-creation-card input')){
+        if(field.type==='number')field.value='2';else if(field.type!=='file')field.value='abandoned-name-or-prefix';
+      }
+      for(const field of document.querySelectorAll('#wave-creation-card select'))field.selectedIndex=field.options.length-1;
+      document.querySelector('#dynamic-wave-size').dataset.unit='GB';document.querySelector('#dynamic-wave-size').max='10240';
+      for(const preview of document.querySelectorAll('#wave-creation-card [id$="-preview"]'))preview.innerHTML='<p>ABANDONED WARNING</p>';
+      importPipelineContent='abandoned S3 list';prioritizedWaveImportContent='abandoned priority list';
+      document.querySelector('#wave-configuration-days').value='29';
+    }''')
+    if exit=='cancel':page.get_by_role('button',name='Cancelar',exact=True).click()
+    elif exit=='escape':page.keyboard.press('Escape')
+    elif exit=='backdrop':page.locator('#wave-configurations-modal').click(position={'x':3,'y':3})
+    else:page.evaluate("closeModal('#wave-configurations-modal')")
+    assert not page.locator('#wave-configurations-modal').is_visible()
+    assert page.evaluate("importPipelineContent===''&&prioritizedWaveImportContent===''")
+    page.get_by_role('button',name='Configurar onda',exact=True).click()
+    page.get_by_role('button',name='Nova configuração',exact=True).click()
+    assert snapshot(page)==before
+    assert 'ABANDONED' not in page.locator('#wave-creation-card').inner_text()
+    assert page.locator('#wave-configuration-days').input_value()==''
+    assert not page.evaluate("calls.some(call=>call.options.method==='PUT'||call.options.method==='DELETE')")
+
+
+@pytest.mark.parametrize('method,file_id,buffer,preview',[
+    ('import-pipeline','import-pipeline-file','importPipelineContent','import-pipeline-wave-preview'),
+    ('priority-import','priority-import-file','prioritizedWaveImportContent','priority-import-wave-preview')])
+def test_files_and_late_previews_cannot_reappear_after_cancel_and_reopen(page,method,file_id,buffer,preview):
+    page.evaluate('window.delayPreview=true')
+    page.locator('#wave-creation-method').select_option(method)
+    page.locator('#'+file_id).set_input_files({'name':'draft.txt','mimeType':'text/plain','buffer':b's3://test-source/object\n'})
+    page.wait_for_function('Boolean(window.finishPreview)')
+    assert page.evaluate(buffer)!=''
+    page.get_by_role('button',name='Cancelar',exact=True).click()
+    assert page.locator('#'+file_id).evaluate('el=>el.files.length')==0
+    assert page.evaluate(buffer)==''
+    page.get_by_role('button',name='Configurar onda',exact=True).click()
+    page.get_by_role('button',name='Nova configuração',exact=True).click()
+    page.locator('#wave-creation-method').select_option(method)
+    original=page.locator('#'+preview).inner_text()
+    page.evaluate('finishPreview()')
+    page.wait_for_function('window.calls.length>0')
+    assert page.locator('#'+preview).inner_text()==original
+    assert '999' not in page.locator('#'+preview).inner_text()
+    assert page.evaluate(buffer)==''
+    assert page.evaluate('notes')==[]
+    assert not page.evaluate("calls.some(call=>call.options.method==='POST'&&!call.path.endsWith('/preview'))")
+
+
+def test_delayed_file_text_read_cannot_repopulate_the_cleared_buffer(page):
+    page.evaluate("() => {File.prototype.text=function(){return new Promise(resolve=>window.finishFile=()=>resolve('s3://test-source/late'))};}")
+    page.locator('#wave-creation-method').select_option('import-pipeline')
+    page.locator('#import-pipeline-file').set_input_files({'name':'slow.txt','mimeType':'text/plain','buffer':b's3://test-source/late'})
+    page.wait_for_function('Boolean(window.finishFile)')
+    page.get_by_role('button',name='Cancelar',exact=True).click()
+    page.evaluate('finishFile()')
+    assert page.evaluate("importPipelineContent==='' ")
+    assert not page.evaluate("calls.some(call=>call.path.endsWith('/preview'))")
+
+
+def test_active_source_returns_to_its_initial_allowed_method_without_old_file(page):
+    page.get_by_role('button',name='Cancelar',exact=True).click()
+    page.evaluate('sources[0].pipeline_wave_creation_locked=true')
+    page.get_by_role('button',name='Configurar onda',exact=True).click()
+    page.get_by_role('button',name='Nova configuração',exact=True).click()
+    assert page.locator('#wave-creation-method').input_value()=='import-pipeline'
+    assert page.locator('#import-pipeline-file').evaluate('el=>el.files.length')==0
+    assert page.locator('#wave-creation-method option[value=manual]').is_disabled()
+
+
+def test_cancel_does_not_pretend_to_undo_a_creation_already_sent_to_server(page):
+    page.evaluate("window.delayCreate=true;document.querySelector('#wave-name').value='pending-name'")
+    page.evaluate("() => {window.creationResult=api('/api/sources/34/waves',{method:'POST',body:JSON.stringify({name:'pending-name',max_bytes:1})});}")
+    page.wait_for_function('Boolean(window.finishCreate)')
+    assert page.get_by_role('button',name='Cancelar',exact=True).is_disabled()
+    assert page.get_by_role('button',name='Nova configuração',exact=True).is_disabled()
+    assert page.locator('#wave-creation-method').is_disabled()
+    page.evaluate("closeModal('#wave-configurations-modal')")
+    assert page.locator('#wave-configurations-modal').is_visible()
+    assert page.locator('#wave-name').input_value()=='pending-name'
+    assert 'já enviada ao servidor' in page.evaluate('notes[0]')
+    page.evaluate('finishCreate()')
+    page.wait_for_function("!document.querySelector('#wave-configurations-cancel').disabled")
+    page.get_by_role('button',name='Cancelar',exact=True).click()
+    assert not page.locator('#wave-configurations-modal').is_visible()

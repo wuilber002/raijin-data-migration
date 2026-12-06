@@ -91,6 +91,7 @@ def test_rich_queue_is_equal_and_promoted_get_reads_only_published_response(fixt
     assert lane["stalled_items"] == 1 and lane["handoff_reservations"] == 1
     assert lane["next_decision"]["priority_score"] == 10
     assert actual["waves"][0]["restore"]["batch_progress"]["expected"] == 5
+    assert actual['waves'][0]['failed_files']==1 and actual['waves'][0]['failed_bytes']==1005
     assert actual["restore_schedule"]["submitted_or_polling"] == 2
     assert panels.configure_reader(engine, "transfer-queue", scope or 0, promote=True)["matches"]
     statements = []

@@ -5,7 +5,7 @@ receive a published response, not a second calculation. Existing serializers
 remain authoritative for labels, permissions and the public field layout.
 """
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from collections import defaultdict
 from datetime import timedelta
@@ -31,8 +31,9 @@ PARENT_FAMILIES = frozenset({'source-cost', 'project-cost'})
 REPORT_FAMILIES = frozenset({'wave-report'})
 SOURCE_REPORT_FAMILIES = frozenset({'source-completion','source-throughput'})
 READERS = FAMILIES | PARENT_FAMILIES | REPORT_FAMILIES | SOURCE_REPORT_FAMILIES
-PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts", "operations", "observability"}), "audit": frozenset({"deep-audits"}),
-                     "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations", "observability"}),
+INTERNAL_FAMILIES = frozenset({'source-report-wave','restore-monitor-wave'})
+PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts", "operations", "observability", 'restore-monitor-wave'}), "audit": frozenset({"deep-audits"}),
+                     "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations", "observability", 'restore-monitor-wave'}),
                      "security": frozenset({"console-security"}), 'cost': frozenset(), 'report': frozenset()}
 
 
@@ -457,7 +458,7 @@ def read(session, family, identity=0):
 def publish(connection, control, touched, version, *, families=None):
     """Schedule durable coalesced panel work; never calculate it on a GET."""
     from app import main, console_read_models as models
-    if families is not None and not set(families) <= FAMILIES:
+    if families is not None and not set(families) <= FAMILIES | INTERNAL_FAMILIES:
         raise ValueError("Unsupported progress panel family")
     if families is not None and not families:
         return
@@ -469,7 +470,8 @@ def publish(connection, control, touched, version, *, families=None):
     if not source_ids and not any(scope in {"project", "global"} for scope, _ in touched):
         return
     pairs = {(family, identity) for identity in source_ids for family in ("source-summary", "waves", "source-report")}
-    pairs.update(('source-report-wave',identity) for scope,identity in touched if scope=='wave')
+    pairs.update((family,identity) for scope,identity in touched if scope=='wave'
+        for family in ('source-report-wave','restore-monitor-wave'))
     pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0), ("transfer-queue", 0), ("operational-alerts", 0), ("operations", 0), ("observability", 0)})
     pairs.add(("console-security", 0))
     project_ids = {identity for scope, identity in touched if scope == "project"}
@@ -558,7 +560,7 @@ def seed(connection, control, version, limit):
         predicate=text(models.scopes.enumeration_predicate(connection,'waves',names))
         ids=list(connection.scalars(select(main.Wave.id).where(main.Wave.id>row['wave_cursor'],predicate)
             .order_by(main.Wave.id).limit(limit)))
-        pairs.update(('source-report-wave',identity) for identity in ids)
+        pairs.update((family,identity) for identity in ids for family in ('source-report-wave','restore-monitor-wave'))
         values=dict(wave_cursor=ids[-1] if ids else row['wave_cursor'],waves_done=len(ids)<limit)
     else:
         return 0
@@ -669,6 +671,9 @@ def build_payload(session, family, identity):
     if family == 'source-report-wave':
         from app import console_source_report_pages
         return console_source_report_pages.row(current(session),identity)
+    if family == 'restore-monitor-wave':
+        from app import console_restore_monitor
+        return console_restore_monitor.build(current(session),identity)
     if family == "waves":
         return {"items": main.list_waves(identity, session)} if session.get(main.Source, identity) else None
     if family == "sources":
@@ -758,14 +763,17 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False,
     if family in PARENT_FAMILIES:
         from app import console_cost_parent_reference as reference
         return reference.configure_reader(engine, family, identity, promote=promote, demote=demote)
-    with _comparison_transaction(engine) as connection:
+    from app.console_generation_admin import admitted
+    with (admitted(engine) if family=='transfer-queue' else nullcontext()), _comparison_transaction(engine) as connection:
         if not models._lock(connection):
             raise models.ProjectionUnavailable("Aguarde a transação atual do consolidador.")
         control = models.state(connection)
-        predicate = and_(models.routes.c.tenant_id == models.route_owner(control),
-            models.routes.c.route == family, models.routes.c.scope_id == identity)
         if demote:
-            connection.execute(update(models.routes).where(predicate).values(enabled=False))
+            # An exact OFF must override inherited global ON even when this
+            # scope has never had its own flag. Preserve old proof metadata.
+            models._upsert(connection,models.routes,dict(tenant_id=models.route_owner(control),route=family,
+                scope_id=identity,enabled=False,verified_version=0,verified_at=models.now()),
+                ('tenant_id','route','scope_id'),('enabled',))
             return {"family": family, "scope_id": identity, "enabled": False}
         if control["state"] != "SHADOW" or not facts.ready(connection, control["tenant_id"]):
             raise models.ProjectionUnavailable("Baseline/fatos ainda em preparação; leitura não promovida.")
@@ -789,9 +797,13 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False,
         session = Session(bind=connection, autoflush=False, join_transaction_mode="rollback_only")
         session.info["console_projection_validation"] = True
         event.listen(connection, "before_cursor_execute", read_only)
+        monitor_reference = None
         try:
             with at_time(info["computed_at"]):
                 expected = jsonable_encoder(build_payload(session, family, identity))
+            if family == 'transfer-queue':
+                from app import console_restore_monitor
+                monitor_reference = console_restore_monitor.compare(connection, control, identity)
         finally:
             event.remove(connection, "before_cursor_execute", read_only)
             session.close()
@@ -801,11 +813,19 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False,
             # snapshot. Never weaken comparison of its counters or timestamps.
             expected = {key: value for key, value in expected.items() if key not in {"disk", "console_presence"}}
         matches = _canonical(candidate) == _canonical(expected)
+        if monitor_reference:
+            matches = matches and monitor_reference['matches']
         if promote:
             if not matches:
                 raise models.ProjectionUnavailable("Divergência de contrato; leitura não promovida.")
             models._upsert(connection, models.routes, dict(tenant_id=models.route_owner(control), route=family,
                 scope_id=identity, enabled=True, verified_version=info["version"], verified_at=models.now()),
                 ("tenant_id", "route", "scope_id"), ("enabled", "verified_version", "verified_at"))
+            if monitor_reference:
+                models._upsert(connection,models.routes,dict(tenant_id=models.route_owner(control),
+                    route=console_restore_monitor.proof_route(control),scope_id=identity,enabled=True,
+                    verified_version=control['version'],verified_at=models.now()),
+                    ('tenant_id','route','scope_id'),('enabled','verified_version','verified_at'))
         return {"family": family, "scope_id": identity, "matches": matches,
-                "version": info["version"], "promoted": promote}
+                "version": info["version"], "promoted": promote,
+                **({'monitor_waves_checked':monitor_reference['waves_checked']} if monitor_reference else {})}

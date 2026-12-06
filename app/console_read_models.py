@@ -1256,9 +1256,13 @@ def scope_payload(connection, current, scope, identity, *, observe=False):
 
 def _store(connection, current, scope, identity, version, payload, *, computed_at=None):
     old_payload=snapshots.c.payload_json
-    if scope in {'ui/source-report','ui/source-report-wave'}:
+    if scope in {'ui/source-report','ui/source-report-wave','ui/restore-monitor-wave'}:
         from app import console_source_report_pages
-        maximum=console_source_report_pages.MAX_HEADER if scope=='ui/source-report' else console_source_report_pages.MAX_ROW
+        if scope=='ui/restore-monitor-wave':
+            from app import console_restore_monitor
+            maximum=console_restore_monitor.MAX_ROW
+        else:
+            maximum=console_source_report_pages.MAX_HEADER if scope=='ui/source-report' else console_source_report_pages.MAX_ROW
         serialized=console_source_report_pages._json(payload,maximum)
         old_payload=func.substr(old_payload,1,maximum+1)
     else:
@@ -1296,6 +1300,17 @@ def _notify_publication(connection, scope, identity, version):
     if generation_context.slot() != 1 or connection.dialect.name != "postgresql":
         return
     family = scope[3:] if scope.startswith("ui/") else "executive" if scope == "executive" else None
+    if family == 'restore-monitor-wave':
+        project=connection.execute(text('SELECT s.migration_project_id FROM waves w '
+            'JOIN sources s ON s.id=w.source_id WHERE w.id=:id'),dict(id=identity)).first()
+        if project is None:
+            return
+        from app import console_restore_monitor
+        if not console_restore_monitor.approved(connection,state(connection),project[0] or 0):
+            return
+        # The paged monitor inherits queue rollout and refreshes only that
+        # project's queue view, after its numeric point actually commits.
+        family,identity='transfer-queue',project[0] or 0
     if family == 'source-report-wave':
         source=connection.scalar(select(facts.facts.c.source_id).where(facts.facts.c.tenant_id==state(connection)['tenant_id'],
             facts.facts.c.entity_type=='waves',facts.facts.c.entity_id==identity))
