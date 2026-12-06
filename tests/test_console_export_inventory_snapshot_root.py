@@ -17,6 +17,7 @@ from test_console_export_original_versions import unit,prepare
 from test_console_export_original_root import apply_inbox
 from app import console_export_native_inventory as csv_adapter,console_export_spool as spool
 from app import console_export_spool_integrity as spool_integrity,console_export_store as files
+from app import console_export_lifecycle as lifecycle
 
 
 def install(root):
@@ -127,3 +128,45 @@ def test_complete_csv_matches_real_legacy_serializer_without_reading_changed_ori
             else:ready=csv_adapter.finish(connection,lease,budget,signing_key='a'*64,signing_generation='b'*32);break
     else:pytest.fail('CSV did not reach READY')
     assert b''.join(jobs.output(engine,store,ready,signing_key='a'*64,signing_generation='b'*32))==expected
+
+
+def test_actual_root_scheduler_completes_private_inventory_under_source_traffic(root,tmp_path,monkeypatch):
+    engine,factory,_project,source_id=root;install(root)
+    store=files.Store(tmp_path/'scheduled-inventory');store.initialize();store.bind_identity('d'*32)
+    config=runtime.Config(store,'a'*64,'b'*32,'d'*32)
+    monkeypatch.setattr(runtime,'configured',lambda:config)
+    lifecycle.metadata.create_all(engine)
+    with engine.begin() as connection:
+        assert inputs.install(connection) and spool_integrity.install(connection)
+        resources.configure(connection,tenant='inventory-owner',binding=config.binding,enabled=True,
+            policy=resources.Policy(min_free_bytes=1,retry_seconds=1))
+        current=rm.state(connection)
+        connection.execute(update(rm.control).where(rm.control.c.id==1).values(
+            version=current['version']+(24-current['version']%32)%32))
+        job=resources.request(connection,binding=config.binding,owner=7,kind='source-inventory',scope=source_id,
+            request_key=uuid4().hex,byte_limit=2*files.PART_BYTES,input_limit=16*files.PART_BYTES,retention_seconds=3600)
+    results=[]
+    for iteration in range(200):
+        with factory.begin() as session:session.get(main.Source,source_id).name=f'inventory-source-traffic-{iteration}'
+        result=rm.consume(engine,batch_size=16,budget_seconds=15);results.append(result)
+        assert result['processed']+result['inventory_processed']<=16
+        with engine.connect() as connection:
+            ready=jobs._get(connection,job['job_id'])
+            assert ready['state'] in jobs.ACTIVE|{'READY'},ready['error_code']
+            if ready['state']=='READY':break
+    else:
+        with engine.connect() as connection:
+            frame=frozen._frame(connection,job['job_id']);buffer=spool._buffer(connection,job['job_id'])
+            allocation=resources.reservation(connection,job['job_id'])
+        pytest.fail('Actual Root did not finish inventory: '+str(dict(state=ready['state'],
+            wait=allocation['wait_code'],frame=frame['state'] if frame else None,
+            dirty=frame['dirty_count'] if frame else None,spool=buffer['state'] if buffer else None,
+            export_turns=sum(bool(result['export_processed']) for result in results),
+            root_version=results[-1]['version'])))
+    async def content(response):
+        return b''.join([piece.encode('utf-8') if isinstance(piece,str) else piece async for piece in response.body_iterator])
+    with factory() as session:expected=asyncio.run(content(main.export_inventory(source_id,session)))
+    assert b''.join(jobs.output(engine,store,ready,signing_key=config.signing_key,
+        signing_generation=config.signing_generation))==expected
+    assert any(result['export_processed'] for result in results) and ready['point']['rows']==3
+    assert 'source-inventory' not in runtime.ADAPTERS

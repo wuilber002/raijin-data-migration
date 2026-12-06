@@ -7633,3 +7633,60 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   automática. Schema100 preservado; preparo dos inputs continua explícito e
   privado. Ainda faltam streaming de células grandes, geração pública completa
   de inventário e outros quatro exportadores, ensaios gerais e aceite F5.
+
+### Continuação F4 — geração privada de inventário pelo próprio Root
+
+- O filho existente agora executa o fluxo inteiro de um job de inventário
+  explicitamente preparado: captura/replay/freeze/selagem, bind, staging,
+  intent/publicação e assinatura. Uma fase por unidade, lease liberada ao
+  terminar, orçamento/prazo e fila justa existentes; não cria outro worker.
+- `INTERNAL_ADAPTERS` é privado e distinto de `ADAPTERS`, que continua somente
+  source-report para capabilities/admissão HTTP. Exige store com identidade,
+  schemas/guardas previamente preparados e vínculos de owner/source/quota.
+  Não instala, não adota formato antigo nem permite misturar inputs JSON/COW.
+- Fonte nova ainda sem packet aplicado aguarda a mesma fila Root, com uma
+  consulta PK de existência somente para distinguir preparação de exclusão.
+  Captura usa turnos quietos; inputs já congelados não reservam mais esse turno.
+  Protocolo futuro fica em quarentena, sem falhar/rebatizar o job conhecido.
+- Campo fora do inline permanece PREPARING sem ponto/artefato e com wait_code
+  explícito STREAM_REQUIRED/backoff. Revisão suportada retoma o mesmo job;
+  cancelamento/limpeza continuam possíveis. Não é streaming de células grandes
+  implementado nem autorização para estabelecer um limite permanente.
+- Corrigida a interação entre relógio de retry e turno lógico reservado: os
+  três códigos de fronteira Root permanecem imediatamente elegíveis na fila
+  justa. Backoff por relógio podia fazê-los perder repetidamente o turno sob
+  tráfego rápido. Espaço, guardas, writer ocupado e streaming mantêm backoff.
+  Não elevou orçamento ou teto de iterações do teste real que reproduziu o caso.
+- Corrigido o preparo do teste SQLite de rollback para usar o BEGIN físico de
+  `projection_transaction`, igual ao consume real. SAVEPOINT externo sem esse
+  BEGIN não representa a transação produtiva e podia confirmar antes do rollback.
+- Confirmação final: fila/inventário/Root real24 aprovados/330,83s; regressão de
+  nativo/recursos/API107 casos,105 aprovados/2 skips/277,78s, sem falhas/erros.
+  Skips são testes PG de lock/concorrência na variante SQLite. Cinco casos
+  focados são sobrepostos/substituídos, não somar. XMLs
+  `prm-inventory-runtime-final-confirmed.xml` e
+  `prm-inventory-runtime-regression-final.xml` preservados localmente.
+  Compilação/diff conferidos; nenhum teste vivo. Não é suíte global ou aceite F5.
+- Schema100, CLI, URLs e defaults preservados; sem main/VM/cloud/automação. Ainda
+  faltam provedor/encoder de células grandes, preparo/admissão pública e política
+  de quotas para inventários de milhões, outros quatro exportadores e F5.
+
+### Decisão pendente — estratégia de escala dos CSVs detalhados
+
+- Auditoria do código/defaults identificou piso teórico incompatível com tratar
+  o desenho privado atual como pronto para sources grandes: seed de16 registros
+  por unidade e intervalo mínimo250ms significam478.396 unidades/~33,2h só para
+  percorrer7.654.322 objetos. Captura, validação, selagem, geração, I/O e contenção
+  ainda não estão nesse piso; não é benchmark de VM nem previsão de duração real.
+- Solicitada escolha ao operador: (A, recomendado) exportador dedicado somente
+  leitura com snapshot consistente PostgreSQL e limites próprios, reutilizando
+  artefatos/quotas/maintenance/downloads; ou (B) reprojetar lotes/estágios/inputs
+  na mesma fila Root para escala. Não implementar outro executor sem a escolha.
+- Na opção A, o CSV detalhado usa referência própria de snapshot do banco, não
+  deve alegar o ponto aplicado Root. Executivo/automação continuam integralmente
+  nos modelos persistidos, sem segundo consolidador de indicadores. Perda de
+  snapshot em update/reboot/queda reinicia a tentativa parcial; CSV concluído
+  permanece protegido. Essa mudança de retomada exige decisão explícita.
+- Não aumentar quotas/cadência Root unilateralmente ou ativar o inventário
+  público para contornar o problema. Escopo integral, demais exportadores e
+  gates F5/automação permanecem. Aguardar a decisão antes da mudança de desenho.

@@ -76,7 +76,9 @@ def test_new_point_waits_for_explicit_quiet_boundary_not_post_flush_old_version(
     assert tick(worker,boundary=False)
     with worker.engine.connect() as connection:
         assert frozen._frame(connection,worker.identity) is None
-        assert resources.reservation(connection,worker.identity)['wait_code']=='EXPORT_REPORT_BOUNDARY_PENDING'
+        allocation=resources.reservation(connection,worker.identity)
+        assert allocation['wait_code']=='EXPORT_REPORT_BOUNDARY_PENDING'
+        assert jobs._time(allocation['next_at'])<=jobs._time(allocation['last_served_at'])
     assert finish(worker)['point']['root_version']==17
 
 

@@ -1,7 +1,8 @@
 """A fair, explicitly configured child turn of the existing Root.
 
-Only source-report has a native adapter so far. No HTTP route is switched,
-no store is initialized on import/startup/read, and configuration is opt-in.
+Only source-report is publicly admitted. Prepared private inventory jobs share
+this SAME child lane; no HTTP route is switched and no store/schema is created
+on import/startup/read. Configuration/preparation remains explicit and opt-in.
 Expiry/cancellation fence metadata but DO NOT free quota without physical GC.
 """
 from dataclasses import dataclass, field
@@ -21,8 +22,21 @@ from app import (console_export_jobs as jobs, console_export_inputs as inputs,
     console_export_store as files, console_generation_context as context)
 from app import (console_export_native_report as native_report, console_export_report_snapshot as native_inputs,
     console_export_report_integrity as native_integrity)
+from app import (console_export_inventory_snapshot as inventory_inputs,
+    console_export_inventory_integrity as inventory_integrity,console_export_native_inventory as inventory_csv,
+    console_export_object_inputs as object_inputs,console_export_spool as spool,
+    console_export_spool_integrity as spool_integrity,console_export_original_versions as originals)
 
 ADAPTERS = frozenset({'source-report'})
+# Never use this private set for HTTP capabilities/admission. Inventory still
+# needs its large-cell provider and public rollout/migration/UX acceptance.
+INTERNAL_ADAPTERS = frozenset({'source-inventory'})
+# A Root boundary is a logical scheduling condition, not a failed service.
+# Wall-clock backoff can alias with the version%32 reserved slot indefinitely
+# under fast producer traffic. Keep these due; the existing one-phase budget
+# and fair directory still bound attempts and give other lanes their turns.
+BOUNDARY_WAITS=frozenset({'EXPORT_REPORT_BOUNDARY_PENDING','EXPORT_INVENTORY_BOUNDARY_PENDING',
+    'EXPORT_ORIGINAL_APPLIED_BOUNDARY_PENDING'})
 _cache = None
 
 
@@ -161,14 +175,23 @@ def quiet_turn_pending(connection, current, at):
     """Only a real charged, not-yet-frozen native request needs a quiet turn."""
     config = configured()
     owner = _enabled(connection, current, config)
-    if owner is None or not native_mode(connection):
+    if owner is None:
         return False
     identity = resources.next_job(connection, owner, at)
     if identity is None:
         return False
-    state = connection.scalar(select(jobs.jobs.c.state).where(jobs.jobs.c.job_id == identity,
-        jobs.jobs.c.protocol == jobs.VERSION))
-    return (state == 'PREPARING' and connection.scalar(select(inputs.frames.c.input_id).where(
+    job=connection.execute(select(jobs.jobs.c.kind,jobs.jobs.c.state).where(jobs.jobs.c.job_id==identity,
+        jobs.jobs.c.protocol==jobs.VERSION)).first()
+    if job is None or job.state!='PREPARING':return False
+    if job.kind=='source-inventory':
+        if not inspect(connection).has_table(inventory_inputs.frames.name):return False
+        frame=connection.execute(select(inventory_inputs.frames.c.protocol,
+            func.substr(inventory_inputs.frames.c.state,1,17)).where(inventory_inputs.frames.c.job_id==identity)).first()
+        # Capture/reconciliation needs a committed applied boundary. Frozen
+        # inputs can seal/bind/render without starving unrelated Root traffic.
+        return frame is None or type(frame[0]) is int and frame[0]==inventory_inputs.VERSION and frame[1]=='CAPTURING'
+    if job.kind!='source-report' or not native_mode(connection):return False
+    return (connection.scalar(select(inputs.frames.c.input_id).where(
         inputs.frames.c.input_id == identity)) is None and connection.scalar(select(native_inputs.frames.c.input_id)
         .where(native_inputs.frames.c.input_id == identity)) is None)
 
@@ -319,6 +342,60 @@ def _space(config, policy):
         raise inputs.Deferred('EXPORT_STORAGE_HEADROOM_LOW')
 
 
+def _phase_inventory(connection,current,row,lease,allocation,config,budget):
+    """One real private inventory phase in the existing fair Root savepoint."""
+    with originals.admitted_unit(connection,budget,0,extra_bytes=2*spool.GUARD_BYTES):
+        if config.storage_identity is None:raise inputs.Deferred('EXPORT_STORE_IDENTITY_REQUIRED')
+        if (not inventory_integrity.ready(connection) or not object_inputs.ready(connection)
+                or not spool_integrity.ready(connection)):
+            raise inputs.Deferred('EXPORT_INVENTORY_PREPARATION_REQUIRED')
+        identity=row['job_id'];frame=inventory_inputs._frame(connection,identity);wait=None
+        for table in (inputs.frames,native_inputs.frames):
+            if inspect(connection).has_table(table.name) and connection.execute(select(table.c.input_id).where(
+                    table.c.input_id==identity).limit(1)).first():
+                raise jobs.Unavailable('EXPORT_INPUT_FORMAT_CONFLICT')
+        if frame is not None and (frame['tenant_id'],frame['source_id'],frame['input_limit'])!=\
+                (row['tenant_id'],row['scope_id'],allocation['input_bytes']):
+            raise jobs.Unavailable('EXPORT_INPUT_OWNER_MISMATCH')
+        if row['state']=='PREPARING':
+            if frame is None:
+                if connection.info.get('console_export_capture_boundary') is not connection.get_transaction():
+                    raise inputs.Deferred('EXPORT_INVENTORY_BOUNDARY_PENDING')
+                try:inventory_inputs.start(connection,current,lease,budget)
+                except jobs.Unavailable as error:
+                    if str(error)=='EXPORT_INVENTORY_SOURCE_MISSING' and connection.execute(
+                            text('SELECT id FROM sources WHERE id=:id'),dict(id=row['scope_id'])).first() is not None:
+                        raise inputs.Deferred('EXPORT_INVENTORY_SCOPE_PREPARING') from None
+                    raise
+            elif frame['state'] in {'CAPTURING','FROZEN'}:
+                result=inventory_inputs.advance(connection,current,lease,budget)
+                if result['phase']=='WAITING':
+                    # Preserve the paid unit/lease release, not a rollback into
+                    # an invisible busy loop. This is explicitly NOT a READY
+                    # point, truncated row, fallback, or permanent cell limit.
+                    wait=('EXPORT_INVENTORY_STREAM_REQUIRED' if result['reason']=='STREAM_REQUIRED'
+                        else 'EXPORT_INVENTORY_ROOT_LAGGING')
+            elif frame['state']=='SEALED':lease=inventory_csv.bind(connection,lease,budget)
+            else:raise jobs.Unavailable('EXPORT_INVENTORY_CAPTURE_ABORTED')
+        else:
+            buffer=spool._buffer(connection,identity)
+            if buffer is None:raise jobs.Unavailable('EXPORT_SPOOL_MISSING')
+            if buffer['state'] in {'OPEN','PACKED'}:inventory_csv.advance(connection,lease,budget)
+            elif buffer['state']=='SEALED':
+                if jobs._intent(connection,identity,row['next_part']) is None:
+                    lease=inventory_csv.plan(connection,lease,budget)
+                else:lease=inventory_csv.commit(connection,lease,config.store,budget)
+            else:
+                inventory_csv.finish(connection,lease,budget,signing_key=config.signing_key,
+                    signing_generation=config.signing_generation)
+                resources.served(connection,identity,next_at=row['expires_at'])
+                return
+        jobs.release(connection,lease)
+        policy=resources.state(connection)['policy']
+        resources.served(connection,identity,next_at=jobs.now()+timedelta(seconds=policy.retry_seconds) if wait else jobs.now(),
+            wait_code=wait)
+
+
 def _phase(connection, current, allocation, config, budget):
     identity = allocation['job_id']
     protocol = connection.scalar(select(jobs.jobs.c.protocol).where(jobs.jobs.c.job_id == identity))
@@ -337,13 +414,15 @@ def _phase(connection, current, allocation, config, budget):
         resources.served(connection, identity, next_at=row['expires_at'] if row['state']=='READY' else jobs.now(),
             retiring=row['state'] != 'READY')
         return
-    if row['kind'] not in ADAPTERS:
+    if row['kind'] not in ADAPTERS|INTERNAL_ADAPTERS:
         raise inputs.Deferred('EXPORT_ADAPTER_UNAVAILABLE')
     owner = resources.state(connection)
     _space(config, owner['policy'])
     lease = jobs.claim(connection, identity)
     if lease is None:
         raise inputs.Deferred('EXPORT_WRITER_BUSY')
+    if row['kind']=='source-inventory':
+        return _phase_inventory(connection,current,row,lease,allocation,config,budget)
     old_frame = inputs._frame(connection, identity)
     use_native = native_mode(connection)
     new_frame = native_inputs._frame(connection, identity) if use_native else None
@@ -443,11 +522,16 @@ def _advance_unit(connection, current, at, limit, *, deadline, budget):
             _phase(connection, current, allocation, config, budget)
     except (inputs.Deferred, files.Unavailable) as error:
         code = str(error) if isinstance(error, inputs.Deferred) else 'EXPORT_STORE_UNAVAILABLE'
-        resources.served(connection, identity, next_at=jobs.now()+timedelta(seconds=row['policy'].retry_seconds), wait_code=code)
+        delay=0 if code in BOUNDARY_WAITS else row['policy'].retry_seconds
+        resources.served(connection, identity, next_at=jobs.now()+timedelta(seconds=delay), wait_code=code)
     except (jobs.Unavailable, inputs.parser.InvalidArchiveJSON, IntegrityError) as error:
         if isinstance(error, jobs.Unavailable) and str(error) in {'EXPORT_LEASE_STALE', 'EXPORT_JOB_CHANGED',
                 'EXPORT_JOB_INCOMPATIBLE', 'EXPORT_INPUT_INCOMPATIBLE', 'EXPORT_RESERVATION_JOB_MISMATCH',
-                'EXPORT_REPORT_FRAME_INCOMPATIBLE', 'EXPORT_REPORT_CONTRACT_CHANGED'}:
+                'EXPORT_REPORT_FRAME_INCOMPATIBLE', 'EXPORT_REPORT_CONTRACT_CHANGED',
+                'EXPORT_INVENTORY_FRAME_INCOMPATIBLE','EXPORT_INVENTORY_MEMBER_INCOMPATIBLE',
+                'EXPORT_INVENTORY_CONTROL_INCOMPATIBLE','EXPORT_OBJECT_INPUT_OWNER_INCOMPATIBLE',
+                'EXPORT_OBJECT_INPUT_BLOCK_INCOMPATIBLE','EXPORT_SPOOL_BUFFER_INCOMPATIBLE',
+                'EXPORT_SPOOL_CHUNK_INCOMPATIBLE','EXPORT_SPOOL_BOUNDARY_MISMATCH'}:
             resources.served(connection, identity, next_at=jobs.now()+timedelta(seconds=row['policy'].retry_seconds), wait_code='EXPORT_JOURNAL_RETRY')
         else:
             # Claim again AFTER rolling back the unsuccessful phase. Never

@@ -9544,3 +9544,89 @@ XMLs `prm-inventory-lifecycle-confirmed.xml`,
 Compilação/diff conferidos, nenhum teste vivo. Não é execução única/global,
 baseline de performance/armazenamento físico, escala de milhões, UX ou F5;
 não autoriza main/VM ou automação executiva.
+
+### Geração privada de inventário na fila Root existente
+
+`console_export_runtime` executa os jobs privados `source-inventory` através do
+mesmo `_phase`/savepoint e da mesma fila de recursos. Claim/lease, uma fase por
+unidade e liberação ao fim valem também para seed/captura, validação/replay,
+freeze/selagem, bind e empacotamento/publicação/assinatura. Não há thread,
+segundo consolidador ou geração pela requisição. O fluxo não precisa de um
+operador chamando manualmente cada primitiva depois de criar o job de teste.
+
+Essa integração não habilita o produto público: `ADAPTERS` segue somente com
+source-report; `INTERNAL_ADAPTERS` não pode ser usado em capabilities/admissão
+HTTP. O store precisa de identidade verificada e os schemas/guardas privados
+precisam ter sido preparados explicitamente. Ausência/dano pausa com código
+sanitizado e não instala nada. Inputs antigos JSON/COW com o mesmo ID são
+conflito, não fallback. Protocolos futuros são preservados em quarentena.
+
+Um novo Source PK ainda sem packet aplicado recebe espera de preparação, não
+ZERO. A seleção/coerência é do Root aplicado; o PK nativo serve só à admissão.
+Um registro que precisa do futuro provedor de textos fica PREPARING, sem ponto
+ou arquivo, com `EXPORT_INVENTORY_STREAM_REQUIRED` e backoff visível. Depois de
+uma revisão suportada pode retomar o mesmo job; pode também ser cancelado e
+coletado pelo lifecycle integrado. Isso não substitui a implementação pendente
+de streaming nem define um teto permanente de célula.
+
+`quiet_turn_pending` inclui a captura/reconciliação de inventário, deixando de
+reservar assim que os inputs são congelados. Corrigida uma interação real de
+agendamento: aplicar backoff de segundos a uma fronteira lógica podia fazer o
+job perder reiteradamente o turno reservado por versão, principalmente com
+produtores rápidos. Somente `EXPORT_REPORT_BOUNDARY_PENDING`,
+`EXPORT_INVENTORY_BOUNDARY_PENDING` e `EXPORT_ORIGINAL_APPLIED_BOUNDARY_PENDING`
+permanecem imediatamente elegíveis. A fila justa e uma fase por unidade
+continuam limitando tentativas. Erros de store, espaço, guardas, writer ocupado
+e streaming não ganharam retry imediato. Orçamento e carga de reprodução foram
+mantidos; não ajustar o teste só para deixar de observar a falha.
+
+O teste de perda de resposta/rollback usa `projection_transaction`, como o Root
+real: em SQLite, apenas `engine.begin()` antes de um SAVEPOINT externo permite
+que o driver o confirme antecipadamente. O BEGIN físico é parte do contrato
+produtivo, não um relaxamento da atomicidade da publicação.
+
+Confirmação final de fila/inventário/Root real:24 aprovados/330,83s. Regressão
+de relatório nativo, recursos/quotas e API:107 casos,105 aprovados/2 skips/
+277,78s; skips apenas concorrência/lock PostgreSQL na variante SQLite. Nenhuma
+falha/erro final. Os cinco casos focados da correção de fronteira são sobrepostos
+e substituídos por essas confirmações, não somar como nova suíte.
+XMLs `prm-inventory-runtime-final-confirmed.xml` e
+`prm-inventory-runtime-regression-final.xml` preservados em `.worktrees/test-env/`.
+Compilação/diff conferidos e nenhum teste vivo. As rodadas intermediárias que
+reproduziram rollback/transação inadequada na fixture e a perda do turno lógico
+estão explicadas acima; não ocultar a falha real de agendamento como flutuação.
+
+Permanecem pendentes grandes textos/encoder, migração/preparo e admissão/URLs/UX
+públicas, quotas dimensionáveis a milhões e outros quatro exportadores. Não
+tratar geração privada de pequenas fixtures como baseline físico ou aceite F5,
+nem atualizar main/VM ou iniciar automação executiva por este recorte.
+
+### Decisão necessária para a escala dos CSVs detalhados
+
+A execução funcional não prova adequação ao volume real. Foi identificado um
+limite estrutural no desenho privado atual: `_seed` enumera no máximo16 membros
+por unidade (`console_export_inventory_snapshot.PAGE`), enquanto o controlador
+espera pelo menos250ms entre unidades ativas (`console_read_worker._poll_delay`).
+Para7.654.322 objetos, só esse seed exige ao menos478.396 unidades e119.599s,
+aproximadamente33,2h, ANTES de captura/validação/selagem/serialização, SQL, I/O e
+disputa de orçamento. É um piso teórico do código/defaults, não uma medição de
+produção. Não aumentar cadência, limite Root ou quotas globalmente para escondê-lo.
+
+Solicitada decisão ao operador, sem adotar a mudança ainda:
+
+- Recomendação: exportador dedicado SOMENTE LEITURA para os CSVs detalhados,
+  com snapshot consistente nativo do PostgreSQL, uma concorrência/limites de
+  CPU/I/O/memória próprios, artefatos/quotas/downloads e manutenção integrados.
+  Não é outro consolidador de indicadores: executivo e automação futura seguem
+  consumindo os modelos persistidos. Os CSVs detalhados passam a ter sua própria
+  referência de snapshot do banco, que não pode ser rotulada como ponto Root.
+  Perder esse snapshot em update/reboot/queda exige descartar/retirar a tentativa
+  parcial e reiniciar a geração; arquivos já concluídos continuam preservados.
+- Alternativa: manter somente a fila Root e reprojetar os lotes/estágios,
+  persistência de textos e admissão para escala. Preserva a estratégia de
+  checkpoints duráveis por unidade, mas a implementação privada atual não basta.
+
+Não habilitar o inventário público nem iniciar outro executor antes da escolha.
+Os componentes de artefatos, quotas, assinatura, proteção de downloads e cleanup
+continuam úteis nas duas opções. Esta pendência não reduz o escopo da ferramenta
+inteira e não libera os gates de escala/UX/F5 ou de automação executiva.
