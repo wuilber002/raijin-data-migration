@@ -86,9 +86,21 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    não somar esse número aos51 anteriores. Corrigidos teste de espaço livre
    volátil e equivalência INTEGER64 do SQLite, mantendo recusa de int4 no PG.
    Não é prova de mounts/cgroups, escala representativa ou aceite na VM.
-3. **Auditoria dos leitores — PENDENTE.** Conferir matriz de rotas e usos reais
+3. **Auditoria dos leitores — EM IMPLEMENTAÇÃO.** Conferir matriz de rotas e usos reais
    da interface; comprovar leituras limitadas, estados ausente/antigo, ações,
    permissões e isolamento. Nenhuma consulta pesada como fallback silencioso.
+   Matriz residual confirmada em06/12 no runbook: histórico de pipelines,
+   flight board, detalhes de observabilidade, grupos, previews, objetos de wave,
+   sessões e GETs de validação cloud. Distinguida de legados corretamente atrás
+   de flags OFF; não é auditoria integral nem prova de planos/carga.
+   Consumidor de histórico de pipelines agora usa uma resposta para tabela e
+   ações, com cancelamento por source/projeto, descarte de respostas antigas,
+   preservação em erro e backoff do coordenador já existente. O GET ainda
+   agrega inventário e atualiza lifecycle: continua pendente de migração,
+   sem alegar que reduzir a duplicação resolve seu custo por requisição.
+   Recorte validado em252 casos distintos (33 Chromium,210 contratos frontend,
+   9 bordo/validação isolada),0 skips. XMLs `prm-pipeline-*` no diretório de
+   evidências; não somar às rodadas anteriores nem considerar aceite F4/F5.
 4. **Escala/falhas/retomada — PENDENTE.** Medir carga representativa e interferência;
    exercitar falhas nas fronteiras, reinício, manutenção, quotas e downloads.
    Testes pequenos verdes não substituem esses critérios.

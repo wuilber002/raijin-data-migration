@@ -182,6 +182,51 @@ ativo, SSE e preferência de atualização; não multiplicar cálculo por navega
 | Tarifas cadastradas `/cost-pricing`, lista global | Metadados pequenos por conexão/região; GET não faz refresh cloud | GET sem seed/commit; PUT explícito. Captura/versionamento schema 40 e invalidação financeira em lotes schema 41; tarifas não ficam duplicadas no ledger |
 | SSE/refresh | Eventos de domínio ainda atualizam séries/observabilidade legadas | Publicações direcionam família/escopo; inicialização/manual e saúde usam leitores independentes, reconexão relê os visíveis; históricos, notificações e demais séries ainda pendentes |
 
+### Auditoria retomada em 06/12/2026 — caminhos residuais confirmados
+
+Inspeção do código corrente na feature, depois do fechamento local dos CSVs.
+Não é aceite de performance, inventário exaustivo nem autorização de produção.
+`LIMIT` depois de um agregado/join/filtro não prova trabalho limitado; esses
+caminhos seguem abertos até haver produtor, comparação e ensaio apropriados.
+As linhas históricas da matriz acima não substituem esta distinção atual:
+`source-completion`, `source-throughput`, relatório JSON paginado de source,
+`wave-report` e pais financeiros JÁ têm leitores opt-in próprios. O código
+legado atrás de uma flag OFF não é, por si só, fallback de leitor promovido.
+
+| Caminho / função no código | Uso e lacuna confirmada | Trabalho necessário para fechar |
+| --- | --- | --- |
+| `source_pipeline_history` (`/sources/{id}/pipeline-history`) | Chamado automaticamente por mudanças/refresh. GET agrega `objects` junto de waves, carrega todas as execuções/recuperações e chama `refresh_dynamic_pipeline_run` + `commit`. | Pontos por execução e navegação limitada; lifecycle no domínio, não no GET. Preservar contagens, tempos, parâmetros, validação isolada e reassimilação. Não remover o refresh sem substituir seus efeitos operacionais. |
+| `flight_board` e `flight_board_availability` | Bordo por source/run/projeto agrega objetos e carrega históricos de tarefas/restore attempts; cap500 não limita esses históricos. Há decoradores frontend com nova consulta do mesmo bordo. | Dados de fases/tempos e índices já aplicados; paginação sem perder fases, previsão ou ações. Eliminar releitura dos decoradores usando a mesma resposta. |
+| `observability_details` | O painel principal é persistido, mas detalhes consultam últimas tarefas por wave, eventos `%FAILED%`24h e objetos multipart/sem progresso. Alguns decoradores repetem a consulta. | Seleção limitada por índices derivados e detalhes por PK; preservar severidade, recuperação e evidência completa, incluindo texto paginável. |
+| `migration_project_wave_groups` | Enumera sources/waves/tarefas, reestima custo por wave e conta objetos do grupo. | Consumir pais financeiros publicados e contadores/grupos persistidos; manter totais e ações de cada grupo. |
+| `preview_automatic_waves`, `preview_dynamic_waves` (rotas `/waves/preview`, `/waves/dynamic-preview`) | Previews parametrizados contam/somam/percorrem inventário; abrir/alterar o formulário pode refazer o trabalho. | Consulta publicada para parâmetros suportados ou planejamento explícito assíncrono limitado. Não suprimir prefixos/classes, precisão, calibração nem o preview. |
+| `source_deep_audit_preview`, `deep_audit_preview` | Previews de autorização agregam objetos e checksums e enumeram waves/tarefas. | Contadores publicados, incluindo semântica exata de `SHA256_MULTIPART_PARTS`; comandos preservam confirmação financeira e elegibilidade real. Não confundir com upload multipart em aberto. |
+| `/waves/{id}/reprocess-preview` | Contagens/subconjuntos/expiração usados na confirmação de custo. | Preview fora do GET pesado; execução continua validando dados reais. Não usar resumo antigo como autorização financeira. |
+| `wave_objects` | COUNT/OFFSET; para snapshot salvo carrega e desserializa todo `objects_json`. O relatório promovido já evita essa rota quando tem amostra. | Página indexada e navegação sobre snapshot salvo em partes, preservando acesso aos itens completos. Endpoint continua no escopo mesmo que o novo relatório não o invoque. |
+| `list_inventory` e listas de eventos/tarefas | Cursor de inventário já existe; busca `%termo%`, combinações de filtros e clientes OFFSET ainda podem aumentar o custo. | Planos PostgreSQL e carga representativa por filtro; não declarar limitado só porque retorna até1000 itens. |
+| `console_session_history`, `console_list_sessions`, `console_active_sessions` | Histórico ainda faz COUNT; listas podem carregar todas as sessões. Células de autenticação existentes ainda não fornecem total histórico. | Contador compensável com clocks de expiração e páginas indexadas. Autorização/revogação/CSRF continuam no estado real, nunca na projeção. |
+| `oci_readiness`, `oci_iam_preflight` | GETs fazem probes AWS/OCI; o primeiro também consulta Vault e testa senha PostgreSQL. Hoje botões explícitos usam GET. | Separar consulta de evidência já coletada de ação POST de validação admitida/CSRF. Não fazer probes por abertura/refresh nem eliminar a validação explícita. |
+| `get_aws_connection_configuration` | Abrir configuração usa `aws_secret_payload` (Vault), salvo metadados aposentados. | Projeção/cadastro redigido sem credenciais, com atualização explícita separada; preservar todos os parâmetros exibidos e não copiar secrets para o read model. |
+
+Primeira correção desta auditoria: `console-pipeline-history.js` substitui a
+cadeia de dois GETs por uma leitura compartilhada no coordenador existente
+`RaijinPanelReads`. A mesma resposta monta tabela, recuperação e liberação
+isolada, sem segunda consulta. Troca de source/projeto cancela e invalida
+imediatamente a leitura, inclusive ao sair/voltar ao mesmo escopo; erro mantém
+a última tabela do MESMO escopo com aviso e backoff. Respostas iguais preservam
+o DOM. Nenhuma ação financeira é executada pelo carregamento. Isso corrige
+duplicação/race no consumidor, NÃO transforma o GET legado em modelo persistido:
+agregações e lifecycle desse endpoint continuam pendentes na primeira linha.
+
+Validação deste recorte:252 casos distintos aprovados,0 skips —33 Chromium
+(componente e coordenador real),210 contratos de frontend e9 contratos de
+bordo/validação isolada. XMLs `prm-pipeline-history-browser.xml`,
+`prm-pipeline-frontend-contract-final.xml` e `prm-pipeline-operational-contract.xml`
+em `.worktrees/test-env/`. O resultado inicial de contrato estático que ainda
+procurava o markup antigo foi corrigido para ler o novo componente e não é
+contado como aprovação. Não é prova de escala, eliminação do agregado backend,
+regressão integral ou aceite F5. Nenhuma alteração de schema/flag/VM/cloud.
+
 Os limites locais do piloto são 200 entidades/unidade, compartilhadas entre
 outbox e pertencimento de inventário, teto administrativo
 1000, orçamento de preparação 2s (máximo 30s), uma transação consolidadora via

@@ -1734,8 +1734,10 @@ def test_realtime_migration_refresh_and_timeout_notices_are_coalesced():
     assert "if(view==='migrations'&&migrationRefreshInFlight)return" in page
     assert "migrationRefreshInFlight=true;Promise.all(work)" in page
     assert "migrationRefreshInFlight=false;if(pending.topics.size||pending.fullRefresh||pending.publications.size)" in page
-    assert "if(pipelineHistoryRead&&pipelineHistoryReadSource===source)return pipelineHistoryRead" in page
-    assert "if(!selectedSource||$('#pipeline-history-card').classList.contains('hidden'))return" in page
+    component = (ROOT / "app/static/console-pipeline-history.js").read_text(encoding="utf-8")
+    assert 'RaijinPanelReads.create({' in component
+    assert 'contextKey: context' in component
+    assert 'loadPipelineHistoryWithoutRecovery' not in page
     assert "if(timeout&&now-(transientNoticeTimes.get(noticeKey)||0)<120000)return" in page
     assert "A tela manterá os últimos dados disponíveis" in page
 
@@ -1893,12 +1895,13 @@ def test_reprocess_uses_compact_preview_instead_of_loading_the_wave_report():
 
 def test_import_restore_validation_requires_operator_release_after_per_object_evidence():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    history = (ROOT / "app/static/console-pipeline-history.js").read_text(encoding="utf-8")
     assert "preview.single_wave_validation_required" in page
     assert "payload.validate_single_wave=true" in page
     assert "Validar apenas esta wave" in page
-    assert "run.restore_validation_wave_id" in page
-    assert "run.restore_validation_can_release" in page
-    assert "Liberar próximas waves" in page
+    assert "run.restore_validation_wave_id" in history
+    assert "run.restore_validation_can_release" in history
+    assert "Liberar próximas waves" in history
     assert "/restore-validation/release" in page
 
 
@@ -2157,10 +2160,10 @@ def test_dynamic_wave_creation_acknowledges_request_without_blocking_wave_list()
 
 def test_import_pipeline_recovery_action_is_visible_in_history():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert "run.planner_version!=='v5-import-list'" in page
-    assert "button.textContent='Reassimilar pipeline'" in page
-    assert "cell.querySelector('[data-pipeline-recovery-run-id]')" in page
-    assert "button.dataset.pipelineRecoveryRunId=String(run.id)" in page
+    component = (ROOT / "app/static/console-pipeline-history.js").read_text(encoding="utf-8")
+    assert "run.planner_version !== 'v5-import-list'" in component
+    assert "button.textContent = 'Reassimilar pipeline'" in component
+    assert 'button.dataset.pipelineRecoveryRunId = String(run.id)' in component
     assert "#pipeline-history th:last-child,#pipeline-history td:last-child{display:none}" not in page
     assert "#pipeline-history{overflow-x:auto}" in page
 
