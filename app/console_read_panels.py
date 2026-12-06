@@ -31,7 +31,7 @@ PARENT_FAMILIES = frozenset({'source-cost', 'project-cost'})
 REPORT_FAMILIES = frozenset({'wave-report'})
 SOURCE_REPORT_FAMILIES = frozenset({'source-completion','source-throughput'})
 READERS = FAMILIES | PARENT_FAMILIES | REPORT_FAMILIES | SOURCE_REPORT_FAMILIES
-INTERNAL_FAMILIES = frozenset({'source-report-wave','restore-monitor-wave'})
+INTERNAL_FAMILIES = frozenset({'source-report-wave','restore-monitor-wave','pipeline-wave'})
 PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts", "operations", "observability", 'restore-monitor-wave'}), "audit": frozenset({"deep-audits"}),
                      "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations", "observability", 'restore-monitor-wave'}),
                      "security": frozenset({"console-security"}), 'cost': frozenset(), 'report': frozenset()}
@@ -471,7 +471,7 @@ def publish(connection, control, touched, version, *, families=None):
         return
     pairs = {(family, identity) for identity in source_ids for family in ("source-summary", "waves", "source-report")}
     pairs.update((family,identity) for scope,identity in touched if scope=='wave'
-        for family in ('source-report-wave','restore-monitor-wave'))
+        for family in ('source-report-wave','restore-monitor-wave','pipeline-wave'))
     pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0), ("transfer-queue", 0), ("operational-alerts", 0), ("operations", 0), ("observability", 0)})
     pairs.add(("console-security", 0))
     project_ids = {identity for scope, identity in touched if scope == "project"}
@@ -560,7 +560,7 @@ def seed(connection, control, version, limit):
         predicate=text(models.scopes.enumeration_predicate(connection,'waves',names))
         ids=list(connection.scalars(select(main.Wave.id).where(main.Wave.id>row['wave_cursor'],predicate)
             .order_by(main.Wave.id).limit(limit)))
-        pairs.update((family,identity) for identity in ids for family in ('source-report-wave','restore-monitor-wave'))
+        pairs.update((family,identity) for identity in ids for family in ('source-report-wave','restore-monitor-wave','pipeline-wave'))
         values=dict(wave_cursor=ids[-1] if ids else row['wave_cursor'],waves_done=len(ids)<limit)
     else:
         return 0
@@ -674,6 +674,9 @@ def build_payload(session, family, identity):
     if family == 'restore-monitor-wave':
         from app import console_restore_monitor
         return console_restore_monitor.build(current(session),identity)
+    if family == 'pipeline-wave':
+        from app import console_pipeline_statistics
+        return console_pipeline_statistics.build_wave(current(session), identity)
     if family == "waves":
         return {"items": main.list_waves(identity, session)} if session.get(main.Source, identity) else None
     if family == "sources":

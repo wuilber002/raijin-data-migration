@@ -227,6 +227,76 @@ procurava o markup antigo foi corrigido para ler o novo componente e não é
 contado como aprovação. Não é prova de escala, eliminação do agregado backend,
 regressão integral ou aceite F5. Nenhuma alteração de schema/flag/VM/cloud.
 
+### Insumos numéricos de histórico de pipelines — privados, schema104
+
+`console_pipeline_statistics` acrescenta insumos ao MESMO Root, não um serviço
+ou consolidador novo. A captura limitada de waves registra protocolo1,
+`pipeline_run_id` e o indicador de conclusão. A substituição transacional
+subtrai a contribuição anterior e adiciona a atual em uma célula privada exata
+`global/0/pipeline-waves:<id>`. Trocar execução, reabrir, concluir ou excluir
+uma wave compensa a célula, sem somar objetos nem percorrer waves da execução.
+COMPLETED/VERIFIED/TRANSFERRED contam como concluídas; SUPERSEDED permanece
+no total HISTÓRICO do pipeline, sem alterar sua exclusão do acompanhamento.
+
+O job interno `pipeline-wave` publica um ponto de até2KiB por unidade já
+orçada da fila Root. Seleciona o pacote aplicado por PK e faz dois seeks com
+LIMIT1 nos índices existentes de timestamps: menor `restore_requested_at`
+e maior `transferred_at` dos objetos da wave, incluindo revisões antigas,
+exatamente como o histórico legado. Não usa máximo histórico da source,
+intervalos da lane ou previsão de serviço como substituto. Excluir/mover
+objetos corrige os extremos; retirar a wave do pipeline/excluí-la retira seu
+ponto. Ausência de cobertura/corrupção é desconhecido/indisponível, não zero.
+Contagens só são acessíveis em um builder admitido, com baseline/recibo de
+replay e sem alterações de waves aguardando aplicação. Metadado inválido gera
+um sinal desconhecido compensável por source, bloqueando suas contagens até a
+correção: excluir uma contribuição inválida nunca pode fabricar pipeline vazio.
+O acesso faz dois PKs exatos (sinal desconhecido e totais), não enumera as
+dimensões globais nem percorre as waves da execução.
+
+Essa família é INTERNA: não pertence a READERS, não pode ser promovida pelo
+CLI de leitores e não muda `/pipeline-history`. Seus jobs são separados dos
+relatórios existentes: falha preserva o último ponto, recebe backoff e não
+bloqueia a publicação do relatório da wave. O ponto usa os snapshots,
+metadados de geração e limpeza limitada já existentes; nenhuma tabela nova.
+Validação entre gerações agora reconhece todos os builders internos por wave,
+inclusive source-report/monitor que antes eram rejeitados como desconhecidos.
+Isso não dispensa futura comparação independente contra o inventário original.
+
+A revisão104 pede replay de metadados de waves e reinicia somente o cursor
+de publicação de waves, nos dois namespaces com captura ATIVA. Não enumera
+waves/objetos no startup, não altera flags/controles, não reenfileira inventário
+nem inicializa serviços/quotas. A segunda execução é idempotente. O recibo103
+dos CSVs permanece intacto. Manifesto de release declara104 para schema e
+required_revision (estava em101 antes deste recorte), sem mudar os demais
+contratos ou o modo EXPAND_ONLY. Continua exclusivo da feature.
+
+PENDENTE: pai por execução com pertencimento/versão coerentes, navegação
+limitada da lista, lifecycle exclusivamente no domínio operacional, comparação
+independente/gate e integração do GET. Insumos privados não significam que o
+histórico já deixou de agregar inventário/alterar estado. Demais linhas da
+auditoria, escala/interferência e F5 permanecem abertas.
+
+Validação local deste recorte:248 casos distintos aprovados,0 skips, contando
+38 de insumos na versão final,38 adicionais de validação entre gerações,
+90 CSV/prontidão,81 migrações e1 regressão do relatório por wave. Sobreposições
+dos XMLs foram descontadas por nome completo do caso; não somar às rodadas
+anteriores. SQLite e PostgreSQL real isolado cobrem103→104, repetição sem
+reiniciar cursor já avançado, controles/flags intactos e recibo103 preservado.
+O PostgreSQL executou os dois seeks em transação somente leitura; planos
+EXPLAIN ANALYZE/BUFFERS com20mil fatos sintéticos usaram os índices
+`ix_console_facts_wave_requested_at` e `ix_console_facts_wave_completed_at`,
+retornando1 linha com7/4 blocos compartilhados, respectivamente. É prova
+dessas consultas, NÃO escala/interferência da plataforma inteira.
+
+Evidências em `.worktrees/test-env/`: `prm-pipeline-inputs-final.xml`,
+`prm-pipeline-inputs-validation-final.xml`, `prm-pipeline-input-plans-final.xml`,
+`prm-pipeline-native-update-regression.xml`, `prm-pipeline-migrations-second.xml`
+e `prm-pipeline-wave-regression.xml`. Rodadas iniciais com falha de fixture ou
+manifesto antigo não foram contadas. A rodada de smoke anterior às alterações
+nos jobs foi interrompida por não representar mais a versão corrente, não
+por timeout; o caso passou na regressão final específica. Permanecem quatro
+avisos FastAPI preexistentes, sem falhas ou skips nas suítes concluídas.
+
 Os limites locais do piloto são 200 entidades/unidade, compartilhadas entre
 outbox e pertencimento de inventário, teto administrativo
 1000, orçamento de preparação 2s (máximo 30s), uma transação consolidadora via

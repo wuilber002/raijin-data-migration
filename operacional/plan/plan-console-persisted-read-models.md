@@ -101,6 +101,16 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    Recorte validado em252 casos distintos (33 Chromium,210 contratos frontend,
    9 bordo/validação isolada),0 skips. XMLs `prm-pipeline-*` no diretório de
    evidências; não somar às rodadas anteriores nem considerar aceite F4/F5.
+   Backend de pipelines: insumos privados no Root, com contadores compensáveis
+   por execução e pontos de tempos por wave limitados a2KiB, sem tabelas ou
+   consolidador adicional. Schema104 solicita somente replay/paginação de
+   metadados ativos; manifesto de atualização alinhado. Não ativa leitores nem
+   muda o GET. Pai/navegação/lifecycle/gate de comparação continuam pendentes.
+   Insumos validados em248 casos distintos,0 skips (descontadas sobreposições):
+   captura/compensação/replay, isolamento de falha do job, gerações, CSVs,
+   prontidão e migrações. PostgreSQL readonly e EXPLAIN com20mil fatos
+   sintéticos comprovaram os dois seeks; não é prova de escala integral/F5.
+   XMLs `prm-pipeline-*` e discriminação no runbook. Nenhuma mudança na VM.
 4. **Escala/falhas/retomada — PENDENTE.** Medir carga representativa e interferência;
    exercitar falhas nas fronteiras, reinício, manutenção, quotas e downloads.
    Testes pequenos verdes não substituem esses critérios.

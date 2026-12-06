@@ -56,6 +56,7 @@ from app import console_cost_wave_frames as cost_wave_frames
 from app import console_cost_parent_state as cost_parents
 from app import console_cost_parent_driver as cost_parent_driver
 from app import console_report_statistics as report_statistics
+from app import console_pipeline_statistics as pipeline_statistics
 from app import console_report_vectors as report_vectors
 from app import console_export_jobs as export_jobs
 from app import console_export_inputs as export_inputs
@@ -697,6 +698,7 @@ def _encode_payload(entity_type, row):
         stamp = facts.timestamp(row.get('discovery_completed_at'))
         result['report_discovery_completed_at'] = stamp.isoformat() if stamp is not None else None
     result.update(report_statistics.encode(entity_type, row))
+    result.update(pipeline_statistics.encode(entity_type, row))
     result.update(report_timeline.encode(entity_type, row))
     result.update(report_records.encode(entity_type, row))
     result.update(completion_inputs.encode(entity_type, row))
@@ -833,7 +835,7 @@ def _payloads(connection, work):
                 "source_id", "wave_id", "migration_project_id", "state", "status", "kind", "attempts",
                 "change_type", "reprocessed_object_id", "scheduled_restores", "detected_at", "started_at", "completed_at",
                 "bytes_transferred", "created_at", "available_at", "observed_at", "aggregate_mbps", "restore_submission_deadline_at",
-                "queue_item_id"
+                "queue_item_id", "pipeline_run_id"
                 ) if name in available and name != pk and name not in report_records.FIELDS.get(kind, ())])
             if kind in report_records.KINDS:
                 columns += ''.join(','+field for field in report_records.columns(kind, available))
@@ -932,6 +934,8 @@ def _metrics(payload):
 def _contributions(entity_type, payload):
     if not payload:
         return {}
+    if entity_type == 'waves':
+        return pipeline_statistics.contributions(payload)
     if entity_type == batch_results.capture.RESULTS:
         return batch_results.contributions(payload)
     if entity_type in auth_statistics.KINDS:
@@ -1258,9 +1262,11 @@ def scope_payload(connection, current, scope, identity, *, observe=False):
 
 def _store(connection, current, scope, identity, version, payload, *, computed_at=None):
     old_payload=snapshots.c.payload_json
-    if scope in {'ui/source-report','ui/source-report-wave','ui/restore-monitor-wave'}:
+    if scope in {'ui/source-report','ui/source-report-wave','ui/restore-monitor-wave',pipeline_statistics.SCOPE}:
         from app import console_source_report_pages
-        if scope=='ui/restore-monitor-wave':
+        if scope==pipeline_statistics.SCOPE:
+            maximum=pipeline_statistics.MAX_POINT
+        elif scope=='ui/restore-monitor-wave':
             from app import console_restore_monitor
             maximum=console_restore_monitor.MAX_ROW
         else:

@@ -567,7 +567,7 @@ def fresh(connection, current, scope, identity, stamp):
     from app import console_read_models as rm, console_read_panels as panels
     if scope.startswith('ui/'):
         family = scope[3:]
-        if family not in panels.FAMILIES:
+        if family not in panels.FAMILIES | panels.INTERNAL_FAMILIES:
             raise ValueError('Unknown validation panel')
         with panels.building(connection, current['tenant_id']) as view, panels.at_time(stamp):
             value = panels.build_payload(view.session, family, identity)

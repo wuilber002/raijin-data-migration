@@ -105,8 +105,9 @@ def test_explicit_service_once_executes_an_enrolled_job_and_does_not_leak_config
     from app.production_migrations import PRODUCTION_SCHEMA_VERSION, MIGRATION_DESCRIPTIONS, migration_checksum
     with native.engine.begin() as connection:
         connection.execute(text('CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY,description TEXT NOT NULL,checksum TEXT NOT NULL)'))
-        connection.execute(text('INSERT INTO raijin_schema_revisions VALUES (:v,:d,:c)'),
-            {'v':PRODUCTION_SCHEMA_VERSION,'d':MIGRATION_DESCRIPTIONS[103],'c':migration_checksum(103,MIGRATION_DESCRIPTIONS[103])})
+        for version in sorted({103, PRODUCTION_SCHEMA_VERSION}):
+            connection.execute(text('INSERT INTO raijin_schema_revisions VALUES (:v,:d,:c)'),
+                {'v':version,'d':MIGRATION_DESCRIPTIONS[version],'c':migration_checksum(version,MIGRATION_DESCRIPTIONS[version])})
     execute=supervisor.worker.execute
     def while_ready(*args,**kwargs):
         assert heartbeat_ready(path,'console-detailed-export','b'*40)
