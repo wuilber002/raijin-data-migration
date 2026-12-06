@@ -39,10 +39,12 @@ A estimativa anterior de aproximadamente 90% deixa de ser a medida de entrega;
 acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste ponto.
 
 1. **Integração main → feature — CONCLUÍDA LOCALMENTE.** Incorporados os patches
-   da main até `269089f`, preservando leitores persistidos, comportamento da
+   da main até `60a7f0c`, preservando leitores persistidos, comportamento da
    interface e recibos de migração. Monitor persistido adaptado às mesmas regras
    de elegibilidade, prioridade e páginas de cinco waves. Isso NÃO é promoção
    feature → main nem aceite operacional.
+   Hotfix de contexto incorporado com 24 testes Chromium aprovados, inclusive
+   indicação de publicação persistida antiga/em preparação.
 2. **CSV ponta a ponta — PENDENTE.** Fechar solicitação/autorização na interface,
    admissão, supervisor/inicialização/configuração, snapshot somente leitura,
    geração limitada, download e retenção/limpeza. Reutilizar os cinco provedores

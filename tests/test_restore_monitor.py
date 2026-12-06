@@ -45,6 +45,31 @@ def test_only_processable_or_attempted_states_are_present_and_completed_stats_ar
     assert result.json()['total_items']==3 and result.json()['page_size']==5
 
 
+def test_monitor_scope_and_membership_do_not_follow_other_project_or_transient_task_reads(samples):
+    # Reproduce the observed 55-vs-2 universes. The authoritative endpoint
+    # must remain scoped even when queue/project reads alternate in between.
+    with main.SessionLocal() as session:
+        for wave in session.scalars(select(main.Wave)):
+            wave.status='SUPERSEDED'
+        other_source=session.scalar(select(main.Source).where(main.Source.migration_project_id==samples['other']))
+        for source,count in ((samples['source'],55),(other_source.id,2)):
+            for index in range(count):
+                session.add(main.Wave(source_id=source,name=f'scope-{source}-{index}',status='RESTORING',
+                    max_bytes=1024,restore_days=3,restore_tier='BULK'))
+        session.commit()
+    client=client_for('VIEWER')
+    for project,total in ((samples['project'],55),(samples['other'],2),(samples['project'],55)):
+        # No pending task is required for a RESTORING wave to remain visible.
+        queue=client.get(f'/api/transfer-queue?project_id={project}&operational=true')
+        assert queue.status_code==200,queue.text
+        response=client.get(f'/api/restore-monitor?project_id={project}')
+        assert response.status_code==200,response.text
+        result=response.json()
+        assert result['project_id']==project and result['total_items']==total
+        assert result['total_pages']==(total+4)//5
+        assert len(result['items'])==min(total,5)
+
+
 def test_removal_is_global_persistent_idempotent_and_does_not_delete_or_reprocess(samples):
     identity=samples['waves'][-1];path=f'/api/waves/{identity}/restore-monitor/dismiss'
     operator=client_for('OPERATOR')
