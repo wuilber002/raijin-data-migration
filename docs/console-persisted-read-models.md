@@ -197,7 +197,7 @@ legado atrás de uma flag OFF não é, por si só, fallback de leitor promovido.
 | --- | --- | --- |
 | `source_pipeline_history` (`/sources/{id}/pipeline-history`) | Consumidor da console migrado localmente: páginas indexadas de até20 execuções, pontos persistidos por execução e nenhuma escrita no GET. Lifecycle manual movido ao controller; agendados conservam o refresh do horizonte. | Opt-in por source após comparação independente. A forma antiga sem `limit` ainda preserva a lista completa para compatibilidade e precisa de tratamento de crescimento antes do aceite integral. OFF usa referência original, nunca fallback silencioso do leitor promovido. |
 | `flight_board` e `flight_board_availability` | Bordo por source/run/projeto agrega objetos e carrega históricos de tarefas/restore attempts; cap500 não limita esses históricos. Há decoradores frontend com nova consulta do mesmo bordo. | Dados de fases/tempos e índices já aplicados; paginação sem perder fases, previsão ou ações. Eliminar releitura dos decoradores usando a mesma resposta. |
-| `observability_details` | O painel principal é persistido, mas detalhes consultam últimas tarefas por wave, eventos `%FAILED%`24h e objetos multipart/sem progresso. Alguns decoradores repetem a consulta. | Seleção limitada por índices derivados e detalhes por PK; preservar severidade, recuperação e evidência completa, incluindo texto paginável. |
+| `observability_details` | Seis categorias históricas ainda selecionam últimas tarefas por wave, eventos `%FAILED%`24h e objetos multipart/sem progresso no GET. Risco/deadline já reutilizam o painel quando seu leitor está ON; disco é metadado local. O consumidor foi unificado e não relê para associar links. | Migrar a seleção das seis categorias para índices derivados, respeitando arquivamento/última tarefa e expiração. Preservar severidade, recuperação, detalhes por PK e acesso ao texto completo em partes. Consumidor fechado não equivale a backend migrado. |
 | `migration_project_wave_groups` | Enumera sources/waves/tarefas, reestima custo por wave e conta objetos do grupo. | Consumir pais financeiros publicados e contadores/grupos persistidos; manter totais e ações de cada grupo. |
 | `preview_automatic_waves`, `preview_dynamic_waves` (rotas `/waves/preview`, `/waves/dynamic-preview`) | Previews parametrizados contam/somam/percorrem inventário; abrir/alterar o formulário pode refazer o trabalho. | Consulta publicada para parâmetros suportados ou planejamento explícito assíncrono limitado. Não suprimir prefixos/classes, precisão, calibração nem o preview. |
 | `source_deep_audit_preview`, `deep_audit_preview` | Previews de autorização agregam objetos e checksums e enumeram waves/tarefas. | Contadores publicados, incluindo semântica exata de `SHA256_MULTIPART_PARTS`; comandos preservam confirmação financeira e elegibilidade real. Não confundir com upload multipart em aberto. |
@@ -226,6 +226,32 @@ em `.worktrees/test-env/`. O resultado inicial de contrato estático que ainda
 procurava o markup antigo foi corrigido para ler o novo componente e não é
 contado como aprovação. Não é prova de escala, eliminação do agregado backend,
 regressão integral ou aceite F5. Nenhuma alteração de schema/flag/VM/cloud.
+
+Consumidor dos detalhes de observabilidade: `console-observability-details.js`
+substitui os decoradores por uma leitura coordenada por indicador/tarefa. A mesma
+resposta preenche evidências e links (a cache antiga podia amortecer a segunda
+invocação de API; não se afirma que sempre havia duas consultas ao PostgreSQL).
+Troca/fechamento cancela e invalida respostas anteriores, inclusive ao reabrir
+o mesmo indicador. Falhas preservam a tabela confirmada; falha inicial deixa
+de mostrar carregamento e permite Atualizar. Voltar/relatório da wave, mensagens,
+recuperação, bytes, disco, truncamento e indicação de publicação são preservados.
+Relógio `generated_at` legado sozinho não recria a tabela nem remove seu foco.
+Não há polling adicional, POST, novo schema ou serviço neste recorte.
+
+Validação:257 casos distintos aprovados (24 Chromium do consumidor,20 do
+coordenador/roteamento,210 contratos estáticos e3 contratos da API), sem skips.
+XMLs `prm-observability-details-consumer-complete.xml`,
+`prm-observability-details-dto-final.xml` e
+`prm-observability-details-api-contract.xml` em `.worktrees/test-env/`.
+Não somar aos checkpoints anteriores. A seleção persistida das seis categorias
+e os textos extensos ainda são trabalho aberto: o consumidor não remove os
+agregados/varreduras do GET. O fechamento backend deverá impedir que um filtro
+de source arquivada após LIMIT atravesse histórico crescente e reutilizar os
+detalhes de texto limitados existentes, distinguindo texto operacional atual
+de evidência/exportação imutável. A reclassificação por arquivamento deverá ter
+retomada e compartilhar o orçamento do Root, sem bloquear leitores existentes;
+o bootstrap deve aproveitar os packets compactos, não reabrir a origem pelo GET.
+Não houve promoção para main nem ação na VM.
 
 ### Insumos numéricos de histórico de pipelines — privados, schema104
 

@@ -145,10 +145,13 @@ def test_wave_report_renders_persisted_operational_timeline():
 
 def test_observability_links_repeated_failures_to_stable_task_evidence():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    component = (ROOT / 'app/static/console-observability-details.js').read_text(encoding='utf-8')
     assert "data.tasks?.repeated_failures" in page
     assert "showObservabilityDetails('repeated_failures')" in page
-    assert "api(`/api/task-details/${taskId}`)" in page
-    assert "openTaskEvidence(row.task_id,indicator)" in page
+    assert '/api/task-details/${taskId}' in component
+    assert 'task(row.task_id,selection)' in component
+    assert 'showObservabilityDetailsWithTaskLinks' not in page
+    assert 'src="/static/console-observability-details.js"' in page
 
 
 def test_archive_probe_shows_candidate_total_and_bounded_eta_only_when_available():

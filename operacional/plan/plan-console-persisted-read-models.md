@@ -131,6 +131,13 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    página e cursor ensaiados com20mil execuções por índice composto; PG readonly,
    notificação dirigida real e histórico vazio após upgrade confirmados. Não
    equivale a regressão integral, carga representativa ou aceite operacional.
+   Detalhes de observabilidade: consumidor único conectado aos nove indicadores,
+   sem releitura para inserir links de tarefas. Cancelamento por navegação/visita,
+   preservação em erro, retry explícito e no-op do relógio legado validados em257
+   casos distintos,0 skips; XMLs `prm-observability-details-*` e ressalvas no
+   runbook. As seis categorias históricas ainda consultam histórico/inventário
+   no GET: seleção derivada e textos extensos continuam pendentes. Não houve
+   redução do escopo nem ativação de leitor por essa alteração de interface.
 4. **Escala/falhas/retomada — PENDENTE.** Medir carga representativa e interferência;
    exercitar falhas nas fronteiras, reinício, manutenção, quotas e downloads.
    Testes pequenos verdes não substituem esses critérios.
