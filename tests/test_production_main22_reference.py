@@ -44,8 +44,8 @@ def test_real_main22_upgrades_preserving_receipts_dismissals_and_domain_and_keep
     def observe(_c,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
     event.listen(main22,'before_cursor_execute',observe)
     try:
-        assert migrate(main22,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION==101
-        assert migrate(main22,main.Base.metadata)==101
+        assert migrate(main22,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
+        assert migrate(main22,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(main22,'before_cursor_execute',observe)
     with main22.connect() as connection:
         assert original_rows(connection)==before
@@ -63,9 +63,9 @@ def test_real_main22_upgrades_preserving_receipts_dismissals_and_domain_and_keep
 def test_known_private100_receipt_is_preserved_and_only_missing_checksum_is_normalized(main21,checksum):
     # The known private100 metadata is identical except for the new nullable
     # canonical field; all original derived tables/capture/readers already exist.
-    assert migrate(main21,main.Base.metadata)==101
+    assert migrate(main21,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     with main21.begin() as connection:
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=101'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=101'))
         expected=migration_checksum(22,LEGACY_FEATURE_22_DESCRIPTION)
         connection.execute(text('UPDATE raijin_schema_revisions SET description=:d,checksum=:c WHERE version=22'),
             {'d':LEGACY_FEATURE_22_DESCRIPTION,'c':expected if checksum=='known' else None})
@@ -74,10 +74,10 @@ def test_known_private100_receipt_is_preserved_and_only_missing_checksum_is_norm
         history=list(connection.execute(text('SELECT * FROM raijin_schema_revisions WHERE version<>22 ORDER BY version')))
         control=rm.state(connection)
     assert current_revision(main21)==100
-    assert migrate(main21,main.Base.metadata)==101
-    assert migrate(main21,main.Base.metadata)==101
+    assert migrate(main21,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
+    assert migrate(main21,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     with main21.connect() as connection:
-        assert list(connection.execute(text('SELECT * FROM raijin_schema_revisions WHERE version<>22 AND version<>101 ORDER BY version')))==history
+        assert list(connection.execute(text('SELECT * FROM raijin_schema_revisions WHERE version<>22 AND version<101 ORDER BY version')))==history
         receipt=connection.execute(text('SELECT description,checksum FROM raijin_schema_revisions WHERE version=22')).one()
         assert tuple(receipt)==(LEGACY_FEATURE_22_DESCRIPTION,expected)
         assert rm.state(connection)==control
@@ -121,9 +121,9 @@ def test_unknown_or_mixed_receipts_and_unknown_column_type_fail_before_any_repai
 
 
 def test_private100_upgrade_requests_bounded_queue_republication_without_replaying_inventory_or_changing_flags(main21):
-    assert migrate(main21, main.Base.metadata) == 101
+    assert migrate(main21, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
     with main21.begin() as connection:
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=101'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=101'))
         connection.execute(text('UPDATE raijin_schema_revisions SET description=:d,checksum=:c WHERE version=22'),
             dict(d=LEGACY_FEATURE_22_DESCRIPTION,c=migration_checksum(22,LEGACY_FEATURE_22_DESCRIPTION)))
         connection.execute(update(rm.control).where(rm.control.c.id == 1).values(capture_enabled=True,
@@ -142,8 +142,8 @@ def test_private100_upgrade_requests_bounded_queue_republication_without_replayi
     def observe(_c,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
     event.listen(main21,'before_cursor_execute',observe)
     try:
-        assert migrate(main21,main.Base.metadata) == 101
-        assert migrate(main21,main.Base.metadata) == 101
+        assert migrate(main21,main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(main21,main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
     finally:event.remove(main21,'before_cursor_execute',observe)
     with main21.connect() as connection:
         assert original_rows(connection)==original

@@ -1,0 +1,175 @@
+"""Correlated restart readiness is read-only and survives expired console auth."""
+from datetime import timedelta
+import json
+
+from fastapi.testclient import TestClient
+import pytest
+from sqlalchemy import event, text
+
+from app import main, maintenance
+from app.update_readiness import COMPONENTS, heartbeat_ready
+from app.production_migrations import PRODUCTION_SCHEMA_VERSION
+from test_maintenance_http import http_runtime, client_for
+from test_maintenance_postgres import postgres
+
+REQUEST='a'*32
+REVISION='b'*40
+
+
+@pytest.fixture
+def ready(http_runtime,monkeypatch):
+    engine,root=http_runtime
+    monkeypatch.setattr(main,'RAIJIN_BUILD_REVISION',REVISION)
+    monkeypatch.setenv('RAIJIN_BUILD_REVISION',REVISION)
+    monkeypatch.setenv('RAIJIN_COMPONENT_HEARTBEAT_DIR',str(root))
+    entry=maintenance.enter(engine,actor='test',reason='test update',revision=REVISION)
+    for role in COMPONENTS:maintenance.admit(engine,role,worker=True)
+    with engine.begin() as connection:
+        connection.execute(text('CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY)'))
+        connection.execute(text('INSERT INTO raijin_schema_revisions VALUES (:v)'),{'v':PRODUCTION_SCHEMA_VERSION})
+    state={'request_id':REQUEST,'maintenance_id':entry['execution_id'],'state':'SUCCEEDED',
+           'progress':100,'current_revision':REVISION,'available_revision':REVISION,
+           'previous_revision':'c'*40,'message':'PRIVATE ADMIN DETAIL','database_schema_revision':PRODUCTION_SCHEMA_VERSION}
+    (root/'result.json').write_text(json.dumps(state))
+    for role in COMPONENTS:
+        (root/(role+'.json')).write_text(json.dumps({'component':role,'state':'READY','revision':REVISION,'updated_at':main.utcnow().isoformat()}))
+    return engine,root,state
+
+
+def probe(revision=REVISION,request=REQUEST):
+    return TestClient(main.app).get(f'/api/update-readiness?request_id={request}&revision={revision}')
+
+
+def test_ready_requires_all_proofs_without_releasing_maintenance_or_auth(ready):
+    engine,root,state=ready;statements=[]
+    def observe(_c,_cur,sql,*_args):statements.append(sql.strip().lower())
+    event.listen(engine,'before_cursor_execute',observe)
+    try:response=probe()
+    finally:event.remove(engine,'before_cursor_execute',observe)
+    assert response.status_code==200,response.text
+    assert response.json()['ready'] is True and response.json()['safe_to_login'] is True
+    assert response.headers['cache-control']=='no-store'
+    assert 'PRIVATE' not in response.text and 'maintenance_id' not in response.json()
+    assert all(not sql.startswith(('insert','update','delete','alter','create')) for sql in statements)
+    assert maintenance.status(engine)['active']
+    assert TestClient(main.app).get('/api/admin/updates').status_code==401
+
+
+@pytest.mark.parametrize('phase',['VALIDATING','DRAINING','BACKING_UP','DEPLOYING','RESTARTING','VERIFYING'])
+def test_healthy_api_and_target_revision_do_not_mean_the_update_finished(ready,phase):
+    _,root,state=ready;state['state']=phase
+    (root/'result.json').write_text(json.dumps(state))
+    assert main.healthz()['revision']==REVISION
+    assert probe().json()['ready'] is False
+
+
+def test_wrong_request_wrong_revision_and_pending_host_never_release(ready):
+    _,root,_=ready
+    assert probe(request='d'*32).status_code==409
+    assert probe(revision='e'*40).json()['blockers']==['revision_mismatch']
+    (root/'request.json.processing').write_text('{}')
+    assert probe().json()['ready'] is False
+    assert probe(request='wrong').status_code==422
+
+
+@pytest.mark.parametrize('failure',['missing','stale','future','wrong_revision','STARTING','RETRYING','STOPPED','malformed','oversize'])
+def test_each_missing_worker_proof_holds_the_platform(ready,failure):
+    _,root,_=ready;path=root/'raiju.json';body=json.loads(path.read_text())
+    if failure=='missing':path.unlink()
+    elif failure=='malformed':path.write_text('invalid')
+    elif failure=='oversize':path.write_text(' '*4097)
+    else:
+        if failure in {'stale','future'}:body['updated_at']=(main.utcnow()+timedelta(seconds=-90 if failure=='stale' else 60)).isoformat()
+        elif failure=='wrong_revision':body['revision']='c'*40
+        else:body['state']=failure
+        path.write_text(json.dumps(body))
+    response=probe().json()
+    assert response['ready'] is False and 'raiju' in response['blockers']
+
+
+def test_schema_database_or_maintenance_mismatch_is_not_ready(ready):
+    engine,root,state=ready
+    with engine.begin() as connection:connection.execute(text('UPDATE raijin_schema_revisions SET version=21'))
+    assert 'database_schema' in probe().json()['blockers']
+    with engine.begin() as connection:
+        connection.execute(text('UPDATE raijin_schema_revisions SET version=:v'),{'v':PRODUCTION_SCHEMA_VERSION})
+        connection.execute(text("UPDATE maintenance_control SET execution_id='wrong'"))
+    assert 'maintenance_identity' in probe().json()['blockers']
+    with engine.begin() as connection:connection.execute(text('DROP TABLE raijin_schema_revisions'))
+    assert 'database' in probe().json()['blockers']
+
+
+def test_pending_client_identity_recovers_even_before_first_host_result(http_runtime):
+    _,root=http_runtime
+    response=main.request_console_update('apply',revision=REVISION,request_id=REQUEST,maintenance_id='d'*32)
+    assert response['request_id']==REQUEST
+    assert json.loads((root/'request.json').read_text())['request_id']==REQUEST
+    assert probe().json()=={'request_id':REQUEST,'state':'VALIDATING','progress':10,'ready':False,'safe_to_login':False,'expected_revision':REVISION}
+
+
+def test_failed_update_can_only_offer_review_not_success(ready):
+    _,root,state=ready;state['state']='ROLLED_BACK'
+    (root/'result.json').write_text(json.dumps(state))
+    result=probe().json()
+    assert result['safe_to_login'] is True and result['ready'] is False
+
+
+def test_host_result_is_rechecked_after_worker_probes(ready,monkeypatch):
+    _,root,state=ready
+    def changed(*_args):
+        state['request_id']='e'*32;(root/'result.json').write_text(json.dumps(state));return True
+    monkeypatch.setattr(main,'update_heartbeat_ready',changed)
+    assert 'update_changed' in probe().json()['blockers']
+
+
+def test_apply_preserves_admin_csrf_and_validates_client_correlation(http_runtime):
+    body={'revision':REVISION,'enter_maintenance':True,'request_id':REQUEST}
+    assert TestClient(main.app).post('/api/admin/updates/apply',json=body).status_code==401
+    assert client_for('VIEWER').post('/api/admin/updates/apply',json=body).status_code==403
+    assert client_for('ADMIN').post('/api/admin/updates/apply',json=body,headers={'x-raijin-csrf-token':'wrong'}).status_code==403
+    body['request_id']='invalid'
+    assert client_for('ADMIN').post('/api/admin/updates/apply',json=body).status_code==422
+
+
+def test_real_postgres_readiness_works_in_a_read_only_transaction(postgres,tmp_path,monkeypatch):
+    from sqlalchemy.orm import sessionmaker
+    monkeypatch.setattr(main,'SessionLocal',sessionmaker(bind=postgres))
+    monkeypatch.setattr(main,'RAIJIN_BUILD_REVISION',REVISION)
+    monkeypatch.setenv('RAIJIN_BUILD_REVISION',REVISION)
+    monkeypatch.setenv('RAIJIN_UPDATE_REQUEST_FILE',str(tmp_path/'request.json'))
+    monkeypatch.setenv('RAIJIN_UPDATE_RESULT_FILE',str(tmp_path/'result.json'))
+    monkeypatch.setenv('RAIJIN_COMPONENT_HEARTBEAT_DIR',str(tmp_path))
+    entry=maintenance.enter(postgres,actor='test',reason='read-only probe',revision=REVISION)
+    for role in COMPONENTS:maintenance.admit(postgres,role,worker=True)
+    with postgres.begin() as connection:
+        connection.execute(text('CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY)'))
+        connection.execute(text('INSERT INTO raijin_schema_revisions VALUES (:v)'),{'v':PRODUCTION_SCHEMA_VERSION})
+    (tmp_path/'result.json').write_text(json.dumps({'request_id':REQUEST,'maintenance_id':entry['execution_id'],
+        'state':'SUCCEEDED','current_revision':REVISION,'available_revision':REVISION,'progress':100}))
+    for role in COMPONENTS:
+        (tmp_path/(role+'.json')).write_text(json.dumps({'component':role,'state':'READY','revision':REVISION,'updated_at':main.utcnow().isoformat()}))
+    def readonly(connection):connection.exec_driver_sql('SET TRANSACTION READ ONLY')
+    event.listen(postgres,'begin',readonly)
+    try:
+        result=probe()
+        assert result.status_code==200 and result.json()['ready'] is True,result.text
+    finally:event.remove(postgres,'begin',readonly)
+    assert maintenance.status(postgres,inspect_work=False)['active']
+
+
+def test_ready_files_cannot_replace_current_generation_held_acknowledgements(ready):
+    engine,_,_=ready
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE maintenance_participants SET state='BUSY' WHERE component='raiju'"))
+    assert 'executor_acknowledgements' in probe().json()['blockers']
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE maintenance_participants SET state='HELD',generation=generation-1 WHERE component='raiju'"))
+    assert 'executor_acknowledgements' in probe().json()['blockers']
+
+
+def test_a_pending_database_probe_does_not_queue_more_database_work(ready):
+    main.UPDATE_READINESS_DB_LOCK.acquire()
+    try:
+        result=probe().json()
+        assert result['ready'] is False and result['blockers']==['probe_busy']
+    finally:main.UPDATE_READINESS_DB_LOCK.release()

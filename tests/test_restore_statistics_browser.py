@@ -61,12 +61,13 @@ def test_metrics_have_aligned_baselines_icons_and_numeric_stage_totals(browser, 
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.evaluate('waves=>renderTransferQueue({waves})', [wave()])
     panel = page.locator('.restore-operation')
+    assert panel.locator('h3').inner_text().replace(' i', '').strip() == 'Acompanhamento de waves'
     assert panel.locator('table').count() == 1
     assert [text.replace(' i', '').strip() for text in panel.locator('th').all_text_contents()] == [
-        'Wave', 'Estado', 'Totais', 'Restore', 'Transfer', 'Failure', 'Progresso']
+        'Wave', 'Estado', '', 'Totais', 'Restore', 'Transfer', 'Failure', 'Progresso']
     row = panel.locator('tbody tr').first
     values = [cell.inner_text() for cell in row.locator('td').all()]
-    assert values[2:] == ['4\n1.000,00 B', '2\n600,00 B', '1\n200,00 B', '1\n50,00 B', '25,0%\n20,0%']
+    assert values[3:] == ['4\n1.000,00 B', '2\n600,00 B', '1\n200,00 B', '1\n50,00 B', '25,0%\n20,0%']
     assert row.locator('svg[fill="none"][aria-hidden="true"]').count() == 2
     assert 'Entrega confirmada no OCI' in panel.locator('th').last.locator('.help').get_attribute('data-help')
     page.locator('.queue-wave-link').click()
@@ -81,6 +82,102 @@ def test_metrics_have_aligned_baselines_icons_and_numeric_stage_totals(browser, 
     assert panel.locator('.queue-table-wrap').evaluate('el=>el.scrollWidth>el.clientWidth && getComputedStyle(el).overflowX==="auto"')
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
     assert not errors
+    page.close()
+
+
+@pytest.mark.parametrize('width', [1440, 1050, 780, 390])
+def test_wave_is_left_aligned_and_state_stays_centered_before_the_divider(browser, tmp_path, width):
+    page = render(browser, width=width)
+    page.evaluate('waves=>renderTransferQueue({waves,restore_monitor:true})', [
+        wave(),
+        wave(wave_id=110, operational_state='RESTORE + TRANSFER',
+             restore={}, operational_state_elapsed_seconds=90061),
+        wave(wave_id=111, status='PAUSED', operational_state='PAUSED', restore={}),
+        wave(wave_id=112, status='FAILED', operational_state='RESTORE REAPPROVAL REQUIRED', restore={}),
+    ])
+    table = page.locator('.restore-operation table')
+    assert table.locator('tbody tr').count() == 4
+    geometry = table.evaluate('''table=>{
+      const center=node=>{const box=node.getBoundingClientRect();return box.x+box.width/2};
+      const left=node=>node.getBoundingClientRect().left;
+      const waveHeader=table.tHead.rows[0].cells[0],stateHeader=table.tHead.rows[0].cells[1];
+      const headerText=document.createRange();headerText.selectNodeContents(waveHeader.firstChild);
+      return {
+        waveHeaderAlign:getComputedStyle(waveHeader).textAlign,
+        stateHeaderAlign:getComputedStyle(stateHeader).textAlign,
+        headerTextLeft:headerText.getBoundingClientRect().left,
+        stateHeaderCenter:center(stateHeader),
+        divider:[stateHeader,...[...table.tBodies[0].rows].map(row=>row.cells[1])].map(cell=>({
+          width:getComputedStyle(cell).borderRightWidth,style:getComputedStyle(cell).borderRightStyle,
+          color:getComputedStyle(cell).borderRightColor,x:cell.getBoundingClientRect().right})),
+        rows:[...table.tBodies[0].rows].map(row=>({
+          waveAlign:getComputedStyle(row.cells[0]).textAlign,
+          linkAlign:getComputedStyle(row.querySelector('.queue-wave-link')).textAlign,
+          linkLeft:left(row.querySelector('.queue-wave-link')),
+          stateCenter:center(row.cells[1]),badgeCenter:center(row.querySelector('.queue-state')),
+          clockCenter:center(row.querySelector('.queue-state-elapsed')),
+        }))
+      };
+    }''')
+    assert geometry['waveHeaderAlign'] == 'left'
+    assert geometry['stateHeaderAlign'] == 'center'
+    for row in geometry['rows']:
+        assert row['waveAlign'] == row['linkAlign'] == 'left'
+        assert abs(row['linkLeft'] - geometry['headerTextLeft']) < 1
+        assert abs(row['stateCenter'] - geometry['stateHeaderCenter']) < 1
+        assert abs(row['badgeCenter'] - row['stateCenter']) < 1
+        assert abs(row['clockCenter'] - row['stateCenter']) < 1
+    assert all(line['width'] == '1px' and line['style'] == 'solid'
+               and line['color'] == 'rgb(51, 65, 85)' for line in geometry['divider'])
+    assert max(line['x'] for line in geometry['divider']) - min(line['x'] for line in geometry['divider']) < 1
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    page.screenshot(path=str(tmp_path / f'restore-column-alignment-{width}.png'), full_page=True)
+    page.close()
+
+
+@pytest.mark.parametrize('width', [1440, 1050, 780, 390])
+def test_decorative_icons_have_their_own_column_and_align_with_every_metric_row(browser, tmp_path, width):
+    page = render(browser, width=width)
+    page.evaluate('waves=>renderTransferQueue({waves,restore_monitor:true})', [
+        wave(wave_id=67, total_files=500000, total_bytes=594 * 1024**2),
+        wave(wave_id=109, total_files=2494, total_bytes=5 * 1024**4),
+        wave(wave_id=110, total_files=4, total_bytes=1000),
+        wave(wave_id=111, total_files=0, total_bytes=0),
+        wave(wave_id=112, total_files=7654322, total_bytes=1.27 * 1024**5),
+    ])
+    table = page.locator('.restore-operation table')
+    header = table.locator('thead .queue-metric-icon-column')
+    assert header.inner_text() == ''
+    assert header.get_attribute('aria-hidden') == 'true'
+    assert header.locator('.help').count() == 0
+    assert table.locator('tbody tr').count() == 5
+    rows = table.locator('tbody tr').evaluate_all('''rows=>{
+      const center=node=>{const r=node.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}};
+      return rows.map(row=>({
+        cells:row.cells.length,
+        iconColumns:row.querySelectorAll('td.queue-metric-icon-column').length,
+        columnWidth:row.cells[2].getBoundingClientRect().width,
+        hidden:row.cells[2].getAttribute('aria-hidden'),
+        icons:[...row.querySelectorAll('svg')].map(center),
+        otherIcons:row.querySelectorAll('td:not(.queue-metric-icon-column) svg').length,
+        metrics:[...row.cells].slice(3).map(cell=>[...cell.querySelectorAll('.queue-metric-line')].map(center)),
+        labels:[...row.cells].slice(3).map(cell=>[...cell.querySelectorAll('.queue-metric-line')].map(line=>line.getAttribute('aria-label'))),
+      }));
+    }''')
+    for row in rows:
+        assert row['cells'] == 8 and row['iconColumns'] == 1
+        assert row['hidden'] == 'true' and row['columnWidth'] < 40
+        assert len(row['icons']) == 2 and row['otherIcons'] == 0
+        assert len(row['metrics']) == 5
+        for lines, labels in zip(row['metrics'], row['labels']):
+            assert len(lines) == 2
+            assert labels[0].startswith('Arquivos: ') and labels[1].startswith('Tamanho: ')
+            for icon, line in zip(row['icons'], lines):
+                assert abs(icon['y'] - line['y']) < 1
+    centers = [icon['x'] for row in rows for icon in row['icons']]
+    assert max(centers) - min(centers) < 1
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    page.screenshot(path=str(tmp_path / f'restore-icon-column-{width}.png'), full_page=True)
     page.close()
 
 
@@ -111,7 +208,7 @@ def test_empty_planned_zero_and_large_values_remain_readable(browser, case):
     assert panel.locator('table').count() == 1
     assert 'NaN' not in panel.inner_text() and 'Infinity' not in panel.inner_text()
     if case == 'empty':
-        assert panel.locator('td[colspan="7"]').inner_text() == 'Nenhuma wave aguardando restore.'
+        assert panel.locator('td[colspan="8"]').inner_text() == 'Nenhuma wave aguardando restore.'
     elif case == 'mixed':
         assert panel.locator('.queue-wave-link').all_text_contents() == ['#109', '#110']
     elif case == 'complete':
@@ -120,7 +217,7 @@ def test_empty_planned_zero_and_large_values_remain_readable(browser, case):
     elif case == 'zero-byte':
         assert panel.locator('tbody td').last.inner_text() == '25,0%\n0,0%'
     elif case == 'missing-failures':
-        assert panel.locator('tbody td').nth(5).inner_text() == '—\n—'
+        assert panel.locator('tbody td').nth(6).inner_text() == '—\n—'
     elif case == 'long-state':
         assert '1,27 PB' in panel.inner_text()
     page.close()

@@ -32,6 +32,56 @@ de inventário na fila Root como solução de escala, não os gates nem o escopo
 
 **Responsáveis:** operador/proprietário do produto nas decisões; implementação e validação técnica pelo desenvolvimento.
 
+## Execução priorizada — ajuste aprovado em 06/12/2026
+
+O operador aprovou acelerar a execução sem reduzir escopo ou segurança.
+A estimativa anterior de aproximadamente 90% deixa de ser a medida de entrega;
+acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste ponto.
+
+1. **Integração main → feature — CONCLUÍDA LOCALMENTE.** Incorporados os patches
+   da main até `269089f`, preservando leitores persistidos, comportamento da
+   interface e recibos de migração. Monitor persistido adaptado às mesmas regras
+   de elegibilidade, prioridade e páginas de cinco waves. Isso NÃO é promoção
+   feature → main nem aceite operacional.
+2. **CSV ponta a ponta — PENDENTE.** Fechar solicitação/autorização na interface,
+   admissão, supervisor/inicialização/configuração, snapshot somente leitura,
+   geração limitada, download e retenção/limpeza. Reutilizar os cinco provedores
+   já implementados; concluir todos os formatos do escopo. Primeiro fluxo
+   operacional completo serve de base comum, não de substituto dos demais.
+3. **Auditoria dos leitores — PENDENTE.** Conferir matriz de rotas e usos reais
+   da interface; comprovar leituras limitadas, estados ausente/antigo, ações,
+   permissões e isolamento. Nenhuma consulta pesada como fallback silencioso.
+4. **Escala/falhas/retomada — PENDENTE.** Medir carga representativa e interferência;
+   exercitar falhas nas fronteiras, reinício, manutenção, quotas e downloads.
+   Testes pequenos verdes não substituem esses critérios.
+5. **Aceite operacional e promoção — NÃO AUTORIZADOS.** Preparar runbook e
+   evidências; solicitar decisão/janela específicas antes de atuar na VM ou
+   promover esta refatoração para main. Automação executiva continua após F5.
+
+Cadência técnica: testes direcionados durante cada alteração, uma regressão
+ampliada ao fechar cada fluxo e regressão integral antes da promoção proposta.
+Reutilizar resultados válidos da mesma revisão; não somar rodadas sobrepostas
+como testes distintos. Falhas de ambiente/skips não são validação concluída.
+Executar testes independentes em paralelo apenas quando não disputarem recursos
+ou comprometerem a interpretação das medições.
+
+Documentação: atualizar este checklist e o runbook ao fechar entregas. Guardar
+detalhes de execução nos artefatos de testes; evitar novo diário por microetapa.
+Manter informes curtos de entrega, evidência e pendência, distinguindo código
+local, publicação na feature e aceite operacional.
+
+Evidência do fechamento da integração: 392 casos distintos aprovados nas rodadas
+direcionadas/ampliadas, descontadas sobreposições; 12 variantes opcionais de
+PostgreSQL não executadas na rodada de estatísticas/timeline. Migração das duas
+linhagens conhecidas, prontidão da atualização e monitor foram validados também
+em PostgreSQL real local. Chromium real cobre acompanhamento, cancelamento de
+rascunhos, feedback de save, bloqueio de atualização e cabeçalho fixo. Artefatos
+JUnit `prm-main26-*`, `prm-monitor-*`, `prm-panel-recovery.xml`,
+`prm-navigation-neighbor-regression.xml` e `prm-wave-*-browser-integration.xml`
+em `.worktrees/test-env/`; resultados iniciais com falha de ambiente/teste foram
+substituídos pelos casos corrigidos, não contados como aprovação. Não é regressão
+integral nem prova de escala. Próxima entrega: CSV ponta a ponta (item 2).
+
 **Referência inicial:** conversa sobre calcular fora da requisição e servir dados persistidos, retomada em 01/12/2026.
 
 ## 1. Objetivo e limites desta entrega

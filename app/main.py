@@ -62,6 +62,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, mapped_column, relationship, selectinload, sessionmaker
 
 from app.cloud_backends import backend_for
+from app.console_assets import version_console_assets
+from app.update_readiness import COMPONENTS as UPDATE_COMPONENTS, heartbeat_ready as update_heartbeat_ready
 from app.closure_report import build_artifacts, canonical_json, safe_filename, sha256
 from app.duration_format import format_duration
 from app.throughput import capped_mbps, planning_mbps, minimum_transfer_seconds
@@ -2439,6 +2441,7 @@ class ConsoleWebBindUpdate(BaseModel):
 class ConsoleUpdateApply(BaseModel):
     revision: str = Field(pattern=r"^[0-9a-f]{40}$")
     enter_maintenance: bool = False
+    request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
 
 class MaintenanceEnter(BaseModel):
@@ -2555,6 +2558,10 @@ async def console_cache_guard(request: FastAPIRequest, call_next):
     # created, archived or otherwise changed.
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
+    elif request.url.path.startswith("/static/") and request.url.path.endswith((".js", ".css")):
+        # Unversioned bookmarks/older documents must revalidate too. The
+        # dashboard also gives each asset the installed build's cache key.
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
     return response
 
 
@@ -2607,9 +2614,9 @@ def login_throttled(failures_in_window: int, failures_in_short_window: int) -> b
 
 def auth_route_requirement(path: str, method: str) -> ConsoleRole | str | None:
     """Central deny-by-default route policy; keep worker APIs out of human RBAC."""
-    # The login document has exactly one external script. Keep that minimal
-    # asset public; every other console static asset remains session-protected.
-    if path in {"/healthz", "/metrics", "/login", "/api/auth/login", "/api/auth/mfa/verify", "/static/login.js"}:
+    # Login and its early restart guard must load without a console session.
+    # Every other console static asset remains session-protected.
+    if path in {"/healthz", "/api/update-readiness", "/metrics", "/login", "/api/auth/login", "/api/auth/mfa/verify", "/static/login.js", "/static/update-session.js"}:
         return None
     if path in {"/api/auth/me", "/api/auth/logout", "/api/auth/password", "/api/auth/profile",
                 "/api/auth/mfa/enrollment", "/api/auth/mfa/enrollment/confirm",
@@ -5720,7 +5727,7 @@ def login_page() -> HTMLResponse:
         # Version the login controller as well so newly added authentication UI
         # controls never render without their matching behavior after a rollout.
         content = page.read().replace("</body>", f'<script src="/static/login.js?v={RAIJIN_BUILD_REVISION}"></script></body>')
-        return HTMLResponse(content, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+        return HTMLResponse(version_console_assets(content, RAIJIN_BUILD_REVISION), headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
 @app.post("/api/auth/login")
@@ -6151,10 +6158,11 @@ def console_update_control_state() -> dict:
     return state
 
 
-def request_console_update(action: str, *, revision: str | None = None, maintenance_id: str | None = None) -> dict:
+def request_console_update(action: str, *, revision: str | None = None, maintenance_id: str | None = None,
+                           request_id: str | None = None) -> dict:
     import fcntl
     request_file = Path(os.environ.get("RAIJIN_UPDATE_REQUEST_FILE", "/run/update-control/request.json"))
-    request_id = uuid.uuid4().hex
+    request_id = request_id or uuid.uuid4().hex
     temporary = request_file.with_name(f"request-{request_id}.tmp")
     try:
         request_file.parent.mkdir(parents=True, exist_ok=True)
@@ -6746,6 +6754,85 @@ def console_get_update_state() -> dict:
     return console_update_control_state()
 
 
+UPDATE_READINESS_DB_LOCK = Lock()
+
+
+@app.get("/api/update-readiness", include_in_schema=False)
+def console_update_readiness(request_id: str, revision: str | None = None) -> dict:
+    """Public, correlated, minimal restart probe; never returns admin evidence.
+
+    Must remain readable after boot revokes the console's old session. This is
+    not liveness, not an executor permission, and NEVER releases maintenance.
+    """
+    if not re.fullmatch(r"[0-9a-f]{32}", request_id) or revision is not None and not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise HTTPException(status_code=422, detail="Invalid update identity")
+    state = console_update_control_state()
+    if state.get('request_id') != request_id:
+        # The request can already be durable before the host publishes its
+        # first result. Read only the two fixed files; no directory scan.
+        root = Path(os.getenv('RAIJIN_UPDATE_REQUEST_FILE', '/run/update-control/request.json'))
+        for path in (root, root.with_name(root.name + '.processing')):
+            try:
+                with path.open(encoding='utf-8') as source:
+                    pending = json.loads(source.read(4097))
+                if pending.get('action') == 'apply' and pending.get('request_id') == request_id:
+                    return {'request_id': request_id, 'state': 'VALIDATING', 'progress': 10,
+                            'ready': False, 'safe_to_login': False, 'expected_revision': pending.get('revision')}
+            except (OSError, ValueError, AttributeError):
+                pass
+        raise HTTPException(status_code=409, detail="Update identity not yet confirmed")
+    expected = state.get('available_revision')
+    result = {'request_id': request_id, 'state': state.get('state'), 'progress': state.get('progress'),
+              'expected_revision': expected, 'revision': RAIJIN_BUILD_REVISION,
+              'cancel_requested': bool(state.get('cancel_requested')),
+              'ready': False, 'safe_to_login': False}
+    if revision is not None and revision != expected:
+        return {**result, 'blockers': ['revision_mismatch']}
+    terminal = state.get('state') in {'SUCCEEDED', 'FAILED', 'ROLLED_BACK', 'REJECTED'}
+    if state.get('pending') or not terminal:
+        return result
+    actual_expected = expected if state['state'] == 'SUCCEEDED' else state.get('current_revision')
+    if not re.fullmatch(r'[0-9a-f]{40}', str(actual_expected or '')) or RAIJIN_BUILD_REVISION != actual_expected:
+        return {**result, 'blockers': ['revision_mismatch']}
+    if not UPDATE_READINESS_DB_LOCK.acquire(blocking=False):
+        return {**result, 'blockers': ['probe_busy']}
+    blockers = []
+    try:
+        from app.production_migrations import PRODUCTION_SCHEMA_VERSION
+        with SessionLocal() as session:
+            if session.get_bind().dialect.name == 'postgresql':
+                session.execute(text("SET LOCAL statement_timeout='2s'"))
+                session.execute(text("SET LOCAL lock_timeout='500ms'"))
+            session.execute(text('SELECT 1'))
+            schema = session.scalar(text('SELECT max(version) FROM raijin_schema_revisions'))
+            if schema != PRODUCTION_SCHEMA_VERSION:
+                blockers.append('database_schema')
+            control = session.execute(select(maintenance.control).where(maintenance.control.c.id == 1)).mappings().first()
+            if not control or not control['active'] or control['execution_id'] != state.get('maintenance_id') or control['target_revision'] != expected:
+                blockers.append('maintenance_identity')
+            if control:
+                acknowledgements={row['component']:row for row in session.execute(select(maintenance.participants)
+                    .where(maintenance.participants.c.component.in_(UPDATE_COMPONENTS))).mappings()}
+                if any(not (row:=acknowledgements.get(component)) or row['generation']!=control['generation']
+                       or row['state']!='HELD' or row['protocol']!=maintenance.PROTOCOL_VERSION
+                       or row['revision']!=actual_expected for component in UPDATE_COMPONENTS):
+                    blockers.append('executor_acknowledgements')
+    except Exception:
+        blockers.append('database')
+    finally:
+        UPDATE_READINESS_DB_LOCK.release()
+    root = Path(os.getenv('RAIJIN_COMPONENT_HEARTBEAT_DIR', '/run/platform-status'))
+    for component in UPDATE_COMPONENTS:
+        if not update_heartbeat_ready(root / (component + '.json'), component, actual_expected):
+            blockers.append(component)
+    # Recheck the atomic host result after the probes, not a previous update.
+    latest = console_update_control_state()
+    if any(latest.get(key) != state.get(key) for key in ('request_id', 'state', 'current_revision', 'available_revision', 'maintenance_id')) or latest.get('pending'):
+        blockers.append('update_changed')
+    return {**result, 'blockers': blockers, 'ready': not blockers and state['state'] == 'SUCCEEDED',
+            'safe_to_login': not blockers}
+
+
 @app.get("/api/admin/updates/stream")
 async def console_stream_update_state(request: FastAPIRequest) -> StreamingResponse:
     """Send host-persisted update transitions without a browser polling loop.
@@ -6805,7 +6892,8 @@ def console_apply_update(payload: ConsoleUpdateApply, request: FastAPIRequest,
                                   reason="Atualização da plataforma", revision=payload.revision)
     except maintenance.MaintenanceActive as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    response = request_console_update("apply", revision=payload.revision, maintenance_id=entry["execution_id"])
+    response = request_console_update("apply", revision=payload.revision, maintenance_id=entry["execution_id"],
+                                      request_id=payload.request_id)
     auth_audit(session, "UPDATE_REQUESTED", actor_user_id=console_principal(request)["id"],
                target=payload.revision, request=request)
     session.commit()
@@ -7219,8 +7307,10 @@ def dashboard() -> HTMLResponse:
                    # Give it the deployed revision so a browser cannot retain
                    # an older auth/profile UI after a rolling update.
                    .replace("</body>", f'<script src="/static/console-auth-ui.js?v={RAIJIN_BUILD_REVISION}"></script></body>'))
-    # The console carries its CSS and JavaScript inline.  A cached document
-    # would otherwise mix an old UI with fresh API data after a rollout.
+    # External modules need the same release boundary as inline code. In
+    # particular, an old wave-configurations.js retains drafts and disables
+    # the spinner despite the document already showing the new Cancel button.
+    content = version_console_assets(content, RAIJIN_BUILD_REVISION)
     return HTMLResponse(content=content, headers={"Cache-Control": "no-store"})
 
 
@@ -8383,24 +8473,69 @@ class RestoreMonitorDismiss(BaseModel):
 
 @app.get("/api/restore-monitor")
 def restore_monitor(session: Session = Depends(get_session), project_id: int | None = None,
-                    after_id: int = 0, limit: int = 25) -> dict:
-    """All wave lifecycles, paged before object aggregates; no cloud operations."""
-    if type(after_id) is not int or not 0 <= after_id < 2**63 or type(limit) is not int or not 1 <= limit <= 25:
+                    page: int = 1, limit: int = 5) -> dict:
+    """One authoritative lifecycle order, paged BEFORE object aggregates."""
+    if type(page) is not int or not 1 <= page < 2**31 or type(limit) is not int or limit != 5:
         raise HTTPException(status_code=422, detail="Página de acompanhamento inválida")
     bound_operational_read(session)
     project = migration_project_or_404(session, project_id) if project_id is not None else None
     from app import console_restore_monitor
-    persisted = console_restore_monitor.read(session, project_id=project_id, after_id=after_id, limit=limit)
+    persisted = console_restore_monitor.read(session, project_id=project_id, page=page, limit=limit)
     if persisted is not None:
         return persisted
-    rows = list(session.execute(select(Wave, Source).join(Source).where(
+    transferring = ("TRANSFERRING", "TRANSFER_DRAINING", "RESTORE_DRAINING")
+    restoring = ("RESTORE_REQUESTED", "RESTORE_REQUEST_ACCEPTED", "RESTORING", "RESTORED")
+    scheduled = ("RESTORE_SCHEDULED", "READY_FOR_RESTORE")
+    copying = select(TransferQueueItem.id).where(TransferQueueItem.wave_id == Wave.id,
+        TransferQueueItem.state == "LEASED").exists()
+    # A ready/cancelled, never claimed task is not evidence of processing.
+    # These indexed historical receipts survive a pause/failure/restart; do
+    # not scan millions of objects merely to decide which waves to display.
+    attempted = or_(
+        # A previous completed-only acknowledgement is itself durable
+        # lifecycle evidence if this wave is subsequently reopened/paused.
+        Wave.restore_monitor_dismissed_at.is_not(None),
+        Wave.restore_observed_at.is_not(None), Wave.first_restore_available_at.is_not(None),
+        Wave.transfer_observed_started_at.is_not(None), Wave.transfer_observed_completed_at.is_not(None),
+        Wave.restore_reapproval_detected_at.is_not(None), Wave.batch_job_id.is_not(None),
+        Wave.poll_count > 0, copying,
+        select(Task.id).where(Task.wave_id == Wave.id, or_(
+            Task.attempts > 0, Task.failure_count > 0, Task.error.is_not(None),
+            Task.state.in_(("RUNNING", "SUCCEEDED", "FAILED")))).exists(),
+        select(RestoreAttempt.id).where(RestoreAttempt.wave_id == Wave.id).exists(),
+        select(TransferLaneSegment.id).where(TransferLaneSegment.wave_id == Wave.id).exists(),
+        select(Event.id).where(Event.wave_id == Wave.id, Event.kind.in_((
+            "BATCH_RESTORE_SUBMITTED", "RESTORE_REQUEST_ACCEPTED", "RESTORE_REQUEST_FAILED",
+            "CONTINUOUS_TRANSFER_SETUP_FAILED", "TASK_FAILED_PERMANENTLY",
+            "RESTORE_OBJECTS_RELEASED", "RESTORE_AVAILABLE", "CONTINUOUS_WAVE_COMPLETED",
+        ))).exists(),
+    )
+    priority = case((or_(Wave.status.in_(transferring), and_(Wave.status.in_(restoring), copying)), 0), (Wave.status.in_(restoring), 1),
+        (Wave.status.in_(scheduled), 2), (Wave.status.in_(("COMPLETED", "VERIFIED")), 4), else_=3)
+    eligible = select(Wave.id.label("wave_id"),
+        func.row_number().over(order_by=(priority, Wave.id)).label("position"),
+        func.count().over().label("total"),
+    ).select_from(Wave).join(Source).where(
         Source.migration_project_id == project.id if project else True,
-        Wave.id < after_id if after_id else True,
+        # Reassimilated waves are history, not interrupted work. Exclude
+        # them before window counts/paging, even if processing receipts exist.
+        Wave.status != "SUPERSEDED",
+        or_(Wave.status.in_(transferring + restoring + scheduled + ("COMPLETED", "VERIFIED")), attempted),
         # A reprocessed wave must reappear even after an earlier dismissal.
         or_(Wave.status != "COMPLETED", Wave.restore_monitor_dismissed_at.is_(None)),
-    ).order_by(Wave.id.desc()).limit(limit + 1)))
-    more = len(rows) > limit
-    rows = rows[:limit]
+    ).cte("restore_monitor_page")
+    offset = (page - 1) * limit
+    # Count and page membership share ONE SQL snapshot. If the last page
+    # shrinks after a dismissal, return the new last page, never a blank flash.
+    start = case((eligible.c.total <= offset,
+        eligible.c.total - ((eligible.c.total - 1) % limit + 1)), else_=offset)
+    selected = list(session.execute(select(Wave, Source, eligible.c.total, eligible.c.position)
+        .select_from(Wave).join(eligible, eligible.c.wave_id == Wave.id).join(Source)
+        .where(eligible.c.position > start, eligible.c.position <= start + limit)
+        .order_by(eligible.c.position)))
+    total_items = int(selected[0][2]) if selected else 0
+    current_page = (int(selected[0][3]) - 1) // limit + 1 if selected else 1
+    rows = [(wave, source) for wave, source, _total, _position in selected]
     ids = [wave.id for wave, _source in rows]
     restored = ObjectRecord.state.in_([ObjectState.RESTORED, ObjectState.TRANSFERRING,
         ObjectState.TRANSFERRED, ObjectState.VERIFIED])
@@ -8426,7 +8561,8 @@ def restore_monitor(session: Session = Depends(get_session), project_id: int | N
             **totals.get(wave.id, {name: 0 for name in ("total_files", "total_bytes", "restored_files",
                 "restored_bytes", "transferred_files", "transferred_bytes", "failed_files", "failed_bytes")})}
             for wave, source in rows],
-        "next_after_id": rows[-1][0].id if more else None,
+        "page": current_page, "page_size": limit, "total_items": total_items,
+        "total_pages": max(1, (total_items + limit - 1) // limit),
         "generated_at": utcnow()}
 
 

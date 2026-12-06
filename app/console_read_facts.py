@@ -98,9 +98,11 @@ def sync(connection, tenant, changes):
     from app import console_auth_statistics as auth_statistics
     from app import console_report_timeline as report_timeline
     from app.console_transfer_read_model import TRANSFER_KINDS, WAVE_EVENT_STATES
+    from app import console_restore_monitor
     rows, removed = [], []
     expanded = dict(changes)
     for (kind, identity), payload in changes.items():
+        expanded.update({(alias, identity): value for alias, value in console_restore_monitor.aliases(kind, payload).items()})
         expanded.update({(alias, identity): value for alias, value in report_timeline.aliases(kind, payload).items()})
         if kind == 'restore_object_results':
             # Applied owner references / reason indexes own this growing
@@ -231,7 +233,7 @@ def replay(connection, tenant, limit):
     """Existing ledgers upgrade through the same outbox, never a raw scan."""
     from app.console_read_models import changes, ledger, _upsert, now, cost_inputs, cost_wave_metadata, report_statistics, report_timeline, report_records
     from app import console_export_report_values as export_values
-    from app import console_source_report_metadata as report_metadata
+    from app import console_source_report_metadata as report_metadata, console_restore_monitor
     prepare(connection, tenant)
     job = connection.execute(select(checkpoint).where(checkpoint.c.tenant_id == tenant, checkpoint.c.done.is_(False))
         .order_by(checkpoint.c.entity_type).limit(1)).mappings().first()
@@ -249,7 +251,9 @@ def replay(connection, tenant, limit):
     rows = []
     for identity, raw in page:
         payload = json.loads(raw)
-        if (payload.get("panel_version") != 1 or (job['entity_type'] in cost_inputs.FIELDS and payload.get('cost_input_version') != cost_inputs.VERSION)
+        if (payload.get("panel_version") != 1
+                or (job['entity_type'] in console_restore_monitor.NAV_KINDS and payload.get('monitor_nav_version') != console_restore_monitor.NAV_VERSION)
+                or (job['entity_type'] in cost_inputs.FIELDS and payload.get('cost_input_version') != cost_inputs.VERSION)
                 or (job['entity_type'] in {'sources','waves'} and (
                     type(payload.get('source_report_metadata_version')) is not int
                     or payload['source_report_metadata_version'] != export_values.VERSION))

@@ -10,7 +10,7 @@ import math
 import time
 
 from fastapi import HTTPException
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select, update
 
 from app import console_read_facts as facts
 
@@ -18,6 +18,13 @@ PROTOCOL = 1
 FAMILY = 'restore-monitor-wave'
 SCOPE = 'ui/'+FAMILY
 MAX_ROW = 4096
+NAV_VERSION = 1
+NAV_KINDS = ('tasks', 'events')
+NAV_EVENTS = ('BATCH_RESTORE_SUBMITTED', 'RESTORE_REQUEST_ACCEPTED', 'RESTORE_REQUEST_FAILED',
+    'CONTINUOUS_TRANSFER_SETUP_FAILED', 'TASK_FAILED_PERMANENTLY', 'RESTORE_OBJECTS_RELEASED',
+    'RESTORE_AVAILABLE', 'CONTINUOUS_WAVE_COMPLETED')
+NAV_TASKS = 'monitor_attempted_tasks'
+NAV_EVENT_FACTS = 'monitor_processing_events'
 FIELDS = dict(total_files='objects', total_bytes='bytes',
     restored_files='restored_objects', restored_bytes='restored_bytes',
     transferred_files='transferred_objects', transferred_bytes='transferred_bytes',
@@ -35,7 +42,91 @@ def proof_route(current):
             _fail()
     except ValueError:
         _fail()
-    return 'rm1:'+base64.urlsafe_b64encode(value).decode().rstrip('=')
+    return 'rm2:'+base64.urlsafe_b64encode(value).decode().rstrip('=')
+
+
+def encode(kind, row):
+    if kind not in NAV_KINDS:
+        return {}
+    return dict(monitor_nav_version=NAV_VERSION, monitor_attempted=kind=='tasks' and bool(
+        (row.get('attempts') or 0)>0 or (row.get('failure_count') or 0)>0
+        or row.get('error') is not None or row.get('state') in ('RUNNING','SUCCEEDED','FAILED')))
+
+
+def aliases(kind, payload):
+    if kind not in NAV_KINDS:
+        return {}
+    current=payload if payload and payload.get('monitor_nav_version')==NAV_VERSION else None
+    if current:
+        # These are membership seeks, never owners of task/event wake-ups.
+        current={**current,'fact_expires_at':None,'expiry_accounted':True}
+    if kind=='tasks':
+        return {NAV_TASKS:current if current and current.get('monitor_attempted') is True else None}
+    return {NAV_EVENT_FACTS:current if current and current.get('kind') in NAV_EVENTS else None}
+
+
+def prepare_upgrade(connection):
+    # Only bounded replay of small metadata; no domain enumeration at startup.
+    from app import console_read_models as rm
+    owners=select(rm.control.c.tenant_id).where(rm.control.c.id.in_((1,2)),rm.control.c.capture_enabled.is_(True))
+    connection.execute(update(facts.checkpoint).where(facts.checkpoint.c.entity_type.in_(NAV_KINDS),
+        facts.checkpoint.c.tenant_id.in_(owners))
+        .values(cursor_id=0, done=False))
+
+
+def policy(wave, *, tenant=None):
+    """Same lifecycle rules over original receipts or indexed applied facts.
+
+    The original branch is only for the legacy reader/admin comparison. The
+    promoted reader cannot reach it: its tenant always selects derived seeks.
+    """
+    if tenant is None:
+        from app import main
+        copying=select(main.TransferQueueItem.id).where(main.TransferQueueItem.wave_id==wave.c.id,
+            main.TransferQueueItem.state=='LEASED').exists()
+        receipts=(select(main.Task.id).where(main.Task.wave_id==wave.c.id,or_(main.Task.attempts>0,
+            main.Task.failure_count>0,main.Task.error.is_not(None),
+            main.Task.state.in_(('RUNNING','SUCCEEDED','FAILED')))).exists(),
+            select(main.RestoreAttempt.id).where(main.RestoreAttempt.wave_id==wave.c.id).exists(),
+            select(main.TransferLaneSegment.id).where(main.TransferLaneSegment.wave_id==wave.c.id).exists(),
+            select(main.Event.id).where(main.Event.wave_id==wave.c.id,main.Event.kind.in_(NAV_EVENTS)).exists())
+    else:
+        index=facts.facts
+        def receipt(kinds, *conditions):
+            return select(index.c.entity_id).where(index.c.tenant_id==tenant,index.c.entity_type.in_(kinds),
+                index.c.wave_id==wave.c.id,*conditions).exists()
+        copying=receipt(('transfer_queue_items',),index.c.state=='LEASED')
+        receipts=(receipt((NAV_TASKS,'restore_attempts','transfer_lane_segments',NAV_EVENT_FACTS)),)
+    transferring=('TRANSFERRING','TRANSFER_DRAINING','RESTORE_DRAINING')
+    restoring=('RESTORE_REQUESTED','RESTORE_REQUEST_ACCEPTED','RESTORING','RESTORED')
+    scheduled=('RESTORE_SCHEDULED','READY_FOR_RESTORE')
+    attempted=or_(wave.c.restore_monitor_dismissed_at.is_not(None),wave.c.restore_observed_at.is_not(None),
+        wave.c.first_restore_available_at.is_not(None),wave.c.transfer_observed_started_at.is_not(None),
+        wave.c.transfer_observed_completed_at.is_not(None),wave.c.restore_reapproval_detected_at.is_not(None),
+        wave.c.batch_job_id.is_not(None),wave.c.poll_count>0,copying,*receipts)
+    eligible=and_(wave.c.status!='SUPERSEDED',
+        or_(wave.c.status.in_(transferring+restoring+scheduled+('COMPLETED','VERIFIED')),attempted),
+        or_(wave.c.status!='COMPLETED',wave.c.restore_monitor_dismissed_at.is_(None)))
+    priority=case((or_(wave.c.status.in_(transferring),and_(wave.c.status.in_(restoring),copying)),0),
+        (wave.c.status.in_(restoring),1),(wave.c.status.in_(scheduled),2),
+        (wave.c.status.in_(('COMPLETED','VERIFIED')),4),else_=3)
+    return eligible,priority
+
+
+def page_rows(connection, project, tenant, page, limit):
+    from app import main
+    wave,source=main.Wave.__table__,main.Source.__table__
+    eligible,priority=policy(wave,tenant=tenant)
+    ranked=select(wave.c.id.label('wave_id'),func.row_number().over(order_by=(priority,wave.c.id)).label('position'),
+        func.count().over().label('total')).join(source,source.c.id==wave.c.source_id).where(
+            source.c.migration_project_id==project if project is not None else True,eligible).cte('monitor_navigation')
+    offset=(page-1)*limit
+    start=case((ranked.c.total<=offset,ranked.c.total-((ranked.c.total-1)%limit+1)),else_=offset)
+    return list(connection.execute(select(wave.c.id,wave.c.source_id,wave.c.name,wave.c.status,
+        wave.c.planned_restore_at,wave.c.restore_observed_at,source.c.name.label('source_name'),
+        ranked.c.total,ranked.c.position).join(source,source.c.id==wave.c.source_id)
+        .join(ranked,ranked.c.wave_id==wave.c.id)
+        .where(ranked.c.position>start,ranked.c.position<=start+limit).order_by(ranked.c.position)).mappings())
 
 
 def approved(connection,current,project):
@@ -100,7 +191,7 @@ def build(view, identity):
         _fail()
 
 
-def read(session, *, project_id=None, after_id=0, limit=25):
+def read(session, *, project_id=None, page=1, limit=5):
     """Never query objects/queue/ledger/cells or write from a request."""
     from app import main, console_read_models as rm, console_read_panels as panels
     connection=session.connection()
@@ -112,18 +203,9 @@ def read(session, *, project_id=None, after_id=0, limit=25):
         current=rm.state(connection)
         if not current['baseline_complete'] or not approved(connection,current,project_id or 0):
             _fail()
-        wave,source=main.Wave.__table__,main.Source.__table__
-        # This live page owns only navigation/labels and actual dismissal
-        # eligibility, not inventory denominators or progress calculations.
-        rows=list(connection.execute(select(wave.c.id,wave.c.source_id,wave.c.name,wave.c.status,
-            wave.c.planned_restore_at,wave.c.restore_observed_at,source.c.name.label('source_name'))
-            .join(source,source.c.id==wave.c.source_id).where(
-                source.c.migration_project_id==project_id if project_id is not None else True,
-                wave.c.id<after_id if after_id else True,
-                or_(wave.c.status!='COMPLETED',wave.c.restore_monitor_dismissed_at.is_(None)))
-            .order_by(wave.c.id.desc()).limit(limit+1)).mappings())
-        more=len(rows)>limit
-        rows=rows[:limit]
+        rows=page_rows(connection,project_id,current['tenant_id'],page,limit)
+        total=int(rows[0]['total']) if rows else 0
+        current_page=(int(rows[0]['position'])-1)//limit+1 if rows else 1
         ids=[row['id'] for row in rows]
         table=rm.snapshots
         points={row['scope_id']:row for row in connection.execute(select(table.c.scope_id,
@@ -159,8 +241,8 @@ def read(session, *, project_id=None, after_id=0, limit=25):
             version=min((point['version'] for point in points.values()),default=current['version']),
             computed_at=min((facts.timestamp(point['computed_at']) for point in points.values()),default=facts.timestamp(current['updated_at'])))
         panels.note_http_read(info)
-        return dict(project_id=project_id,items=items,next_after_id=rows[-1]['id'] if more else None,
-            generated_at=info['computed_at'],read_model=info)
+        return dict(project_id=project_id,items=items,page=current_page,page_size=limit,total_items=total,
+            total_pages=max(1,(total+limit-1)//limit),generated_at=info['computed_at'],read_model=info)
     except (rm.ProjectionUnavailable,ValueError,TypeError,KeyError,RecursionError) as error:
         message=str(error) if isinstance(error,rm.ProjectionUnavailable) else 'Acompanhamento histórico persistido incompatível; necessária revisão administrativa.'
         raise HTTPException(503,detail=message,headers={'Retry-After':'5'}) from None
@@ -187,12 +269,17 @@ def compare(connection,current,project,*,budget_seconds=30,max_bytes=16*1024**2)
             connection.exec_driver_sql('SET LOCAL max_parallel_workers_per_gather=0')
         return connection.execute(statement)
     wave,source,objects=main.Wave.__table__,main.Source.__table__,main.ObjectRecord.__table__
+    native_eligible,native_priority=policy(wave)
+    derived_eligible,derived_priority=policy(wave,tenant=current['tenant_id'])
     table=rm.snapshots
     checked=used=after=0
     matches=True
     try:
         while True:
-            rows=list(query(select(wave.c.id,wave.c.source_id,wave.c.status).join(source,source.c.id==wave.c.source_id)
+            rows=list(query(select(wave.c.id,wave.c.source_id,wave.c.status,
+                native_eligible.label('native_eligible'),derived_eligible.label('derived_eligible'),
+                native_priority.label('native_priority'),derived_priority.label('derived_priority'))
+                .join(source,source.c.id==wave.c.source_id)
                 .where(source.c.migration_project_id==project if project else True,wave.c.id>after)
                 .order_by(wave.c.id).limit(25)).mappings())
             if not rows:break
@@ -213,6 +300,7 @@ def compare(connection,current,project,*,budget_seconds=30,max_bytes=16*1024**2)
                     (func.coalesce(func.sum(case((condition,objects.c.size_bytes),else_=0)),0),prefix+'_bytes'))])
                 .where(objects.c.wave_id.in_(ids)).group_by(objects.c.wave_id)).mappings()}
             for row in rows:
+                matches=matches and row['native_eligible']==row['derived_eligible'] and row['native_priority']==row['derived_priority']
                 value=values[row['id']]
                 expected=counts.get(row['id'],{})
                 reference={key:int(expected.get(key,0)) for key in FIELDS}

@@ -1,0 +1,28 @@
+/* A single scroll surface keeps sticky headings aligned on small screens too. */
+.project-waves .project-waves-table-wrap {
+  position: relative;
+  isolation: isolate;
+  max-width: 100%;
+  scrollbar-gutter: stable;
+  scroll-padding-top: 2.6rem;
+}
+
+.project-waves .project-waves-table-wrap > table {
+  display: table;
+  width: 100%;
+  min-width: 880px;
+  overflow: visible;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.project-waves .project-waves-table-wrap thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #111c30;
+  color: #cbd5e1;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: inset 0 -1px 0 #52627e;
+}

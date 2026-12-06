@@ -1,4 +1,5 @@
 (() => {
+  if(window.raijinUpdateSession?.active())return;
   const portuguese = (navigator.language || "").toLowerCase().startsWith("pt");
   const form = document.getElementById("login");
   document.querySelectorAll(".pt").forEach(element => { element.style.display = portuguese ? "" : "none"; });

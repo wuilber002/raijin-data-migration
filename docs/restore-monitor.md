@@ -1,11 +1,36 @@
 # Acompanhamento de restores e transferência
 
-“Restores por wave” inclui waves em todos os estados, mesmo sem tarefas ou
-arquivos pendentes na fila contínua. Uma wave COMPLETED permanece visível até
-um operador usar **Remover da lista** e confirmar. A seleção do projeto é
-respeitada. O histórico prioriza as páginas mais recentes e tem até 25 waves
-por página, com navegação anterior e próxima; não há um limite silencioso de
-registros históricos.
+“Acompanhamento de waves” acompanha waves processáveis e as que já tiveram uma
+tentativa de processamento. A seleção do projeto é respeitada. A ordem é:
+transferência (inclusive restore + transferência), restore, agendadas/prontas
+para restore, tentativas interrompidas e, ao final, concluídas. Dentro de cada
+grupo, o ID da wave é crescente. Quantidade restaurada e expiração não mudam
+a ordenação. Uma mudança real de estado pode mudar o grupo da wave.
+
+Cada página tem no máximo **5 waves**. O controle centralizado `< 1/5 >`
+mostra a página atual/total. A API aceita `page=1&limit=5`, aplica a seleção e
+ordenação globais antes da paginação e calcula o total na mesma consulta SQL.
+Se a última página diminuir, retorna a nova última página válida.
+
+Waves pausadas, drafts, planejadas ainda não enfileiradas ou com outro estado
+impeditivo não aparecem sem evidência de tentativa. Evidência inclui tarefa
+executada/falha, restore attempt, marcos observados, segmento de transferência
+ou evento de execução/falha; criar/cancelar uma tarefa nunca iniciada não basta.
+Isso usa metadados indexados, sem varrer objetos para decidir a elegibilidade.
+Waves que falharam ou foram pausadas após uma tentativa continuam acompanhadas.
+Uma wave COMPLETED permanece até um operador usar **Remover da lista**.
+
+Waves SUPERSEDED são sempre excluídas deste acompanhamento, mesmo com
+tentativas anteriores ou outros marcos de processamento. São waves
+substituídas pela reassimilação, não trabalho aguardando retomada. A exclusão
+ocorre no backend antes da contagem e da paginação; não ocupa páginas nem
+exige remoção manual. Seus registros, snapshots, relatórios e histórico
+continuam disponíveis em Migrações. Nenhum objeto ou trabalho é alterado.
+
+O refresh e a navegação mantêm a última página confirmada até a nova resposta.
+Falhas de rede preservam os dados com aviso de desatualização; respostas de
+outro projeto ou anteriores a uma remoção confirmada não substituem a lista.
+O renderer não reordena nem acrescenta waves de um segundo snapshot da fila.
 
 A remoção é somente visual, compartilhada e persistida: vale após recarregar,
 reiniciar o Raijin ou abrir outra sessão. A wave continua em Migrações, nos
@@ -35,9 +60,16 @@ projeto, e exige comprovante de comparação próprio da geração atual. Uma
 aprovação antiga apenas da fila não habilita automaticamente a nova leitura.
 Sem promoção da fila, continua usando o caminho operacional acima. Com a
 leitura promovida, o GET não consulta objetos/fila, ledger ou células: lê no
-máximo 25 pontos numéricos publicados, com corpos limitados, e a página de
+máximo 5 pontos numéricos publicados, com corpos limitados, e a página de
 metadados de navegação. Nomes, estado atual e elegibilidade de remoção vêm
 dos metadados reais; divergência de estado deixa a publicação desatualizada.
+
+A elegibilidade e a prioridade usam recibos incrementais indexados, sem
+consultar tarefas, eventos ou segmentos originais no GET. A revisão privada
+v102 solicita replay limitado de tarefas/eventos nas gerações com captura
+ativa. Não inicia captura nem aprova leitores; a comparação da geração deve
+ser refeita para o contrato de navegação `rm2`. A comparação verifica também
+pertencimento e prioridade, não apenas os valores numéricos das waves.
 
 O consolidador mantém `ui/restore-monitor-wave` por wave usando as mesmas
 células incrementais de objetos/bytes, em unidade limitada, sem percorrer os

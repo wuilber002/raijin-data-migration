@@ -102,28 +102,30 @@ if [[ "$RAIJIN_WEB_TRANSPORT" == https ]]; then
 fi
 
 web_probe() {
+  local body
   if [[ "$RAIJIN_WEB_TRANSPORT" == https ]]; then
-    curl --insecure --fail --silent "$RAIJIN_WEB_BIND_PROBE_URL/healthz"
+    body="$(curl --max-time 5 --insecure --fail --silent "$RAIJIN_WEB_BIND_PROBE_URL/healthz")" || return 1
   else
-    curl --fail --silent "$RAIJIN_WEB_BIND_PROBE_URL/healthz"
+    body="$(curl --max-time 5 --fail --silent "$RAIJIN_WEB_BIND_PROBE_URL/healthz")" || return 1
   fi
+  python3 -c 'import json,sys; value=json.loads(sys.argv[1]); sys.exit(0 if value.get("status")=="ok" and value.get("revision")==sys.argv[2] else 1)' "$body" "$image_revision"
 }
 
 worker_heartbeat_ready() {
   local heartbeat_file="$1" expected_role="$2"
   [[ -s "$heartbeat_file" ]] || return 1
-  python3 - "$heartbeat_file" "$expected_role" <<'PY'
-import json
+  local container="raijin-$expected_role"
+  [[ "$expected_role" == raiju ]] && container=raijin-transfer-worker
+  [[ "$(podman inspect --format '{{.State.Running}}' "$container" 2>/dev/null)" == true ]] || return 1
+  PYTHONPATH="$install_root" python3 - "$heartbeat_file" "$expected_role" "$image_revision" <<'PY'
 import sys
-
-try:
-    with open(sys.argv[1], encoding="utf-8") as source:
-        heartbeat = json.load(source)
-except (OSError, ValueError, TypeError):
-    raise SystemExit(1)
-raise SystemExit(0 if heartbeat.get("component") == sys.argv[2] and heartbeat.get("state") == "READY" else 1)
+from app.update_readiness import heartbeat_ready
+raise SystemExit(0 if heartbeat_ready(*sys.argv[1:]) else 1)
 PY
 }
+
+image_revision="$(podman image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$image" | sed -n 's/^RAIJIN_BUILD_REVISION=//p')"
+[[ -n "$image_revision" && "$image_revision" != *$'\n'* ]] || { echo "Image has no unambiguous build revision" >&2; exit 1; }
 
 web_auth_secret_mounts=()
 if [[ "$RAIJIN_WEB_AUTH_MODE" == local && "$console_auth_lifecycle" == BOOTSTRAP_REQUIRED ]]; then

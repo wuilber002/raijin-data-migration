@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 101
+PRODUCTION_SCHEMA_VERSION = 102
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -112,6 +112,7 @@ MIGRATION_DESCRIPTIONS = {
     99: "Install guarded incremental source report export inputs and request bounded source wave metadata replay without admitting jobs or activating exports",
     100: "Prepare bounded per-wave source report publication and replay small planning metadata without reading inventories or enrolling readers",
     101: "Converge canonical main22 and known private projection history with bounded queue and paged restore monitor publication, preserving receipts and reader flags",
+    102: "Replay bounded task and event navigation receipts for lifecycle-ordered five-wave monitoring without domain scans or reader promotion",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -1339,6 +1340,13 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (101, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[101], 'checksum': migration_checksum(101,MIGRATION_DESCRIPTIONS[101])})
             revision=101
+        if revision < 102:
+            from app import console_restore_monitor
+            console_restore_monitor.prepare_upgrade(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (102, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[102], 'checksum': migration_checksum(102,MIGRATION_DESCRIPTIONS[102])})
+            revision=102
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

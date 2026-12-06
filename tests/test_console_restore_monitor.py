@@ -21,6 +21,8 @@ def seed(factory,source):
             wave=main.Wave(source_id=source,name='monitor-'+state,status=state,max_bytes=2**45,
                 restore_days=3,restore_tier='BULK',planned_restore_at=rm.now())
             session.add(wave);session.flush();waves.append(wave.id)
+            if state in ('FAILED','PAUSED'):
+                session.add(main.Task(wave_id=wave.id,kind='SUBMIT_BATCH_RESTORE',state='FAILED',attempts=1))
         for state,size in (('RESTORED',2**40),('TRANSFERRED',722),('VERIFIED',723),('FAILED',724),('DISCOVERED',725)):
             session.add(main.ObjectRecord(source_id=source,wave_id=waves[-1],object_key='monitor-'+state,
                 state=state,size_bytes=size,is_current_revision=state!='FAILED'))
@@ -38,6 +40,47 @@ def promote(engine, project):
             scope_id=project,enabled=True,verified_version=control['version'],verified_at=rm.now()))
 
 
+def test_navigation_aliases_never_own_expiry_and_tombstone_nonprocessing_receipts():
+    task={'state':'FAILED','fact_expires_at':'2026-12-06T12:00:00Z','expiry_accounted':False,
+          **monitor.encode('tasks',{'state':'FAILED'})}
+    alias=monitor.aliases('tasks',task)[monitor.NAV_TASKS]
+    assert alias['fact_expires_at'] is None and alias['expiry_accounted'] is True
+    assert task['fact_expires_at'] is not None and task['expiry_accounted'] is False
+    assert monitor.aliases('tasks',monitor.encode('tasks',{'state':'CANCELLED','error':None}))=={monitor.NAV_TASKS:None}
+    assert monitor.aliases('tasks',None)=={monitor.NAV_TASKS:None}
+    assert monitor.aliases('events',{'monitor_nav_version':1,'kind':'UNRELATED'})=={monitor.NAV_EVENT_FACTS:None}
+    assert monitor.aliases('objects',task)=={}
+
+
+def test_navigation_upgrade_only_rewinds_active_task_event_checkpoints(fixture):
+    engine,_,_,_=fixture
+    with engine.begin() as connection:
+        active=dict(rm.state(connection))
+        inactive={**active,'id':2,'tenant_id':'inactive-navigation','capture_enabled':False}
+        connection.execute(rm.control.insert().values(**inactive))
+        for owner in (active['tenant_id'],inactive['tenant_id'],'retired-navigation'):
+            for kind in ('tasks','events','objects'):
+                connection.execute(delete(rm.facts.checkpoint).where(
+                    rm.facts.checkpoint.c.tenant_id==owner,rm.facts.checkpoint.c.entity_type==kind))
+                connection.execute(rm.facts.checkpoint.insert().values(
+                    tenant_id=owner,entity_type=kind,cursor_id=777,done=True))
+        flags=list(connection.execute(select(rm.routes)))
+        controls=list(connection.execute(select(rm.control)))
+        statements=[]
+        def observe(_c,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
+        event.listen(connection,'before_cursor_execute',observe)
+        try:monitor.prepare_upgrade(connection)
+        finally:event.remove(connection,'before_cursor_execute',observe)
+        for row in connection.execute(select(rm.facts.checkpoint)).mappings():
+            if row['entity_type'] not in ('tasks','events','objects'):continue
+            rewound=row['tenant_id']==active['tenant_id'] and row['entity_type'] in ('tasks','events')
+            assert (row['cursor_id'],row['done'])==((0,False) if rewound else (777,True))
+        assert list(connection.execute(select(rm.routes)))==flags
+        assert list(connection.execute(select(rm.control)))==controls
+        assert len(statements)==1 and statements[0].startswith('update console_read_facts_bootstrap ')
+        assert not any(' from '+name in statements[0] for name in ('tasks','events','objects','transfer_queue_items'))
+
+
 @pytest.mark.parametrize('scoped',[False,True])
 def test_all_states_exact_integer_counts_and_bytes_pages_without_live_inventory_or_request_writes(fixture,scoped):
     engine,factory,project,source=fixture
@@ -50,36 +93,41 @@ def test_all_states_exact_integer_counts_and_bytes_pages_without_live_inventory_
     def observe(_c,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
     event.listen(engine,'before_cursor_execute',observe)
     try:
-        ids=[];after=0
+        ids=[];page=1
         while True:
             with factory() as session:
                 result=jsonable_encoder(main.restore_monitor(session=session,project_id=project if scoped else None,
-                    after_id=after,limit=2))
+                    page=page,limit=5))
             assert result['read_model']['availability']=='AVAILABLE',result['read_model']
             ids.extend(row['wave_id'] for row in result['items'])
             for row in result['items']:
                 original=next(item for item in expected['items'] if item['wave_id']==row['wave_id'])
                 assert row==original
-            if result['next_after_id'] is None:break
-            after=result['next_after_id']
+            if result['page']==result['total_pages']:break
+            page+=1
     finally:event.remove(engine,'before_cursor_execute',observe)
-    assert ids==list(reversed(waves))
+    assert ids==[waves[i] for i in (1,2,3,5)]
     assert not any(token in sql for sql in statements for token in ('from objects','join objects',
-        'from transfer_queue_items','from console_read_cells','from console_read_contributions','count(','sum('))
+        'from transfer_queue_items','from console_read_cells','from console_read_contributions','sum(',
+        'from tasks','from events','from restore_attempts','from transfer_lane_segments'))
+    counts=[sql for sql in statements if 'count(' in sql]
+    assert counts and all('count(*) over' in sql and 'from waves' in sql for sql in counts)
     assert not any(sql.startswith(('insert ','update ','delete ','create ','alter ')) for sql in statements)
 
 
-@pytest.mark.parametrize('damage',['missing','future-contract','wrong-generation','wrong-owner','oversized','negative','bool','invalid-json','missing-proof','future-proof'])
+@pytest.mark.parametrize('damage',['missing','future-contract','wrong-generation','wrong-owner','oversized','negative','bool','invalid-json','missing-proof','future-proof','legacy-proof'])
 def test_bad_numeric_point_never_falls_back_or_fabricates_zero(fixture,damage):
     engine,factory,project,source=fixture
     wave=seed(factory,source)[-1];settle(engine);promote(engine,project)
     with engine.begin() as connection:
         predicate=(rm.snapshots.c.scope_type==monitor.SCOPE,rm.snapshots.c.scope_id==wave)
         value=json.loads(connection.scalar(select(rm.snapshots.c.payload_json).where(*predicate)))
-        if damage in {'missing-proof','future-proof'}:
+        if damage in {'missing-proof','future-proof','legacy-proof'}:
             control=rm.state(connection)
             key=(rm.routes.c.route==monitor.proof_route(control),rm.routes.c.scope_id==project)
             if damage=='missing-proof':connection.execute(delete(rm.routes).where(*key))
+            elif damage=='legacy-proof':connection.execute(update(rm.routes).where(*key).values(
+                route=monitor.proof_route(control).replace('rm2:','rm1:')))
             else:connection.execute(update(rm.routes).where(*key).values(verified_version=control['version']+1))
         elif damage=='missing':connection.execute(delete(rm.snapshots).where(*predicate))
         elif damage=='future-contract':connection.execute(update(rm.snapshots).where(*predicate).values(contract_version=999))
@@ -118,6 +166,68 @@ def test_dismiss_reopen_and_progress_publication_preserve_actual_action_guards(f
     with factory() as session:
         row=main.restore_monitor(session=session,project_id=project)['items'][0]
         assert row['transferred_files']==3 and row['transferred_bytes']==722+723+725
+
+
+def test_lifecycle_pages_use_indexed_receipts_and_compensate_error_only_corrections(fixture):
+    engine,factory,project,source=fixture
+    with factory() as session:
+        waves=[]
+        for index,status in enumerate(['PAUSED']*9+['SUPERSEDED','RESTORING','RESTORE_SCHEDULED','TRANSFERRING','COMPLETED']):
+            wave=main.Wave(source_id=source,name='navigation-'+str(index),status=status,max_bytes=1000,restore_days=3,restore_tier='BULK')
+            session.add(wave);session.flush();waves.append(wave.id)
+        empty_error=main.Task(wave_id=waves[2],kind='SUBMIT_BATCH_RESTORE',state='CANCELLED',error='')
+        session.add_all([
+            main.Task(wave_id=waves[0],kind='SUBMIT_BATCH_RESTORE',state='CANCELLED',attempts=1),
+            main.Task(wave_id=waves[1],kind='SUBMIT_BATCH_RESTORE',state='READY',failure_count=1),empty_error,
+            main.Task(wave_id=waves[3],kind='SUBMIT_BATCH_RESTORE',state='FAILED'),
+            main.Event(wave_id=waves[4],kind='CONTINUOUS_TRANSFER_SETUP_FAILED',message='local evidence'),
+            main.RestoreAttempt(wave_id=waves[5],aws_region='us-east-1'),
+            main.Task(wave_id=waves[7],kind='SUBMIT_BATCH_RESTORE',state='CANCELLED'),
+            main.Task(wave_id=waves[9],kind='SUBMIT_BATCH_RESTORE',state='FAILED',attempts=1),
+        ])
+        obj=main.ObjectRecord(source_id=source,wave_id=waves[10],object_key='leased',size_bytes=1,state='TRANSFERRING')
+        session.add(obj);session.flush()
+        session.add(main.TransferQueueItem(source_id=source,wave_id=waves[10],object_id=obj.id,size_bytes=1,state='LEASED'))
+        lane_obj=main.ObjectRecord(source_id=source,wave_id=waves[6],object_key='past-lane',size_bytes=1,state='DISCOVERED')
+        session.add(lane_obj);session.flush()
+        lane_item=main.TransferQueueItem(source_id=source,wave_id=waves[6],object_id=lane_obj.id,size_bytes=1,state='READY')
+        session.add(lane_item);session.flush()
+        session.add(main.TransferLaneSegment(wave_id=waves[6],source_id=source,queue_item_id=lane_item.id,
+            started_at=rm.now(),bytes_transferred=0,object_count=0))
+        session.commit();task_id=empty_error.id
+        expected=[waves[10],waves[12],waves[11],*waves[:7],waves[13]]
+    settle(engine)
+    with engine.connect() as connection:
+        assert monitor.compare(connection,rm.state(connection),project)['matches']
+    promote(engine,project)
+    found=[]
+    for page in (1,2,3):
+        with factory() as session:
+            result=main.restore_monitor(session=session,project_id=project,page=page)
+        assert result['total_items']==11 and result['total_pages']==3 and result['page']==page
+        found.extend(row['wave_id'] for row in result['items'])
+    assert found==expected
+    with factory() as session:
+        session.get(main.Task,task_id).error=None;session.commit()
+    settle(engine)
+    with engine.connect() as connection:
+        assert monitor.compare(connection,rm.state(connection),project)['matches']
+        rows=monitor.page_rows(connection,project,rm.state(connection)['tenant_id'],99,5)
+    assert [row['id'] for row in rows]==[identity for identity in expected if identity!=waves[2]][5:]
+    assert all(row['total']==10 for row in rows)
+
+
+def test_queue_promotion_checks_navigation_even_when_all_numeric_points_match(fixture):
+    engine,factory,project,source=fixture
+    waves=seed(factory,source);settle(engine)
+    with engine.begin() as connection:
+        control=rm.state(connection)
+        assert monitor.compare(connection,control,project)['matches']
+        connection.execute(delete(rm.facts.facts).where(rm.facts.facts.c.tenant_id==control['tenant_id'],
+            rm.facts.facts.c.entity_type==monitor.NAV_TASKS,rm.facts.facts.c.wave_id==waves[2]))
+        assert not monitor.compare(connection,control,project)['matches']
+    with pytest.raises(rm.ProjectionUnavailable,match='Divergência'):
+        panels.configure_reader(engine,'transfer-queue',project,promote=True)
 
 
 def test_explicit_rollback_keeps_legacy_and_project_scopes_do_not_leak(fixture):
@@ -165,7 +275,7 @@ def test_invalid_applied_cell_does_not_replace_last_good_point_and_transfer_only
     assert not any(token in sql for sql in statements for token in ('from objects','from transfer_queue_items'))
     with factory() as session:
         response=main.restore_monitor(session=session,project_id=project)
-        assert response['items'][0]['failed_bytes']==724
+        assert next(row for row in response['items'] if row['wave_id']==wave)['failed_bytes']==724
         assert response['read_model']['availability']=='STALE'
         assert 'PANEL_PUBLICATION_PENDING' in response['read_model']['reason_codes']
 
@@ -259,7 +369,7 @@ def test_real_postgres_publication_and_readonly_reader_use_the_same_numeric_cont
         with Session(bind=connection,join_transaction_mode='rollback_only') as session:
             result=jsonable_encoder(main.restore_monitor(session=session,project_id=identity))
             assert result['items']==expected
-            assert result['items'][0]['wave_id']==waves[-1]
+            assert result['items'][0]['wave_id']==waves[1]
             assert result['read_model']['availability']=='AVAILABLE'
             assert not session.new and not session.dirty
         assert transaction.is_active;transaction.rollback()

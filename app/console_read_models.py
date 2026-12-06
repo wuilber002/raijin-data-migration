@@ -666,6 +666,7 @@ def _encode_payload(entity_type, row):
     fields = OBJECT_FIELDS if entity_type == "objects" else QUEUE_FIELDS if entity_type == "transfer_queue_items" else {}
     if not row:
         return None
+    from app import console_restore_monitor
     if entity_type in transfer_evidence.KINDS:
         return transfer_evidence.encode(entity_type, row)
     if entity_type in auth_statistics.KINDS:
@@ -732,6 +733,7 @@ def _encode_payload(entity_type, row):
             value = None
         if value is not None:
             result["fact_" + alias] = facts.timestamp(value).isoformat()
+    result.update(console_restore_monitor.encode(entity_type, row))
     if entity_type == "tasks":
         result.update(task_statistics.encode(row, now()))
     if entity_type == "events":
