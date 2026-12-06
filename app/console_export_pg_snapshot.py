@@ -136,7 +136,8 @@ class Snapshot:
             raise Unavailable('EXPORT_SNAPSHOT_DEADLINE')
         return max(1, math.ceil(remaining * 1000))
 
-    def check(self):
+    def _check_local(self):
+        """Cheap transport guard; does NOT replace the control/batch barrier."""
         if self._closed or self._connection is None:
             raise Unavailable('EXPORT_SNAPSHOT_CLOSED')
         if self._connection.get_transaction() is not self._read_transaction:
@@ -144,6 +145,9 @@ class Snapshot:
         self._remaining_ms()
         if self._stop():
             raise Unavailable('EXPORT_SNAPSHOT_STOPPED')
+
+    def check(self):
+        self._check_local()
         try:
             # A new control transaction sees maintenance committed AFTER the
             # long data snapshot. A generation change also fences an enter/exit
@@ -218,7 +222,7 @@ class Snapshot:
             self.close()
             raise
 
-    def batches(self, statement, parameters=None):
+    def batches(self, statement, parameters=None, *, batch_rows=None):
         """Server-cursor batches of a provider's bounded SQL projections.
 
         Does not accept arbitrary statement strings/DML, buffer the entire
@@ -227,6 +231,9 @@ class Snapshot:
         """
         if not isinstance(statement, Select):
             raise Unavailable('EXPORT_SNAPSHOT_SELECT_REQUIRED')
+        if batch_rows is not None and (type(batch_rows) is not int or batch_rows < 1):
+            raise Unavailable('EXPORT_SNAPSHOT_BATCH_INVALID')
+        batch_rows = self.limits.batch_rows if batch_rows is None else min(self.limits.batch_rows, batch_rows)
         self.check()
         if self._result is not None:
             raise Unavailable('EXPORT_SNAPSHOT_CURSOR_BUSY')
@@ -234,11 +241,11 @@ class Snapshot:
             _timeouts(self._connection, self.limits, self._remaining_ms())
             self._result = self._connection.execute(statement, parameters or {},
                 execution_options={'stream_results': True,
-                    'max_row_buffer': self.limits.batch_rows, 'yield_per': self.limits.batch_rows})
+                    'max_row_buffer': batch_rows, 'yield_per': batch_rows})
             while True:
                 self.check()
                 _timeouts(self._connection, self.limits, self._remaining_ms())
-                batch = self._result.fetchmany(self.limits.batch_rows)
+                batch = self._result.fetchmany(batch_rows)
                 if not batch:
                     return
                 yield batch

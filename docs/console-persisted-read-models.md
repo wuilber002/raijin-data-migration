@@ -9777,3 +9777,64 @@ ausência de .writer exige verificar que NÃO existem partes/arquivos desconheci
 O storage não adota nem remove esses arquivos para permitir retry. Compilação/diff
 conferidos; nenhum teste vivo. Não é validação de milhões de registros, limite
 físico de armazenamento ou aceite operacional F5.
+
+### Cinco provedores CSV e executor nativo privado
+
+`console_export_pg_csv` implementa inventário de source/projeto, manifesto de
+wave, tarefas e eventos no snapshot PostgreSQL aprovado. As colunas, ordenação,
+nulls, datas, quoting e revisões seguem os serializadores legados reais; isso
+não altera o formato público do resumo executivo nem antecipa sua automação.
+Inventários usam revisões atuais; manifesto preserva todas as revisões da wave
+ou o manifesto de recuperação gravado, sem reinterpretá-lo a partir do estado
+vivo. Chaves de destino congeladas não são recalculadas por configuração nova.
+Eventos preservam a source explícita, com fallback para a source da wave.
+
+Projeções SQL textuais limitadas e cursor servidor fornecem até128 linhas por
+lote, ou menos se o snapshot exigir. Células normais não fazem consulta individual;
+Text grande usa o transporte de overflow no mesmo snapshot. Metadados do projeto
+são lidos por source, sem lista de todas as sources/objetos no Python. Prefixos
+seguem o trim Unicode/ordenação/deduplicação legados, inclusive o erro por
+sobreposição. Lista de prefixos grande também é fragmentada. A implementação
+importa projeções de leitura próprias, não `app.main` ou SDKs cloud; elas nunca
+são DDL de instalação. Os tipos são comparados aos modelos reais nos testes.
+
+`console_export_pg_worker.execute` executa UM job já admitido e inscrito no
+journal, por chamada explícita. Um lock do slot de leitura na própria transação
+de dados impede dois jobs de varrer os originais simultaneamente. A conexão
+não é substituída em falha. O provedor só atesta EOF natural; o executor confere
+contadores e empacota fragmentos de até64KiB em partes de até1MiB. A intenção
+SQL deve estar confirmada antes da publicação física e a publicação assinada
+READY ocorre somente com EOF/counters/lease/proveniência válidos. Manifesto
+vazio é válido, sem parte de zero bytes. A confirmação de repouso vem depois
+do fechamento da transação de leitura.
+
+Há reserva de saída, verificação de identidade/headroom do volume antes de
+iniciar e por parte, pacing independente de16MiB/s e esperas interrompíveis de
+até50ms. A guarda local barata é checada por fragmento; a barreira completa é
+mantida entre lotes/fragmentos SQL, antes das partes/EOF e ao menos a cada250ms
+durante pacing/transporte ativo. Não há reflexão/lock de schema por linha CSV.
+Isso não é limite físico de CPU/RAM/I/O do processo ou do PostgreSQL: o launcher
+independente e suas restrições operacionais ainda precisam ser integrados.
+
+Parciais interrompidos vão para RETIRING, com quota preservada e sem retry nesta
+chamada. Só a limpeza comprovada do journal permite novo snapshot/epoch. Escopo
+removido, prefixos inválidos ou quota de saída excedida são falhas terminais;
+cancelamento não se transforma em READY ou reinício. Erros são códigos
+sanitizados, não SQL, caminhos, credenciais ou conteúdo do CSV. O executor não
+instala schema, não cria jobs, não registra handlers HTTP e não roda no Root.
+
+Confirmação local conjunta:151 aprovados/296,01s, sem erros/skips, nos cinco
+provedores, executor, snapshot, overflow e journal. XML
+`.worktrees/test-env/prm-pg-providers-worker-confirmed.xml`; quatro avisos
+FastAPI preexistentes. Há comparação byte a byte com as cinco rotas legadas,
+partes de múltiplos MiB/linhas divididas, Text grande, pré-commit físico simulado,
+manutenção, cancelamento, quota, concorrência por slot e orçamento de lote.
+As rodadas90 e13 anteriores são sobrepostas, não somar como evidência distinta.
+A rodada interrompida não tem resultado global; o único erro reproduzido foi
+ID duplicado da fixture antes de executar o exportador, corrigido explicitando
+IDs do lote sintético. Não é benchmark de milhões nem aceite F5.
+
+Continuam pendentes integração terminal de retenção/crédito de quota, supervisor
+e seleção automática de jobs, launcher/configuração/migração/admissão/URLs/UX,
+medição representativa e gates operacionais. Schema100 e capabilities públicas
+continuam inalterados. Somente feature; sem main/VM/cloud/cron/PAR.

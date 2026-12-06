@@ -112,6 +112,16 @@ def test_only_select_objects_are_accepted_and_only_one_live_cursor_is_allowed(da
     snapshot.close()  # Acknowledgement is idempotent, not a second DELETE.
 
 
+def test_provider_batch_cap_can_reduce_but_never_enlarge_snapshot_budget(database):
+    engine, records = database
+    with native.Snapshot(engine, limits=native.Limits(batch_rows=3)) as snapshot:
+        assert [len(batch) for batch in snapshot.batches(select(records), batch_rows=2)] == [2, 2, 2, 1]
+        assert [len(batch) for batch in snapshot.batches(select(records), batch_rows=10000)] == [3, 3, 1]
+        for invalid in (True, False, 0, -1, 1.5, '2'):
+            with pytest.raises(native.Unavailable, match='EXPORT_SNAPSHOT_BATCH_INVALID'):
+                list(snapshot.batches(select(records), batch_rows=invalid))
+
+
 @pytest.mark.parametrize('mode', ['active', 'missing', 'generation'])
 def test_maintenance_is_observed_outside_data_snapshot_and_fences_between_batches(database, mode):
     engine, records = database

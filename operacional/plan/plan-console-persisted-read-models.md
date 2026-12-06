@@ -7814,3 +7814,40 @@ resumo em221261 segundos de trabalho acumulado. Ainda não pronto para atualizar
   vazio/lock seguro e probe que só reconhece marker conhecido SEM outros arquivos.
   Bytes/entradas desconhecidos continuam preservados. O testemunho nativo agora
   bloqueia publicação quando a proveniência persistida foi alterada em conjunto.
+
+### Continuação F4 — cinco CSVs reais e executor de artefatos nativos
+
+- Provedores privados de inventário source/projeto, manifesto, tarefas e eventos
+  agora usam o MESMO snapshot READ ONLY. Comparam bytes com as rotas legadas reais,
+  preservando colunas/ordem/datas/nulls, destino congelado, revisões e manifesto
+  salvo. Prefixos Unicode seguem normalização/sort/dedup e rejeitam sobreposição.
+- Via comum: cursor servidor, teto próprio de128 linhas e projeções de texto
+  limitadas. Só overflow consulta fragmentos; sem query por célula de cada linha
+  normal, sem lista integral de objetos/sources e sem copiar insumos ao Root.
+  Projeções mínimas não importam web app/SDKs nem instalam tabelas. Snapshot só
+  permite ao provedor reduzir o lote configurado, nunca ampliá-lo.
+- Executor privado gera um job explicitamente inscrito. Slot na transação de
+  dados limita a um leitor real; verifica headroom/identidade/reserva e publica
+  partes até1MiB a partir de fragmentos até64KiB. Plano confirmado precede o
+  arquivo; EOF natural/counters/proveniência/lease precedem READY assinado.
+  Artefato vazio é válido. Checagem local por fragmento não faz consultas/locks
+  de schema por linha; barreira completa permanece nas fronteiras e no pacing.
+- Pacing próprio de16MiB/s e esperas até50ms não são um limite físico global de
+  CPU/RAM/I/O. Ainda falta launcher independente/configuração operacional.
+  Interrupção cerca o parcial, conserva quota e não muda de snapshot nesta
+  chamada. Escopo removido/prefixo inválido/saída excedida falham terminalmente.
+  Cancelamento nunca vira READY/requeue. Nenhum restore é solicitado.
+- Confirmação conjunta151 aprovados/296,01s; XML
+  `.worktrees/test-env/prm-pg-providers-worker-confirmed.xml`. Sem erros/skips,
+  quatro avisos FastAPI preexistentes. Rodadas90/13 são sobrepostas. A rodada
+  interrompida não é evidência global; falha reproduzida era colisão de IDs da
+  fixture, anterior ao executor, corrigida com IDs explícitos. Compilação/diff
+  conferidos. Não comprova escala de milhões, baseline físico ou F5.
+- Permanecem pendentes retenção terminal/crédito de quota, supervisor/dispatcher,
+  launcher, migração/CLI/admissão/URLs/UX e auditoria dos demais leitores/F5.
+  Schema100 e capabilities públicas mantidos; apenas feature. Patches urgentes
+  de interface solicitados pelo operador foram isolados na main, sem misturar
+  esta refatoração. Nenhuma VM/cloud/automação executiva foi executada.
+- Relato periódico emitido ao acumulado280840s: aproximadamente90% técnico,
+  estimativo, sem ETA confiável; próximo marco de90min em286240s. O trabalho
+  permanece ativo e o aceite integral não foi alegado.
