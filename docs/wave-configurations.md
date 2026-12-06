@@ -66,6 +66,13 @@ Os indicadores do botão e do aviso giram durante a espera. Se o navegador
 solicitar movimento reduzido, ambos usam pulsação suave, sem rotação, em vez
 de ficarem estáticos. A animação termina com a confirmação ou falha da operação.
 
+A console vincula todos os arquivos JavaScript e CSS à revisão instalada,
+incluindo o módulo deste modal. Uma nova abertura após atualização busca essa
+revisão mesmo que o navegador tenha guardado a URL antiga. Os arquivos também
+exigem revalidação de cache. Isso evita HTML novo usando código antigo que
+preservava rascunhos ou desativava a animação em movimento reduzido; não é
+necessário limpar manualmente o cache para carregar a correção.
+
 **Ver waves e seus parâmetros** mostra os valores recebidos por cada wave.
 Os demais métodos de criação permitem somente consultar os parâmetros.
 

@@ -61,6 +61,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, mapped_column, relationship, selectinload, sessionmaker
 
 from app.cloud_backends import backend_for
+from app.console_assets import version_console_assets
 from app.closure_report import build_artifacts, canonical_json, safe_filename, sha256
 from app.duration_format import format_duration
 from app.throughput import capped_mbps, planning_mbps, minimum_transfer_seconds
@@ -2560,6 +2561,10 @@ async def console_cache_guard(request: FastAPIRequest, call_next):
     # created, archived or otherwise changed.
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
+    elif request.url.path.startswith("/static/") and request.url.path.endswith((".js", ".css")):
+        # Unversioned bookmarks/older documents must revalidate too. The
+        # dashboard also gives each asset the installed build's cache key.
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
     return response
 
 
@@ -7267,8 +7272,10 @@ def dashboard() -> HTMLResponse:
                    # Give it the deployed revision so a browser cannot retain
                    # an older auth/profile UI after a rolling update.
                    .replace("</body>", f'<script src="/static/console-auth-ui.js?v={RAIJIN_BUILD_REVISION}"></script></body>'))
-    # The console carries its CSS and JavaScript inline.  A cached document
-    # would otherwise mix an old UI with fresh API data after a rollout.
+    # External modules need the same release boundary as inline code. In
+    # particular, an old wave-configurations.js retains drafts and disables
+    # the spinner despite the document already showing the new Cancel button.
+    content = version_console_assets(content, RAIJIN_BUILD_REVISION)
     return HTMLResponse(content=content, headers={"Cache-Control": "no-store"})
 
 

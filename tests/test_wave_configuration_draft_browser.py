@@ -41,7 +41,7 @@ def page():
             if(window.delayCreate&&options.method==='POST'&&!path.endsWith('/preview'))return new Promise(resolve=>window.finishCreate=()=>resolve({status:'QUEUED',pipeline_run_id:99}));
             if(path.includes('/preview')||path.includes('dynamic-preview')){
               if(window.delayPreview)return new Promise(resolve=>window.finishPreview=()=>resolve({objects:999,bytes:12345,estimated_waves:99,storage_classes:[],waves:[]}));
-              return {objects:1,bytes:1,estimated_waves:1,storage_classes:[],waves:[]};
+              return window.previewResult||{objects:1,bytes:1,estimated_waves:1,storage_classes:[],waves:[]};
             }
             return {items:[],next_before_id:null};
           };
@@ -141,6 +141,39 @@ def test_active_source_returns_to_its_initial_allowed_method_without_old_file(pa
     assert page.locator('#wave-creation-method').input_value()=='import-pipeline'
     assert page.locator('#import-pipeline-file').evaluate('el=>el.files.length')==0
     assert page.locator('#wave-creation-method option[value=manual]').is_disabled()
+
+
+@pytest.mark.parametrize('locked',[False,True])
+def test_cancel_import_with_missing_objects_one_tb_and_statistics_starts_clean_next_time(page,locked):
+    page.evaluate('''locked=>{
+      sources[0].pipeline_wave_creation_locked=locked;syncSourceDependentControls();
+      window.previewResult={objects:1284,bytes:2649823022930,estimated_waves:3,
+        storage_classes:[{storage_class:'DEEP_ARCHIVE',objects:1284}],
+        missing:4,missing_examples:['files/not-in-discovery.vcf.gz']};
+    }''',locked)
+    page.locator('#wave-creation-method').select_option('import-pipeline')
+    initial=snapshot(page)
+    initial_preview=page.locator('#import-pipeline-wave-preview').inner_text()
+    page.locator('#import-pipeline-file').set_input_files({'name':'wave-1288.txt','mimeType':'text/plain','buffer':b's3://test-source/object\n'})
+    page.wait_for_function("document.querySelector('#import-pipeline-wave-preview').textContent.includes('DEEP_ARCHIVE: 1284')")
+    page.locator('#import-pipeline-wave-size').fill('1')
+    page.locator('#import-pipeline-wave-size').dispatch_event('change')
+    page.wait_for_function("calls.filter(call=>call.path.endsWith('/preview')).length>=2")
+    assert page.locator('#import-pipeline-file').evaluate('node=>node.files.length')==1
+    preview=page.locator('#import-pipeline-wave-preview').inner_text()
+    assert '1284' in preview and '3 wave(s)' in preview and '4 objeto(s)' in preview
+    assert 'files/not-in-discovery.vcf.gz' in preview
+    page.get_by_role('button',name='Cancelar',exact=True).click()
+    page.get_by_role('button',name='Configurar onda',exact=True).click()
+    page.get_by_role('button',name='Nova configuração',exact=True).click()
+    page.locator('#wave-creation-method').select_option('import-pipeline')
+    assert snapshot(page)==initial
+    assert page.locator('#import-pipeline-file').evaluate('node=>node.files.length')==0
+    assert page.evaluate("importPipelineContent==='' && prioritizedWaveImportContent===''")
+    assert page.locator('#import-pipeline-wave-preview').inner_text()==initial_preview
+    assert 'DEEP_ARCHIVE: 1284' not in page.locator('#wave-creation-card').inner_text()
+    assert 'files/not-in-discovery.vcf.gz' not in page.locator('#wave-creation-card').inner_text()
+    assert not page.evaluate("calls.some(call=>['PUT','DELETE'].includes(call.options.method)||(call.options.method==='POST'&&!call.path.endsWith('/preview')))")
 
 
 def test_cancel_does_not_pretend_to_undo_a_creation_already_sent_to_server(page):
