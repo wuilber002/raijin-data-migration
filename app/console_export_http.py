@@ -1,8 +1,8 @@
 """Explicit, owner-bound generated exports; no request builds or cloud calls.
 
-Only adapters actually implemented in the Root may be admitted. The migrated
-source-report CSV GET redirects without admission. Other CSV routes remain
-legacy. Pagination, status and cancellation read/write
+The summary uses the Root; five detailed CSVs use the explicitly deployed
+read-only snapshot service. Migrated CSV GETs redirect without admission.
+Pagination, status and cancellation read/write
 small metadata, not domain inventory, parts, or raw input. Public JSON is an
 allowlist, never a serialized internal job/lease/signature/configuration.
 """
@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from datetime import datetime
 from functools import wraps
 import json
+import os
+from pathlib import Path
 
 from anyio import CancelScope, fail_after
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -24,6 +26,9 @@ from app import (console_export_jobs as jobs, console_export_resources as resour
     console_export_runtime as runtime, console_export_lifecycle as lifecycle,
     console_export_store as files, console_read_models as rm, console_read_scope as scope)
 from app.maintenance_routes import MaintenanceRoute
+from app import console_export_pg_attempts as native_attempts, console_export_pg_point as native_point
+from app.update_readiness import NATIVE_EXPORT_COMPONENT, heartbeat_ready
+
 
 class ExportRoute(MaintenanceRoute):
     """Bound metadata bodies before JSON parsing, admission, or SQL."""
@@ -130,8 +135,9 @@ def legacy_source_report_redirect(session, identity):
         return None
     if not jobs._int(identity, 1):
         _failure('EXPORT_SCOPE_INVALID', 422)
+    opted=_native_opt_in()
     try:
-        opted = runtime.configured() is not None
+        opted = runtime.configured() is not None or opted
     except jobs.Unavailable:
         opted = True  # Broken opt-in configuration is not permission to scan.
     connection = session.connection()
@@ -144,6 +150,71 @@ def legacy_source_report_redirect(session, identity):
     # Only a validated signed-int ID crosses into the same-origin landing URL.
     return RedirectResponse(f'/?export=source-report&scope_id={identity}', status_code=303,
         headers={'Cache-Control': 'no-store'})
+
+
+def _native_opt_in():
+    value=os.getenv('RAIJIN_CONSOLE_EXPORT_NATIVE_REQUIRED','0')
+    if value not in ('0','1'):
+        _failure('EXPORT_NATIVE_CONFIGURATION_INVALID',503)
+    return value=='1'
+
+
+def export_login_path(query):
+    """Carry only a typed export landing through login, never arbitrary next."""
+    if set(query)!={'export','scope_id'} or any(len(query.getlist(key))!=1 for key in query):
+        return None
+    kind,raw=query['export'],query['scope_id']
+    if (not 1<=len(raw)<=19 or not raw.isascii() or not raw.isdecimal()
+            or len(raw)>1 and raw[0]=='0' or not jobs._scope(kind,int(raw))):
+        return None
+    return f'/login?export={kind}&scope_id={raw}'
+
+
+def _metadata_scope(connection, kind, identity):
+    if kind not in native_point.KINDS or not jobs._scope(kind,identity):
+        _failure('EXPORT_SCOPE_INVALID',422)
+    table={'source-inventory':'sources','project-inventory':'migration_projects','wave-manifest':'waves'}.get(kind)
+    if table and connection.execute(text(f'SELECT id FROM {table} WHERE id=:id'),{'id':identity}).first() is None:
+        _failure('EXPORT_SCOPE_NOT_FOUND',404)
+
+
+@safe
+def legacy_detailed_redirect(session, kind, identity):
+    """Only navigation; no job, count, inventory, recovery Text or file read.
+
+    Once artifact storage/native service or the corresponding parent reader
+    is enabled, loss of its producer must never revive a heavy CSV GET.
+    """
+    from app import console_read_panels as panels
+    if panels.current(session) is not None or session.info.get('console_projection_validation'):
+        return None
+    if kind not in native_point.KINDS or not jobs._scope(kind,identity):
+        _failure('EXPORT_SCOPE_INVALID',422)
+    opted=_native_opt_in()
+    try:opted=runtime.configured() is not None or opted
+    except jobs.Unavailable:opted=True
+    connection=session.connection()
+    if not opted and connection.dialect.has_table(connection,rm.control.name):
+        family={'source-inventory':'source-summary','project-inventory':'project-summary',
+            'wave-manifest':'wave-report','tasks':'operations','events':'operations'}[kind]
+        opted=rm.route_enabled(connection,family,identity,fallback_global=True)
+    if not opted:return None
+    _metadata_scope(connection,kind,identity)
+    return RedirectResponse(f'/?export={kind}&scope_id={identity}',status_code=303,
+        headers={'Cache-Control':'no-store'})
+
+
+def _native_ready(connection):
+    from app import main
+    if not _native_opt_in():
+        _failure('EXPORT_ADAPTER_NOT_READY')
+    if (connection.dialect.name!='postgresql' or connection.dialect.driver!='psycopg'
+            or not native_attempts.deployment_ready(connection)):
+        _failure('EXPORT_NATIVE_SCHEMA_UNAVAILABLE',503)
+    root=Path(os.getenv('RAIJIN_COMPONENT_HEARTBEAT_DIR','/run/platform-status'))
+    if not jobs._hex(main.RAIJIN_BUILD_REVISION,40) or not heartbeat_ready(
+            root/(NATIVE_EXPORT_COMPONENT+'.json'),NATIVE_EXPORT_COMPONENT,main.RAIJIN_BUILD_REVISION):
+        _failure('EXPORT_NATIVE_SERVICE_UNAVAILABLE',503)
 
 
 def _context(connection):
@@ -206,7 +277,8 @@ def _view(row):
         data_version=str(point['root_version']) if point and point['protocol'] == 1 else None,
         data_origin=('POSTGRESQL_SNAPSHOT' if point['protocol'] == 2 else 'PERSISTED_ROOT') if point else None,
         download_url=f"/api/console-exports/{row['job_id']}/download"
-            if state == 'READY' and row['kind'] in runtime.ADAPTERS else None)
+            if state == 'READY' and (row['kind'] in runtime.ADAPTERS
+                or row['kind'] in native_point.KINDS and point and point['protocol']==2) else None)
 
 
 def _cursor(value):
@@ -235,14 +307,31 @@ def capabilities(request: Request):
     owner = _owner(request)
     ownership = 'USER' if owner else 'SHARED_LOCAL'
     # Default-OFF does not query even the resource journals.
+    native=_native_opt_in()
     config = runtime.configured()
     if config is None or config.storage_identity is None:
-        return dict(protocol=1, configured=False, accepting=False, kinds=[], ownership_mode=ownership)
+        result=dict(protocol=1, configured=False, accepting=False, kinds=[], ownership_mode=ownership)
+        if native:result['async_required']=True
+        return result
     with transaction(read_only=True) as connection:
         _, control = _context(connection)
-        accepting = control['enabled'] and _root(connection) is not None
-        return dict(protocol=1, configured=True, accepting=accepting, ownership_mode=ownership,
-            kinds=sorted(runtime.ADAPTERS) if accepting else [], retention_seconds=min(86400, control['policy'].max_retention_seconds))
+        kinds=set(runtime.ADAPTERS) if control['enabled'] and _root(connection) is not None else set()
+        native_error=None
+        if kinds:
+            try:native_attempts.preflight(connection,mandatory=native_attempts.required(connection))
+            except jobs.Unavailable:
+                kinds.clear();native_error='EXPORT_NATIVE_SCHEMA_UNAVAILABLE'
+        if native and control['enabled']:
+            try:_native_ready(connection)
+            except ApiFailure as error:native_error=error.code
+            except jobs.Unavailable:
+                # An unknown native partition also fences the Root selector.
+                # Keep metadata/download UI usable, without admitting work.
+                native_error='EXPORT_NATIVE_SCHEMA_UNAVAILABLE';kinds.clear()
+            else:kinds.update(native_point.KINDS)
+        return dict(protocol=1, configured=True, accepting=bool(kinds), ownership_mode=ownership,
+            kinds=sorted(kinds),retention_seconds=min(86400,control['policy'].max_retention_seconds),
+            native_error=native_error,native_max_output_bytes=str(max(1,control['policy'].owner_output_bytes//control['policy'].owner_jobs)))
 
 
 @router.post('', status_code=202)
@@ -261,16 +350,25 @@ def create(payload: ExportRequest, request: Request):
             if (previous['kind'], previous['scope_id']) != (payload.kind, payload.scope_id):
                 _failure('EXPORT_REQUEST_CONFLICT')
             return _view(previous)
-        current = _root(connection)
-        if current is None:
-            _failure('EXPORT_ROOT_NOT_READY')
-        _scope(connection, current, payload.kind, payload.scope_id)
         policy = control['policy']
+        native=payload.kind in native_point.KINDS
+        if native:
+            _native_ready(connection)
+            _metadata_scope(connection,payload.kind,payload.scope_id)
+        else:
+            current = _root(connection)
+            if current is None:
+                _failure('EXPORT_ROOT_NOT_READY')
+            _scope(connection,current,payload.kind,payload.scope_id)
+            # The Root cannot safely select work with an unknown native
+            # partition either. Refuse before reserving another orphan job.
+            native_attempts.preflight(connection,mandatory=native_attempts.required(connection))
         row = resources.request(connection, binding=config.binding, owner=owner, kind=payload.kind,
             scope=payload.scope_id, request_key=payload.request_key,
-            byte_limit=max(1, min(1024**3, policy.owner_output_bytes//policy.owner_jobs)),
-            input_limit=max(1, min(64*1024**2, policy.owner_input_bytes//policy.owner_jobs)),
+            byte_limit=max(1,policy.owner_output_bytes//policy.owner_jobs) if native else max(1,min(1024**3,policy.owner_output_bytes//policy.owner_jobs)),
+            input_limit=native_attempts.META_BYTES if native else max(1,min(64*1024**2,policy.owner_input_bytes//policy.owner_jobs)),
             retention_seconds=min(86400, policy.max_retention_seconds))
+        if native:native_attempts.enroll(connection,row['job_id'],config)
         return _view(row)
 
 
@@ -325,6 +423,10 @@ def remove(identity: str, request: Request):
 def _filename(row):
     if row['kind'] == 'source-report':
         return f"source-{row['scope_id']}-report.csv"
+    if row['kind'] in native_point.KINDS and row['point'] and row['point']['protocol']==2:
+        return {'source-inventory':f"source-{row['scope_id']}-inventory.csv",
+            'project-inventory':f"migration-project-{row['scope_id']}-inventory.csv",
+            'wave-manifest':f"wave-{row['scope_id']}-manifest.csv",'tasks':'tasks.csv','events':'events.csv'}[row['kind']]
     raise jobs.Unavailable('EXPORT_ADAPTER_NOT_READY')
 
 

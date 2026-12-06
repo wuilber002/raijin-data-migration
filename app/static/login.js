@@ -1,5 +1,14 @@
 (() => {
   if(window.raijinUpdateSession?.active())return;
+  const destination=(()=>{
+    const query=new URLSearchParams(location.search),kinds=query.getAll('export'),scopes=query.getAll('scope_id');
+    const known=['source-report','source-inventory','project-inventory','wave-manifest','tasks','events'];
+    if([...query.keys()].length!==2||kinds.length!==1||scopes.length!==1||!known.includes(kinds[0]))return '/';
+    const kind=kinds[0],scope=scopes[0];
+    if(!/^(0|[1-9][0-9]{0,18})$/.test(scope)||BigInt(scope)>9223372036854775807n
+      ||(['tasks','events'].includes(kind)?scope!=='0':scope==='0'))return '/';
+    return `/?export=${kind}&scope_id=${scope}`;
+  })();
   const portuguese = (navigator.language || "").toLowerCase().startsWith("pt");
   const form = document.getElementById("login");
   document.querySelectorAll(".pt").forEach(element => { element.style.display = portuguese ? "" : "none"; });
@@ -51,7 +60,7 @@
     changingPassword = false; mfaChallenge = ""; mfaEnrollment = false;
     document.querySelector(".card p")?.replaceChildren(portuguese ? "Proteja esta conta administrativa com autenticação em duas etapas." : "Protect this administrative account with two-step authentication.");
     form.innerHTML = `<p>${portuguese ? "Você pode configurar agora usando um aplicativo autenticador ou continuar e configurar depois no seu perfil." : "You can set it up now with an authenticator app, or continue and configure it later from your profile."}</p><p id="message" role="alert"></p><button type="button" id="mfa-enroll-now">${portuguese ? "Configurar autenticação em duas etapas" : "Set up two-step authentication"}</button><button type="button" id="mfa-skip" class="secondary">${portuguese ? "Pular por enquanto" : "Skip for now"}</button>`;
-    form.querySelector("#mfa-skip").addEventListener("click", () => location.assign("/"));
+    form.querySelector("#mfa-skip").addEventListener("click", () => location.assign(destination));
     form.querySelector("#mfa-enroll-now").addEventListener("click", startMfaEnrollment);
   };
   const startMfaEnrollment = async () => {
@@ -64,7 +73,7 @@
       const data = await response.json(); mfaEnrollment = true;
       document.querySelector(".card p")?.replaceChildren(portuguese ? "Escaneie o QR Code e confirme o código de seis dígitos do autenticador." : "Scan the QR Code and confirm the six-digit code from your authenticator.");
       form.innerHTML = `<label>${portuguese ? "Chave de configuração" : "Setup key"}<input name="mfa_secret" readonly value="${data.secret}"></label><img class="mfa-qr" src="${data.qr_code_url}?v=${Date.now()}" alt="${portuguese ? "QR Code para configurar o autenticador" : "QR Code to set up the authenticator"}"><label>${portuguese ? "Código de autenticação" : "Authentication code"}<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required autofocus></label><p id="message" role="alert"></p><button type="submit">${portuguese ? "Ativar autenticação em duas etapas" : "Enable two-step authentication"}</button><button type="button" id="mfa-enroll-skip" class="secondary">${portuguese ? "Pular por enquanto" : "Skip for now"}</button>`;
-      form.querySelector("#mfa-enroll-skip").addEventListener("click", () => location.assign("/"));
+      form.querySelector("#mfa-enroll-skip").addEventListener("click", () => location.assign(destination));
     } catch (error) {
       message().textContent = error.message || (portuguese ? "Não foi possível iniciar a configuração." : "Unable to start setup.");
     } finally { if (button) button.disabled = false; }
@@ -73,7 +82,7 @@
     mfaEnrollment = false;
     document.querySelector(".card p")?.replaceChildren(portuguese ? "Guarde estes códigos de recuperação em local seguro. Eles não serão exibidos novamente." : "Store these recovery codes securely. They will not be shown again.");
     form.innerHTML = `<code class="recovery-codes">${codes.join("  ")}</code><p id="message" role="alert"></p><button type="button" id="mfa-complete">${portuguese ? "Continuar para a console" : "Continue to console"}</button>`;
-    form.querySelector("#mfa-complete").addEventListener("click", () => location.assign("/"));
+    form.querySelector("#mfa-complete").addEventListener("click", () => location.assign(destination));
   };
   const waitForLoginApi = async () => {
     const deadline = Date.now() + 30000;
@@ -94,7 +103,7 @@
     rememberCsrf(payload.csrf_token);
     if (payload.must_change_password || payload.user?.must_change_password) showChangePassword();
     else if (payload.mfa_enrollment_recommended) showMfaRecommendation();
-    else location.assign("/");
+    else location.assign(destination);
   };
   form.addEventListener("submit", async event => {
     event.preventDefault(); event.stopImmediatePropagation();
@@ -105,13 +114,13 @@
         const response = await fetch("/api/auth/password", {method: "POST", headers: {"content-type": "application/json", "x-raijin-csrf-token": csrf}, body: JSON.stringify({new_password: form.password.value})});
         if (!response.ok) await responseError(response);
         const payload = await response.json(); rememberCsrf(payload.csrf_token);
-        if (payload.mfa_enrollment_recommended) showMfaRecommendation(); else location.assign("/");
+        if (payload.mfa_enrollment_recommended) showMfaRecommendation(); else location.assign(destination);
         return;
       }
       if (mfaChallenge) {
         const response = await fetch("/api/auth/mfa/verify", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({challenge_token:mfaChallenge, code:form.code.value})});
         if (!response.ok) await responseError(response);
-        const payload = await response.json(); rememberCsrf(payload.csrf_token); location.assign("/"); return;
+        const payload = await response.json(); rememberCsrf(payload.csrf_token); location.assign(destination); return;
       }
       if (mfaEnrollment) {
         const response = await fetch("/api/auth/mfa/enrollment/confirm", {method:"POST", headers:{"content-type":"application/json", "x-raijin-csrf-token":csrf}, body:JSON.stringify({code:form.code.value})});
@@ -158,7 +167,7 @@
       const response = await fetch("/api/auth/me", {cache: "no-store"});
       if (!response.ok) return;
       const payload = await response.json(); if (!payload.enabled) return;
-      rememberCsrf(payload.csrf_token); if (payload.user?.must_change_password) showChangePassword(); else if (payload.mfa_enrollment_recommended) showMfaRecommendation(); else location.assign("/");
+      rememberCsrf(payload.csrf_token); if (payload.user?.must_change_password) showChangePassword(); else if (payload.mfa_enrollment_recommended) showMfaRecommendation(); else location.assign(destination);
     } catch (_) { /* The login page remains usable while the API starts. */ }
   })();
 })();

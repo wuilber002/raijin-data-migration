@@ -3,7 +3,8 @@
 One stable user job, one current attempt, no durable native cursor. A retry
 first fences the old writer, proves its read transaction ended, removes only
 journaled partial files, then resets the job WITHOUT releasing its reservation.
-No schema/startup/HTTP enrollment and no dispatcher are provided here.
+Enrollment is explicit in the admitted request transaction; this module never
+initializes schema on a read or starts a snapshot by itself.
 """
 from datetime import timedelta
 import hashlib

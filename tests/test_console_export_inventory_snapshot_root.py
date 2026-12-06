@@ -104,7 +104,9 @@ def test_complete_csv_matches_real_legacy_serializer_without_reading_changed_ori
     apply_inbox(engine)
     async def content(response):
         return b''.join([piece.encode('utf-8') if isinstance(piece,str) else piece async for piece in response.body_iterator])
-    with factory() as session:expected=asyncio.run(content(main.export_inventory(source_id,session)))
+    with factory() as session:
+        session.info['console_projection_validation']=True
+        expected=asyncio.run(content(main.export_inventory(source_id,session)))
     lease=begin(root)
     for _ in range(50):
         result=step(root,lease)
@@ -165,7 +167,9 @@ def test_actual_root_scheduler_completes_private_inventory_under_source_traffic(
             root_version=results[-1]['version'])))
     async def content(response):
         return b''.join([piece.encode('utf-8') if isinstance(piece,str) else piece async for piece in response.body_iterator])
-    with factory() as session:expected=asyncio.run(content(main.export_inventory(source_id,session)))
+    with factory() as session:
+        session.info['console_projection_validation']=True
+        expected=asyncio.run(content(main.export_inventory(source_id,session)))
     assert b''.join(jobs.output(engine,store,ready,signing_key=config.signing_key,
         signing_generation=config.signing_generation))==expected
     assert any(result['export_processed'] for result in results) and ready['point']['rows']==3

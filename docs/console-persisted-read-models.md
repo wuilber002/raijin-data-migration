@@ -6,7 +6,7 @@ somente ao executivo. Não equivale a promoção da console inteira nem a aceite
 na VM. O plano central é
 [plan-console-persisted-read-models.md](../operacional/plan/plan-console-persisted-read-models.md).
 
-## Entrega ativa: executor dos CSVs detalhados (feature, 06/12/2026)
+## Entrega ativa: fluxo dos cinco CSVs detalhados (feature, 06/12/2026)
 
 `app.console_export_pg_supervisor` conecta a seleção automática dos jobs já
 cadastrados aos cinco provedores existentes: inventários de source/projeto,
@@ -27,9 +27,10 @@ Esse comando pressupõe **ambiente isolado**, schema atual formalmente migrado
 (incluindo recibo103), guards existentes, store/chave provisionados, quotas
 vinculadas e job nativo previamente cadastrado. Preflight não aceita apenas
 tabelas de uma fixture privada sem recibo. Não é instrução de implantação na
-VM: migração e launcher/mounts/limites/readiness opcionais estão implementados
-localmente; admissão/URLs/UX públicas, mounts reais, escala e aceite continuam
-pendentes. Ver a seção de [implantação v103](#serviço-independente-dos-cinco-csvs-e-implantação-inativa-v103).
+VM: migração, launcher/mounts/limites/readiness opcionais e admissão/URLs/UX
+públicas estão implementados e testados localmente. Mounts/cgroups reais,
+escala representativa e aceite continuam pendentes. Ver a seção de
+[implantação v103](#serviço-independente-dos-cinco-csvs-e-implantação-inativa-v103).
 Sem `--once`, o serviço usa espera interrompível e SIGINT/SIGTERM. O JSON de
 saída é estado/código/ID do job; exit 0 não afirma que um job aguardando terminou.
 
@@ -50,6 +51,8 @@ chamadas aninhadas compartilham um único guard e o menor deadline, sem cachear
 validações de integridade. Não há transação de controle mantida aberta entre
 lotes durante o percurso do CSV. O slot global e a prova de vida pertencem à transação de dados real,
 em PostgreSQL REPEATABLE READ/READ ONLY; somente journals/controle são escritos.
+O launcher encaminha somente os limites explicitamente definidos nessa lista,
+como ambiente do processo, sem `eval`/`source` de valores ou opções Podman livres.
 
 | Situação | Comportamento |
 | --- | --- |
@@ -66,6 +69,78 @@ desativadas. Protocolos futuros, estado contraditório, identidade de store
 divergente ou arquivos desconhecidos não são adotados nem reparados. Registros
 históricos abaixo descrevem etapas anteriores; não substituem este checkpoint
 nem comprovam escala/F5. A automação executiva/cron/PAR continua fora desta etapa.
+
+### Solicitação, URLs e download dos CSVs
+
+O fluxo público reutiliza `/api/console-exports`: POST explícito com `kind`,
+`scope_id` numérico exato e `request_key`32hex. Dono vem da sessão, tenant do
+controle de recursos; VIEWER pode exportar somente para sua própria lista.
+JSON/CSRF, isolamento de ADMIN/OPERATOR e modo local compartilhado continuam
+os mesmos. Nenhum GET de navegação/lista/status inscreve job ou constrói CSV.
+
+| Tipo (`kind`) | Escopo | URL CSV preservada |
+| --- | --- | --- |
+| `source-inventory` | ID da source | `/api/sources/{id}/inventory.csv` |
+| `project-inventory` | ID do projeto | `/api/migration-projects/{id}/inventory.csv` |
+| `wave-manifest` | ID da wave | `/api/waves/{id}/manifest.csv` |
+| `tasks` | `0`, global como no contrato anterior | `/api/tasks.csv` |
+| `events` | `0`, global como no contrato anterior | `/api/events.csv` |
+
+Respeitada a autenticação, com storage/serviço opt-in ou leitor pai promovido,
+essas URLs respondem303
+para a console, inclusive sem JavaScript/nova aba/bookmark. Abrir a entrada
+aguarda autenticação e exige clique separado em Gerar; o GET não admite job.
+O retorno após login/MFA/troca de senha preserva somente o tipo/ID validados
+dessas seis exportações; não aceita URL `next` livre nem cria pedidos no login.
+Perda de storage/produtor não reativa geração síncrona. A exceção de referência
+é exclusivamente interna na sessão de comparação, não um parâmetro HTTP.
+OFF explícito sem storage/promoção preserva os CSVs legados. O sexto URL,
+`/api/sources/{id}/report.csv`, continua resumido pelo Root e tem a mesma
+proteção contra fallback, inclusive quando o opt-in nativo perde o storage.
+
+Nova admissão detalhada exige schema/recibo103 íntegros, opt-in de host válido,
+heartbeat READY fresco da mesma revisão completa e quotas habilitadas. Não
+depende de capturar todo o inventário no Root nem amplia seu cohort. O escopo
+de leitura dos detalhes é o do CSV legado; não concede mutações de migração.
+Reserva e inscrição nativa são uma só transação. Retry da chave já confirmada
+retorna o mesmo job, sem renovar TTL/reservar de novo ou adotar job privado
+antigo do Root. Concorrência da mesma intenção é idempotente.
+
+Output nativo por pedido é a quota de bytes do dono dividida por seus slots,
+sem o antigo teto fixo de1GiB. É um orçamento explícito, não estimativa do CSV;
+o modal mostra o limite. Dimensionar a política antes de grandes inventários,
+sem contar objetos na requisição. Input de controle é8192 bytes, sem cópia de
+inventário no journal; TTL público até24h, limitado pela política. Exceder
+quota/tempo/bytes falha sem publicar CSV parcial; nunca trunca linhas para
+declarar sucesso. Mudança de quotas não altera reservas existentes.
+
+O modal trata os seis links, preserva inteiros64 sem arredondamento, mantém a
+chave de pedidos incertos na mesma janela e não descarta silenciosamente essas
+intenções para admitir mais. Até20 intenções incertas locais; atingir o limite
+exige confirmar anteriores. Recarregar/reabrir consulta os jobs persistidos,
+não gera arquivo automaticamente. Mostra snapshot PostgreSQL/referência UTC,
+não uma versão Root inventada. Atualizar/visibilidade/paginação só leem estado.
+
+READY assinado mantém o nome e bytes originais; HEAD e download usam o mesmo
+contrato de tamanho. Jobs privados antigos de outro formato não ganham download
+por inferência. Downloads prontos continuam permitidos com novas admissões
+desabilitadas ou manutenção ativa, com dono/pins/flock/assinatura/slots intactos.
+Cancelar/Remover afetam somente o CSV; quota é creditada após a limpeza física
+comprovada pelo supervisor, não pelo POST/DELETE. Nem restaura nem transfere
+objetos AWS/OCI. Testes locais percorrem os cinco formatos também com CLI em
+outro processo, storage/chave provisionados e chamadas dos dois SDKs proibidas.
+Isso não equivale a teste de mounts/cgroups, milhões de linhas ou aceite F5.
+
+Validação deste fluxo:331 casos distintos aprovados, descontadas sobreposições,
+incluindo PostgreSQL real, CLI em processo separado e Chromium real. Artefatos
+`prm-detailed-{http-final,independent-cli,configuration-final,
+serializers-root-regression,browser-final,login-browser,summary-regression,
+auth-regression,update-guard-browser,shared-partition-final}.xml` em `.worktrees/test-env/`. Os sete
+casos Chromium não ativados na rodada Auth foram executados/aprovados na suíte
+específica de bloqueio de atualização; não representam cobertura pendente nem
+são contados duas vezes. Sem soma aos167 casos da etapa de implantação v103.
+A guarda da partição compartilhada também recusa novas reservas do resumo
+quando o journal nativo é ausente/futuro; arquivos prontos permanecem legíveis.
 
 ## Matriz de leituras e destino
 
@@ -95,13 +170,13 @@ ativo, SSE e preferência de atualização; não multiplicar cálculo por navega
 | Avisos operacionais, `/api/operational-alerts` | Última tarefa por wave, leases e cópias sem progresso | Snapshot global opt-in; contribuição compensável por wave e relógios derivados, sem varrer histórico no GET |
 | Auditorias profundas, `/api/deep-audits` | Carregava todos os objetos de até 25 waves | Contadores compensáveis, extremos e eventos por identidade; shadow/opt-in, sem alterar autorização/execução |
 | Relatório consolidado JSON da source | Totais/extremos por wave; builder ainda monta array inteiro | Snapshot publicado opt-in; produtor genérico crescente ainda precisa de substituição limitada |
-| Source `/report.csv` | Download direto podia contornar o fluxo assíncrono | Insumo COW nativo, job owner-bound, partes duráveis e retenção. GET opt-in responde303 para confirmação explícita na console; sem fallback pesado se indisponível. Demais cinco exporters continuam pendentes |
+| Source `/report.csv` | Download direto podia contornar o fluxo assíncrono | Insumo COW nativo, job owner-bound, partes duráveis e retenção. GET opt-in responde303 para confirmação explícita na console; sem fallback pesado se indisponível. Resumo permanece no Root; demais cinco CSVs têm serviço próprio |
 | Relatório de wave, `/api/waves/{id}/report` | Totais, integridade, restore e históricos crescentes | Pai CURRENT/SAVED completo e assinado, páginas limitadas de detalhes; leitor e CLI opt-in registrados. Leitura promovida não calcula nem usa fallback pesado; finalização de source permanece separada |
 | Relatório final/encerramento de source | Agregações de objetos, união de intervalos e histórico de uso da lane | Migração ainda **pendente**; comandos continuarão validando domínio real |
 | Custo por wave, `/api/waves/{id}/cost-estimate` | Antes carregava todos os objetos da wave | Snapshot financeiro `wave-cost` opt-in, com tarifas/quantidades versionadas, invalidação limitada e relógio de restauração aberta; GET promovido não calcula nem lê preços/inventário |
 | Custo de source/projeto, previews e previsões | Ainda enumera waves e medições; caminhos não promovidos continuam legados | Adaptador compartilhado disponível; publicação dos agregados pais, paginação, previews e previsões **pendentes** |
 | Objetos e eventos paginados | Cursor já presente no inventário/source e eventos; wave ainda tem OFFSET; filtros podem aumentar custo | Páginas indexadas limitadas, sem contagem global obrigatória; revisar índices/cursores |
-| Inventários/manifestos/CSV de eventos/tarefas | Exportações podem materializar conjuntos inteiros em memória | Jobs explícitos, artefatos e retenção; **pendente** |
+| Inventários/manifestos/CSV de eventos/tarefas | GET legado podia materializar conjuntos inteiros em memória | Cinco tipos com admissão/URLs/UX, snapshot PostgreSQL próprio, artefatos e retenção; fluxo local completo. Mounts/escala/aceite operacional pendentes |
 | Saúde da VM | Snapshot do timer do host, somente leitura | Manter; não atribuir CPU do controller à console sem medir |
 | Catálogos de buckets OCI e secrets AWS | GET lê cache cadastrado; chamadas cloud são POST `/refresh` explícito | Preservar a separação já existente; revisar somente ordenação/paginação e ausência de efeitos colaterais |
 | Tarifas cadastradas `/cost-pricing`, lista global | Metadados pequenos por conexão/região; GET não faz refresh cloud | GET sem seed/commit; PUT explícito. Captura/versionamento schema 40 e invalidação financeira em lotes schema 41; tarifas não ficam duplicadas no ledger |
@@ -8653,16 +8728,17 @@ Evidências locais:
   mudança de endpoint, API/RBAC/UX ou aceite F5. Quotas administrativas e demais
   insumos/adapters seguem no escopo. Schema permanece98, sem nova migração.
 
-### API e console dos jobs gerados (primeiro adapter; rollout ainda bloqueado)
+### Histórico — API e console dos jobs gerados (primeiro adapter)
 
-`/api/console-exports` registra pedidos explícitos; nenhum GET produz CSV,
+Naquela etapa, `/api/console-exports` registrava pedidos explícitos; nenhum GET produzia CSV,
 inicializa store, ativa Root ou percorre inventário. Sem configuração v2,
 `/capabilities` retorna OFF antes de consultar os diários. Somente o adapter
 `source-report` está admitido; declarar outro dos seis tipos não o implementa.
 O novo modal intercepta o link consolidado apenas após conferir configuração.
 OFF explícito mantém o download legado; falha/incerteza ou produtor indisponível
-não disparam fallback pesado. Os seis URLs CSV legados do servidor AINDA não
-foram migrados, incluindo acesso direto/nova aba/JavaScript desabilitado.
+não disparam fallback pesado. Os seis URLs CSV legados do servidor ainda não
+tinham sido migrados, incluindo acesso direto/nova aba/JavaScript desabilitado.
+A integração posterior está no checkpoint ativo no início deste runbook.
 
 - Pedidos recebem somente `kind`, `scope_id` e `request_key`32hex; dono vem da
   sessão autenticada, tenant do controle administrativo, nunca do payload.
@@ -10054,8 +10130,9 @@ incluem o container opcional mesmo se o marcador for removido. Bootstrap
 reconcilia presença do processo e requisito da API, evitando reaproveitar uma
 instalação que ainda tenha o antigo opt-in. WEB-only não reinicia o exportador.
 Testes de launcher usam shell fakes: não comprovam mounts/cgroups em uma VM.
-Admissão pública, compatibilidade das URLs/UX, mounts reais e escala ainda
-precisam fechar antes do gate operacional; não há feature→main ou deploy.
+Admissão pública e URLs/UX foram conectadas no fluxo ativo descrito no início
+deste runbook. Mounts reais e escala ainda precisam fechar antes do gate
+operacional; não há feature→main ou deploy.
 
 Validação local deste fechamento:167 casos distintos,0 falhas/erros/skips nas
 quatro suítes finais `prm-native-{schema103-service,supervisor-deployment,

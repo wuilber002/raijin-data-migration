@@ -102,6 +102,9 @@ def data(csv_database):
 
 def legacy(data, kind, scope):
     with Session(data.engine) as session:
+        # Explicit internal reference, never a public query parameter. Keep
+        # comparing the original serializer rather than its new landing URL.
+        session.info['console_projection_validation']=True
         response = {
             'source-inventory': lambda: main.export_inventory(scope, session),
             'project-inventory': lambda: main.export_migration_project_inventory(scope, session),

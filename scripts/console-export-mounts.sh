@@ -61,5 +61,12 @@ PY
   if [[ "$console_export_native_enabled" == 1 ]]; then
     console_export_web+=( -e RAIJIN_CONSOLE_EXPORT_NATIVE_REQUIRED=1 )
     console_export_native=( "${console_export_controller[@]}" -e RAIJIN_CONSOLE_EXPORT_NATIVE_ENABLED=1 )
+    # Fixed allowlist, not eval/source or arbitrary container options. The
+    # service validates supplied limits before loading its database engine.
+    local suffix setting
+    for suffix in RATE_BYTES_PER_SECOND BATCH_ROWS LIFETIME_SECONDS STATEMENT_MS LOCK_MS IDLE_MS PHASE_SECONDS POLL_SECONDS IDLE_SECONDS; do
+      setting="RAIJIN_CONSOLE_EXPORT_NATIVE_$suffix"
+      [[ ! -v "$setting" ]] || console_export_native+=( -e "$setting=${!setting}" )
+    done
   fi
 }

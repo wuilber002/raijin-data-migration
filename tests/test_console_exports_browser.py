@@ -337,3 +337,74 @@ def test_direct_entry_confirmation_fits_viewport_without_hiding_actions(page,wid
         assert box['y']>=0 and box['y']+box['height']<=901
     assert mutations(page)==[] and modal(page).locator('tbody tr').count()==20
     if width==390:page.screenshot(path='/tmp/prm-export-direct-entry-mobile.png')
+
+
+DETAILED=[('source-inventory','9223372036854775807','/api/sources/9223372036854775807/inventory.csv'),
+    ('project-inventory','9223372036854775807','/api/migration-projects/9223372036854775807/inventory.csv'),
+    ('wave-manifest','9223372036854775807','/api/waves/9223372036854775807/manifest.csv'),
+    ('tasks','0','/api/tasks.csv'),('events','0','/api/events.csv')]
+
+
+@pytest.mark.parametrize('kind,scope,path',DETAILED)
+def test_each_detailed_link_registers_only_its_exact_kind_and_scope_and_retries_same_intent(page,kind,scope,path):
+    page.evaluate('''({kind,path})=>{
+      cap.kinds=[kind];cap.native_max_output_bytes='4294967296';
+      document.querySelector('#inventory').href=path;window.failCreate=true;
+    }''',dict(kind=kind,path=path))
+    page.locator('#inventory').click()
+    page.wait_for_function("document.querySelector('#console-exports-modal [role=status]').textContent.includes('mesmo pedido')")
+    first=mutations(page)[0]['body']
+    assert f'"kind":"{kind}"' in first and f'"scope_id":{scope},' in first
+    assert '4294967296 bytes' in modal(page).inner_text()
+    modal(page).get_by_role('button',name='Fechar',exact=True).click()
+    page.locator('#inventory').click()
+    page.wait_for_function("calls.filter(call=>call.method==='POST').length===2")
+    assert mutations(page)[1]['body']==first
+    assert page.url=='https://raijin.test/'
+
+
+@pytest.mark.parametrize('kind,scope,path',DETAILED)
+def test_each_detailed_bookmark_is_navigation_until_explicit_generate_and_ready_is_downloadable(page,kind,scope,path):
+    page.evaluate('kind=>cap.kinds=[kind]',kind)
+    enter_direct_csv(page,f'?export={kind}&scope_id={scope}')
+    button=page.locator('#console-exports-prepare');button.wait_for(state='visible')
+    assert mutations(page)==[]
+    button.click()
+    page.wait_for_function("calls.some(call=>call.method==='POST')")
+    assert f'"scope_id":{scope},' in mutations(page)[0]['body']
+    page.evaluate('''kind=>{rows=[{...item('READY'),kind,data_origin:'POSTGRESQL_SNAPSHOT',
+      data_version:null,download_url:'/api/console-exports/'+('a'.repeat(32))+'/download'}];RaijinConsoleExports.open()}''',kind)
+    page.wait_for_selector('#console-exports-modal tbody')
+    assert 'snapshot PostgreSQL' in modal(page).inner_text()
+    assert 'versão null' not in modal(page).inner_text()
+    assert modal(page).get_by_role('link',name='Baixar CSV').get_attribute('href')=='/api/console-exports/'+'a'*32+'/download'
+
+
+@pytest.mark.parametrize('kind,scope,path',DETAILED)
+def test_required_native_service_without_storage_never_navigates_to_a_synchronous_get(page,kind,scope,path):
+    page.evaluate('''path=>{cap.configured=false;cap.async_required=true;cap.kinds=[];
+      document.querySelector('#inventory').href=path;}''',path)
+    page.locator('#inventory').click()
+    page.wait_for_function("document.querySelector('#console-exports-modal [role=status]').textContent.includes('Nenhum download legado')")
+    assert page.url=='https://raijin.test/' and mutations(page)==[]
+
+
+def test_unavailable_native_service_keeps_completed_artifacts_and_never_admits_a_new_job(page):
+    page.evaluate('''()=>{cap.accepting=false;cap.kinds=[];cap.native_error='EXPORT_NATIVE_SERVICE_UNAVAILABLE';
+      rows=[{...item('READY'),kind:'source-inventory',data_origin:'POSTGRESQL_SNAPSHOT',
+        download_url:'/api/console-exports/'+('a'.repeat(32))+'/download'}];}''')
+    page.locator('#inventory').click()
+    page.wait_for_selector('#console-exports-modal tbody')
+    assert 'EXPORT_NATIVE_SERVICE_UNAVAILABLE' in state(page).inner_text()
+    assert modal(page).get_by_role('link',name='Baixar CSV').count()==1
+    assert mutations(page)==[]
+
+
+def test_exports_menu_shows_native_service_failure_but_keeps_ready_downloads(page):
+    page.evaluate('''()=>{cap.native_error='EXPORT_NATIVE_SCHEMA_UNAVAILABLE';cap.kinds=[];cap.accepting=false;
+      rows=[{...item('READY'),kind:'events',data_origin:'POSTGRESQL_SNAPSHOT',
+        download_url:'/api/console-exports/'+('a'.repeat(32))+'/download'}];RaijinConsoleExports.open()}''')
+    page.wait_for_selector('#console-exports-modal tbody')
+    assert 'EXPORT_NATIVE_SCHEMA_UNAVAILABLE' in state(page).inner_text()
+    assert 'Arquivos prontos continuam disponíveis' in state(page).inner_text()
+    assert modal(page).get_by_role('link',name='Baixar CSV').count()==1 and mutations(page)==[]

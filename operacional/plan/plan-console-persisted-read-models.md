@@ -45,16 +45,29 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    feature → main nem aceite operacional.
    Hotfix de contexto incorporado com 24 testes Chromium aprovados, inclusive
    indicação de publicação persistida antiga/em preparação.
-2. **CSV ponta a ponta — EM ANDAMENTO.** Fechar solicitação/autorização na interface,
-   admissão, supervisor/inicialização/configuração, snapshot somente leitura,
-   geração limitada, download e retenção/limpeza. Reutilizar os cinco provedores
-   já implementados; concluir todos os formatos do escopo. Primeiro fluxo
-   operacional completo serve de base comum, não de substituto dos demais.
+2. **CSV ponta a ponta — FLUXO LOCAL FECHADO; escala/homologação pendentes.**
+   Solicitação/autorização na interface, admissão, supervisor/inicialização,
+   configuração, snapshot somente leitura, geração limitada, download e
+   retenção/limpeza estão integrados nos cinco formatos, usando os mesmos
+   provedores e journals. Não é promoção ou aceite operacional.
    Supervisor e CLI privada já conectam os cinco provedores, recuperação e
    retenção aos journals compartilhados, fora do Root. Migração103 inativa,
    preflight do recibo, launcher/mounts opcionais, limites físicos e readiness
    estão implementados e validados localmente.
-   Ainda faltam admissão/URLs/UX públicas, mounts/cgroups reais e aceite completo.
+   Admissão/URLs/UX públicas dos cinco formatos estão conectadas e testadas
+   localmente, inclusive HTTP→CLI em outro processo→download com storage/chave
+   provisionados, chamadas SDK AWS/OCI proibidas e bytes iguais aos serializers
+   atuais. Reserva e inscrição são atômicas; mesma intenção concorrente não
+   duplica quota. Todos os seis URLs CSV opt-in impedem fallback síncrono.
+   Links salvos preservam tipo/ID após login/MFA/troca de senha, sem destino
+   livre de redirecionamento nem geração automática. Arquivos prontos mantêm
+   download com novas admissões desabilitadas e em manutenção. O limite de
+   output nativo é dimensionável pela política, sem o teto fixo anterior de1GiB.
+   Fechamento do fluxo:331 casos distintos aprovados, sem somar aos167 abaixo.
+   Artefatos `prm-detailed-*.xml` e descrições no checkpoint ativo do runbook;
+   os7 casos Chrome inicialmente opt-out em Auth têm aprovação na suíte
+   dedicada de atualização. Uma sobreposição do fluxo HTTP foi descontada.
+   Ainda faltam mounts/cgroups reais, carga representativa e aceite completo.
    Configuração OFF por padrão; nenhum job/serviço habilitado na VM.
    Validação desta integração: 51 casos distintos aprovados, sem skips,
    incluindo PostgreSQL real e regressão do Root/retenção/downloads. Artefatos
@@ -105,7 +118,8 @@ JUnit `prm-main26-*`, `prm-monitor-*`, `prm-panel-recovery.xml`,
 `prm-navigation-neighbor-regression.xml` e `prm-wave-*-browser-integration.xml`
 em `.worktrees/test-env/`; resultados iniciais com falha de ambiente/teste foram
 substituídos pelos casos corrigidos, não contados como aprovação. Não é regressão
-integral nem prova de escala. Próxima entrega: CSV ponta a ponta (item 2).
+integral nem prova de escala. Próxima frente de desenvolvimento: auditoria dos
+leitores (item3), mantendo escala/falhas e aceite como gates pendentes.
 
 **Referência inicial:** conversa sobre calcular fora da requisição e servir dados persistidos, retomada em 01/12/2026.
 

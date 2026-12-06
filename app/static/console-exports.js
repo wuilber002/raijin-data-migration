@@ -2,6 +2,17 @@
   'use strict';
   const root='/api/console-exports', ids=/^[0-9a-f]{32}$/;
   const labels={PREPARING:'Preparando dados',BUILDING:'Gerando CSV',READY:'Pronto para baixar',FAILED:'Falha',CANCELLED:'Cancelado',EXPIRED:'Expirado/removido'};
+  const kinds={'source-report':'relatório consolidado','source-inventory':'inventário da source',
+    'project-inventory':'inventário do projeto','wave-manifest':'manifesto da wave',tasks:'tarefas',events:'eventos'};
+  function entry(kind,identity){
+    const scope=String(identity);
+    if(!Object.hasOwn(kinds,kind)||!/^(0|[1-9][0-9]{0,18})$/.test(scope)||BigInt(scope)>9223372036854775807n
+      ||(['tasks','events'].includes(kind)?scope!=='0':scope==='0'))return null;
+    const path={'source-report':`/api/sources/${scope}/report.csv`,'source-inventory':`/api/sources/${scope}/inventory.csv`,
+      'project-inventory':`/api/migration-projects/${scope}/inventory.csv`,'wave-manifest':`/api/waves/${scope}/manifest.csv`,
+      tasks:'/api/tasks.csv',events:'/api/events.csv'}[kind];
+    return {kind,scope,path};
+  }
   let modal, table, message, hint, next, previous, refresh, generation=0, controller, timer, cursor=null, history=[], nextCursor=null;
   let pending=false, selected=null, returnFocus=null, last='', active=false, notice=null, entryButton, entryConsumed=false, openEpoch=0;
   const intents=new Map();
@@ -44,11 +55,12 @@
     const thead=node('thead');thead.append(head);const body=node('tbody');
     for(const item of data.items){
       if(!ids.test(item.job_id))throw Error('Identidade da exportação incompatível.');
-      const row=node('tr'),name=node('td',`${item.kind==='source-report'?'Relatório consolidado':item.kind} · #${item.scope_id}`);
+      const nameText=Object.hasOwn(kinds,item.kind)?kinds[item.kind]:String(item.kind??'');
+      const row=node('tr'),name=node('td',`${nameText[0]?.toLocaleUpperCase('pt-BR')||''}${nameText.slice(1)} · ${['tasks','events'].includes(item.kind)?'escopo global':'#'+item.scope_id}`);
       name.append(node('small',`\n${item.job_id}`));name.style.overflowWrap='anywhere';
       const state=node('td',labels[item.state]||item.state);if(item.error_code)state.append(node('p',item.error_code,'warning'));
       const reference=item.data_origin==='POSTGRESQL_SNAPSHOT'?'snapshot PostgreSQL':`versão ${item.data_version}`;
-      const stamp=node('td',item.data_as_of?`${item.data_as_of} · ${reference}`:'Aguardando captura de uma versão publicada');
+      const stamp=node('td',item.data_as_of?`${item.data_as_of} · ${reference}`:item.kind==='source-report'?'Aguardando captura de uma versão publicada':'Aguardando snapshot PostgreSQL');
       stamp.append(node('p',`Disponível até: ${item.expires_at}`,'hint'));const actions=node('td');
       if(item.state==='READY'&&item.download_url!==null){
         const link=node('a','Baixar CSV');link.href=`${root}/${item.job_id}/download`;link.setAttribute('download','');actions.append(link);
@@ -72,7 +84,7 @@
     stop();const current=++generation;controller=new AbortController();const signal=controller.signal;
     try{
       const data=await call(`${root}?limit=20${cursor?`&after=${encodeURIComponent(cursor)}`:''}`,{signal});
-      if(current!==generation||!shown())return;render(data);if(notice)say(notice.text,notice.bad);else say('Estado consultado. A geração e a limpeza são executadas pelo consolidador.');
+      if(current!==generation||!shown())return;render(data);if(notice)say(notice.text,notice.bad);else say('Estado consultado. A geração e a limpeza são executadas em segundo plano.');
       if(selected&&data.items.some(item=>item.job_id===selected)){
         const detail=await call(`${root}/${selected}`,{signal});
         if(current!==generation||!shown())return;
@@ -81,21 +93,29 @@
     }catch(error){if(!signal.aborted&&current===generation)say(error.message,true)}
     finally{if(current===generation&&shown()&&!document.hidden&&active)timer=setTimeout(()=>void load(),5000)}
   }
-  async function open(entryScope=null){
+  async function open(target=null){
+    if(typeof target==='string')target=entry('source-report',target);
     const opening=++openEpoch;
     ensure();stop();generation++;returnFocus=document.activeElement?.closest?.('#settings-menu-options')?document.querySelector('#settings-menu-trigger'):document.activeElement;modal.classList.remove('hidden');modal.querySelector('.modal-close').focus();
     last='';notice=null;table.replaceChildren();entryButton.hidden=true;cursor=null;history=[];nextCursor=null;active=false;controls();say('Consultando configuração das exportações…');
-    if(entryScope!==null){entryButton.hidden=false;entryButton.textContent=`Gerar relatório consolidado CSV · source #${entryScope}`;entryButton.onclick=()=>void prepare(`/api/sources/${entryScope}/report.csv`,entryScope,true)}
+    if(target){
+      const scopeText=['tasks','events'].includes(target.kind)?'escopo global':`${target.kind==='project-inventory'?'projeto':target.kind==='wave-manifest'?'wave':'source'} #${target.scope}`;
+      entryButton.hidden=false;entryButton.textContent=`Gerar ${kinds[target.kind]} CSV · ${scopeText}`;
+      entryButton.onclick=()=>void prepare(target,true);
+    }
     const current=generation;controller=new AbortController();const signal=controller.signal;
     try{
       const capability=await call(`${root}/capabilities`,{signal});if(current!==generation||!shown())return null;
       hint.textContent=capability.ownership_mode==='SHARED_LOCAL'
         ?'Console sem autenticação: pedidos e arquivos são compartilhados pelos usuários locais. Até 20 pedidos por página. Fechar não cancela; Atualizar apenas consulta o estado.'
         :'Até 20 pedidos por página, somente deste usuário. Fechar não cancela a geração. Atualizar consulta o estado; não gera outro arquivo.';
-      if(!capability?.configured){say(entryScope!==null?'Geração assíncrona indisponível. Esta entrada não inicia um download legado. Corrija a configuração antes de gerar o CSV.':'Geração assíncrona ainda não configurada. Os links CSV existentes mantêm o modo atual.');return capability}
+      if(capability.kinds?.some(kind=>kind!=='source-report')&&/^[1-9][0-9]{0,18}$/.test(capability.native_max_output_bytes||''))
+        hint.textContent+=` CSV detalhado: limite de ${capability.native_max_output_bytes} bytes por arquivo, definido pelas quotas. Exceder o limite causa falha, sem disponibilizar CSV parcial.`;
+      if(!capability?.configured){say(target!==null||capability.async_required?'Geração assíncrona indisponível. Esta entrada não inicia um download legado. Corrija a configuração antes de gerar o CSV.':'Geração assíncrona ainda não configurada. Os links CSV existentes mantêm o modo atual.');return capability}
+      if(capability.native_error)say(`O exportador de CSV detalhado está indisponível: ${capability.native_error}. Arquivos prontos continuam disponíveis abaixo.`,true,true);
       await load();
       if(opening!==openEpoch||!shown())return null;
-      if(entryScope!==null&&shown())say('Este CSV usa geração assíncrona. Clique em “Gerar relatório consolidado CSV” para registrar o pedido; abrir esta página não gera arquivos.',false,true);
+      if(target&&shown()&&!capability.native_error)say(`Este CSV usa geração assíncrona. Clique em “Gerar ${kinds[target.kind]} CSV” para registrar o pedido; abrir esta página não gera arquivos.`,false,true);
       return capability;
     }catch(error){if(!signal.aborted&&current===generation)say(error.message,true);return null}
   }
@@ -111,20 +131,23 @@
     finally{pending=false;controls();if(shown())void load()}
   }
   function key(){const bytes=crypto.getRandomValues(new Uint8Array(16));return Array.from(bytes,value=>value.toString(16).padStart(2,'0')).join('')}
-  async function prepare(path,scopeId,asyncOnly=false){
+  async function prepare(target,asyncOnly=false){
     if(pending)return;
-    pending=true;const capability=await open(asyncOnly?scopeId:null);
+    const {path,scope:scopeId,kind}=target;
+    pending=true;const capability=await open(asyncOnly?target:null);
     if(!capability){pending=false;controls();return}
-    if(!capability.configured){pending=false;controls();if(asyncOnly||intents.has(path)){say('Geração assíncrona indisponível ou pedido pendente de confirmação. Nenhum download legado foi iniciado.',true,true);return}close();window.location.assign(path);return}
-    if((!capability.accepting||!capability.kinds?.includes('source-report'))&&!intents.has(path)){pending=false;controls();say('O produtor deste CSV ainda não está disponível. Nenhum cálculo pesado foi iniciado.',false,true);void load();return}
+    if(!capability.configured){pending=false;controls();if(asyncOnly||capability.async_required||intents.has(path)){say('Geração assíncrona indisponível ou pedido pendente de confirmação. Nenhum download legado foi iniciado.',true,true);return}close();window.location.assign(path);return}
+    if((!capability.accepting||!capability.kinds?.includes(kind))&&!intents.has(path)){pending=false;controls();say(`O produtor deste CSV ainda não está disponível. Nenhum cálculo pesado foi iniciado.${capability.native_error?' '+capability.native_error:''}`,false,true);void load();return}
     const current=generation;let requestKey=intents.get(path);
-    if(!requestKey){requestKey=key();intents.set(path,requestKey);if(intents.size>20)intents.delete(intents.keys().next().value)}
+    if(!requestKey){
+      if(intents.size>=20){pending=false;controls();say('Há 20 pedidos pendentes de confirmação. Confirme os pedidos anteriores antes de registrar outro CSV.',true,true);return}
+      requestKey=key();intents.set(path,requestKey);
+    }
     controls();say('Registrando pedido de CSV. Isso não inicia restore nem transferência.');
     try{
       // Preserve bigint source IDs: only the validated decimal token below is
       // inserted as JSON numeric syntax; Number() would silently round it.
-      if(!/^[1-9][0-9]{0,18}$/.test(scopeId)||BigInt(scopeId)>9223372036854775807n)throw Error('Identidade da source incompatível.');
-      const body=`{"kind":"source-report","scope_id":${scopeId},"request_key":${JSON.stringify(requestKey)}}`;
+      const body=`{"kind":${JSON.stringify(kind)},"scope_id":${scopeId},"request_key":${JSON.stringify(requestKey)}}`;
       const result=await mutate(root,{method:'POST',headers:{'content-type':'application/json'},body});
       intents.delete(path);selected=result.job_id;
       if(current===generation&&shown())say(result.state==='EXPIRED'
@@ -145,16 +168,23 @@
     if(!entryConsumed&&window.raijinConsoleRole){
       const query=new URLSearchParams(location.search),scopes=query.getAll('scope_id');
       const kinds=query.getAll('export'),scopeId=scopes[0];
-      if(kinds.length===1&&kinds[0]==='source-report'&&scopes.length===1&&/^[1-9][0-9]{0,18}$/.test(scopeId)&&BigInt(scopeId)<=9223372036854775807n){
-        entryConsumed=true;void open(scopeId);
+      const target=kinds.length===1&&scopes.length===1?entry(kinds[0],scopeId):null;
+      if(target){
+        entryConsumed=true;void open(target);
       }
     }
   }
   document.addEventListener('click',event=>{
     if(event.defaultPrevented||event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
     const link=event.target.closest?.('a[href]');if(!link)return;const url=new URL(link.href,location.href);
-    const match=url.origin===location.origin&&url.pathname.match(/^\/api\/sources\/([1-9][0-9]*)\/report\.csv$/);
-    if(match&&!url.search&&!url.hash){event.preventDefault();void prepare(url.pathname,match[1])}
+    if(url.origin!==location.origin||url.search||url.hash)return;
+    const routes=[[/^\/api\/sources\/([1-9][0-9]*)\/report\.csv$/,'source-report'],
+      [/^\/api\/sources\/([1-9][0-9]*)\/inventory\.csv$/,'source-inventory'],
+      [/^\/api\/migration-projects\/([1-9][0-9]*)\/inventory\.csv$/,'project-inventory'],
+      [/^\/api\/waves\/([1-9][0-9]*)\/manifest\.csv$/,'wave-manifest'],
+      [/^\/api\/tasks\.csv$/,'tasks'],[/^\/api\/events\.csv$/,'events']];
+    for(const [pattern,kind] of routes){const match=url.pathname.match(pattern),target=match&&entry(kind,match[1]||'0');
+      if(target){event.preventDefault();void prepare(target);return}}
   });
   document.addEventListener('visibilitychange',()=>{if(document.hidden)stop();else if(shown())void load()});
   document.addEventListener('raijin:auth-ready',install);

@@ -173,3 +173,24 @@ podman() {
     expected=(native==1 and running=='true' and web=='1') or (native==0 and running=='false' and web in ('','0'))
     assert result.returncode==0,result.stderr
     assert result.stdout==str(expected).lower()
+
+
+def test_host_forwards_only_explicit_allowlisted_native_limits_as_environment_not_shell(tmp_path):
+    helper=Path('scripts/console-export-mounts.sh').read_text()
+    for name in ('storage','native'):
+        path=tmp_path/name;path.touch(mode=0o600)
+        helper=helper.replace('/etc/raijin-data-migration/console-export-'+name+'.enabled',str(path))
+    script=helper+'''
+image=known-release
+python3() { return 0; }; podman() { return 0; }
+RAIJIN_CONSOLE_EXPORT_NATIVE_RATE_BYTES_PER_SECOND='1048576'
+RAIJIN_CONSOLE_EXPORT_NATIVE_LIFETIME_SECONDS='12; exit 99'
+RAIJIN_CONSOLE_EXPORT_NATIVE_UNKNOWN='must-not-forward'
+raijin_console_export_mounts
+declare -p console_export_native
+'''
+    result=subprocess.run(['bash','-eu','-c',script],text=True,capture_output=True)
+    assert result.returncode==0,result.stderr
+    assert 'RATE_BYTES_PER_SECOND=1048576' in result.stdout
+    assert 'LIFETIME_SECONDS=12; exit 99' in result.stdout
+    assert 'must-not-forward' not in result.stdout

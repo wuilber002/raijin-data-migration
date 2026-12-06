@@ -2734,6 +2734,10 @@ async def console_authentication_guard(request: FastAPIRequest, call_next):
         session.commit()
     if principal is None:
         response = auth_response(401, "Authentication required", redirect=not path.startswith("/api/"))
+        if path=='/':
+            from app.console_export_http import export_login_path
+            destination=export_login_path(request.query_params)
+            if destination is not None:response=RedirectResponse(destination,status_code=303,headers={'Cache-Control':'no-store'})
         response.delete_cookie(CONSOLE_SESSION_COOKIE, path="/")
         response.delete_cookie(CONSOLE_CSRF_COOKIE, path="/")
         return response
@@ -12828,6 +12832,9 @@ def download_project_closure_package(project_id: int, report_id: int,
 @app.get("/api/migration-projects/{project_id}/inventory.csv")
 def export_migration_project_inventory(project_id: int,
                                        session: Session = Depends(get_session)) -> StreamingResponse:
+    from app.console_export_http import legacy_detailed_redirect
+    redirected=legacy_detailed_redirect(session,'project-inventory',project_id)
+    if redirected is not None:return redirected
     project = migration_project_or_404(session, project_id)
     content = io.StringIO()
     writer = csv.writer(content, lineterminator="\n")
@@ -15165,6 +15172,9 @@ def record_integrity(object_id: int, payload: IntegrityEvidence, session: Sessio
 
 @app.get("/api/sources/{source_id}/inventory.csv")
 def export_inventory(source_id: int, session: Session = Depends(get_session)) -> StreamingResponse:
+    from app.console_export_http import legacy_detailed_redirect
+    redirected=legacy_detailed_redirect(session,'source-inventory',source_id)
+    if redirected is not None:return redirected
     source_or_404(session, source_id)
     content = io.StringIO()
     writer = csv.writer(content, lineterminator="\n")
@@ -18458,6 +18468,9 @@ def wave_objects(wave_id: int, limit: int = 100, offset: int = 0, session: Sessi
 
 @app.get("/api/waves/{wave_id}/manifest.csv")
 def wave_manifest(wave_id: int, session: Session = Depends(get_session)) -> StreamingResponse:
+    from app.console_export_http import legacy_detailed_redirect
+    redirected=legacy_detailed_redirect(session,'wave-manifest',wave_id)
+    if redirected is not None:return redirected
     wave = session.get(Wave, wave_id)
     if not wave:
         raise HTTPException(status_code=404, detail="Wave not found")
@@ -19802,6 +19815,9 @@ def task_details(task_id: int, session: Session = Depends(get_session)) -> dict:
 
 @app.get("/api/tasks.csv")
 def export_tasks(session: Session = Depends(get_session)) -> StreamingResponse:
+    from app.console_export_http import legacy_detailed_redirect
+    redirected=legacy_detailed_redirect(session,'tasks',0)
+    if redirected is not None:return redirected
     content = io.StringIO()
     writer = csv.writer(content, lineterminator="\n")
     writer.writerow(["id", "wave_id", "kind", "state", "attempts", "available_at", "lease_expires_at", "worker_id", "error"])
@@ -19883,6 +19899,9 @@ def list_events(limit: int = 100, source_id: int | None = None,
 
 @app.get("/api/events.csv")
 def export_events(session: Session = Depends(get_session)) -> StreamingResponse:
+    from app.console_export_http import legacy_detailed_redirect
+    redirected=legacy_detailed_redirect(session,'events',0)
+    if redirected is not None:return redirected
     content = io.StringIO()
     writer = csv.writer(content, lineterminator="\n")
     writer.writerow(["id", "created_at", "kind", "source_name", "source_id", "wave_name", "wave_id", "message"])

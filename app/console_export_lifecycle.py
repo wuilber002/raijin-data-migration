@@ -103,7 +103,7 @@ def plan_download(connection, config, identity, *, owner):
     """Commit this bounded intent before acquiring a filesystem read lock."""
     if not jobs._int(owner):
         raise jobs.Unavailable('EXPORT_OWNER_INVALID')
-    control = _control(connection, config)
+    control = _control(connection, config, enabled=False)
     allocation = _allocation(connection, control, identity)
     if allocation['owner_id'] != owner or allocation['state'] != 'LIVE':
         raise jobs.Unavailable('EXPORT_DOWNLOAD_UNAVAILABLE')
@@ -129,7 +129,7 @@ def plan_download(connection, config, identity, *, owner):
 
 @jobs._atomic
 def activate_download(connection, config, pin_id, token):
-    control = _control(connection, config)
+    control = _control(connection, config, enabled=False)
     pin = _pin(connection, pin_id)
     if (pin is None or pin['token'] != token or pin['tenant_id'] != control['tenant_id']
             or pin['state'] != 'PLANNED' or jobs._time(pin['expires_at']) <= jobs.now()):
