@@ -173,6 +173,67 @@ Conferir processo/container, tarefa e resultado cloud/checkpoint. Não apagar o
 registro nem recuperar leases artificialmente: a reconciliação de uma execução
 ambígua exige decisão operacional específica, fora do botão de atualização.
 
+### Recuperação assistida de exportação de inventário interrompida
+
+Só usar o comando abaixo após instalar uma revisão que o contenha.
+Ele não é executado pelo status, pelo atualizador nem
+automaticamente na inicialização. Não há expiração por tempo de inatividade.
+
+Um incidente confirmou esta sequência: uma exportação HTTP de inventário ficou
+registrada, o processo/container da API terminou, a API reiniciou, mas o registro
+continuou bloqueando `ERROR_PAUSED`. O reconhecimento normal usa o UUID do
+processo original; o processo novo não pode reconhecer trabalho alheio. Além
+disso, o exportador HTTP legado monta o CSV inteiro em memória antes de responder.
+Esse caminho é um candidato à pressão de memória, mas o registro órfão sozinho
+não prova a causa de um OOM nem atribui todo o consumo ao discovery.
+
+Antes da recuperação, o operador precisa comprovar que o **container dono da
+exportação** reiniciou depois do início da operação e que o processo antigo não
+existe mais. Conferir `podman inspect`/eventos/logs e a topologia real: uma API
+adicional em outro container/host invalida a suposição de dono único. Banco sem
+consultas ativas, heartbeat vencido ou duração longa NÃO comprovam morte. O
+`process_id` da tabela é um UUID, não um PID do Linux.
+
+Usar o status para obter os IDs e verificar a manutenção atual. Registrar as
+evidências e substituir os quatro valores abaixo, usando o instante de reinício
+com fuso em ISO 8601 (por exemplo `2026-12-07T06:57:35.684744Z`):
+
+```bash
+sudo podman exec raijin-app env PYTHONPATH=/app python3 scripts/maintenance-control.py recover-http-export \
+  --execution-id ID_DA_MANUTENCAO \
+  --operation-id ID_DA_OPERACAO \
+  --process-id UUID_DO_PROCESSO_ANTIGO \
+  --owner-restarted-at INSTANTE_COMPROVADO_DO_REINICIO
+```
+
+Sem `--confirm`, apenas valida e retorna a prévia JSON. Revisar e guardar a saída;
+repetir exatamente o comando com `--confirm` para reconhecer o registro. Guardar
+também a saída final com a evidência original. O instante passado é uma
+**atestação do operador**, não uma inspeção automática do host feita pelo CLI.
+
+A validação/transação exige a mesma manutenção ativa em `ERROR_PAUSED`,
+`PAUSED_AFTER_UPDATE` ou `QUIESCENT`, os cinco executores `HELD` na geração atual,
+nenhuma tarefa/discovery `RUNNING` nem transferência `LEASED`, IDs exatos e uma
+operação anterior ao reinício. Recusa um dono ainda registrado nos participantes,
+geração futura e qualquer componente diferente de
+`HTTP GET /api/sources/{source_id}/inventory.csv`. Não recupera workers, restores,
+chamadas cloud, outras exportações ou operações ambíguas. PostgreSQL usa timeout
+de lock de 3 s e de instrução de 5 s. Uma falha faz rollback, sem limpar o bloqueio.
+
+A confirmação remove **somente esse registro de admissão**, preservando filas,
+waves, checkpoints, políticas, evidência da atualização e a própria manutenção.
+Não equivale a sucesso do CSV nem da atualização. Não é um `resume --force`.
+Depois, atualizar o estado na UI e revisar os demais bloqueios. Só encerrar a
+manutenção após validar memória disponível, proteções de recursos e o trabalho
+que será retomado. A recuperação do registro não corrige o exportador legado nem
+instala limites de memória/CPU; não repetir uma varredura grande por causa dela.
+
+Validação local desta recuperação: 58 testes passaram em SQLite/PostgreSQL,
+incluindo prévia e confirmação pelo CLI, preservação de políticas/backlog,
+rollback após falha, recusa de dono vivo e mudança concorrente para `UPDATING`.
+Outros quatro testes existentes da barreira PostgreSQL passaram na base `main`. Isso não
+substitui homologação do procedimento na VM nem é aceite das proteções de OOM.
+
 ## Rollback e limites
 
 O marker root-owned `maintenance-protocol-required` e o preflight instalado fora
