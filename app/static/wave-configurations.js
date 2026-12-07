@@ -2,6 +2,7 @@
 (() => {
   'use strict';
   const modalId = '#wave-configurations-modal';
+  const parametersModalId = '#wave-configuration-parameters-modal';
   const modes = {manual:'Onda manual',automatic:'Todas automaticamente',prefix:'Por prefixo',
     'priority-import':'Importação prioritária','import-pipeline':'Pipeline contínuo por import de arquivo',
     dynamic:'Pipeline contínuo',legacy:'Histórico legado (agrupamento original não registrado)'};
@@ -65,8 +66,10 @@
   }});
   const originalCloseModal=closeModal;
   closeModal=function(id) {
+    if(id===parametersModalId)el('wave-configuration-parameters-content').replaceChildren();
     if(id===modalId){
       if(sameSource()&&(saving||creationRequests))return say('Há uma solicitação já enviada ao servidor. Aguarde a confirmação; cancelar a janela não desfaz uma operação enviada.',true);
+      if(!document.querySelector(parametersModalId).classList.contains('hidden'))closeModal(parametersModalId);
       resetDraft();++requestId;rows=[];nextBefore=null;context=null;
     }
     return originalCloseModal(id);
@@ -100,9 +103,21 @@
   // Keep the existing forms/listeners, but take the dialog out of the view's
   // scrolling/visibility container and into the shared modal layer.
   document.body.append(document.querySelector(modalId));
+  document.body.append(document.querySelector(parametersModalId));
   const style = document.createElement('style');
-  style.textContent = '#wave-configurations-modal .modal-panel{overflow:auto;max-height:calc(100vh - 2rem)}#wave-configurations-list{overflow-x:auto;margin:1rem 0}#wave-configurations-list td{vertical-align:top}#wave-configurations-list details{min-width:220px}#wave-configurations-list dl{display:grid;grid-template-columns:auto 1fr;gap:.4rem 1rem}#wave-configurations-list dd{margin:0;overflow-wrap:anywhere}#wave-configurations-modal #wave-creation-card{margin-top:1rem}';
+  style.textContent = '#wave-configurations-modal .modal-panel{overflow:auto;max-height:calc(100vh - 2rem)}#wave-configurations-list{overflow-x:auto;margin:1rem 0}#wave-configurations-list td{vertical-align:top}#wave-configurations-modal #wave-creation-card{margin-top:1rem}';
   document.head.append(style);
+  const parametersStyle=document.createElement('style');
+  parametersStyle.textContent=`
+    #wave-configuration-parameters-modal .modal-panel{display:flex;flex-direction:column;max-height:calc(100vh - 2rem);overflow:hidden}
+    #wave-configuration-parameters-modal h2,#wave-configuration-parameters-context,.wave-configuration-parameters-footer{flex:none}
+    #wave-configuration-parameters-content{overflow:auto;min-height:0;overflow-wrap:anywhere}
+    #wave-configuration-parameters-content dl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:.4rem 1rem}
+    #wave-configuration-parameters-content dd{margin:0}
+    .wave-configuration-parameters-footer{display:flex;justify-content:flex-end;padding-top:1rem}
+    @media(max-width:560px){#wave-configuration-parameters-content dl{grid-template-columns:minmax(0,1fr)}#wave-configuration-parameters-content dd{margin-bottom:.5rem}}
+  `;
+  document.head.append(parametersStyle);
   const feedbackStyle = document.createElement('style');
   feedbackStyle.textContent = `
     .wave-configuration-save-status{display:flex;align-items:center;gap:.7rem;margin:.8rem 0;padding:.8rem;border:1px solid #60a5fa;border-radius:7px;background:#102b52;color:#dbeafe;line-height:1.4}
@@ -165,12 +180,20 @@
       return `<dt>${escape(labels[key])}</dt><dd>${escape(String(text))}</dd>`;
     }).join('')}</dl>${parameters.missing_report_id?`<p><a href="/api/sources/${encodeURIComponent(context)}/waves/missing-reports/${encodeURIComponent(parameters.missing_report_id)}.csv" download>Baixar CSV das exclusões autorizadas</a> (responsável ou administrador)</p>`:''}`;
   }
+  function openConfigurationParameters(id) {
+    const item=rows.find(row=>row.id===id);
+    if(!item||!sameSource())return;
+    el('wave-configuration-parameters-title').textContent=`Parâmetros da configuração #${item.id}`;
+    el('wave-configuration-parameters-context').textContent=`Source: ${currentSource()?.name||context} · ${modes[item.mode]||item.mode}`;
+    el('wave-configuration-parameters-content').innerHTML=`${parametersMarkup(item.parameters)}${item.legacy?'<p class="hint">Registro legado: parâmetros atuais preservados. O formulário e o agrupamento originais podem não ter sido registrados.</p>':`<details><summary>Parâmetros originais</summary>${parametersMarkup(item.initial_parameters)}</details>`}<details data-configuration-waves="${item.id}"><summary>Ver waves e seus parâmetros</summary><div id="configuration-waves-${item.id}" aria-live="polite"></div></details>`;
+    openModal(parametersModalId);
+  }
   function render() {
     el('wave-configurations-list').innerHTML = rows.length ? `<table><thead><tr><th scope="col">Configuração</th><th scope="col">Dados</th><th scope="col">Estado</th><th scope="col">Parâmetros</th><th scope="col">Ações</th></tr></thead><tbody>${rows.map(item => `<tr>
       <td><b>#${item.id} · ${escape(modes[item.mode]||item.mode)}</b><br>Cadastro: ${escape(date(item.created_at))}<br>${item.pipeline_run_id?`Pipeline #${item.pipeline_run_id} · `:''}${fmt(item.wave_count)} wave(s)</td>
       <td class="configuration-data" data-config-data="${item.id}">${dataMarkup(item)}</td>
       <td>${escape(states[item.status]||item.status)}${item.queued_behind_run_id?`<br>Aguarda pipeline #${item.queued_behind_run_id}`:''}${item.generation_completed_at?'<br>Última wave já criada':''}</td>
-      <td><details><summary>Visualizar parâmetros</summary>${parametersMarkup(item.parameters)}${item.legacy?'<p class="hint">Registro legado: parâmetros atuais preservados. O formulário e o agrupamento originais podem não ter sido registrados.</p>':`<details><summary>Parâmetros originais</summary>${parametersMarkup(item.initial_parameters)}</details>`}<details data-configuration-waves="${item.id}"><summary>Ver waves e seus parâmetros</summary><div id="configuration-waves-${item.id}" aria-live="polite"></div></details></details></td>
+      <td><a href="#wave-configuration-parameters-modal" data-config-parameters="${item.id}" aria-haspopup="dialog">Visualizar parâmetros</a></td>
       <td>${item.can_edit&&canWrite()?`<button type="button" class="secondary" data-config-edit="${item.id}">Editar</button>`:'Somente consulta'} ${item.can_delete&&canWrite()?`<button type="button" class="secondary" data-config-delete="${item.id}">Remover da fila</button>`:''}</td>
     </tr>`).join('')}</tbody></table>` : '<p>Nenhuma configuração cadastrada para esta source.</p>';
     el('wave-configurations-more').classList.toggle('hidden', !nextBefore);
@@ -203,6 +226,7 @@
   }
   window.loadWaveConfigurations = async function(append=false) {
     if(!sameSource())return;
+    if(!document.querySelector(parametersModalId).classList.contains('hidden'))closeModal(parametersModalId);
     const source = context, token = ++requestId;
     if(!append) {rows=[];nextBefore=null;el('wave-configurations-list').textContent='Carregando configurações…';}
     try {
@@ -303,12 +327,16 @@
     finally {saving=false;}
   }
   el('wave-configurations-list').addEventListener('click',event=>{
-    const edit=event.target.closest('[data-config-edit]'),remove=event.target.closest('[data-config-delete]'),waves=event.target.closest('[data-config-waves]');
+    const edit=event.target.closest('[data-config-edit]'),remove=event.target.closest('[data-config-delete]'),parameters=event.target.closest('[data-config-parameters]');
     if(edit)editConfiguration(Number(edit.dataset.configEdit));
     if(remove)void removeConfiguration(Number(remove.dataset.configDelete));
+    if(parameters){event.preventDefault();openConfigurationParameters(Number(parameters.dataset.configParameters));}
+  });
+  el('wave-configuration-parameters-content').addEventListener('click',event=>{
+    const waves=event.target.closest('[data-config-waves]');
     if(waves)void showConfigurationWaves(Number(waves.dataset.configWaves),Number(waves.dataset.afterId||0));
   });
-  el('wave-configurations-list').addEventListener('toggle',event=>{
+  el('wave-configuration-parameters-content').addEventListener('toggle',event=>{
     const details=event.target;
     if(!details.matches('details[data-configuration-waves]')||!details.open)return;
     const id=Number(details.dataset.configurationWaves),target=el(`configuration-waves-${id}`);

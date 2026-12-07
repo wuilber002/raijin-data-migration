@@ -213,8 +213,15 @@ exigem revalidação de cache. Isso evita HTML novo usando código antigo que
 preservava rascunhos ou desativava a animação em movimento reduzido; não é
 necessário limpar manualmente o cache para carregar a correção.
 
+O link **Visualizar parâmetros** abre um modal de consulta, preservando a
+tela de configuração ao fundo. Ele reúne os parâmetros atuais, os originais
+ou o aviso de registro legado, os relatórios disponíveis e a lista de waves.
+O único botão de fechamento fica no canto inferior direito; Escape fecha
+somente esse modal. Trocar a source ou atualizar a lista fecha a consulta,
+descartando respostas atrasadas de outra configuração.
+
 **Ver waves e seus parâmetros** mostra os valores recebidos por cada wave.
-A lista pode ser expandida e recolhida, como **Visualizar parâmetros**, e só
+A lista pode ser expandida e recolhida dentro desse modal, e só
 é consultada ao expandir pela primeira vez. Cada wave mostra a data e hora
 de criação no fuso do navegador, em vez do estado operacional. **Mais waves**
 continua carregando as próximas páginas sem perder os itens já exibidos.

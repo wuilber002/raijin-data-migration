@@ -598,6 +598,13 @@
   </div></section>
   </div></div>
 
+  <div id="wave-configuration-parameters-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="wave-configuration-parameters-title" onclick="if(event.target===this)closeModal('#wave-configuration-parameters-modal')"><div class="modal-panel wide">
+    <h2 id="wave-configuration-parameters-title">Parâmetros da configuração</h2>
+    <p id="wave-configuration-parameters-context" class="hint"></p>
+    <div id="wave-configuration-parameters-content" class="report-content"></div>
+    <div class="wave-configuration-parameters-footer"><button type="button" class="secondary" onclick="closeModal('#wave-configuration-parameters-modal')">Fechar</button></div>
+  </div></div>
+
   <section class="card"><div class="row"><h2>Ondas</h2><button id="waves-queue-all" class="secondary hidden" onclick="queueAllPlannedWaves()" disabled>Colocar todas na fila</button></div><div id="waves">Selecione uma origem.</div></section>
   <section id="pipeline-history-card" class="card hidden"><h2>Histórico de bordo</h2><div id="pipeline-history" class="hint">Carregando histórico do pipeline dinâmico…</div></section>
   </main>
