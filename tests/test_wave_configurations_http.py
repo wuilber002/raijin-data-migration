@@ -43,6 +43,29 @@ def test_readonly_get_operator_edit_csrf_and_maintenance(configurations,http_run
     assert viewer.get(path).status_code==200
 
 
+def test_viewer_can_calculate_display_totals_but_not_bypass_csrf_or_maintenance(configurations,http_runtime):
+    ids=configurations
+    path=f"/api/sources/{ids['source']}/wave-configurations/{ids['queued']}/data-totals"
+    assert TestClient(m.app).post(path).status_code==401
+    viewer=client_for('VIEWER')
+    assert viewer.post(path,headers={'x-raijin-csrf-token':'wrong'}).status_code==403
+    response=viewer.post(path)
+    assert response.status_code==200,response.text
+    assert response.json()['objects']==5 and response.json()['size_bytes']==30
+    assert viewer.post(path).json()==response.json()
+    with m.SessionLocal() as current:
+        config=current.get(m.WaveCreationConfiguration,ids['queued'])
+        assert config.revision==1
+        assert current.scalar(select(func.count(m.Wave.id)).where(m.Wave.pipeline_run_id==config.pipeline_run_id))==0
+        assert current.scalar(select(func.count(m.Task.id)))==0
+    engine,_=http_runtime
+    maintenance.enter(engine,actor='test',reason='counting is admitted local work')
+    assert viewer.post(path).status_code==423
+    listing=viewer.get(f"/api/sources/{ids['source']}/wave-configurations").json()
+    data=next(item['data_totals'] for item in listing['items'] if item['id']==ids['queued'])
+    assert data['objects']==5 and data['size_bytes']==30
+
+
 def test_remove_is_queued_only_and_does_not_create_restore_tasks(configurations):
     ids=configurations;path=f"/api/sources/{ids['source']}/wave-configurations";operator=client_for('OPERATOR')
     assert operator.delete(f"{path}/{ids['active']}?revision=1").status_code==409

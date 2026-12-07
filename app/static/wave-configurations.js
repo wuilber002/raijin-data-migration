@@ -14,6 +14,7 @@
   const states = {QUEUED:'Em fila',SCHEDULED:'Agendada',PLANNED:'Planejada',IN_PROGRESS:'Em processamento',
     COMPLETED:'Concluída',HISTORICAL:'Histórico',NEEDS_ATTENTION:'Requer intervenção',GENERATED:'Waves criadas'};
   let context = null, requestId = 0, nextBefore = null, rows = [], editing = null, saving = false;
+  const dataRequests = new Map();
   const el = id => document.getElementById(id);
   const visible = () => !document.querySelector(modalId).classList.contains('hidden');
   const currentSource = () => sources.find(item => String(item.id) === String(selectedSource));
@@ -160,13 +161,40 @@
     }).join('')}</dl>`;
   }
   function render() {
-    el('wave-configurations-list').innerHTML = rows.length ? `<table><thead><tr><th>Configuração</th><th>Estado</th><th>Parâmetros</th><th>Ações</th></tr></thead><tbody>${rows.map(item => `<tr>
+    el('wave-configurations-list').innerHTML = rows.length ? `<table><thead><tr><th scope="col">Configuração</th><th scope="col">Dados</th><th scope="col">Estado</th><th scope="col">Parâmetros</th><th scope="col">Ações</th></tr></thead><tbody>${rows.map(item => `<tr>
       <td><b>#${item.id} · ${escape(modes[item.mode]||item.mode)}</b><br>Cadastro: ${escape(date(item.created_at))}<br>${item.pipeline_run_id?`Pipeline #${item.pipeline_run_id} · `:''}${fmt(item.wave_count)} wave(s)</td>
+      <td class="configuration-data" data-config-data="${item.id}">${dataMarkup(item)}</td>
       <td>${escape(states[item.status]||item.status)}${item.queued_behind_run_id?`<br>Aguarda pipeline #${item.queued_behind_run_id}`:''}${item.generation_completed_at?'<br>Última wave já criada':''}</td>
       <td><details><summary>Visualizar parâmetros</summary>${parametersMarkup(item.parameters)}${item.legacy?'<p class="hint">Registro legado: parâmetros atuais preservados. O formulário e o agrupamento originais podem não ter sido registrados.</p>':`<details><summary>Parâmetros originais</summary>${parametersMarkup(item.initial_parameters)}</details>`}<button type="button" class="secondary" data-config-waves="${item.id}">Ver waves e seus parâmetros</button><div id="configuration-waves-${item.id}"></div></details></td>
       <td>${item.can_edit&&canWrite()?`<button type="button" class="secondary" data-config-edit="${item.id}">Editar</button>`:'Somente consulta'} ${item.can_delete&&canWrite()?`<button type="button" class="secondary" data-config-delete="${item.id}">Remover da fila</button>`:''}</td>
     </tr>`).join('')}</tbody></table>` : '<p>Nenhuma configuração cadastrada para esta source.</p>';
     el('wave-configurations-more').classList.toggle('hidden', !nextBefore);
+  }
+  function dataMarkup(item) {
+    const data=item.data_totals;
+    return `<div><b>Arquivos:</b> ${data?.objects == null ? 'Não disponível' : escape(fmt(data.objects))}</div><div><b>Tamanho:</b> ${data?.size_bytes == null ? 'Não disponível' : escape(bytes(data.size_bytes))}</div>${item.dataLoading ? '<small role="status"><span class="wave-configuration-save-spinner" aria-hidden="true"></span> Calculando seleção total…</small>' : item.dataError ? `<small role="status">${escape(item.dataError)}</small>` : ''}`;
+  }
+  async function completeData(source,token) {
+    for(const item of rows) {
+      if(token!==requestId||!sameSource()||context!==source||!visible())return;
+      if(item.data_totals?.objects!=null&&item.data_totals?.size_bytes!=null)continue;
+      item.dataLoading=true;
+      const cell=()=>el('wave-configurations-list').querySelector(`[data-config-data="${item.id}"]`);
+      if(cell())cell().innerHTML=dataMarkup(item);
+      try {
+        const key=`${source}:${item.id}`;
+        if(!dataRequests.has(key))dataRequests.set(key,api(`/api/sources/${source}/wave-configurations/${item.id}/data-totals`,{method:'POST'}).finally(()=>dataRequests.delete(key)));
+        const totals=await dataRequests.get(key);
+        if(token!==requestId||!sameSource()||context!==source||!visible())return;
+        item.data_totals=totals;item.dataError=null;
+      } catch(error) {
+        if(token!==requestId||!sameSource()||context!==source||!visible())return;
+        item.dataError=`Não foi possível calcular: ${error.message}`;
+      } finally {
+        item.dataLoading=false;
+        if(token===requestId&&sameSource()&&context===source&&visible()&&cell())cell().innerHTML=dataMarkup(item);
+      }
+    }
   }
   window.loadWaveConfigurations = async function(append=false) {
     if(!sameSource())return;
@@ -176,7 +204,7 @@
       const data = await api(`/api/sources/${source}/wave-configurations${append&&nextBefore?`?before_id=${nextBefore}`:''}`);
       if(token!==requestId||!sameSource()||context!==source)return;
       rows = append ? [...rows,...data.items] : data.items;
-      nextBefore = data.next_before_id;render();return true;
+      nextBefore = data.next_before_id;render();void completeData(source,token);return true;
     } catch(error) {if(token===requestId&&sameSource())el('wave-configurations-list').textContent=`Não foi possível carregar as configurações: ${error.message}`;return false;}
   };
   window.openWaveConfigurations = function() {

@@ -2635,6 +2635,10 @@ def auth_route_requirement(path: str, method: str) -> ConsoleRole | str | None:
     # recurring authorization-denied audit event.
     if path == "/api/console-presence/heartbeat":
         return ConsoleRole.VIEWER
+    # Rebuild a non-sensitive display cache only; configuration edits still
+    # require OPERATOR. CSRF and maintenance admission also apply to this POST.
+    if method == "POST" and re.fullmatch(r"/api/sources/\d+/wave-configurations/\d+/data-totals", path):
+        return ConsoleRole.VIEWER
     if method == "POST" and re.fullmatch(r"/api/tasks/\d+/recover", path):
         return ConsoleRole.OPERATOR
     if path.startswith("/api/tasks/") and method != "GET" and path != "/api/tasks/recover":
@@ -16011,7 +16015,8 @@ def list_wave_configurations(source_id: int, before_id: int | None = Query(defau
     if before_id is not None:
         query = query.where(WaveCreationConfiguration.id < before_id)
     rows = list(session.scalars(query.order_by(WaveCreationConfiguration.id.desc()).limit(limit + 1)))
-    return {"source_id": source_id, "items": [wave_configurations.describe(session, item, source) for item in rows[:limit]],
+    totals = wave_configurations.data_totals.for_page(session, rows[:limit])
+    return {"source_id": source_id, "items": [wave_configurations.describe(session, item, source, totals=totals[item.id]) for item in rows[:limit]],
             "next_before_id": rows[limit - 1].id if len(rows) > limit else None}
 
 
@@ -16020,6 +16025,14 @@ def update_wave_configuration(source_id: int, configuration_id: int,
                               payload: wave_configurations.ConfigurationEdit,
                               session: Session = Depends(get_session)) -> dict:
     result = wave_configurations.edit(session, source_id, configuration_id, payload)
+    session.commit()
+    return result
+
+
+@app.post("/api/sources/{source_id}/wave-configurations/{configuration_id}/data-totals")
+def calculate_wave_configuration_totals(source_id: int, configuration_id: int,
+                                        session: Session = Depends(get_session)) -> dict:
+    result = wave_configurations.data_totals.calculate(session, source_id, configuration_id)
     session.commit()
     return result
 
@@ -16063,7 +16076,8 @@ def create_wave(source_id: int, payload: WaveCreate, session: Session = Depends(
     wave = assign_wave(session, source.id, payload.name, payload.max_bytes, payload.restore_days,
                        payload.restore_tier, objects, oversized,
                        transfer_release_policy=payload.transfer_release_policy)
-    wave_configurations.record(session, source, "manual", payload, waves=[wave])
+    wave_configurations.record(session, source, "manual", payload, waves=[wave],
+                               total_objects=len(objects), total_size_bytes=sum(obj.size_bytes for obj in objects))
     session.commit()
     return {"id": wave.id, "name": wave.name, "objects": len(objects), "bytes": sum(obj.size_bytes for obj in objects),
             "status": wave.status, "oversized": oversized}
@@ -16096,7 +16110,8 @@ def create_automatic_waves(source_id: int, payload: AutomaticWaveCreate, session
         total_bytes += sum(obj.size_bytes for obj in objects)
         oversized_waves += int(oversized)
         sequence += 1
-    wave_configurations.record(session, source, "prefix" if payload.prefix.strip() else "automatic", payload, waves=created)
+    wave_configurations.record(session, source, "prefix" if payload.prefix.strip() else "automatic", payload, waves=created,
+                               total_objects=total_objects, total_size_bytes=total_bytes)
     session.commit()
     return {"waves": len(created), "objects": total_objects, "bytes": total_bytes, "oversized_waves": oversized_waves,
             "names": [wave.name for wave in created]}
@@ -16192,7 +16207,8 @@ def create_prioritized_import_waves(source_id: int, payload: PrioritizedWaveImpo
          f"{plan['bytes']} byte(s); {plan['duplicates']} duplicate line(s) ignored"),
         source_id=source.id,
     )
-    wave_configurations.record(session, source, "priority-import", payload, waves=created, imported=len(plan["objects"]))
+    wave_configurations.record(session, source, "priority-import", payload, waves=created, imported=len(plan["objects"]),
+                               total_objects=len(plan["objects"]), total_size_bytes=plan["bytes"])
     session.commit()
     return {"waves": len(created), "objects": len(plan["objects"]), "bytes": plan["bytes"],
             "oversized_waves": plan["oversized"], "duplicates_ignored": plan["duplicates"],
@@ -16235,7 +16251,8 @@ def create_import_continuous_pipeline(source_id: int, payload: PrioritizedWaveIm
     # the console now sends the intended strategy explicitly.
     run.transfer_strategy = (payload.transfer_release_policy if "transfer_release_policy" in payload.model_fields_set
                              else "AS_OBJECTS_AVAILABLE")
-    wave_configurations.record(session, source, "import-pipeline", payload, run=run, imported=len(plan["objects"]))
+    wave_configurations.record(session, source, "import-pipeline", payload, run=run, imported=len(plan["objects"]),
+                               total_objects=len(plan["objects"]), total_size_bytes=plan["bytes"])
     session.add_all(ImportPipelineItem(
         pipeline_run_id=run.id, object_id=item.id, sequence=sequence
     ) for sequence, item in enumerate(plan["objects"], start=1))

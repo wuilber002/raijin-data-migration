@@ -19,6 +19,44 @@ gravação já enviada ao servidor não pode ser desfeita fechando a janela; o
 cancelamento fica bloqueado até a confirmação, exceto a troca de contexto da
 console, que não interrompe a operação no servidor.
 
+## Coluna Dados
+
+Entre **Configuração** e **Estado**, cada linha mostra **Arquivos** e **Tamanho**
+da seleção completa da configuração, não o progresso nem apenas o horizonte
+de waves já criadas. Usa os formatadores da console (por exemplo, `16.008` e
+`35 TB`, incluindo MB/GB/TB/PB) e mantém as duas linhas alinhadas.
+
+Imports incluem toda a lista aceita, inclusive os objetos ainda sem wave.
+Modos finitos novos salvam seus totais no cadastro, junto aos metadados da
+configuração; conclusão e edição dos cinco parâmetros não reduzem esses totais.
+No pipeline normal, a seleção inclui suas próprias waves e todos os objetos
+ainda elegíveis, respeitando prefixo, classe S3 e reservas de outros imports.
+Não apresenta um total parcial como se fosse o total da configuração.
+Adicionar/remover reservas de import invalida os totais de pipelines normais
+ainda abertos, sem mudar parâmetros/revisões ou apagar o histórico fechado.
+
+Configurações sem totais registrados mostram **Calculando seleção total…**.
+O navegador solicita o cálculo separadamente, um por vez, sem bloquear o modal
+e reaproveitando uma solicitação pendente durante refresh. O resultado fica
+salvo no PostgreSQL, sem novo schema, para as próximas leituras. O cálculo não
+cria configuração/wave/tarefa e não acessa AWS/OCI. `VIEWER` também pode solicitar
+essa atualização de cache, com sessão e CSRF válidos; isso não autoriza edição.
+A manutenção bloqueia novos cálculos e acompanha os que já foram admitidos.
+
+O PostgreSQL admite apenas um agregado desse tipo por vez, com lock da source
+sem espera e limite de instrução de 15 s. A listagem não calcula a seleção
+normal inteira: usa o cache e, para dados legados finitos, agrega somente os
+vínculos das configurações da página, com orçamento de 1,5 s. Em falha/timeout,
+mantém o modal utilizável e mostra indisponibilidade, nunca zero fictício.
+Listas históricas movidas em recuperação não recebem um tamanho inventado
+quando não há snapshot original comprovado. Esta validação funcional não é
+prova de desempenho de uma source real de milhões de objetos.
+
+Validação local da coluna: 25 testes de seleção/cache em SQLite/PostgreSQL,
+51 de ciclo de configurações, quatro HTTP/RBAC/CSRF/manutenção e dois Chromium
+(incluindo refresh durante cálculo, formato real e layouts desktop/mobile).
+Sem alteração da VM nem chamadas AWS/OCI reais.
+
 ## Pipelines contínuos
 
 É possível cadastrar vários pipelines (normais e por import de arquivo) para
