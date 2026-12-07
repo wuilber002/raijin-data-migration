@@ -208,6 +208,14 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    contratos finais de leitura/HTTP/reparo foram reaprovados após a ordenação,
    sem somar sobreposições. Nenhum teste vivo neste fechamento; promoção
    main/VM/F4/F5 pendentes.
+   Corrigida hidratação excedente de snapshots no legado/rollback: os seis
+   consumidores agora selecionam só os campos usados, preservando relatórios,
+   arquivos e bloqueio de exclusão.26 casos distintos aprovados/0 skips,14 novos
+   SQLite/PostgreSQL e12 de regressão Root/recuperação; XMLs
+   `prm-snapshot-projection{,-neighbors}.xml` e limites no runbook. É correção
+   de leitura comprovada, não causa única confirmada da memória em produção.
+   Corpos necessários ainda extensos e agregados legados continuam na auditoria;
+   nenhuma promoção main, ativação de flags ou mudança na VM.
 4. **Escala/falhas/retomada — PENDENTE.** Medir carga representativa e interferência;
    exercitar falhas nas fronteiras, reinício, manutenção, quotas e downloads.
    Testes pequenos verdes não substituem esses critérios.

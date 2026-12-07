@@ -18412,8 +18412,11 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
             with ArchiveView(projection.connection, current, identity) as archive:
                 snapshots[identity] = archive.summary()
     else:
-        snapshots = {snapshot.wave_id: json.loads(snapshot.report_json) for snapshot in session.scalars(
-            select(WaveRecoverySnapshot).where(WaveRecoverySnapshot.wave_id.in_(wave_ids))
+        # Historical object lists/manifests can each contain millions of rows.
+        # The summary needs only its saved report, never the other archive bodies.
+        snapshots = {wave_id: json.loads(report_json) for wave_id, report_json in session.execute(
+            select(WaveRecoverySnapshot.wave_id, WaveRecoverySnapshot.report_json)
+            .where(WaveRecoverySnapshot.wave_id.in_(wave_ids))
         )} if wave_ids else {}
     payload = [{"id": wave.id, "name": wave.name,
              "status": displayed_status(wave),
@@ -18509,7 +18512,8 @@ def list_project_waves(project_id: int, source_id: int | None = Query(default=No
 @app.delete("/api/waves/{wave_id}")
 def delete_wave(wave_id: int, session: Session = Depends(get_session)) -> dict:
     wave = wave_or_404(session, wave_id)
-    if session.get(WaveRecoverySnapshot, wave_id):
+    if session.scalar(select(WaveRecoverySnapshot.wave_id).where(
+            WaveRecoverySnapshot.wave_id == wave_id)) is not None:
         raise HTTPException(status_code=409, detail="Reassimilated wave history cannot be deleted")
     executed = session.scalar(select(Task.id).where(Task.wave_id == wave.id, Task.attempts > 0))
     progressed = session.scalar(select(ObjectRecord.id).where(
@@ -18535,9 +18539,10 @@ def delete_wave(wave_id: int, session: Session = Depends(get_session)) -> dict:
 def wave_objects(wave_id: int, limit: int = 100, offset: int = 0, session: Session = Depends(get_session)) -> dict:
     wave_or_404(session, wave_id)
     limit = min(max(limit, 1), 1000)
-    snapshot = session.get(WaveRecoverySnapshot, wave_id)
-    if snapshot:
-        rows = json.loads(snapshot.objects_json)
+    snapshot_objects = session.scalar(select(WaveRecoverySnapshot.objects_json).where(
+        WaveRecoverySnapshot.wave_id == wave_id))
+    if snapshot_objects is not None:
+        rows = json.loads(snapshot_objects)
         return {"items": rows[offset:offset + limit], "total": len(rows), "limit": limit, "offset": offset}
     total = session.scalar(select(func.count(ObjectRecord.id)).where(ObjectRecord.wave_id == wave_id)) or 0
     rows = session.scalars(
@@ -18556,9 +18561,10 @@ def wave_manifest(wave_id: int, session: Session = Depends(get_session)) -> Stre
     wave = session.get(Wave, wave_id)
     if not wave:
         raise HTTPException(status_code=404, detail="Wave not found")
-    snapshot = session.get(WaveRecoverySnapshot, wave_id)
-    if snapshot:
-        return StreamingResponse(iter([snapshot.manifest_csv]), media_type="text/csv",
+    snapshot_manifest = session.scalar(select(WaveRecoverySnapshot.manifest_csv).where(
+        WaveRecoverySnapshot.wave_id == wave_id))
+    if snapshot_manifest is not None:
+        return StreamingResponse(iter([snapshot_manifest]), media_type="text/csv",
                                  headers={"Content-Disposition": f'attachment; filename="wave-{wave_id}-manifest.csv"'})
     source = wave.source
     content = io.StringIO()
@@ -18711,7 +18717,9 @@ def _calculate_wave_report(wave_id: int, session: Session, *, _frame_policy=None
         wave = report_wave_metadata(projection, wave_id)
         if frozen_frame:
             wave = frame_policy.wave(wave)
-    snapshot = None if projection is not None else session.get(WaveRecoverySnapshot, wave_id)
+    snapshot = None if projection is not None else session.execute(select(
+        WaveRecoverySnapshot.report_json, WaveRecoverySnapshot.successor_run_id,
+        WaveRecoverySnapshot.created_at).where(WaveRecoverySnapshot.wave_id == wave_id)).one_or_none()
     if snapshot:
         report = json.loads(snapshot.report_json)
         report["status"] = "SUPERSEDED"

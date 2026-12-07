@@ -203,6 +203,7 @@ legado atrás de uma flag OFF não é, por si só, fallback de leitor promovido.
 | `source_deep_audit_preview`, `deep_audit_preview` | Previews de autorização agregam objetos e checksums e enumeram waves/tarefas. | Contadores publicados, incluindo semântica exata de `SHA256_MULTIPART_PARTS`; comandos preservam confirmação financeira e elegibilidade real. Não confundir com upload multipart em aberto. |
 | `/waves/{id}/reprocess-preview` | Contagens/subconjuntos/expiração usados na confirmação de custo. | Preview fora do GET pesado; execução continua validando dados reais. Não usar resumo antigo como autorização financeira. |
 | `wave_objects` | COUNT/OFFSET; para snapshot salvo carrega e desserializa todo `objects_json`. O relatório promovido já evita essa rota quando tem amostra. | Página indexada e navegação sobre snapshot salvo em partes, preservando acesso aos itens completos. Endpoint continua no escopo mesmo que o novo relatório não o invoque. |
+| Snapshots históricos no legado/rollback | Listas de source/projeto e relatório agora selecionam somente resumo/metadados; a guarda de exclusão consulta só a PK. Objetos e manifesto selecionam apenas seu próprio corpo, sem hidratação ORM dos outros arquivos. | Correção local de colunas excedentes, não fechamento do leitor: `report_json` ainda pode crescer; objetos históricos ainda são desserializados integralmente e o manifesto legado ainda é materializado. Migrar esses caminhos e medir carga continua obrigatório. |
 | `list_inventory` e listas de eventos/tarefas | Cursor de inventário já existe; busca `%termo%`, combinações de filtros e clientes OFFSET ainda podem aumentar o custo. | Planos PostgreSQL e carga representativa por filtro; não declarar limitado só porque retorna até1000 itens. |
 | `console_session_history`, `console_list_sessions`, `console_active_sessions` | Leitor `console-sessions` conectado aos três endpoints e consumidores. Conta/categoriza no Root; paginação e PKs da página no HTTP. | Ensaios locais de segurança/concorrência fechados abaixo; escala/F4/F5 pendentes. Contrato antigo sem `limit`: ON só devolve array completo se até100 itens; acima disso responde409 exigindo paginação, sem truncamento/fallback. Inventariar clientes antigos antes de promover. OFF preserva legado. |
 | `oci_readiness`, `oci_iam_preflight` | GETs fazem probes AWS/OCI; o primeiro também consulta Vault e testa senha PostgreSQL. Hoje botões explícitos usam GET. | Separar consulta de evidência já coletada de ação POST de validação admitida/CSRF. Não fazer probes por abertura/refresh nem eliminar a validação explícita. |
@@ -337,6 +338,41 @@ retorno ao comportamento READ COMMITTED do legado OFF. A vizinhança revalida
 os seeks com20mil entradas invisíveis/20mil retries futuros. Não é regressão
 integral, ensaio representativo de milhões ou aceite F4/F5. Nenhum teste vivo
 permanece neste fechamento; quatro avisos FastAPI preexistentes.
+
+### Snapshots históricos — seleção explícita de colunas no legado
+
+Durante o diagnóstico de memória foi identificada uma leitura desnecessária:
+`list_waves` carregava a entidade `WaveRecoverySnapshot` inteira só para usar
+`report_json`. Isso também trazia `objects_json` e `manifest_csv`, potencialmente
+com milhões de linhas, para cada wave histórica. O mesmo padrão existia no
+relatório, na guarda de exclusão e nas rotas de objetos/manifesto. Não houve
+captura da pilha do processo de produção: esse defeito concreto não é prova da
+causa única dos29,6GiB de RSS relatados pelo operador.
+
+Os seis consumidores (lista por source, lista por projeto, relatório, guarda
+de exclusão, objetos e manifesto) agora usam projeções explícitas somente dos
+campos consumidos. O guard continua negando exclusão com409. Relatório, datas,
+totais, estado SUPERSEDED e arquivos completos permanecem iguais, inclusive
+manifesto salvo vazio. Nenhum snapshot é apagado, truncado ou regravado; não há
+DDL, novo produtor, flag ativada nem mudança nos leitores promovidos.
+
+Validação local:26 casos distintos aprovados,0 skips:14 novos e12 da vizinhança,
+sem somar aos checkpoints anteriores. Os novos casos usam SQLite/PostgreSQL,
+identidade ORM vazia e guardam a projeção SQL antes da leitura. No PG, os seis
+caminhos de leitura/recusa executam em transação READ ONLY. Dados de outra source
+não entram na lista e todos os bytes dos três arquivos salvos são conferidos
+após a leitura. A vizinhança cobre composição privada/promovida sem corpos
+originais, comparação do relatório de recuperação real, reassimilação normal/
+normalizada, totais AWS/OCI e drenagem global no projeto. Artefatos locais:
+`prm-snapshot-projection.xml` e `prm-snapshot-projection-neighbors.xml`.
+`prm-snapshot-projection-red.xml` registra a falha reproduzida antes do patch,
+não uma aprovação. Quatro avisos FastAPI preexistentes, nenhum teste vivo.
+
+Esta alteração NÃO torna limitado o corpo do relatório legado, a desserialização
+integral de objetos históricos, o manifesto síncrono ou os agregados originais
+das listas. Permanecem na auditoria; os caminhos publicados próprios continuam
+sem fallback. Não é benchmark representativo, aceite F4/F5, promoção main ou
+intervenção na VM. Publicação desta refatoração restrita à feature.
 
 ### Convergência com main23 — schema108, fluxo local fechado
 
