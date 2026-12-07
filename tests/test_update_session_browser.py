@@ -18,6 +18,7 @@ def page():
       window.proof={request_id:'REQUEST',expected_revision:'REVISION',revision:'REVISION',state:'VERIFYING',ready:false,safe_to_login:false,progress:90};
       window.fetch=async(input,options={})=>{
         const path=new URL(input,location.href).pathname;calls.push({path,method:options.method||'GET'});
+        sessionStorage.setItem('observed-update-calls',JSON.stringify(calls));
         if(path==='/api/slow')return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>{window.aborted=true;reject(new DOMException('aborted','AbortError'))}));
         if(path==='/api/update-readiness'){
           if(offline)throw new TypeError('Failed to fetch');
@@ -114,13 +115,19 @@ def test_reload_during_install_restores_overlay_before_normal_panel_requests(pag
     assert page.locator('#panel').evaluate('node=>node.inert')
 
 
-def test_failed_update_never_redirects_as_success_even_when_old_platform_is_ready(page):
+@pytest.mark.parametrize('state',['FAILED','REJECTED','ROLLED_BACK'])
+def test_interrupted_update_returns_to_login_automatically_only_after_safe_platform_proof(page,state):
     begin(page)
-    page.evaluate("proof={...proof,state:'ROLLED_BACK',ready:false,safe_to_login:true}")
+    page.evaluate('state=>{proof={...proof,state,ready:false,safe_to_login:false}}',state)
     tick(page);tick(page)
     assert page.url=='http://console.test/'
-    page.get_by_role('button',name='Entrar para revisar a manutenção',exact=True).click()
+    assert page.locator('[data-update-review]').count()==0
+    page.evaluate('proof.safe_to_login=true')
+    tick(page)
+    assert page.url=='http://console.test/'
+    tick(page)
     page.wait_for_url('http://console.test/login')
+    assert not page.evaluate("JSON.parse(sessionStorage.getItem('observed-update-calls')).some(call=>call.path==='/api/admin/maintenance/resume')")
 
 
 def test_rejected_unsubmitted_request_can_release_local_overlay_without_host_mutation(page):
@@ -130,3 +137,50 @@ def test_rejected_unsubmitted_request_can_release_local_overlay_without_host_mut
     assert not page.locator('#panel').evaluate('node=>node.inert')
     assert page.evaluate("sessionStorage.getItem('raijin-update-session')") is None
     assert not page.evaluate("calls.some(call=>call.method==='POST')")
+
+
+@pytest.mark.parametrize('state',['VALIDATING','DRAINING','BACKING_UP','DEPLOYING','RESTARTING','VERIFYING'])
+def test_in_progress_has_no_manual_probe_and_recovery_remains_hidden_with_console_button_css(page,state):
+    # Real index.html uses an author display rule that overrides UA [hidden].
+    page.add_style_tag(content='button{display:inline-flex}')
+    page.evaluate('state=>{proof={...proof,state,progress:35}}',state)
+    begin(page);tick(page)
+    assert page.locator('[data-update-retry]').count()==0
+    assert not page.get_by_role('button',name='Verificar novamente',exact=True).count()
+    assert page.locator('[data-update-review]').count()==0
+    assert page.locator('[data-update-cancel]').is_visible()==(state in ('VALIDATING','DRAINING','BACKING_UP'))
+    assert page.evaluate("calls.filter(call=>call.path==='/api/update-readiness').length")>=2
+    assert page.locator('#panel').evaluate('node=>node.inert')
+
+
+def test_cancel_remains_two_clicks_and_never_releases_the_screen_or_maintenance(page):
+    page.evaluate("proof={...proof,state:'BACKING_UP',progress:35}")
+    begin(page);tick(page)
+    page.get_by_role('button',name='Cancelar atualização e manter manutenção',exact=True).click()
+    assert not page.evaluate("calls.some(call=>call.path==='/api/admin/updates/cancel')")
+    page.get_by_role('button',name='Confirmar cancelamento no próximo ponto seguro',exact=True).click()
+    page.wait_for_function("calls.some(call=>call.path==='/api/admin/updates/cancel'&&call.method==='POST')")
+    assert page.locator('#raijin-update-session').is_visible()
+    assert page.locator('#panel').evaluate('node=>node.inert')
+    assert page.locator('[data-update-review]').count()==0
+    assert not page.evaluate("calls.some(call=>call.path==='/api/admin/maintenance/resume')")
+
+
+@pytest.mark.parametrize('state',['BACKING_UP','SUCCEEDED'])
+def test_inconsistent_safe_to_login_never_skips_terminal_success_readiness(page,state):
+    page.evaluate('state=>{proof={...proof,state,ready:false,safe_to_login:true}}',state)
+    begin(page);tick(page);tick(page)
+    assert page.url=='http://console.test/'
+    assert page.locator('#panel').evaluate('node=>node.inert')
+
+
+def test_two_safe_proofs_must_agree_on_terminal_outcome_and_installed_revision(page):
+    begin(page)
+    page.evaluate("proof={...proof,state:'REJECTED',ready:false,safe_to_login:true}")
+    tick(page)
+    page.evaluate("proof={...proof,state:'ROLLED_BACK',revision:'c'.repeat(40)}")
+    tick(page)
+    assert page.url=='http://console.test/'
+    assert page.locator('#panel').evaluate('node=>node.inert')
+    tick(page)
+    page.wait_for_url('http://console.test/login')

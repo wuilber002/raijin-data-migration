@@ -652,7 +652,10 @@ def test_update_waits_for_auth_api_before_opening_login_after_restart():
     assert "nativeFetch('/api/update-readiness?'" in monitor
     assert "nativeFetch('/api/auth/me'" in monitor
     assert "validProof=auth.ok||auth.status===401" in monitor
-    assert 'if(data.ready&&proofs>=2)' in monitor
+    assert 'if(proofs>=2)' in monitor
+    assert "const terminal=['SUCCEEDED','FAILED','REJECTED','ROLLED_BACK'].includes(data.state)" in monitor
+    assert "?data.ready===true&&data.revision===record.revision:data.ready===false" in monitor
+    assert 'proofIdentity===identity?proofs+1:1' in monitor
     assert 'location.replace(\'/login\')' in monitor
     assert 'health.revision !== updateRestartRevision' not in script
     terminal = script[script.index('if (["SUCCEEDED", "FAILED", "ROLLED_BACK", "REJECTED"].includes(state.state)'):]
