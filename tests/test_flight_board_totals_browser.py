@@ -1,0 +1,79 @@
+"""Actual flight board rendering: newest first and shared outline metric icons."""
+import os
+from pathlib import Path
+
+import pytest
+from test_restore_statistics_browser import browser, render as restore_page, wave
+from test_copy_retry_browser import production_styles
+
+pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in Chromium tests')
+
+
+def board_page(browser):
+    shell=Path('app/static/index.html').read_text()
+    page=browser.new_page(viewport={'width':1513,'height':1000})
+    page.route('**/*',lambda route:route.abort())
+    modal=next(line for line in shell.splitlines() if line.startswith('  <div id="flight-board-modal"'))
+    page.set_content(f'<style>{production_styles(shell)}</style>{modal}')
+    page.evaluate('''()=>{
+      window.$=s=>document.querySelector(s);window.raijinLocale=()=> 'pt-BR';
+      window.fmt=n=>Number(n).toLocaleString('pt-BR');window.bytes=String;window.duration=String;
+      window.escape=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+      window.openModal=id=>$(id).classList.remove('hidden');
+    }''')
+    for name in ('flightBoardDate','flightBoardPhase','flightBoardDuration','flightBoardMoment','flightBoardPhaseTooltip',
+                 'flightBoardBar','flightBoardBars','flightBoardWaveProgressLabel','flightBoardAxis','waveMetricIcon','waveMetricBytes'):
+        line=next(line for line in shell.splitlines() if line.lstrip().startswith('function '+name+'('))
+        page.add_script_tag(content=line)
+    start=shell.index('  function flightBoardTransferSchedule(')
+    page.add_script_tag(content=shell[start:shell.index('  function openFlightBoardLoading(',start)])
+    marker=shell.index('    const priorModal=renderFlightBoardModal;')
+    start=shell.rfind('<script>',0,marker)+len('<script>')
+    page.add_script_tag(content=shell[start:shell.index('</script>',marker)])
+    return page
+
+
+def test_newest_wave_is_on_top_of_both_chart_and_table_with_identical_metric_icons(browser,tmp_path):
+    p=board_page(browser);errors=[];p.on('pageerror',lambda error:errors.append(str(error)))
+    p.evaluate('''()=>{
+      const base={wave_name:'varstation-wave',status:'RESTORING',total_files:500000,total_bytes:5*1024**4,
+        created_at:'2026-12-04T00:00:00Z',phases:[{kind:'RESTORE',start_at:'2026-12-04T00:00:00Z',end_at:'2026-12-05T00:00:00Z',elapsed_seconds:86400}]};
+      window.data={timeline_start_at:'2026-12-01T00:00:00Z',timeline_end_at:'2026-12-08T00:00:00Z',
+        waves:[{...base,wave_id:64},{...base,wave_id:111,created_at:'2026-12-06T00:00:00Z'},
+          {...base,wave_id:109,created_at:'2026-12-05T00:00:00Z'},
+          {...base,wave_id:110,created_at:'2026-12-05T00:00:00Z'},
+          {...base,wave_id:999,created_at:'2026-12-02T00:00:00Z'}],transfer_lane:{phases:[]}};
+      renderFlightBoardModal(data,'Histórico de bordo — execução #49','Introdução');
+    }''')
+    chart=p.locator('.flight-board-restore-row .flight-board-label').all_text_contents()
+    table=p.locator('.flight-board-table tbody tr td:first-child').all_text_contents()
+    assert chart==table==[f'#{n}: varstation-wave' for n in (111,110,109,64,999)]
+    assert p.evaluate('data.waves.map(w=>w.wave_id)')==[64,111,109,110,999],'Never mutate the supplied timeline'
+    assert p.locator('.flight-board-table th').all_text_contents()==['Wave','Status','Totais','Restore','Transferência']
+    assert 'left:42.85714%' in p.locator('.flight-board-restore-row .flight-board-phase').first.get_attribute('style')
+    pair=p.locator('.flight-board-totals').first
+    assert pair.inner_text()=='500.000\n5,00 TB'
+    assert pair.locator('svg').count()==2
+    queue=restore_page(browser)
+    queue.evaluate('w=>renderTransferQueue({waves:[w]})',wave())
+    assert pair.locator('svg').evaluate_all('nodes=>nodes.map(n=>n.outerHTML)')==queue.locator('.restore-operation tbody .queue-metric-icon-column').first.locator('svg').evaluate_all('nodes=>nodes.map(n=>n.outerHTML)')
+    for width in (1513,390):
+        p.set_viewport_size({'width':width,'height':1000})
+        assert pair.locator('svg').evaluate_all('nodes=>Math.abs(nodes[0].getBoundingClientRect().left-nodes[1].getBoundingClientRect().left)')<1
+        wrap=p.locator('.flight-board-table-wrap')
+        box=wrap.bounding_box();assert box['x']+box['width']<=width
+        p.screenshot(path=str(tmp_path/f'flight-board-totals-{width}.png'))
+    assert not errors,errors
+    queue.close();p.close()
+
+
+def test_zero_unknown_and_large_totals_and_legacy_id_order_are_not_confused(browser):
+    p=board_page(browser)
+    p.evaluate('''()=>{
+      const w={wave_name:'empty',status:'PLANNED',phases:[]};
+      renderFlightBoardModal({timeline_start_at:'2026-12-01',timeline_end_at:'2026-12-08',
+        waves:[{...w,wave_id:1,total_files:0,total_bytes:0},{...w,wave_id:2},
+          {...w,wave_id:3,total_files:7654322,total_bytes:2*1024**5}]},'Board','Introduction');
+    }''')
+    assert p.locator('.flight-board-totals').all_inner_texts()==['7.654.322\n2,00 PB','—\n—','0\n0,00 B']
+    p.close()

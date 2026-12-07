@@ -100,7 +100,7 @@ def check_shared_executive_contract_supplies_every_csv_input_exactly_without_inv
                 actual=main.migration_project_executive_summary(project,session=session)
                 current_csv=main.export_migration_project_executive_summary(project,session=session)
                 future_artifact=executive_csv.render(actual)
-            assert actual==expected and b'Bucket Size (GB)' in current_csv.body
+            assert actual==expected and current_csv.status_code==303
             assert future_artifact.rows==3 and future_artifact.generation==actual['read_model']['generation']
             assert future_artifact.version==actual['read_model']['version']
             assert future_artifact.body==executive_csv.render(expected).body
@@ -169,9 +169,10 @@ def check_unknown_inventory_is_not_an_empty_row_or_a_downloadable_zero_csv(execu
     assert row['aws']['bucket_files'] is None and row['aws']['bucket_size_bytes'] is None
     assert row['oci']['bucket_files'] is None and row['oci']['bucket_size_bytes'] is None
     assert row['source_last_transfer_unix_timestamp'] is None
-    with factory() as session,pytest.raises(HTTPException) as failure:
-        main.export_migration_project_executive_summary(project,session=session)
-    assert failure.value.status_code==409
+    with pytest.raises(executive_csv.Unavailable,match='INVENTORY_NOT_COMPLETE'):
+        executive_csv.render(data)
+    with factory() as session:
+        assert main.export_migration_project_executive_summary(project,session=session).status_code==303
 
 
 def test_executive_consumer_acceptance_flow(executive):

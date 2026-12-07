@@ -178,7 +178,7 @@ def test_summary_keeps_six_cards_and_never_displays_unknown_as_zero(unknown, sta
         cards = content.locator(".project-executive-summary-metrics .metric")
         assert cards.count() == 6
         assert len({round(card.bounding_box()["y"]) for card in cards.all()}) == 1
-        assert page.locator("#project-executive-summary-export").is_disabled() == unknown
+        assert not page.locator("#project-executive-summary-export").is_disabled()  # Can queue and explicitly wait for the snapshot.
         assert content.locator("img").count() == 0
         assert "Versão 37" in content.inner_text()
         if unknown:

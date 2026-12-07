@@ -19,6 +19,44 @@ gravação já enviada ao servidor não pode ser desfeita fechando a janela; o
 cancelamento fica bloqueado até a confirmação, exceto a troca de contexto da
 console, que não interrompe a operação no servidor.
 
+## Coluna Dados
+
+Entre **Configuração** e **Estado**, cada linha mostra **Arquivos** e **Tamanho**
+da seleção completa da configuração, não o progresso nem apenas o horizonte
+de waves já criadas. Usa os formatadores da console (por exemplo, `16.008` e
+`35 TB`, incluindo MB/GB/TB/PB) e mantém as duas linhas alinhadas.
+
+Imports incluem toda a lista aceita, inclusive os objetos ainda sem wave.
+Modos finitos novos salvam seus totais no cadastro, junto aos metadados da
+configuração; conclusão e edição dos cinco parâmetros não reduzem esses totais.
+No pipeline normal, a seleção inclui suas próprias waves e todos os objetos
+ainda elegíveis, respeitando prefixo, classe S3 e reservas de outros imports.
+Não apresenta um total parcial como se fosse o total da configuração.
+Adicionar/remover reservas de import invalida os totais de pipelines normais
+ainda abertos, sem mudar parâmetros/revisões ou apagar o histórico fechado.
+
+Configurações sem totais registrados mostram **Calculando seleção total…**.
+O navegador solicita o cálculo separadamente, um por vez, sem bloquear o modal
+e reaproveitando uma solicitação pendente durante refresh. O resultado fica
+salvo no PostgreSQL, sem novo schema, para as próximas leituras. O cálculo não
+cria configuração/wave/tarefa e não acessa AWS/OCI. `VIEWER` também pode solicitar
+essa atualização de cache, com sessão e CSRF válidos; isso não autoriza edição.
+A manutenção bloqueia novos cálculos e acompanha os que já foram admitidos.
+
+O PostgreSQL admite apenas um agregado desse tipo por vez, com lock da source
+sem espera e limite de instrução de 15 s. A listagem não calcula a seleção
+normal inteira: usa o cache e, para dados legados finitos, agrega somente os
+vínculos das configurações da página, com orçamento de 1,5 s. Em falha/timeout,
+mantém o modal utilizável e mostra indisponibilidade, nunca zero fictício.
+Listas históricas movidas em recuperação não recebem um tamanho inventado
+quando não há snapshot original comprovado. Esta validação funcional não é
+prova de desempenho de uma source real de milhões de objetos.
+
+Validação local da coluna: 25 testes de seleção/cache em SQLite/PostgreSQL,
+51 de ciclo de configurações, quatro HTTP/RBAC/CSRF/manutenção e dois Chromium
+(incluindo refresh durante cálculo, formato real e layouts desktop/mobile).
+Sem alteração da VM nem chamadas AWS/OCI reais.
+
 ## Pipelines contínuos
 
 É possível cadastrar vários pipelines (normais e por import de arquivo) para
@@ -103,6 +141,43 @@ As rodadas anteriores não são somadas: a fixture de prontidão fixava o schema
 e foi corrigida para usar a revisão suportada atual; HTTP/Chromium exigiram
 execução local fora do sandbox. Isso não constitui homologação em produção.
 
+## Import com objetos ausentes: download obrigatório e aceite
+
+Nos métodos de import prioritário e pipeline contínuo por arquivo, a prévia
+separa os objetos encontrados dos ausentes no discovery. Para continuar com
+somente os encontrados, o usuário precisa baixar **o CSV completo dos
+ausentes** e marcar a declaração explícita de exclusão. Apenas preparar o
+relatório ou conhecer seu endereço não libera a criação. A API também aplica
+essas regras, independentemente dos controles do navegador.
+
+O CSV contém `s3_uri` e `motivo`, em UTF-8 com BOM. As URIs preservam as chaves
+com escape percentual e não executam fórmulas em planilhas. Ausência no
+discovery não comprova ausência no bucket. Preparar/baixar o CSV e registrar
+o aceite não consulta AWS nem inicia restore ou transferência. A criação
+continua sendo uma ação separada e não ignora objetos indisponíveis ou fora
+da classe selecionada.
+
+O servidor registra a entrega completa da resposta CSV; não pode comprovar
+que o navegador gravou o arquivo no disco. Por isso, a declaração do usuário
+de que baixou o CSV é uma segunda evidência obrigatória. Download, aceite e
+aplicação registram responsável, horários, contagens, hashes do arquivo de
+carga e do CSV e a configuração resultante. O relatório fica preservado no
+PostgreSQL e pode ser baixado novamente nos parâmetros da configuração pelo
+responsável ou por um administrador. Os logs comuns não duplicam a lista de
+chaves.
+
+O aceite é individual, vinculado à source, método, conteúdo, classe e seleção
+atual, com validade de 30 minutos e uso único. Mudança da seleção exige novo
+download/aceite. Cancelar ou trocar o arquivo limpa a tela e revoga o relatório
+abandonado sem apagar a evidência; expiração impede seu uso se a revogação de
+rede falhar. Nenhuma configuração é criada apenas com o download ou aceite.
+
+A migração aditiva **v24** cria somente a tabela de auditoria, sem varrer o
+inventário. O CSV tem limite de 32 MiB; o armazenamento total tem teto de
+512 MiB e rejeita novos relatórios ao atingir o limite, sem apagar evidências
+automaticamente. A retenção deve ser revisada pelo administrador antes de
+atingir esse teto.
+
 ## Edição
 
 O botão **Editar** preenche o formulário com os parâmetros atuais. Somente
@@ -138,8 +213,29 @@ exigem revalidação de cache. Isso evita HTML novo usando código antigo que
 preservava rascunhos ou desativava a animação em movimento reduzido; não é
 necessário limpar manualmente o cache para carregar a correção.
 
+O link **Visualizar parâmetros** abre um modal de consulta, preservando a
+tela de configuração ao fundo. Ele reúne os parâmetros atuais, os originais
+ou o aviso de registro legado, os relatórios disponíveis e a lista de waves.
+O único botão de fechamento fica no canto inferior direito; Escape fecha
+somente esse modal. Trocar a source ou atualizar a lista fecha a consulta,
+descartando respostas atrasadas de outra configuração.
+
 **Ver waves e seus parâmetros** mostra os valores recebidos por cada wave.
+A lista pode ser expandida e recolhida dentro desse modal, e só
+é consultada ao expandir pela primeira vez. Cada wave mostra a data e hora
+de criação no fuso do navegador, em vez do estado operacional. **Mais waves**
+continua carregando as próximas páginas sem perder os itens já exibidos.
 Os demais métodos de criação permitem somente consultar os parâmetros.
+
+No **Histórico de bordo**, as **Janelas de restore por wave** e a tabela de
+waves mostram a mais nova no topo, pela data de criação e ID decrescente em
+caso de empate. A coluna **Totais** mostra arquivos e tamanho real dos objetos
+vinculados à wave, usando os mesmos ícones de contorno e unidades do
+acompanhamento de waves; não representa o tamanho-alvo da configuração.
+Os totais reaproveitam a agregação já existente da timeline. O limite de 500
+waves seleciona as mais recentes, sem mudar a ordem interna de cálculo das
+projeções nem a posição temporal das barras. Em telas estreitas, a tabela
+permite rolagem horizontal sem comprimir os valores.
 
 ## Remoção
 

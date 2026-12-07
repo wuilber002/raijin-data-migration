@@ -1130,14 +1130,16 @@ def test_restore_by_wave_uses_combined_progress_and_status_history_tooltip():
     assert '<th scope="col">Totais</th><th scope="col">Restore</th><th scope="col">Transfer</th><th scope="col">Failure</th><th scope="col">Progresso</th>' in queue_renderer
     assert '<th>Arquivos</th><th>Restore</th>' not in queue_renderer
     assert 'const fixedBytes=' in queue_renderer
-    assert 'minimumFractionDigits:2,maximumFractionDigits:2' in queue_renderer
+    assert 'const fixedBytes=waveMetricBytes' in queue_renderer
+    assert 'minimumFractionDigits:2,maximumFractionDigits:2' in page
     assert "const displayPercent=" in queue_renderer
     assert "value>=99.95?'100%'" in queue_renderer
     assert "stageCell(wave,'restored')" in queue_renderer
     assert "stageCell(wave,'transferred')" in queue_renderer
     assert 'displayPercent(Number(wave.transferred_files||0),Number(wave.total_files||0))' in queue_renderer
     assert "metricIcon('files')" in queue_renderer
-    assert 'fill="none" stroke="currentColor"' in queue_renderer
+    assert 'const metricIcon=waveMetricIcon' in queue_renderer
+    assert 'fill="none" stroke="currentColor"' in page
     assert 'stateTagLabel=label' in queue_renderer
     assert "<br>${escape(words.join(' '))}" in queue_renderer
     assert 'state-history-trigger' in queue_renderer
@@ -2423,7 +2425,7 @@ def test_flight_board_supports_manual_refresh_and_bounded_loading():
 
 def test_flight_board_repeats_the_time_axis_below_the_restore_rows():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
-    assert '${chart}${flightBoardAxis(start,end)}</div><table class="flight-board-table"' in page
+    assert '${chart}${flightBoardAxis(start,end)}</div><div class="flight-board-table-wrap"><table class="flight-board-table"' in page
 
 
 def test_refresh_restores_the_current_view_and_selected_source_without_duplicate_loads():

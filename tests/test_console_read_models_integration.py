@@ -82,7 +82,8 @@ def test_promoted_reader_and_existing_csv_do_not_query_object_inventory(fixture)
     finally:
         event.remove(engine, "before_cursor_execute", capture)
     assert payload["read_model"]["availability"] == "AVAILABLE"
-    assert b"Bucket Size (GB)" in csv.body  # Preserve existing CSV layout in this plan.
+    assert csv.status_code == 303  # CSV automation now owns the manual lifecycle.
+    assert csv.headers['location'] == f'/?executive_csv_project={project_id}'
     assert not any("from objects" in sql or "join objects" in sql or "from transfer_queue_items" in sql for sql in queries)
 
 

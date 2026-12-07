@@ -13,6 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import DBAPIError
 
+from app import wave_configuration_totals as data_totals
+
 TERMINAL = ("COMPLETED", "HISTORICAL")
 UNITS = {"MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
 
@@ -97,7 +99,8 @@ def seal_generation(session, run):
                        source_id=run.source_id)
 
 
-def record(session, source, mode, payload, *, run=None, waves=(), imported=None):
+def record(session, source, mode, payload, *, run=None, waves=(), imported=None,
+           total_objects=None, total_size_bytes=None):
     from app import main as m
     parameters = payload.model_dump() if hasattr(payload, "model_dump") else dict(payload)
     content = parameters.pop("content", None)
@@ -105,6 +108,8 @@ def record(session, source, mode, payload, *, run=None, waves=(), imported=None)
         parameters["import_sha256"] = hashlib.sha256(content.encode("utf-8")).hexdigest()
     if imported is not None:
         parameters["import_objects"] = imported
+    if total_objects is not None and total_size_bytes is not None:
+        parameters[data_totals.KEY] = data_totals.snapshot(total_objects, total_size_bytes)
     unit = parameters.get("size_unit") or best_unit(parameters.get("max_bytes", 0))
     if run is not None:
         parameters.update(run_parameters(run, unit))
@@ -119,6 +124,8 @@ def record(session, source, mode, payload, *, run=None, waves=(), imported=None)
     session.flush()
     for wave in waves:
         wave.creation_configuration_id = config.id
+    if mode == "import-pipeline":
+        data_totals.invalidate_open_normal_selections(session, source.id)
     m.record_event(session, "WAVE_CONFIGURATION_CREATED",
                    f"Configuration #{config.id} ({mode}) registered" +
                    (f" as pipeline run #{run.id}." if run else "."), source_id=source.id)
@@ -138,10 +145,11 @@ def run_parameters(run, unit):
             "max_objects": run.max_objects, "target_transfer_seconds": run.target_transfer_seconds}
 
 
-def describe(session, config, source):
+def describe(session, config, source, *, totals=None):
     from app import main as m
     run = session.get(m.DynamicPipelineRun, config.pipeline_run_id) if config.pipeline_run_id else None
     parameters = json.loads(config.parameters_json)
+    parameters.pop(data_totals.KEY, None)
     initial = dict(parameters)
     if run:
         parameters.update(run_parameters(run, config.size_unit))
@@ -159,12 +167,14 @@ def describe(session, config, source):
     # Also includes the head awaiting its first controller admission. A GET
     # or a completed predecessor is not evidence that processing has begun.
     queued = bool(continuous and run.status not in TERMINAL and not config.activated_at and not wave_count)
+    data = dict(totals if totals is not None else data_totals.for_page(session, [config])[config.id])
     return {"id": config.id, "source_id": config.source_id, "mode": config.mode,
             "pipeline_run_id": config.pipeline_run_id, "revision": config.revision,
             "created_at": config.created_at, "updated_at": config.updated_at,
             "activated_at": config.activated_at, "legacy": config.legacy,
             "parameters": parameters, "initial_parameters": initial,
-            "wave_count": wave_count, "status": "QUEUED" if queued else run.status if run else "GENERATED",
+            "wave_count": wave_count, "data_totals": data,
+            "status": "QUEUED" if queued else run.status if run else "GENERATED",
             "queued_behind_run_id": queued_behind, "can_edit": editable,
             "can_delete": queued and not source.archived_at,
             "generation_completed_at": run.generation_completed_at if run else config.created_at,
@@ -230,6 +240,8 @@ def remove(session, source_id, config_id, revision):
         "parameters": description["parameters"], "import": description["initial_parameters"],
     }, sort_keys=True), source_id=source_id)
     session.execute(delete(m.ImportPipelineItem).where(m.ImportPipelineItem.pipeline_run_id == run.id))
+    if config.mode == "import-pipeline":
+        data_totals.invalidate_open_normal_selections(session, source_id)
     session.delete(config)
     session.flush()
     session.delete(run)

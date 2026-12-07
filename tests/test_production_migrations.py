@@ -1561,6 +1561,26 @@ def test_v50_adds_only_physical_capture_metadata_and_orphan_cursors_without_acti
             r'create trigger if not exists console_batch_validation_(?:counts|reasons|history|archive)_(?:insert|update|delete)\b', sql)
             and not _report_validation_ddl_allowed(sql))]
     assert not violations, violations
+def test_v118_missing_csv_audit_is_additive_without_inventory_scan():
+    engine=create_engine('sqlite+pysqlite:///:memory:')
+    migrate(engine,Base.metadata)
+    with engine.begin() as connection:
+        before=connection.execute(text('SELECT version, checksum FROM raijin_schema_revisions WHERE version<118 ORDER BY version')).all()
+        connection.execute(text('DROP TABLE import_missing_reports'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=118'))
+    statements=[]
+    def observe(conn,cursor,statement,parameters,context,executemany):
+        statements.append(statement.lower())
+    event.listen(engine,'before_cursor_execute',observe)
+    try:
+        assert migrate(engine,Base.metadata)==PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine,Base.metadata)==PRODUCTION_SCHEMA_VERSION
+    finally:
+        event.remove(engine,'before_cursor_execute',observe)
+    assert not any('from objects' in sql or 'from object_records' in sql for sql in statements)
+    with engine.connect() as connection:
+        assert connection.execute(text('SELECT count(*) FROM import_missing_reports')).scalar()==0
+        assert connection.execute(text('SELECT version, checksum FROM raijin_schema_revisions WHERE version<118 ORDER BY version')).all()==before
 
 
 def test_v17_adds_nullable_inventory_caches_without_scanning_existing_objects():

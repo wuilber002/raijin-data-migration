@@ -37,6 +37,9 @@ def render(browser, width=1440):
       window.showQueuedRestore=id=>window.openedWave=id;
     ''')
     # The authoritative renderer and its state-help/planned-table decorator.
+    for name in ('waveMetricIcon','waveMetricBytes'):
+        start=shell.index('  function '+name+'(')
+        page.add_script_tag(content=shell[start:shell.index('\n',start)])
     for marker in ('  // Day-to-day operations are two independent flows.',
                    '    const renderQueueBase=renderTransferQueue;'):
         start = shell.index(marker)

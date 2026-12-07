@@ -33,12 +33,16 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
           window.closeModal=id=>document.querySelector(id).classList.add('hidden');
           const parameters={max_bytes:5*1024**4,size_unit:'TB',restore_days:7,restore_tier:'BULK',transfer_strategy:'AS_OBJECTS_AVAILABLE',storage_class:'',prefix:''};
           window.items=[
-            {id:1,source_id:34,mode:'import-pipeline',pipeline_run_id:49,revision:1,created_at:'2026-12-05T10:00:00Z',parameters:{...parameters},initial_parameters:{...parameters,import_objects:16008},status:'IN_PROGRESS',wave_count:3,can_edit:true,can_delete:false},
-            {id:2,source_id:34,mode:'import-pipeline',pipeline_run_id:50,revision:1,parameters:{...parameters},initial_parameters:{...parameters,import_objects:1288},status:'QUEUED',wave_count:0,queued_behind_run_id:49,can_edit:true,can_delete:true},
-            {id:3,source_id:34,mode:'manual',revision:1,parameters:{...parameters,name:'<img src=x onerror=alert(1)>'},initial_parameters:{},status:'GENERATED',wave_count:1,can_edit:false,can_delete:false}
+            {id:1,source_id:34,mode:'import-pipeline',pipeline_run_id:49,revision:1,created_at:'2026-12-05T10:00:00Z',parameters:{...parameters},initial_parameters:{...parameters,import_objects:16008},data_totals:{objects:16008,size_bytes:35*1024**4},status:'IN_PROGRESS',wave_count:3,can_edit:true,can_delete:false},
+            {id:2,source_id:34,mode:'import-pipeline',pipeline_run_id:50,revision:1,parameters:{...parameters},initial_parameters:{...parameters,import_objects:1288},data_totals:{objects:1288,size_bytes:0},status:'QUEUED',wave_count:0,queued_behind_run_id:49,can_edit:true,can_delete:true},
+            {id:3,source_id:34,mode:'manual',revision:1,parameters:{...parameters,name:'<img src=x onerror=alert(1)>'},initial_parameters:{},data_totals:{objects:1,size_bytes:12},status:'GENERATED',wave_count:1,can_edit:false,can_delete:false},
+            {id:4,source_id:34,mode:'dynamic',pipeline_run_id:51,revision:1,parameters:{...parameters},initial_parameters:{},status:'QUEUED',wave_count:0,can_edit:false,can_delete:false}
           ];
           window.api=async(path,options={})=>{
             window.calls.push({path,options});
+            if(options.method==='POST'&&path.endsWith('/4/data-totals'))return new Promise(resolve=>{
+              window.completeTotals=()=>{const data={objects:7654322,size_bytes:Math.round(1.27*1024**5),scope:'selection'};items.find(item=>item.id===4).data_totals=data;resolve(data);};
+            });
             if(options.method==='PUT'){
               const body=JSON.parse(options.body),item=items.find(item=>path.endsWith('/'+item.id));
               item.parameters={...item.parameters,...body};item.revision++;return item;
@@ -48,6 +52,10 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
             return {source_id:34,items:window.items,next_before_id:null};
           };
         }''')
+        # Use the real application formatters, including grouping and PB units.
+        for name in ('fmt','bytes'):
+            formatter=next(line for line in shell.splitlines() if line.startswith(f'const {name} ='))
+            page.add_script_tag(content=formatter.replace(f'const {name} =',f'window.{name} =',1))
         for name in ('syncSourceDependentControls','showWaveCreationMethod'):
             offset=shell.index(f'function {name}(')
             page.add_script_tag(content=shell[offset:shell.index('\n',offset)])
@@ -56,6 +64,19 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
         assert page.locator('#wave-configurations-modal #wave-creation-card').count()==1
         assert not page.locator('#wave-creation-card').is_visible()
         page.get_by_role('button',name='Configurar onda',exact=True).click()
+        page.locator('[data-config-data="1"]').wait_for()
+        assert page.locator('#wave-configurations-list th').all_text_contents()==['Configuração','Dados','Estado','Parâmetros','Ações']
+        assert page.locator('[data-config-data="1"]').inner_text()=='Arquivos: 16.008\nTamanho: 35 TB'
+        assert 'Tamanho: 0 B' in page.locator('[data-config-data="2"]').inner_text()
+        assert page.locator('[data-config-data="1"] div').evaluate_all('(nodes)=>nodes[0].getBoundingClientRect().left===nodes[1].getBoundingClientRect().left')
+        page.wait_for_function("typeof window.completeTotals==='function'")
+        assert 'Calculando seleção total' in page.locator('[data-config-data="4"]').inner_text()
+        page.evaluate('()=>loadWaveConfigurations()')
+        assert page.evaluate("calls.filter(call=>call.options.method==='POST'&&call.path.endsWith('/4/data-totals')).length")==1
+        page.evaluate('completeTotals()')
+        page.wait_for_function("document.querySelector('[data-config-data=\"4\"]').textContent.includes('7.654.322')")
+        assert 'Tamanho: 1,27 PB' in page.locator('[data-config-data="4"]').inner_text()
+        assert 'Parcial' not in page.locator('[data-config-data="4"]').inner_text()
         assert not page.locator('#wave-creation-card').is_visible()
         assert page.locator('[data-config-edit]').count()==2
         assert page.locator('[data-config-delete]').count()==1

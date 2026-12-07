@@ -5,7 +5,7 @@ import math
 import os
 from threading import Event, Thread
 
-from app import console_read_models
+from app import console_read_models, executive_exports
 
 
 @dataclass(frozen=True)
@@ -40,10 +40,17 @@ def start(engine, *, budget=None):
 
     def loop():
         delay = 1.0
+        executive_turn = False
         while not stop.is_set():
             try:
-                result = console_read_models.consume_if_enabled(
-                    engine, batch_size=budget.batch_size, budget_seconds=budget.budget_seconds)
+                # Alternate paid consumer opportunities with producer turns.
+                # One CSV cannot start another consolidator or starve the Root.
+                if executive_turn and executive_exports.advance(engine):
+                    result = {'processed':1}
+                else:
+                    result = console_read_models.consume_if_enabled(
+                        engine, batch_size=budget.batch_size, budget_seconds=budget.budget_seconds)
+                executive_turn = not executive_turn
                 delay = _poll_delay(result,budget)
             except Exception as error:
                 # SQL/URL/credentials must not appear in controller logs.

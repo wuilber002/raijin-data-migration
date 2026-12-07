@@ -345,9 +345,13 @@ from app import aws_auth_blocker
 from app import wave_configurations
 from app import import_discovery
 from app import discovery_statistics
+from app import import_missing_reports
+from app import executive_exports
 aws_auth_blocker.register_tables(Base.metadata)
 import_discovery.register_tables(Base.metadata)
 discovery_statistics.register_tables(Base.metadata)
+import_missing_reports.register_tables(Base.metadata)
+executive_exports.register_tables(Base.metadata)
 
 
 class ObjectState(StrEnum):
@@ -2279,6 +2283,8 @@ class PrioritizedWaveImport(BaseModel):
     size_unit: str | None = Field(default=None, pattern=r"^(MB|GB|TB)$")
     content: str = Field(min_length=1, max_length=8 * 1024 * 1024)
     discovery_draft_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    missing_report_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    accept_missing: bool = Field(default=False, strict=True)
     max_bytes: int = Field(gt=0, le=10 * 1024**4)
     restore_days: int = Field(ge=1, le=30)
     restore_tier: str = Field(pattern="^(BULK|STANDARD)$")
@@ -2643,6 +2649,11 @@ def auth_route_requirement(path: str, method: str) -> ConsoleRole | str | None:
         return ConsoleRole.VIEWER
     if path == '/api/console-exports' and method in {'GET', 'POST'}:
         return ConsoleRole.VIEWER
+    if (re.fullmatch(r'/api/migration-projects/[0-9]+/executive-exports', path) and method in {'GET', 'POST'}
+            or re.fullmatch(r'/api/executive-exports/[0-9a-f]{32}', path) and method == 'GET'
+            or re.fullmatch(r'/api/executive-exports/[0-9a-f]{32}/cancel', path) and method == 'POST'
+            or re.fullmatch(r'/api/executive-exports/[0-9a-f]{32}/download', path) and method in {'GET', 'HEAD'}):
+        return ConsoleRole.VIEWER
     if path.startswith('/api/console-exports/'):
         if (method == 'GET' and path == '/api/console-exports/capabilities'
                 or method in {'GET', 'DELETE'} and re.fullmatch(r'/api/console-exports/[0-9a-f]{32}', path)
@@ -2650,6 +2661,10 @@ def auth_route_requirement(path: str, method: str) -> ConsoleRole | str | None:
                 or method in {'GET', 'HEAD'} and re.fullmatch(r'/api/console-exports/[0-9a-f]{32}/download', path)):
             return ConsoleRole.VIEWER
         return 'DENY'
+    # Rebuild a non-sensitive display cache only; configuration edits still
+    # require OPERATOR. CSRF and maintenance admission also apply to this POST.
+    if method == "POST" and re.fullmatch(r"/api/sources/\d+/wave-configurations/\d+/data-totals", path):
+        return ConsoleRole.VIEWER
     if method == "POST" and re.fullmatch(r"/api/tasks/\d+/recover", path):
         return ConsoleRole.OPERATOR
     if path.startswith("/api/tasks/") and method != "GET" and path != "/api/tasks/recover":
@@ -9446,8 +9461,12 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
         project = migration_project_or_404(session, project_id)
         source_name = project.name
         filters.append(Source.migration_project_id == project.id)
+    # Select the newest bounded page, while retaining the established internal
+    # calculation order for slot and lane projections. Display order is a UI concern.
+    latest_wave_ids = select(Wave.id).join(Source).where(*filters).order_by(
+        Wave.created_at.desc(), Wave.id.desc()).limit(500)
     rows = list(session.execute(
-        select(Wave, Source).join(Source).where(*filters)
+        select(Wave, Source).join(Source).where(Wave.id.in_(latest_wave_ids))
         .order_by(Wave.planned_transfer_start_at.nulls_last(), Wave.id).limit(500)
     ))
     wave_ids = [wave.id for wave, _source in rows]
@@ -9462,6 +9481,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
     object_times = {
         wave_id: {"restore_requested_at": requested, "first_available_at": first_available,
                   "total_objects": int(total_objects or 0),
+                  "total_bytes": int(total_bytes or 0),
                   "restored_objects": int(restored_objects or 0),
                   "transferred_objects": int(transferred_objects or 0),
                   # max(restored_at) is only the latest object observed so far.
@@ -9485,7 +9505,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
                   "nearest_pending_expiry_at": nearest_pending_expiry}
         for (wave_id, requested, first_available, last_observed_available,
              restored_objects, total_objects, transfer_started, transfer_completed,
-             transferred_objects, nearest_pending_expiry) in session.execute(
+             transferred_objects, nearest_pending_expiry, total_bytes) in session.execute(
             select(ObjectRecord.wave_id, func.min(ObjectRecord.restore_requested_at),
                    func.min(ObjectRecord.restored_at), func.max(ObjectRecord.restored_at),
                    func.count(ObjectRecord.restored_at), func.count(ObjectRecord.id),
@@ -9494,7 +9514,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
                    func.min(case(
                        (ObjectRecord.transferred_at.is_(None), ObjectRecord.restore_expires_at),
                        else_=None,
-                   )))
+                   )), func.coalesce(func.sum(ObjectRecord.size_bytes), 0))
             .where(ObjectRecord.wave_id.in_(wave_ids)).group_by(ObjectRecord.wave_id)
         )
     }
@@ -9947,6 +9967,8 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
                 }
         board_waves.append({
             "wave_id": wave.id, "wave_name": wave.name, "source_name": row_source_name,
+            "created_at": wave.created_at,
+            "total_files": total_objects, "total_bytes": int(times.get("total_bytes") or 0),
             "pipeline_run_id": wave.pipeline_run_id,
             "status": status, "task_state": task.state if task else None,
             "started_at": request_at or transfer_started_at,
@@ -12490,37 +12512,9 @@ def migration_project_executive_summary(project_id: int,
 @app.get("/api/migration-projects/{project_id}/executive-summary.csv")
 def export_migration_project_executive_summary(project_id: int,
                                                session: Session = Depends(get_session)) -> Response:
-    """Export the evidence shown in the executive summary as a portable CSV."""
-    data = migration_project_executive_summary(project_id, session=session)
-    if data.get("inventory_available") is False:
-        raise HTTPException(status_code=409, detail="Inventário ainda indisponível; o CSV não apresentará ausência como zero.")
-    content = io.StringIO(newline="")
-    # UTF-8 BOM makes the CSV open with Portuguese accents correctly in Excel
-    # on Windows while remaining valid UTF-8 for other consumers.
-    content.write("\ufeff")
-    writer = csv.writer(content, lineterminator="\n")
-    # Two header rows mirror the side-by-side AWS / OCI layout used by the
-    # operational spreadsheet, so this can be pasted into Excel unchanged.
-    writer.writerow(["AWS", "", "", "", "", "OCI", "", "", "", ""])
-    writer.writerow([
-        "Region", "Bucket Name", "Bucket Files", "Bucket Tier", "Bucket Size (GB)",
-        "Region", "Bucket Name", "Bucket Files", "Bucket Tier", "Bucket Size (GB)",
-    ])
-
-    def gigabytes(value: int) -> str:
-        return f"{max(0, int(value or 0)) / 1000 ** 3:.6f}".rstrip("0").rstrip(".") or "0"
-
-    for source in data["sources"]:
-        aws, oci = source["aws"], source["oci"]
-        writer.writerow([
-            aws["region"], aws["bucket_name"], aws["bucket_files"], aws["bucket_tier"],
-            gigabytes(aws["bucket_size_bytes"]), oci["region"], oci["bucket_name"],
-            oci["bucket_files"], oci["bucket_tier"], gigabytes(oci["bucket_size_bytes"]),
-        ])
-    filename = f'{safe_filename(data["project_name"])}-resumo-executivo.csv'
-    return Response(content.getvalue(), media_type="text/csv",
-                    headers={"Content-Disposition": f'attachment; filename="{filename}"',
-                             "Cache-Control": "private, no-store"})
+    """Legacy links open manual export tracking; GET never generates a CSV."""
+    migration_project_or_404(session, project_id)
+    return RedirectResponse(f'/?executive_csv_project={project_id}', status_code=303)
 
 
 PROJECT_CLOSURE_TERMINAL_WAVE_STATUSES = {"COMPLETED", "SUPERSEDED"}
@@ -16363,7 +16357,8 @@ def list_wave_configurations(source_id: int, before_id: int | None = Query(defau
     if before_id is not None:
         query = query.where(WaveCreationConfiguration.id < before_id)
     rows = list(session.scalars(query.order_by(WaveCreationConfiguration.id.desc()).limit(limit + 1)))
-    return {"source_id": source_id, "items": [wave_configurations.describe(session, item, source) for item in rows[:limit]],
+    totals = wave_configurations.data_totals.for_page(session, rows[:limit])
+    return {"source_id": source_id, "items": [wave_configurations.describe(session, item, source, totals=totals[item.id]) for item in rows[:limit]],
             "next_before_id": rows[limit - 1].id if len(rows) > limit else None}
 
 
@@ -16372,6 +16367,14 @@ def update_wave_configuration(source_id: int, configuration_id: int,
                               payload: wave_configurations.ConfigurationEdit,
                               session: Session = Depends(get_session)) -> dict:
     result = wave_configurations.edit(session, source_id, configuration_id, payload)
+    session.commit()
+    return result
+
+
+@app.post("/api/sources/{source_id}/wave-configurations/{configuration_id}/data-totals")
+def calculate_wave_configuration_totals(source_id: int, configuration_id: int,
+                                        session: Session = Depends(get_session)) -> dict:
+    result = wave_configurations.data_totals.calculate(session, source_id, configuration_id)
     session.commit()
     return result
 
@@ -16415,7 +16418,8 @@ def create_wave(source_id: int, payload: WaveCreate, session: Session = Depends(
     wave = assign_wave(session, source.id, payload.name, payload.max_bytes, payload.restore_days,
                        payload.restore_tier, objects, oversized,
                        transfer_release_policy=payload.transfer_release_policy)
-    wave_configurations.record(session, source, "manual", payload, waves=[wave])
+    wave_configurations.record(session, source, "manual", payload, waves=[wave],
+                               total_objects=len(objects), total_size_bytes=sum(obj.size_bytes for obj in objects))
     session.commit()
     return {"id": wave.id, "name": wave.name, "objects": len(objects), "bytes": sum(obj.size_bytes for obj in objects),
             "status": wave.status, "oversized": oversized}
@@ -16448,7 +16452,8 @@ def create_automatic_waves(source_id: int, payload: AutomaticWaveCreate, session
         total_bytes += sum(obj.size_bytes for obj in objects)
         oversized_waves += int(oversized)
         sequence += 1
-    wave_configurations.record(session, source, "prefix" if payload.prefix.strip() else "automatic", payload, waves=created)
+    wave_configurations.record(session, source, "prefix" if payload.prefix.strip() else "automatic", payload, waves=created,
+                               total_objects=total_objects, total_size_bytes=total_bytes)
     session.commit()
     return {"waves": len(created), "objects": total_objects, "bytes": total_bytes, "oversized_waves": oversized_waves,
             "names": [wave.name for wave in created]}
@@ -16464,6 +16469,8 @@ def prioritized_wave_import_response(plan: dict) -> dict:
         "oversized_objects": plan["oversized"],
         "duplicates_ignored": plan["duplicates"],
         "missing": len(plan["missing"]),
+        "missing_digest": import_discovery.digest(plan["missing"]),
+        "accepted_digest": import_missing_reports.fingerprint(plan),
         "missing_examples": plan["missing"][:10],
         "unavailable": len(plan["unavailable"]),
         "unavailable_examples": [
@@ -16476,6 +16483,51 @@ def prioritized_wave_import_response(plan: dict) -> dict:
             for item in plan["filtered_out"][:10]
         ],
     }
+
+
+@app.post("/api/sources/{source_id}/waves/{import_mode}/missing-report")
+def prepare_import_missing_report(source_id: int, import_mode: str, payload: PrioritizedWaveImport,
+                                  request: FastAPIRequest, session: Session = Depends(get_session)) -> dict:
+    principal = getattr(request.state, 'console_principal', None) or {}
+    return import_missing_reports.prepare(session, source_id, payload, import_mode,
+        import_discovery.owner(request), principal.get('username') or 'web-auth-disabled')
+
+
+@app.get("/api/sources/{source_id}/waves/missing-reports/{report_id}.csv")
+def download_import_missing_report(source_id: int, report_id: str, request: FastAPIRequest,
+                                   session: Session = Depends(get_session)) -> StreamingResponse:
+    actor = import_discovery.owner(request)
+    principal = getattr(request.state, 'console_principal', None) or {}
+    row = import_missing_reports.get(session, source_id, report_id, actor,
+        audit_admin=principal.get('role') == 'ADMIN')
+    body = session.scalar(select(import_missing_reports.reports.c.csv_body).where(
+        import_missing_reports.reports.c.id == report_id))
+    filename = import_missing_reports.describe(row)['filename']
+    engine = session.get_bind()
+    def chunks():
+        for offset in range(0, len(body), 65536):
+            yield body[offset:offset+65536]
+        # No finally: cancellation/disconnect before EOF cannot acknowledge it.
+        if (row['owner_id'] == actor and not row['delivered_at']
+                and not row['cancelled_at'] and not row['consumed_at']):
+            import_missing_reports.delivered(engine, source_id, report_id, actor)
+    return StreamingResponse(chunks(), media_type='text/csv; charset=utf-8', headers={
+        'Content-Disposition': f'attachment; filename="{filename}"',
+        'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})
+
+
+@app.post("/api/sources/{source_id}/waves/{import_mode}/missing-reports/{report_id}/confirm")
+def confirm_import_missing_report(source_id: int, import_mode: str, report_id: str,
+                                  payload: PrioritizedWaveImport, request: FastAPIRequest,
+                                  session: Session = Depends(get_session)) -> dict:
+    return import_missing_reports.confirm(session, source_id, report_id, payload,
+                                          import_mode, import_discovery.owner(request))
+
+
+@app.delete("/api/sources/{source_id}/waves/missing-reports/{report_id}")
+def cancel_import_missing_report(source_id: int, report_id: str, request: FastAPIRequest,
+                                 session: Session = Depends(get_session)) -> dict:
+    return import_missing_reports.cancel(session, source_id, report_id, import_discovery.owner(request))
 
 
 @app.post("/api/sources/{source_id}/waves/prioritized-import/preview")
@@ -16515,16 +16567,18 @@ def retry_import_discovery(source_id: int,draft_id: str,request: FastAPIRequest,
 
 @app.post("/api/sources/{source_id}/waves/prioritized-import", status_code=201)
 def create_prioritized_import_waves(source_id: int, payload: PrioritizedWaveImport,
-                                    session: Session = Depends(get_session)) -> dict:
+                                    session: Session = Depends(get_session), request: FastAPIRequest = None) -> dict:
     if payload.discovery_draft_id:raise HTTPException(422,'Exact-key discovery drafts are reserved for continuous import pipelines')
     source = active_source_or_409(session, source_id)
     require_ad_hoc_wave_admission(session, source)
     require_non_overlapping_source_scope(session, source)
     plan = prioritized_wave_import_preview(session, source, payload, lock=True)
-    if plan["missing"] or plan["unavailable"] or plan["filtered_out"]:
+    if plan["unavailable"] or plan["filtered_out"]:
         raise HTTPException(status_code=409, detail=(
-            "The import changed since its preview: some objects are absent from the current discovery or are already assigned. Refresh the preview before creating waves."
+            "The import changed since its preview: some objects are unavailable, assigned or outside the selected storage class. Refresh the preview before creating waves."
         ))
+    missing_report = import_missing_reports.authorize(session, source, payload, plan,
+        'prioritized-import', import_discovery.owner(request))
     if not plan["groups"]:
         raise HTTPException(status_code=409, detail="No discovered objects are available for this priority import")
     if len(plan["groups"]) > 10_000:
@@ -16544,7 +16598,9 @@ def create_prioritized_import_waves(source_id: int, payload: PrioritizedWaveImpo
          f"{plan['bytes']} byte(s); {plan['duplicates']} duplicate line(s) ignored"),
         source_id=source.id,
     )
-    wave_configurations.record(session, source, "priority-import", payload, waves=created, imported=len(plan["objects"]))
+    configuration = wave_configurations.record(session, source, "priority-import", payload, waves=created, imported=len(plan["objects"]),
+                               total_objects=len(plan["objects"]), total_size_bytes=plan["bytes"])
+    import_missing_reports.consume(session, missing_report, configuration)
     session.commit()
     return {"waves": len(created), "objects": len(plan["objects"]), "bytes": plan["bytes"],
             "oversized_waves": plan["oversized"], "duplicates_ignored": plan["duplicates"],
@@ -16560,10 +16616,12 @@ def create_import_continuous_pipeline(source_id: int, payload: PrioritizedWaveIm
     require_non_overlapping_source_scope(session, source)
     import_discovery.validate(session,source,payload,actor=import_discovery.owner(request))
     plan = prioritized_wave_import_preview(session, source, payload, lock=True)
-    if plan["missing"] or plan["unavailable"] or plan["filtered_out"]:
+    if plan["unavailable"] or plan["filtered_out"]:
         raise HTTPException(status_code=409, detail=(
-            "The import is not valid for this discovery: every URI must exist and be available before the pipeline can start."
+            "The import contains unavailable, assigned or storage-class-filtered objects. Refresh the preview and adjust the list before creating the pipeline."
         ))
+    missing_report = import_missing_reports.authorize(session, source, payload, plan,
+        'import-pipeline', import_discovery.owner(request))
     if not plan["objects"]:
         raise HTTPException(status_code=409, detail="No discovered objects are available for this import pipeline")
     settings = runtime_settings(session)
@@ -16587,7 +16645,9 @@ def create_import_continuous_pipeline(source_id: int, payload: PrioritizedWaveIm
     # the console now sends the intended strategy explicitly.
     run.transfer_strategy = (payload.transfer_release_policy if "transfer_release_policy" in payload.model_fields_set
                              else "AS_OBJECTS_AVAILABLE")
-    wave_configurations.record(session, source, "import-pipeline", payload, run=run, imported=len(plan["objects"]))
+    configuration = wave_configurations.record(session, source, "import-pipeline", payload, run=run, imported=len(plan["objects"]),
+                               total_objects=len(plan["objects"]), total_size_bytes=plan["bytes"])
+    import_missing_reports.consume(session, missing_report, configuration)
     session.add_all(ImportPipelineItem(
         pipeline_run_id=run.id, object_id=item.id, sequence=sequence
     ) for sequence, item in enumerate(plan["objects"], start=1))
@@ -20177,3 +20237,5 @@ def recover_expired_task(task_id: int, session: Session = Depends(get_session)) 
 # starts an export on import; every request still traverses auth/maintenance.
 from app.console_export_http import router as console_export_router
 app.include_router(console_export_router)
+from app.executive_export_http import router as executive_export_router
+app.include_router(executive_export_router)

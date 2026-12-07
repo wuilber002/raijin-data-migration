@@ -361,10 +361,17 @@ foram descontadas. Contexto Decimal externo hostil não altera saída; atéYB e
 bytes>2^53 preservados. Nenhum teste vivo. Não é entrega manual/Automation
 completa, teste de carga ou disponibilidade na main/VM.
 
-Próxima decisão solicitada: PostgreSQL com limite/retenção versus volume durável
-para os pequenos artefatos executivos. Não afeta o storage dos CSVs detalhados.
-Depois, conectar geração manual → artefato persistido → download/estado, antes
-de agenda/PAR. Sem publicação remota, configuração de PAR ou chamadas cloud.
+**Decisão recebida do operador em07/12:** PostgreSQL para os pequenos artefatos
+executivos, com limite de tamanho e retenção, sem novo volume na VM. A resposta
+explícita foi “PostgreSQL para os CSVs executivos (recomendado)”. Essa decisão
+não altera o armazenamento separado dos CSVs detalhados de milhões de linhas.
+Não permanece bloqueada por escolha de banco versus volume.
+
+Próxima implementação: geração manual → artefato persistido → download/estado,
+antes de agenda/PAR, sem outro consolidador nem consulta de inventário no
+download. Antes de nova DDL, conciliar os patches já publicados da main e seu
+recibo24 com a linhagem privada117, preservando os históricos conhecidos.
+Nenhuma configuração de PAR, execução cloud ou intervenção na VM autorizada.
 
 ### F2 — scheduler e publicação
 

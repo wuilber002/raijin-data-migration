@@ -1,0 +1,122 @@
+/* Missing exclusions require CSV response completion plus explicit audit consent. */
+(() => {
+  'use strict';
+  const modes=['import-pipeline','prioritized-import'], states=new Map();
+  const uiMode=mode=>mode==='prioritized-import'?'priority-import':mode;
+  const target=mode=>document.getElementById(mode==='import-pipeline'?'import-pipeline-wave-preview':'priority-import-wave-preview');
+  const payloadFor=mode=>mode==='import-pipeline'?importPipelinePayload():prioritizedWaveImportPayload();
+  const activeMode=()=>document.getElementById('wave-creation-method')?.value==='priority-import'?'prioritized-import':document.getElementById('wave-creation-method')?.value;
+  const contentFor=mode=>mode==='import-pipeline'?importPipelineContent:prioritizedWaveImportContent;
+  const current=s=>states.get(s.mode)===s&&String(selectedSource)===s.source&&contentFor(s.mode)===s.content&&storageClassValue()===s.storageClass;
+  const path=s=>`/api/sources/${s.source}/waves/${s.mode}`;
+  const originalApi=api;
+  async function release(s){
+    s.controller?.abort();
+    if(!s.report||s.saved)return;
+    try{await api(`/api/sources/${s.source}/waves/missing-reports/${s.report.report_id}`,{method:'DELETE',keepalive:true});}catch(_error){/* Server expiry still prevents reuse after 30 min. */}
+  }
+  function discard(mode){
+    const s=states.get(mode);states.delete(mode);
+    if(s){s.host.remove();void release(s);}
+  }
+  function reset(){for(const mode of modes)discard(mode);}
+  function stateFor(mode,payload){
+    let s=states.get(mode);
+    if(s&&(s.source!==String(selectedSource)||s.content!==payload.content||s.storageClass!==payload.storage_class)){
+      discard(mode);s=null;
+    }
+    if(!s){
+      const host=document.createElement('div');host.id=`missing-import-${uiMode(mode)}`;host.className='missing-import-consent';
+      host.setAttribute('aria-live','polite');target(mode).after(host);
+      s={mode,host,source:String(selectedSource),content:payload.content,storageClass:payload.storage_class,sequence:0};states.set(mode,s);
+    }
+    return s;
+  }
+  function sync(){
+    const busy=document.getElementById('wave-configurations-cancel')?.disabled;
+    for(const s of states.values()){
+      const box=s.host.querySelector('input');if(box)box.disabled=Boolean(busy||s.busy||!s.downloaded);
+      const button=s.host.querySelector('button');if(button)button.disabled=Boolean(busy||s.busy);
+    }
+  }
+  function changed(s){
+    if(!current(s))return;
+    if(!s.preview?.missing){s.host.replaceChildren();syncSourceDependentControls();return;}
+    s.host.innerHTML=`<p class="warning"><b>${fmt(s.preview.missing)} arquivo(s) serão excluídos desta configuração.</b> Somente ${fmt(s.preview.objects)} encontrado(s), totalizando ${bytes(s.preview.bytes)}, serão incluídos. Isso não comprova ausência no bucket S3.</p>
+      <button type="button" class="secondary" data-missing-download>${s.busy?'<span class="wave-configuration-save-spinner" aria-hidden="true"></span> Aguarde…':`Baixar CSV obrigatório dos ${fmt(s.preview.missing)} ausentes`}</button>
+      <label class="missing-import-accept"><input type="checkbox" data-missing-accept ${s.confirmed?'checked':''}><span>Declaro que baixei o CSV e autorizo excluir os ${fmt(s.preview.missing)} arquivos ausentes, criando a configuração somente com os ${fmt(s.preview.objects)} encontrados. Este aceite será registrado para auditoria.</span></label>
+      <p role="status">${escape(s.message||(s.confirmed?'Download e aceite registrados. Você pode salvar a configuração.':s.downloaded?'CSV recebido. Confirme a exclusão acima para continuar.':'É obrigatório baixar o CSV e confirmar a exclusão antes de salvar.'))}</p>`;
+    syncSourceDependentControls();sync();
+  }
+  api=async function(url,options={}){
+    const isPreview=/^\/api\/sources\/\d+\/waves\/prioritized-import\/preview$/.test(url)&&options.method==='POST';
+    const mode=activeMode();
+    let s,sequence;
+    if(isPreview&&modes.includes(mode)){
+      s=stateFor(mode,JSON.parse(options.body));sequence=++s.sequence;
+    }
+    const data=await originalApi(url,options);
+    if(s&&current(s)&&sequence===s.sequence){
+      if(s.preview&&(s.preview.missing_digest!==data.missing_digest||s.preview.accepted_digest!==data.accepted_digest)){
+        const old={...s};s.report=null;s.confirmed=false;s.downloaded=false;void release(old);
+      }
+      s.preview=data;changed(s);
+    }
+    return data;
+  };
+  async function download(s){
+    if(!current(s)||s.busy)return;
+    s.busy=true;s.confirmed=false;s.downloaded=false;s.message='Preparando o relatório completo de ausentes…';changed(s);
+    try{
+      const report=await api(`${path(s)}/missing-report`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payloadFor(s.mode))});
+      if(!current(s)){void release({...s,report});return;}
+      s.report=report;s.message='Recebendo o CSV completo…';changed(s);
+      s.controller=new AbortController();
+      const response=await fetch(report.download_url,{credentials:'same-origin',cache:'no-store',signal:s.controller.signal});
+      if(!response.ok)throw new Error((await response.json().catch(()=>({}))).detail||'Não foi possível receber o CSV.');
+      const blob=await response.blob();
+      if(!current(s))return;
+      const objectUrl=URL.createObjectURL(blob),link=document.createElement('a');
+      link.href=objectUrl;link.download=report.filename;document.body.append(link);link.click();link.remove();
+      setTimeout(()=>URL.revokeObjectURL(objectUrl),60000);
+      s.downloaded=true;s.message='CSV recebido e download solicitado ao navegador. Confirme abaixo após salvar o arquivo.';
+    }catch(error){if(current(s))s.message=`Download não confirmado: ${error.message}`;}
+    finally{if(current(s)){s.busy=false;changed(s);}}
+  }
+  async function accept(s,checked){
+    if(!current(s)||s.busy||!s.downloaded||!s.report)return;
+    s.confirmed=false;s.busy=true;s.message=checked?'Registrando seu aceite para auditoria…':'Retirando o aceite…';changed(s);
+    try{
+      const result=await api(`${path(s)}/missing-reports/${s.report.report_id}/confirm`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...payloadFor(s.mode),accept_missing:checked,missing_report_id:s.report.report_id})});
+      if(!current(s))return;
+      s.confirmed=Boolean(result.confirmed);s.message=s.confirmed?'Download e aceite registrados. Você pode salvar a configuração.':'Aceite retirado. A criação permanece bloqueada.';
+    }catch(error){if(current(s))s.message=`Aceite não confirmado: ${error.message}`;}
+    finally{if(current(s)){s.busy=false;changed(s);}}
+  }
+  document.addEventListener('click',event=>{
+    const button=event.target.closest('[data-missing-download]');if(!button)return;
+    const s=[...states.values()].find(item=>item.host.contains(button));if(s)void download(s);
+  });
+  document.addEventListener('change',event=>{
+    if(!event.target.matches('[data-missing-accept]'))return;
+    const s=[...states.values()].find(item=>item.host.contains(event.target));if(s)void accept(s,event.target.checked);
+  });
+  for(const event of ['raijin:wave-draft-reset','raijin:source-changed'])document.addEventListener(event,reset);
+  for(const id of ['import-pipeline-file','priority-import-file'])document.getElementById(id)?.addEventListener('change',reset,true);
+  document.getElementById('wave-creation-method')?.addEventListener('change',()=>{
+    for(const mode of modes)if(mode!==activeMode())discard(mode);
+  });
+  window.raijinMissingImports=Object.freeze({
+    sync,
+    blocked(){const s=states.get(activeMode());return Boolean(s?.preview?.missing&&(!current(s)||!s.downloaded||!s.confirmed||s.busy));},
+    authorize(pipeline,preview,payload){
+      const mode=pipeline?'import-pipeline':'prioritized-import',s=states.get(mode);
+      if(!preview.missing){delete payload.missing_report_id;payload.accept_missing=false;return true;}
+      if(!s||!current(s)||!s.downloaded||!s.confirmed||!s.report||s.busy){
+        say('Baixe o CSV obrigatório dos ausentes e confirme explicitamente a exclusão antes de salvar.',true);return false;
+      }
+      payload.missing_report_id=s.report.report_id;payload.accept_missing=true;return true;
+    },
+    saved(mode){const s=states.get(mode);if(s)s.saved=true;},
+  });
+})();

@@ -1393,8 +1393,8 @@ def test_project_executive_summary_includes_confirmed_preexisting_oci_objects(pr
         assert report["total_oci_files"] == row["oci"]["bucket_files"] == expected_files
         assert report["total_copied_percentage"] == row["percentage"]["size"] == expected_percentage
         response = main.export_migration_project_executive_summary(project.id, session=session)
-        exported = list(csv.reader(StringIO(response.body.decode("utf-8-sig"))))
-        assert exported[2][7] == str(expected_files)
+        assert response.status_code == 303
+        assert response.headers['location'] == f'/?executive_csv_project={project.id}'
 
 
 def test_project_executive_summary_copied_percentage_is_weighted_by_bytes():
@@ -1428,7 +1428,7 @@ def test_project_executive_summary_copied_percentage_is_weighted_by_bytes():
         assert [row["percentage"]["size"] for row in report["sources"]] == [0.0, 100.0]
 
 
-def test_project_executive_summary_exports_the_same_source_evidence_as_csv():
+def test_project_executive_summary_legacy_csv_opens_the_manual_workflow():
     import csv
     from io import StringIO
     import app.main as main
@@ -1447,20 +1447,8 @@ def test_project_executive_summary_exports_the_same_source_evidence_as_csv():
         session.commit()
 
         response = main.export_migration_project_executive_summary(project.id, session=session)
-        rows = list(csv.reader(StringIO(response.body.decode("utf-8-sig"))))
-
-        assert response.media_type == "text/csv"
-        assert response.charset == "utf-8"
-        assert response.headers["content-disposition"].endswith('"Executive-export-resumo-executivo.csv"')
-        assert rows[0] == ["AWS", "", "", "", "", "OCI", "", "", "", ""]
-        assert rows[1] == [
-            "Region", "Bucket Name", "Bucket Files", "Bucket Tier", "Bucket Size (GB)",
-            "Region", "Bucket Name", "Bucket Files", "Bucket Tier", "Bucket Size (GB)",
-        ]
-        assert rows[2] == [
-            "us-east-1", "aws-bucket", "1", "STANDARD", "0",
-            "—", "oci-bucket", "1", "STANDARD", "0",
-        ]
+        assert response.status_code == 303
+        assert response.headers['location'] == f'/?executive_csv_project={project.id}'
 
 
 def test_verify_wave_execution_renews_its_task_lease():

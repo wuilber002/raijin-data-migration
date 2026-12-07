@@ -175,8 +175,8 @@ ambígua exige decisão operacional específica, fora do botão de atualização
 
 ### Recuperação assistida de exportação de inventário interrompida
 
-O comando abaixo existe na implementação local; só usá-lo após instalar uma
-revisão que o contenha. Ele não é executado pelo status, pelo atualizador nem
+Só usar o comando abaixo após instalar uma revisão que o contenha.
+Ele não é executado pelo status, pelo atualizador nem
 automaticamente na inicialização. Não há expiração por tempo de inatividade.
 
 Um incidente confirmou esta sequência: uma exportação HTTP de inventário ficou
@@ -231,7 +231,8 @@ instala limites de memória/CPU; não repetir uma varredura grande por causa del
 Validação local desta recuperação: 58 testes passaram em SQLite/PostgreSQL,
 incluindo prévia e confirmação pelo CLI, preservação de políticas/backlog,
 rollback após falha, recusa de dono vivo e mudança concorrente para `UPDATING`.
-Outros cinco testes existentes da barreira PostgreSQL passaram. Isso não
+Outros cinco testes existentes da barreira PostgreSQL passaram na feature;
+quatro foram confirmados separadamente na base `main`. Isso não
 substitui homologação do procedimento na VM nem é aceite das proteções de OOM.
 
 ## Rollback e limites

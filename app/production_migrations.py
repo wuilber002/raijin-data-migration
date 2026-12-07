@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 117
+PRODUCTION_SCHEMA_VERSION = 119
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -128,6 +128,8 @@ MIGRATION_DESCRIPTIONS = {
     115: "Install inactive exact frozen source lane calibration without runtime project fallback or reader activation",
     116: "Install sparse applied capacity inputs and independent runtime metadata capture without resetting inventory or panel progress",
     117: "Install inactive same-point source idle companion reusing frozen journals without inventory replay or reader activation",
+    118: "Converge canonical main24 missing import consent with known private projection history without rewriting receipts or enabling readers",
+    119: "Persist bounded manual executive CSV jobs and PostgreSQL artifacts without scheduling, cloud calls or reader activation",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -136,6 +138,7 @@ MIGRATION_DESCRIPTIONS = {
 # only these known lineages are accepted, without rewriting either receipt.
 LEGACY_FEATURE_22_DESCRIPTION = "Add opt-in incremental console projections, coalesced transactional outbox and resumable bootstrap"
 MAIN_23_DESCRIPTION = "Add exact-key import discovery drafts, per-key checkpoints and expiring inventory holds"
+MAIN_24_DESCRIPTION = "Persist missing import CSV reports, delivery evidence and explicit single-use exclusion consent"
 
 
 class ProductionMigrationError(RuntimeError):
@@ -164,6 +167,8 @@ def _history_description(version, description):
         return description
     if version == 23 and description == MAIN_23_DESCRIPTION:
         return description
+    if version == 24 and description == MAIN_24_DESCRIPTION:
+        return description
     return expected
 
 
@@ -188,6 +193,8 @@ def validate_existing_revision_history(connection) -> None:
         lineage[version]=description
     if lineage.get(23)==MAIN_23_DESCRIPTION and lineage.get(22)!=MIGRATION_DESCRIPTIONS[22]:
         raise ProductionMigrationError('Canonical main23 requires its canonical main22 receipt; mixed history was not adopted')
+    if lineage.get(24)==MAIN_24_DESCRIPTION and lineage.get(23)!=MAIN_23_DESCRIPTION:
+        raise ProductionMigrationError('Canonical main24 requires its canonical main23 receipt; mixed history was not adopted')
 
 
 def ensure_revision_checksums(connection) -> None:
@@ -287,6 +294,17 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             import_discovery.preflight_schema(connection,mandatory=main23_receipt or revision>=108)
         except ValueError:
             raise ProductionMigrationError('Exact-key import discovery schema is absent or incompatible; no repair was attempted') from None
+        from app import import_missing_reports
+        from app import executive_exports
+        try:
+            executive_exports.preflight(connection, mandatory=revision>=119)
+        except ValueError:
+            raise ProductionMigrationError('Executive export schema is absent or incompatible; no repair was attempted') from None
+        main24_receipt=connection.scalar(text(f'SELECT description FROM {REVISION_TABLE} WHERE version=24'))==MAIN_24_DESCRIPTION
+        try:
+            import_missing_reports.preflight_schema(connection,mandatory=main24_receipt or revision>=118)
+        except ValueError:
+            raise ProductionMigrationError('Missing import report schema is absent or incompatible; no repair was attempted') from None
         from app import console_export_pg_attempts
         from app.console_export_jobs import Unavailable as ExportUnavailable
         try:
@@ -656,7 +674,7 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (22, :description, :checksum)"
             ), {"description": MIGRATION_DESCRIPTIONS[22], "checksum": migration_checksum(22, MIGRATION_DESCRIPTIONS[22])})
             revision = 22
-        if revision < 24:
+        if revision < 24 or revision == 24 and main24_receipt:
             # Canonical main23 already owns receipt23 for exact-key imports,
             # NOT the projection foundation. Install that missing foundation
             # before step24 without skipping it or relabelling its receipt.
@@ -665,6 +683,9 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             install_console_read_models(connection)
             from app.console_inventory_generations import metadata as inventory_metadata
             inventory_metadata.create_all(connection)
+            if revision == 24 and main24_receipt:
+                from app.console_read_models import PANEL_CAPTURE_TABLES
+                install_console_read_models(connection, entities=PANEL_CAPTURE_TABLES)
         if revision < 23:
             connection.execute(text(
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (23, :description, :checksum)"
@@ -1633,6 +1654,19 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (117, :description, :checksum)"
             ), {'description':MIGRATION_DESCRIPTIONS[117],'checksum':migration_checksum(117,MIGRATION_DESCRIPTIONS[117])})
             revision = 117
+        if revision < 118:
+            import_missing_reports.install_schema(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (118, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[118], 'checksum': migration_checksum(118,MIGRATION_DESCRIPTIONS[118])})
+            revision = 118
+        if revision < 119:
+            from app import executive_exports
+            executive_exports.install(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (119, :description, :checksum)"
+            ), {'description':MIGRATION_DESCRIPTIONS[119], 'checksum':migration_checksum(119,MIGRATION_DESCRIPTIONS[119])})
+            revision = 119
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

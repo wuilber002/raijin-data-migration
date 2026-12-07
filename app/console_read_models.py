@@ -1977,11 +1977,15 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 "published": len(touched), "version": version}
 
 
-def read_snapshot(connection, scope, identity, *, allow_building=False):
+def read_snapshot(connection, scope, identity, *, allow_building=False, max_bytes=None):
     """Read only. Missing/stale projections never enqueue or call a fallback."""
     current = state(connection)
     bounded_pipeline=scope in {pipeline_statistics.SCOPE,pipeline_history.SCOPE,'ui/pipeline-history',flight_board_inputs.SCOPE}
     maximum=(flight_board_inputs.MAX_POINT if scope==flight_board_inputs.SCOPE else pipeline_history.MAX_POINT) if bounded_pipeline else None
+    if max_bytes is not None:
+        if type(max_bytes) is not int or not 1 <= max_bytes <= 16*1024**2:
+            raise ProjectionUnavailable('EXECUTIVE_SNAPSHOT_BUDGET_INVALID')
+        maximum = min(maximum, max_bytes) if maximum else max_bytes
     if scope=='ui/observability':
         from app import console_observability_details
         maximum=console_observability_details.MAX_PARENT
@@ -1996,6 +2000,8 @@ def read_snapshot(connection, scope, identity, *, allow_building=False):
                 "contract_version": CONTRACT_VERSION, "generation": current["generation"],
                 "reason_codes": ["SNAPSHOT_MISSING" if not row else "BASELINE_NOT_COMPLETE"]}
     incompatible = []
+    if max_bytes is not None and (len(row['payload_json']) > max_bytes or len(row['payload_json'].encode('utf-8')) > max_bytes):
+        incompatible.append('OVERSIZED_EXECUTIVE_POINT')
     if bounded_pipeline and len(row['payload_json'])>maximum:
         incompatible.append('OVERSIZED_FLIGHT_BOARD_POINT' if scope==flight_board_inputs.SCOPE else 'OVERSIZED_PIPELINE_POINT')
     if scope=='ui/observability' and (len(row['payload_json'])>maximum or len(row['payload_json'].encode('utf-8'))>maximum):
@@ -2206,11 +2212,11 @@ def route_enabled(connection, route, identity, *, fallback_global=False):
     return bool(connection.execute(query.order_by(routes.c.scope_id.desc()).limit(1)).scalar_one_or_none())
 
 
-def published_payload(connection, scope, identity):
+def published_payload(connection, scope, identity, *, max_bytes=None):
     family = scope[3:] if scope.startswith("ui/") else scope
     if not scopes.covers_reader(connection, family, identity):
         raise ProjectionUnavailable("Escopo fora da cobertura do piloto; leitura não promovida nem recalculada.")
-    snapshot = read_snapshot(connection, scope, identity)
+    snapshot = read_snapshot(connection, scope, identity, max_bytes=max_bytes)
     if snapshot["payload"] is None:
         if snapshot["availability"] == "ERROR":
             raise ProjectionUnavailable("Resumo persistido incompatível ou inválido; necessária revisão administrativa.")

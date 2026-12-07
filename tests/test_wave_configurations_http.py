@@ -43,6 +43,29 @@ def test_readonly_get_operator_edit_csrf_and_maintenance(configurations,http_run
     assert viewer.get(path).status_code==200
 
 
+def test_viewer_can_calculate_display_totals_but_not_bypass_csrf_or_maintenance(configurations,http_runtime):
+    ids=configurations
+    path=f"/api/sources/{ids['source']}/wave-configurations/{ids['queued']}/data-totals"
+    assert TestClient(m.app).post(path).status_code==401
+    viewer=client_for('VIEWER')
+    assert viewer.post(path,headers={'x-raijin-csrf-token':'wrong'}).status_code==403
+    response=viewer.post(path)
+    assert response.status_code==200,response.text
+    assert response.json()['objects']==5 and response.json()['size_bytes']==30
+    assert viewer.post(path).json()==response.json()
+    with m.SessionLocal() as current:
+        config=current.get(m.WaveCreationConfiguration,ids['queued'])
+        assert config.revision==1
+        assert current.scalar(select(func.count(m.Wave.id)).where(m.Wave.pipeline_run_id==config.pipeline_run_id))==0
+        assert current.scalar(select(func.count(m.Task.id)))==0
+    engine,_=http_runtime
+    maintenance.enter(engine,actor='test',reason='counting is admitted local work')
+    assert viewer.post(path).status_code==423
+    listing=viewer.get(f"/api/sources/{ids['source']}/wave-configurations").json()
+    data=next(item['data_totals'] for item in listing['items'] if item['id']==ids['queued'])
+    assert data['objects']==5 and data['size_bytes']==30
+
+
 def test_remove_is_queued_only_and_does_not_create_restore_tasks(configurations):
     ids=configurations;path=f"/api/sources/{ids['source']}/wave-configurations";operator=client_for('OPERATOR')
     assert operator.delete(f"{path}/{ids['active']}?revision=1").status_code==409
@@ -65,3 +88,17 @@ def test_extra_fields_and_foreign_source_cannot_change_selection(configurations)
         session.add(foreign);session.commit();source_id=foreign.id
     assert operator.put(f"/api/sources/{source_id}/wave-configurations/{ids['queued']}",json=ids['body']).status_code==404
     assert operator.delete(f"/api/sources/{source_id}/wave-configurations/{ids['queued']}?revision=1").status_code==404
+
+
+def test_wave_history_returns_creation_timestamp_for_viewers(configurations):
+    ids=configurations
+    path=f"/api/sources/{ids['source']}/wave-configurations/{ids['active']}/waves?limit=1"
+    assert TestClient(m.app).get(path).status_code==401
+    response=client_for('VIEWER').get(path)
+    assert response.status_code==200,response.text
+    item=response.json()['items'][0]
+    from datetime import datetime
+    with m.SessionLocal() as session:
+        wave=session.get(m.Wave,item['id'])
+        assert datetime.fromisoformat(item['created_at'])==wave.created_at
+        assert item['name']==wave.name
