@@ -252,6 +252,7 @@ def replay(connection, tenant, limit):
     for identity, raw in page:
         payload = json.loads(raw)
         if (payload.get("panel_version") != 1
+                or (job['entity_type'] == 'console_sessions' and payload.get('session_nav_version') != 1)
                 or (job['entity_type'] in console_restore_monitor.NAV_KINDS and payload.get('monitor_nav_version') != console_restore_monitor.NAV_VERSION)
                 or (job['entity_type'] in cost_inputs.FIELDS and payload.get('cost_input_version') != cost_inputs.VERSION)
                 or (job['entity_type'] in {'sources','waves'} and (

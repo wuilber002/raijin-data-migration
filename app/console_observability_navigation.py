@@ -9,7 +9,7 @@ import base64
 import json
 
 from sqlalchemy import (BigInteger,Boolean,Column,DateTime,Index,Integer,MetaData,
-    String,Table,delete,func,inspect,select,text,tuple_,update)
+    String,Table,delete,func,inspect,select,text,tuple_,union_all,update)
 
 from app import console_read_facts as facts
 
@@ -19,6 +19,8 @@ TASKS=('failed_tasks','retrying_tasks','repeated_failures')
 OBJECTS=('multipart_checkpoints','stalled_transfers')
 SCOPED=TASKS+OBJECTS
 REPLAY=('objects','task_heads','events')
+SESSION_KIND='console_sessions'
+SESSION_GUARD='session_guard'
 metadata=MetaData()
 rows=Table('console_observability_navigation',metadata,
     Column('tenant_id',String(64),primary_key=True),
@@ -40,9 +42,10 @@ jobs=Table('console_observability_navigation_jobs',metadata,
     Column('queued_at',DateTime(timezone=True),nullable=False),Column('due_at',DateTime(timezone=True),nullable=False),
     Column('attempts',Integer,nullable=False),Column('error_code',String(80)),
     Index('ix_obs_navigation_due','tenant_id','done','due_at','queued_at','kind','identity_id'))
+PENDING_INDEX=Index('ix_obs_navigation_pending_kind',jobs.c.tenant_id,jobs.c.done,jobs.c.kind,jobs.c.identity_id)
 
 
-def preflight(connection,*,mandatory=False):
+def preflight(connection,*,mandatory=False,pending_index_required=True):
     """Startup/migration only: never repair a partial or incompatible family."""
     inspector=inspect(connection)
     present=[inspector.has_table(table.name) for table in metadata.sorted_tables]
@@ -61,15 +64,20 @@ def preflight(connection,*,mandatory=False):
             if isinstance(kind,DateTime) and connection.dialect.name=='postgresql':compatible=compatible and actual.timezone
             if not compatible:raise ValueError('Evidence navigation field type is incompatible')
         indices={index['name']:index['column_names'] for index in inspector.get_indexes(table.name)}
-        if any(indices.get(index.name)!=[column.name for column in index.columns] for index in table.indexes):
+        if any(indices.get(index.name)!=[column.name for column in index.columns] for index in table.indexes
+                if pending_index_required or index is not PENDING_INDEX or index.name in indices):
             raise ValueError('Evidence navigation page indexes are incompatible')
     return True
 
 
 def install(connection):
-    if preflight(connection):return
-    metadata.create_all(connection)
+    if not preflight(connection,pending_index_required=False):metadata.create_all(connection)
+    ensure_pending_index(connection)
     preflight(connection,mandatory=True)
+
+
+def ensure_pending_index(connection):
+    PENDING_INDEX.create(connection,checkfirst=True)
 
 
 def _key(table,current,kind,identity):
@@ -143,6 +151,8 @@ def _categories(kind,payload):
 
 def _sync(connection,current,changes):
     from app import console_read_models as rm
+    from app import console_session_navigation
+    console_session_navigation.sync(connection,current,changes)
     selected={key:value for key,value in changes.items() if key[0] in REPLAY}
     if not selected:return
     if len(selected)>1000:raise ValueError('Evidence input page exceeds Root budget')
@@ -182,16 +192,20 @@ def _repair(connection,current,error,changes):
     # Preserve each failed identity, including deletion tombstones. Restarting
     # only an existing-ledger scan would miss deleted or already-passed IDs.
     for kind,identity in changes:
-        if kind in REPLAY:_enqueue(connection,current,kind,identity,stamp,reset=True)
+        if kind in (*REPLAY,SESSION_KIND):_enqueue(connection,current,kind,identity,stamp,reset=True)
         elif kind=='sources':_enqueue(connection,current,'source',identity,stamp,reset=True)
-    _enqueue(connection,current,'guard',0,stamp,reset=True)
-    connection.execute(update(jobs).where(*_key(jobs,current,'guard',0)).values(error_code=type(error).__name__[:80]))
+    guards=set()
+    if any(kind in REPLAY or kind=='sources' for kind,_ in changes):guards.add('guard')
+    if any(kind==SESSION_KIND for kind,_ in changes):guards.add(SESSION_GUARD)
+    for guard in guards:
+        _enqueue(connection,current,guard,0,stamp,reset=True)
+        connection.execute(update(jobs).where(*_key(jobs,current,guard,0)).values(error_code=type(error).__name__[:80]))
 
 
 def observe(connection,current,changes):
     """Private failure cannot roll back unrelated counters/operational writes."""
     from app import console_read_models as rm
-    if not any(kind in REPLAY or kind=='sources' for kind,_ in changes):return
+    if not any(kind in (*REPLAY,SESSION_KIND,'sources') for kind,_ in changes):return
     _owner(connection,current)
     try:
         with connection.begin_nested():
@@ -214,8 +228,18 @@ def _replays(connection,current):
 
 def _covered(connection,current):
     states=_replays(connection,current)
-    return set(states)==set(range(len(REPLAY))) and all(states.values()) and not connection.execute(select(jobs.c.identity_id)
-        .where(jobs.c.tenant_id==current['tenant_id'],jobs.c.kind!='guard',jobs.c.done.is_(False)).limit(1)).first()
+    if set(states)!=set(range(len(REPLAY))) or not all(states.values()):return False
+    # NOT IN could scan every session repair before proving that no evidence
+    # work exists. Four disjoint kind ranges retain fail-closed handling of
+    # unknown kinds, with at most one indexed row from each stream.
+    excluded=(SESSION_KIND,'guard',SESSION_GUARD)
+    streams=[]
+    for lower,upper in zip((None,*excluded),(*excluded,None)):
+        query=select(jobs.c.identity_id).where(jobs.c.tenant_id==current['tenant_id'],jobs.c.done.is_(False))
+        if lower is not None:query=query.where(jobs.c.kind>lower)
+        if upper is not None:query=query.where(jobs.c.kind<upper)
+        streams.append(query.order_by(jobs.c.kind,jobs.c.identity_id).limit(1).subquery())
+    return connection.execute(union_all(*(select(stream.c.identity_id) for stream in streams)).limit(1)).first() is None
 
 
 def ready(connection,current):
@@ -225,15 +249,17 @@ def ready(connection,current):
 
 
 def _due(connection,current,stamp):
-    return select(jobs).where(jobs.c.tenant_id==current['tenant_id'],jobs.c.kind.in_(('replay','source',*REPLAY)),
+    return select(jobs).where(jobs.c.tenant_id==current['tenant_id'],jobs.c.kind.in_(('replay','source',*REPLAY,SESSION_KIND)),
         jobs.c.done.is_(False),jobs.c.due_at<=stamp).order_by(jobs.c.due_at,jobs.c.queued_at,jobs.c.kind,jobs.c.identity_id).limit(1)
 
 
 def work_pending(connection,current):
     from app import console_read_models as rm
+    from app import console_session_navigation
     if not current['baseline_complete']:return False
     if len(_replays(connection,current))!=len(REPLAY):return True
     if connection.execute(_due(connection,current,rm.now())).first():return True
+    if console_session_navigation.guard_pending(connection,current) and not console_session_navigation.pending(connection,current):return True
     guard=connection.scalar(select(jobs.c.done).where(*_key(jobs,current,'guard',0)))
     return guard is False and _covered(connection,current)
 
@@ -340,17 +366,19 @@ def select_page(connection,current,category,*,limit=100,cursor=None,at=None):
 
 def _advance_job(connection,current,limit,stamp):
     from app import console_read_models as rm
+    from app import console_session_navigation
     job=connection.execute(_due(connection,current,stamp)).mappings().first()
     if job is None:
+        finished=console_session_navigation.finish_guard(connection,current)
         if _covered(connection,current):
             connection.execute(update(jobs).where(*_key(jobs,current,'guard',0)).values(done=True,error_code=None))
             return 1
-        return 0
+        return int(finished)
     condition=_key(jobs,current,job['kind'],job['identity_id'])
     try:
         with connection.begin_nested():
             if job['kind']=='source':used,values=_source_page(connection,current,job,limit)
-            elif job['kind'] in REPLAY:
+            elif job['kind'] in (*REPLAY,SESSION_KIND):
                 kind=job['kind'];identity=job['identity_id']
                 raw=connection.scalar(select(func.substr(rm.ledger.c.payload_json,1,MAX_PACKET+1)).where(
                     rm.ledger.c.tenant_id==current['tenant_id'],rm.ledger.c.entity_type==kind,
@@ -369,6 +397,7 @@ def _advance_job(connection,current,limit,stamp):
                 attempts=0,error_code=None))
             if _covered(connection,current):
                 connection.execute(update(jobs).where(*_key(jobs,current,'guard',0)).values(done=True,error_code=None))
+            console_session_navigation.finish_guard(connection,current)
             return used
     except Exception as error:
         attempts=job['attempts']+1

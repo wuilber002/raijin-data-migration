@@ -18,7 +18,7 @@ KINDS = ("console_auth_audit_events", "console_sessions", "console_users", "cons
 CLOCKS = {"console_auth_audit_events": "auth_audit_clocks", "console_sessions": "auth_session_clocks",
           "console_login_attempts": "auth_attempt_clocks"}
 FIELDS = {"console_auth_audit_events": ("event_type", "result", "created_at"),
-          "console_sessions": ("idle_expires_at", "expires_at", "revoked_at"),
+          "console_sessions": ("idle_expires_at", "expires_at", "revoked_at", "issued_at", "last_seen_at"),
           "console_users": ("role", "enabled", "must_change_password"),
           "console_login_attempts": ("succeeded", "created_at", "identity_hash")}
 
@@ -54,6 +54,17 @@ def encode(kind, row, at, tenant, *, alert_seconds=900, soft_seconds=60):
         if row.get("idle_expires_at") is not None and row.get("expires_at") is not None and row.get("revoked_at") is None and expiry > at:
             values["active_sessions"] = 1
             deadlines.append(expiry)  # Session validity is strict '> now', not inclusive.
+        if row.get('issued_at') is not None and row.get('last_seen_at') is not None:
+            # Observational only: no token, user ID, username or revoke reason.
+            # A separate marker lets existing v1 packets compensate normally
+            # while their bounded metadata replay fills the new navigation.
+            historical=bool(row.get('revoked_at') is not None
+                or row.get('idle_expires_at') is not None and timestamp(row['idle_expires_at'])<=at
+                or row.get('expires_at') is not None and timestamp(row['expires_at'])<=at)
+            result.update(session_nav_version=1,session_history=historical,
+                session_active=bool(values.get('active_sessions')),
+                session_issued_at=timestamp(row['issued_at']).isoformat(),session_seen_at=timestamp(row['last_seen_at']).isoformat())
+            values.update(session_total=1,historical_sessions=int(historical))
     elif kind == "console_users":
         if row.get("role") == "ADMIN" and row.get("enabled") and row.get("must_change_password") is not None and not row["must_change_password"]:
             values["ready_admins"] = 1

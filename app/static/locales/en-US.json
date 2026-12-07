@@ -1,4 +1,12 @@
 {
+  "Primeira página": "First page",
+  "Atualizar lista": "Refresh list",
+  "Preparando informações…": "Preparing information…",
+  "Página anterior": "Previous page",
+  "Próxima página": "Next page",
+  "Paginação de sessões ativas": "Active session pagination",
+  "Resposta de sessões incompatível.": "Incompatible session response.",
+  "Dados consolidados antigos; aguardando atualização.": "Consolidated data is stale; awaiting an update.",
   "(segundos)": "(seconds)",
   "0 B de volume nominal na fila · 0 objects": "0 B nominal volume in the queue · 0 objects",
   "1 minuto": "1 minute",

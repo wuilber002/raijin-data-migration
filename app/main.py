@@ -7195,7 +7195,17 @@ def console_reset_user_mfa(user_id: int, request: FastAPIRequest,
 @app.get("/api/admin/sessions")
 def console_list_sessions(request: FastAPIRequest,
                           session: Session = Depends(get_session),
-                          active_only: bool = Query(default=False)) -> list[dict]:
+                          active_only: bool = Query(default=False),
+                          limit: int | None = Query(default=None,ge=1,le=100),
+                          after: str = Query(default='',max_length=2048)) -> list[dict] | dict:
+    from app import console_sessions_read_model
+    page_limit=limit if isinstance(limit,int) else None
+    position=after if isinstance(after,str) else ''
+    projected=console_sessions_read_model.read(session,request,'active' if active_only else 'all',limit=page_limit,after=position)
+    if projected is not None:return projected
+    if page_limit:
+        return console_sessions_read_model.legacy_page(session,request,'active' if active_only else 'all',limit=page_limit,after=position)
+    if position:raise HTTPException(422,detail='Informe limit para navegar pelas sessões.')
     current_user_id = console_principal(request)["id"]
     current_session_id = request.state.console_session_id
     statement = select(ConsoleSession, ConsoleUser.username).join(ConsoleUser)
@@ -7204,7 +7214,7 @@ def console_list_sessions(request: FastAPIRequest,
         statement = statement.where(ConsoleSession.revoked_at.is_(None),
                                     ConsoleSession.idle_expires_at > now,
                                     ConsoleSession.expires_at > now)
-    rows = session.execute(statement.order_by(ConsoleSession.issued_at.desc())).all()
+    rows = session.execute(statement.order_by(ConsoleSession.issued_at.desc(),ConsoleSession.id.desc())).all()
     return [{"id": item.id, "user_id": item.user_id, "is_current_user": item.user_id == current_user_id,
              "is_current": item.id == current_session_id,
              "username": username, "issued_at": item.issued_at,
@@ -7218,6 +7228,9 @@ def console_session_history(request: FastAPIRequest,
                             page: int = Query(default=1, ge=1, le=10),
                             page_size: int = Query(default=5, ge=1, le=5),
                             session: Session = Depends(get_session)) -> dict:
+    from app import console_sessions_read_model
+    projected=console_sessions_read_model.read(session,request,'history',page=page,page_size=page_size)
+    if projected is not None:return projected
     console_principal(request)
     now = utcnow()
     historical = or_(ConsoleSession.revoked_at.is_not(None),
@@ -7227,7 +7240,7 @@ def console_session_history(request: FastAPIRequest,
     total_pages = min(10, max(1, math.ceil(total / page_size)))
     page = min(page, total_pages)
     rows = session.execute(select(ConsoleSession, ConsoleUser.username).join(ConsoleUser).where(
-        historical).order_by(ConsoleSession.issued_at.desc()).offset((page - 1) * page_size).limit(page_size)).all()
+        historical).order_by(ConsoleSession.issued_at.desc(),ConsoleSession.id.desc()).offset((page - 1) * page_size).limit(page_size)).all()
     return {"items": [{"id": item.id, "username": username, "issued_at": item.issued_at,
                        "last_seen_at": item.last_seen_at, "expires_at": item.expires_at,
                        "revoked_at": item.revoked_at, "revoke_reason": item.revoke_reason}
@@ -7284,17 +7297,27 @@ def console_auth_security_summary_view(session: Session = Depends(get_session)) 
 
 @app.get("/api/admin/active-sessions")
 def console_active_sessions(request: FastAPIRequest,
-                            session: Session = Depends(get_session)) -> list[dict]:
+                            session: Session = Depends(get_session),
+                            limit: int | None = Query(default=None,ge=1,le=100),
+                            after: str = Query(default='',max_length=2048)) -> list[dict] | dict:
     """List current authenticated console sessions for ADMIN observability only."""
+    from app import console_sessions_read_model
+    page_limit=limit if isinstance(limit,int) else None
+    position=after if isinstance(after,str) else ''
+    projected=console_sessions_read_model.read(session,request,'seen',limit=page_limit,after=position)
+    if projected is not None:return projected
+    if page_limit:return console_sessions_read_model.legacy_page(session,request,'seen',limit=page_limit,after=position)
+    if position:raise HTTPException(422,detail='Informe limit para navegar pelas sessões.')
     now = utcnow()
     current_user_id = console_principal(request)["id"]
-    rows = session.execute(select(ConsoleSession, ConsoleUser).join(
+    statement=select(ConsoleSession, ConsoleUser).join(
         ConsoleUser, ConsoleSession.user_id == ConsoleUser.id
     ).where(
         ConsoleSession.revoked_at.is_(None),
         ConsoleSession.idle_expires_at > now,
         ConsoleSession.expires_at > now,
-    ).order_by(ConsoleSession.last_seen_at.desc(), ConsoleSession.id.desc())).all()
+    ).order_by(ConsoleSession.last_seen_at.desc(), ConsoleSession.id.desc())
+    rows=session.execute(statement).all()
     return [{
         "id": browser_session.id,
         "user_id": user.id,

@@ -172,6 +172,30 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    6 operacionais e49 de observabilidade/navegação Root), sem somar sobreposições.
    Nenhum teste vivo. Artefatos `prm-observability-details-*` e limites no runbook. Ainda
    não é aceite integral, referência em escala real nem encerramento F4/F5.
+   Sessões administrativas conectadas localmente aos três endpoints e aos dois
+   consumidores, com flag global independente `console-sessions` e prova por
+   geração. Quatro categorias anônimas no índice compartilhado do Root, células
+   compensáveis e relógios existentes; nenhuma tabela/consolidador adicional.
+   Schema107 adiciona somente um índice de prontidão na tabela de reparos e
+   solicita replay de metadados de sessão, sem varredura de domínio/startup ou
+   ativação. HTTP paginado lê células/índices/PKs da página; histórico preserva
+   dez páginas de5, modal20 e administração5. Login/permissão/CSRF/revogação
+   permanecem autoritativos; revogação bloqueia o token antes da consolidação.
+   PostgreSQL comprova snapshot REPEATABLE READ/READ ONLY sob publicação
+   concorrente e comparação original sem monopolizar o Root, com fence final
+   de revisão. Gate30s/16MiB, rollback independente, erro503 sem fallback e
+   cursores incompatíveis explícitos; novos controles traduzidos pt-BR/en-US.
+   Contrato externo sem `limit` conserva array completo em ON até100; acima
+   disso exige paginação com409, sem truncamento. Confirmar clientes externos
+   antes da promoção. OFF mantém o legado; não é autorização de rollout.
+   Fechamento em407 casos distintos aprovados, sem somar rodadas sobrepostas;
+   discriminação e ressalvas no runbook. Plano PG com20mil reparos concluídos
+   e20mil de outra família confirma seeks sem varredura/linhas descartadas.
+   Sem ordenar pelo índice, o otimizador ainda escolhia scan: o caso foi
+   corrigido e aprovado isoladamente, sem forçar o otimizador. Os cinco
+   contratos finais de leitura/HTTP/reparo foram reaprovados após a ordenação,
+   sem somar sobreposições. Nenhum teste vivo neste fechamento; promoção
+   main/VM/F4/F5 pendentes.
 4. **Escala/falhas/retomada — PENDENTE.** Medir carga representativa e interferência;
    exercitar falhas nas fronteiras, reinício, manutenção, quotas e downloads.
    Testes pequenos verdes não substituem esses critérios.

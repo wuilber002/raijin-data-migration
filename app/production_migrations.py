@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 106
+PRODUCTION_SCHEMA_VERSION = 107
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -117,6 +117,7 @@ MIGRATION_DESCRIPTIONS = {
     104: "Request bounded wave metadata replay for compensable pipeline counts and paid per-wave history inputs without reader activation",
     105: "Install run-owned pipeline time edges, bounded dirty guards and namespace retirement without reader activation",
     106: "Install Root-owned sparse observability navigation and bounded visibility replay without reader activation",
+    107: "Index anonymous session repair readiness and request bounded session navigation metadata replay",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -228,7 +229,7 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             raise ProductionMigrationError('Native detailed export schema is absent or incompatible; no repair was attempted') from None
         from app import console_observability_navigation
         try:
-            console_observability_navigation.preflight(connection,mandatory=revision>=106)
+            console_observability_navigation.preflight(connection,mandatory=revision>=106,pending_index_required=revision>=107)
         except ValueError:
             raise ProductionMigrationError('Evidence navigation schema is absent or incompatible; no repair was attempted') from None
         ensure_restore_monitor_column(connection, add=False)
@@ -1407,6 +1408,17 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (106, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[106], 'checksum': migration_checksum(106,MIGRATION_DESCRIPTIONS[106])})
             revision=106
+        if revision < 107:
+            from app import console_session_navigation
+            if connection.dialect.name=='postgresql':
+                connection.execute(text("SET LOCAL lock_timeout='500ms'"))
+                connection.execute(text("SET LOCAL statement_timeout='3s'"))
+            console_observability_navigation.ensure_pending_index(connection)
+            console_session_navigation.prepare_upgrade(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (107, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[107], 'checksum': migration_checksum(107,MIGRATION_DESCRIPTIONS[107])})
+            revision=107
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

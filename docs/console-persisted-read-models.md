@@ -165,7 +165,7 @@ ativo, SSE e preferência de atualização; não multiplicar cálculo por navega
 | Observabilidade, `/api/observability` | Falhas recentes, risco, janelas e taxas; antes agregava inventário/histórico | DTO completo global opt-in dos insumos compartilhados e clocks de forecast; HTTP só snapshot + disco local |
 | Prometheus, `/metrics` | Reutiliza observabilidade e indicadores de autenticação | Com ambas as famílias promovidas, somente snapshots + sinais locais baratos; disponibilidade/idade por família, sem agregar histórico |
 | Segurança ADMIN, `/api/admin/auth-security-summary` | Antes agregava auditoria e tentativas por identidade | Publicação privada global `console-security`, com janelas/limiares anônimos compensáveis; não muda enforcement de login/sessão/permissões |
-| Sessões ADMIN, `/api/admin/sessions/history`, `/active-sessions` | COUNT/ordenação sobre sessões históricas; expiração e revogação têm semântica própria | Contadores persistidos e páginas indexadas; autorização continua autoritativa e independente da projeção; **pendente** |
+| Sessões ADMIN, `/api/admin/sessions`, `/history`, `/active-sessions` | Legado OFF tem COUNT/listas crescentes; expiração e revogação têm semântica própria | Leitor global independente `console-sessions`, contadores compensáveis e quatro páginas indexadas no Root existente. UI usa5/20 itens e total publicado; upgrade107 só de metadados derivados. Autorização/revogação/CSRF permanecem autoritativos. Fechamento local407 casos; sem promoção/VM. |
 | Operações em andamento, `/api/active-operations` | Últimos itens RUNNING e eventos, antes obtidos do histórico | Snapshot completo; índice esparso RUNNING limitado a vinte por tipo; shadow/opt-in |
 | Avisos operacionais, `/api/operational-alerts` | Última tarefa por wave, leases e cópias sem progresso | Snapshot global opt-in; contribuição compensável por wave e relógios derivados, sem varrer histórico no GET |
 | Auditorias profundas, `/api/deep-audits` | Carregava todos os objetos de até 25 waves | Contadores compensáveis, extremos e eventos por identidade; shadow/opt-in, sem alterar autorização/execução |
@@ -197,14 +197,14 @@ legado atrás de uma flag OFF não é, por si só, fallback de leitor promovido.
 | --- | --- | --- |
 | `source_pipeline_history` (`/sources/{id}/pipeline-history`) | Consumidor da console migrado localmente: páginas indexadas de até20 execuções, pontos persistidos por execução e nenhuma escrita no GET. Lifecycle manual movido ao controller; agendados conservam o refresh do horizonte. | Opt-in por source após comparação independente. A forma antiga sem `limit` ainda preserva a lista completa para compatibilidade e precisa de tratamento de crescimento antes do aceite integral. OFF usa referência original, nunca fallback silencioso do leitor promovido. |
 | `flight_board` e `flight_board_availability` | Bordo por source/run/projeto agrega objetos e carrega históricos de tarefas/restore attempts; cap500 não limita esses históricos. Há decoradores frontend com nova consulta do mesmo bordo. | Dados de fases/tempos e índices já aplicados; paginação sem perder fases, previsão ou ações. Eliminar releitura dos decoradores usando a mesma resposta. |
-| `observability_details` | Seis categorias históricas ainda selecionam últimas tarefas por wave, eventos `%FAILED%`24h e objetos multipart/sem progresso no GET. Risco/deadline já reutilizam o painel quando seu leitor está ON; disco é metadado local. O consumidor foi unificado e não relê para associar links. | Migrar a seleção das seis categorias para índices derivados, respeitando arquivamento/última tarefa e expiração. Preservar severidade, recuperação, detalhes por PK e acesso ao texto completo em partes. Consumidor fechado não equivale a backend migrado. |
+| `observability_details` | Leitor público opt-in independente já usa o índice esparso do Root para as seis categorias históricas. Riscos usam pai publicado limitado; disco é metadado local. Sem releitura para associar links; textos completos em partes. | Fechamento local358 casos/0 skips na seção do leitor público. A referência original permanece somente com flag OFF/comparação administrativa; escala/F4/F5 continuam pendentes. |
 | `migration_project_wave_groups` | Enumera sources/waves/tarefas, reestima custo por wave e conta objetos do grupo. | Consumir pais financeiros publicados e contadores/grupos persistidos; manter totais e ações de cada grupo. |
 | `preview_automatic_waves`, `preview_dynamic_waves` (rotas `/waves/preview`, `/waves/dynamic-preview`) | Previews parametrizados contam/somam/percorrem inventário; abrir/alterar o formulário pode refazer o trabalho. | Consulta publicada para parâmetros suportados ou planejamento explícito assíncrono limitado. Não suprimir prefixos/classes, precisão, calibração nem o preview. |
 | `source_deep_audit_preview`, `deep_audit_preview` | Previews de autorização agregam objetos e checksums e enumeram waves/tarefas. | Contadores publicados, incluindo semântica exata de `SHA256_MULTIPART_PARTS`; comandos preservam confirmação financeira e elegibilidade real. Não confundir com upload multipart em aberto. |
 | `/waves/{id}/reprocess-preview` | Contagens/subconjuntos/expiração usados na confirmação de custo. | Preview fora do GET pesado; execução continua validando dados reais. Não usar resumo antigo como autorização financeira. |
 | `wave_objects` | COUNT/OFFSET; para snapshot salvo carrega e desserializa todo `objects_json`. O relatório promovido já evita essa rota quando tem amostra. | Página indexada e navegação sobre snapshot salvo em partes, preservando acesso aos itens completos. Endpoint continua no escopo mesmo que o novo relatório não o invoque. |
 | `list_inventory` e listas de eventos/tarefas | Cursor de inventário já existe; busca `%termo%`, combinações de filtros e clientes OFFSET ainda podem aumentar o custo. | Planos PostgreSQL e carga representativa por filtro; não declarar limitado só porque retorna até1000 itens. |
-| `console_session_history`, `console_list_sessions`, `console_active_sessions` | Histórico ainda faz COUNT; listas podem carregar todas as sessões. Células de autenticação existentes ainda não fornecem total histórico. | Contador compensável com clocks de expiração e páginas indexadas. Autorização/revogação/CSRF continuam no estado real, nunca na projeção. |
+| `console_session_history`, `console_list_sessions`, `console_active_sessions` | Leitor `console-sessions` conectado aos três endpoints e consumidores. Conta/categoriza no Root; paginação e PKs da página no HTTP. | Ensaios locais de segurança/concorrência fechados abaixo; escala/F4/F5 pendentes. Contrato antigo sem `limit`: ON só devolve array completo se até100 itens; acima disso responde409 exigindo paginação, sem truncamento/fallback. Inventariar clientes antigos antes de promover. OFF preserva legado. |
 | `oci_readiness`, `oci_iam_preflight` | GETs fazem probes AWS/OCI; o primeiro também consulta Vault e testa senha PostgreSQL. Hoje botões explícitos usam GET. | Separar consulta de evidência já coletada de ação POST de validação admitida/CSRF. Não fazer probes por abertura/refresh nem eliminar a validação explícita. |
 | `get_aws_connection_configuration` | Abrir configuração usa `aws_secret_payload` (Vault), salvo metadados aposentados. | Projeção/cadastro redigido sem credenciais, com atualização explícita separada; preservar todos os parâmetros exibidos e não copiar secrets para o read model. |
 
@@ -337,6 +337,97 @@ retorno ao comportamento READ COMMITTED do legado OFF. A vizinhança revalida
 os seeks com20mil entradas invisíveis/20mil retries futuros. Não é regressão
 integral, ensaio representativo de milhões ou aceite F4/F5. Nenhum teste vivo
 permanece neste fechamento; quatro avisos FastAPI preexistentes.
+
+### Sessões administrativas — schema107 e leitor independente
+
+O Root já responsável pelas janelas de autenticação mantém quatro categorias
+anônimas no índice esparso existente: todas por emissão, ativas por emissão,
+ativas por última atividade e histórico por emissão. IDs desempatam datas
+iguais. Relógios de expiração, revogação, heartbeat e exclusão compensam as
+mesmas células, sem um segundo consolidador. Não há tabela nova nem cópia de
+usuário, nome, token, hash CSRF ou motivo de revogação para a projeção. Um índice
+de pendências por tenant/estado/tipo/ID limita as provas de prontidão, mesmo
+com muitos reparos de sessão concluídos ou de outras famílias pendentes.
+A identidade da sessão é a chave operacional anônima de navegação, não uma
+credencial nem uma autorização.
+
+Migração107 instala esse índice derivado e solicita replay paginado dos metadados de `console_sessions`
+nos dois namespaces em captura. Não enumera sessões/inventários no startup,
+não altera recibos anteriores nem ativa leitores. Um reparo de sessão usa os
+jobs/retries existentes, com guarda própria para não bloquear observabilidade.
+A prontidão de evidências usa quatro ranges disjuntos limitados a1 linha, não
+um NOT IN que percorra reparos de sessão; tipos pendentes desconhecidos continuam
+bloqueando. DDL PostgreSQL usa lock500ms/statement3s; recibo107 com índice ausente
+ou incompatível recusa startup, sem recriar silenciosamente a estrutura.
+A cobertura incompleta recusa a leitura, sem inscrever trabalho no GET.
+
+O opt-in global `console-sessions`, escopo0, tem prova administrativa por geração
+(`cs1:`), independente de `console-security` e de `observability-details`.
+Comparação original percorre PKs em páginas de100, somente seis campos
+anônimos. Confere as quatro categorias para TODO o intervalo de IDs, inclusive
+lacunas e cauda de sessões já excluídas, e os três contadores persistidos.
+Não basta conferir os IDs que ainda existem. Orçamento30s/16MiB, statements3s,
+lock500ms, READ ONLY; varredura não segura o lock do Root. Gravação final curta
+recusa mudança de geração/versão/pendência antes de salvar prova e flag.
+Recuar só a família não desativa outros leitores nem muda autenticação.
+
+HTTP ON só lê índices, células pequenas e PKs de até100 sessões/usuários. Sessões
+frescas PostgreSQL usam REPEATABLE READ/READ ONLY; transações herdadas nunca são
+revertidas pelo probe da flag e têm fence final de versão. Nome/papel/motivo
+continuam metadados operacionais atuais, não exportação histórica imutável.
+Os contadores e a ordem referem-se ao ponto aplicado pelo Root, com idade e
+estado explícitos; não podem validar login, permissões, CSRF ou revogação.
+
+`limit` explícito devolve envelope `items/total/page_size/next_cursor/has_more`
+nas duas listas; cursores rejeitam troca de categoria/namespace/geração ou de
+legado↔persistido. Histórico mantém os dez números de página de até5 itens,
+seu total/truncamento anteriores e só avança até45 memberships indexadas, não
+usa COUNT/OFFSET do histórico. O modal mostra20 sessões e o card usa `total`,
+não o tamanho da página. Administração usa5. Ambos reutilizam o coordenador
+de leituras, cancelamento, descarte de respostas antigas e backoff existentes;
+paginar não recarrega usuários/auditoria/rede/atualização. Não há poller novo.
+Preparação/erro não viram zero fictício; dados anteriores são preservados no
+mesmo contexto. Novos controles/mensagens têm catálogos pt-BR/en-US.
+
+Compatibilidade explícita: com a família OFF, chamadas antigas sem `limit`
+mantêm arrays completos; o adaptador paginado da nova UI usa a referência
+original com COUNT e seek, nunca como fallback silencioso de ON. Em ON, uma
+chamada antiga sem `limit` recebe array COMPLETO até100 itens; se exceder esse
+limite responde409 pedindo paginação. Não promete compatibilidade ilimitada,
+não devolve prefixo incompleto como sucesso. Confirmar migração de eventuais
+clientes externos antes da promoção; esse gate não foi aceito na VM.
+
+Somente em ambiente isolado e administrativamente admitido, com cobertura
+reconstruída e convergente:
+
+```sh
+PYTHONPATH=/app python3 scripts/console-read-models.py validate-panel --panel console-sessions --scope-id 0 --confirm
+PYTHONPATH=/app python3 scripts/console-read-models.py promote-panel --panel console-sessions --scope-id 0 --confirm
+PYTHONPATH=/app python3 scripts/console-read-models.py demote-panel --panel console-sessions --scope-id 0 --confirm
+```
+
+Flags permanecem OFF por padrão. Validação local:407 casos distintos aprovados,
+sem contar sobreposições:74 da fundação/clocks/segurança/vizinhança original,
+21 do leitor/gate público,10 de integração HTTP/PG/CLI,29 Chromium (oito de
+sessões e21 do coordenador),210 contratos frontend,60 da regressão Auth/evidências
+e três novos de índice/upgrade. XMLs em `.worktrees/test-env/`:
+`prm-session-navigation-final.xml`, `prm-sessions-reader-backend-final.xml`,
+`prm-sessions-ui-closed.xml`, `prm-sessions-integration.xml`,
+`prm-sessions-neighbor-final.xml`, `prm-sessions-final-index.xml` e
+`prm-sessions-pending-plan-final.xml` e `prm-sessions-last-order-regression.xml`.
+A suíte `final-index` foi interrompida
+deliberadamente após detectar um plano sequencial, para diagnosticar sem
+aguardar todos os casos; seus26 casos aprovados são reutilizados, não somados.
+O caso de plano foi corrigido/aprovado no XML isolado, com20mil reparos de
+sessão concluídos e20mil de outra família pendentes, sem Seq Scan/linhas
+descartadas e sem hints/configuração forçada do otimizador. Uma falha anterior
+de fixture duplicada e uma de catálogo pt-BR estão substituídas pelos testes
+corrigidos, não são aprovações. Os cinco contratos finais de leitura/HTTP/reparo,
+após a ordenação do índice, foram novamente aprovados em `last-order-regression`,
+sem somá-los. Um testcase sem nome gerado pelo pytest na interrupção não é
+contado como aprovação. Nenhum teste vivo neste fechamento. Não é regressão
+integral, referência em milhões,
+interferência de produção ou aceite F4/F5; nenhuma main/VM/flag alterada.
 
 ### Seleção de evidências de observabilidade — schema106
 

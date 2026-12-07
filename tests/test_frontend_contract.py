@@ -775,10 +775,11 @@ def test_console_limits_sessions_to_five_rows_and_keeps_revoke_compact():
     assert "#console-session-pagination{margin-left:auto}" in page
     assert "console-session-tab-controls" in script
     assert 'id="console-session-pagination"' in script
-    assert 'query("#console-session-pagination").classList.toggle("hidden", sessionTab !== "history")' in script
+    assert "renderSessionPagination" in script
     assert "Exibindo as 10 páginas mais recentes" not in script
-    assert 'apiCall("/api/admin/sessions?active_only=true")' in script
-    assert 'apiCall(`/api/admin/sessions/history?page=${sessionHistoryPage}&page_size=5`)' in script
+    assert "'/api/admin/sessions?active_only=true&limit=5'" in script
+    assert '`/api/admin/sessions/history?page=${sessionHistoryPage}&page_size=5`' in script
+    assert 'historySessionReader.load()' in script
     assert "sessions.slice(0, 5)" not in script
     assert "historyPages = Math.min(10" in script
 
@@ -904,7 +905,7 @@ def test_auth_alerts_open_filtered_audit_and_admins_can_see_authenticated_sessio
     assert "raijin:open-auth-audit" in page
     assert "authAlert?'settings'" in page
     assert "installAdminActiveSessionSummary" in script
-    assert '"/api/admin/active-sessions"' in script
+    assert "'/api/admin/active-sessions?'" in script and "new URLSearchParams({limit:'20'})" in script
     assert "console-active-sessions-modal" in script
     assert "data-revoke-active-session" in script
     assert "data-disable-active-user" in script

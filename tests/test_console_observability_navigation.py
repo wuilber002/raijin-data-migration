@@ -318,7 +318,7 @@ def test_schema106_upgrade_creates_only_empty_derived_tables_without_replay_or_a
     engine,factory,_project,source=request.getfixturevalue(backend)
     assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     with engine.begin() as connection:
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=106'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=106'))
         nav.metadata.drop_all(connection)
         before=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
         controls=list(connection.execute(select(rm.control)));flags=list(connection.execute(select(rm.routes)))
@@ -326,8 +326,8 @@ def test_schema106_upgrade_creates_only_empty_derived_tables_without_replay_or_a
     def capture(_c,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
     event.listen(engine,'before_cursor_execute',capture)
     try:
-        assert migrate(engine,main.Base.metadata)==106
-        assert migrate(engine,main.Base.metadata)==106
+        assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(engine,'before_cursor_execute',capture)
     with engine.connect() as connection:
         assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<106 ORDER BY version')))==before
