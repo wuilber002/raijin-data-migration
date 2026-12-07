@@ -59,6 +59,7 @@ from app import console_report_statistics as report_statistics
 from app import console_pipeline_statistics as pipeline_statistics
 from app import console_pipeline_history as pipeline_history
 from app import console_flight_board_inputs as flight_board_inputs
+from app import console_flight_lane_inputs as flight_lane_inputs
 from app import console_observability_navigation as observability_navigation
 from app import console_report_vectors as report_vectors
 from app import console_export_jobs as export_jobs
@@ -284,6 +285,7 @@ def install(connection, *, entities=None):
     capture_namespace.ensure_column(connection)
     inventory.metadata.create_all(connection)
     facts.metadata.create_all(connection)
+    flight_lane_inputs.install(connection)
     pipeline_history.metadata.create_all(connection)
     observability_navigation.install(connection)
     scopes.metadata.create_all(connection)
@@ -711,6 +713,7 @@ def _encode_payload(entity_type, row):
     result.update(report_records.encode(entity_type, row))
     result.update(completion_inputs.encode(entity_type, row))
     result.update(flight_board_inputs.encode(entity_type, row))
+    result.update(flight_lane_inputs.encode(entity_type, row))
     result["detail_version"] = object_statistics.DETAIL_VERSION
     if entity_type in {"objects", "tasks", "events", "transfer_queue_items"}:
         result["queue_version"] = queue_index.VERSION
@@ -959,6 +962,8 @@ def _contributions(entity_type, payload):
         result = report_statistics.contributions(entity_type, payload)
         if entity_type == 'restore_attempts':
             result.update(flight_board_inputs.attempt_contributions(payload))
+        elif entity_type == flight_lane_inputs.KIND:
+            result.update(flight_lane_inputs.contributions(payload))
         return result
     if entity_type not in {"objects", "transfer_queue_items"}:
         if payload.get("panel_version") != 1:
@@ -1183,6 +1188,7 @@ def _flush(connection, current, batch):
     console_completion_geometry.sync(connection, current, batch['ledger'])
     from app import console_completion_queue_links
     console_completion_queue_links.sync(connection, current, batch['ledger'])
+    flight_lane_inputs.sync(connection, current, batch['ledger'])
     completion_events.sync(connection, current, batch['ledger'])
     source_completion_driver.record_applied(connection,current,batch['ledger'])
     source_completion_driver.watch.notify(connection,current,batch['ledger'],batch.get('previous',{}))

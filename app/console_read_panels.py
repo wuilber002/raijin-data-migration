@@ -373,7 +373,7 @@ def building(connection, tenant):
         models.event_recovery.metadata, models.cost_units.metadata, models.cost_publications.metadata,
         models.cost_parent_builds.metadata, models.cost_frames.metadata, models.cost_wave_frames.metadata,
         models.cost_parents.metadata, models.cost_parents.comparison_metadata, models.report_vectors.metadata,
-        models.pipeline_history.metadata, models.observability_navigation.metadata)))
+        models.pipeline_history.metadata, models.observability_navigation.metadata, models.flight_lane_inputs.metadata)))
     token = _active.set(view)
     def guard(_connection, _cursor, statement, *_args):
         normalized = " ".join(statement.lower().split())

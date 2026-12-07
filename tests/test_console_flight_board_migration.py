@@ -75,11 +75,11 @@ def test_receipted_missing_cursor_is_rejected_before_any_ddl(request,backend):
 
 
 @pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
-def test_v111_requests_only_attempt_replay_and_preserves_object_progress(request, backend):
+def test_v111_and_later_replay_only_metadata_and_preserve_object_progress(request, backend):
     engine = create_engine('sqlite+pysqlite:///:memory:') if backend=='sqlite' else request.getfixturevalue('pricing_postgres')
     migrate(engine, main.Base.metadata)
     with engine.begin() as connection:
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=111'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=111'))
         for column in ('board_attempt_cursor','board_attempt_done'):
             connection.execute(text('ALTER TABLE console_read_panel_bootstrap DROP COLUMN '+column))
         current=rm.state(connection)
@@ -107,7 +107,8 @@ def test_v111_requests_only_attempt_replay_and_preserves_object_progress(request
         assert (row['board_cursor'],row['board_done'])==(7654322,True)
         assert (row['board_attempt_cursor'],row['board_attempt_done'])==(0,False)
         assert connection.execute(select(rm.facts.checkpoint.c.cursor_id,rm.facts.checkpoint.c.done)).one()==(7654322,True)
-        assert connection.execute(select(rm.facts.panel_jobs.c.family)).scalars().all()==[board.ATTEMPT_REPLAY]
+        assert set(connection.execute(select(rm.facts.panel_jobs.c.family)).scalars())=={
+            board.ATTEMPT_REPLAY, board.REPLAYS['transfer_lane_segments'][2]}
     with engine.begin() as connection:
         connection.execute(update(rm.facts.panel_bootstrap).values(board_attempt_cursor=99))
     migrate(engine,main.Base.metadata)

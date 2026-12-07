@@ -272,6 +272,20 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    índices naturais7/4 blocos sem Sort/Seq Scan. Preparo desse ensaio reduzido
    de75,381s para5,20s sem substituir testes funcionais full-model. Demais
    etapas públicas/F4/F5 continuam pendentes; não é autorização de rollout.
+   Evolução112: cobertura compensável e head positivo por wave/fila, ordenado
+   por data/ID, no mesmo Root. Tabela derivada mínima criada vazia evita índice
+   síncrono no histórico; replay só dos segmentos preserva cursores/protocolos
+   de objetos/tentativas e checkpoint global. DTO3, preflight estrito e GC45,
+   sem GET/flag público. União/inner join/CONTROL/dedup entre waves, fila pronta,
+   capacidade, idle, composição/gates/páginas e F4/F5 continuam pendentes.
+   Fechamento112:86 casos distintos/0 skips,93 aprovações brutas menos7
+   sobreposições nos XMLs `/tmp/raijin-flight-lane-{local,selector-pg,root-pg,
+   migration-replay,readonly-final,regression-final,compatibility,empty-guard-final}.xml`.
+   Três guardas finais substituem aprovações anteriores; GC EOF corrigiu uma
+   expectativa do teste, não o coletor. Root SQLite/PG, readonly, replay/retomada,
+   main23→112, migração vazia, recibos, GC e seek natural20mil+20mil aprovados.
+   Nenhum teste vivo/erro pendente; não é suíte global ou escala representativa.
+   Somente feature; nenhuma mudança main/VM/cloud ou ativação.
    Configuração AWS: GET consulta cadastro e quatro colunas de compatibilidade
    persistida por chave única, sem ler Secret/probe cloud ou escrever. Interface
    distingue origem local, último refresh e validação atual NÃO realizada;

@@ -129,12 +129,12 @@ def test_wave_builder_is_readonly_bounded_and_does_not_scan_domain_history(reque
         finally: event.remove(connection, 'before_cursor_execute', guard)
     assert value['object_times'] == reference(factory, waves[0])
     edges = [sql for sql in statements if 'from console_read_facts ' in sql and 'order by' in sql]
-    assert len(edges) == 5 and all('limit' in sql and 'wave_id =' in sql for sql in edges)
+    assert len(edges) == 6 and all('limit' in sql and 'wave_id =' in sql for sql in edges)
     assert len([sql for sql in edges if 'substr(' in sql and 'state' in sql]) == 1
     heads = [sql for sql in statements if 'from console_report_records ' in sql]
     assert len(heads) == 1 and 'payload_json' not in heads[0] and 'limit' in heads[0]
     cells = [sql for sql in statements if 'from console_read_cells ' in sql]
-    assert len(cells) == 4 and all('substr(' in sql for sql in cells)
+    assert len(cells) == 6 and all('substr(' in sql for sql in cells)
     assert any('dimension >=' in sql and 'dimension <' in sql and 'limit' in sql for sql in cells)
 
 

@@ -154,7 +154,7 @@ def test_attempt_upgrade_replay_resumes_without_replaying_objects_or_global_fact
 def test_attempt_protocol_is_independent_and_unknown_is_not_zero(version):
     value = dict(w=2, board_attempt_version=version, board_attempt_created_at='2026-10-01T00:00:00+00:00')
     assert board.attempt_contributions(value) == {}
-    assert board.OBJECT_VERSION == 1 and board.VERSION == 2
+    assert board.OBJECT_VERSION == 1 and board.VERSION == 3
 
 
 @pytest.mark.parametrize('stamp', [None, '', 'not-a-date', 'x'*65, True])

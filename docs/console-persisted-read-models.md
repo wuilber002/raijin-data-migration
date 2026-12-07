@@ -342,6 +342,47 @@ automaticamente por módulo em patches posteriores sem mapear os contratos
 afetados. Não é carga representativa nem aceite F4/F5. Nenhuma chamada cloud,
 ativação de flag, publicação main ou alteração na VM por esta entrega.
 
+#### Seleção positiva da lane — schema112
+
+O DTO privado3 acrescenta `lane_candidates` com contagens exatas de segmentos
+e de segmentos positivos. A cobertura `board:segments`, compensada na mesma
+transação do ledger/ack, é comparada ao contador já aplicado do relatório.
+Protocolo ausente, packet inválido ou fato temporal conhecido sem contadores
+não certificam uma wave vazia: mantêm preparação/último ponto publicado.
+Protocolos de objetos/tentativas continuam1, sem replay do inventário.
+
+`console_flight_positive_segments` guarda apenas IDs numéricos e data dos
+segmentos positivos. O índice `(tenant,wave,queue,started_at,entity_id)` permite
+escolher a maior tupla data/ID em uma wave/fila. Os índices existentes por fila
+terminam em ID, não data; criar um índice sobre todo o histórico no startup
+não era uma alternativa limitada. Schema112 cria esta tabela e seus dois
+índices VAZIOS, acrescenta dois campos ao controle existente e inscreve replay
+independente dos segmentos na mesma fila/orçamento Root. Não cria serviço,
+consolidador ou outra passagem pelos objetos. Substituição/exclusão/reparent e
+contadores são atômicos. Recibo112 torna tabela/índices/campos obrigatórios;
+perda/incompatibilidade recusa antes de reparo. GC45 inclui a seleção, sem
+reescrever a política44 nem traduzir cursores desconhecidos/concluídos.
+
+Esse head é SOMENTE candidato por wave: não prova existência atual da fila,
+não resolve deduplicação entre waves selecionadas e não publica uma união de
+intervalos. O compositor ainda precisa preservar o inner join da fila, a ordem
+original dos grupos, duração lógica CONTROL, intervalos abertos e prioridade
+do término observado. GET público, previsão/capacidade, idle, paginação e gate
+independente continuam pendentes; nenhum leitor foi ativado.
+
+Fechamento112:86 casos distintos aprovados,0 skips/falhas/erros pendentes.
+JUnit `/tmp/raijin-flight-lane-{local,selector-pg,root-pg,migration-replay,
+readonly-final,regression-final,compatibility,empty-guard-final}.xml`:
+93 aprovações brutas menos7 repetições, usando a última aprovação dos três
+casos afetados pela guarda de histórico vazio. Inclui Root real nos dois bancos,
+replay interrompido/idempotente, metadados antigos preservados, readonly,
+main23→112, GC e plano natural com20mil empates e20mil linhas de outra fila,
+sem Sort/Seq Scan/filtro descartado e menos de64 blocos. O primeiro ensaio de
+GC tinha uma expectativa errada do teste sobre cursor EOF; foi corrigido para
+o contrato existente (cursor vazio), sem alterar o coletor. Esse diagnóstico
+falho não é contado. Não é regressão integral nem prova de milhões/F4/F5;
+publicação restrita à feature, sem main/VM/cloud ou flags.
+
 ### Consumidor do bordo — visita isolada e cancelamento real no cliente
 
 Reprodutor Chromium no código anterior: fechar o modal enquanto a resposta está

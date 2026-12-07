@@ -288,6 +288,19 @@ com dois heads válidos reutilizados e sobreposição descontada conforme a
 documentação dos modelos. Migrações110/111, main23→111 e guardas readonly
 aprovados; isso não substitui quotas efetivas, carga representativa ou F4/F5.
 
+Schema112 cria VAZIA a seleção derivada `console_flight_positive_segments`
+(IDs/data, sem chaves/corpos), com dois índices próprios; não cria índice no
+histórico original. Os campos `board_lane_cursor`/`board_lane_done` e um job
+na fila existente permitem replay limitado só dos segmentos. Cursor de objetos,
+tentativas, fatos globais, flags e recibos anteriores são preservados. Preflight
+exige a família após recibo112, recusando perda de tabela/índice antes de DDL.
+GC45 remove a seleção por namespace e preserva políticas/cursores antigos.
+DTO privado3 fornece cobertura e candidatos por wave/fila, não uma timeline
+pública pronta. Sem fallback ao histórico para suprir preparação.86 casos
+distintos aprovados em SQLite/PG, artefatos `raijin-flight-lane-*.xml` e detalhes
+na documentação dos modelos. Não habilitar flags ou implantar por esse recibo;
+continua restrito à feature e sujeito aos gates operacionais abaixo.
+
 Aceite ainda exige: host com controladores efetivos, interrupção/reboot e
 retomada, manutenção durante listagem/baseline, cancelamento concorrente,
 pressão e recuperação sem loop de falhas, custo/interferência com inventário

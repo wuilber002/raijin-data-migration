@@ -12,7 +12,7 @@ from sqlalchemy import BigInteger, Boolean, Integer, func, inspect, select, upda
 
 from app import console_read_facts as facts, console_completion_inputs as completion
 
-VERSION = 2
+VERSION = 3
 # Object coverage is independent of the DTO and metadata protocol. Updating
 # task/attempt inputs must never replay a multi-million-object inventory.
 OBJECT_VERSION = 1
@@ -21,7 +21,8 @@ FAMILY = 'flight-board-wave'
 REPLAY = 'flight-board-replay'
 ATTEMPT_REPLAY = 'flight-attempt-replay'
 REPLAYS = {'objects': ('board_cursor', 'board_done', REPLAY),
-    'restore_attempts': ('board_attempt_cursor', 'board_attempt_done', ATTEMPT_REPLAY)}
+    'restore_attempts': ('board_attempt_cursor', 'board_attempt_done', ATTEMPT_REPLAY),
+    'transfer_lane_segments': ('board_lane_cursor', 'board_lane_done', 'flight-lane-replay')}
 SCOPE = 'ui/'+FAMILY
 DIMENSION = 'board:objects'
 ATTEMPT_DIMENSION = 'board:attempts'
@@ -42,18 +43,20 @@ class InputsPending(RuntimeError):
         super().__init__('Board inputs pending: '+kind)
 
 
-def preflight(connection, *, mandatory=False, attempts_mandatory=False):
+def preflight(connection, *, mandatory=False, attempts_mandatory=False, lane_mandatory=False):
     inspector=inspect(connection)
     table=facts.panel_bootstrap.name
     if not inspector.has_table(table):
-        if mandatory or attempts_mandatory: raise ValueError('Board replay metadata is absent')
+        if mandatory or attempts_mandatory or lane_mandatory: raise ValueError('Board replay metadata is absent')
         return
     columns={column['name']:column for column in inspector.get_columns(table)}
     for name,expected,defaults,required in (
             ('board_cursor',BigInteger,{'0',"'0'::bigint"},mandatory),
             ('board_done',Boolean,{'true','1',"'true'::boolean"},mandatory),
             ('board_attempt_cursor',BigInteger,{'0',"'0'::bigint"},attempts_mandatory),
-            ('board_attempt_done',Boolean,{'true','1',"'true'::boolean"},attempts_mandatory)):
+            ('board_attempt_done',Boolean,{'true','1',"'true'::boolean"},attempts_mandatory),
+            ('board_lane_cursor',BigInteger,{'0',"'0'::bigint"},lane_mandatory),
+            ('board_lane_done',Boolean,{'true','1',"'true'::boolean"},lane_mandatory)):
         actual=columns.get(name)
         if actual is None:
             if required: raise ValueError('Board replay field is absent')
@@ -217,7 +220,11 @@ def advance(connection,current,limit,kind='objects'):
             if type(packet) is not dict: _fail()
         except (ValueError,TypeError,RecursionError):
             _fail()
-        known = _valid_version(packet) if kind=='objects' else _attempt_version(packet)
+        if kind == 'transfer_lane_segments':
+            from app import console_flight_lane_inputs
+            known = console_flight_lane_inputs.known(packet)
+        else:
+            known = _valid_version(packet) if kind=='objects' else _attempt_version(packet)
         if 'w' not in packet or packet['w'] is not None and not known:
             requests.append(dict(tenant_id=current['tenant_id'],entity_type=kind,entity_id=identity,
                 bootstrap=False,queued_at=stamp,changed_at=stamp,source_id=packet.get('s')))
@@ -341,7 +348,7 @@ def _metadata(view, current, identity):
 
 def build(view, identity):
     """One paid wave: finite cells, indexed extrema/heads, no domain history SQL."""
-    from app import console_read_models as rm, console_source_report_pages as pages
+    from app import console_read_models as rm, console_source_report_pages as pages, console_flight_lane_inputs as lane
     from app.console_export_report_values import MAX_WAVE_LEDGER
     if type(identity) is not int or not 0 < identity < 2**63:
         raise ValueError('Invalid board wave identity')
@@ -388,7 +395,7 @@ def build(view, identity):
             or (bool(total) and counts['transferred_objects'] == total) != (values['transfer_completed_at'] is not None)):
         _fail()
     value = dict(protocol=VERSION, wave_id=identity, source_id=source, object_times=values,
-        **_metadata(view, current, identity))
+        **_metadata(view, current, identity), lane_candidates=lane.counts(view, identity))
     pages._json(value, MAX_POINT)
     pages._check(view)
     return value

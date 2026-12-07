@@ -299,6 +299,11 @@ TAIL_V44,CANONICAL_PROTECTED_V44=TAIL_V43,CANONICAL_PROTECTED_V43
 V44_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':44,'tables':NAMESPACE_TABLES_V44,
     'tail':TAIL_V44,'protected':sorted(CANONICAL_PROTECTED_V44)},sort_keys=True).encode()).hexdigest()
 TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V44,TAIL_V44,CANONICAL_PROTECTED_V44,V44_TABLE_CONTRACT
+NAMESPACE_TABLES_V45=NAMESPACE_TABLES_V44+('console_flight_positive_segments',)
+TAIL_V45,CANONICAL_PROTECTED_V45=TAIL_V44,CANONICAL_PROTECTED_V44
+V45_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':45,'tables':NAMESPACE_TABLES_V45,
+    'tail':TAIL_V45,'protected':sorted(CANONICAL_PROTECTED_V45)},sort_keys=True).encode()).hexdigest()
+TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V45,TAIL_V45,CANONICAL_PROTECTED_V45,V45_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -367,7 +372,8 @@ def _table(name):
                   console_source_series_inputs.metadata,console_source_series_inputs.certificates.metadata,
                   console_source_series_replay.metadata,console_source_series_generation.metadata,console_source_series_validation.metadata,
                   console_source_series_reference.metadata,
-                  rm.source_series_driver.metadata,rm.pipeline_history.metadata,rm.observability_navigation.metadata):
+                  rm.source_series_driver.metadata,rm.pipeline_history.metadata,rm.observability_navigation.metadata,
+                  rm.flight_lane_inputs.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -900,6 +906,17 @@ def migrate_v43_checkpoints(connection):
         (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
         .values(table_contract=V44_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+2),else_=checkpoints.c.table_index)))
+
+
+def migrate_v44_checkpoints(connection):
+    """Add sparse lane selection; preserve unknown/DONE cursors and typed tails."""
+    context.require_active();count=len(NAMESPACE_TABLES_V44)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract==V44_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING','WORKING')),checkpoints.c.table_index>=0,
+        checkpoints.c.table_index<count+len(TAIL_V44),
+        (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
+        .values(table_contract=V45_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+1),else_=checkpoints.c.table_index)))
 
 
 def _safe(active, job, row):
