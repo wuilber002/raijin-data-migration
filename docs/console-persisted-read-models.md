@@ -202,7 +202,7 @@ legado atrás de uma flag OFF não é, por si só, fallback de leitor promovido.
 | `preview_automatic_waves`, `preview_dynamic_waves` (rotas `/waves/preview`, `/waves/dynamic-preview`) | Previews parametrizados contam/somam/percorrem inventário; abrir/alterar o formulário pode refazer o trabalho. | Consulta publicada para parâmetros suportados ou planejamento explícito assíncrono limitado. Não suprimir prefixos/classes, precisão, calibração nem o preview. |
 | `source_deep_audit_preview`, `deep_audit_preview` | Previews de autorização agregam objetos e checksums e enumeram waves/tarefas. | Contadores publicados, incluindo semântica exata de `SHA256_MULTIPART_PARTS`; comandos preservam confirmação financeira e elegibilidade real. Não confundir com upload multipart em aberto. |
 | `/waves/{id}/reprocess-preview` | Contagens/subconjuntos/expiração usados na confirmação de custo. | Preview fora do GET pesado; execução continua validando dados reais. Não usar resumo antigo como autorização financeira. |
-| `wave_objects` | COUNT/OFFSET; para snapshot salvo carrega e desserializa todo `objects_json`. O relatório promovido já evita essa rota quando tem amostra. | Página indexada e navegação sobre snapshot salvo em partes, preservando acesso aos itens completos. Endpoint continua no escopo mesmo que o novo relatório não o invoque. |
+| `wave_objects` | Histórico salvo com relatório promovido já usa posições do índice imutável e só decodifica os itens pedidos. O caminho corrente ainda usa COUNT/OFFSET; o rollback histórico conserva o corpo original. | Fechamento local histórico descrito abaixo; ainda migrar os objetos correntes, medir carga e aceitar o fluxo completo. Endpoint continua no escopo mesmo que o relatório já contenha uma amostra. |
 | Snapshots históricos no legado/rollback | Listas de source/projeto e relatório agora selecionam somente resumo/metadados; a guarda de exclusão consulta só a PK. Objetos e manifesto selecionam apenas seu próprio corpo, sem hidratação ORM dos outros arquivos. | Correção local de colunas excedentes, não fechamento do leitor: `report_json` ainda pode crescer; objetos históricos ainda são desserializados integralmente e o manifesto legado ainda é materializado. Migrar esses caminhos e medir carga continua obrigatório. |
 | `list_inventory` e listas de eventos/tarefas | Cursor de inventário já existe; busca `%termo%`, combinações de filtros e clientes OFFSET ainda podem aumentar o custo. | Planos PostgreSQL e carga representativa por filtro; não declarar limitado só porque retorna até1000 itens. |
 | `console_session_history`, `console_list_sessions`, `console_active_sessions` | Leitor `console-sessions` conectado aos três endpoints e consumidores. Conta/categoriza no Root; paginação e PKs da página no HTTP. | Ensaios locais de segurança/concorrência fechados abaixo; escala/F4/F5 pendentes. Contrato antigo sem `limit`: ON só devolve array completo se até100 itens; acima disso responde409 exigindo paginação, sem truncamento/fallback. Inventariar clientes antigos antes de promover. OFF preserva legado. |
@@ -338,6 +338,56 @@ retorno ao comportamento READ COMMITTED do legado OFF. A vizinhança revalida
 os seeks com20mil entradas invisíveis/20mil retries futuros. Não é regressão
 integral, ensaio representativo de milhões ou aceite F4/F5. Nenhum teste vivo
 permanece neste fechamento; quatro avisos FastAPI preexistentes.
+
+### Objetos históricos — páginas exatas do mesmo arquivo preservado
+
+`GET /api/waves/{id}/objects` mantém os quatro campos existentes (`items`,
+`total`, `limit`, `offset`), a ordem do manifesto salvo e os valores JSON
+completos de cada item. Para uma wave arquivada cujo relatório já foi promovido,
+o adapter `console_archive_objects` consulta ordinais no índice Root existente;
+`offset` é uma posição indexada, não um SQL OFFSET. Não lê `objects_json` inteiro,
+não desserializa a coleção inteira e não consulta inventário/tarefas atuais.
+Não foi criada família, tabela, consolidador ou migração adicional.
+
+O filho usa o gate existente de comparação integral do relatório arquivado e
+valida o pai publicado/atestado limitado a2MB. Esse pai é uma prévia persistida,
+não o relatório histórico original. Conferir só seus metadados não bastaria:
+um índice recém-pronto não pode ser servido sob um pai CURRENT antigo. O DTO
+retornado não recebe essa prévia nem perde campos. Chaves Unicode/escapes,
+membros JSON repetidos (último vence, como no stdlib) e extensões aninhadas
+permanecem completas, sem trocar os valores por previews.
+
+Seleção de até1000 itens em blocos de50, fragmentos de8192 caracteres, envelope
+físico de1MB e prazo de2s com statement_timeout remanescente no PG. Excesso ou
+incompatibilidade falha explicitamente com503; não trunca, recalcula, inicia
+trabalho ou volta ao corpo original. Reduzir `limit` ou usar o download preservado
+continua possível. Uma sessão PG nova estabelece REPEATABLE READ/READ ONLY antes
+da consulta de flag; OFF/live libera somente a transação própria e preserva o
+legado. Transação herdada incompatível é recusada, nunca reiniciada. Dentro de
+um snapshot, publicação concorrente não mistura gerações/pontos. O privado e a
+referência original ignoram esse adapter; rollback explícito do relatório vence
+uma política herdada. Autenticação/RBAC/cache-control continuam os existentes.
+
+Fechamento local:39 casos distintos aprovados/0 skips,23 do fluxo histórico e16
+de regressão de seleção de colunas/recuperação. Artefatos locais
+`prm-archive-objects-full.xml`, `prm-archive-objects-parent-final.xml` e
+`prm-archive-objects-neighbors-final.xml`. Os13 casos de página/índice/privado
+inalterados do primeiro artefato foram reutilizados; os10 consumidores afetados
+pela conferência do pai foram reexecutados no segundo. O caso público foi
+renomeado, não é caso adicional. Os dois casos de pai/índice ausente foram
+fortalecidos e reexecutados no terceiro (sobreposição dos23, não soma). O primeiro
+ensaio SQLite falhou por proibir também o pequeno descritor já obrigatório do
+ledger; a guarda corrigida exige substr limitado e continua proibindo os corpos
+originais. HTTP PG confirma401/VIEWER200/404/no-store e promoção real passa pela
+comparação independente existente. EXPLAIN natural com20mil nós de outro pai
+confirma seek, até3 linhas/menos de30 blocos e nenhum filtro residual. Não é
+benchmark representativo de milhões, regressão integral nem aceite F4/F5.
+
+Nenhum teste vivo neste fechamento. Objetos correntes e o caminho histórico
+OFF permanecem pendentes como leitores legados explícitos; essa entrega não os
+declara promovidos/limitados. Flags não foram ativadas e main/VM/cloud não foram
+alteradas. As proteções sistêmicas adicionais solicitadas para discovery são
+outra entrega, ainda em implementação.
 
 ### Snapshots históricos — seleção explícita de colunas no legado
 

@@ -216,6 +216,14 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    de leitura comprovada, não causa única confirmada da memória em produção.
    Corpos necessários ainda extensos e agregados legados continuam na auditoria;
    nenhuma promoção main, ativação de flags ou mudança na VM.
+   Objetos históricos: rota existente conectada ao índice do Root quando o
+   relatório salvo está promovido, mantendo ordem, campos completos e contrato
+   limit/offset. Pai atestado limitado, transação PG readonly/repeatable-read,
+   limites físicos e recusa explícita sem fallback.39 casos distintos aprovados,
+   sem skips; XMLs `prm-archive-objects-{full,parent-final,neighbors-final}.xml` e
+   discriminação no runbook. Inclui HTTP/RBAC, gate real, rollback e seek PG com
+   20mil nós de outro pai. Objetos correntes/legado OFF, carga representativa e
+   F4/F5 continuam pendentes. Nenhuma mudança main/VM ou ativação de flags.
 4. **Escala/falhas/retomada — PENDENTE.** Medir carga representativa e interferência;
    exercitar falhas nas fronteiras, reinício, manutenção, quotas e downloads.
    Testes pequenos verdes não substituem esses critérios.
