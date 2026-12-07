@@ -1,6 +1,6 @@
 """Producer acceptance for the executive CSV consumer; no scheduler or cloud.
 
-Exercise the public promoted summary and CURRENT CSV, not a new serializer.
+Exercise the public promoted summary, common serializer and legacy redirect.
 The automation must consume these integers/identity/reference fields rather
 than rediscovering objects or trusting presentation percentages as inputs.
 """

@@ -1,8 +1,8 @@
 """One deterministic CSV renderer over an already published executive point.
 
 No database, SDK, filesystem, clock, scheduler or implicit preparation. Manual
-and scheduled jobs will persist/use these SAME bytes. This does not replace
-the current public CSV until its artifact/API consumer is connected.
+and future scheduled jobs persist/use these SAME bytes. The manual consumer
+persists the complete artifact before exposing an authenticated download.
 """
 import csv
 from dataclasses import dataclass
@@ -29,7 +29,7 @@ class Unavailable(ValueError):
 
 @dataclass(frozen=True)
 class Format:
-    # Proposed policy from R01, explicit/versioned and independent of locale.
+    # R01 approved on 2026-12-07, explicit/versioned and independent of locale.
     percent_places:int=6
     display_places:int=2
 

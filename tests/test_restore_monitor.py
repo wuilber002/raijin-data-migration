@@ -355,7 +355,7 @@ def test_promoted_queue_cannot_fall_back_to_the_new_live_monitor_aggregate(sampl
 
 
 @pytest.mark.parametrize('backend',['sqlite','postgresql'])
-def test_v22_upgrade_is_additive_idempotent_and_never_reads_objects(backend,request):
+def test_upgrade_from_v21_is_additive_idempotent_and_never_reads_objects(backend,request):
     engine=create_engine('sqlite+pysqlite:///:memory:') if backend=='sqlite' else request.getfixturevalue('postgres')
     with engine.begin() as connection:
         connection.execute(text('CREATE TABLE waves (id INTEGER PRIMARY KEY,status VARCHAR(32))'))
@@ -368,6 +368,8 @@ def test_v22_upgrade_is_additive_idempotent_and_never_reads_objects(backend,requ
     def observe(_c,_cur,sql,*_args):statements.append(sql.lower())
     event.listen(engine,'before_cursor_execute',observe)
     try:
+        # migrate() applies every published revision, not only v22. Preserve
+        # the original evidence/absence-of-inventory-read checks below.
         assert migrate(engine,MetaData())==PRODUCTION_SCHEMA_VERSION
         assert migrate(engine,MetaData())==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(engine,'before_cursor_execute',observe)

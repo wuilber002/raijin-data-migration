@@ -59,6 +59,18 @@ def _series_validation_ddl_allowed(sql):
     return False
 
 
+def _capacity_metadata_capture_ddl_allowed(sql):
+    """V116 adds this independent metadata hook, never a provider-table hook."""
+    normalized=' '.join(sql.lower().split())
+    name='console_capture_runtime_lane_measurements'
+    if normalized.startswith('create or replace function '+name+'() returns trigger '):
+        return True
+    if re.match(r'create trigger console_capture after insert or update or delete on runtime_lane_measurements\b',normalized):
+        return 'execute function '+name+'()' in normalized
+    trigger=re.match(r'create trigger if not exists '+name+r'_(insert|update|delete|old_identity) after (insert|update|delete) on runtime_lane_measurements\b',normalized)
+    return bool(trigger and trigger[2]==('update' if trigger[1]=='old_identity' else trigger[1]))
+
+
 def test_v34_keeps_capture_identity_and_snapshots_without_reading_domain_inventory():
     from app import console_read_models as models
     engine = create_engine('sqlite+pysqlite:///:memory:')
@@ -1045,6 +1057,7 @@ def test_recovery_tables_are_present_after_upgrade():
 
 def test_v40_registers_only_price_metadata_checkpoints_and_preserves_published_inventory():
     from app import console_read_models as models, console_cost_inputs as inputs
+    from app import console_flight_capacity_inputs as capacity
     engine = create_engine('sqlite+pysqlite:///:memory:')
     migrate(engine, Base.metadata)
     with engine.begin() as connection:
@@ -1071,7 +1084,13 @@ def test_v40_registers_only_price_metadata_checkpoints_and_preserves_published_i
         event.remove(engine, 'before_cursor_execute', record)
     with engine.connect() as connection:
         assert dict(models.state(connection)) == before
-        assert set(connection.scalars(models.bootstrap.select().with_only_columns(models.bootstrap.c.entity_type))) == set(inputs.KINDS)
+        # migrate() also applies v116, whose independent metadata cohort adds
+        # the runtime checkpoint when this fixture explicitly enables capture.
+        # It must not enroll/replay the object or transfer inventories.
+        checkpoints = list(connection.execute(models.bootstrap.select()).mappings())
+        assert {row['entity_type'] for row in checkpoints} == set(inputs.KINDS) | {capacity.RUNTIME}
+        runtime = next(row for row in checkpoints if row['entity_type'] == capacity.RUNTIME)
+        assert runtime['cursor_id'] == 0 and not runtime['enumerated']
         assert connection.scalar(models.snapshots.select().with_only_columns(models.snapshots.c.payload_json)) == '{"retained":true}'
         assert connection.execute(models.changes.select()).first() is None
     assert not any(' from objects' in sql or ' from transfer_queue_items' in sql or
@@ -1495,14 +1514,16 @@ def test_v49_installs_empty_batch_metadata_without_capture_or_domain_reads(backe
     # Later v52/v63/v65 install/recheck derived invalidations (SQLite emits
     # IF NOT EXISTS for unchanged count triggers) after the artificial DROP.
     # Only those derived metadata triggers/functions are allowed, never raw
-    # provider capture or an operational-table read.
+    # provider capture or an operational-table read. V116 additionally installs
+    # only the independent runtime measurement metadata hook, not inventory.
     forbidden = [sql for sql in statements if re.search(r'\b(?:from|join|update|into)\s+(?:objects|transfer_queue_items|restore_object_results|restore_attempts|waves)\b', sql)
         or sql.lstrip().startswith(('insert into console_batch_', 'update console_read_control ',
             'insert into console_read_changes '))
         or (sql.lstrip().startswith(('create trigger ', 'create or replace function '))
                 and not re.match(r'create trigger (?:if not exists )?(?:console_batch_validation_(?:counts|reasons|history|archive)|console_report_page_revision_(?:counts|reasons))(?:\s|_)'
                         r'|create or replace function (?:console_batch_validation_(?:counts|reasons|history|archive)|console_report_page_revision_(?:counts|reasons))\(\)', sql.lstrip())
-                and not _report_validation_ddl_allowed(sql))]
+                and not _report_validation_ddl_allowed(sql)
+                and not _capacity_metadata_capture_ddl_allowed(sql))]
     assert not forbidden, forbidden
 
 
@@ -1548,7 +1569,9 @@ def test_v50_adds_only_physical_capture_metadata_and_orphan_cursors_without_acti
             for row in connection.execute(owners.bootstrap.select()))
         assert connection.execute(activation.control.select()).first() is None
         assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<52 ORDER BY version'))) == history
-        assert cleanup.TABLE_CONTRACT == contract == cleanup.V44_TABLE_CONTRACT
+        # Later namespace additions advance the contract through v117. The
+        # current in-process contract must remain unchanged by this upgrade.
+        assert cleanup.TABLE_CONTRACT == contract == cleanup.V50_TABLE_CONTRACT
     # Latest upgrade also runs v51, whose only Batch write requests a replay
     # through these small checkpoints. It must not activate capture or touch
     # applied data/history; a repeated migrate must not issue it again.
@@ -1559,7 +1582,8 @@ def test_v50_adds_only_physical_capture_metadata_and_orphan_cursors_without_acti
             'insert into console_read_changes ', 'create index '))
         or (sql.startswith(('create trigger ', 'create or replace function ')) and not re.match(
             r'create trigger if not exists console_batch_validation_(?:counts|reasons|history|archive)_(?:insert|update|delete)\b', sql)
-            and not _report_validation_ddl_allowed(sql))]
+            and not _report_validation_ddl_allowed(sql)
+            and not _capacity_metadata_capture_ddl_allowed(sql))]
     assert not violations, violations
 def test_v118_missing_csv_audit_is_additive_without_inventory_scan():
     engine=create_engine('sqlite+pysqlite:///:memory:')

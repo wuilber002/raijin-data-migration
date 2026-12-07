@@ -161,8 +161,9 @@ def test_cancel_import_with_missing_objects_one_tb_and_statistics_starts_clean_n
     page.wait_for_function("calls.filter(call=>call.path.endsWith('/preview')).length>=2")
     assert page.locator('#import-pipeline-file').evaluate('node=>node.files.length')==1
     preview=page.locator('#import-pipeline-wave-preview').inner_text()
-    assert '1284' in preview and '3 wave(s)' in preview and '4 objeto(s)' in preview
-    assert 'files/not-in-discovery.vcf.gz' in preview
+    assert '1284' in preview and '3 wave(s)' in preview
+    assert 'não foram encontrados no discovery atual' not in preview
+    assert 'files/not-in-discovery.vcf.gz' not in preview
     page.get_by_role('button',name='Cancelar',exact=True).click()
     page.get_by_role('button',name='Configurar onda',exact=True).click()
     page.get_by_role('button',name='Nova configuração',exact=True).click()

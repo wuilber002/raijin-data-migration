@@ -11,6 +11,13 @@ Não promover/mesclar em `main` nem atualizar VM sem nova autorização específ
 Os registros abaixo que citam commits históricos na `main` descrevem a situação
 anterior à separação; não são a política atual de publicação.
 
+**Exceção específica aprovada em07/12/2026:** para entregar o marco executivo,
+o operador autorizou validar e publicar na main a fundação compartilhada com
+suas migrações e o CSV manual, por aceite focado E-CSV, sem esperar F5 global.
+Os demais leitores ficam desativados por padrão. Isso não encerra este plano,
+não promove os outros painéis nem autoriza atualizar VM, bootstrap em produção
+ou chamadas cloud. O plano consumidor registra a execução deste marco.
+
 **Rodada atual:** R01/D01 aprovada — último inventário completo e parcial separado; piloto em projeto pequeno concluído. F1–F4 em implementação e validação local; F5/aceite operacional pendente, sem janela de produção autorizada.
 
 **Abrangência confirmada em 02/12/2026:** aplicar à ferramenta inteira. O executivo

@@ -47,12 +47,14 @@ def test_viewer_manual_export_needs_auth_and_csrf_but_no_automation_or_par(servi
     assert client.post(path,json=body,headers={'x-raijin-csrf-token':'wrong'}).status_code==403
     assert client.post(path,json={**body,'par':'never accepted'}).status_code==422
     result=client.post(path,json=body);assert result.status_code==202,result.text
+    assert 'no-store' in result.headers['cache-control']
     row=result.json();job=row['id']
     assert row['state']=='QUEUED' and row['download_url'] is None
     assert client.post(path,json=body).json()['id']==job
     assert client.get(f'/api/executive-exports/{job}/download').status_code==409
     assert exports.advance(engine)
     status=client.get(f'/api/executive-exports/{job}');assert status.status_code==200,status.text
+    assert 'no-store' in status.headers['cache-control']
     row=status.json();assert row['state']=='READY' and row['data_version']=='42'
     assert client_for('ADMIN').get(f'/api/executive-exports/{job}').status_code==404,'No cross-owner artifact access'
     download=client.get(row['download_url']);assert download.status_code==200,download.text

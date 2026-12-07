@@ -2579,10 +2579,13 @@ def test_project_executive_summary_has_project_button_modal_and_compact_delivery
     assert 'class="executive-cell-right">${number(source.aws?.bucket_files)}</td>' in page
     assert 'data-read-model-state="${escape(model.availability)}"' in page
     assert "Dados desatualizados — última versão preservada." in page
-    assert "exportButton.disabled=data.inventory_available===false" in page
+    # An incomplete point may open a manual job's explicit waiting state; it
+    # must never enable a synchronous inventory fallback or fake zero CSV.
+    assert "exportButton.dataset.projectId=String(projectId);exportButton.disabled=false" in page
+    assert '<script src="/static/executive-exports.js"></script>' in page
     assert "tier=value=>String(value||'—').split(/\\s*\\/\\s*/).map(escape).join('<br>')" in page
     assert 'class="executive-cell-center executive-tier-cell">${tier(source.aws?.bucket_tier)}</td>' in page
-    assert "os detalhes completos de destino OCI permanecem no CSV" in page
+    assert "O CSV executivo usa o contrato de 12 indicadores por source" in page
     assert "Bucket total size (GB)" not in page
     assert 'class="metric executive-summary-metric"' in page
     assert 'th rowspan="2">Source</th>' in page

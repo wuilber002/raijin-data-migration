@@ -18,7 +18,11 @@
   const shown=()=>modal&&!modal.classList.contains('hidden');
   const path=()=>`/api/migration-projects/${project}/executive-exports`;
   function stop(){clearTimeout(timer);timer=null}
-  function close(){stop();epoch++;modal?.classList.add('hidden');pending=false;returnFocus?.focus?.()}
+  function close(){
+    stop();epoch++;pending=false;
+    if(modal){if(window.closeModal)window.closeModal('#executive-exports-modal');else modal.classList.add('hidden')}
+    returnFocus?.focus?.();
+  }
   function ensure(){
     if(modal)return;
     modal=node('div',undefined,'modal hidden');modal.id='executive-exports-modal';modal.setAttribute('role','dialog');modal.setAttribute('aria-modal','true');modal.setAttribute('aria-labelledby','executive-exports-title');
@@ -88,10 +92,11 @@
   function open(identity,start=true){
     if(!Number.isSafeInteger(identity)||identity<=0)return;
     ensure();stop();epoch++;project=identity;pending=false;returnFocus=document.activeElement;content.replaceChildren();message.textContent='';
-    modal.classList.remove('hidden');controls();
+    if(window.openModal)window.openModal('#executive-exports-modal');else modal.classList.remove('hidden');controls();
     if(start)void create();else void refresh();
   }
   window.RaijinExecutiveExports={open,close,retry:()=>create(false)};
+  document.addEventListener('raijin:project-changed',()=>{if(shown())close()});
   window.exportProjectExecutiveSummaryCsv=()=>{
     const selected=Number(document.querySelector('#project-executive-summary-export')?.dataset.projectId||0);
     if(selected)open(selected);

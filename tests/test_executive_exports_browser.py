@@ -91,3 +91,31 @@ def test_waiting_is_explicit_and_never_offers_download_or_recalculates(page):
     page.wait_for_selector('#executive-exports-modal tbody tr')
     assert 'liberação administrativa' in modal(page).inner_text()
     assert modal(page).get_by_role('link',name='Baixar CSV').count()==0 and not posts(page)
+
+
+def test_manual_modal_uses_real_shared_stack_above_the_project_summary(page):
+    shell=Path('app/static/index.html').read_text()
+    helpers=shell[shell.index('const modalStack=[];'):shell.index('let sourceMutationInFlight=')]
+    page.evaluate('''()=>{
+      window.$=selector=>document.querySelector(selector);
+      const parent=document.createElement('div');parent.id='project-summary';parent.className='modal hidden';
+      parent.append(document.querySelector('#project-executive-summary-export'));document.body.append(parent);
+    }''')
+    page.add_script_tag(content=helpers)
+    page.evaluate("openModal('#project-summary')")
+    page.locator('#project-executive-summary-export').click()
+    page.wait_for_selector('#executive-exports-modal tbody tr')
+    assert page.evaluate("Number(document.querySelector('#executive-exports-modal').style.zIndex)>Number(document.querySelector('#project-summary').style.zIndex)")
+    modal(page).get_by_role('button',name='Fechar',exact=True).click()
+    assert not modal(page).is_visible() and page.locator('#project-summary').is_visible()
+    assert page.evaluate("document.body.classList.contains('modal-open')")
+    assert len(posts(page))==1
+
+
+def test_project_change_closes_old_pending_view_without_creating_another_job(page):
+    page.evaluate('window.defer=true')
+    page.locator('#project-executive-summary-export').click()
+    page.wait_for_function('Boolean(window.finish)')
+    page.evaluate("document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId:8}}));finish()")
+    page.wait_for_timeout(50)
+    assert not modal(page).is_visible() and len(posts(page))==1

@@ -8,6 +8,7 @@ from starlette.responses import JSONResponse, Response
 from app import executive_exports as exports
 from app.console_export_http import ExportRoute
 
+# Shared API middleware enforces no-store for status and artifact responses.
 router = APIRouter(route_class=ExportRoute)
 
 

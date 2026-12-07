@@ -34,12 +34,13 @@ print("\n".join(value))' "$document" "$building")
 
 raijin_verify_resource_limits() {
   local container="$1" role="$2" process_id
-  process_id="$(timeout --signal=TERM --kill-after=2 10 podman inspect --format '{{.State.Pid}}' "$container")" || return 1
-  [[ "$process_id" =~ ^[1-9][0-9]*$ ]] || return 1
-  if ! timeout --signal=TERM --kill-after=2 10 env PYTHONPATH="$install_root" \
-      python3 -m app.host_resources verify --role "$role" --pid "$process_id"; then
-    echo "Kernel resource limits not enforced for $container; stopping this service, not continuing unlimited." >&2
-    timeout --signal=TERM --kill-after=2 15 podman stop --time 10 "$container" >/dev/null || true
-    return 1
+  if process_id="$(timeout --signal=TERM --kill-after=2 10 podman inspect --format '{{.State.Pid}}' "$container")" \
+      && [[ "$process_id" =~ ^[1-9][0-9]*$ ]] \
+      && timeout --signal=TERM --kill-after=2 10 env PYTHONPATH="$install_root" \
+           python3 -m app.host_resources verify --role "$role" --pid "$process_id"; then
+    return 0
   fi
+  echo "Kernel resource limits not confirmed for $container; stopping this service, not continuing unlimited." >&2
+  timeout --signal=TERM --kill-after=2 15 podman stop --time 10 "$container" >/dev/null || true
+  return 1
 }

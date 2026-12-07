@@ -11389,3 +11389,100 @@ Inclui upgrade real main22/linhagem privada, recibos sem alteração, famílias
 ausentes/futuras, recusa de int4 no PostgreSQL e serviço gerando CSV com
 heartbeat READY durante a execução/STOPPED ao encerrar. Suítes sobrepostas
 foram descontadas. Quatro avisos FastAPI preexistentes, sem relação com o patch.
+
+## Marco E-CSV — CSV executivo manual e fundação,07/12/2026
+
+Este marco tem autorização específica para publicação na main, incluindo a
+fundação e migrações, sem esperar o aceite global dos demais leitores. As
+referências históricas acima a “sem feature→main” descrevem os checkpoints
+anteriores. Não autorizam nem comprovam implantação na VM. Agenda, Automation,
+PAR e upload OCI não fazem parte desta entrega manual.
+
+### Uso e disponibilidade
+
+No resumo executivo do projeto, o primeiro clique explícito em **Exportar CSV**
+registra um pedido e abre o acompanhamento. **Gerar novo CSV** solicita outro;
+reabrir um pedido confirmado, atualizar ou baixar não cria novo job.
+O pedido persiste por usuário/projeto. **Tentar mesmo pedido** reutiliza a chave
+se a resposta ao POST se perder, evitando duplicação. Fechar a tela interrompe
+somente o acompanhamento; **Cancelar pedido** cancela um pedido ainda pendente.
+O botão de download aparece apenas após persistir o corpo completo e sua
+referência de geração/versão/data UTC. Um relatório anterior não é anunciado
+como retrato atual e continua acessível caso uma nova tentativa falhe.
+
+A geração é consumidora do resumo executivo publicado pelo consolidador
+compartilhado. Não consulta inventários, não lista buckets, não chama STS,
+não prepara/resume bootstrap nem cria discovery/restore/transferências.
+Um turno de geração alterna com o trabalho do produtor; nenhum novo worker ou
+participante obrigatório de manutenção é introduzido. A manutenção impede
+admissão e geração; download pronto permanece disponível sem reter transação
+durante a entrega. GETs de status/histórico leem apenas metadados pequenos.
+
+**A migração não torna os dados prontos.** Em uma instalação nova da fundação,
+Root/capture e leitores permanecem OFF. O administrador precisa preparar o
+resumo em escopo explícito e validá-lo antes de promover somente `executive`
+para o projeto. Usar o procedimento de bootstrap com orçamento/checkpoint
+deste runbook e o CLI `scripts/console-read-models.py`; consultar `status` antes.
+`promote-executive --project-id ID` requer o ponto completo e coerente;
+`demote-executive --project-id ID` reverte esse leitor sem apagar artefatos.
+Não executar `expand-bootstrap --all` nem promover outros painéis como efeito
+colateral do CSV. Nenhum desses comandos foi executado na VM nesta entrega.
+
+Enquanto não promovido/preparado, o job permanece WAITING com motivo explícito.
+Inventário desconhecido, snapshot antigo/incompleto ou re-discovery em curso
+também impedem criar um novo CSV “atual”. Não há fallback para o cálculo pesado
+antigo nem arquivo vazio como substituto. Backoff5–60s, até360 tentativas;
+esgotado esse limite, o pedido falha e o usuário pode solicitar outro após a
+correção. O último arquivo válido não é removido por essa falha.
+
+### Contrato público alterado
+
+O antigo GET `/api/migration-projects/{id}/executive-summary.csv` passa a
+redirecionar303 para o acompanhamento, sem criar um job via GET. Integrações
+devem usar POST `/api/migration-projects/{id}/executive-exports` com
+`{"request_key":"32-caracteres-hexadecimais"}`, acompanhar o ID retornado e
+usar a URL autenticada de download quando READY. Mesma chave/usuário é
+idempotente. RBAC/CSRF usuais continuam exigidos; os jobs e downloads são
+restritos ao proprietário, não existe URL pública, e metadados não são cacheáveis.
+
+O formato anterior de dois cabeçalhos foi substituído por um cabeçalho único,
+UTF-8 com BOM, vírgula e12 colunas obrigatórias aprovadas, nesta ordem:
+
+```csv
+OCI_CONFIRMED_SIZE_PERCENT,AWS_ACCOUNT_ID,AWS_REGION,AWS_BUCKET_NAME,AWS_TIER_LIST,AWS_BUCKET_TOTAL_FILES,AWS_BUCKET_TOTAL_SIZE_GB,AWS_BUCKET_TOTAL_SIZE_DISPLAY,OCI_BUCKET_TOTAL_FILES,OCI_BUCKET_TOTAL_SIZE_GB,OCI_BUCKET_TOTAL_SIZE_DISPLAY,SOURCE_LAST_TRANSFER_UNIX_TIMESTAMP
+```
+
+Uma linha por source do projeto, ordenação estável. Percentual calculado dos
+bytes exatos, até6 casas; GB decimal(base1000) até9 casas; DISPLAY SI até2,
+HALF_UP, sem agrupadores ou zeros finais. Não há colunas opcionais. Account ID
+é texto de12 dígitos: importar como texto em planilhas para preservar zeros
+iniciais. Tiers ordenados/únicos separados por `|`. Timestamp da última cópia
+bem-sucedida em segundos UTC; ausência é campo vazio, não epoch0. Adoção de
+objeto preexistente confirma cobertura, mas não inventa timestamp de cópia.
+Nomes são escapados e protegidos contra fórmulas de planilhas. Data de
+referência e versão ficam na interface/metadados, sem novas colunas.
+
+### Persistência, limites e migrações
+
+Artefatos executivos pequenos ficam no PostgreSQL, sem novo volume. Migração118
+converge apenas linhagens conhecidas main24/privada117, sem reescrever recibos
+ou evidências de exclusão no import. Migração119 cria três tabelas executivas
+vazias/controle com quota0; não altera flags ou inicia replay. Esquema receipted
+ausente/parcial/incompatível bloqueia atualização antes de reparos automáticos.
+
+Tetos:5.000 sources, snapshot16MiB, CSV8MiB, total64MiB,128 jobs e32 ativos.
+Transações executivas: statement2s/lock250ms; um arquivo por transação, sem
+corpo parcial publicado. Histórico ordinário7 dias com coleta limitada. Último
+artefato por projeto e recibo proprietário sobrevivem à retenção; quotas
+continuam finitas. Ao atingir limite, novos pedidos/geração mostram bloqueio,
+sem apagar silenciosamente o último válido. Não remover tabelas ou recibos
+manualmente para liberar espaço. CSVs detalhados de milhões de linhas usam
+o armazenamento próprio descrito anteriormente, não esta família PostgreSQL.
+
+Validação selecionada de publicação E-CSV:617 casos distintos aprovados,
+incluindo100 de upgrade/main24,89 de backend CSV e regressões HTTP/Chromium,
+concorrência PostgreSQL, rollback/reentrada e carga sintética de5.000 sources.
+Pico rastreado do renderizador nessa carga até2.276.312 bytes; não é RSS total
+nem medição em inventário físico de produção. As demais superfícies continuam
+sem aceite global/F5; cgroups/mounts e preparação do produtor na VM exigem a
+janela operacional própria. Detalhes e limites no plano consumidor.

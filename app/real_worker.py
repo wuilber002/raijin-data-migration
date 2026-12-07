@@ -778,9 +778,15 @@ def actionable_aws_error_summary(error: Exception) -> str:
     response = getattr(error, "response", None) or {}
     metadata = response.get("ResponseMetadata", {}) if isinstance(response, dict) else {}
     detail = response.get("Error", {}) if isinstance(response, dict) else {}
+    metadata = metadata if isinstance(metadata, dict) else {}
+    detail = detail if isinstance(detail, dict) else {}
     status, code = metadata.get("HTTPStatusCode"), detail.get("Code")
-    operation = str(getattr(error, "operation_name", "") or "").strip()
-    context = " ".join(str(value) for value in (f"HTTP {status}" if status else "", code, operation) if value)
+    operation = getattr(error, "operation_name", None)
+    context = " ".join(
+        ([f"HTTP {status}"] if isinstance(status, int) and 100 <= status <= 599 else [])
+        + [value for value in (code, operation) if isinstance(value, str)
+           and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", value)]
+    )
     summary = f"{type(error).__name__}{f' ({context})' if context else ''}"
     if isinstance(error, RuntimeError) and re.fullmatch(
         r"AWS connection .+ has no configured MIGRATION role", str(error)
@@ -794,18 +800,20 @@ def actionable_aws_error_summary(error: Exception) -> str:
         if match:
             return f"{summary}: {match.group(1)} {match.group(2)}"
         return summary
-    message = str(detail.get("Message") or "").strip()
-    if not message:
-        return summary
-    message = redact_aws_message(message)
-    return f"{summary}: {message}"
+    message = redact_aws_message(detail.get("Message"))
+    if message:
+        summary = f"{summary}: {message}"
+    request_id = metadata.get("RequestId")
+    if isinstance(request_id, str) and re.fullmatch(r"[A-Za-z0-9-]{1,128}", request_id):
+        summary += f" [AWS Request ID: {request_id}]"
+    return summary
 
 
 def safe_worker_error_summary(error: Exception) -> str:
-    """Bound persisted worker diagnostics to trusted identifiers, not exception text."""
+    """Persist bounded AWS evidence, never arbitrary exception text or credentials."""
     if isinstance(error, RestoreSubmissionError):
         return f"Restore submission failed at {error.phase}: {error.reason}"
-    if isinstance(error, ParamValidationError):
+    if isinstance(error, (ClientError, ParamValidationError)):
         return actionable_aws_error_summary(error)
     response = getattr(error, "response", None) or {}
     metadata = response.get("ResponseMetadata", {}) if isinstance(response, dict) else {}
@@ -847,7 +855,7 @@ def restore_submission_error(phase: str, error: Exception) -> RestoreSubmissionE
 
 
 def classify_task_error(error: Exception) -> tuple[str, str]:
-    """Classify an external worker failure without exposing AWS response text.
+    """Classify an external failure and retain sanitized AWS diagnostic fields.
 
     Returns ``(retry|failed, safe_summary)``.  The SDK already retries bounded
     request attempts; this decision controls only the durable queue retry.

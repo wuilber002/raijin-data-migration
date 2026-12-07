@@ -40,7 +40,7 @@
     for(const property of ['CONNECTING','OPEN','CLOSED'])Source[property]=Original[property];
     window.EventSource=Source;
   }
-  function draw(message){
+  function draw(message,{reconnecting=false}={}){
     if(!active()||!document.body)return;
     if(!overlay){
       overlay=document.createElement('section');overlay.id='raijin-update-session';
@@ -82,7 +82,7 @@
     });
     overlay.querySelector('progress').value=progress;
     overlay.querySelector('[data-update-progress]').textContent=progress+'%';
-    overlay.querySelector('[data-update-cancel]').hidden=!['VALIDATING','DRAINING','BACKING_UP'].includes(last?.state)||Boolean(last?.cancel_requested);
+    overlay.querySelector('[data-update-cancel]').hidden=reconnecting||!['VALIDATING','DRAINING','BACKING_UP'].includes(last?.state)||Boolean(last?.cancel_requested);
   }
   const messages={VALIDATING:'Validando a revisão e a manutenção.',DRAINING:'Aguardando checkpoints seguros dos executores.',BACKING_UP:'Criando backup do PostgreSQL.',DEPLOYING:'Instalando a revisão aprovada.',RESTARTING:'Reiniciando a plataforma. Aguarde nesta tela.',VERIFYING:'Validando API, banco de dados e executores.'};
   async function login(){
@@ -129,7 +129,12 @@
         ?'A atualização não foi concluída. A manutenção permanece ativa. Aguarde a validação da plataforma para revisar.'
         :data.state==='SUCCEEDED'?'A instalação terminou. Aguardando confirmação da API, banco e todos os executores…'
         :messages[data.state]);
-    }catch(_){if(generation===epoch){proofs=0;proofIdentity=null;last=null;draw('Reconectando à plataforma… A atualização continua sendo acompanhada. A tela permanecerá bloqueada.')}}
+    }catch(_){if(generation===epoch){
+      // Retain the last correlated display, never its readiness proof. A
+      // temporary outage must not look like a new installation at 0%.
+      proofs=0;proofIdentity=null;
+      draw('Reconectando à plataforma… A atualização continua sendo acompanhada. A tela permanecerá bloqueada.',{reconnecting:true});
+    }}
     finally{clearTimeout(timeout);probing=false;if(active())timer=setTimeout(probe,generation===epoch?3000:0)}
   }
   function begin(value){

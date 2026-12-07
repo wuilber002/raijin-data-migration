@@ -10344,6 +10344,7 @@ def pipeline_history_rows(session,runs,counts):
 def deep_audits(project_id: int | None = None,
                 session: Session = Depends(get_session)) -> dict:
     """Active progress and the latest durable result for each audited wave."""
+    bound_operational_read(session)
     project = migration_project_or_404(session, project_id) if project_id is not None else None
     persisted = console_read_panels.read(session, "deep-audits", project_id or 0)
     if persisted is not None:
@@ -10377,12 +10378,24 @@ def deep_audits(project_id: int | None = None,
             total_objects, checked_objects, failed_objects = evidence["objects_total"], evidence["objects_checked"], evidence["failed"]
             live_rate, started_at, completed_at = evidence["rate_mbps"], evidence["started_at"], evidence["completed_at"]
         else:
-            objects = list(session.scalars(select(ObjectRecord).where(ObjectRecord.wave_id == wave.id)))
-            total_bytes = sum(obj.size_bytes for obj in objects)
-            checked = [obj for obj in objects if obj.integrity_verified_at or obj.integrity_error]
-            checked_bytes = sum(min(obj.size_bytes, int(obj.audit_progress_bytes or 0)) for obj in objects)
-            live_rate = sum(float(obj.audit_rate_mbps or 0) for obj in objects if obj.audit_started_at and not obj.integrity_verified_at and not obj.integrity_error)
-            started_at = min((obj.audit_started_at for obj in objects if obj.audit_started_at), default=None)
+            # This endpoint refreshes automatically. Aggregate scalar values in SQL;
+            # never hydrate millions of historical ObjectRecord instances in the API.
+            has_error = and_(ObjectRecord.integrity_error.is_not(None), ObjectRecord.integrity_error != "")
+            checked_condition = or_(ObjectRecord.integrity_verified_at.is_not(None), has_error)
+            live_condition = and_(ObjectRecord.audit_started_at.is_not(None),
+                                  ObjectRecord.integrity_verified_at.is_(None),
+                                  or_(ObjectRecord.integrity_error.is_(None), ObjectRecord.integrity_error == ""))
+            total_objects, total_bytes, checked_objects, checked_bytes, live_rate, started_at, verified_at, failed_objects = session.execute(
+                select(func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
+                       func.coalesce(func.sum(case((checked_condition, 1), else_=0)), 0),
+                       func.coalesce(func.sum(case(
+                           (ObjectRecord.audit_progress_bytes > ObjectRecord.size_bytes, ObjectRecord.size_bytes),
+                           else_=func.coalesce(ObjectRecord.audit_progress_bytes, 0))), 0),
+                       func.coalesce(func.sum(case((live_condition, func.coalesce(ObjectRecord.audit_rate_mbps, 0)), else_=0)), 0),
+                       func.min(ObjectRecord.audit_started_at), func.max(ObjectRecord.integrity_verified_at),
+                       func.coalesce(func.sum(case((has_error, 1), else_=0)), 0))
+                .where(ObjectRecord.wave_id == wave.id)
+            ).one()
             completion_event = session.scalar(select(Event).where(
                 Event.wave_id == wave.id,
                 Event.created_at >= task.created_at,
@@ -10390,9 +10403,7 @@ def deep_audits(project_id: int | None = None,
             ).order_by(Event.created_at.desc(), Event.id.desc()).limit(1))
             completed_at = completion_event.created_at if completion_event else None
             if completed_at is None and task.state == TaskState.SUCCEEDED:
-                completed_at = max((obj.integrity_verified_at for obj in objects if obj.integrity_verified_at), default=None)
-            total_objects, checked_objects = len(objects), len(checked)
-            failed_objects = sum(1 for obj in objects if obj.integrity_error)
+                completed_at = verified_at
         elapsed_seconds = max(0, int((utc_timestamp(completed_at) - utc_timestamp(started_at)).total_seconds())) if started_at and completed_at else None
         audits.append({
             "task_id": task.id, "task_state": task.state, "wave_id": wave.id,
@@ -13467,6 +13478,9 @@ def list_sources(session: Session = Depends(get_session),
              "discovery_requested_at": s.discovery_requested_at, "discovery_completed_at": s.discovery_completed_at,
              "discovery_error": s.discovery_error, "discovery_pages_completed": s.discovery_pages_completed,
              "discovery_objects_inserted": s.discovery_objects_inserted,
+             # A rediscovery's inserted count is NOT the inventory size. Unknown
+             # totals must not authorize expensive automatic console reads.
+             "inventory_objects": source_cached_inventory_count(s),
              # Null means that a completed inventory is not available yet;
              # zero is a valid discovered inventory and is deliberately kept.
              "inventory_size_bytes": ((s.discovery_size_bytes if compact_mode else
@@ -16496,6 +16510,7 @@ def prepare_import_missing_report(source_id: int, import_mode: str, payload: Pri
 @app.get("/api/sources/{source_id}/waves/missing-reports/{report_id}.csv")
 def download_import_missing_report(source_id: int, report_id: str, request: FastAPIRequest,
                                    session: Session = Depends(get_session)) -> StreamingResponse:
+    bound_operational_read(session)
     actor = import_discovery.owner(request)
     principal = getattr(request.state, 'console_principal', None) or {}
     row = import_missing_reports.get(session, source_id, report_id, actor,
@@ -16504,6 +16519,10 @@ def download_import_missing_report(source_id: int, report_id: str, request: Fast
         import_missing_reports.reports.c.id == report_id))
     filename = import_missing_reports.describe(row)['filename']
     engine = session.get_bind()
+    # The immutable, bounded CSV is already in memory; don't retain a read
+    # transaction/pool connection while the browser receives it or the audit
+    # finalizer needs another connection.
+    session.rollback()
     def chunks():
         for offset in range(0, len(body), 65536):
             yield body[offset:offset+65536]

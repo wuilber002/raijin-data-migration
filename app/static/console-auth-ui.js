@@ -41,8 +41,11 @@
         control.classList.toggle("hidden", !permitted);
         return;
       }
-      if ("disabled" in control) control.disabled = !permitted;
-      control.setAttribute("aria-disabled", String(!permitted));
+      // Authorization may restrict a command, never clear a business-rule
+      // lock (missing CSV/consent, in-flight save, inactive source, etc.).
+      // This runs again on every migration DOM refresh.
+      if ("disabled" in control && !permitted) control.disabled = true;
+      control.setAttribute("aria-disabled", String(!permitted || Boolean(control.disabled)));
     });
   };
   const applyNavigationRoleVisibility = () => {

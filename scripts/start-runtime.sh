@@ -150,7 +150,6 @@ fi
     previous_schema="$(podman exec raijin-postgres psql -U migration -d migration -Atc 'SELECT coalesce(max(version),0) FROM raijin_schema_revisions' 2>/dev/null || true)"
     podman run --rm --network "$network" \
       "${web_resource_arguments[@]}" \
- \
       -e DATABASE_URL=postgresql+psycopg://migration@postgres:5432/migration \
       -e POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password \
       -v "$secret_root/postgres_password:/run/secrets/postgres_password:ro,z" \

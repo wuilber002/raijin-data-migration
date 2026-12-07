@@ -2,9 +2,9 @@
 
 **Criado em:** 02/12/2026, America/Sao_Paulo.
 
-**Status:** EM IMPLEMENTAÇÃO — gate técnico local E-CSV atendido; tarefa interna ECSV-01 ativa. Não implica publicação, implantação ou aceite operacional final.
+**Status:** EM IMPLEMENTAÇÃO — gate E-CSV atendido; fluxo manual conectado a jobs, artefatos PostgreSQL e interface, em validação de publicação. Agenda/PAR e aceite operacional continuam pendentes.
 
-**Rodada atual:** R01 — tamanhos numéricos em GB e apresentação legível aprovados; sequenciamento dos planos e contrato consumidor registrados em 02/12/2026.
+**Rodada atual:** R02 — em07/12 o operador aprovou as12 colunas, percentual até6 casas, DISPLAY até2 e GB até9, sem opcionais. Aprovou também publicar a fundação compartilhada e suas migrações junto ao CSV manual, mantendo demais leitores desativados, sem atualizar a VM.
 
 **Prioridade em07/12:** o operador reforçou que a entrega prioritária é liberar
 as dependências para implementar ESTE plano e APROVOU trocar o aceite integral
@@ -62,7 +62,7 @@ Respeitar o [modo de manutenção e atualização segura já aceito](ok/plan-ok-
 
 ## 3. Geração manual sem agendamento ou PAR
 
-**Proposta de comportamento para revisão:** a execução manual é independente
+**Comportamento do marco manual aprovado:** a execução manual é independente
 da execução agendada e não depende de OCI para funcionar.
 
 1. **Exportar CSV** solicita um job manual somente para o projeto selecionado.
@@ -159,11 +159,11 @@ significativos. A conversão para GB é apresentação, não substituição do t
 exato armazenado. Referência: [Microsoft — números longos e zeros à esquerda](https://support.microsoft.com/en-us/excel/keeping-leading-zeros-and-large-numbers).
 
 Usar aritmética decimal sem introduzir perda por `float`. A precisão da coluna
-numérica fica estabelecida acima; definir na R01 a precisão de apresentação e
-de percentuais. Para estes, propor até 6 casas e arredondamento documentado,
-preservando valores pequenos. Percentuais sempre usam os bytes exatos originais.
+numérica fica estabelecida acima. Em07/12 foram aprovados percentual até6 casas
+e DISPLAY até2, com arredondamento HALF_UP e remoção de zeros finais.
+Percentuais sempre usam os bytes exatos originais.
 
-### 4.3. Cabeçalho proposto, na ordem solicitada
+### 4.3. Cabeçalho aprovado, na ordem solicitada
 
 ```csv
 OCI_CONFIRMED_SIZE_PERCENT,AWS_ACCOUNT_ID,AWS_REGION,AWS_BUCKET_NAME,AWS_TIER_LIST,AWS_BUCKET_TOTAL_FILES,AWS_BUCKET_TOTAL_SIZE_GB,AWS_BUCKET_TOTAL_SIZE_DISPLAY,OCI_BUCKET_TOTAL_FILES,OCI_BUCKET_TOTAL_SIZE_GB,OCI_BUCKET_TOTAL_SIZE_DISPLAY,SOURCE_LAST_TRANSFER_UNIX_TIMESTAMP
@@ -172,15 +172,14 @@ OCI_CONFIRMED_SIZE_PERCENT,AWS_ACCOUNT_ID,AWS_REGION,AWS_BUCKET_NAME,AWS_TIER_LI
 As doze colunas obrigatórias incluem os nove indicadores iniciais, o timestamp
 e as duas colunas DISPLAY aprovadas. Os sufixos `_GB` e `_DISPLAY` distinguem
 cálculo de apresentação. Não confundir o timestamp de transferência com
-`GENERATED_AT_UTC`. A ordem e os demais detalhes propostos de serialização
-permanecem sujeitos ao fechamento integral da R01.
+`GENERATED_AT_UTC`. A ordem e o formato manual foram aprovados em07/12.
 
-Sugestões adicionais, **não aprovadas como colunas obrigatórias**:
+Sugestões adicionais, **fora deste contrato aprovado sem colunas opcionais**:
 `SOURCE_NAME`, `SOURCE_ID` e `GENERATED_AT_UTC`. A identificação da source ajuda
 quando duas sources usam o mesmo bucket com prefixos diferentes. Acrescentá-las
 somente após decisão sobre o contrato; IDs/data também ficam nos metadados.
 
-Propor UTF-8 com BOM, um único cabeçalho, delimitador vírgula, ponto decimal e
+Usar UTF-8 com BOM, um único cabeçalho, delimitador vírgula, ponto decimal e
 sem agrupadores de milhar. Compatibilidade regional do Excel deve ser testada
 e documentada, sem mudar o formato conforme o idioma do navegador. Account ID
 é identificador textual de 12 dígitos, preservando zeros iniciais; orientar a
@@ -322,19 +321,19 @@ CSV atual de dois cabeçalhos para um cabeçalho normalizado exige nota de relea
 - [x] Registrar nome do indicador, total files, UPPERCASE, remoção local da PAR e Unix timestamp da última transferência por source.
 - [x] Registrar aceite de GB numérico e DISPLAY para ambas as clouds, preservando bytes exatos internamente.
 - [x] Registrar sequência atual: aceite específico E-CSV do contrato compartilhado primeiro, automação consumidora depois, sem duplicação de consolidador; F5 global deixa de bloquear a entrada conforme aprovação de07/12.
-- [ ] Fechar precisão de apresentação/percentual, colunas opcionais e comportamento manual proposto.
+- [x] Fechar precisão de apresentação/percentual, ausência de opcionais e comportamento manual, aprovados em07/12.
 - [ ] Fechar política de agenda sem PAR, nomes/colisões/renomeação e mínimo de frequência.
 - [x] Comprovar gate executivo E-CSV do produtor: dois fluxos completos SQLite/PG e seis casos vizinhos aprovados em07/12, sem encerrar a refatoração inteira nem autorizar VM/cloud. Evidências no plano predecessor, seção1.2.
 - [x] Registrar autorização de implementação após o gate E-CSV, conforme decisão explícita de07/12; não inferir autorização de deploy ou cloud.
 
 ### F1 — dados e artefato comum
 
-- [ ] Integrar o contrato aceito de resumos por projeto/source: gerador privado já consome todos os campos do snapshot aceito; falta conectá-lo ao job/artefato/API manual.
+- [x] Integrar o contrato aceito ao job/artefato/API manual, sem outro consolidador nem fallback para inventário.
 - [x] Validar a referência da última transferência persistida pelo produtor, sem manter outro contador/backfill: gate E-CSV e gerador cobrem UTC/segundos, epoch0, ausência, adoção e preservação ao reprocessar.
 - [ ] Definir persistência de configuração, runs, referências aos snapshots e artefatos.
-- [x] Testar ausência/atraso/erro do snapshot no gerador sem fallback para inventário; integrar os mesmos estados na API/jobs permanece na tarefa seguinte.
-- [x] Implementar serializador único e testes de contrato, precisão e segurança CSV: componente privado comum, sem substituir ainda o botão/CSV público.
-- [ ] Substituir export manual por fluxo assíncrono independente de cron/PAR.
+- [x] Testar ausência/atraso/erro do snapshot no gerador e nos jobs, sem fallback para inventário.
+- [x] Implementar serializador único e testes de contrato, precisão e segurança CSV, conectado ao consumidor manual.
+- [x] Substituir export manual por fluxo assíncrono independente de cron/PAR.
 
 **Checkpoint local — gerador comum em07/12:** `app/executive_summary_csv.py`
 recebe somente o ponto executivo publicado. Doze cabeçalhos obrigatórios,
@@ -367,11 +366,58 @@ explícita foi “PostgreSQL para os CSVs executivos (recomendado)”. Essa deci
 não altera o armazenamento separado dos CSVs detalhados de milhões de linhas.
 Não permanece bloqueada por escolha de banco versus volume.
 
-Próxima implementação: geração manual → artefato persistido → download/estado,
-antes de agenda/PAR, sem outro consolidador nem consulta de inventário no
-download. Antes de nova DDL, conciliar os patches já publicados da main e seu
-recibo24 com a linhagem privada117, preservando os históricos conhecidos.
-Nenhuma configuração de PAR, execução cloud ou intervenção na VM autorizada.
+**Checkpoint manual — implementação em07/12:** geração manual → artefato
+persistido → download/estado agora conectados. A migração118 concilia o recibo
+canônico main24 com a linhagem privada117, preservando evidências e recibos;
+a119 instala somente a família executiva vazia e a quota. Migrações não
+inscrevem sources, não promovem leitores e não iniciam bootstrap/backfill.
+O operador autorizou publicar essa base junto ao CSV manual após testes,
+mantendo demais leitores desligados. Nenhuma intervenção na VM foi autorizada.
+
+Jobs duráveis por projeto/usuário e chave idempotente; um turno limitado no
+consolidador existente, alternado com o produtor. Manutenção barra novos pedidos
+e geração, sem impedir baixar arquivos já prontos. Reinício/falha antes do commit
+não publica arquivo parcial. Status/histórico não leem corpos nem inventários.
+Sem resumo promovido/completo/atual, espera explícita com backoff; até360
+tentativas, depois falha visível. Novo pedido não apaga o último CSV válido.
+
+Limites do marco:5.000 sources, snapshot até16MiB, CSV até8MiB,
+armazenamento global até64MiB, catálogo até128 jobs/32 ativos, histórico7 dias.
+Último artefato por projeto e recibo proprietário são preservados além da
+retenção; ao atingir quota a geração aguarda, sem remoção destrutiva automática
+do último válido. Em produção, preparação e promoção explícitas do resumo
+executivo por projeto continuam necessárias em janela própria. Não ativar os
+demais leitores para atender este consumidor. Runbook/contrato público em
+`docs/console-persisted-read-models.md`, seção do CSV executivo manual.
+
+**Validação selecionada do marco manual e integração —07/12:**617 casos
+distintos aprovados, sem falhas/skips pendentes. São552 casos com resultado
+final aprovado nos XMLs abaixo, sem contar duas vezes os5 casos Chromium
+repetidos, mais65 casos iniciais da rodada ampliada de migração registrados no
+log da execução. Os100 casos de main24/migrações fecharam em partes:
+65 iniciais +17 da retomada +2 de v49 +16 finais. As primeiras execuções
+pararam em expectativas antigas de testes; foram alinhadas ao checkpoint de
+metadados runtime v116, contrato de limpeza v50 e novo botão assíncrono, sem
+relaxar a proibição de ler/capturar inventários. Não é execução de toda a suíte
+do repositório, F5 global, benchmark de produção ou validação na VM.
+
+Evidências locais em `/tmp/raijin-executive-*.xml`: `csv-backend-final`89,
+`http-browser-final`44, `main-regressions`69, `delivery-scale`8,
+`browser-stack-final`7(5 repetidos do HTTP/browser), `ui-resource-final`302,
+`import-lock-regression`3, `migrations-tail`17, `migrations-last`2 e
+`migrations-conclusion`16. Falhas intermediárias foram substituídas pelos
+resultados aprovados do mesmo caso; não foram somadas como aprovações.
+
+Cobertura: bytes exatos/12 colunas, ponto executivo real SQLite/PG→job→download,
+proprietário/RBAC/CSRF, intenção concorrente idempotente, falha antes do commit
+e reentrada, manutenção/cancelamento, quotas/retenção/último válido, esquema
+ausente/incompatível, source desconhecida e re-discovery. Carga sintética de
+5.000 sources representando cada uma7.654.322 objetos: pico rastreado do
+renderizador2.276.312 bytes(SQLite)/2.264.651(PG), sem hidratar esses inventários.
+Não é RSS total do serviço nem teste com bilhões de registros físicos.
+Também cobre empilhamento real dos modais, resposta atrasada após troca de
+projeto e as regressões de atualização/reconexão e download sob lock da main.
+Avisos de depreciação FastAPI e de propriedades JUnit permanecem não bloqueantes.
 
 ### F2 — scheduler e publicação
 
@@ -384,8 +430,8 @@ Nenhuma configuração de PAR, execução cloud ou intervenção na VM autorizad
 
 - [ ] Modal Automation, subseção, configuração e próximos horários.
 - [ ] Estado por projeto, geração manual, teste PAR e remoção com confirmação.
-- [ ] Atualizar download do resumo executivo e informar referência dos dados.
-- [ ] Documentar novo contrato CSV e runbook, sem regressão no resumo visual.
+- [x] Atualizar download manual do resumo executivo e informar referência dos dados.
+- [x] Documentar novo contrato CSV e runbook do marco manual; Automation permanece pendente.
 
 ### F4 — validação, publicação e aceite
 
@@ -405,11 +451,11 @@ Nenhuma configuração de PAR, execução cloud ou intervenção na VM autorizad
 | Rodada | Estado | Registro |
 | --- | --- | --- |
 | R00 — escopo | Confirmada em 02/12/2026 | Um CSV por projeto, agenda, PAR local, Automation e download comum |
-| R01 — contrato e independência | Parcialmente decidida em 02/12/2026 | GB numérico + DISPLAY aprovados; manual sem agenda/PAR proposto; demais opções de formato, nomes e política sem PAR em revisão |
+| R01 — contrato e independência | Formato manual aprovado em07/12/2026 |12 colunas sem opcionais; GB até9/percentual até6/DISPLAY até2; manual independente de cron/PAR. Nomes de objetos e política da agenda sem PAR ainda pendentes |
 | R01-D02 — sequência | Planejada em 02/12/2026 | Proposta do operador e recomendação técnica: aceitar modelos de leitura antes da automação, que será apenas consumidora dos indicadores |
 | R01-D03 — prioridade | Aprovada em07/12/2026 | Aceite focado E-CSV substitui o F5 global como entrada; demais leitores permanecem no escopo, sem deploy/cloud implícitos |
 | E-CSV — entrada | Atendida localmente em07/12/2026 |8 casos distintos aprovados/0 skips, contrato exato/READ ONLY e fronteiras transacionais; tarefa ECSV-01 ativa, sem F5 global ou deploy |
-| R02 — implementação | Autorizada após E-CSV | Consolidar decisões antes de DDL, worker e alteração do CSV público |
+| R02 — implementação | Marco manual e publicação autorizados em07/12 | Fundação compartilhada/migrações e CSV manual na main após testes; demais leitores desativados e sem atualizar VM |
 | R03 — aceite técnico/operacional | Pendente | Registrar testes, publicação e validação da VM/OCI separadamente |
 
 ## 10. Diário e próxima ação
@@ -419,11 +465,12 @@ Nenhuma configuração de PAR, execução cloud ou intervenção na VM autorizad
 | 02/12/2026 | Operador pediu plano após revisão do modelo e esclareceu remoção local da PAR, indicador e cabeçalhos | Apenas planejamento e publicação documental; nenhuma alteração do runtime |
 | 02/12/2026 | Operador acrescentou Unix timestamp da conclusão/última transferência da source | Incluído como coluna obrigatória SOURCE_LAST_TRANSFER_UNIX_TIMESTAMP, persistida por sucesso e vazia quando não há evidência |
 | 02/12/2026 | Operador aprovou colunas GB + DISPLAY para ambas as clouds e propôs implementar os modelos de leitura primeiro | Contrato atualizado para 12 colunas obrigatórias; dependência e gate de aceite registrados, sem início de implementação |
+| 07/12/2026 | Operador aprovou precisão/formato e publicação da fundação junto ao CSV manual | Aceite focado E-CSV; sem ativar outros leitores, agenda/PAR ou atualizar VM |
 
-**Próxima ação:** implementar o pipeline comum do CSV executivo, consumindo
-somente o contrato compartilhado validado. Começar pelo serializador exato e
-seguir até artefatos/API/UI manual, depois agenda/PAR; não anunciar conclusão
-por componente isolado. Completar as decisões de contrato consumidor antes das mudanças correspondentes.
-GB + DISPLAY já estão aprovados;
-não reabrir essa decisão como pendência de unidade. Não ativar cron, alterar
-a exportação existente ou enviar arquivo ao OCI nesta etapa.
+**Próxima ação:** concluir a publicação validada do marco manual na main e
+registrar o hash entregue. A ativação do produtor executivo na VM exige uma
+janela específica, com preparação/checkpoints e promoção somente por projeto.
+Depois, implementar agenda/PAR/Automation sobre o mesmo artefato/serializador,
+fechando antes as decisões próprias dessas etapas. Não anunciar o plano inteiro
+como concluído pelo marco manual. Formato e PostgreSQL já estão aprovados;
+não reabrir essas decisões. Não ativar cron ou enviar arquivo ao OCI nesta etapa.

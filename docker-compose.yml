@@ -18,6 +18,11 @@ services:
   app:
     build: .
     restart: unless-stopped
+    # The production Podman launcher derives its ceiling from host capacity.
+    # Compose has a separate finite development default; workers do not inherit it.
+    mem_limit: 2g
+    memswap_limit: 2g
+    cpus: 1.0
     depends_on:
       postgres: {condition: service_healthy}
     environment: &raijin-environment

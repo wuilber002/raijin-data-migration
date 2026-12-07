@@ -10,6 +10,45 @@
   const current=s=>states.get(s.mode)===s&&String(selectedSource)===s.source&&contentFor(s.mode)===s.content&&storageClassValue()===s.storageClass;
   const path=s=>`/api/sources/${s.source}/waves/${s.mode}`;
   const originalApi=api;
+  async function receiveCsv(s,report){
+    // A fetch resolving only means headers arrived. Bound the entire body,
+    // including streams that send a prefix and never finish. Cancel its reader
+    // explicitly: an intermediate fetch wrapper may detach the caller's signal.
+    const controller=new AbortController();s.controller=controller;
+    let reader,timedOut=false;
+    const failure=()=>new Error(timedOut?'Tempo limite ao receber o CSV. Tente baixar novamente; a criação continua bloqueada.':'Download cancelado.');
+    let abort;
+    const stopped=new Promise((_,reject)=>{
+      abort=()=>{void reader?.cancel().catch(()=>{});reject(failure());};
+      controller.signal.addEventListener('abort',abort,{once:true});
+    });
+    const timer=setTimeout(()=>{timedOut=true;controller.abort();},30000);
+    try{
+      return await Promise.race([stopped,(async()=>{
+        const response=await fetch(report.download_url,{credentials:'same-origin',cache:'no-store',signal:controller.signal});
+        if(controller.signal.aborted){void response.body?.cancel().catch(()=>{});throw failure();}
+        if(!response.ok)throw new Error((await response.json().catch(()=>({}))).detail||`Não foi possível receber o CSV (HTTP ${response.status}).`);
+        reader=response.body.getReader();
+        const chunks=[];let size=0;
+        try{
+          while(true){
+            const {value,done}=await reader.read();
+            if(controller.signal.aborted)throw failure();
+            if(done)break;
+            size+=value.byteLength;
+            if(size>32*1024**2)throw new Error('O CSV recebido excede o limite de 32 MiB.');
+            chunks.push(value);
+          }
+          if(!size||(report.csv_size_bytes!==undefined&&size!==report.csv_size_bytes))throw new Error('CSV incompleto. Baixe o relatório novamente antes de confirmar.');
+          return new Blob(chunks,{type:'text/csv;charset=utf-8'});
+        }catch(error){void reader.cancel().catch(()=>{});throw error;}
+        finally{reader.releaseLock();}
+      })()]);
+    }finally{
+      clearTimeout(timer);controller.signal.removeEventListener('abort',abort);
+      if(s.controller===controller)s.controller=null;
+    }
+  }
   async function release(s){
     s.controller?.abort();
     if(!s.report||s.saved)return;
@@ -19,7 +58,13 @@
     const s=states.get(mode);states.delete(mode);
     if(s){s.host.remove();void release(s);}
   }
-  function reset(){for(const mode of modes)discard(mode);}
+  function invalidate(s){
+    const old={...s};
+    s.operation=(s.operation||0)+1;s.report=null;s.controller=null;
+    s.confirmed=false;s.downloaded=false;s.busy=false;s.message='';
+    void release(old);
+  }
+  function reset(){for(const mode of modes)discard(mode);syncSourceDependentControls();}
   function stateFor(mode,payload){
     let s=states.get(mode);
     if(s&&(s.source!==String(selectedSource)||s.content!==payload.content||s.storageClass!==payload.storage_class)){
@@ -35,8 +80,8 @@
   function sync(){
     const busy=document.getElementById('wave-configurations-cancel')?.disabled;
     for(const s of states.values()){
-      const box=s.host.querySelector('input');if(box)box.disabled=Boolean(busy||s.busy||!s.downloaded);
-      const button=s.host.querySelector('button');if(button)button.disabled=Boolean(busy||s.busy);
+      const box=s.host.querySelector('input');if(box)box.disabled=Boolean(busy||s.busy||s.previewing||!s.downloaded);
+      const button=s.host.querySelector('button');if(button)button.disabled=Boolean(busy||s.busy||s.previewing);
     }
   }
   function changed(s){
@@ -53,45 +98,48 @@
     const mode=activeMode();
     let s,sequence;
     if(isPreview&&modes.includes(mode)){
-      s=stateFor(mode,JSON.parse(options.body));sequence=++s.sequence;
+      s=stateFor(mode,JSON.parse(options.body));sequence=++s.sequence;s.previewing=true;
+      syncSourceDependentControls();
     }
-    const data=await originalApi(url,options);
-    if(s&&current(s)&&sequence===s.sequence){
-      if(s.preview&&(s.preview.missing_digest!==data.missing_digest||s.preview.accepted_digest!==data.accepted_digest)){
-        const old={...s};s.report=null;s.confirmed=false;s.downloaded=false;void release(old);
+    try{
+      const data=await originalApi(url,options);
+      if(s&&current(s)&&sequence===s.sequence){
+        if(s.preview&&(s.preview.missing_digest!==data.missing_digest||s.preview.accepted_digest!==data.accepted_digest))invalidate(s);
+        s.preview=data;s.previewing=false;changed(s);
       }
-      s.preview=data;changed(s);
+      return data;
+    }catch(error){
+      if(s&&current(s)&&sequence===s.sequence){invalidate(s);s.preview=null;s.previewing=false;s.host.replaceChildren();syncSourceDependentControls();}
+      throw error;
     }
-    return data;
   };
   async function download(s){
-    if(!current(s)||s.busy)return;
+    if(!current(s)||s.busy||s.previewing)return;
+    const operation=s.operation=(s.operation||0)+1,isCurrent=()=>current(s)&&s.operation===operation;
     s.busy=true;s.confirmed=false;s.downloaded=false;s.message='Preparando o relatório completo de ausentes…';changed(s);
     try{
       const report=await api(`${path(s)}/missing-report`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payloadFor(s.mode))});
-      if(!current(s)){void release({...s,report});return;}
+      if(!isCurrent()){void release({...s,report});return;}
       s.report=report;s.message='Recebendo o CSV completo…';changed(s);
-      s.controller=new AbortController();
-      const response=await fetch(report.download_url,{credentials:'same-origin',cache:'no-store',signal:s.controller.signal});
-      if(!response.ok)throw new Error((await response.json().catch(()=>({}))).detail||'Não foi possível receber o CSV.');
-      const blob=await response.blob();
-      if(!current(s))return;
+      const blob=await receiveCsv(s,report);
+      if(!isCurrent())return;
       const objectUrl=URL.createObjectURL(blob),link=document.createElement('a');
       link.href=objectUrl;link.download=report.filename;document.body.append(link);link.click();link.remove();
       setTimeout(()=>URL.revokeObjectURL(objectUrl),60000);
       s.downloaded=true;s.message='CSV recebido e download solicitado ao navegador. Confirme abaixo após salvar o arquivo.';
-    }catch(error){if(current(s))s.message=`Download não confirmado: ${error.message}`;}
-    finally{if(current(s)){s.busy=false;changed(s);}}
+    }catch(error){if(isCurrent())s.message=`Download não confirmado: ${error.message}`;}
+    finally{if(isCurrent()){s.busy=false;changed(s);}}
   }
   async function accept(s,checked){
-    if(!current(s)||s.busy||!s.downloaded||!s.report)return;
+    if(!current(s)||s.busy||s.previewing||!s.downloaded||!s.report)return;
+    const operation=s.operation=(s.operation||0)+1,isCurrent=()=>current(s)&&s.operation===operation;
     s.confirmed=false;s.busy=true;s.message=checked?'Registrando seu aceite para auditoria…':'Retirando o aceite…';changed(s);
     try{
       const result=await api(`${path(s)}/missing-reports/${s.report.report_id}/confirm`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...payloadFor(s.mode),accept_missing:checked,missing_report_id:s.report.report_id})});
-      if(!current(s))return;
+      if(!isCurrent())return;
       s.confirmed=Boolean(result.confirmed);s.message=s.confirmed?'Download e aceite registrados. Você pode salvar a configuração.':'Aceite retirado. A criação permanece bloqueada.';
-    }catch(error){if(current(s))s.message=`Aceite não confirmado: ${error.message}`;}
-    finally{if(current(s)){s.busy=false;changed(s);}}
+    }catch(error){if(isCurrent())s.message=`Aceite não confirmado: ${error.message}`;}
+    finally{if(isCurrent()){s.busy=false;changed(s);}}
   }
   document.addEventListener('click',event=>{
     const button=event.target.closest('[data-missing-download]');if(!button)return;
@@ -105,14 +153,15 @@
   for(const id of ['import-pipeline-file','priority-import-file'])document.getElementById(id)?.addEventListener('change',reset,true);
   document.getElementById('wave-creation-method')?.addEventListener('change',()=>{
     for(const mode of modes)if(mode!==activeMode())discard(mode);
+    syncSourceDependentControls();
   });
   window.raijinMissingImports=Object.freeze({
     sync,
-    blocked(){const s=states.get(activeMode());return Boolean(s?.preview?.missing&&(!current(s)||!s.downloaded||!s.confirmed||s.busy));},
+    blocked(){const mode=activeMode(),s=states.get(mode);return modes.includes(mode)&&(!s||!current(s)||s.previewing||!s.preview||Boolean(s.preview.missing&&(!s.downloaded||!s.confirmed||s.busy)));},
     authorize(pipeline,preview,payload){
       const mode=pipeline?'import-pipeline':'prioritized-import',s=states.get(mode);
       if(!preview.missing){delete payload.missing_report_id;payload.accept_missing=false;return true;}
-      if(!s||!current(s)||!s.downloaded||!s.confirmed||!s.report||s.busy){
+      if(!s||!current(s)||s.previewing||!s.downloaded||!s.confirmed||!s.report||s.busy){
         say('Baixe o CSV obrigatório dos ausentes e confirme explicitamente a exclusão antes de salvar.',true);return false;
       }
       payload.missing_report_id=s.report.report_id;payload.accept_missing=true;return true;
