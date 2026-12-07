@@ -10,7 +10,7 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import event,select,update
 
-from app import main,console_read_models as rm
+from app import main,console_read_models as rm,executive_summary_csv as executive_csv
 from test_console_read_models import settle
 from test_console_read_models_integration import fixture
 from test_console_pipeline_statistics import pipeline_postgres
@@ -99,7 +99,11 @@ def check_shared_executive_contract_supplies_every_csv_input_exactly_without_inv
             with main.Session(bind=c,join_transaction_mode='rollback_only') as session:
                 actual=main.migration_project_executive_summary(project,session=session)
                 current_csv=main.export_migration_project_executive_summary(project,session=session)
+                future_artifact=executive_csv.render(actual)
             assert actual==expected and b'Bucket Size (GB)' in current_csv.body
+            assert future_artifact.rows==3 and future_artifact.generation==actual['read_model']['generation']
+            assert future_artifact.version==actual['read_model']['version']
+            assert future_artifact.body==executive_csv.render(expected).body
             assert transaction.is_active
         finally:event.remove(c,'before_cursor_execute',guard);transaction.rollback()
     assert statements

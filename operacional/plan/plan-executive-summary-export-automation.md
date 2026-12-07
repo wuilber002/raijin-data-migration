@@ -329,12 +329,42 @@ CSV atual de dois cabeçalhos para um cabeçalho normalizado exige nota de relea
 
 ### F1 — dados e artefato comum
 
-- [ ] Integrar o contrato aceito de resumos por projeto/source: totais, tiers, conta, cobertura OCI e último timestamp.
-- [ ] Validar a referência da última transferência persistida pelo produtor, sem manter outro contador/backfill neste plano.
+- [ ] Integrar o contrato aceito de resumos por projeto/source: gerador privado já consome todos os campos do snapshot aceito; falta conectá-lo ao job/artefato/API manual.
+- [x] Validar a referência da última transferência persistida pelo produtor, sem manter outro contador/backfill: gate E-CSV e gerador cobrem UTC/segundos, epoch0, ausência, adoção e preservação ao reprocessar.
 - [ ] Definir persistência de configuração, runs, referências aos snapshots e artefatos.
-- [ ] Testar ausência/atraso/erro do snapshot sem fallback para agregação de inventário.
-- [ ] Implementar serializador único e testes de contrato, precisão e segurança CSV.
+- [x] Testar ausência/atraso/erro do snapshot no gerador sem fallback para inventário; integrar os mesmos estados na API/jobs permanece na tarefa seguinte.
+- [x] Implementar serializador único e testes de contrato, precisão e segurança CSV: componente privado comum, sem substituir ainda o botão/CSV público.
 - [ ] Substituir export manual por fluxo assíncrono independente de cron/PAR.
+
+**Checkpoint local — gerador comum em07/12:** `app/executive_summary_csv.py`
+recebe somente o ponto executivo publicado. Doze cabeçalhos obrigatórios,
+UTF-8/BOM/vírgula, GB decimal com9 casas exatas, DISPLAY SI, percentual calculado
+dos bytes inteiros e não do float de apresentação, tiers únicos/ordenados e
+epoch inteiro/vazio. Conta permanece textual nos bytes do CSV; importar como
+texto na planilha ainda é necessário para preservar zeros. Defaults técnicos
+propostos emR01: percentual6/DISPLAY2 casas, HALF_UP, sem colunas opcionais;
+a política acompanha a referência e ainda não muda o formato público.
+
+Objeto de resultado imutável inclui hash, geração/versão/data UTC e gerações
+dos inventários. Pontos STALE/incompletos/em re-discovery, contrato inválido,
+totais contraditórios e sources faltantes/duplicadas são recusados antes de
+retornar qualquer corpo. Arquivo anterior válido continua sendo responsabilidade
+do próximo lifecycle; não é apagado nem anunciado como atual por este módulo.
+Escaping CSV e defesa de fórmulas em textos inclusive após whitespace/BOM.
+Sem banco, clock, SDK, filesystem, cadastro, DDL ou serviço no renderizador.
+
+Validação composta:58 casos distintos aprovados/0 skips/falhas pendentes nos
+XMLs /tmp/raijin-executive-csv-renderer-{final,integration}.xml.57 casos puros,
+mais o fluxo real PG promovido em transação READ ONLY e guarda sem leitura de
+objects/cells/ledger/credenciais. As56 observações puras repetidas na integração
+foram descontadas. Contexto Decimal externo hostil não altera saída; atéYB e
+bytes>2^53 preservados. Nenhum teste vivo. Não é entrega manual/Automation
+completa, teste de carga ou disponibilidade na main/VM.
+
+Próxima decisão solicitada: PostgreSQL com limite/retenção versus volume durável
+para os pequenos artefatos executivos. Não afeta o storage dos CSVs detalhados.
+Depois, conectar geração manual → artefato persistido → download/estado, antes
+de agenda/PAR. Sem publicação remota, configuração de PAR ou chamadas cloud.
 
 ### F2 — scheduler e publicação
 
