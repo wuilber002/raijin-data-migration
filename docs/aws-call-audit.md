@@ -12,6 +12,13 @@ o evento também conserva `Error.Message` redigida e limitada a 1.200 caracteres
 Assim, um erro tardio pode ser correlacionado pelo request ID, horário e source
 sem repetir uma operação potencialmente cara, como a criação de um restore.
 
+Os erros de tarefas gerados por `ClientError` também preservam a mensagem AWS
+redigida e o Request ID, além de HTTP, código e operação. Esses valores aparecem
+no relatório da wave e no JSON exportado; falhas de polling conservam a mesma
+evidência na tentativa de restore já aceita, sem criar uma nova submissão.
+Mensagens ausentes não são inventadas. Registros históricos que guardaram só
+o resumo HTTP não ganham detalhes retroativamente: consulte o bundle do período.
+
 Não são armazenados parâmetros da requisição, corpo de respostas bem-sucedidas,
 credenciais STS, conteúdo de objetos ou URLs assinadas. O retorno completo de
 `ListObjectsV2` ou `GetObject`, por exemplo, não é adequado para o log: pode
