@@ -50,6 +50,17 @@ próximo plano, pelo aceite específico do contrato executivo (E-CSV). A aprova�
 do sequenciamento não comprova os critérios desse aceite nem autoriza deploy
 ou execução cloud. O restante da refatoração continua sujeito ao F5 integral.
 
+**Retomada após os patches de interface de07/12:** os ajustes solicitados
+separadamente já estão na main até `b3f216e`. A feature continua em117 e ainda
+precisa incorporar os novos totais, consentimento auditável de import e modais.
+O recibo24 canônico da main é diferente do recibo24 privado: a próxima
+convergência deve reconhecer apenas descrições/hashes conhecidos, preservar os
+recibos e recusar combinações incompatíveis antes de DDL. Não basta mudar o
+número de versão. O operador também confirmou PostgreSQL com limites/retenção
+para os CSVs executivos; essa escolha não bloqueia mais ECSV-01 e não modifica
+o exportador detalhado separado. O gate E-CSV permanece atendido; integração,
+entrega manual executiva, demais leitores e F5 não são declarados concluídos.
+
 1. **Integração main → feature — CONCLUÍDA LOCALMENTE.** Incorporados os patches
    da main até `60a7f0c`, preservando leitores persistidos, comportamento da
    interface e recibos de migração. Monitor persistido adaptado às mesmas regras
