@@ -286,4 +286,6 @@ def request_requires_admission(path, method):
     return (path.endswith((".csv", ".pdf", "/pdf", "/package", "/cost-estimate"))
             or path == "/api/readiness"
             or path.startswith(("/api/aws-secrets", "/api/oci/"))
-            or (path.startswith("/api/aws-connections/") and path.endswith(("/configuration", "/cost-pricing"))))
+            # Configuration is now local, non-sensitive registration metadata.
+            # Explicit pre-check/refresh POSTs still require ordinary admission.
+            or (path.startswith("/api/aws-connections/") and path.endswith("/cost-pricing")))

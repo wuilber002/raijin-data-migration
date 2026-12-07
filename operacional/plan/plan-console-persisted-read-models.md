@@ -238,6 +238,17 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    nove contratos operacionais e cache/versionamento. Rodadas anteriores
    sobrepostas e o ensaio de assets cancelado no sandbox não foram somados.
    Nenhuma publicação main, mudança na VM ou ativação de flags.
+   Configuração AWS: GET consulta cadastro e quatro colunas de compatibilidade
+   persistida por chave única, sem ler Secret/probe cloud ou escrever. Interface
+   distingue origem local, último refresh e validação atual NÃO realizada;
+   cache ausente/incompatível/divergente não provoca fallback. Metadados
+   congelados, parâmetros e ADMIN preservados. Consulta liberada em manutenção,
+   ações POST continuam com admissão/CSRF e bloqueio normal. Não é fechamento
+   dos catálogos/regiões em crescimento nem dos demais GETs de validação cloud.
+   Validação:290 casos distintos aprovados/0 skips, sem sobreposições, nos
+   XMLs `/tmp/raijin-aws-config-local-{backend,flow,neighbors}.xml`.
+   Inclui PostgreSQL readonly, HTTP, Chromium pt-BR/en-US e regressão vizinha.
+   Nenhuma chamada cloud, alteração de schema/flag, publicação main ou VM.
 4. **Escala/falhas/retomada — PENDENTE.** Medir carga representativa e interferência;
    exercitar falhas nas fronteiras, reinício, manutenção, quotas e downloads.
    Testes pequenos verdes não substituem esses critérios.

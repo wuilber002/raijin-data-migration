@@ -5367,15 +5367,31 @@ def wave_cost_estimate(session: Session, wave: Wave) -> dict:
         source_objects=source_objects, observed_temp_gib_months=observed_temp_gib_months)
 
 
-def aws_connection_configuration(connection: AwsConnection, secret: dict) -> dict:
-    """Non-sensitive Secret fields safe to display to an authenticated local operator."""
+def aws_connection_configuration(connection: AwsConnection, *, secret_metadata: dict | None = None) -> dict:
+    """Local registration, not a Vault read or a statement of current validity.
+
+    The explicit Secret refresh already persists non-sensitive compatibility
+    metadata. Its age and scope must remain visible: compatibility at that
+    refresh does not validate AWS credentials now. In particular, a missing or
+    incompatible cache must never cause this display GET to fetch a Secret.
+    """
+    cached = secret_metadata
+    status = "UNKNOWN"
+    if cached is not None:
+        if not cached["valid"] or cached["schema_version"] != AWS_CONNECTION_SCHEMA_VERSION:
+            status = "INCOMPATIBLE_AT_LAST_REFRESH"
+        elif cached["aws_account_id"] != connection.aws_account_id:
+            status = "ACCOUNT_MISMATCH_AT_LAST_REFRESH"
+        else:
+            status = "COMPATIBLE_AT_LAST_REFRESH"
     return {
         "id": connection.id,
         "label": connection.label,
         "secret_ocid": connection.secret_ocid,
-        "schema_version": secret["schema_version"],
+        "schema_version": cached["schema_version"] if cached else None,
+        "expected_schema_version": AWS_CONNECTION_SCHEMA_VERSION,
         "connection_name": connection.label,
-        "aws_account_id": secret["aws_account_id"],
+        "aws_account_id": connection.aws_account_id,
         "default_region": connection.default_region,
         "migration_role_arn": connection.migration_role_arn,
         "batch_operations_role_arn": connection.batch_operations_role_arn,
@@ -5384,6 +5400,9 @@ def aws_connection_configuration(connection: AwsConnection, secret: dict) -> dic
             connection.regions, key=lambda item: (item.aws_region, item.id)
         )],
         "secret_profile": "CREDENTIALS_ONLY",
+        "configuration_origin": "LOCAL_REGISTRY",
+        "credentials_validation": "NOT_PERFORMED",
+        "secret_metadata": {"status": status, "refreshed_at": cached["refreshed_at"] if cached else None},
         "private_endpoint": connection_endpoint_configuration(connection),
         "redacted_fields": ["access_key_id", "secret_access_key"],
     }
@@ -11177,10 +11196,12 @@ def get_aws_connection_configuration(connection_id: int, session: Session = Depe
             "redacted_fields": ["access_key_id", "secret_access_key"],
             "historical_snapshot": True,
         }
-    try:
-        return aws_connection_configuration(connection, aws_secret_payload(connection.secret_ocid))
-    except Exception as error:
-        raise HTTPException(status_code=422, detail=f"AWS connection Secret is no longer compatible: {type(error).__name__}") from error
+    # PK/unique lookup of compatibility metadata only. Never hydrate validation
+    # messages or credential bodies, and never refresh/mutate the cache here.
+    cached = session.execute(select(AwsSecretCache.schema_version, AwsSecretCache.aws_account_id,
+        AwsSecretCache.valid, AwsSecretCache.refreshed_at).where(
+            AwsSecretCache.secret_ocid == connection.secret_ocid)).mappings().first()
+    return aws_connection_configuration(connection, secret_metadata=cached)
 
 
 @app.get("/api/aws-connections/{connection_id}/cost-pricing")

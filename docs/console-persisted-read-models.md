@@ -207,7 +207,38 @@ legado atrás de uma flag OFF não é, por si só, fallback de leitor promovido.
 | `list_inventory` e listas de eventos/tarefas | Cursor de inventário já existe; busca `%termo%`, combinações de filtros e clientes OFFSET ainda podem aumentar o custo. | Planos PostgreSQL e carga representativa por filtro; não declarar limitado só porque retorna até1000 itens. |
 | `console_session_history`, `console_list_sessions`, `console_active_sessions` | Leitor `console-sessions` conectado aos três endpoints e consumidores. Conta/categoriza no Root; paginação e PKs da página no HTTP. | Ensaios locais de segurança/concorrência fechados abaixo; escala/F4/F5 pendentes. Contrato antigo sem `limit`: ON só devolve array completo se até100 itens; acima disso responde409 exigindo paginação, sem truncamento/fallback. Inventariar clientes antigos antes de promover. OFF preserva legado. |
 | `oci_readiness`, `oci_iam_preflight` | GETs fazem probes AWS/OCI; o primeiro também consulta Vault e testa senha PostgreSQL. Hoje botões explícitos usam GET. | Separar consulta de evidência já coletada de ação POST de validação admitida/CSRF. Não fazer probes por abertura/refresh nem eliminar a validação explícita. |
-| `get_aws_connection_configuration` | Abrir configuração usa `aws_secret_payload` (Vault), salvo metadados aposentados. | Projeção/cadastro redigido sem credenciais, com atualização explícita separada; preservar todos os parâmetros exibidos e não copiar secrets para o read model. |
+| `get_aws_connection_configuration` | GET agora lê cadastro local e somente quatro colunas do cache não sensível por chave única; não consulta Vault nem valida credenciais. Conta/roles/endpoints continuam vindo do cadastro, mesmo com cache divergente. | Ver seção abaixo para distinção entre leitura e ação, manutenção e evidências. Catálogos/regiões completos ainda precisam da auditoria de crescimento/paginação; isso não encerra os demais GETs cloud. |
+
+### Configuração AWS — cadastro local sem leitura de credenciais
+
+Abrir a configuração deixava a disponibilidade da tela dependente do Vault,
+apesar de os parâmetros exibidos já existirem no banco. O GET agora consulta
+`AwsConnection` e a compatibilidade persistida pelo refresh explícito existente,
+sem baixar Secret, fazer probe AWS/OCI ou escrever cache/evento. Não foram criados
+tabela, consolidador, flag ou novo serviço. Parâmetros regionais, endpoints,
+roles e o contrato histórico congelado foram preservados.
+
+O DTO identifica `LOCAL_REGISTRY` e `credentials_validation=NOT_PERFORMED`.
+`schema_version` é o observado no último refresh (ou null sem cache), separado
+de `expected_schema_version`. Compatibilidade desconhecida/incompatível e conta
+divergente não provocam fallback cloud nem substituem a conta cadastrada. A
+interface mostra origem, data e alertas em pt-BR/en-US; compatibilidade passada
+não é sucesso atual. Mensagens de validação armazenadas não são selecionadas.
+
+A consulta local fica disponível em manutenção, mantendo ADMIN e autenticação.
+Pré-check e refresh continuam POSTs explícitos, com CSRF/admissão normais e
+bloqueados na manutenção. Não se alterou a validação real, o cadastro de
+conexões nem os probes das demais rotas. A enumeração dos perfis regionais e os
+catálogos permanecem na auditoria de crescimento; o recorte fecha a dependência
+cloud deste GET, não toda a família de configuração/readiness ou F4/F5.
+
+Validação:290 casos distintos aprovados,0 skips, nos artefatos
+`/tmp/raijin-aws-config-local-{backend,flow,neighbors}.xml` (18+257+15, sem
+sobreposições). Inclui SQLite/PostgreSQL READ ONLY, cache incompatível/ausente/
+divergente, histórico congelado, HTTP ADMIN/CSRF/manutenção, Chromium real nos
+dois idiomas, sintaxe de todos os scripts inline e regressão dos contratos
+frontend/autenticação/admissão. Não houve chamada cloud real, mudança de schema,
+ativação de flag, promoção main ou acesso à VM.
 
 ### Consumidor do bordo — visita isolada e cancelamento real no cliente
 
