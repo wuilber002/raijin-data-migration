@@ -170,7 +170,7 @@
       <td><b>#${item.id} · ${escape(modes[item.mode]||item.mode)}</b><br>Cadastro: ${escape(date(item.created_at))}<br>${item.pipeline_run_id?`Pipeline #${item.pipeline_run_id} · `:''}${fmt(item.wave_count)} wave(s)</td>
       <td class="configuration-data" data-config-data="${item.id}">${dataMarkup(item)}</td>
       <td>${escape(states[item.status]||item.status)}${item.queued_behind_run_id?`<br>Aguarda pipeline #${item.queued_behind_run_id}`:''}${item.generation_completed_at?'<br>Última wave já criada':''}</td>
-      <td><details><summary>Visualizar parâmetros</summary>${parametersMarkup(item.parameters)}${item.legacy?'<p class="hint">Registro legado: parâmetros atuais preservados. O formulário e o agrupamento originais podem não ter sido registrados.</p>':`<details><summary>Parâmetros originais</summary>${parametersMarkup(item.initial_parameters)}</details>`}<button type="button" class="secondary" data-config-waves="${item.id}">Ver waves e seus parâmetros</button><div id="configuration-waves-${item.id}"></div></details></td>
+      <td><details><summary>Visualizar parâmetros</summary>${parametersMarkup(item.parameters)}${item.legacy?'<p class="hint">Registro legado: parâmetros atuais preservados. O formulário e o agrupamento originais podem não ter sido registrados.</p>':`<details><summary>Parâmetros originais</summary>${parametersMarkup(item.initial_parameters)}</details>`}<details data-configuration-waves="${item.id}"><summary>Ver waves e seus parâmetros</summary><div id="configuration-waves-${item.id}" aria-live="polite"></div></details></details></td>
       <td>${item.can_edit&&canWrite()?`<button type="button" class="secondary" data-config-edit="${item.id}">Editar</button>`:'Somente consulta'} ${item.can_delete&&canWrite()?`<button type="button" class="secondary" data-config-delete="${item.id}">Remover da fila</button>`:''}</td>
     </tr>`).join('')}</tbody></table>` : '<p>Nenhuma configuração cadastrada para esta source.</p>';
     el('wave-configurations-more').classList.toggle('hidden', !nextBefore);
@@ -308,18 +308,37 @@
     if(remove)void removeConfiguration(Number(remove.dataset.configDelete));
     if(waves)void showConfigurationWaves(Number(waves.dataset.configWaves),Number(waves.dataset.afterId||0));
   });
+  el('wave-configurations-list').addEventListener('toggle',event=>{
+    const details=event.target;
+    if(!details.matches('details[data-configuration-waves]')||!details.open)return;
+    const id=Number(details.dataset.configurationWaves),target=el(`configuration-waves-${id}`);
+    if(target&&!target.dataset.loaded)void showConfigurationWaves(id);
+  },true);
   async function showConfigurationWaves(id,after=0) {
     if(!sameSource())return;
     const source=context,token=requestId,target=el(`configuration-waves-${id}`);
-    if(!target)return;
+    if(!target||target.dataset.loading)return;
+    const current=()=>sameSource()&&context===source&&token===requestId&&target.isConnected;
+    target.dataset.loading='true';target.setAttribute('aria-busy','true');
+    const more=target.querySelector('[data-config-waves]');
+    if(more)more.disabled=true;
+    if(!after)target.textContent='Carregando waves…';
     try {
       const data=await api(`/api/sources/${source}/wave-configurations/${id}/waves?after_id=${after}`);
-      if(!sameSource()||context!==source||token!==requestId||!target.isConnected)return;
+      if(!current())return;
       target.querySelector('[data-config-waves]')?.remove();
-      const markup=(data.items||[]).map(wave=>`<p><b>#${wave.id} · ${escape(wave.name)}</b> · ${escape(wave.status)}<br>${bytes(wave.max_bytes)} · ${wave.restore_days} dia(s) · ${escape(wave.restore_tier)} · ${escape(wave.transfer_strategy==='AS_OBJECTS_AVAILABLE'?'Assim que disponível':'Após todos disponíveis')}</p>`).join('')||'<p>Nenhuma wave criada.</p>';
+      target.querySelector('[data-config-waves-error]')?.remove();
+      const markup=(data.items||[]).map(wave=>`<p><b>#${wave.id} · ${escape(wave.name)}</b> · Criada em: ${escape(date(wave.created_at))}<br>${bytes(wave.max_bytes)} · ${wave.restore_days} dia(s) · ${escape(wave.restore_tier)} · ${escape(wave.transfer_strategy==='AS_OBJECTS_AVAILABLE'?'Assim que disponível':'Após todos disponíveis')}</p>`).join('')||(!after?'<p>Nenhuma wave criada.</p>':'');
       if(!after)target.innerHTML=markup;else target.insertAdjacentHTML('beforeend',markup);
+      target.dataset.loaded='true';
       if(data.next_after_id)target.insertAdjacentHTML('beforeend',`<button type="button" class="secondary" data-config-waves="${id}" data-after-id="${data.next_after_id}">Mais waves</button>`);
-    }catch(error){if(target.isConnected&&sameSource())target.textContent=`Não foi possível carregar as waves: ${error.message}`;}
+    }catch(error){
+      if(current()){
+        const message=`<p data-config-waves-error role="alert">Não foi possível carregar as waves: ${escape(error.message)}</p>`;
+        if(after){target.querySelector('[data-config-waves-error]')?.remove();target.insertAdjacentHTML('beforeend',message);if(more)more.disabled=false;}
+        else target.innerHTML=`${message}<button type="button" class="secondary" data-config-waves="${id}">Tentar novamente</button>`;
+      }
+    }finally{delete target.dataset.loading;target.removeAttribute('aria-busy');}
   }
   // Reuse the six established creation flows while recording their selected
   // display unit and strategy. Never intercept worker/maintenance requests.

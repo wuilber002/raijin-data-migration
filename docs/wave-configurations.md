@@ -214,6 +214,10 @@ preservava rascunhos ou desativava a animação em movimento reduzido; não é
 necessário limpar manualmente o cache para carregar a correção.
 
 **Ver waves e seus parâmetros** mostra os valores recebidos por cada wave.
+A lista pode ser expandida e recolhida, como **Visualizar parâmetros**, e só
+é consultada ao expandir pela primeira vez. Cada wave mostra a data e hora
+de criação no fuso do navegador, em vez do estado operacional. **Mais waves**
+continua carregando as próximas páginas sem perder os itens já exibidos.
 Os demais métodos de criação permitem somente consultar os parâmetros.
 
 ## Remoção

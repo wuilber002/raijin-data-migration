@@ -88,3 +88,17 @@ def test_extra_fields_and_foreign_source_cannot_change_selection(configurations)
         session.add(foreign);session.commit();source_id=foreign.id
     assert operator.put(f"/api/sources/{source_id}/wave-configurations/{ids['queued']}",json=ids['body']).status_code==404
     assert operator.delete(f"/api/sources/{source_id}/wave-configurations/{ids['queued']}?revision=1").status_code==404
+
+
+def test_wave_history_returns_creation_timestamp_for_viewers(configurations):
+    ids=configurations
+    path=f"/api/sources/{ids['source']}/wave-configurations/{ids['active']}/waves?limit=1"
+    assert TestClient(m.app).get(path).status_code==401
+    response=client_for('VIEWER').get(path)
+    assert response.status_code==200,response.text
+    item=response.json()['items'][0]
+    from datetime import datetime
+    with m.SessionLocal() as session:
+        wave=session.get(m.Wave,item['id'])
+        assert datetime.fromisoformat(item['created_at'])==wave.created_at
+        assert item['name']==wave.name
