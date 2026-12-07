@@ -1274,9 +1274,12 @@ def scope_payload(connection, current, scope, identity, *, observe=False):
 
 def _store(connection, current, scope, identity, version, payload, *, computed_at=None):
     old_payload=snapshots.c.payload_json
-    if scope in {'ui/source-report','ui/source-report-wave','ui/restore-monitor-wave',pipeline_statistics.SCOPE,pipeline_history.SCOPE,'ui/pipeline-history'}:
+    if scope in {'ui/source-report','ui/source-report-wave','ui/restore-monitor-wave','ui/observability',pipeline_statistics.SCOPE,pipeline_history.SCOPE,'ui/pipeline-history'}:
         from app import console_source_report_pages
-        if scope in {pipeline_statistics.SCOPE,pipeline_history.SCOPE,'ui/pipeline-history'}:
+        if scope=='ui/observability':
+            from app import console_observability_details
+            maximum=console_observability_details.MAX_PARENT
+        elif scope in {pipeline_statistics.SCOPE,pipeline_history.SCOPE,'ui/pipeline-history'}:
             maximum=pipeline_statistics.MAX_POINT
         elif scope=='ui/restore-monitor-wave':
             from app import console_restore_monitor
@@ -1924,8 +1927,12 @@ def read_snapshot(connection, scope, identity, *, allow_building=False):
     """Read only. Missing/stale projections never enqueue or call a fallback."""
     current = state(connection)
     bounded_pipeline=scope in {pipeline_statistics.SCOPE,pipeline_history.SCOPE,'ui/pipeline-history'}
-    columns=[func.substr(column,1,pipeline_history.MAX_POINT+1).label(column.name)
-        if column.name=='payload_json' else column for column in snapshots.c] if bounded_pipeline else list(snapshots.c)
+    maximum=pipeline_history.MAX_POINT if bounded_pipeline else None
+    if scope=='ui/observability':
+        from app import console_observability_details
+        maximum=console_observability_details.MAX_PARENT
+    columns=[func.substr(column,1,maximum+1).label(column.name)
+        if column.name=='payload_json' else column for column in snapshots.c] if maximum else list(snapshots.c)
     row = connection.execute(select(*columns).where(
         snapshots.c.tenant_id == current["tenant_id"], snapshots.c.scope_type == scope,
         snapshots.c.scope_id == identity)).mappings().first()
@@ -1937,6 +1944,8 @@ def read_snapshot(connection, scope, identity, *, allow_building=False):
     incompatible = []
     if bounded_pipeline and len(row['payload_json'])>pipeline_history.MAX_POINT:
         incompatible.append('OVERSIZED_PIPELINE_POINT')
+    if scope=='ui/observability' and (len(row['payload_json'])>maximum or len(row['payload_json'].encode('utf-8'))>maximum):
+        incompatible.append('OVERSIZED_OBSERVABILITY_POINT')
     if row["contract_version"] != CONTRACT_VERSION:
         incompatible.append("UNSUPPORTED_CONTRACT")
     if row["generation"] != current["generation"]:

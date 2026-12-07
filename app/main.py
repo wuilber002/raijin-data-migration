@@ -7535,7 +7535,7 @@ def observability(session: Session = Depends(get_session)) -> dict:
 
 @app.get("/api/observability/details/{indicator}")
 def observability_details(indicator: str, limit: int = 100,
-                          session: Session = Depends(get_session)) -> dict:
+                          session: Session = Depends(get_session), after: str = '') -> dict:
     """Load evidence for one dashboard indicator only when the operator asks for it."""
     now = utcnow()
     stale_cutoff = now - timedelta(minutes=10)
@@ -7547,6 +7547,10 @@ def observability_details(indicator: str, limit: int = 100,
         raise HTTPException(status_code=404, detail="Unknown observability indicator")
 
     limit = max(1, min(500, int(limit)))
+    from app import console_observability_details as evidence
+    persisted=evidence.read(session,indicator,limit=limit,after=after)
+    if persisted is not None:return persisted
+    if after:raise HTTPException(status_code=422,detail='Paginação de evidências não habilitada.')
     rows: list[dict] = []
     if indicator in {"failed_tasks", "retrying_tasks", "repeated_failures"}:
         latest_task = aliased(Task)
@@ -7648,6 +7652,13 @@ def observability_details(indicator: str, limit: int = 100,
                      "total_bytes": volume.total})
     return {"indicator": indicator, "generated_at": now, "rows": rows,
             "truncated": len(rows) >= limit}
+
+
+@app.get('/api/observability/text/{kind}/{identity}')
+def observability_text(kind: str, identity: int, offset: int = 0, limit: int = 8192,
+                       session: Session = Depends(get_session)) -> dict:
+    from app import console_observability_details as evidence
+    return evidence.read_text(session,kind,identity,offset=offset,limit=limit)
 
 
 @app.get("/healthz", include_in_schema=False)
@@ -19801,6 +19812,9 @@ def list_tasks(limit: int = 100, state: TaskState | None = None,
 @app.get("/api/task-details/{task_id}")
 def task_details(task_id: int, session: Session = Depends(get_session)) -> dict:
     """Resolve a stable task link even when it is outside the recent queue."""
+    from app import console_observability_details as evidence
+    persisted=evidence.task_details(session,task_id)
+    if persisted is not None:return persisted
     row = session.execute(
         select(Task, Wave, Source)
         .join(Wave, Wave.id == Task.wave_id)

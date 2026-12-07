@@ -58,6 +58,12 @@
         if (document.getElementById('active-operation-detail') !== detail) return;
         const when = value => value ? new Date(value).toLocaleString(raijinLocale()) : '—';
         detail.innerHTML = `<h3>Tarefa #${Number(task.id)} · ${escape(task.state)}</h3><p><b>Etapa:</b> ${escape(task.kind)} · <b>Source:</b> ${escape(task.source_name)} · <b>Wave:</b> ${escape(task.wave_name)} (#${Number(task.wave_id)})</p><p><b>Tentativas:</b> ${Number(task.attempts)} · <b>Worker:</b> ${escape(task.worker_id || '—')} · <b>Próxima tentativa:</b> ${when(task.available_at)} · <b>Lease até:</b> ${when(task.lease_expires_at)}</p>${task.error ? `<p class="warning"><b>Último erro:</b> ${escape(task.error)}</p>` : ''}`;
+        if (task.error_truncated) {
+          const complete = document.createElement('button');complete.type='button';complete.className='secondary';
+          complete.textContent='Abrir evidência completa';
+          complete.addEventListener('click',()=>void window.openTaskEvidence(id,'failed_tasks'));
+          detail.append(complete);
+        }
         detail.scrollIntoView({behavior: 'smooth', block: 'nearest'});
       } catch (error) {
         if (document.getElementById('active-operation-detail') === detail)

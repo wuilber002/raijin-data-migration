@@ -153,7 +153,25 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    `prm-observability-navigation-*` e discriminação no runbook, sem somar
    complementos sobrepostos. PG READ ONLY/EXPLAIN com20mil entradas invisíveis
    e20mil retries futuros confirma seeks; não é carga integral. Regressão
-   ampliada Root/painéis/GC/gerações ainda em execução, não contabilizada.
+   ampliada da fundação28a4260 Root/painéis/GC/gerações concluída:316 aprovados,
+   0 skips, em `prm-observability-navigation-root-regression.xml`; esse processo
+   estava carregado antes da integração pública posterior, não a valida.
+   Leitor público de detalhes conectado localmente aos nove indicadores, com
+   flag global independente `observability-details` e prova por geração. As
+   seis seleções usam navegação persistida + PKs da página; riscos preservam o
+   pai publicado/teto anterior de20, agora limitado a128KiB, sem fallback do
+   painel pai OFF. Previews2048 e chunks operacionais compartilhados de8192,
+   tarefa/erro completo e navegação anterior/próxima integrados ao coordenador.
+   Comparação original independente de todas as páginas/lookahead,30s/16MiB,
+   PG READ ONLY, sem Root lock durante scan; gravação final curta valida mesma
+   geração/revisão. Manutenção, rollback independente e503 sem prova/cobertura
+   implementados. Snapshot HTTP PG REPEATABLE READ/READ ONLY aceita publicação
+   concorrente sem misturar revisões; OFF preserva o legado e transação herdada
+   alterada responde503. Flags OFF e nenhuma mudança main/VM. Validação:358
+   casos distintos/0 skips (41 backend/HTTP/CLI/chunks,52 Chromium,210 frontend,
+   6 operacionais e49 de observabilidade/navegação Root), sem somar sobreposições.
+   Nenhum teste vivo. Artefatos `prm-observability-details-*` e limites no runbook. Ainda
+   não é aceite integral, referência em escala real nem encerramento F4/F5.
 4. **Escala/falhas/retomada — PENDENTE.** Medir carga representativa e interferência;
    exercitar falhas nas fronteiras, reinício, manutenção, quotas e downloads.
    Testes pequenos verdes não substituem esses critérios.

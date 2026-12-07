@@ -297,16 +297,9 @@ def _position(current,category,value):
         raise ValueError('Invalid evidence page cursor') from None
 
 
-def select_page(connection,current,category,*,limit=100,cursor=None,at=None):
-    """Private read adapter: indexed visibility BEFORE LIMIT, two NULL streams.
-
-    The public reader additionally requires its independent comparison/rollout
-    gate. This helper never enrolls work, returns Text, joins history, counts
-    records or silently serves an incomplete bootstrap/archive page.
-    """
+def require_ready(connection,current):
+    """Fixed header/checkpoint seeks, shared by page and text readers."""
     from app import console_read_models as rm
-    if category not in (*SCOPED,'failures_24h') or type(limit) is not int or not 1<=limit<=500:
-        raise ValueError('Invalid evidence page')
     rm.generation_context.require_active()
     _owner(connection,current)
     activation=rm.scopes.activation
@@ -315,6 +308,17 @@ def select_page(connection,current,category,*,limit=100,cursor=None,at=None):
             or not rm.membership.ready(connection,current['tenant_id']) or not ready(connection,current)
             or cohort not in (None,'ALL')):
         raise rm.ProjectionUnavailable('Navegação de evidências ainda sem cobertura global completa.')
+
+
+def select_page(connection,current,category,*,limit=100,cursor=None,at=None):
+    """Indexed visibility BEFORE LIMIT, two NULL streams; never enroll work.
+
+    The public reader additionally requires its independent comparison gate.
+    """
+    from app import console_read_models as rm
+    if category not in (*SCOPED,'failures_24h') or type(limit) is not int or not 1<=limit<=500:
+        raise ValueError('Invalid evidence page')
+    require_ready(connection,current)
     position=_position(current,category,cursor) if cursor is not None else None
     stamp=facts.timestamp(at) if at is not None else rm.now()
     conditions=[rows.c.tenant_id==current['tenant_id'],rows.c.category==category,rows.c.visible.is_(True)]

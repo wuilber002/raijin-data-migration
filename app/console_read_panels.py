@@ -30,7 +30,8 @@ PARENT_FAMILIES = frozenset({'source-cost', 'project-cost'})
 # comparison gate. Registration must never enroll the generic DTO builder.
 REPORT_FAMILIES = frozenset({'wave-report'})
 SOURCE_REPORT_FAMILIES = frozenset({'source-completion','source-throughput'})
-READERS = FAMILIES | PARENT_FAMILIES | REPORT_FAMILIES | SOURCE_REPORT_FAMILIES
+DETAIL_FAMILIES = frozenset({'observability-details'})
+READERS = FAMILIES | PARENT_FAMILIES | REPORT_FAMILIES | SOURCE_REPORT_FAMILIES | DETAIL_FAMILIES
 INTERNAL_FAMILIES = frozenset({'source-report-wave','restore-monitor-wave','pipeline-wave','pipeline-run'})
 PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts", "operations", "observability", 'restore-monitor-wave'}), "audit": frozenset({"deep-audits"}),
                      "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations", "observability", 'restore-monitor-wave'}),
@@ -43,7 +44,7 @@ def valid_scope(family, identity):
     if family in SOURCE_REPORT_FAMILIES: return 0<identity<2**63
     if family in REPORT_FAMILIES:
         return identity < 2**63  # zero selects inherited global policy, not DTO #0
-    if family in {"operational-alerts", "observability", "console-security"}:
+    if family in {"operational-alerts", "observability", "console-security"} | DETAIL_FAMILIES:
         return identity == 0
     if family in {"discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"}:
         return True  # zero is the global queue; positive is a project ID
@@ -766,6 +767,11 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False,
     models.generation_context.require_active()
     if not valid_scope(family, identity):
         raise ValueError("Invalid panel scope")
+    if family == 'observability-details':
+        if max_report_bytes is not None or report_budget_seconds is not None:
+            raise ValueError('Evidence comparison uses its fixed administrative budget')
+        from app import console_observability_details
+        return console_observability_details.configure_reader(engine,promote=promote,demote=demote)
     if family=='pipeline-history':
         if max_report_bytes is not None or report_budget_seconds is not None:
             raise ValueError('Pipeline history reference uses its fixed administrative budget')

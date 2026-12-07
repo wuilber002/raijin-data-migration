@@ -243,17 +243,102 @@ coordenador/roteamento,210 contratos estáticos e3 contratos da API), sem skips.
 XMLs `prm-observability-details-consumer-complete.xml`,
 `prm-observability-details-dto-final.xml` e
 `prm-observability-details-api-contract.xml` em `.worktrees/test-env/`.
-Não somar aos checkpoints anteriores. A seleção persistida das seis categorias
-e os textos extensos ainda são trabalho aberto: o consumidor não remove os
-agregados/varreduras do GET. O fechamento backend deverá impedir que um filtro
-de source arquivada após LIMIT atravesse histórico crescente e reutilizar os
-detalhes de texto limitados existentes, distinguindo texto operacional atual
-de evidência/exportação imutável. A reclassificação por arquivamento deverá ter
-retomada e compartilhar o orçamento do Root, sem bloquear leitores existentes;
-o bootstrap deve aproveitar os packets compactos, não reabrir a origem pelo GET.
-Não houve promoção para main nem ação na VM.
+Não somar aos checkpoints anteriores. Naquele checkpoint apenas do consumidor,
+seleção persistida/textos eram pendentes; as seções seguintes registram a
+integração backend posterior. Não houve promoção para main nem ação na VM.
 
-### Seleção privada de evidências de observabilidade — schema106
+### Detalhes públicos de observabilidade — leitor opt-in independente
+
+`observability-details`, scope0, conecta os nove indicadores aos detalhes sem
+reabrir histórico/inventário na requisição. As seis categorias históricas usam
+o índice esparso mantido pelo mesmo Root; uma página busca até100 entradas por
+padrão (limite500), com keyset data/ID e cursor por categoria/namespace/geração.
+As consultas originais ficam limitadas aos IDs dessa página, com nomes atuais,
+chave de objeto e prévias de erro/mensagem de2048 caracteres. Exclusão ou mudança
+de pertencimento durante a leitura produz503, nunca uma página encurtada em
+silêncio. Falhas24h incluem eventos recuperados, arquivados e sem wave/source,
+preservando os predicados anteriores e a distinção entre source explícita do
+evento e owner inferido para consolidação.
+
+Prazos/expiração leem o pai publicado por PK, limitado a128KiB, com sua data e
+estado de publicação. Preservam o teto anterior de20 riscos por categoria; não
+afirmam catálogo de riscos integral. O GET não chama `observability()` caso a
+flag do pai esteja OFF. Disco continua sinal local atual, sem chamada cloud.
+Métricas/estados são do ponto aplicado; nomes/textos são metadados operacionais
+atuais. O envelope declara essa composição, geração/revisão e defasagem.
+Uma sessão HTTP PostgreSQL nova usa REPEATABLE READ/READ ONLY para página,
+heads e metadados, sem outra conexão e sem bloquear publicações do Root.
+Com a flag OFF, apenas a sondagem interna é encerrada e a transação legada é
+preservada. Transações herdadas nunca são reiniciadas; se sua revisão mudar
+durante a leitura, a resposta é503 em vez de misturar versões como AVAILABLE.
+
+Textos longos têm acesso explícito a trechos de até8192 caracteres, por PK,
+em `/api/observability/text/{tasks|events}/{id}`. Reutilizam o componente de
+chunks operacionais de relatórios; nenhum `length(Text)` ou ORM completo.
+O offset máximo é2**31−2 e a consulta tem um caractere de lookahead. Isso limita
+o transporte, não promete custo físico constante de substring TOAST em offsets
+altos. Cada trecho informa `CURRENT_OPERATIONAL_TEXT`/`CURRENT_CHUNK_ONLY`:
+não é concatenação imutável; o CSV nativo continua sendo a opção de snapshot.
+Detalhes de tarefa mantêm links antigos e passam a ter prévia + acesso ao erro
+completo, inclusive quando abertos pelas operações ativas.
+
+A interface usa o mesmo coordenador para tabela, tarefa e texto, sem nova
+consulta para inserir links. Anterior/próxima, retorno da tarefa à mesma página,
+retorno dos trechos, cancelamento por contexto/visita, escape de conteúdo e
+retry explícito estão integrados. Respostas inválidas não substituem dados
+confirmados. Primeira página continua acessível após falha/cursor de geração
+expirada. Não há polling adicional, POST automático ou URL livre para texto.
+
+Promoção é independente da flag do painel pai e exige cobertura ALL completa,
+fatos/pertencimento/índice prontos, baseline SHADOW, captura estável e recuperação
+de eventos concluída. A comparação administrativa usa originais em transação
+REPEATABLE READ/READ ONLY no PostgreSQL: percorre TODAS as páginas das seis
+seleções, compara contadores/tempos/IDs e lookahead (não apenas um prefixo).
+Riscos têm referência independente de campos numéricos/metadados fixos, no
+relógio do pai, sem carregar Event.message/Task.error do painel legado inteiro.
+Orçamentos:30s,16MiB lógicos, statement_timeout3s, lock_timeout500ms e sem
+paralelismo por gather. Exceder limite/divergência NÃO aprova nem ativa fallback.
+São limites de admissão; escala real ainda precisa comprovar que a referência
+cabe neles. Não ampliar orçamento de produção sem decisão/janela apropriada.
+
+A comparação não segura a trava do Root. Só a gravação final, com orçamento
+de2s e timeout por statement2s, toma a trava não bloqueante e verifica a mesma
+geração/revisão sem novo scan. Mudança concorrente invalida a prova. Aprovação
+e flag são atômicas no journal existente, com prova vinculada à geração. Uma
+nova geração não herda prova antiga; ausência/incompatibilidade responde503.
+Rollback desliga somente essa família, preservando outras flags e dados.
+Administração participa da barreira de manutenção; GETs exigem VIEWER e não
+escrevem projeções. Flags OFF por padrão, sem migração ou consolidador novos.
+
+Comandos de referência, para uma futura janela autorizada (NÃO executados na VM):
+
+```sh
+PYTHONPATH=/app python3 scripts/console-read-models.py validate-panel --panel observability-details --scope-id 0 --confirm
+PYTHONPATH=/app python3 scripts/console-read-models.py promote-panel --panel observability-details --scope-id 0 --confirm
+PYTHONPATH=/app python3 scripts/console-read-models.py demote-panel --panel observability-details --scope-id 0 --confirm
+```
+
+Fechamento local:358 casos distintos aprovados/0 skips, descontadas as
+sobreposições:21 do leitor público/gates/HTTP/CLI,20 do componente compartilhado
+de textos,31 Chromium de evidências,21 do coordenador/operações ativas,210
+contratos frontend,6 operacionais legados e49 da vizinhança (19 observabilidade,
+30 navegação Root). XMLs
+`prm-observability-details-{public-final,text-fences-final,owner-fence,cli-final,snapshot-final,pg-snapshot-final,pages-browser-final,frontend-final,operational,neighbor-final}.xml`.
+`text-fences-final` repete4 casos públicos e `owner-fence` repete1; o recorte
+operacional repete2 contratos frontend; `snapshot-final` repete4 casos e
+`pg-snapshot-final` revalida o mesmo caso PG na versão final de isolamento/OFF.
+Não somar as rodadas iniciais ou os
+complementos sobrepostos. Cobertos PostgreSQL READ ONLY, Unicode integral em
+chunks, reference/lookahead além da primeira página, metadado ausente/movido,
+formato/geração/prova incompatíveis, orçamento, manutenção, versão concorrente,
+autenticação/RBAC/no-store/headers e preservação da flag do pai no rollback.
+PG confirma snapshot HTTP coerente enquanto outro writer publica, READ ONLY e
+retorno ao comportamento READ COMMITTED do legado OFF. A vizinhança revalida
+os seeks com20mil entradas invisíveis/20mil retries futuros. Não é regressão
+integral, ensaio representativo de milhões ou aceite F4/F5. Nenhum teste vivo
+permanece neste fechamento; quatro avisos FastAPI preexistentes.
+
+### Seleção de evidências de observabilidade — schema106
 
 `console_observability_navigation` mantém um índice esparso das seis categorias
 históricas: última tarefa com falha, retomadas, falhas repetidas, checkpoints
@@ -284,12 +369,10 @@ essa recuperação, pois perderia exclusões e mudanças atrás do cursor.
 `select_page` é adaptador PRIVADO: keyset por data/ID, fluxo separado para datas
 nulas, cursor vinculado à categoria/namespace/geração, no máximo500 entradas,
 sem COUNT/OFFSET lógico, join de histórico, texto ou inscrição de trabalho.
-Exige cobertura ALL, baseline, fatos, pertencimento e índice completos. Ainda
-falta conectar o DTO público, comparação independente/promoção e controles de
-paginação/texto no consumidor. `/api/observability/details` permanece legado
-nesta revisão; não afirmar migração concluída ou liberar flag por esses testes.
-Textos deverão reutilizar os chunks operacionais atuais limitados já existentes,
-com sua referência temporal; CSV imutável permanece no exportador nativo.
+Exige cobertura ALL, baseline, fatos, pertencimento e índice completos. O
+consumidor opt-in, comparação e textos estão descritos na seção anterior;
+esta evidência do índice privado, isoladamente, não autoriza ativação da flag.
+CSV imutável permanece no exportador nativo.
 
 Migração106 cria apenas as duas tabelas derivadas vazias e traduz checkpoints
 conhecidos de GC V43→V44, preservando DONE/desconhecidos e recibos anteriores.
@@ -311,8 +394,11 @@ representativa nem limite físico/aceite F4/F5.
 
 O complemento de upgrade/checksums/GC aprovou17 casos/0 skips, em
 `prm-observability-navigation-upgrade.xml`; cobre outras famílias de testes,
-não as repetições acima. A regressão ampliada Root/painéis/GC/reconstrução ainda
-está em execução neste checkpoint e não é contabilizada como concluída.
+não as repetições acima. A regressão ampliada da fundação28a4260 concluiu com
+316 aprovados/0 skips em `prm-observability-navigation-root-regression.xml`
+(Root/base/integração, painéis, GC e reconstrução). Esse processo já estava
+carregado antes da integração HTTP posterior; comprova a fundação, não a nova
+versão completa. A regressão atual de observabilidade/índice é separada.
 Quatro avisos FastAPI preexistentes. XMLs em `.worktrees/test-env/`; apenas a
 branch de desenvolvimento é publicada, sem main/VM/cloud nem segundo plano.
 

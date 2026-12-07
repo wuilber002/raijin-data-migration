@@ -142,6 +142,98 @@ def test_unknown_indicator_and_invalid_task_never_issue_a_read(page):
     assert page.evaluate('calls')==[]
 
 
+def install_pages(page):
+    install(page)
+    page.evaluate('''()=>{window.api=async(path,options)=>{
+      calls.push({path,signal:options.signal});
+      if(path.startsWith('/api/observability/text/')){
+        const offset=Number(new URL(path,'http://dummy').searchParams.get('offset'));
+        return {entity_type:'tasks',entity_id:17,offset,text:offset?'second <script>':'first <img>',
+          more:!offset,next_offset:offset?null:8192,reference:'CURRENT_OPERATIONAL_TEXT',
+          consistency:'CURRENT_CHUNK_ONLY',observed_at:'2026-12-06T10:00:00Z'};
+      }
+      if(path.startsWith('/api/task-details/'))return {id:17,wave_id:109,source_name:'source',wave_name:'wave',
+        kind:'TRANSFER',state:'FAILED',attempts:2,failure_count:4,error:'preview',error_truncated:true,
+        text_url:'/api/observability/text/tasks/17'};
+      const next=path.includes('?after=');
+      return {indicator:'failed_tasks',rows:[{...rows[0],message:next?'second page':'first page',
+        message_truncated:true,text_url:'/api/observability/text/tasks/17'}],
+        truncated:!next,has_more:!next,next_cursor:next?null:'bound-cursor'};
+    }}''')
+
+
+def test_persisted_pages_use_same_coordinator_and_back_from_task_keeps_page(page):
+    install_pages(page);page.evaluate("showObservabilityDetails('failed_tasks')")
+    assert page.get_by_role('button',name='Anterior',exact=True).is_disabled()
+    page.get_by_role('button',name='Próxima',exact=True).click()
+    page.wait_for_function("document.querySelector('tbody').textContent.includes('second page')")
+    assert 'Página 2' in page.locator('[data-evidence-pages]').inner_text()
+    assert page.get_by_role('button',name='Próxima',exact=True).is_disabled()
+    page.locator('[data-task-id="17"]').click()
+    page.wait_for_function("document.querySelector('#observability-details-title').textContent==='Tarefa #17'")
+    page.get_by_role('button',name='Voltar',exact=True).click()
+    page.wait_for_function("document.querySelector('tbody').textContent.includes('second page')")
+    page.get_by_role('button',name='Anterior',exact=True).click()
+    page.wait_for_function("document.querySelector('tbody').textContent.includes('first page')")
+    assert page.evaluate('calls.map(call=>call.path)')==[
+        '/api/observability/details/failed_tasks','/api/observability/details/failed_tasks?after=bound-cursor',
+        '/api/task-details/17','/api/observability/details/failed_tasks?after=bound-cursor','/api/observability/details/failed_tasks']
+
+
+def test_complete_text_chunks_escape_content_disclose_current_reference_and_restore_table(page):
+    install_pages(page);page.evaluate("showObservabilityDetails('failed_tasks')")
+    page.get_by_role('button',name='Ler texto completo',exact=True).click()
+    page.wait_for_selector('pre')
+    assert page.locator('pre').inner_text()=='first <img>' and page.locator('pre img').count()==0
+    assert 'não é um snapshot' in page.locator('#observability-details-body').inner_text()
+    page.get_by_role('button',name='Próximo trecho',exact=True).click()
+    page.wait_for_function("document.querySelector('pre').textContent==='second <script>'")
+    assert page.get_by_role('button',name='Próximo trecho',exact=True).is_disabled()
+    page.get_by_role('button',name='Trecho anterior',exact=True).click()
+    page.wait_for_function("document.querySelector('pre').textContent==='first <img>'")
+    page.get_by_role('button',name='Voltar',exact=True).click()
+    page.wait_for_selector('tbody')
+    assert page.locator('[data-task-id="17"]').count()==1
+    assert page.evaluate('calls.length')==5
+
+
+def test_page_error_or_expired_generation_cursor_can_restart_without_closing(page):
+    install_pages(page);page.evaluate("showObservabilityDetails('failed_tasks')")
+    page.evaluate('''()=>{const original=api;window.api=async(path,...rest)=>{
+      if(path.includes('?after='))throw Error('Cursor incompatível com nova geração');
+      return original(path,...rest)}}''')
+    page.get_by_role('button',name='Próxima',exact=True).click()
+    page.wait_for_function("document.querySelector('#observability-details').getAttribute('aria-busy')==='false'")
+    page.get_by_role('button',name='Primeira página',exact=True).click()
+    page.wait_for_function("document.querySelector('tbody')?.textContent.includes('first page')")
+    assert 'Página 1' in page.locator('[data-evidence-pages]').inner_text()
+
+
+def test_task_error_chunk_returns_to_task_and_close_discards_chunk_response(page):
+    install_pages(page);page.evaluate("openTaskEvidence(17,'failed_tasks')")
+    page.get_by_role('button',name='Ler erro completo',exact=True).click();page.wait_for_selector('pre')
+    page.get_by_role('button',name='Voltar',exact=True).click()
+    page.wait_for_function("document.querySelector('#observability-details-title').textContent==='Tarefa #17'")
+    page.evaluate('''()=>{window.api=(_path,options)=>{window.signal=options.signal;
+      return new Promise(resolve=>window.finishChunk=()=>resolve({entity_type:'tasks',entity_id:17,offset:0,
+        text:'old',more:false,next_offset:null,consistency:'CURRENT_CHUNK_ONLY',reference:'CURRENT_OPERATIONAL_TEXT'}))}}''')
+    page.get_by_role('button',name='Ler erro completo',exact=True).click()
+    page.get_by_role('button',name='Fechar',exact=True).click()
+    assert page.evaluate('signal.aborted')
+    page.evaluate('finishChunk()')
+    assert page.locator('#observability-details').inner_text()==''
+
+
+@pytest.mark.parametrize('damage',["{...data,next_cursor:3}","{...data,has_more:false}",
+    "{...data,rows:[{...data.rows[0],text_url:'https://outside.invalid'}]}"])
+def test_bad_page_or_text_link_never_replaces_good_response(page,damage):
+    install_pages(page);page.evaluate("showObservabilityDetails('failed_tasks')")
+    page.evaluate(f'''async()=>{{const original=api;window.api=async(...args)=>{{const data=await original(...args);return {damage}}};
+      await showObservabilityDetails('failed_tasks')}}''')
+    assert 'first page' in page.locator('tbody').inner_text()
+    assert 'incompatível' in page.get_by_role('status').inner_text()
+
+
 def test_initial_failure_is_not_left_loading_and_retry_uses_one_explicit_read(page):
     install(page)
     page.evaluate('''async()=>{window.api=async()=>{calls.push({});throw Error('503 preparing')};

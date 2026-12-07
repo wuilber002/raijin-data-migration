@@ -418,3 +418,17 @@ def test_active_operation_timer_runs_locally_without_destroying_an_open_task_det
     page.wait_for_timeout(1150)
     assert page.locator("[data-active-clock-start]").inner_text() == "70s"
     assert page.evaluate("calls") == ["/api/active-operations", "/api/task-details/407", "/api/active-operations"]
+
+
+def test_active_task_truncated_error_keeps_access_to_complete_evidence(page):
+    page.evaluate('''()=>{
+      $('#test-panel').id='active-operations';window.duration=String;window.fmt=String;window.escape=String;
+      window.openTaskEvidence=(id,indicator)=>window.opened=[id,indicator];
+      window.api=async path=>path==='/api/active-operations'?{items:[{id:407,kind:'TASK',stage:'Restore',
+        source_name:'source',wave_name:'wave',wave_id:64}]}:{id:407,state:'RUNNING',kind:'POLL_RESTORE',
+        source_name:'source',wave_name:'wave',wave_id:64,error:'preview',error_truncated:true};
+    }''')
+    script(page,'console-panel-reads.js');script(page,'active-operations.js')
+    page.evaluate('refreshActiveOperations()');page.locator('[data-active-task]').click()
+    page.get_by_role('button',name='Abrir evidência completa',exact=True).click()
+    assert page.evaluate('opened')==[407,'failed_tasks']
