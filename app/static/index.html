@@ -1132,7 +1132,10 @@ async function loadWaves(){
   waveListRequestController=controller;
   const path=`/api/sources/${sourceId}/waves`;
   const renderKey=`${path}|project:${projectId}`;
-  const largeInventory=Number(sources.find(source=>String(source.id)===sourceId)?.discovery_objects_inserted||0)>=1_000_000;
+  const inventoryCount=sources.find(source=>String(source.id)===sourceId)?.inventory_objects;
+  // Null/absent counts after rediscovery are unknown, never proof of a small
+  // inventory. Only an exact, finite small count permits automatic aggregates.
+  const largeInventory=typeof inventoryCount!=='number'||!Number.isFinite(inventoryCount)||inventoryCount<0||inventoryCount>=1_000_000;
   if(largeInventory||waveRenderedKey!==renderKey&&$('#waves').dataset.headsKey!==renderKey){
     try{
       const heads=await api(`${path}/heads`,{signal:controller.signal});

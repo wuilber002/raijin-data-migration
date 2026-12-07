@@ -16,6 +16,12 @@ runtime_component="${RAIJIN_RUNTIME_COMPONENT:-full}"
   exit 2
 }
 
+# Contain the web/API process that serves periodic console reads. Validate the
+# budget before migrations or replacement; never silently start it unlimited.
+source "$install_root/scripts/runtime-resource-limits.sh"
+raijin_resource_limits web
+web_resource_arguments=("${raijin_resource_arguments[@]}")
+
 # The log collector and console exchange only bounded request/result files in
 # this root. Ensure a release that introduces the mount can start on an
 # existing host before the collector timer has had a chance to create it.
@@ -133,7 +139,7 @@ fi
     echo "Applying database migrations before API startup; legacy data repairs may take several minutes."
     previous_schema="$(podman exec raijin-postgres psql -U migration -d migration -Atc 'SELECT coalesce(max(version),0) FROM raijin_schema_revisions' 2>/dev/null || true)"
     podman run --rm --network "$network" \
- \
+      "${web_resource_arguments[@]}" \
       -e DATABASE_URL=postgresql+psycopg://migration@postgres:5432/migration \
       -e POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password \
       -v "$secret_root/postgres_password:/run/secrets/postgres_password:ro,z" \
@@ -152,6 +158,7 @@ fi
     fi
     if [[ "$runtime_component" == full || "$runtime_component" == web ]]; then
       podman run -d --name raijin-app --replace --restart unless-stopped \
+      "${web_resource_arguments[@]}" \
       --network "$network" -p "$RAIJIN_WEB_BIND_PUBLISH" \
  \
       -e DATABASE_URL=postgresql+psycopg://migration@postgres:5432/migration \
@@ -173,6 +180,7 @@ fi
       -v "$oci_runtime_config:/run/oci-runtime/oci-runtime.json:ro,z" \
       "${web_tls_mounts[@]}" \
         "$image" "${web_server_command[@]}"
+      raijin_verify_resource_limits raijin-app web
       for attempt in $(seq 1 30); do
         web_probe >/dev/null && break
         [[ "$attempt" -lt 30 ]] || { echo "REAL API did not become healthy" >&2; exit 1; }

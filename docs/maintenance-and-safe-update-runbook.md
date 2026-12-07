@@ -5,6 +5,10 @@ testes locais não substituem essa validação. Não executar novos restores par
 testar a atualização. O plano e as evidências estão em
 [plano concluído](../operacional/plan/ok/plan-ok-maintenance-mode-and-safe-updates.md).
 
+Os limites da API aplicados pelo launcher e a verificação obrigatória de cgroups
+estão descritos em [proteção de memória da console](console-memory-protection.md).
+Eles exigem controladores disponíveis no host e não substituem a drenagem segura.
+
 ## Operação pela console (após a primeira instalação)
 
 1. Em **Configurações → Atualizações**, verificar a revisão aprovada e clicar em

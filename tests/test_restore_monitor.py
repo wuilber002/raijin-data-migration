@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import MetaData, create_engine, event, select, text
 
 from app import main
-from app.production_migrations import MIGRATION_DESCRIPTIONS, migrate, migration_checksum
+from app.production_migrations import MIGRATION_DESCRIPTIONS, PRODUCTION_SCHEMA_VERSION, migrate, migration_checksum
 from test_maintenance_http import http_runtime, client_for
 from test_maintenance_postgres import postgres
 
@@ -336,7 +336,7 @@ def test_objects_are_only_aggregated_for_the_five_selected_waves(samples,http_ru
 
 
 @pytest.mark.parametrize('backend',['sqlite','postgresql'])
-def test_v22_upgrade_is_additive_idempotent_and_never_reads_objects(backend,request):
+def test_upgrade_from_v21_is_additive_idempotent_and_never_reads_objects(backend,request):
     engine=create_engine('sqlite+pysqlite:///:memory:') if backend=='sqlite' else request.getfixturevalue('postgres')
     with engine.begin() as connection:
         connection.execute(text('CREATE TABLE waves (id INTEGER PRIMARY KEY,status VARCHAR(32))'))
@@ -349,8 +349,10 @@ def test_v22_upgrade_is_additive_idempotent_and_never_reads_objects(backend,requ
     def observe(_c,_cur,sql,*_args):statements.append(sql.lower())
     event.listen(engine,'before_cursor_execute',observe)
     try:
-        assert migrate(engine,MetaData())==22
-        assert migrate(engine,MetaData())==22
+        # migrate() applies every published revision, not only v22. Preserve
+        # the original evidence/absence-of-inventory-read checks below.
+        assert migrate(engine,MetaData())==PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine,MetaData())==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(engine,'before_cursor_execute',observe)
     with engine.connect() as connection:
         assert tuple(connection.execute(text('SELECT * FROM waves')).one())==(109,'COMPLETED',None)

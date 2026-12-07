@@ -407,7 +407,7 @@ def test_paused_import_pipeline_never_materializes_extra_waves_or_bypasses_sched
         assert obj.wave_id is None
 
 
-def test_import_pipeline_rejects_the_entire_file_when_any_uri_is_absent():
+def test_import_pipeline_rejects_missing_items_without_csv_and_exclusion_consent():
     import app.main as main
 
     engine = create_engine("sqlite+pysqlite:///:memory:")
@@ -425,8 +425,9 @@ def test_import_pipeline_rejects_the_entire_file_when_any_uri_is_absent():
             max_bytes=10, restore_days=7, restore_tier="BULK",
         )
 
-        with pytest.raises(HTTPException, match="every URI must exist"):
+        with pytest.raises(HTTPException, match="Baixe o CSV e confirme explicitamente") as rejected:
             main.create_import_continuous_pipeline(source.id, payload, session)
+        assert rejected.value.status_code == 409
 
         assert session.scalar(select(func.count(DynamicPipelineRun.id))) == 0
         assert discovered.state == ObjectState.DISCOVERED

@@ -10246,6 +10246,7 @@ def source_pipeline_history(source_id: int, session: Session = Depends(get_sessi
 def deep_audits(project_id: int | None = None,
                 session: Session = Depends(get_session)) -> dict:
     """Active progress and the latest durable result for each audited wave."""
+    bound_operational_read(session)
     project = migration_project_or_404(session, project_id) if project_id is not None else None
     source_scope = Source.migration_project_id == project.id if project else True
     latest_task_ids = (
@@ -10265,12 +10266,24 @@ def deep_audits(project_id: int | None = None,
     audits = []
     for task in tasks:
         wave = task.wave
-        objects = list(session.scalars(select(ObjectRecord).where(ObjectRecord.wave_id == wave.id)))
-        total_bytes = sum(obj.size_bytes for obj in objects)
-        checked = [obj for obj in objects if obj.integrity_verified_at or obj.integrity_error]
-        checked_bytes = sum(min(obj.size_bytes, int(obj.audit_progress_bytes or 0)) for obj in objects)
-        live_rate = sum(float(obj.audit_rate_mbps or 0) for obj in objects if obj.audit_started_at and not obj.integrity_verified_at and not obj.integrity_error)
-        started_at = min((obj.audit_started_at for obj in objects if obj.audit_started_at), default=None)
+        # This endpoint refreshes automatically. Aggregate scalar values in SQL;
+        # never hydrate millions of historical ObjectRecord instances in the API.
+        has_error = and_(ObjectRecord.integrity_error.is_not(None), ObjectRecord.integrity_error != "")
+        checked_condition = or_(ObjectRecord.integrity_verified_at.is_not(None), has_error)
+        live_condition = and_(ObjectRecord.audit_started_at.is_not(None),
+                              ObjectRecord.integrity_verified_at.is_(None),
+                              or_(ObjectRecord.integrity_error.is_(None), ObjectRecord.integrity_error == ""))
+        total_objects, total_bytes, checked_objects, checked_bytes, live_rate, started_at, verified_at, failed = session.execute(
+            select(func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
+                   func.coalesce(func.sum(case((checked_condition, 1), else_=0)), 0),
+                   func.coalesce(func.sum(case(
+                       (ObjectRecord.audit_progress_bytes > ObjectRecord.size_bytes, ObjectRecord.size_bytes),
+                       else_=func.coalesce(ObjectRecord.audit_progress_bytes, 0))), 0),
+                   func.coalesce(func.sum(case((live_condition, func.coalesce(ObjectRecord.audit_rate_mbps, 0)), else_=0)), 0),
+                   func.min(ObjectRecord.audit_started_at), func.max(ObjectRecord.integrity_verified_at),
+                   func.coalesce(func.sum(case((has_error, 1), else_=0)), 0))
+            .where(ObjectRecord.wave_id == wave.id)
+        ).one()
         completion_event = session.scalar(select(Event).where(
             Event.wave_id == wave.id,
             Event.created_at >= task.created_at,
@@ -10278,17 +10291,17 @@ def deep_audits(project_id: int | None = None,
         ).order_by(Event.created_at.desc(), Event.id.desc()).limit(1))
         completed_at = completion_event.created_at if completion_event else None
         if completed_at is None and task.state == TaskState.SUCCEEDED:
-            completed_at = max((obj.integrity_verified_at for obj in objects if obj.integrity_verified_at), default=None)
+            completed_at = verified_at
         elapsed_seconds = max(0, int((completed_at - started_at).total_seconds())) if started_at and completed_at else None
         audits.append({
             "task_id": task.id, "task_state": task.state, "wave_id": wave.id,
             "wave_name": wave.name, "source_name": wave.source.name,
             "project_name": (wave.source.migration_project.name
                              if wave.source.migration_project else wave.source.name),
-            "objects_checked": len(checked), "objects_total": len(objects),
-            "bytes_checked": checked_bytes, "bytes_total": total_bytes,
-            "failed": sum(1 for obj in objects if obj.integrity_error),
-            "rate_mbps": round(live_rate, 2), "started_at": started_at,
+            "objects_checked": int(checked_objects), "objects_total": int(total_objects),
+            "bytes_checked": int(checked_bytes), "bytes_total": int(total_bytes),
+            "failed": int(failed),
+            "rate_mbps": round(float(live_rate), 2), "started_at": started_at,
             "completed_at": completed_at, "elapsed_seconds": elapsed_seconds,
             "error": task.error,
         })
@@ -13279,6 +13292,9 @@ def list_sources(session: Session = Depends(get_session),
              "discovery_requested_at": s.discovery_requested_at, "discovery_completed_at": s.discovery_completed_at,
              "discovery_error": s.discovery_error, "discovery_pages_completed": s.discovery_pages_completed,
              "discovery_objects_inserted": s.discovery_objects_inserted,
+             # A rediscovery's inserted count is NOT the inventory size. Unknown
+             # totals must not authorize expensive automatic console reads.
+             "inventory_objects": source_cached_inventory_count(s),
              # Null means that a completed inventory is not available yet;
              # zero is a valid discovered inventory and is deliberately kept.
              "inventory_size_bytes": ((s.discovery_size_bytes if compact_mode else
@@ -18156,8 +18172,9 @@ def list_waves(source_id: int, session: Session = Depends(get_session),
             return "RESTORED"
         return wave.status
 
-    snapshots = {snapshot.wave_id: json.loads(snapshot.report_json) for snapshot in session.scalars(
-        select(WaveRecoverySnapshot).where(WaveRecoverySnapshot.wave_id.in_(wave_ids))
+    snapshots = {wave_id: json.loads(report_json) for wave_id, report_json in session.execute(
+        select(WaveRecoverySnapshot.wave_id, WaveRecoverySnapshot.report_json)
+        .where(WaveRecoverySnapshot.wave_id.in_(wave_ids))
     )} if wave_ids else {}
     payload = [{"id": wave.id, "name": wave.name,
              "status": displayed_status(wave),
