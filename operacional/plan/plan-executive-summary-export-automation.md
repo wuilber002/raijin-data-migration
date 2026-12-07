@@ -2,7 +2,7 @@
 
 **Criado em:** 02/12/2026, America/Sao_Paulo.
 
-**Status:** EM IMPLEMENTAÇÃO — gate E-CSV atendido; fluxo manual conectado a jobs, artefatos PostgreSQL e interface, em validação de publicação. Agenda/PAR e aceite operacional continuam pendentes.
+**Status:** EM IMPLEMENTAÇÃO — marco manual e fundação publicados na main em07/12, revisão de código `80442620c78953886870dc52e547d1d40632f3c4`, após617 casos distintos aprovados. Agenda/PAR e aceite operacional continuam pendentes; VM não atualizada.
 
 **Rodada atual:** R02 — em07/12 o operador aprovou as12 colunas, percentual até6 casas, DISPLAY até2 e GB até9, sem opcionais. Aprovou também publicar a fundação compartilhada e suas migrações junto ao CSV manual, mantendo demais leitores desativados, sem atualizar a VM.
 
@@ -442,7 +442,7 @@ Avisos de depreciação FastAPI e de propriedades JUnit permanecem não bloquean
 - [ ] Testar falhas parciais por projeto, upload/retry e versão velha concorrente.
 - [ ] Testar manutenção, reboot, deduplicação, alteração de cron e remoção em voo.
 - [ ] Validar SQL/planos das leituras dos modelos e custo de geração/publicação por projeto, sem repetir bootstrap/consolidação do predecessor.
-- [ ] Publicar em main conforme orientação permanente do operador.
+- [x] Publicar o marco manual e sua fundação em main conforme autorização específica: `80442620c78953886870dc52e547d1d40632f3c4`. Publicação das fases restantes permanece pendente.
 - [ ] Implantação/ensaio OCI somente com autorização operacional específica.
 - [ ] Registrar aceite e arquivar em `ok/` somente após conclusão comprovada.
 
@@ -456,6 +456,7 @@ Avisos de depreciação FastAPI e de propriedades JUnit permanecem não bloquean
 | R01-D03 — prioridade | Aprovada em07/12/2026 | Aceite focado E-CSV substitui o F5 global como entrada; demais leitores permanecem no escopo, sem deploy/cloud implícitos |
 | E-CSV — entrada | Atendida localmente em07/12/2026 |8 casos distintos aprovados/0 skips, contrato exato/READ ONLY e fronteiras transacionais; tarefa ECSV-01 ativa, sem F5 global ou deploy |
 | R02 — implementação | Marco manual e publicação autorizados em07/12 | Fundação compartilhada/migrações e CSV manual na main após testes; demais leitores desativados e sem atualizar VM |
+| R02-M — entrega manual | Publicada em07/12/2026 | main `8044262`, schema119;617 casos distintos aprovados. Dados exigem preparação/promoção explícita do executivo por projeto; nenhum deploy ou chamada cloud |
 | R03 — aceite técnico/operacional | Pendente | Registrar testes, publicação e validação da VM/OCI separadamente |
 
 ## 10. Diário e próxima ação
@@ -466,11 +467,12 @@ Avisos de depreciação FastAPI e de propriedades JUnit permanecem não bloquean
 | 02/12/2026 | Operador acrescentou Unix timestamp da conclusão/última transferência da source | Incluído como coluna obrigatória SOURCE_LAST_TRANSFER_UNIX_TIMESTAMP, persistida por sucesso e vazia quando não há evidência |
 | 02/12/2026 | Operador aprovou colunas GB + DISPLAY para ambas as clouds e propôs implementar os modelos de leitura primeiro | Contrato atualizado para 12 colunas obrigatórias; dependência e gate de aceite registrados, sem início de implementação |
 | 07/12/2026 | Operador aprovou precisão/formato e publicação da fundação junto ao CSV manual | Aceite focado E-CSV; sem ativar outros leitores, agenda/PAR ou atualizar VM |
+| 07/12/2026 | Publicado o marco manual/fundação na main `8044262`, integrado à antiga ponta `00723cf` |617 casos distintos selecionados aprovados; trabalho aberto original preservado em sua árvore. Demais leitores OFF, nenhuma intervenção na VM |
 
-**Próxima ação:** concluir a publicação validada do marco manual na main e
-registrar o hash entregue. A ativação do produtor executivo na VM exige uma
+**Próxima ação:** seguir para agenda/PAR/Automation, fechando as decisões
+próprias dessas etapas antes da implementação correspondente. A publicação do
+marco manual está concluída. A ativação do produtor executivo na VM exige uma
 janela específica, com preparação/checkpoints e promoção somente por projeto.
-Depois, implementar agenda/PAR/Automation sobre o mesmo artefato/serializador,
-fechando antes as decisões próprias dessas etapas. Não anunciar o plano inteiro
+Usar o mesmo artefato/serializador. Não anunciar o plano inteiro
 como concluído pelo marco manual. Formato e PostgreSQL já estão aprovados;
 não reabrir essas decisões. Não ativar cron ou enviar arquivo ao OCI nesta etapa.

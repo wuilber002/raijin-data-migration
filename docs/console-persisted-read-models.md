@@ -11398,6 +11398,11 @@ referências históricas acima a “sem feature→main” descrevem os checkpoin
 anteriores. Não autorizam nem comprovam implantação na VM. Agenda, Automation,
 PAR e upload OCI não fazem parte desta entrega manual.
 
+Código publicado na main em07/12: `80442620c78953886870dc52e547d1d40632f3c4`,
+integrando as proteções da antiga ponta `00723cf`. Schema exigido119. Nenhuma
+VM foi atualizada, nenhum leitor adicional foi promovido e nenhum bootstrap
+ou serviço opcional foi habilitado nessa publicação.
+
 ### Uso e disponibilidade
 
 No resumo executivo do projeto, o primeiro clique explícito em **Exportar CSV**
