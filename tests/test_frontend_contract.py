@@ -2378,15 +2378,19 @@ def test_aws_connection_actions_are_compact_and_region_never_wraps():
 
 def test_flight_board_supports_manual_refresh_and_bounded_loading():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    component = (ROOT / "app/static/console-flight-board.js").read_text(encoding="utf-8")
+    reads = (ROOT / "app/static/console-panel-reads.js").read_text(encoding="utf-8")
     english = (ROOT / "app/static/locales/en-US.json").read_text(encoding="utf-8")
 
     assert 'id="flight-board-refresh"' in page
     assert 'onclick="refreshFlightBoard()"' in page
-    assert "const flightBoardTimeoutMs=45000" in page
+    assert 'src="/static/console-flight-board.js"' in page
+    assert "timeoutMs: 45000" in component
     assert "window.uiText?.(text)||text" in page
     for message in ("Montando a timeline…", "Consolidando as janelas persistidas de restore e da lane contínua.", "Atualizando…", "Não foi possível atualizar a timeline.", "Tentar novamente", "Timeline global"):
         assert message in english
-    assert "flightBoardRequestController?.abort()" in page
+    assert "reader.reset(); reader.scopeChanged()" in component
+    assert "Promise.race" in reads and "request.controller.abort()" in reads
     assert "RESTORE_SAVING:['restore-saving','Tempo economizado no restore']" in page
     assert ".flight-board-phase.restore-saving" in page
     assert ".flight-board-phase.restore-saving{background-color:#16a34a!important;background-image:none!important;opacity:1}" in page

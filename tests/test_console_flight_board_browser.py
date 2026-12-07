@@ -1,0 +1,299 @@
+"""Flight board consumption: real Chromium, production read coordinator."""
+import os
+from pathlib import Path
+
+import pytest
+
+from test_console_panel_reads_browser import page, script
+
+pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium tests')
+
+
+def install(page):
+    page.evaluate('''() => {
+      document.body.innerHTML=`<div id="flight-board-modal" class="modal hidden"><h2 id="flight-board-title"></h2>
+        <button id="flight-board-refresh" onclick="refreshFlightBoard()">Atualizar</button>
+        <div id="flight-board-content"></div></div>`;
+      window.escape=value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+      window.uiText=text=>text;window.renders=[];window.errors=[];
+      window.openModal=selector=>$(selector).classList.remove('hidden');
+      window.closeModal=selector=>$(selector).classList.add('hidden');
+      window.closeFlightBoardModal=()=>closeModal('#flight-board-modal');
+      window.openFlightBoardLoading=title=>{
+        $('#flight-board-title').textContent=title;
+        $('#flight-board-content').innerHTML='<span class="flight-board-loading">Montando a timeline…</span>';
+        openModal('#flight-board-modal');
+      };
+      window.renderFlightBoardModal=(data,title,introduction)=>{
+        renders.push(data);$('#flight-board-title').textContent=title;
+        $('#flight-board-content').innerHTML=`<p>${escape(introduction)}</p><details id="wave-detail"><summary>Wave</summary>
+          <button data-wave-id="${data.waves[0].wave_id}">#${data.waves[0].wave_id}</button></details>`;
+        openModal('#flight-board-modal');
+      };
+      window.setFlightBoardRefreshBusy=busy=>{
+        $('#flight-board-refresh').disabled=busy;
+        $('#flight-board-refresh').textContent=busy?'Atualizando…':'Atualizar';
+      };
+      window.renderFlightBoardLoadError=message=>{
+        errors.push(message);$('#flight-board-content').textContent=message;
+      };
+      window.context=(key='source_id',id=64)=>({path:`/api/flight-board?${key}=${id}`,loadingTitle:`Bordo ${id}`,
+        title:data=>`Bordo ${data.source_name}`,introduction:'Planejamento, restore e lane',emptyMessage:'Nenhuma wave.'});
+      window.value={source_id:64,project_id:null,source_name:'source-64',waves:[{wave_id:109,pipeline_run_id:17}],
+        generated_at:'2026-12-07T00:00:00Z',truncated:false};
+      window.api=(path,options)=>{calls.push({path,signal:options.signal,method:options.method});return new Promise(resolve=>window.finish=()=>resolve(value))};
+    }''')
+    script(page, 'console-panel-reads.js')
+    script(page, 'console-flight-board.js')
+
+
+def test_closing_during_pending_read_never_reopens_the_modal(page):
+    install(page)
+    page.evaluate('window.pending=loadFlightBoard(context(),{initial:true});undefined')
+    page.wait_for_function('calls.length===1')
+    page.evaluate('closeFlightBoardModal()')
+    page.evaluate('async()=>{finish();await pending}')
+    assert page.locator('#flight-board-modal').get_attribute('class') == 'modal hidden'
+    assert page.evaluate('renders.length') == 0
+
+
+def opened(page):
+    install(page)
+    page.evaluate('window.pending=loadFlightBoard(context(),{initial:true});undefined')
+    page.wait_for_function('calls.length===1')
+    page.evaluate('async()=>{finish();await pending}')
+
+
+@pytest.mark.parametrize('mode', ['generic-close', 'source', 'project', 'language'])
+def test_all_close_and_navigation_paths_revoke_the_visit(page, mode):
+    install(page)
+    page.evaluate('window.pending=loadFlightBoard(context(),{initial:true});undefined')
+    page.wait_for_function('calls.length===1')
+    command = {
+        'generic-close': "closeModal('#flight-board-modal')",
+        'source': "selectedSource='65';document.dispatchEvent(new Event('raijin:source-changed'))",
+        'project': "raijinSelectedProjectId='3';document.dispatchEvent(new Event('raijin:project-changed'))",
+        'language': "document.dispatchEvent(new Event('raijin:language-changed'))",
+    }[mode]
+    page.evaluate(command)
+    page.evaluate('async()=>{await pending;finish();await Promise.resolve()}')
+    assert page.evaluate('calls[0].signal.aborted')
+    assert page.locator('#flight-board-modal').get_attribute('class') == 'modal hidden'
+    assert page.evaluate('renders.length') == 0
+    assert page.evaluate('errors.length') == 0  # Cancellation is never a fake timeout.
+
+
+def test_close_before_first_frame_never_sends_the_request(page):
+    install(page)
+    page.evaluate('''async()=>{const read=loadFlightBoard(context(),{initial:true});
+      closeFlightBoardModal();await read}''')
+    assert page.evaluate('calls.length') == 0
+    assert page.evaluate('renders.length') == 0
+
+
+def test_concurrent_same_context_shares_one_request_and_one_renderer(page):
+    install(page)
+    page.evaluate('''()=>{window.reads=Array.from({length:30},()=>loadFlightBoard(context(),{initial:true}));
+      window.all=Promise.all(reads)}''')
+    page.wait_for_function('calls.length===1')
+    assert page.evaluate('reads.every(read=>read===reads[0])')
+    page.evaluate('async()=>{finish();await all}')
+    assert page.evaluate('renders.length') == 1
+    assert page.locator('#flight-board-refresh').is_enabled()
+    assert page.locator('#flight-board-content').get_attribute('aria-busy') == 'false'
+
+
+def test_same_visit_clock_only_refresh_preserves_focus_details_and_dom(page):
+    opened(page)
+    page.locator('#wave-detail').evaluate('node=>node.open=true')
+    page.locator('[data-wave-id]').evaluate("node=>node.dataset.sentinel='keep'")
+    page.locator('[data-wave-id]').focus()
+    page.evaluate('''async()=>{value={...value,generated_at:'2026-12-07T00:01:00Z'};
+      const read=refreshFlightBoard();await Promise.resolve();finish();await read}''')
+    assert page.evaluate('calls.length') == 2
+    assert page.evaluate('renders.length') == 1
+    assert page.locator('[data-sentinel="keep"]:focus').count() == 1
+    assert page.locator('#wave-detail').evaluate('node=>node.open')
+    # Phase/forecast clocks are data, not the disposable response timestamp.
+    page.evaluate('''async()=>{value={...value,timeline_end_at:'2026-12-07T02:00:00Z'};
+      const read=refreshFlightBoard();await Promise.resolve();finish();await read}''')
+    assert page.evaluate('renders.length') == 2
+
+
+def test_switch_scope_and_return_ignores_old_response_and_old_finally(page):
+    install(page)
+    page.evaluate('''()=>{window.finishes=[];api=(path,options)=>{calls.push({path,signal:options.signal});
+      return new Promise(resolve=>finishes.push(resolve))};
+      window.oldRead=loadFlightBoard(context(),{initial:true})}''')
+    page.wait_for_function('calls.length===1')
+    page.evaluate('''()=>{closeFlightBoardModal();window.newRead=loadFlightBoard(context(),{initial:true})}''')
+    page.wait_for_function('calls.length===2')
+    page.evaluate('''async()=>{await oldRead;finishes[0]({...value,waves:[{wave_id:999,pipeline_run_id:17}]});
+      await Promise.resolve()}''')
+    assert page.locator('#flight-board-refresh').is_disabled()
+    assert page.evaluate('renders.length') == 0
+    page.evaluate('''async()=>{finishes[1](value);await newRead}''')
+    assert page.locator('[data-wave-id="109"]').count() == 1
+    assert page.locator('[data-wave-id="999"]').count() == 0
+    assert page.locator('#flight-board-refresh').is_enabled()
+
+
+@pytest.mark.parametrize('kind,id', [('source_id', 64), ('run_id', 17), ('project_id', 2)])
+def test_one_response_supplies_whole_board_in_each_scope(page, kind, id):
+    install(page)
+    page.evaluate('''([kind,id])=>{if(kind==='project_id')value={...value,source_id:null,project_id:id};
+      value.transfer_lane={phases:[{kind:'TRANSFER',planned:true,start_at:'2026-12-07T01:00:00Z'}]};
+      value.waves[0].phases=[{kind:'RESTORE',wave_tooltip:{text:'Evidence'}}];
+      window.pending=loadFlightBoard(context(kind,id),{initial:true})}''', [kind, id])
+    page.wait_for_function('calls.length===1')
+    page.evaluate('async()=>{finish();await pending}')
+    assert page.evaluate('calls.length') == 1
+    assert page.evaluate('calls[0].path') == f'/api/flight-board?{kind}={id}'
+    assert page.evaluate('renders[0]===value')
+    assert page.evaluate('renders[0].transfer_lane.phases[0].planned')
+    assert page.evaluate('renders[0].waves[0].phases[0].wave_tooltip.text') == 'Evidence'
+
+
+def test_refresh_error_preserves_confirmed_chart_with_backoff_and_manual_recovery(page):
+    opened(page)
+    page.evaluate('''async()=>{api=async()=>{calls.push({});throw Error('503 preparing')};
+      await refreshFlightBoard();await refreshFlightBoard({background:true})}''')
+    assert page.evaluate('calls.length') == 2
+    assert page.locator('[data-wave-id="109"]').count() == 1
+    assert '503 preparing' in page.get_by_role('status').inner_text()
+    assert page.evaluate('errors.length') == 0
+    page.evaluate('''async()=>{api=async()=>{calls.push({});return {...value,waves:[{wave_id:110,pipeline_run_id:17}]}};
+      await refreshFlightBoard()}''')
+    assert page.evaluate('calls.length') == 3
+    assert page.locator('[data-panel-read-error]').count() == 0
+    assert page.locator('[data-wave-id="110"]').count() == 1
+
+
+@pytest.mark.parametrize('initial', [True, False])
+def test_timeout_settles_ignoring_transport_and_late_response_cannot_paint(page, initial):
+    if initial:
+        install(page)
+    else:
+        opened(page)
+    page.clock.install()
+    page.evaluate('''initial=>{window.pending=initial?loadFlightBoard(context(),{initial:true}):refreshFlightBoard()}''', initial)
+    page.clock.run_for(20)
+    expected = 1 if initial else 2
+    assert page.evaluate('calls.length') == expected
+    page.clock.fast_forward(45001)
+    page.evaluate('pending')
+    assert page.locator('#flight-board-refresh').is_enabled()
+    assert page.evaluate('calls.at(-1).signal.aborted')
+    assert 'excedeu o prazo' in page.locator('#flight-board-modal').inner_text()
+    page.evaluate('async()=>{finish();await Promise.resolve()}')
+    assert page.evaluate('renders.length') == (0 if initial else 1)
+    page.clock.fast_forward(300000)
+    assert page.evaluate('calls.length') == expected  # No new polling loop.
+
+
+@pytest.mark.parametrize('change', [
+    "value={...value,waves:[]}", "value={...value,source_id:999}",
+    "value={...value,waves:[value.waves[0],value.waves[0]]}",
+    "value={...value,waves:[{wave_id:0}]}", "value={...value,waves:'invalid'}",
+])
+def test_incompatible_or_empty_initial_response_has_retry_not_an_endless_spinner(page, change):
+    install(page)
+    page.evaluate(change)
+    page.evaluate('window.pending=loadFlightBoard(context(),{initial:true});undefined')
+    page.wait_for_function('calls.length===1')
+    page.evaluate('async()=>{finish();await pending}')
+    assert page.locator('.flight-board-loading').count() == 0
+    assert page.evaluate('renders.length') == 0
+    assert page.evaluate('errors.length') == 1
+    assert page.locator('#flight-board-refresh').is_enabled()
+    assert page.locator('[data-panel-read-error]').count() == 1
+
+
+@pytest.mark.parametrize('path', ['https://example.com/', '/api/flight-board?source_id=64&run_id=17',
+    '/api/flight-board?source_id=0', '/api/flight-board?project_id=9007199254740992'])
+def test_context_cannot_be_an_arbitrary_or_ambiguous_request(page, path):
+    install(page)
+    result = page.evaluate('''path=>{try{loadFlightBoard({...context(),path},{initial:true});return false}
+      catch(error){return error instanceof TypeError}}''', path)
+    assert result is True
+    assert page.evaluate('calls.length') == 0
+
+
+def test_all_inline_scripts_parse_and_component_is_loaded_after_renderers(page):
+    source = Path('app/static/index.html').read_text()
+    import re
+    scripts = re.findall(r'<script(?:\s[^>]*)?>(.*?)</script>', source, re.S | re.I)
+    page.evaluate('scripts=>scripts.forEach(source=>new Function(source))', scripts)
+    assert source.index('function renderFlightBoardModal') < source.index('/static/console-flight-board.js')
+    assert source.index('/static/console-panel-reads.js') < source.index('/static/console-flight-board.js')
+    assert 'showFlightBoardWithDefaultTitle' not in source
+    assert 'showPipelineHistoryFlightBoardWithPhaseTooltips' not in source
+
+
+@pytest.mark.parametrize('scope', ['source', 'run', 'project'])
+def test_existing_public_entry_points_keep_scope_title_and_a_single_get(page, scope):
+    install(page)
+    source = Path('app/static/index.html').read_text()
+    start = source.index('  async function showFlightBoard(){')
+    page.add_script_tag(content=source[start:source.index('</script>', start)])
+    page.evaluate('''()=>{window.flightBoardSourceId=64;window.sources=[{id:64,name:'source-64'}];
+      window.selected=()=>String(raijinSelectedProjectId||'');
+      window.select={options:[{textContent:'Projeto dois'}],selectedIndex:0}}''')
+    start = source.index('    const showSourceFlightBoard=showFlightBoard;')
+    page.add_script_tag(content=source[start:source.index('    options().then', start)])
+    if scope == 'project':
+        page.evaluate('value={...value,source_id:null,project_id:2,source_name:"Projeto dois"}')
+    elif scope == 'source':
+        page.evaluate("raijinSelectedProjectId=''")
+    page.evaluate('''scope=>{window.pending=scope==='run'?showPipelineHistoryFlightBoard(17):showFlightBoard()}''', scope)
+    page.wait_for_function('calls.length===1')
+    page.evaluate('async()=>{finish();await pending}')
+    expected = {'source': 'source_id=64', 'run': 'run_id=17', 'project': 'project_id=2'}[scope]
+    assert page.evaluate('calls[0].path') == '/api/flight-board?' + expected
+    assert page.evaluate('calls.length') == 1 and page.evaluate('renders.length') == 1
+    assert page.evaluate('calls.every(call=>call.method==null)')
+    assert {'source': 'Inventário de bordo', 'run': 'execução #17', 'project': 'Timeline global'}[scope] in page.locator('#flight-board-title').inner_text()
+
+
+def test_manual_recovery_after_timeout_clears_the_old_deadline_and_warning(page):
+    opened(page)
+    page.clock.install()
+    page.evaluate('window.pending=refreshFlightBoard();undefined')
+    page.clock.fast_forward(45001)
+    page.evaluate('pending')
+    assert page.locator('[data-panel-read-error]').count() == 1
+    page.evaluate('''async()=>{api=async()=>{calls.push({});return {...value,waves:[{wave_id:110,pipeline_run_id:17}]}};
+      await refreshFlightBoard()}''')
+    page.clock.fast_forward(45001)
+    assert page.locator('[data-panel-read-error]').count() == 0
+    assert page.locator('[data-wave-id="110"]').count() == 1
+    assert page.evaluate('calls.length') == 3
+    assert page.locator('#flight-board-refresh').is_enabled()
+
+
+def test_context_change_without_event_still_cannot_reuse_the_old_inflight_read(page):
+    install(page)
+    page.evaluate('''()=>{window.finishes=[];api=(path,options)=>{calls.push({path,signal:options.signal});
+      return new Promise(resolve=>finishes.push(resolve))};
+      window.oldRead=loadFlightBoard(context(),{initial:true})}''')
+    page.wait_for_function('calls.length===1')
+    page.evaluate('''()=>{raijinSelectedProjectId='3';window.newRead=loadFlightBoard(context())}''')
+    page.wait_for_function('calls.length===2')
+    assert page.evaluate('calls[0].signal.aborted')
+    page.evaluate('''async()=>{finishes[1]({...value,waves:[{wave_id:110,pipeline_run_id:17}]});await newRead;
+      finishes[0](value);await oldRead}''')
+    assert page.locator('[data-wave-id="110"]').count() == 1
+    assert page.locator('[data-wave-id="109"]').count() == 0
+
+
+def test_english_timeout_is_reported_without_a_portuguese_fallback(page):
+    install(page)
+    page.evaluate("raijinLocale=()=> 'en-US'")
+    page.clock.install()
+    page.evaluate('window.pending=loadFlightBoard(context(),{initial:true});undefined')
+    page.clock.run_for(20)
+    page.clock.fast_forward(45001)
+    page.evaluate('pending')
+    assert 'The request timed out. Try again.' in page.locator('#flight-board-modal').inner_text()
+    assert 'excedeu o prazo' not in page.locator('#flight-board-modal').inner_text()
+    assert page.evaluate('calls.length') == 1

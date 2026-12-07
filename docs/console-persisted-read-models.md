@@ -196,7 +196,7 @@ legado atrás de uma flag OFF não é, por si só, fallback de leitor promovido.
 | Caminho / função no código | Uso e lacuna confirmada | Trabalho necessário para fechar |
 | --- | --- | --- |
 | `source_pipeline_history` (`/sources/{id}/pipeline-history`) | Consumidor da console migrado localmente: páginas indexadas de até20 execuções, pontos persistidos por execução e nenhuma escrita no GET. Lifecycle manual movido ao controller; agendados conservam o refresh do horizonte. | Opt-in por source após comparação independente. A forma antiga sem `limit` ainda preserva a lista completa para compatibilidade e precisa de tratamento de crescimento antes do aceite integral. OFF usa referência original, nunca fallback silencioso do leitor promovido. |
-| `flight_board` e `flight_board_availability` | Bordo por source/run/projeto agrega objetos e carrega históricos de tarefas/restore attempts; cap500 não limita esses históricos. Há decoradores frontend com nova consulta do mesmo bordo. | Dados de fases/tempos e índices já aplicados; paginação sem perder fases, previsão ou ações. Eliminar releitura dos decoradores usando a mesma resposta. |
+| `flight_board` e `flight_board_availability` | Backend por source/run/projeto ainda agrega objetos e carrega históricos de tarefas/restore attempts; cap500 não limita esses históricos. Consumidor agora compartilha o coordenador e uma resposta por visita/refresh. Decoradores antigos de releitura foram removidos; já estavam sobrescritos, portanto não representam tráfego duplicado comprovado no fluxo anterior. | Migrar backend/availability aos insumos persistidos e paginação sem perder fases, previsão ou ações. Consumidor com cancelamento, prazo e preservação de dados está descrito abaixo; não encerra a migração do bordo. |
 | `observability_details` | Leitor público opt-in independente já usa o índice esparso do Root para as seis categorias históricas. Riscos usam pai publicado limitado; disco é metadado local. Sem releitura para associar links; textos completos em partes. | Fechamento local358 casos/0 skips na seção do leitor público. A referência original permanece somente com flag OFF/comparação administrativa; escala/F4/F5 continuam pendentes. |
 | `migration_project_wave_groups` | Enumera sources/waves/tarefas, reestima custo por wave e conta objetos do grupo. | Consumir pais financeiros publicados e contadores/grupos persistidos; manter totais e ações de cada grupo. |
 | `preview_automatic_waves`, `preview_dynamic_waves` (rotas `/waves/preview`, `/waves/dynamic-preview`) | Previews parametrizados contam/somam/percorrem inventário; abrir/alterar o formulário pode refazer o trabalho. | Consulta publicada para parâmetros suportados ou planejamento explícito assíncrono limitado. Não suprimir prefixos/classes, precisão, calibração nem o preview. |
@@ -208,6 +208,47 @@ legado atrás de uma flag OFF não é, por si só, fallback de leitor promovido.
 | `console_session_history`, `console_list_sessions`, `console_active_sessions` | Leitor `console-sessions` conectado aos três endpoints e consumidores. Conta/categoriza no Root; paginação e PKs da página no HTTP. | Ensaios locais de segurança/concorrência fechados abaixo; escala/F4/F5 pendentes. Contrato antigo sem `limit`: ON só devolve array completo se até100 itens; acima disso responde409 exigindo paginação, sem truncamento/fallback. Inventariar clientes antigos antes de promover. OFF preserva legado. |
 | `oci_readiness`, `oci_iam_preflight` | GETs fazem probes AWS/OCI; o primeiro também consulta Vault e testa senha PostgreSQL. Hoje botões explícitos usam GET. | Separar consulta de evidência já coletada de ação POST de validação admitida/CSRF. Não fazer probes por abertura/refresh nem eliminar a validação explícita. |
 | `get_aws_connection_configuration` | Abrir configuração usa `aws_secret_payload` (Vault), salvo metadados aposentados. | Projeção/cadastro redigido sem credenciais, com atualização explícita separada; preservar todos os parâmetros exibidos e não copiar secrets para o read model. |
+
+### Consumidor do bordo — visita isolada e cancelamento real no cliente
+
+Reprodutor Chromium no código anterior: fechar o modal enquanto a resposta está
+pendente não impedia `renderFlightBoardModal` de reabri-lo. Apenas enviar abort
+não era um fence: um transporte/cache que resolvesse depois continuava dono da
+tela. O catch também convertia qualquer abort em uma mensagem de45s, mesmo
+quando o prazo não era a causa. O RED está em `/tmp/raijin-flight-board-race-red.xml`.
+
+`console-flight-board.js` concentra source/execução/projeto no coordenador já
+existente. Um nonce por visita e o contexto de seleção/idioma invalidam
+respostas antigas; fechar por botão/Escape/backdrop, trocar contexto ou fechar
+antes do primeiro frame não reabre modal nem aplica a resposta anterior.
+Requisições simultâneas da mesma visita compartilham uma Promise. Prazo45s
+opcional no coordenador encerra a espera também quando o transporte ignora
+AbortSignal; cancelamento comum não é apresentado como timeout. O prazo é da
+leitura HTTP, não um cancelamento garantido de SQL já executando no servidor.
+
+Renderers atuais continuam recebendo o DTO inteiro: lane, fases, previsões,
+tooltips, títulos e truncamento existente. Relógio `generated_at` sozinho não
+recria o DOM; fases/relógios reais e proveniência continuam na comparação.
+Falha no refresh preserva o gráfico confirmado, com aviso local e backoff do
+coordenador. Atualização manual recupera sem aguardar o backoff. Falha inicial
+deixa de mostrar spinner indefinidamente. Não há novo polling, POST, mudança
+de schema, flags ou consolidador.
+
+Os renderers/closures antigos de fetch e seus decoradores foram removidos.
+A inspeção confirmou que as reatribuições posteriores já os sobrescreviam:
+não se afirma que a remoção eliminou duas consultas efetivas no fluxo ativo.
+O ganho comprovado aqui é ownership/cancelamento/prazo/estabilidade da leitura;
+os agregados e históricos do backend e a disponibilidade continuam pendentes,
+assim como carga representativa e F4/F5. Este recorte não é autorização main/VM.
+
+Validação:322 casos distintos aprovados,0 skips, em Chromium real, contratos
+frontend, nove contratos operacionais e versionamento/cache dos módulos.
+Artefatos `/tmp/raijin-flight-board-{consumer-final,final-neighbors,english,
+assets-final}.xml`:307+10+1+4, descontadas as rodadas anteriores sobrepostas.
+O ensaio adicional de assets no sandbox foi cancelado para diagnóstico após
+bloqueio do TestClient, sem resultado terminal de aprovação; não entra na soma.
+A execução final com IPC local permitido aprovou os quatro casos. Nenhuma
+chamada cloud, alteração na VM/main ou ativação de leitor foi realizada.
 
 Primeira correção desta auditoria: `console-pipeline-history.js` substitui a
 cadeia de dois GETs por uma leitura compartilhada no coordenador existente

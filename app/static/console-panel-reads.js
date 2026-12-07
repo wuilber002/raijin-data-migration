@@ -4,7 +4,9 @@
   const readers = new Set();
   const context = () => JSON.stringify([String(window.raijinSelectedProjectId || ''), window.raijinLocale?.() || 'pt-BR']);
   const create = ({path, target, render, after, prepare = data => data,
-    fingerprint = data => data, visible = () => true, contextKey = context, onError}) => {
+    fingerprint = data => data, visible = () => true, contextKey = context, onError, timeoutMs = 0}) => {
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 90000)
+      throw new TypeError('Invalid panel request deadline');
     let active = null, rendered = null, failures = 0, retryAt = 0, failedContext = null, errorNote = null;
     const clearError = () => { errorNote?.remove(); errorNote = null; };
     const reset = () => { active?.controller.abort(); active = null; failures = 0; retryAt = 0; };
@@ -23,8 +25,23 @@
       const request = {key, controller: new AbortController(), promise: null};
       active = request;
       request.promise = (async () => {
+        let timer = null, rejectAbort = null;
         try {
-          const response = await api(typeof path === 'function' ? path() : path, {signal: request.controller.signal});
+          // Settle even if a transport/cache ignores AbortSignal. A response
+          // that arrives after a close/navigation must not retain UI ownership.
+          const interrupted = new Promise((_resolve, reject) => {
+            rejectAbort = () => reject(request.timeoutError || new DOMException('Read cancelled', 'AbortError'));
+            request.controller.signal.addEventListener('abort', rejectAbort, {once: true});
+          });
+          if (timeoutMs) timer = window.setTimeout(() => {
+            request.timeoutError = new Error(window.raijinLocale?.() === 'en-US'
+              ? 'The request timed out. Try again.' : 'A consulta excedeu o prazo. Tente novamente.');
+            request.controller.abort();
+          }, timeoutMs);
+          const response = await Promise.race([
+            api(typeof path === 'function' ? path() : path, {signal: request.controller.signal}), interrupted,
+          ]);
+          window.clearTimeout(timer); timer = null;
           if (request.controller.signal.aborted || contextKey() !== key || active !== request || !visible()) return false;
           const data = await prepare(response, {signal: request.controller.signal});
           if (request.controller.signal.aborted || contextKey() !== key || active !== request || !visible()) return false;
@@ -60,7 +77,7 @@
           await after?.(data);
           return true;
         } catch (error) {
-          if (request.controller.signal.aborted || contextKey() !== key || active !== request || !visible()) return false;
+          if ((request.controller.signal.aborted && !request.timeoutError) || contextKey() !== key || active !== request || !visible()) return false;
           failures += 1; failedContext = key;
           retryAt = Date.now() + Math.min(300000, 5000 * 2 ** Math.min(failures - 1, 6));
           if (!errorNote?.isConnected) {
@@ -72,7 +89,11 @@
             : `Atualização indisponível; dados anteriores preservados. ${error.message}`;
           onError?.(error);
           return false;
-        } finally { if (active === request) active = null; }
+        } finally {
+          window.clearTimeout(timer);
+          if (rejectAbort) request.controller.signal.removeEventListener('abort', rejectAbort);
+          if (active === request) active = null;
+        }
       })();
       return request.promise;
     };

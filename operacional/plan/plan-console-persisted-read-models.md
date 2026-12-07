@@ -224,6 +224,20 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    discriminação no runbook. Inclui HTTP/RBAC, gate real, rollback e seek PG com
    20mil nós de outro pai. Objetos correntes/legado OFF, carga representativa e
    F4/F5 continuam pendentes. Nenhuma mudança main/VM ou ativação de flags.
+   Consumidor do bordo: fechamento durante resposta pendente reproduzia
+   reabertura indevida no Chromium. Leitura por visita/contexto agora usa o
+   coordenador comum, coalescência, prazo45s e cancelamento que também encerra
+   a espera quando o transporte ignora abort. Último gráfico preservado em
+   erro, backoff existente e nenhuma reconsulta por decoração. Retirados
+   renderers antigos já sobrescritos (não contar como tráfego duplicado
+   comprovado). Backend/availability ainda requerem migração aos insumos
+   persistidos; não é encerramento de flight board, escala ou F4/F5.
+   Validação deste recorte:322 casos distintos aprovados,0 skips, nos XMLs
+   `/tmp/raijin-flight-board-{consumer-final,final-neighbors,english,assets-final}.xml`.
+   Inclui Chromium real, coordenador compartilhado, contratos frontend,
+   nove contratos operacionais e cache/versionamento. Rodadas anteriores
+   sobrepostas e o ensaio de assets cancelado no sandbox não foram somados.
+   Nenhuma publicação main, mudança na VM ou ativação de flags.
 4. **Escala/falhas/retomada — PENDENTE.** Medir carga representativa e interferência;
    exercitar falhas nas fronteiras, reinício, manutenção, quotas e downloads.
    Testes pequenos verdes não substituem esses critérios.
