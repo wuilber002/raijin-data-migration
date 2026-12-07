@@ -20,6 +20,9 @@ na tela de login. Enquanto houver atualização acompanhada:
 - suspende requisições normais, cancela leituras pendentes e fecha SSEs do
   painel; os controles de atualização permanecem acessíveis;
 - suprime os avisos transitórios do painel, evitando `Failed to fetch` repetidos;
+- durante uma reconexão, conserva o último percentual e a etapa recebidos para
+  a mesma solicitação, sem zerar a barra. As confirmações de prontidão são
+  descartadas e o cancelamento fica oculto até uma nova resposta válida;
 - recupera ID/revisão ao recarregar quando a aplicação puder servir HTML;
 - permite cancelar somente nos pontos seguros já aceitos pelo host, mediante
   confirmação, mantendo a manutenção ativa;

@@ -22,7 +22,8 @@ def page():
         if(path==='/api/slow')return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>{window.aborted=true;reject(new DOMException('aborted','AbortError'))}));
         if(path==='/api/update-readiness'){
           if(offline)throw new TypeError('Failed to fetch');
-          return new Response(JSON.stringify(proof),{status:200});
+          if(window.holdReadiness)return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError'))));
+          return new Response(window.badReadinessJson?'{':JSON.stringify(proof),{status:window.readinessStatus||200});
         }
         if(path==='/api/auth/me')return new Response('{}',{status:authStatus});
         return new Response('{}',{status:200});
@@ -91,6 +92,76 @@ def test_outage_wrong_request_wrong_revision_and_unready_auth_preserve_the_lock(
     page.evaluate("proof.expected_revision='b'.repeat(40);authStatus=503")
     tick(page);tick(page)
     assert page.url=='http://console.test/' and page.locator('#raijin-update-session').is_visible()
+
+
+@pytest.mark.parametrize('state,progress,phase',[
+    ('VALIDATING',10,0),('DRAINING',15,1),('BACKING_UP',35,2),
+    ('DEPLOYING',65,3),('RESTARTING',85,4),('VERIFYING',95,4),
+])
+def test_reconnection_preserves_last_progress_and_step_without_unlocking(page,state,progress,phase):
+    page.evaluate('value=>{proof={...proof,...value}}',{'state':state,'progress':progress})
+    begin(page)
+    page.wait_for_function('value=>document.querySelector("progress").value===value',arg=progress)
+    steps=page.locator('[data-update-steps] li')
+    before=steps.evaluate_all("nodes=>nodes.map(node=>[node.style.color,node.getAttribute('aria-current')])")
+    assert steps.nth(phase).get_attribute('aria-current')=='step'
+    page.evaluate('offline=true')
+    for _ in range(3):tick(page)
+    assert 'Reconectando' in page.locator('[data-update-message]').inner_text()
+    assert page.locator('progress').get_attribute('value')==str(progress)
+    assert page.locator('[data-update-progress]').inner_text()==f'{progress}%'
+    assert steps.evaluate_all("nodes=>nodes.map(node=>[node.style.color,node.getAttribute('aria-current')])")==before
+    assert not page.locator('[data-update-cancel]').is_visible()
+    assert page.locator('#panel').evaluate('node=>node.inert')
+    assert page.url=='http://console.test/'
+    page.evaluate("fetch('/api/operations').catch(()=>{})")
+    assert not page.evaluate("calls.some(call=>call.path==='/api/operations'||call.path==='/api/auth/logout')")
+    page.evaluate('offline=false;proof.progress+=1')
+    tick(page)
+    page.wait_for_function('value=>document.querySelector("progress").value===value',arg=progress+1)
+    assert 'Reconectando' not in page.locator('[data-update-message]').inner_text()
+    assert page.locator('[data-update-cancel]').is_visible()==(state in ('VALIDATING','DRAINING','BACKING_UP'))
+
+
+@pytest.mark.parametrize('fault',['network','http','json','request','revision','timeout'])
+def test_reconnection_discards_old_readiness_proofs_but_keeps_display(page,fault):
+    begin(page)
+    page.evaluate("proof={...proof,state:'SUCCEEDED',progress:100,ready:true,safe_to_login:true}")
+    tick(page)
+    assert page.locator('progress').get_attribute('value')=='99'
+    page.evaluate('''fault=>{
+      if(fault==='network')offline=true;
+      if(fault==='http')window.readinessStatus=503;
+      if(fault==='json')window.badReadinessJson=true;
+      if(fault==='request')proof.request_id='c'.repeat(32);
+      if(fault==='revision')proof.expected_revision='d'.repeat(40);
+      if(fault==='timeout')window.holdReadiness=true;
+    }''',fault)
+    tick(page)
+    if fault=='timeout':page.clock.fast_forward(8100)
+    page.wait_for_function("document.querySelector('[data-update-message]').textContent.includes('Reconectando')")
+    assert page.locator('progress').get_attribute('value')=='99'
+    assert page.locator('[data-update-steps] li').nth(4).get_attribute('aria-current')=='step'
+    assert page.locator('#panel').evaluate('node=>node.inert')
+    assert page.url=='http://console.test/'
+    page.evaluate('''() => {
+      offline=false;window.readinessStatus=200;window.badReadinessJson=false;window.holdReadiness=false;
+      proof.request_id='a'.repeat(32);proof.expected_revision='b'.repeat(40);
+    }''')
+    tick(page)
+    assert page.url=='http://console.test/'
+    assert page.locator('progress').get_attribute('value')=='99'
+    tick(page)
+    page.wait_for_url('http://console.test/login')
+
+
+def test_new_update_never_reuses_previous_update_progress(page):
+    begin(page)
+    page.wait_for_function('document.querySelector("progress").value===90')
+    page.evaluate("offline=true;raijinUpdateSession.begin({request_id:'c'.repeat(32),revision:'d'.repeat(40)})")
+    assert page.locator('progress').get_attribute('value')=='0'
+    assert page.locator('[data-update-steps] li').nth(0).get_attribute('aria-current')=='step'
+    assert page.locator('#panel').evaluate('node=>node.inert')
 
 
 def test_only_two_correlated_full_proofs_then_auth_readiness_trigger_logout_and_login(page):
