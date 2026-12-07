@@ -141,6 +141,43 @@ As rodadas anteriores não são somadas: a fixture de prontidão fixava o schema
 e foi corrigida para usar a revisão suportada atual; HTTP/Chromium exigiram
 execução local fora do sandbox. Isso não constitui homologação em produção.
 
+## Import com objetos ausentes: download obrigatório e aceite
+
+Nos métodos de import prioritário e pipeline contínuo por arquivo, a prévia
+separa os objetos encontrados dos ausentes no discovery. Para continuar com
+somente os encontrados, o usuário precisa baixar **o CSV completo dos
+ausentes** e marcar a declaração explícita de exclusão. Apenas preparar o
+relatório ou conhecer seu endereço não libera a criação. A API também aplica
+essas regras, independentemente dos controles do navegador.
+
+O CSV contém `s3_uri` e `motivo`, em UTF-8 com BOM. As URIs preservam as chaves
+com escape percentual e não executam fórmulas em planilhas. Ausência no
+discovery não comprova ausência no bucket. Preparar/baixar o CSV e registrar
+o aceite não consulta AWS nem inicia restore ou transferência. A criação
+continua sendo uma ação separada e não ignora objetos indisponíveis ou fora
+da classe selecionada.
+
+O servidor registra a entrega completa da resposta CSV; não pode comprovar
+que o navegador gravou o arquivo no disco. Por isso, a declaração do usuário
+de que baixou o CSV é uma segunda evidência obrigatória. Download, aceite e
+aplicação registram responsável, horários, contagens, hashes do arquivo de
+carga e do CSV e a configuração resultante. O relatório fica preservado no
+PostgreSQL e pode ser baixado novamente nos parâmetros da configuração pelo
+responsável ou por um administrador. Os logs comuns não duplicam a lista de
+chaves.
+
+O aceite é individual, vinculado à source, método, conteúdo, classe e seleção
+atual, com validade de 30 minutos e uso único. Mudança da seleção exige novo
+download/aceite. Cancelar ou trocar o arquivo limpa a tela e revoga o relatório
+abandonado sem apagar a evidência; expiração impede seu uso se a revogação de
+rede falhar. Nenhuma configuração é criada apenas com o download ou aceite.
+
+A migração aditiva **v24** cria somente a tabela de auditoria, sem varrer o
+inventário. O CSV tem limite de 32 MiB; o armazenamento total tem teto de
+512 MiB e rejeita novos relatórios ao atingir o limite, sem apagar evidências
+automaticamente. A retenção deve ser revisada pelo administrador antes de
+atingir esse teto.
+
 ## Edição
 
 O botão **Editar** preenche o formulário com os parâmetros atuais. Somente

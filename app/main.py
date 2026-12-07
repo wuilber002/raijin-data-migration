@@ -340,8 +340,10 @@ maintenance.register_tables(Base.metadata)
 from app import aws_auth_blocker
 from app import wave_configurations
 from app import import_discovery
+from app import import_missing_reports
 aws_auth_blocker.register_tables(Base.metadata)
 import_discovery.register_tables(Base.metadata)
+import_missing_reports.register_tables(Base.metadata)
 
 
 class ObjectState(StrEnum):
@@ -2285,6 +2287,8 @@ class PrioritizedWaveImport(BaseModel):
     size_unit: str | None = Field(default=None, pattern=r"^(MB|GB|TB)$")
     content: str = Field(min_length=1, max_length=8 * 1024 * 1024)
     discovery_draft_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    missing_report_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    accept_missing: bool = Field(default=False, strict=True)
     max_bytes: int = Field(gt=0, le=10 * 1024**4)
     restore_days: int = Field(ge=1, le=30)
     restore_tier: str = Field(pattern="^(BULK|STANDARD)$")
@@ -16127,6 +16131,8 @@ def prioritized_wave_import_response(plan: dict) -> dict:
         "oversized_objects": plan["oversized"],
         "duplicates_ignored": plan["duplicates"],
         "missing": len(plan["missing"]),
+        "missing_digest": import_discovery.digest(plan["missing"]),
+        "accepted_digest": import_missing_reports.fingerprint(plan),
         "missing_examples": plan["missing"][:10],
         "unavailable": len(plan["unavailable"]),
         "unavailable_examples": [
@@ -16139,6 +16145,51 @@ def prioritized_wave_import_response(plan: dict) -> dict:
             for item in plan["filtered_out"][:10]
         ],
     }
+
+
+@app.post("/api/sources/{source_id}/waves/{import_mode}/missing-report")
+def prepare_import_missing_report(source_id: int, import_mode: str, payload: PrioritizedWaveImport,
+                                  request: FastAPIRequest, session: Session = Depends(get_session)) -> dict:
+    principal = getattr(request.state, 'console_principal', None) or {}
+    return import_missing_reports.prepare(session, source_id, payload, import_mode,
+        import_discovery.owner(request), principal.get('username') or 'web-auth-disabled')
+
+
+@app.get("/api/sources/{source_id}/waves/missing-reports/{report_id}.csv")
+def download_import_missing_report(source_id: int, report_id: str, request: FastAPIRequest,
+                                   session: Session = Depends(get_session)) -> StreamingResponse:
+    actor = import_discovery.owner(request)
+    principal = getattr(request.state, 'console_principal', None) or {}
+    row = import_missing_reports.get(session, source_id, report_id, actor,
+        audit_admin=principal.get('role') == 'ADMIN')
+    body = session.scalar(select(import_missing_reports.reports.c.csv_body).where(
+        import_missing_reports.reports.c.id == report_id))
+    filename = import_missing_reports.describe(row)['filename']
+    engine = session.get_bind()
+    def chunks():
+        for offset in range(0, len(body), 65536):
+            yield body[offset:offset+65536]
+        # No finally: cancellation/disconnect before EOF cannot acknowledge it.
+        if (row['owner_id'] == actor and not row['delivered_at']
+                and not row['cancelled_at'] and not row['consumed_at']):
+            import_missing_reports.delivered(engine, source_id, report_id, actor)
+    return StreamingResponse(chunks(), media_type='text/csv; charset=utf-8', headers={
+        'Content-Disposition': f'attachment; filename="{filename}"',
+        'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})
+
+
+@app.post("/api/sources/{source_id}/waves/{import_mode}/missing-reports/{report_id}/confirm")
+def confirm_import_missing_report(source_id: int, import_mode: str, report_id: str,
+                                  payload: PrioritizedWaveImport, request: FastAPIRequest,
+                                  session: Session = Depends(get_session)) -> dict:
+    return import_missing_reports.confirm(session, source_id, report_id, payload,
+                                          import_mode, import_discovery.owner(request))
+
+
+@app.delete("/api/sources/{source_id}/waves/missing-reports/{report_id}")
+def cancel_import_missing_report(source_id: int, report_id: str, request: FastAPIRequest,
+                                 session: Session = Depends(get_session)) -> dict:
+    return import_missing_reports.cancel(session, source_id, report_id, import_discovery.owner(request))
 
 
 @app.post("/api/sources/{source_id}/waves/prioritized-import/preview")
@@ -16178,16 +16229,18 @@ def retry_import_discovery(source_id: int,draft_id: str,request: FastAPIRequest,
 
 @app.post("/api/sources/{source_id}/waves/prioritized-import", status_code=201)
 def create_prioritized_import_waves(source_id: int, payload: PrioritizedWaveImport,
-                                    session: Session = Depends(get_session)) -> dict:
+                                    session: Session = Depends(get_session), request: FastAPIRequest = None) -> dict:
     if payload.discovery_draft_id:raise HTTPException(422,'Exact-key discovery drafts are reserved for continuous import pipelines')
     source = active_source_or_409(session, source_id)
     require_ad_hoc_wave_admission(session, source)
     require_non_overlapping_source_scope(session, source)
     plan = prioritized_wave_import_preview(session, source, payload, lock=True)
-    if plan["missing"] or plan["unavailable"] or plan["filtered_out"]:
+    if plan["unavailable"] or plan["filtered_out"]:
         raise HTTPException(status_code=409, detail=(
-            "The import changed since its preview: some objects are absent from the current discovery or are already assigned. Refresh the preview before creating waves."
+            "The import changed since its preview: some objects are unavailable, assigned or outside the selected storage class. Refresh the preview before creating waves."
         ))
+    missing_report = import_missing_reports.authorize(session, source, payload, plan,
+        'prioritized-import', import_discovery.owner(request))
     if not plan["groups"]:
         raise HTTPException(status_code=409, detail="No discovered objects are available for this priority import")
     if len(plan["groups"]) > 10_000:
@@ -16207,8 +16260,9 @@ def create_prioritized_import_waves(source_id: int, payload: PrioritizedWaveImpo
          f"{plan['bytes']} byte(s); {plan['duplicates']} duplicate line(s) ignored"),
         source_id=source.id,
     )
-    wave_configurations.record(session, source, "priority-import", payload, waves=created, imported=len(plan["objects"]),
+    configuration = wave_configurations.record(session, source, "priority-import", payload, waves=created, imported=len(plan["objects"]),
                                total_objects=len(plan["objects"]), total_size_bytes=plan["bytes"])
+    import_missing_reports.consume(session, missing_report, configuration)
     session.commit()
     return {"waves": len(created), "objects": len(plan["objects"]), "bytes": plan["bytes"],
             "oversized_waves": plan["oversized"], "duplicates_ignored": plan["duplicates"],
@@ -16224,10 +16278,12 @@ def create_import_continuous_pipeline(source_id: int, payload: PrioritizedWaveIm
     require_non_overlapping_source_scope(session, source)
     import_discovery.validate(session,source,payload,actor=import_discovery.owner(request))
     plan = prioritized_wave_import_preview(session, source, payload, lock=True)
-    if plan["missing"] or plan["unavailable"] or plan["filtered_out"]:
+    if plan["unavailable"] or plan["filtered_out"]:
         raise HTTPException(status_code=409, detail=(
-            "The import is not valid for this discovery: every URI must exist and be available before the pipeline can start."
+            "The import contains unavailable, assigned or storage-class-filtered objects. Refresh the preview and adjust the list before creating the pipeline."
         ))
+    missing_report = import_missing_reports.authorize(session, source, payload, plan,
+        'import-pipeline', import_discovery.owner(request))
     if not plan["objects"]:
         raise HTTPException(status_code=409, detail="No discovered objects are available for this import pipeline")
     settings = runtime_settings(session)
@@ -16251,8 +16307,9 @@ def create_import_continuous_pipeline(source_id: int, payload: PrioritizedWaveIm
     # the console now sends the intended strategy explicitly.
     run.transfer_strategy = (payload.transfer_release_policy if "transfer_release_policy" in payload.model_fields_set
                              else "AS_OBJECTS_AVAILABLE")
-    wave_configurations.record(session, source, "import-pipeline", payload, run=run, imported=len(plan["objects"]),
+    configuration = wave_configurations.record(session, source, "import-pipeline", payload, run=run, imported=len(plan["objects"]),
                                total_objects=len(plan["objects"]), total_size_bytes=plan["bytes"])
+    import_missing_reports.consume(session, missing_report, configuration)
     session.add_all(ImportPipelineItem(
         pipeline_run_id=run.id, object_id=item.id, sequence=sequence
     ) for sequence, item in enumerate(plan["objects"], start=1))

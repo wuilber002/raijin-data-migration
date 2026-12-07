@@ -203,6 +203,7 @@
     .source-summary-actions>#source-completion-action{grid-area:2/1/3/-1}
     .source-summary-actions>#wave-configure-open{grid-area:3/1/4/-1}
     #wave-configurations-list table{min-width:860px}#wave-configurations-list .configuration-data{min-width:130px;vertical-align:middle;font-variant-numeric:tabular-nums;line-height:1.3}#wave-configurations-list .configuration-data>div{white-space:nowrap}#wave-configurations-list .configuration-data small{display:block;max-width:180px;margin-top:.4rem;font-size:.8rem;color:#b7c6e0}
+    .missing-import-consent:not(:empty){border:1px solid #64748b;border-radius:6px;padding:.8rem;margin-top:.8rem;background:#111b2d}.missing-import-accept{display:flex;flex-direction:row;align-items:flex-start;gap:.6rem;margin:.8rem 0}.missing-import-accept input{width:auto;flex:none;margin:.2rem 0}.missing-import-accept span{min-width:0;line-height:1.4}
     @media(max-width:760px){.source-summary-actions{justify-content:start}}
   </style>
   <style>
@@ -557,9 +558,9 @@
     </div>
 
     <div id="wave-method-import-pipeline" class="wave-method hidden">
-    <p class="hint">Valida integralmente o arquivo contra o discovery atual. Só os objetos da lista entram neste pipeline; o restante do discovery fica disponível para outro método após a conclusão.</p>
+    <p class="hint">Confere a lista contra o discovery atual. Se houver ausentes, baixe o CSV obrigatório e confirme sua exclusão para incluir somente os encontrados. Os demais objetos do discovery ficam disponíveis para outro método após a conclusão.</p>
     <form id="import-pipeline-wave-form" class="grid">
-      <label class="field"><span class="with-help">Arquivo de objetos <span class="help" tabindex="0" data-help="Arquivo texto com uma URI s3://bucket/chave por linha. Toda URI precisa existir e estar disponível no discovery atual; se houver qualquer divergência, o pipeline não é iniciado.">i</span></span><input id="import-pipeline-file" type="file" accept=".txt,text/plain" required onchange="loadImportPipelineFile()"></label>
+      <label class="field"><span class="with-help">Arquivo de objetos <span class="help" tabindex="0" data-help="Arquivo texto com uma URI s3://bucket/chave por linha. Ausentes no discovery podem ser excluídos somente após baixar o CSV obrigatório e registrar seu aceite. Objetos indisponíveis impedem a criação.">i</span></span><input id="import-pipeline-file" type="file" accept=".txt,text/plain" required onchange="loadImportPipelineFile()"></label>
       <label class="field"><span>Tamanho alvo por wave</span><input id="import-pipeline-wave-size" type="number" min="0.001" step="0.001" value="10" onchange="previewImportPipelineFile()" required></label>
       <label class="field"><span>Unidade</span><select id="import-pipeline-wave-unit" onchange="previewImportPipelineFile()"><option value="MB">MB</option><option value="GB">GB</option><option value="TB" selected>TB</option></select></label>
       <label class="field"><span>Retenção do restore (dias)</span><input id="import-pipeline-restore-days" type="number" min="1" max="30" value="7" required></label>
@@ -1578,7 +1579,9 @@ async function submitStorageClassFilteredImport(pipeline){
     if(draft&&!draft.current())return;
     previewTarget.innerHTML=prioritizedWaveImportPreviewMarkup(preview);
     if(pipeline)window.raijinImportDiscovery?.previewed(preview);
-    if(preview.missing||preview.unavailable||preview.filtered_out)return say('A lista precisa coincidir com o discovery e com a classe de armazenamento selecionada.',true);
+    if(preview.unavailable||preview.filtered_out)return say('Há arquivos indisponíveis ou fora da classe selecionada; ajuste a lista antes de continuar.',true);
+    if(preview.missing&&!window.raijinMissingImports?.authorize(pipeline,preview,payload))return;
+    if(!preview.missing)window.raijinMissingImports?.authorize(pipeline,preview,payload);
     if(!preview.objects)return say('Nenhum objeto elegível foi encontrado na lista.',true);
     if(!await ask(pipeline?`Cadastrar pipeline contínuo com ${fmt(preview.objects)} objeto(s) (${bytes(preview.bytes)})? Ele aguardará os pipelines anteriores desta source.`:`Criar ${fmt(preview.estimated_waves)} wave(s) prioritária(s) para ${fmt(preview.objects)} objeto(s) (${bytes(preview.bytes)})?`))return;
     if(String(selectedSource)!==sourceId)return;
@@ -3274,6 +3277,7 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
 <script src="/static/aws-auth-blocks.js"></script>
 <script src="/static/wave-configurations.js"></script>
 <script src="/static/import-discovery.js"></script>
+<script src="/static/import-missing-reports.js"></script>
 <script src="/static/restore-monitor.js?v=20261206-2"></script>
 <link rel="stylesheet" href="/static/button-tooltips.css">
 <script src="/static/button-tooltips.js"></script>

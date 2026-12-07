@@ -276,6 +276,8 @@ def request_requires_admission(path, method):
     # RBAC, owner checks and CSRF still apply in the ordinary HTTP middleware.
     if method=='DELETE' and re.fullmatch(r'/api/sources/[0-9]+/waves/import-discovery/[0-9a-f-]{36}',path):
         return False
+    if method=='DELETE' and re.fullmatch(r'/api/sources/[0-9]+/waves/missing-reports/[0-9a-f-]{36}',path):
+        return False
     # Existing lease owners must still acknowledge completion/retry. These
     # handlers validate RUNNING + owner; neither claims nor lease recovery is
     # exempt. RUNNING continues to block quiescence until settlement commits.

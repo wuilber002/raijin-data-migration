@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 23
+PRODUCTION_SCHEMA_VERSION = 24
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -34,6 +34,7 @@ MIGRATION_DESCRIPTIONS = {
     21: "Persist source wave configurations, serial pipeline admission and generation completion",
     22: "Persist manual dismissal of completed waves from restore monitoring",
     23: "Add exact-key import discovery drafts, per-key checkpoints and expiring inventory holds",
+    24: "Persist missing import CSV reports, delivery evidence and explicit single-use exclusion consent",
 }
 
 
@@ -459,6 +460,13 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (23, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[23], 'checksum': migration_checksum(23,MIGRATION_DESCRIPTIONS[23])})
             revision=23
+        if revision < 24:
+            from app.import_missing_reports import metadata as missing_reports_metadata
+            missing_reports_metadata.create_all(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (24, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[24], 'checksum': migration_checksum(24,MIGRATION_DESCRIPTIONS[24])})
+            revision = 24
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

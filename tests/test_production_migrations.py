@@ -50,6 +50,28 @@ def test_recovery_tables_are_present_after_upgrade():
         assert connection.dialect.has_table(connection, "wave_recovery_snapshots")
 
 
+def test_v24_missing_csv_audit_is_additive_without_inventory_scan():
+    engine=create_engine('sqlite+pysqlite:///:memory:')
+    migrate(engine,Base.metadata)
+    with engine.begin() as connection:
+        before=connection.execute(text('SELECT version, checksum FROM raijin_schema_revisions WHERE version<24 ORDER BY version')).all()
+        connection.execute(text('DROP TABLE import_missing_reports'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=24'))
+    statements=[]
+    def observe(conn,cursor,statement,parameters,context,executemany):
+        statements.append(statement.lower())
+    event.listen(engine,'before_cursor_execute',observe)
+    try:
+        assert migrate(engine,Base.metadata)==24
+        assert migrate(engine,Base.metadata)==24
+    finally:
+        event.remove(engine,'before_cursor_execute',observe)
+    assert not any('from objects' in sql or 'from object_records' in sql for sql in statements)
+    with engine.connect() as connection:
+        assert connection.execute(text('SELECT count(*) FROM import_missing_reports')).scalar()==0
+        assert connection.execute(text('SELECT version, checksum FROM raijin_schema_revisions WHERE version<24 ORDER BY version')).all()==before
+
+
 def test_v17_adds_nullable_inventory_caches_without_scanning_existing_objects():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     with engine.begin() as connection:

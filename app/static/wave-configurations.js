@@ -10,7 +10,11 @@
     transfer_release_policy:'Estratégia de transferência',prefix:'Prefixo',storage_class:'Classe S3',
     discovery_generation:'Geração do discovery',import_objects:'Arquivos importados',
     import_sha256:'SHA-256 da lista importada',size_unit:'Unidade',max_objects:'Limite de objetos por wave',
-    target_transfer_seconds:'Limite automático de duração (s)',planner_mode:'Modo registrado na wave'};
+    target_transfer_seconds:'Limite automático de duração (s)',planner_mode:'Modo registrado na wave',
+    accept_missing:'Exclusão de ausentes autorizada',
+    missing_report_id:'Relatório de exclusões',missing_report_sha256:'SHA-256 do CSV de ausentes',
+    excluded_missing_objects:'Arquivos ausentes excluídos',exclusion_accepted_by:'Aceite pelo usuário (ID)',
+    exclusion_accepted_at:'Aceite registrado em'};
   const states = {QUEUED:'Em fila',SCHEDULED:'Agendada',PLANNED:'Planejada',IN_PROGRESS:'Em processamento',
     COMPLETED:'Concluída',HISTORICAL:'Histórico',NEEDS_ATTENTION:'Requer intervenção',GENERATED:'Waves criadas'};
   let context = null, requestId = 0, nextBefore = null, rows = [], editing = null, saving = false;
@@ -140,11 +144,12 @@
     if (method.selectedOptions[0]?.disabled) {method.value = 'import-pipeline';showWaveCreationMethod();}
     const action = el('wave-create-submit');
     if (!action.classList.contains('wave-create-busy')) {
-      action.disabled = !source || !canWrite() || Boolean(creationRequests);
+      action.disabled = !source || !canWrite() || Boolean(creationRequests) || Boolean(window.raijinMissingImports?.blocked());
       action.textContent = 'Salvar nova configuração';
       action.setAttribute('aria-disabled', String(action.disabled));
     }
     el('continuous-wave-creation-lock').classList.toggle('hidden', !source?.pipeline_wave_creation_locked);
+    window.raijinMissingImports?.sync();
   }
   const originalSync = syncSourceDependentControls;
   syncSourceDependentControls = function(){originalSync();sync();};
@@ -158,7 +163,7 @@
       if(['transfer_strategy','transfer_release_policy'].includes(key)) text = value==='AS_OBJECTS_AVAILABLE'?'Assim que disponível':'Após todos disponíveis';
       if((key==='prefix'||key==='storage_class')&&!value) text = 'Todos';
       return `<dt>${escape(labels[key])}</dt><dd>${escape(String(text))}</dd>`;
-    }).join('')}</dl>`;
+    }).join('')}</dl>${parameters.missing_report_id?`<p><a href="/api/sources/${encodeURIComponent(context)}/waves/missing-reports/${encodeURIComponent(parameters.missing_report_id)}.csv" download>Baixar CSV das exclusões autorizadas</a> (responsável ou administrador)</p>`:''}`;
   }
   function render() {
     el('wave-configurations-list').innerHTML = rows.length ? `<table><thead><tr><th scope="col">Configuração</th><th scope="col">Dados</th><th scope="col">Estado</th><th scope="col">Parâmetros</th><th scope="col">Ações</th></tr></thead><tbody>${rows.map(item => `<tr>
@@ -344,6 +349,7 @@
     if(preview&&epoch!==draftEpoch)throw new DOMException('Discarded wave draft','AbortError');
     if(create&&sameSource()&&match[1]===context) {
       if(match[2]==='import-pipeline')window.raijinImportDiscovery?.saved();
+      if(['import-pipeline','prioritized-import'].includes(match[2]))window.raijinMissingImports?.saved(match[2]);
       resetDraft();
       void loadWaveConfigurations();
       if(result.status==='QUEUED')say(`Pipeline #${result.pipeline_run_id} cadastrado na fila da source.`);
