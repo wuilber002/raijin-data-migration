@@ -47,6 +47,19 @@ def upload(page,method='import-pipeline'):
 
 
 @pytest.mark.parametrize('method',['import-pipeline','priority-import'])
+def test_missing_preview_keeps_mandatory_consent_without_duplicate_key_warning(screen,method):
+    p=screen;upload(p,method)
+    card=p.locator('#wave-creation-card')
+    assert card.locator('.missing-import-consent').count()==1
+    assert card.get_by_text('4 arquivo(s) serão excluídos desta configuração.',exact=True).is_visible()
+    assert 'não foram encontrados no discovery atual' not in card.inner_text()
+    assert card.locator('code').filter(has_text='missing-a').count()==0
+    assert card.locator('[data-missing-download]').is_visible()
+    assert card.locator('[data-missing-accept]').is_disabled()
+    assert p.get_by_role('button',name='Salvar nova configuração',exact=True).is_disabled()
+
+
+@pytest.mark.parametrize('method',['import-pipeline','priority-import'])
 def test_actual_download_then_explicit_consent_unlocks_creation(screen,method,tmp_path):
     p=screen;upload(p,method)
     save=p.get_by_role('button',name='Salvar nova configuração',exact=True)
