@@ -16165,6 +16165,7 @@ def prepare_import_missing_report(source_id: int, import_mode: str, payload: Pri
 @app.get("/api/sources/{source_id}/waves/missing-reports/{report_id}.csv")
 def download_import_missing_report(source_id: int, report_id: str, request: FastAPIRequest,
                                    session: Session = Depends(get_session)) -> StreamingResponse:
+    bound_operational_read(session)
     actor = import_discovery.owner(request)
     principal = getattr(request.state, 'console_principal', None) or {}
     row = import_missing_reports.get(session, source_id, report_id, actor,
@@ -16173,6 +16174,10 @@ def download_import_missing_report(source_id: int, report_id: str, request: Fast
         import_missing_reports.reports.c.id == report_id))
     filename = import_missing_reports.describe(row)['filename']
     engine = session.get_bind()
+    # The immutable, bounded CSV is already in memory; don't retain a read
+    # transaction/pool connection while the browser receives it or the audit
+    # finalizer needs another connection.
+    session.rollback()
     def chunks():
         for offset in range(0, len(body), 65536):
             yield body[offset:offset+65536]

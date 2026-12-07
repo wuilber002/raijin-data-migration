@@ -178,6 +178,36 @@ inventário. O CSV tem limite de 32 MiB; o armazenamento total tem teto de
 automaticamente. A retenção deve ser revisada pelo administrador antes de
 atingir esse teto.
 
+### Entrega do CSV e bloqueio do formulário
+
+O registro de entrega bloqueia somente o relatório, nunca a linha operacional
+da source. Isso evita que um pipeline em execução interrompa um download já
+iniciado com HTTP 200. O evento `IMPORT_MISSING_CSV_DELIVERED` mantém os IDs
+imutáveis de source e relatório, responsável, contagens e hashes no JSON de
+auditoria; propositalmente não usa a FK de source (que também exigiria um
+bloqueio). A confirmação e a aplicação continuam vinculadas à source pela FK
+normal. A transação de leitura é liberada antes de enviar o CSV, sem reservar
+uma segunda conexão do pool até o fim do download.
+
+A recepção tem prazo total de 30 segundos, limite de 32 MiB e validação do
+tamanho informado pelo servidor. Interrupção, cancelamento, corpo incompleto
+ou mudança da seleção não liberam o aceite. Uma nova tentativa reutiliza o
+relatório válido e nunca cria uma configuração por conta própria.
+
+O botão Salvar permanece bloqueado enquanto a prévia está pendente ou não
+foi validada, e, havendo ausentes, até concluir o download e registrar o
+aceite. Refreshes de autorização só podem restringir controles, não remover
+esses bloqueios. A API reaplica todas as exigências independentemente da UI.
+
+Evidência: no bundle `raijin-diagnostic-20261207T172655Z-afc394f11604.zip`,
+o GET do CSV da source 34 começa com HTTP 200 às 14:15:26 -03; às 14:15:29,
+`delivered()` falha com `LockNotAvailable` ao executar `SELECT sources.id …
+FOR UPDATE`. A exceção interrompe o corpo e aparece no navegador como
+`Failed to fetch`. O bloqueio foi reproduzido em PostgreSQL isolado, com uma
+transação mantendo a source travada durante todo o download. Outra regressão
+cobre o pool com apenas uma conexão disponível. O teste de Chromium também
+reproduz a habilitação indevida do Salvar na rotina antiga de permissões.
+
 ## Edição
 
 O botão **Editar** preenche o formulário com os parâmetros atuais. Somente

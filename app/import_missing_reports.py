@@ -82,17 +82,24 @@ def _current(row, source, payload, mode):
         raise HTTPException(409, "O relatório expirou, foi utilizado ou a seleção mudou. Baixe e confirme um novo CSV.")
 
 
-def _event(session, kind, row, **extra):
+def _event(session, kind, row, *, detached_source=False, **extra):
     from app import main as m
-    m.record_event(session, kind, json.dumps(dict(report_id=row["id"], user_id=row["owner_id"],
+    message = json.dumps(dict(report_id=row["id"], source_id=row["source_id"], user_id=row["owner_id"],
         user_label=row["owner_label"], csv_sha256=row["csv_hash"], content_sha256=row["content_hash"],
-        excluded=row["missing_count"], accepted=row["accepted_count"], **extra), sort_keys=True),
-        source_id=row["source_id"])
+        excluded=row["missing_count"], accepted=row["accepted_count"], **extra), sort_keys=True)
+    if detached_source:
+        # Delivery is an independent audit fact, not a source command. Even
+        # an Event FK would take a KEY SHARE lock on the operational source.
+        # Keep its immutable source/report IDs in the payload and the report
+        # table instead; confirmation/application retain ordinary FK links.
+        session.add(m.Event(kind=kind, message=message))
+    else:
+        m.record_event(session, kind, message, source_id=row["source_id"])
 
 
 def describe(row):
     return dict(report_id=row["id"], missing=row["missing_count"], objects=row["accepted_count"],
-        bytes=row["accepted_bytes"], expires_at=row["expires_at"],
+        bytes=row["accepted_bytes"], csv_size_bytes=row["csv_size_bytes"], expires_at=row["expires_at"],
         filename=f"raijin-source-{row['source_id']}-ausentes-{row['id']}.csv",
         download_url=f"/api/sources/{row['source_id']}/waves/missing-reports/{row['id']}.csv",
         delivered=bool(row["delivered_at"]), confirmed=bool(row["confirmed_at"]))
@@ -155,17 +162,18 @@ def delivered(engine, source_id, identity, actor):
     from sqlalchemy.orm import Session
     from app import main as m
     with Session(engine) as session:
-        # All mutations use source -> report order, including the Event FK.
-        # Otherwise cancellation holding the source could deadlock delivery.
+        # Lock only the report. A running pipeline may own the source row for
+        # much longer than a small CSV takes to download. No reverse report
+        # -> source lock (including indirect FK locks) is permitted here.
         if session.bind.dialect.name == "postgresql":
             session.execute(select(func.set_config('lock_timeout', '3000ms', True)))
-        if session.scalar(select(m.Source.id).where(m.Source.id == source_id).with_for_update()) is None:
-            return  # Historical CSV remains downloadable after source deletion.
+            session.execute(select(func.set_config('statement_timeout', '10000ms', True)))
         row = get(session, source_id, identity, actor, lock=True)
         if row["cancelled_at"] or row["consumed_at"] or row["delivered_at"]:
             return
         session.execute(update(reports).where(reports.c.id == identity).values(delivered_at=m.utcnow()))
-        _event(session, "IMPORT_MISSING_CSV_DELIVERED", row, evidence="response-body-completed-not-disk-save")
+        _event(session, "IMPORT_MISSING_CSV_DELIVERED", row, detached_source=True,
+               evidence="response-body-completed-not-disk-save")
         session.commit()
 
 

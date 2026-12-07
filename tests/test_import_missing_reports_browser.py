@@ -46,6 +46,159 @@ def upload(page,method='import-pipeline'):
     page.locator('[data-missing-download]').wait_for()
 
 
+def install_role_refresh(page, role='OPERATOR'):
+    """The real auth observer was absent from the original import tests."""
+    script=Path('app/static/console-auth-ui.js').read_text()
+    controls=script[:script.index('  const installAdminSecurityAlerts =')]
+    observer=script[script.index('      new MutationObserver(records => {'):script.index('    if (webAuthenticationEnabled) {')]
+    page.add_script_tag(content=controls+f'''
+      const consoleRole={role!r};
+      const migrations=document.querySelector('#source-summary');
+      markMigrationMutationControls(document);
+      applyRoleControls(consoleRole);
+    '''+observer.rsplit('    }',1)[0]+'})();')
+
+
+@pytest.mark.parametrize('method',['import-pipeline','priority-import'])
+@pytest.mark.parametrize('phase',['before-download','receiving','failed','downloaded','confirming','withdrawn'])
+def test_role_refresh_never_bypasses_missing_download_and_consent(screen,method,phase):
+    p=screen;upload(p,method)
+    install_role_refresh(p)
+    if phase in ('receiving','failed'):
+        p.evaluate('''phase=>{
+          if(phase==='failed')window.failDownload=true;
+          else window.fetch=async()=>new Response(new ReadableStream({start(c){window.csvStream=c;}}));
+        }''',phase)
+        p.locator('[data-missing-download]').click()
+        p.get_by_text('Download não confirmado:' if phase=='failed' else 'Recebendo o CSV completo…',exact=phase!='failed').wait_for()
+    elif phase in ('downloaded','confirming','withdrawn'):
+        with p.expect_download():p.locator('[data-missing-download]').click()
+        if phase=='confirming':
+            p.evaluate('''() => {const base=api;api=(url,opts)=>url.endsWith('/confirm')?new Promise(resolve=>window.completeConsent=()=>resolve({confirmed:true})):base(url,opts);}''')
+            p.locator('[data-missing-accept]').click()
+        elif phase=='withdrawn':
+            p.locator('[data-missing-accept]').check()
+            p.wait_for_function("!document.querySelector('#wave-create-submit').disabled")
+            p.locator('[data-missing-accept]').uncheck()
+    p.evaluate('''async() => {
+      window.enabledFrames=[];
+      for(let i=0;i<8;i++){
+        syncSourceDependentControls();
+        document.querySelector('#source-summary').append(document.createElement('span'));
+        await new Promise(requestAnimationFrame);
+        enabledFrames.push(!document.querySelector('#wave-create-submit').disabled);
+      }
+    }''')
+    assert p.evaluate('enabledFrames')==[False]*8
+    p.evaluate('submitSelectedWaveMethod()')
+    assert not p.evaluate("calls.some(c=>c.options.method==='POST'&&!c.path.endsWith('/preview')&&!c.path.endsWith('/missing-report')&&!c.path.endsWith('/confirm'))")
+
+
+@pytest.mark.parametrize('role',['OPERATOR','ADMIN','VIEWER'])
+def test_role_refresh_preserves_business_locks_and_denies_viewers(screen,role):
+    p=screen;upload(p)
+    p.evaluate('''() => {
+      const controls=document.createElement('div');controls.id='role-test-controls';
+      controls.innerHTML='<button id="business-locked" data-required-role="OPERATOR" disabled>Busy</button><button id="business-ready" data-required-role="OPERATOR">Ready</button>';
+      document.body.append(controls);
+    }''')
+    install_role_refresh(p,role)
+    p.evaluate("document.querySelector('#source-summary').append(document.createElement('span'))")
+    p.wait_for_function("document.querySelector('#business-ready').getAttribute('aria-disabled')!==null")
+    assert p.locator('#business-locked').is_disabled()
+    assert p.locator('#business-ready').is_disabled()==(role=='VIEWER')
+    assert p.locator('#business-locked').get_attribute('aria-disabled')=='true'
+
+
+@pytest.mark.parametrize('stage',['headers','body'])
+def test_stalled_csv_times_out_and_allows_retry_without_unlocking_save(screen,stage):
+    p=screen;upload(p);install_role_refresh(p);p.clock.install()
+    p.evaluate('''stage=>{
+      window.fetch=()=>stage==='headers'?new Promise(()=>{}):Promise.resolve(new Response(new ReadableStream({
+        start(c){c.enqueue(new TextEncoder().encode('s3_uri,motivo\\r\\n'));},
+        cancel(){window.readerCancelled=true;}
+      })));
+    }''',stage)
+    p.locator('[data-missing-download]').click()
+    p.get_by_text('Recebendo o CSV completo…',exact=True).wait_for()
+    p.clock.fast_forward(30001)
+    p.get_by_text('Tempo limite ao receber o CSV.',exact=False).wait_for()
+    assert p.locator('[data-missing-download]').is_enabled()
+    assert p.locator('[data-missing-accept]').is_disabled()
+    assert p.locator('#wave-create-submit').is_disabled()
+    if stage=='body':assert p.evaluate('readerCancelled')
+    p.evaluate("window.fetch=async()=>new Response('s3_uri,motivo\\r\\ns3://test-source/missing-a,ausente\\r\\n')")
+    with p.expect_download():p.locator('[data-missing-download]').click()
+    assert p.locator('[data-missing-accept]').is_enabled()
+    assert p.locator('#wave-create-submit').is_disabled()
+
+
+@pytest.mark.parametrize('body',['','truncated'])
+def test_empty_or_truncated_csv_is_not_a_confirmed_download(screen,body):
+    p=screen;upload(p)
+    p.evaluate('''body=>{report.csv_size_bytes=200;window.fetch=async()=>new Response(body);}''',body)
+    p.locator('[data-missing-download]').click()
+    p.get_by_text('CSV incompleto.',exact=False).wait_for()
+    assert p.locator('[data-missing-accept]').is_disabled()
+    assert p.locator('#wave-create-submit').is_disabled()
+    assert not p.evaluate("calls.some(c=>c.path.endsWith('/confirm'))")
+
+
+def test_cancel_while_receiving_csv_closes_reader_and_does_not_download_or_unlock(screen):
+    p=screen;upload(p)
+    p.evaluate('''() => {
+      window.downloads=0;document.addEventListener('click',e=>{if(e.target.download)downloads++;});
+      window.fetch=async()=>new Response(new ReadableStream({cancel(){window.readerCancelled=true;}}));
+    }''')
+    p.locator('[data-missing-download]').click()
+    p.get_by_text('Recebendo o CSV completo…',exact=True).wait_for()
+    p.get_by_role('button',name='Cancelar',exact=True).click()
+    p.wait_for_function('window.readerCancelled===true')
+    assert p.evaluate('downloads')==0
+    assert not p.locator('#wave-configurations-modal').is_visible()
+    assert p.locator('[data-missing-accept]').count()==0
+
+
+@pytest.mark.parametrize('method',['import-pipeline','priority-import'])
+def test_import_save_stays_locked_until_a_successful_current_preview(screen,method):
+    p=screen;p.locator('#wave-creation-method').select_option(method)
+    assert p.locator('#wave-create-submit').is_disabled()
+    p.evaluate('window.delayPreview=true')
+    prefix='import-pipeline' if method=='import-pipeline' else 'priority-import'
+    p.locator('#'+prefix+'-file').set_input_files({'name':'objects.txt','mimeType':'text/plain','buffer':b's3://test-source/found'})
+    p.wait_for_function('Boolean(window.finishPreview)')
+    assert p.locator('#wave-create-submit').is_disabled()
+    p.evaluate('finishPreview()')
+    p.wait_for_function("!document.querySelector('#wave-create-submit').disabled")
+
+
+def test_changed_preview_cancels_a_pending_download_and_invalidates_the_report(screen):
+    p=screen;upload(p)
+    p.evaluate('''() => {
+      window.fetch=async()=>new Response(new ReadableStream({cancel(){window.readerCancelled=true;}}));
+      window.downloads=0;document.addEventListener('click',e=>{if(e.target.download)downloads++;});
+    }''')
+    p.locator('[data-missing-download]').click()
+    p.get_by_text('Recebendo o CSV completo…',exact=True).wait_for()
+    p.evaluate("previewResult.missing_digest='changed';previewImportPipelineFile()")
+    p.wait_for_function('window.readerCancelled===true')
+    assert p.locator('[data-missing-accept]').is_disabled()
+    assert p.locator('#wave-create-submit').is_disabled()
+    assert p.locator('[data-missing-download]').is_enabled()
+    assert p.evaluate('downloads')==0
+
+
+def test_confirmed_selection_is_locked_while_preview_is_revalidated(screen):
+    p=screen;upload(p)
+    with p.expect_download():p.locator('[data-missing-download]').click()
+    p.locator('[data-missing-accept]').check()
+    p.wait_for_function("!document.querySelector('#wave-create-submit').disabled")
+    p.evaluate("() => {window.delayPreview=true;void previewImportPipelineFile();}")
+    assert p.locator('#wave-create-submit').is_disabled()
+    assert p.locator('[data-missing-accept]').is_disabled()
+    assert p.locator('[data-missing-download]').is_disabled()
+
+
 @pytest.mark.parametrize('method',['import-pipeline','priority-import'])
 def test_missing_preview_keeps_mandatory_consent_without_duplicate_key_warning(screen,method):
     p=screen;upload(p,method)
