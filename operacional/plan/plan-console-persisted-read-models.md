@@ -335,6 +335,23 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    de4 blocos sem scan/sort aprovados. Não é escala/F4/F5. Capacidade/idle,
    coorte pública/admissão/retenção/HTTP/UX/gates/páginas e demais leitores ainda
    abertos; somente feature, sem main/VM/cloud/flags/automação.
+   Calibração de source115: componente privado na MESMA fila Root, com fases
+   CAPTURE/UNION de8 linhas. Revalida hash/cobertura densa da captura congelada;
+   escolhe último positivo INCLUINDO abertos antes de validar largura, sem join
+   ou filtro por wave. União indexada preserva bytes/segundos e fallback original
+   histórico → taxa ativa → limite/cold start. Limite/taxa ativa são entradas
+   obrigatórias do MESMO ponto; faltam seus produtores automáticos e a hierarquia
+   runtime/projeto, não considerar capacidade integral concluída. Dois journals
+   vazios/dois índices, sem replay/ativação; recibo estrito/GC48.127 casos distintos
+   aprovados/0 skips/falhas pendentes nos XMLs /tmp/raijin-flight-source-capacity-
+   {initial,migration,root,guards-final,budget,order-final,neighbors}.xml,141
+   observações menos14 sobreposições/substituições. Root SQLite/PG com mudanças
+   concorrentes, original exato, selo/EOF, suspensão/retomada, prazo/rollback,
+   readonly/GC e seek natural60mil/4 blocos, sem scan/sort. Não é escala/F4/F5.
+   Commit anterior1b5c8df e esta evolução permanecem LOCAIS: controle de segurança
+   recusou o push; confirmação explícita do operador solicitada. Não contornar
+   recusa. Nenhuma mudança main/VM/cloud/flag/automação. Capacidade completa/idle,
+   coorte pública/admissão/retenção/HTTP/UX/gates/páginas e demais leitores abertos.
    Configuração AWS: GET consulta cadastro e quatro colunas de compatibilidade
    persistida por chave única, sem ler Secret/probe cloud ou escrever. Interface
    distingue origem local, último refresh e validação atual NÃO realizada;

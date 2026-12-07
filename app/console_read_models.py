@@ -88,6 +88,7 @@ from app import console_completion_events as completion_events
 from app import console_source_completion_driver as source_completion_driver
 from app import console_flight_lane_builds as flight_lane_builds
 from app import console_flight_queue_inputs as flight_queue_inputs, console_flight_queue_frames as flight_queue_frames
+from app import console_flight_source_capacity as flight_source_capacity
 from app import console_source_series_driver as source_series_driver
 from app import console_source_series_reference as source_series_reference
 from app import console_source_raw_replay as source_raw_replay
@@ -290,6 +291,7 @@ def install(connection, *, entities=None):
     flight_lane_inputs.install(connection)
     flight_lane_builds.install(connection)
     flight_queue_frames.install(connection)
+    flight_source_capacity.install(connection)
     pipeline_history.metadata.create_all(connection)
     observability_navigation.install(connection)
     scopes.metadata.create_all(connection)

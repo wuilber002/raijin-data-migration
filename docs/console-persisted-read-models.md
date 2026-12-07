@@ -537,6 +537,63 @@ públicos, admissão/coalescência/retenção por build, HTTP/UX/comparação/ro
 e páginas públicas, demais leitores e ensaios gerais. Nenhuma ativação,
 alteração main/VM/cloud ou início da automação executiva nesta entrega.
 
+#### Calibração histórica exata por source — schema115, componente privado
+
+`console_flight_source_capacity` acrescenta a calibração de source, NÃO a
+hierarquia inteira de capacidade. Consome o mesmo ponto congelado/certificado
+da captura de throughput, mas não reutiliza sua série ou seus vencedores:
+a calibração original escolhe o último segmento positivo por fila pela ordem
+(início,ID), INCLUINDO os abertos, ANTES de excluir intervalos sem largura.
+Um último segmento aberto/reverso/instantâneo pode invalidar a amostra antiga
+fechada. Não há filtro de wave nem join com fila/objeto.
+
+Fases CAPTURE e UNION processam até8 linhas por turno do MESMO Root/fila de
+painéis; não criam serviço nem passam a executar no GET/startup. A primeira
+fase recompõe o hash/cobertura de TODAS as linhas do certificado denso, inclusive
+ausências/owners estrangeiros/medidas, e mantém um vencedor por fila em disco.
+Após EOF certificado, união temporal indexada conserva sobreposição/adjacência,
+bytes inteiros e a soma dos segundos das janelas na mesma ordem do legado.
+Contagem de intervalos válidos no EOF impede apresentar prefixo como sucesso.
+Dados/cursor/fase revertem juntos em falha ou prazo esgotado; suspensão recusa
+trabalho e mantém o checkpoint.
+
+O perfil preserva a precedência histórico → taxa ativa → limite configurado/
+cold start de1100Mbps, com zero significando SEM teto sobre observações reais.
+Limite global e taxa ativa são entradas EXPLÍCITAS congeladas pelo dono no
+início do ponto, ligadas a namespace/geração/revisão/source. Ainda falta seu
+produtor automático vinculado ao ponto, além das camadas runtime/projeto.
+Não se consultam células posteriores nem se usa o limite específico da série
+como substituto. Esse contrato interno não autoriza admissão pública ou
+composição de pontos com relógios diferentes.
+
+Schema115 instala dois journals VAZIOS/dois índices; nenhum replay de histórico,
+mudança de cursores/flags/controle ou inscrição de trabalho é feita na migração.
+Família receitada parcial/ausente/incompatível é recusada antes de DDL/DML.
+GC48 acrescenta as duas tabelas, mantendo imutáveis contratos anteriores e
+cursores históricos/futuros desconhecidos. A retenção da futura coorte pública
+deverá manter a captura enquanto a calibração a consome. Resultado DONE usa
+somente seu cabeçalho e controle Root, sem reaprender histórico depois da captura.
+
+Validação composta:127 casos distintos aprovados/0 skips/falhas pendentes,
+141 observações brutas menos14 sobreposições/substituições nos XMLs
+/tmp/raijin-flight-source-capacity-{initial,migration,root,guards-final,budget,
+order-final,neighbors}.xml. As quatro falhas iniciais foram substituídas:
+guarda de suspensão fortalecida e teste readonly ajustado para admitir a leitura
+obrigatória do controle Root. Inclui SQLite/PG, comparação ao algoritmo original
+inalterado, segmentos sem wave/abertos/órfãos, empates e bytes grandes, três
+partições, Root real com alterações concorrentes, selo denso/EOF, prazo/rollback,
+retomada, readonly, migrações/recibos e GC composto. Seek natural da união em
+60mil candidatos:4 blocos, sem scan/sort/linhas descartadas. Não é escala em
+milhões/interferência/RSS, fechamento de capacidade integral ou aceite F4/F5.
+
+Checkpoint anterior `1b5c8df` está somente LOCAL: o envio ao remoto foi recusado
+pelo controle de segurança e aguarda confirmação explícita do operador. Não
+repetir o push por caminho alternativo. Esta evolução também fica local; main,
+VM, flags e automação executiva permanecem intactas. Próximas dependências:
+captura positiva runtime/projeto e seus vínculos aplicados, bases global/ativa
+congeladas, capacidade da mesma coorte pública, idle/HTTP/UX/gates/retentores e
+demais leitores/ensaios do plano.
+
 ### Consumidor do bordo — visita isolada e cancelamento real no cliente
 
 Reprodutor Chromium no código anterior: fechar o modal enquanto a resposta está
