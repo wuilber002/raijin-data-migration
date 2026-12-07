@@ -383,6 +383,19 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    maior primeiro; política ainda depende de decisão do operador, sem alterar
    a consulta produtiva ou aprovar equivalência silenciosa nessa fronteira.
    Schema116 e app intactos; somente teste/registro local, sem push/VM/cloud.
+   Ociosidade do bordo: núcleo puro incremental com binding de ponto explícito,
+   sete totais/último término e até100 janelas/página. Reutiliza classificador
+   exato, preservando truncamento POR gap e fator0/or1. Probes devem usar toda
+   a source/filas (inclusive pausadas) e links globais por ID, não só waves
+   selecionadas ou segmentos do mesmo source_id.109 casos distintos aprovados/
+   0 skips/falhas em /tmp/raijin-flight-idle-{kernel,neighbors,math-regression}.xml
+   (36+1+72), incluindo SQL original SQLite/PG, quatro partições, links
+   estrangeiros/abertos/zero bytes e razões completas64KiB.10mil janelas com
+   checkpoint<1500bytes; corrupção/falta/probe de outro ponto recusados.
+   NÃO é produtor ou snapshot pronto: captura/probes/prefixo/EOF da mesma
+   coorte e persistência/retomada Root ainda faltam, além de HTTP/UX/gates e
+   demais leitores/ensaios. Nenhum schema/consulta produtiva/flag/main/VM/cloud
+   alterados; somente local. Decisões de desempate e publicação ainda pendentes.
    Configuração AWS: GET consulta cadastro e quatro colunas de compatibilidade
    persistida por chave única, sem ler Secret/probe cloud ou escrever. Interface
    distingue origem local, último refresh e validação atual NÃO realizada;

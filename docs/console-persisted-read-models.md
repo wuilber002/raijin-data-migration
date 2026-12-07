@@ -694,6 +694,49 @@ candidatos explícitos são estáveis nos dois planos. Nenhum código produtivo,
 schema116, flag, main, remoto, VM ou chamada cloud foi alterado. Publicação
 permanece sujeita à confirmação externa já solicitada.
 
+#### Núcleo incremental de ociosidade do bordo — sem novo schema ou leitor
+
+`console_flight_idle` reproduz a soma/classificação dos gaps em páginas de
+até100 janelas, com um último término e sete totais. Guarda ponto/namespace/
+geração/revisão/source/relógio explícitos; sondagens de outro ponto, source ou
+gap são recusadas. Não mantém o histórico inteiro na memória. Cada intervalo
+tem seus segundos truncados individualmente, como no cálculo original, não
+depois da soma. Espera inicial usa a PRIMEIRA disponibilidade de toda a source;
+ausência deve ser conhecida explicitamente, nunca campo de preparo omitido.
+
+Reutiliza a precedência exata do classificador existente: pool sem workers,
+throttle/retry, limitação de capacidade, dispatch/lease; fator0 preserva o
+`or 1` do original. Um gap sem trabalho disponível fica awaiting_restore.
+unknown continua0 como no caminho nativo atual. Probes têm ausência explícita
+de batch quando não há decisão; batch fornecido precisa pertencer à source e
+não preceder o início do próximo trabalho. Retentativa de página não altera
+o checkpoint passado e erro de sufixo não entrega prefixo de resultado.
+
+É matemática PRIVADA, ainda sem produtor de sondagens/fence/EOF ou publicação.
+O dono deverá congelar TODOS os queues da source (inclusive pausados/históricos),
+TODOS os segmentos globalmente ligados por ID a esses queues e o primeiro
+batch da source por data/ID após cada gap. Não restringir ao status/waves
+visíveis, nem ao source_id do segmento: isso mudaria a evidência histórica.
+Essa regra não altera a elegibilidade de waves no monitor. Timeline sem filtro
+de source deve continuar com idle_breakdown=None, não somar coortes distintas.
+O seal puro só pode ser gravado depois de o futuro coordenador comprovar EOF;
+não certifica captura por si só.
+
+Validação composta:109 casos distintos aprovados/0 skips/falhas/erros em
+/tmp/raijin-flight-idle-{kernel,neighbors,math-regression}.xml (36+1+72).
+Comparação ao SQL original INALTERADO em SQLite/PG, quatro partições, textos
+completos de64KiB, razão atravessando campos, link estrangeiro/aberto/zero bytes/
+outra wave e fila pausada como única evidência de pending.10mil janelas em
+páginas mantiveram JSON<1500bytes. Corruptos, probes faltantes/excedentes e
+mistura de pontos rejeitados. Não é prova de carga em milhões, produtor Root,
+integração pública ou F4/F5. Nenhum teste permaneceu ativo.
+
+Decisão de desempate das360 amostras e publicação externa continuam pendentes.
+Não houve mudança em consulta produtiva, schema116, flag, main, VM ou cloud;
+somente implementação privada/testes/docs locais. Captura da mesma coorte,
+prefixo/probes congelados, persistência/retomada Root, HTTP/UX e demais
+consumidores/ensaios permanecem no plano integral.
+
 ### Consumidor do bordo — visita isolada e cancelamento real no cliente
 
 Reprodutor Chromium no código anterior: fechar o modal enquanto a resposta está
