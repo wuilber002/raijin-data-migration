@@ -227,6 +227,16 @@ de criação no fuso do navegador, em vez do estado operacional. **Mais waves**
 continua carregando as próximas páginas sem perder os itens já exibidos.
 Os demais métodos de criação permitem somente consultar os parâmetros.
 
+No **Histórico de bordo**, as **Janelas de restore por wave** e a tabela de
+waves mostram a mais nova no topo, pela data de criação e ID decrescente em
+caso de empate. A coluna **Totais** mostra arquivos e tamanho real dos objetos
+vinculados à wave, usando os mesmos ícones de contorno e unidades do
+acompanhamento de waves; não representa o tamanho-alvo da configuração.
+Os totais reaproveitam a agregação já existente da timeline. O limite de 500
+waves seleciona as mais recentes, sem mudar a ordem interna de cálculo das
+projeções nem a posição temporal das barras. Em telas estreitas, a tabela
+permite rolagem horizontal sem comprimir os valores.
+
 ## Remoção
 
 **Remover da fila** existe apenas enquanto a configuração nunca iniciou e

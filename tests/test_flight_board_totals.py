@@ -1,0 +1,52 @@
+"""Wave totals reuse the existing bounded aggregate; no target-size guesses."""
+from datetime import timedelta
+
+from sqlalchemy import event
+
+from app import main as m
+from test_restored_transfer_priority import session
+
+
+def test_totals_count_all_wave_objects_and_sizes_in_the_same_aggregate(session):
+    source=m.Source(name='board-totals',s3_bucket='board',aws_region='us-east-1',destination_bucket='target')
+    session.add(source);session.flush()
+    created=m.utcnow()-timedelta(days=3)
+    wave=m.Wave(source_id=source.id,name='actual-not-target',planner_mode='IMPORT_PIPELINE',
+        status='COMPLETED',max_bytes=10*1024**4,restore_days=4,restore_tier='BULK',created_at=created)
+    empty=m.Wave(source_id=source.id,name='empty',planner_mode='DYNAMIC',status='PLANNED',
+        max_bytes=1,restore_days=4,restore_tier='BULK')
+    session.add_all([wave,empty]);session.flush()
+    for i,(size,state) in enumerate([(0,'DISCOVERED'),(1024,'TRANSFERRED'),(5*1024**4,'FAILED')]):
+        session.add(m.ObjectRecord(source_id=source.id,wave_id=wave.id,object_key=str(i),size_bytes=size,state=state))
+    session.commit()
+    statements=[]
+    def observe(conn,cursor,sql,params,ctx,many):statements.append(sql.lower())
+    event.listen(session.bind,'before_cursor_execute',observe)
+    try:result=m.flight_board(source_id=source.id,run_id=None,session=session)
+    finally:event.remove(session.bind,'before_cursor_execute',observe)
+    items={w['wave_id']:w for w in result['waves']}
+    assert items[wave.id]['total_files']==3
+    assert items[wave.id]['total_bytes']==5*1024**4+1024
+    assert items[wave.id]['created_at']==wave.created_at
+    assert items[empty.id]['total_files']==items[empty.id]['total_bytes']==0
+    aggregates=[sql for sql in statements if 'group by objects.wave_id' in sql and 'count(objects.id)' in sql]
+    assert len(aggregates)==1 and 'sum(objects.size_bytes)' in aggregates[0]
+
+
+def test_bounded_board_selects_newest_500_by_creation_not_planned_schedule(session):
+    source=m.Source(name='board-limit',s3_bucket='board',aws_region='us-east-1',destination_bucket='target')
+    other=m.Source(name='other-limit',s3_bucket='other',aws_region='us-east-1',destination_bucket='target')
+    session.add_all([source,other]);session.flush()
+    now=m.utcnow();waves=[]
+    for i in range(501):
+        waves.append(m.Wave(source_id=source.id,name=str(i),planner_mode='IMPORT_PIPELINE',status='COMPLETED',
+            max_bytes=1,restore_days=4,restore_tier='BULK',created_at=now+timedelta(seconds=i),
+            planned_transfer_start_at=now-timedelta(seconds=i)))
+    session.add_all(waves)
+    session.add(m.Wave(source_id=other.id,name='foreign',planner_mode='DYNAMIC',max_bytes=1,
+        restore_days=4,restore_tier='BULK',created_at=now+timedelta(days=1)))
+    session.commit()
+    board=m.flight_board(source_id=source.id,run_id=None,session=session)
+    assert len(board['waves'])==500 and board['truncated']
+    assert {w['wave_id'] for w in board['waves']}=={w.id for w in waves[1:]}
+    assert all(w['source_name']==source.name for w in board['waves'])

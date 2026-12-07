@@ -9370,8 +9370,12 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
         project = migration_project_or_404(session, project_id)
         source_name = project.name
         filters.append(Source.migration_project_id == project.id)
+    # Select the newest bounded page, while retaining the established internal
+    # calculation order for slot and lane projections. Display order is a UI concern.
+    latest_wave_ids = select(Wave.id).join(Source).where(*filters).order_by(
+        Wave.created_at.desc(), Wave.id.desc()).limit(500)
     rows = list(session.execute(
-        select(Wave, Source).join(Source).where(*filters)
+        select(Wave, Source).join(Source).where(Wave.id.in_(latest_wave_ids))
         .order_by(Wave.planned_transfer_start_at.nulls_last(), Wave.id).limit(500)
     ))
     wave_ids = [wave.id for wave, _source in rows]
@@ -9386,6 +9390,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
     object_times = {
         wave_id: {"restore_requested_at": requested, "first_available_at": first_available,
                   "total_objects": int(total_objects or 0),
+                  "total_bytes": int(total_bytes or 0),
                   "restored_objects": int(restored_objects or 0),
                   "transferred_objects": int(transferred_objects or 0),
                   # max(restored_at) is only the latest object observed so far.
@@ -9409,7 +9414,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
                   "nearest_pending_expiry_at": nearest_pending_expiry}
         for (wave_id, requested, first_available, last_observed_available,
              restored_objects, total_objects, transfer_started, transfer_completed,
-             transferred_objects, nearest_pending_expiry) in session.execute(
+             transferred_objects, nearest_pending_expiry, total_bytes) in session.execute(
             select(ObjectRecord.wave_id, func.min(ObjectRecord.restore_requested_at),
                    func.min(ObjectRecord.restored_at), func.max(ObjectRecord.restored_at),
                    func.count(ObjectRecord.restored_at), func.count(ObjectRecord.id),
@@ -9418,7 +9423,7 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
                    func.min(case(
                        (ObjectRecord.transferred_at.is_(None), ObjectRecord.restore_expires_at),
                        else_=None,
-                   )))
+                   )), func.coalesce(func.sum(ObjectRecord.size_bytes), 0))
             .where(ObjectRecord.wave_id.in_(wave_ids)).group_by(ObjectRecord.wave_id)
         )
     }
@@ -9871,6 +9876,8 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
                 }
         board_waves.append({
             "wave_id": wave.id, "wave_name": wave.name, "source_name": row_source_name,
+            "created_at": wave.created_at,
+            "total_files": total_objects, "total_bytes": int(times.get("total_bytes") or 0),
             "pipeline_run_id": wave.pipeline_run_id,
             "status": status, "task_state": task.state if task else None,
             "started_at": request_at or transfer_started_at,
