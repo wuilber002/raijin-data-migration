@@ -737,6 +737,58 @@ somente implementação privada/testes/docs locais. Captura da mesma coorte,
 prefixo/probes congelados, persistência/retomada Root, HTTP/UX e demais
 consumidores/ensaios permanecem no plano integral.
 
+#### Coordenador privado de ociosidade no mesmo ponto observado — schema117
+
+`console_flight_idle_builds` acrescenta uma tabela de controle vazia e um índice.
+O coordenador usa a MESMA geração, versão aplicada e relógio do build observado,
+na fila Root já existente. Não cria um serviço, não lê inventário/discovery e
+não inicia trabalho no GET, na migração ou no startup. Está inativo para os
+leitores públicos; não implica promoção de flags ou publicação na main/VM.
+
+Fases duráveis: CAPTURE_QUEUES → CAPTURE_BATCHES → CAPTURE_LINKS → PREFIX →
+WAIT_LANE → WINDOWS → DONE. Cada turno consome até8 identidades. Captura TODOS
+os queues e decisões da source por pertencimento aplicado e paginação por ID,
+com primeiras imagens preservadas antes da escrita normal do Root. Os vínculos
+reversos são globais: segmento estrangeiro/aberto/zero bytes ainda pode provar
+trabalho pendente para um queue pausado ou de wave não selecionada. A captura
+continua até fechar os vínculos, sem pausar a operação inteira.
+
+Reutiliza os journals tipados existentes com a geração privada do build:
+contextos mínimos, datas de decisões, vínculos e prefixos de disponibilidade.
+Não forja headers/selos de um relatório de conclusão para autorizar essa
+reutilização. O controle próprio é o único que autoriza o resultado de idle.
+Contagens congeladas conferem EOF das entradas; janelas observadas exigem
+ordinais contíguos e o EOF do produtor pai antes do selo. Sem janelas, preserva
+os sete zeros do original sem capturar históricos da source. DONE lê apenas
+controle próprio/Root, sem depender dos históricos intermediários depois disso.
+
+Falha de orçamento durante a primeira imagem aborta somente esse cálculo:
+a aplicação operacional continua e não entrega números parciais como prontos.
+Suspensão e rollback preservam o checkpoint. Versões desconhecidas não são
+reescritas. Migração117 não refaz bootstrap nem cursores existentes; o recibo
+recusa tabela/índice ausentes antes de DDL. GC50 acrescenta somente o controle
+próprio, mantendo os contratos anteriores e os journals já conhecidos pelo GC.
+
+Validação composta:95 casos distintos aprovados,0 skips/falhas pendentes nos
+XMLs /tmp/raijin-flight-idle-builds-{initial,postgres-ready,guards-root-migration,
+plans,root-ready,neighbors}.xml. Reutilizados os6 casos SQLite iniciais; os6
+erros de conexão PG foram substituídos após iniciar o container LOCAL de testes
+que estava parado. As2 falhas de admissão do ensaio Root foram substituídas
+após preparar a cobertura geométrica pelo replay explícito já existente, sem
+forjar certificados nem flexibilizar a recusa produtiva.63 casos da regressão
+vizinha incluem2 novos testes de COW durante a captura reversa;61 verificam o
+produtor observado e a previsão congelada existentes. Nenhum teste vivo.
+
+Root real SQLite/PG preservou o resultado do SQL ORIGINAL após alterações de
+disponibilidade, exclusão de decisão, mudança do segmento estrangeiro e fim
+do intervalo selecionado. Migração/GC/readonly, ausência de entradas/janelas,
+protocolo futuro, suspensão/rollback e cancelamento da admissão entre sources
+foram cobertos. Cinco seeks naturais em históricos de20mil+20mil linhas usam
+7/4/4/4/4 blocos, sem Seq Scan/Sort/linhas removidas por filtro. Isso NÃO é
+medição integral de milhões ou teste físico na VM. Compilação/diff conferidos.
+Capacidade hierárquica, coorte/admissão/retenção pública, HTTP/UX, comparação/
+rollback, demais leitores e ensaios de escala/F4/F5 permanecem abertos.
+
 ### Consumidor do bordo — visita isolada e cancelamento real no cliente
 
 Reprodutor Chromium no código anterior: fechar o modal enquanto a resposta está

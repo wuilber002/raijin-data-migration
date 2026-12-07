@@ -90,6 +90,7 @@ from app import console_flight_lane_builds as flight_lane_builds
 from app import console_flight_queue_inputs as flight_queue_inputs, console_flight_queue_frames as flight_queue_frames
 from app import console_flight_source_capacity as flight_source_capacity
 from app import console_flight_capacity_inputs as flight_capacity_inputs
+from app import console_flight_idle_builds as flight_idle_builds
 from app import console_source_series_driver as source_series_driver
 from app import console_source_series_reference as source_series_reference
 from app import console_source_raw_replay as source_raw_replay
@@ -295,6 +296,7 @@ def install(connection, *, entities=None):
     flight_queue_frames.install(connection)
     flight_source_capacity.install(connection)
     flight_capacity_inputs.install(connection)
+    flight_idle_builds.install(connection)
     pipeline_history.metadata.create_all(connection)
     observability_navigation.install(connection)
     scopes.metadata.create_all(connection)
@@ -1162,6 +1164,7 @@ def _flush(connection, current, batch):
     export_runtime.observe_root(connection, current, batch)
     export_inventory.observe_root(connection, current, batch)
     flight_lane_builds.observe(connection,current,batch['ledger'],batch.get('previous',{}))
+    flight_idle_builds.observe(connection,current,batch['ledger'],batch.get('previous',{}))
     from app import console_completion_contexts
     console_completion_contexts.observe(connection, current, batch['ledger'], batch.get('previous', {}))
     from app import console_source_series_inputs

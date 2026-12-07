@@ -396,6 +396,25 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    coorte e persistência/retomada Root ainda faltam, além de HTTP/UX/gates e
    demais leitores/ensaios. Nenhum schema/consulta produtiva/flag/main/VM/cloud
    alterados; somente local. Decisões de desempate e publicação ainda pendentes.
+   Coordenador privado de idle117: integrado à MESMA fila Root e geração do
+   observado, sem inventário/discovery. Captura queues/decisões de toda a source
+   e vínculos globais em turnos de8; COW continua até fechar os vínculos.
+   Prefixo por disponibilidade, primeiro batch por tempo/ID e EOF de janelas
+   preservam SQL original inclusive fila pausada e segmento estrangeiro/aberto/
+   zero bytes. Reutiliza journals tipados sem forjar frames de conclusão; um
+   controle vazio/índice e GC50, sem replay/mudança de flags na migração117.
+   DONE lê somente controle próprio/Root.95 casos distintos aprovados/0 skips/
+   falhas pendentes em /tmp/raijin-flight-idle-builds-{initial,postgres-ready,
+   guards-root-migration,plans,root-ready,neighbors}.xml:6 SQLite iniciais+6 PG
+   recuperados+17 guardas/migração+1 planos+2 Root real+63 regressão/COW tardio.
+   Os6 erros iniciais de conexão eram container LOCAL parado;2 falhas de
+   admissão Root foram substituídas após preparar replay geométrico explícito,
+   sem afrouxar a recusa produtiva. Root SQLite/PG comparou ao cálculo nativo
+   INALTERADO com mutações concorrentes;5 seeks naturais7/4/4/4/4 blocos em
+   históricos concorrentes20mil+20mil, sem scan/sort/filtro. Compilação/diff
+   conferidos; nenhum teste vivo. Não é escala/F4/F5. Ainda faltam capacidade
+   integral/coorte/admissão/retenção/HTTP/UX/gates e demais leitores. Tudo LOCAL,
+   sem push/main/VM/cloud/ativação; sem encerrar o objetivo integral.
    Configuração AWS: GET consulta cadastro e quatro colunas de compatibilidade
    persistida por chave única, sem ler Secret/probe cloud ou escrever. Interface
    distingue origem local, último refresh e validação atual NÃO realizada;
