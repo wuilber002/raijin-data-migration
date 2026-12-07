@@ -304,6 +304,12 @@ TAIL_V45,CANONICAL_PROTECTED_V45=TAIL_V44,CANONICAL_PROTECTED_V44
 V45_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':45,'tables':NAMESPACE_TABLES_V45,
     'tail':TAIL_V45,'protected':sorted(CANONICAL_PROTECTED_V45)},sort_keys=True).encode()).hexdigest()
 TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V45,TAIL_V45,CANONICAL_PROTECTED_V45,V45_TABLE_CONTRACT
+NAMESPACE_TABLES_V46=NAMESPACE_TABLES_V45+('console_flight_lane_inputs','console_flight_lane_windows',
+    'console_flight_lane_builds','console_flight_lane_heads')
+TAIL_V46,CANONICAL_PROTECTED_V46=TAIL_V45,CANONICAL_PROTECTED_V45
+V46_TABLE_CONTRACT=hashlib.sha256(json.dumps({'version':46,'tables':NAMESPACE_TABLES_V46,
+    'tail':TAIL_V46,'protected':sorted(CANONICAL_PROTECTED_V46)},sort_keys=True).encode()).hexdigest()
+TABLES,TAIL,CANONICAL_PROTECTED,TABLE_CONTRACT=NAMESPACE_TABLES_V46,TAIL_V46,CANONICAL_PROTECTED_V46,V46_TABLE_CONTRACT
 
 
 def migrate_v1_checkpoints(connection):
@@ -373,7 +379,7 @@ def _table(name):
                   console_source_series_replay.metadata,console_source_series_generation.metadata,console_source_series_validation.metadata,
                   console_source_series_reference.metadata,
                   rm.source_series_driver.metadata,rm.pipeline_history.metadata,rm.observability_navigation.metadata,
-                  rm.flight_lane_inputs.metadata):
+                  rm.flight_lane_inputs.metadata,rm.flight_lane_builds.metadata):
         if name in owner.tables:
             return owner.tables[name]
     raise RuntimeError('Missing cleanup table definition')
@@ -917,6 +923,17 @@ def migrate_v44_checkpoints(connection):
         (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
         .values(table_contract=V45_TABLE_CONTRACT,
             table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+1),else_=checkpoints.c.table_index)))
+
+
+def migrate_v45_checkpoints(connection):
+    """Append bounded lane artifacts; never reinterpret unknown/DONE cursors."""
+    context.require_active();count=len(NAMESPACE_TABLES_V45)
+    connection.execute(update(checkpoints).where(checkpoints.c.table_contract==V45_TABLE_CONTRACT,
+        checkpoints.c.state.in_(('PENDING','WORKING')),checkpoints.c.table_index>=0,
+        checkpoints.c.table_index<count+len(TAIL_V45),
+        (checkpoints.c.table_index<count+2)|checkpoints.c.table_index.in_((count+3,count+4))|(checkpoints.c.cursor_json=='[]'))
+        .values(table_contract=V46_TABLE_CONTRACT,
+            table_index=case((checkpoints.c.table_index>=count,checkpoints.c.table_index+4),else_=checkpoints.c.table_index)))
 
 
 def _safe(active, job, row):

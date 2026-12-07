@@ -300,6 +300,23 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    pronta/previsões/capacidade/idle, composição HTTP/gates/páginas e F4/F5.
    Não apresentar kernel/página como snapshot ou timeline pública concluída.
    Nenhum teste vivo, main/VM/cloud/flags ou automação por esta entrega.
+   Coordenador observado113: coorte de pontos privados sem publicação pendente,
+   relógio/fronteiras fixos, captura por primeiras imagens antes do flush Root,
+   pertencimento por IDs e joins estrangeiros preservados. FIRST/RESOLVE/UNION
+   persistem saída/cursor juntos em turnos de8; só DONE admite páginas privadas.
+   Quatro journals vazios/três índices, sem outro serviço ou ativação. Cobertura
+   de expiração independente e replay só dos segmentos bloqueiam primeiro início
+   prematuro; objetos/tentativas mantêm protocolo/cursor. Preflight113/GC46 sem
+   reparo silencioso ou reescrita de políticas antigas.93 casos distintos/0 skips
+   nos XMLs `/tmp/raijin-flight-coherent-{acceptance,migration,neighbors}.xml`
+   (40+11+42), substituindo rodadas sobrepostas. Inclui fila Root real SQLite/PG,
+   alterações concorrentes com igualdade ao cálculo original, rollback de saída,
+   suspensão/retomada, EOF/corrupção/readonly, recibos e GC composto. Quatro seeks
+   PG7/4/23/4 blocos sem scan/sort/filtro descartado, em40mil entradas/500 heads.
+   Não é medição de milhões/F4/F5. Ainda faltam metadados/coorte pública, fila
+   pronta/previsões/capacidade/idle, admissão/retenção por build, HTTP/UX/gates/
+   paginação e aceite operacional. GET continua legado; somente feature, sem
+   main/VM/cloud/flags/automação. Evidências e limites no runbook dos modelos.
    Configuração AWS: GET consulta cadastro e quatro colunas de compatibilidade
    persistida por chave única, sem ler Secret/probe cloud ou escrever. Interface
    distingue origem local, último refresh e validação atual NÃO realizada;

@@ -618,6 +618,14 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
     try:
         with connection.begin_nested():
             stamp = models.now()
+            if family == models.flight_lane_builds.FAMILY:
+                used,done=models.flight_lane_builds.advance(connection,control,max_units)
+                if done:
+                    connection.execute(delete(facts.panel_jobs).where(condition))
+                else:
+                    connection.execute(update(facts.panel_jobs).where(condition).values(
+                        queued_at=stamp,due_at=stamp,attempts=0,error_code=None))
+                return used
             replay_kind = next((kind for kind, fields in models.flight_board_inputs.REPLAYS.items()
                 if family == fields[2]), None)
             if replay_kind is not None:

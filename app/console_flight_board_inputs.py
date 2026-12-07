@@ -222,7 +222,7 @@ def advance(connection,current,limit,kind='objects'):
             _fail()
         if kind == 'transfer_lane_segments':
             from app import console_flight_lane_inputs
-            known = console_flight_lane_inputs.known(packet)
+            known = console_flight_lane_inputs.known(packet) and console_flight_lane_inputs.expiry_known(packet)
         else:
             known = _valid_version(packet) if kind=='objects' else _attempt_version(packet)
         if 'w' not in packet or packet['w'] is not None and not known:

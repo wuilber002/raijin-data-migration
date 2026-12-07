@@ -424,6 +424,62 @@ Sort/Seq Scan/linhas descartadas. Não é baseline de RSS/milhões/interferênci
 Faltam coordenador congelado/ordenação/publicação, fila pronta/previsões,
 capacidade/idle, HTTP/gate/páginas e F4/F5. Feature apenas; nenhum main/VM/cloud.
 
+#### Coordenador da lane observada coerente — schema113, ainda privado
+
+`console_flight_lane_builds` agora congela e produz a lane observada pela fila
+de painéis do MESMO Root. Admissão exige pontos privados de todas as waves
+selecionadas sem publicação pendente, namespace/geração ativos, cobertura
+global dos vínculos estrangeiros e cobertura exata de expiração dos segmentos.
+O início fixa relógio, revisão, marcos/retries e fronteiras de identidades.
+Não consulta originais, não espera silêncio de toda a outbox e não substitui
+um ponto ausente por consulta pesada. O limite atual de seleção continua500.
+
+Fases CAPTURE → FIRST → RESOLVE → UNION → DONE têm cursor durável e até8
+entidades por turno. Antes do flush normal, o Root preserva primeiras imagens
+de segmentos selecionados e dos pequenos valores de fila/objeto necessários
+aos joins por identidade, inclusive estrangeiros. Paginação de pertencimento
+usa união de IDs vivos/anteriores, pagando descartes/órfãos; exclusão, reparent,
+correção e inserção tardia de ID baixo não mudam o ponto. Atraso/erro de captura
+aborta somente o artefato conhecido, nunca aceita perder uma imagem e continuar
+como sucesso. Protocolos futuros não são sobrescritos. Suspensão mantém o
+mesmo cursor/geração. Não há outro processo, worker ou consolidador.
+
+Os heads positivos congelados são esparsos por fila/wave (no máximo500 por
+fila), evitando percorrer retries históricos para escolher o vencedor pela
+ordem dos primeiros segmentos COM fila. Intervalos resolvidos são ordenados
+em tabela derivada e unidos em páginas, com saída/cursor/checkpoint na mesma
+transação. Leitura privada só admite DONE, cabeçalhos/ordem válidos e ordinais
+contíguos; nunca retorna um prefixo faltante como histórico completo. O método
+privado exige orçamento/transação Root: ainda NÃO é o leitor HTTP do bordo.
+
+Schema113 instala quatro journals VAZIOS e três índices nesses journals.
+Startup/migração não admitem builds ou ativam flags. Um marcador de expiração
+e uma célula compensável independente `board:segment-expiry` impedem começar
+antes do preparo aplicado. Replay usa o cursor já existente só dos segmentos;
+objetos/tentativas mantêm protocolo1 e seus cursores. Não há nova passagem pelo
+inventário de objetos nem backfill síncrono. Recibo113 exige a família completa,
+tipos/PKs/índices/predicado conhecidos, recusando reparo silencioso. GC46 inclui
+os quatro journals sem reescrever política45 ou reinterpretar cursores incertos.
+
+Fechamento local:93 casos distintos/0 skips/falhas/erros pendentes nos XMLs
+`/tmp/raijin-flight-coherent-{acceptance,migration,neighbors}.xml` (40+11+42).
+Rodadas iniciais sobrepostas foram substituídas, não somadas. Inclui Root real
+em SQLite/PG com alterações operacionais durante a captura, igualdade com a
+lane original inalterada, rollback após escrever saída, primeiro upgrade sem
+expirações, suspensão/retomada, readonly, corrupção/EOF, recibos e GC composto.
+O primeiro diagnóstico corrigiu só uma expectativa do teste: o término da
+wave precede o relógio de uma reserva aberta, como já implementado no kernel.
+Quatro EXPLAIN naturais:7/4/23/4 blocos para primeiro segmento, pertencimento,
+heads positivos e união, sem Sort/Seq Scan/linhas descartadas;40mil registros
+temporais e500 heads no ensaio. Não é carga real/RSS de milhões ou aceite F5.
+
+Permanecem: metadados completos/seleção da coorte pública, fila pronta e suas
+previsões/capacidade, idle, admissão/coalescência/retenção por build, publicação
+HTTP/UX, comparação/rollback/paginação e ensaios F4/F5. GC por namespace não
+substitui a futura retenção por build. GET público continua legado, sem leitor
+ou flag novos habilitados. Publicação somente na feature; main/VM/cloud e
+automação executiva não foram alterados/iniciados.
+
 ### Consumidor do bordo — visita isolada e cancelamento real no cliente
 
 Reprodutor Chromium no código anterior: fechar o modal enquanto a resposta está

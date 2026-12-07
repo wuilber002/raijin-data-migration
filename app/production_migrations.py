@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 112
+PRODUCTION_SCHEMA_VERSION = 113
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -123,6 +123,7 @@ MIGRATION_DESCRIPTIONS = {
     110: "Request bounded applied object replay for exact private flight-board wave timing points",
     111: "Request independent bounded attempt metadata replay for exact private flight-board retry boundaries",
     112: "Install empty sparse positive lane selection and independent bounded segment replay without reader activation",
+    113: "Install inactive coherent observed flight lane builds and replay only segment expiry metadata without reader activation",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -245,6 +246,11 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             console_flight_lane_inputs.preflight(connection, mandatory=revision>=112)
         except ValueError:
             raise ProductionMigrationError('Positive lane selector schema is absent or incompatible; no repair was attempted') from None
+        from app import console_flight_lane_builds
+        try:
+            console_flight_lane_builds.preflight(connection,mandatory=revision>=113)
+        except ValueError:
+            raise ProductionMigrationError('Coherent flight lane schema is absent or incompatible; no repair was attempted') from None
         from app import discovery_statistics
         try:
             discovery_statistics.preflight(connection, mandatory=revision >= 109)
@@ -1522,6 +1528,20 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             ), {'description': MIGRATION_DESCRIPTIONS[112],
                 'checksum': migration_checksum(112, MIGRATION_DESCRIPTIONS[112])})
             revision = 112
+        if revision < 113:
+            from app import console_flight_lane_builds
+            from app.console_generation_cleanup import migrate_v45_checkpoints
+            if connection.dialect.name=='postgresql':
+                connection.execute(text("SET LOCAL lock_timeout='500ms'"))
+                connection.execute(text("SET LOCAL statement_timeout='3s'"))
+            console_flight_lane_builds.install(connection)
+            console_flight_board_inputs.prepare_upgrade(connection,kind='transfer_lane_segments')
+            migrate_v45_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (113, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[113],
+                'checksum': migration_checksum(113, MIGRATION_DESCRIPTIONS[113])})
+            revision = 113
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

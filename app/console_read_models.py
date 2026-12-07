@@ -86,6 +86,7 @@ from app import console_failure_artifacts as failure_artifacts
 from app import console_completion_texts as completion_texts
 from app import console_completion_events as completion_events
 from app import console_source_completion_driver as source_completion_driver
+from app import console_flight_lane_builds as flight_lane_builds
 from app import console_source_series_driver as source_series_driver
 from app import console_source_series_reference as source_series_reference
 from app import console_source_raw_replay as source_raw_replay
@@ -286,6 +287,7 @@ def install(connection, *, entities=None):
     inventory.metadata.create_all(connection)
     facts.metadata.create_all(connection)
     flight_lane_inputs.install(connection)
+    flight_lane_builds.install(connection)
     pipeline_history.metadata.create_all(connection)
     observability_navigation.install(connection)
     scopes.metadata.create_all(connection)
@@ -1133,6 +1135,7 @@ def _flush(connection, current, batch):
     # original domain/outbox writes and transfer workers are independent.
     export_runtime.observe_root(connection, current, batch)
     export_inventory.observe_root(connection, current, batch)
+    flight_lane_builds.observe(connection,current,batch['ledger'],batch.get('previous',{}))
     from app import console_completion_contexts
     console_completion_contexts.observe(connection, current, batch['ledger'], batch.get('previous', {}))
     from app import console_source_series_inputs

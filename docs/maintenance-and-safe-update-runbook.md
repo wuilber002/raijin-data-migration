@@ -308,6 +308,23 @@ Root real e planos); o kernel não é coordenador nem snapshot entre transaçõe
 Publicação pública ainda depende de congelamento/ordenação/EOF e gate próprio,
 além de fila/previsões/capacidade/idle. Não habilitar o GET por esse resultado.
 
+Schema113 instala vazios os quatro journals do coordenador da lane observada,
+com três índices próprios. Não admite builds, muda quotas ou ativa leitores.
+Preflight após recibo113 recusa perda/parcialidade/tipo/índice/predicado alterado
+antes de DDL; GC46 traduz só cursores conhecidos da política45. Replay limita-se
+a metadados de expiração de segmentos pelo cursor existente, preservando objetos
+e tentativas. Célula de cobertura incompleta/inválida bloqueia admissão, sem
+produzir uma geração defeituosa durante a primeira preparação.
+
+O build privado usa a fila/orçamento/barreira do Root, conserva primeiras
+imagens antes do flush e persiste saída com cursor. Falha de captura aborta só
+o artefato; suspensão preserva o progresso. DONE ainda não é timeline pública
+nem comprovante de promoção.93 casos distintos locais aprovados em SQLite/PG,
+incluindo fila Root real/alteração concorrente, recibos e corrupção, documentados
+em `docs/console-persisted-read-models.md`. Sem ativação main/VM. Retenção por
+build e integração pública continuam pendentes; não confundir GC de namespace
+com esses controles ou com aceitação de reboot/quotas físicas.
+
 Aceite ainda exige: host com controladores efetivos, interrupção/reboot e
 retomada, manutenção durante listagem/baseline, cancelamento concorrente,
 pressão e recuperação sem loop de falhas, custo/interferência com inventário

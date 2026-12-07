@@ -16,6 +16,7 @@ from app.console_read_facts import timestamp
 VERSION = 1
 KIND = 'transfer_lane_segments'
 DIMENSION = 'board:segments'
+EXPIRY_DIMENSION = 'board:segment-expiry'
 MAX_PACKET = 2048
 MAX_PAGE = 8  # SQL-bounded report + 3 dependency packets stay below 11MiB.
 MAX_LEDGER = 65536
@@ -71,7 +72,31 @@ def known(payload):
 
 
 def encode(kind, row):
-    return dict(board_lane_version=VERSION) if kind == KIND else {}
+    if kind != KIND:
+        return {}
+    value = dict(board_lane_version=VERSION)
+    if 'nearest_expiry_at' in row:
+        try:
+            expiry = dict(at=completion._field(row['nearest_expiry_at'],'time?'))
+        except (ValueError, TypeError, OverflowError):
+            expiry = None  # Known invalid is not an absent/unknown protocol.
+        value.update(board_lane_expiry_version=1, board_lane_expiry=expiry)
+    return value
+
+
+def expiry_known(value):
+    return bool(value and type(value.get('board_lane_expiry_version')) is int
+        and value['board_lane_expiry_version'] == 1)
+
+
+def expiry(value):
+    if not expiry_known(value):
+        raise completion.InputUpgradePending('Board lane expiry replay pending')
+    item = value.get('board_lane_expiry')
+    if (type(item) is not dict or set(item) != {'at'} or item['at'] is not None
+            and (type(item['at']) is not str or len(item['at']) > 48 or timestamp(item['at']) is None)):
+        raise ValueError('Invalid board lane expiry')
+    return timestamp(item['at'])
 
 
 def packet(payload):
@@ -90,7 +115,13 @@ def contributions(payload):
         value['positive_segments'] = int(item['bytes_transferred'] > 0)
     except (ValueError, TypeError, KeyError, OverflowError):
         value['invalid_objects'] = 1
-    return {('wave', payload['w'], DIMENSION): value}
+    result = {('wave', payload['w'], DIMENSION): value}
+    if expiry_known(payload):
+        coverage = dict(objects=1)
+        try:expiry(payload)
+        except (ValueError, TypeError, KeyError, OverflowError):coverage['invalid_objects']=1
+        result[('wave',payload['w'],EXPIRY_DIMENSION)]=coverage
+    return result
 
 
 def sync(connection, current, changes):
