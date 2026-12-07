@@ -216,6 +216,8 @@ necessário limpar manualmente o cache para carregar a correção.
 O link **Visualizar parâmetros** abre um modal de consulta, preservando a
 tela de configuração ao fundo. Ele reúne os parâmetros atuais, os originais
 ou o aviso de registro legado, os relatórios disponíveis e a lista de waves.
+Os parâmetros usam uma grade compacta de dois pares de rótulo/valor por linha
+no desktop e um par por linha em telas menores, sem omitir os valores completos.
 O único botão de fechamento fica no canto inferior direito; Escape fecha
 somente esse modal. Trocar a source ou atualizar a lista fecha a consulta,
 descartando respostas atrasadas de outra configuração.

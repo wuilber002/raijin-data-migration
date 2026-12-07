@@ -14,7 +14,7 @@ def history(page):
       window.waveCalls=[];
       window.api=async(path,options={})=>{
         if(path.endsWith('/wave-configurations'))return {items:[{id:1,mode:'import-pipeline',
-          status:'HISTORICAL',parameters:{max_bytes:12,restore_days:4,restore_tier:'BULK',transfer_strategy:'AS_OBJECTS_AVAILABLE',name:'<img src=x onerror=alert(1)>'},initial_parameters:{import_objects:3},wave_count:3,
+          status:'HISTORICAL',parameters:window.configurationParameters||{max_bytes:12,restore_days:4,restore_tier:'BULK',transfer_strategy:'AS_OBJECTS_AVAILABLE',name:'<img src=x onerror=alert(1)>'},initial_parameters:{import_objects:3},legacy:Boolean(window.legacyConfiguration),wave_count:3,
           data_totals:{objects:3,size_bytes:12}}]};
         if(path.includes('/wave-configurations/1/waves?')){
           waveCalls.push(path);
@@ -111,6 +111,65 @@ def test_parameters_are_in_a_separate_modal_with_one_bottom_right_close_button(h
     assert 'Arquivos importados' in modal.inner_text()
     p.keyboard.press('Escape')
     assert not modal.is_visible() and p.locator('#wave-configurations-modal').is_visible()
+
+
+@pytest.mark.parametrize('legacy',[False,True])
+def test_parameters_use_compact_pairs_on_desktop_and_fit_small_screens(history,tmp_path,legacy):
+    p=history
+    p.evaluate('''async legacy=>{
+      window.legacyConfiguration=legacy;
+      window.configurationParameters={max_bytes:5497558138880,size_unit:'TB',restore_days:3,
+        restore_tier:'BULK',transfer_strategy:'AS_OBJECTS_AVAILABLE',prefix:'',storage_class:'',
+        discovery_generation:1,max_objects:500000,target_transfer_seconds:194400,import_objects:16008};
+      window.bytes=()=> '5 TB';
+      await loadWaveConfigurations();
+    }''',legacy)
+    p.get_by_role('link',name='Visualizar parâmetros',exact=True).click()
+    modal=p.locator('#wave-configuration-parameters-modal')
+    content=p.locator('#wave-configuration-parameters-content')
+    grid=content.locator(':scope > dl')
+    pairs=grid.locator(':scope > .wave-configuration-parameter')
+    assert pairs.count()==11
+    expected=grid.locator('dd').all_text_contents()
+    assert expected==['5 TB (5497558138880 bytes)','TB','3','BULK','Assim que disponível',
+                      'Todos','Todos','1','500000','194400','16008']
+    assert modal.get_by_role('button').all_text_contents()==['Fechar']
+    for width in (1280,800,720,390,320):
+        p.set_viewport_size({'width':width,'height':800})
+        panel=modal.locator('.modal-panel').bounding_box()
+        positions=pairs.evaluate_all('nodes=>nodes.map(node=>({x:node.getBoundingClientRect().x,y:node.getBoundingClientRect().y}))')
+        assert grid.locator('dd').all_text_contents()==expected
+        assert content.evaluate('node=>node.scrollWidth<=node.clientWidth+1')
+        assert panel['x']>=0 and panel['x']+panel['width']<=width+1
+        if width>720:
+            assert abs(positions[0]['y']-positions[1]['y'])<=1
+            assert positions[1]['x']>positions[0]['x']
+            assert len({round(item['y']) for item in positions})==6
+            assert panel['height']<(450 if width>=1280 else 520)
+            assert panel['width']<=900
+        else:
+            assert positions[1]['y']>positions[0]['y']
+            assert abs(positions[0]['x']-positions[1]['x'])<=1
+        modal.screenshot(path=str(tmp_path/f'compact-parameters-{legacy}-{width}.png'))
+    # Long prefixes and audit hashes remain selectable and cannot widen the modal.
+    p.evaluate('''async()=>{
+      configurationParameters.prefix='files/'+'long-prefix/'.repeat(20)+'<img src=x onerror=alert(1)>';
+      configurationParameters.import_sha256='a'.repeat(64);
+      configurationParameters.missing_report_id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+      await loadWaveConfigurations();
+    }''')
+    p.get_by_role('link',name='Visualizar parâmetros',exact=True).click()
+    assert grid.locator('dd').all_text_contents()[:5]==expected[:5]
+    assert content.locator('img').count()==0
+    assert 'a'*64 in content.inner_text()
+    assert content.get_by_role('link',name='Baixar CSV das exclusões autorizadas').is_visible()
+    assert content.evaluate('node=>node.scrollWidth<=node.clientWidth+1')
+    p.set_viewport_size({'width':320,'height':360})
+    close=modal.get_by_role('button',name='Fechar').bounding_box()
+    assert close['y']>=0 and close['y']+close['height']<=360
+    assert content.evaluate('node=>node.scrollHeight>node.clientHeight')
+    modal.get_by_role('button',name='Fechar').click()
+    assert not modal.is_visible()
 
 
 @pytest.mark.parametrize('close',['button','parent','source','refresh'])

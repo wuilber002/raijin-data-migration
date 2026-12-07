@@ -109,13 +109,20 @@
   document.head.append(style);
   const parametersStyle=document.createElement('style');
   parametersStyle.textContent=`
-    #wave-configuration-parameters-modal .modal-panel{display:flex;flex-direction:column;max-height:calc(100vh - 2rem);overflow:hidden}
+    #wave-configuration-parameters-modal .modal-panel{display:flex;flex-direction:column;gap:.65rem;width:min(900px,100%);max-height:calc(100vh - 2rem);overflow:hidden;padding:1rem 1.1rem}
     #wave-configuration-parameters-modal h2,#wave-configuration-parameters-context,.wave-configuration-parameters-footer{flex:none}
-    #wave-configuration-parameters-content{overflow:auto;min-height:0;overflow-wrap:anywhere}
-    #wave-configuration-parameters-content dl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:.4rem 1rem}
-    #wave-configuration-parameters-content dd{margin:0}
-    .wave-configuration-parameters-footer{display:flex;justify-content:flex-end;padding-top:1rem}
-    @media(max-width:560px){#wave-configuration-parameters-content dl{grid-template-columns:minmax(0,1fr)}#wave-configuration-parameters-content dd{margin-bottom:.5rem}}
+    #wave-configuration-parameters-modal h2{margin:0;font-size:1.2rem;line-height:1.3}
+    #wave-configuration-parameters-context{margin:0;font-size:.875rem;line-height:1.4;overflow-wrap:anywhere}
+    #wave-configuration-parameters-content{overflow:auto;min-height:0;overflow-wrap:anywhere;margin:0;padding-right:.2rem;font-size:.875rem;line-height:1.35}
+    #wave-configuration-parameters-content dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 1.25rem;margin:0}
+    #wave-configuration-parameters-content .wave-configuration-parameter{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:.5rem;align-items:start;min-width:0;padding:.3rem 0;border-bottom:1px solid #334155}
+    #wave-configuration-parameters-content dt{color:#b7c6e0}
+    #wave-configuration-parameters-content dd{margin:0;min-width:0;font-weight:600;font-variant-numeric:tabular-nums}
+    #wave-configuration-parameters-content p{margin:.65rem 0}
+    #wave-configuration-parameters-content details{margin-top:.6rem}
+    #wave-configuration-parameters-content details dl{margin-top:.4rem}
+    .wave-configuration-parameters-footer{display:flex;justify-content:flex-end;padding-top:.1rem}
+    @media(max-width:720px){#wave-configuration-parameters-content dl{grid-template-columns:minmax(0,1fr)}}
   `;
   document.head.append(parametersStyle);
   const feedbackStyle = document.createElement('style');
@@ -177,7 +184,7 @@
       if(key==='max_bytes') text = `${bytes(value)} (${value} bytes)`;
       if(['transfer_strategy','transfer_release_policy'].includes(key)) text = value==='AS_OBJECTS_AVAILABLE'?'Assim que disponível':'Após todos disponíveis';
       if((key==='prefix'||key==='storage_class')&&!value) text = 'Todos';
-      return `<dt>${escape(labels[key])}</dt><dd>${escape(String(text))}</dd>`;
+      return `<div class="wave-configuration-parameter"><dt>${escape(labels[key])}</dt><dd>${escape(String(text))}</dd></div>`;
     }).join('')}</dl>${parameters.missing_report_id?`<p><a href="/api/sources/${encodeURIComponent(context)}/waves/missing-reports/${encodeURIComponent(parameters.missing_report_id)}.csv" download>Baixar CSV das exclusões autorizadas</a> (responsável ou administrador)</p>`:''}`;
   }
   function openConfigurationParameters(id) {
