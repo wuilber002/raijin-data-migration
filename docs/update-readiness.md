@@ -22,7 +22,11 @@ na tela de login. Enquanto houver atualização acompanhada:
 - suprime os avisos transitórios do painel, evitando `Failed to fetch` repetidos;
 - recupera ID/revisão ao recarregar quando a aplicação puder servir HTML;
 - permite cancelar somente nos pontos seguros já aceitos pelo host, mediante
-  confirmação, mantendo a manutenção ativa.
+  confirmação, mantendo a manutenção ativa;
+- verifica automaticamente a prontidão; não oferece uma verificação manual
+  duplicada. O único botão durante o processo é o cancelamento, apenas nas
+  etapas em que ele é seguro. As regras visuais da console não podem tornar
+  visível um cancelamento marcado como oculto.
 
 Uma recarga completa durante a parada total do único servidor web pode mostrar
 a página de conexão recusada do navegador: a aplicação não consegue servir
@@ -49,7 +53,10 @@ responde 200 ou 401. Só então encerra a sessão antiga e navega ao login. A ba
 não mostra 100% nem libera o painel antes disso. O endpoint não altera banco,
 manutenção ou filas e não expõe mensagens administrativas, usuários ou caminhos.
 FAILED/REJECTED/ROLLED_BACK nunca viram sucesso; somente após comprovar prontidão
-da plataforma permitem um acesso manual ao login para revisar a manutenção.
+da plataforma encaminham automaticamente ao login para revisar a manutenção,
+sem exigir um segundo botão. A revisão validada nesses casos é a que o host
+registrou como instalada, não a nova revisão que não foi concluída. A mensagem
+continua indicando a interrupção/falha, sem apresentar conclusão bem-sucedida.
 Se não houver comprovação (inclusive após rollback para código sem esse probe),
 a barreira não inventa sucesso; a recuperação precisa de verificação no host.
 

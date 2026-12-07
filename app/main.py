@@ -343,7 +343,9 @@ maintenance.register_tables(Base.metadata)
 console_read_models.register_tables(Base.metadata)
 from app import aws_auth_blocker
 from app import wave_configurations
+from app import import_discovery
 aws_auth_blocker.register_tables(Base.metadata)
+import_discovery.register_tables(Base.metadata)
 
 
 class ObjectState(StrEnum):
@@ -2266,6 +2268,7 @@ class PrioritizedWaveImport(BaseModel):
     """A plain-text, ordered list of S3 URIs selected for priority waves."""
     size_unit: str | None = Field(default=None, pattern=r"^(MB|GB|TB)$")
     content: str = Field(min_length=1, max_length=8 * 1024 * 1024)
+    discovery_draft_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
     max_bytes: int = Field(gt=0, le=10 * 1024**4)
     restore_days: int = Field(ge=1, le=30)
     restore_tier: str = Field(pattern="^(BULK|STANDARD)$")
@@ -15254,6 +15257,7 @@ def require_discovered_storage_class(session: Session, source_id: int, value: st
 
 def discovered_object_filters(source_id: int, prefix: str = "", storage_class: str = "") -> list:
     filters = [ObjectRecord.source_id == source_id, ObjectRecord.is_current_revision.is_(True), ObjectRecord.state == ObjectState.DISCOVERED]
+    filters.append(~import_discovery.blocked(ObjectRecord,utcnow()))
     # A future import owns its membership even before its first wave exists.
     # Normal pipelines (and ad-hoc selectors) must leave those rows alone.
     filters.append(~select(ImportPipelineItem.id).join(DynamicPipelineRun).where(
@@ -15315,7 +15319,8 @@ def parse_prioritized_wave_import(content: str, expected_bucket: str) -> tuple[l
 
 
 def prioritized_wave_import_selection(session: Session, source_id: int, keys: list[str], *,
-                                      storage_class: str = "", lock: bool = False) -> tuple[list[ObjectRecord], list[str], list[ObjectRecord], list[ObjectRecord]]:
+                                      storage_class: str = "", lock: bool = False,
+                                      discovery_draft_id: str | None = None) -> tuple[list[ObjectRecord], list[str], list[ObjectRecord], list[ObjectRecord]]:
     """Return eligible objects in file order plus missing, unavailable and class-mismatched entries."""
     rows_by_key: dict[str, ObjectRecord] = {}
     for start in range(0, len(keys), PRIORITIZED_WAVE_IMPORT_QUERY_CHUNK):
@@ -15336,6 +15341,10 @@ def prioritized_wave_import_selection(session: Session, source_id: int, keys: li
     reserved = set()
     ids = [row.id for row in rows_by_key.values()]
     for start in range(0, len(ids), PRIORITIZED_WAVE_IMPORT_QUERY_CHUNK):
+        hold=import_discovery.holds
+        reserved.update(session.scalars(select(hold.c.object_id).where(
+            hold.c.object_id.in_(ids[start:start + PRIORITIZED_WAVE_IMPORT_QUERY_CHUNK]),
+            hold.c.expires_at>utcnow(),hold.c.draft_id!=discovery_draft_id if discovery_draft_id else True)))
         reserved.update(session.scalars(select(ImportPipelineItem.object_id).join(DynamicPipelineRun).where(
             ImportPipelineItem.object_id.in_(ids[start:start + PRIORITIZED_WAVE_IMPORT_QUERY_CHUNK]),
             ImportPipelineItem.wave_id.is_(None),
@@ -15379,10 +15388,11 @@ def prioritized_wave_import_groups(objects: list[ObjectRecord], max_bytes: int) 
 
 
 def prioritized_wave_import_preview(session: Session, source: Source, payload: PrioritizedWaveImport, *, lock: bool = False) -> dict:
+    import_discovery.validate(session,source,payload)
     keys, duplicates = parse_prioritized_wave_import(payload.content, source.s3_bucket)
     selected_class = require_discovered_storage_class(session, source.id, payload.storage_class)
     selected, missing, unavailable, filtered_out = prioritized_wave_import_selection(
-        session, source.id, keys, storage_class=selected_class, lock=lock
+        session, source.id, keys, storage_class=selected_class, lock=lock,discovery_draft_id=payload.discovery_draft_id
     )
     groups, oversized = prioritized_wave_import_groups(selected, payload.max_bytes)
     storage_classes: dict[str, dict[str, int]] = {}
@@ -16417,15 +16427,43 @@ def prioritized_wave_import_response(plan: dict) -> dict:
 
 @app.post("/api/sources/{source_id}/waves/prioritized-import/preview")
 def preview_prioritized_wave_import(source_id: int, payload: PrioritizedWaveImport,
-                                    session: Session = Depends(get_session)) -> dict:
+                                    session: Session = Depends(get_session),request: FastAPIRequest = None) -> dict:
     source = active_source_or_409(session, source_id)
     require_non_overlapping_source_scope(session, source)
+    import_discovery.validate(session,source,payload,actor=import_discovery.owner(request))
     return prioritized_wave_import_response(prioritized_wave_import_preview(session, source, payload))
+
+
+@app.post('/api/sources/{source_id}/waves/import-discovery/{draft_id}',status_code=202)
+def start_import_discovery(source_id: int,draft_id: str,payload: PrioritizedWaveImport,
+                           request: FastAPIRequest,session: Session=Depends(get_session)) -> dict:
+    try:uuid.UUID(draft_id)
+    except ValueError:raise HTTPException(422,'Invalid discovery draft ID') from None
+    return import_discovery.start(session,source_id,payload,import_discovery.owner(request),draft_id)
+
+
+@app.get('/api/sources/{source_id}/waves/import-discovery/{draft_id}')
+def import_discovery_status(source_id: int,draft_id: str,request: FastAPIRequest,
+                             after: int=Query(default=0,ge=0),session: Session=Depends(get_session)) -> dict:
+    return import_discovery.describe(session,source_id,draft_id,import_discovery.owner(request),after)
+
+
+@app.delete('/api/sources/{source_id}/waves/import-discovery/{draft_id}')
+def cancel_import_discovery(source_id: int,draft_id: str,request: FastAPIRequest,
+                             session: Session=Depends(get_session)) -> dict:
+    return import_discovery.cancel(session,source_id,draft_id,import_discovery.owner(request))
+
+
+@app.post('/api/sources/{source_id}/waves/import-discovery/{draft_id}/retry')
+def retry_import_discovery(source_id: int,draft_id: str,request: FastAPIRequest,
+                            session: Session=Depends(get_session)) -> dict:
+    return import_discovery.retry(session,source_id,draft_id,import_discovery.owner(request))
 
 
 @app.post("/api/sources/{source_id}/waves/prioritized-import", status_code=201)
 def create_prioritized_import_waves(source_id: int, payload: PrioritizedWaveImport,
                                     session: Session = Depends(get_session)) -> dict:
+    if payload.discovery_draft_id:raise HTTPException(422,'Exact-key discovery drafts are reserved for continuous import pipelines')
     source = active_source_or_409(session, source_id)
     require_ad_hoc_wave_admission(session, source)
     require_non_overlapping_source_scope(session, source)
@@ -16462,11 +16500,12 @@ def create_prioritized_import_waves(source_id: int, payload: PrioritizedWaveImpo
 
 @app.post("/api/sources/{source_id}/waves/import-pipeline", status_code=201)
 def create_import_continuous_pipeline(source_id: int, payload: PrioritizedWaveImport,
-                                      session: Session = Depends(get_session)) -> dict:
+                                      session: Session = Depends(get_session),request: FastAPIRequest = None) -> dict:
     """Start a continuous pipeline that can consume only a validated file list."""
     source = wave_configurations.lock_source(session, source_id, nowait=True)
     active_source_or_409(session, source_id)
     require_non_overlapping_source_scope(session, source)
+    import_discovery.validate(session,source,payload,actor=import_discovery.owner(request))
     plan = prioritized_wave_import_preview(session, source, payload, lock=True)
     if plan["missing"] or plan["unavailable"] or plan["filtered_out"]:
         raise HTTPException(status_code=409, detail=(
@@ -16500,6 +16539,7 @@ def create_import_continuous_pipeline(source_id: int, payload: PrioritizedWaveIm
         pipeline_run_id=run.id, object_id=item.id, sequence=sequence
     ) for sequence, item in enumerate(plan["objects"], start=1))
     session.flush()
+    if payload.discovery_draft_id:import_discovery.release(session,payload.discovery_draft_id,'CONSUMED')
     created = materialize_dynamic_pipeline_horizon(
         session, settings, run, now=source_scheduler_clock(source).effective_now
     )

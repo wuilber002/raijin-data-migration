@@ -45,6 +45,18 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    feature → main nem aceite operacional.
    Hotfix de contexto incorporado com 24 testes Chromium aprovados, inclusive
    indicação de publicação persistida antiga/em preparação.
+   Nova integração até `d125027` FECHADA LOCALMENTE: discovery pontual e controles da
+   atualização preservados. Recibos23 distintos de main/feature convergem pelo
+   schema108 sem reescrever histórico, rascunhos ou reservas; família receitada
+   ausente/incompatível é recusada antes de DDL.590 casos distintos aprovados,
+   0 skips:218 backend,107 regressão vizinha e265 Chromium/contratos frontend.
+   Os62 casos aprovados antes da interrupção foram reutilizados; os156 falhos/
+   pendentes passaram na retomada, após corrigir duas expectativas antigas do
+   replay105. Captura pontual alimenta a outbox/Root existentes e mantém o último
+   completo separado do inventário vivo; cancelar não apaga os metadados.
+   Guardas de perda integral receitada e quatro casos de captura são subconjuntos,
+   não somas adicionais. Nenhum teste vivo; sem prova em milhões/F4/F5.
+   Não é publicação/ativação na main ou VM; detalhes no runbook, convergência108.
 2. **CSV ponta a ponta — FLUXO LOCAL FECHADO; escala/homologação pendentes.**
    Solicitação/autorização na interface, admissão, supervisor/inicialização,
    configuração, snapshot somente leitura, geração limitada, download e

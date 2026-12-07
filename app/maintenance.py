@@ -272,6 +272,10 @@ SAFE_MUTATIONS = {"/api/admin/maintenance/enter", "/api/admin/maintenance/resume
 def request_requires_admission(path, method):
     if not path.startswith("/api/") or path.startswith("/api/auth/") or path in SAFE_MUTATIONS:
         return False
+    # Cancellation only releases a draft; it never admits cloud/planning work.
+    # RBAC, owner checks and CSRF still apply in the ordinary HTTP middleware.
+    if method=='DELETE' and re.fullmatch(r'/api/sources/[0-9]+/waves/import-discovery/[0-9a-f-]{36}',path):
+        return False
     # Existing lease owners must still acknowledge completion/retry. These
     # handlers validate RUNNING + owner; neither claims nor lease recovery is
     # exempt. RUNNING continues to block quiescence until settlement commits.

@@ -3,7 +3,7 @@
   'use strict';
   const key='raijin-update-session',legacyKey='raijin-update-request-id';
   const nativeFetch=window.fetch.bind(window),streams=new Set(),requests=new Set();
-  let record=null,timer=null,probing=false,epoch=0,proofs=0,overlay=null,last=null;
+  let record=null,timer=null,probing=false,epoch=0,proofs=0,proofIdentity=null,overlay=null,last=null;
   const read=()=>{try{return JSON.parse(sessionStorage.getItem(key)||'null')}catch(_){return null}};
   const valid=value=>value&&/^[a-f0-9]{32}$/.test(value.request_id)&&(!value.revision||/^[a-f0-9]{40}$/.test(value.revision));
   const active=()=>Boolean(record&&record.phase!=='LOGIN_READY');
@@ -46,8 +46,11 @@
       overlay=document.createElement('section');overlay.id='raijin-update-session';
       overlay.setAttribute('role','dialog');overlay.setAttribute('aria-modal','true');overlay.setAttribute('aria-labelledby','update-session-title');
       overlay.tabIndex=-1;
-      overlay.innerHTML='<div><h2 id="update-session-title">Atualização da plataforma em andamento</h2><p data-update-message role="status" aria-live="polite"></p><progress max="100" value="0" aria-label="Progresso da atualização"></progress><p data-update-progress></p><p>A tela permanecerá bloqueada durante o reinício e a validação de todos os executores. Perdas de conexão são esperadas. Não é necessário atualizar a página.</p><p>A manutenção continuará ativa após o login, aguardando liberação manual. Pausas e drenagens serão preservadas.</p><button type="button" data-update-retry>Verificar novamente</button><button type="button" data-update-review hidden>Entrar para revisar a manutenção</button></div>';
+      overlay.innerHTML='<div><h2 id="update-session-title">Atualização da plataforma em andamento</h2><p data-update-message role="status" aria-live="polite"></p><progress max="100" value="0" aria-label="Progresso da atualização"></progress><p data-update-progress></p><p>A tela permanecerá bloqueada durante o reinício e a validação de todos os executores. Perdas de conexão são esperadas. Não é necessário atualizar a página.</p><p>Após a conclusão ou interrupção da atualização, você será encaminhado automaticamente ao login, somente quando a plataforma estiver validada para acesso.</p><p>A manutenção continuará ativa após o login, aguardando liberação manual. Pausas e drenagens serão preservadas.</p></div>';
       const style=document.createElement('style');style.textContent='#raijin-update-session{position:fixed;inset:0;z-index:2147483647;display:grid;place-items:center;background:#050b18eF;padding:1rem;color:#e7eefb;font:15px system-ui}#raijin-update-session>div{width:min(580px,100%);max-height:90vh;overflow:auto;padding:1.5rem;border:1px solid #52627e;border-radius:10px;background:#182237;line-height:1.45}#raijin-update-session progress{width:100%;accent-color:#38bdf8}#raijin-update-session button{padding:.6rem;margin:.3rem;border:1px solid #52627e;border-radius:5px;background:#34425c;color:white;cursor:pointer}';
+      // The console's global button display rule overrides the browser's
+      // default [hidden] styling. Keep cancellation truly hidden when unsafe.
+      style.textContent+='#raijin-update-session [hidden]{display:none!important}';
       document.head.append(style);document.body.append(overlay);
       const steps=document.createElement('ol');steps.dataset.updateSteps='';
       for(const label of ['Validar revisão e manutenção','Reter executores em checkpoint seguro','Criar backup do PostgreSQL','Instalar nova revisão','Validar API, banco e todos os executores']){
@@ -66,8 +69,6 @@
           cancel.textContent='Cancelamento solicitado; aguardando o host';
         }catch(_){delete cancel.dataset.confirm;cancel.disabled=false;cancel.textContent='Não foi possível confirmar; verificar cancelamento novamente'}
       };
-      overlay.querySelector('[data-update-retry]').onclick=()=>{clearTimeout(timer);void probe()};
-      overlay.querySelector('[data-update-review]').onclick=()=>void login();
       overlay.focus();
     }
     for(const node of document.body.children)if(node!==overlay&&node instanceof HTMLElement)node.inert=true;
@@ -81,12 +82,11 @@
     });
     overlay.querySelector('progress').value=progress;
     overlay.querySelector('[data-update-progress]').textContent=progress+'%';
-    overlay.querySelector('[data-update-review]').hidden=!(last?.safe_to_login&&!last?.ready&&proofs>=2);
     overlay.querySelector('[data-update-cancel]').hidden=!['VALIDATING','DRAINING','BACKING_UP'].includes(last?.state)||Boolean(last?.cancel_requested);
   }
   const messages={VALIDATING:'Validando a revisão e a manutenção.',DRAINING:'Aguardando checkpoints seguros dos executores.',BACKING_UP:'Criando backup do PostgreSQL.',DEPLOYING:'Instalando a revisão aprovada.',RESTARTING:'Reiniciando a plataforma. Aguarde nesta tela.',VERIFYING:'Validando API, banco de dados e executores.'};
   async function login(){
-    if(!last?.safe_to_login||proofs<2)return;
+    if(!last?.safe_to_login||proofs<2||!['SUCCEEDED','FAILED','REJECTED','ROLLED_BACK'].includes(last?.state))return;
     const generation=epoch,controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),5000);
     try{
       const csrf=sessionStorage.getItem('raijin_csrf')||decodeURIComponent(document.cookie.match(/(?:^|; )raijin_csrf=([^;]+)/)?.[1]||'');
@@ -109,30 +109,38 @@
       if(data.request_id!==record.request_id||record.revision&&data.expected_revision!==record.revision)throw new Error('identity-mismatch');
       if(!record.revision&&/^[a-f0-9]{40}$/.test(data.expected_revision||'')){record.revision=data.expected_revision;persist()}
       last=data;
-      let validProof=data.safe_to_login===true&&(!data.ready||data.state==='SUCCEEDED'&&data.revision===record.revision);
+      const terminal=['SUCCEEDED','FAILED','REJECTED','ROLLED_BACK'].includes(data.state);
+      let validProof=terminal&&data.safe_to_login===true&&(data.state==='SUCCEEDED'
+        ?data.ready===true&&data.revision===record.revision:data.ready===false);
       if(validProof){
         const auth=await nativeFetch('/api/auth/me',{cache:'no-store',signal:controller.signal});
         validProof=auth.ok||auth.status===401;
         if(generation!==epoch||!active())return;
       }
-      proofs=validProof?proofs+1:0;
-      if(data.ready&&proofs>=2){draw('Atualização concluída e plataforma validada. Encaminhando para o login…');await login();return}
+      const identity=JSON.stringify([data.request_id,data.expected_revision,data.revision,data.state,data.ready]);
+      proofs=validProof?(proofIdentity===identity?proofs+1:1):0;
+      proofIdentity=validProof?identity:null;
+      if(proofs>=2){
+        draw(data.ready?'Atualização concluída e plataforma validada. Encaminhando para o login…'
+          :'A atualização foi interrompida ou não foi concluída. A plataforma foi validada para acesso e a manutenção permanece ativa. Encaminhando para o login…');
+        await login();return;
+      }
       draw(['FAILED','REJECTED','ROLLED_BACK'].includes(data.state)
         ?'A atualização não foi concluída. A manutenção permanece ativa. Aguarde a validação da plataforma para revisar.'
         :data.state==='SUCCEEDED'?'A instalação terminou. Aguardando confirmação da API, banco e todos os executores…'
         :messages[data.state]);
-    }catch(_){if(generation===epoch){proofs=0;last=null;draw('Reconectando à plataforma… A atualização continua sendo acompanhada. A tela permanecerá bloqueada.')}}
+    }catch(_){if(generation===epoch){proofs=0;proofIdentity=null;last=null;draw('Reconectando à plataforma… A atualização continua sendo acompanhada. A tela permanecerá bloqueada.')}}
     finally{clearTimeout(timeout);probing=false;if(active())timer=setTimeout(probe,generation===epoch?3000:0)}
   }
   function begin(value){
     if(!valid(value))throw new Error('Invalid update session');
-    ++epoch;clearTimeout(timer);proofs=0;last=null;record={...value,phase:'WAITING'};persist();
+    ++epoch;clearTimeout(timer);proofs=0;proofIdentity=null;last=null;record={...value,phase:'WAITING'};persist();
     sessionStorage.setItem(legacyKey,record.request_id);
     for(const controller of requests)controller.abort();for(const stream of streams)stream.close();streams.clear();
     document.dispatchEvent(new CustomEvent('raijin:update-lock',{detail:{active:true}}));draw();void probe();
   }
   function rejectUnsent(){
-    ++epoch;clearTimeout(timer);record=null;last=null;proofs=0;
+    ++epoch;clearTimeout(timer);record=null;last=null;proofs=0;proofIdentity=null;
     sessionStorage.removeItem(key);sessionStorage.removeItem(legacyKey);
     overlay?.remove();overlay=null;
     for(const node of document.body.children)if(node instanceof HTMLElement)node.inert=false;

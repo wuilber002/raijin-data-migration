@@ -1,0 +1,136 @@
+"""Production modal + exact-key component, with only HTTP response fakes."""
+import os
+from pathlib import Path
+
+import pytest
+from test_wave_configuration_draft_browser import page
+
+pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in Chromium tests')
+
+
+@pytest.fixture
+def discovery_page(page):
+    page.evaluate('''() => {
+      const originalApi=api;
+      window.discoveryCalls=[];window.discoveryState='COMPLETED';
+      window.previewResult={objects:1284,bytes:2649812775075,estimated_waves:3,missing:4,
+        missing_examples:['allowed/missing'],storage_classes:[]};
+      api=async function(path,options={}){
+        if(!path.includes('/import-discovery/'))return originalApi(path,options);
+        discoveryCalls.push({path,method:options.method||'GET',body:options.body});
+        if(options.method==='POST'&&window.delayDiscovery)return new Promise(resolve=>window.finishDiscovery=resolve);
+        if(options.method==='DELETE')return {cancelled:true};
+        if(!options.method&&window.failDiscovery)throw new Error('connection interrupted');
+        if(!options.method&&discoveryState==='COMPLETED')window.previewResult={objects:1288,bytes:2649812777963,
+          estimated_waves:3,missing:0,storage_classes:[]};
+        return {state:discoveryState,total:4,completed:4,found:4,expires_at:new Date(Date.now()+1800000).toISOString(),
+          items:[{object_key:'allowed/<img src=x onerror=alert(1)>',state:'FOUND'}],next_after:null};
+      };
+      document.querySelector('#wave-creation-method').value='import-pipeline';showWaveCreationMethod();
+    }''')
+    page.add_script_tag(content=Path('app/static/import-discovery.js').read_text())
+    page.locator('#import-pipeline-file').set_input_files({'name':'import.txt','mimeType':'text/plain',
+        'buffer':b's3://test-bucket/allowed/missing\n'})
+    page.evaluate('loadImportPipelineFile()')
+    assert page.locator('[data-discover]').is_visible()
+    return page
+
+
+def test_no_implicit_cloud_and_finished_job_revalidates_without_creating_pipeline(discovery_page):
+    page=discovery_page
+    assert page.evaluate('discoveryCalls.length')==0
+    page.locator('[data-discover]').click()
+    page.wait_for_function("document.querySelector('#import-discovery-feedback').textContent.includes('4/4')")
+    page.wait_for_function("document.querySelector('#import-pipeline-wave-preview').textContent.includes('1288')")
+    assert page.evaluate("discoveryCalls.filter(item=>item.method==='POST').length")==1
+    assert page.evaluate("discoveryCalls.filter(item=>item.method==='GET').length")==1
+    assert page.evaluate('importPipelinePayload().discovery_draft_id')
+    assert not page.evaluate('raijinImportDiscovery.pending()')
+    assert page.locator('#import-discovery-feedback img').count()==0
+    assert not page.evaluate("calls.some(item=>/waves\\/import-pipeline$/.test(item.path))")
+
+
+@pytest.mark.parametrize('exit',['cancel','escape','backdrop','programmatic'])
+def test_all_modal_exits_clear_form_preview_and_release_draft(discovery_page,exit):
+    page=discovery_page;page.locator('[data-discover]').click()
+    page.wait_for_function('Boolean(importPipelinePayload().discovery_draft_id)')
+    if exit=='cancel':page.get_by_role('button',name='Cancelar',exact=True).click()
+    elif exit=='escape':page.keyboard.press('Escape')
+    elif exit=='backdrop':page.locator('#wave-configurations-modal').click(position={'x':3,'y':3})
+    else:page.evaluate("closeModal('#wave-configurations-modal')")
+    page.wait_for_function("discoveryCalls.some(item=>item.method==='DELETE')")
+    assert page.locator('#import-discovery-feedback').inner_text()==''
+    assert page.evaluate("importPipelineContent===''&&!importPipelinePayload().discovery_draft_id")
+    assert page.locator('#import-pipeline-file').input_value()==''
+    page.get_by_role('button',name='Configurar onda',exact=True).click()
+    page.get_by_role('button',name='Nova configuração',exact=True).click()
+    assert page.locator('#import-discovery-feedback').inner_text()==''
+    assert '1288' not in page.locator('#import-pipeline-wave-preview').inner_text()
+
+
+def test_cancel_while_post_pending_discards_late_response_and_repeats_release(discovery_page):
+    page=discovery_page;page.evaluate('window.delayDiscovery=true')
+    page.locator('[data-discover]').click()
+    page.wait_for_function("typeof finishDiscovery==='function'")
+    page.get_by_role('button',name='Cancelar',exact=True).click()
+    page.evaluate('finishDiscovery({})')
+    page.wait_for_function("discoveryCalls.filter(item=>item.method==='DELETE').length===2")
+    assert page.locator('#import-discovery-feedback').inner_text()==''
+    assert not page.evaluate('importPipelinePayload().discovery_draft_id')
+    assert not page.evaluate("discoveryCalls.some(item=>item.method==='GET')")
+
+
+def test_network_failure_keeps_uncertain_job_visible_and_cancel_still_works(discovery_page):
+    page=discovery_page;page.evaluate('window.failDiscovery=true')
+    page.locator('[data-discover]').click()
+    page.wait_for_function("document.querySelector('#import-discovery-feedback').textContent.includes('pode continuar no servidor')")
+    assert page.evaluate('raijinImportDiscovery.pending()')
+    page.get_by_role('button',name='Cancelar',exact=True).click()
+    page.wait_for_function("discoveryCalls.some(item=>item.method==='DELETE')")
+    assert page.locator('#import-discovery-feedback').inner_text()==''
+
+
+def test_file_replacement_releases_old_selection_and_removes_its_draft_token(discovery_page):
+    page=discovery_page;page.locator('[data-discover]').click()
+    page.wait_for_function('Boolean(importPipelinePayload().discovery_draft_id)')
+    page.locator('#import-pipeline-file').set_input_files({'name':'other.txt','mimeType':'text/plain',
+        'buffer':b's3://test-bucket/allowed/other\n'})
+    page.wait_for_function("discoveryCalls.some(item=>item.method==='DELETE')")
+    assert not page.evaluate('importPipelinePayload().discovery_draft_id')
+
+
+def test_partial_retry_reuses_draft_without_cancelling_earlier_successes(discovery_page):
+    page=discovery_page
+    page.evaluate('''() => {
+      const original=api;window.repaired=false;
+      api=async function(path,options={}){
+        if(path.includes('/import-discovery/')&&!options.method&&!repaired){
+          discoveryCalls.push({path,method:'GET'});
+          previewResult={objects:1287,bytes:12345,estimated_waves:3,missing:1,missing_examples:['allowed/missing'],storage_classes:[]};
+          return {state:'COMPLETED',total:4,completed:4,found:3,expires_at:new Date(Date.now()+1800000).toISOString(),
+            items:[{object_key:'allowed/missing',state:'NOT_FOUND'}],next_after:null};
+        }
+        if(path.endsWith('/retry'))repaired=true;
+        return original(path,options);
+      };
+    }''')
+    page.locator('[data-discover]').click()
+    page.locator('[data-again]').wait_for()
+    identity=page.evaluate('importPipelinePayload().discovery_draft_id')
+    page.locator('[data-again]').click()
+    page.wait_for_function('window.repaired&&document.querySelector("#import-pipeline-wave-preview").textContent.includes("1288")')
+    assert page.evaluate('importPipelinePayload().discovery_draft_id')==identity
+    assert not page.evaluate("discoveryCalls.some(item=>item.method==='DELETE')")
+    assert page.evaluate("discoveryCalls.filter(item=>item.path.endsWith('/retry')).length")==1
+
+
+def test_progress_spinner_is_really_animated(discovery_page):
+    page=discovery_page;page.evaluate("window.discoveryState='RUNNING'")
+    page.locator('[data-discover]').click()
+    spinner=page.locator('#import-discovery-feedback .wave-configuration-save-spinner')
+    spinner.wait_for()
+    first=spinner.evaluate('node=>getComputedStyle(node).transform')
+    page.wait_for_timeout(180)
+    second=spinner.evaluate('node=>getComputedStyle(node).transform')
+    assert first!=second
+    assert spinner.evaluate("node=>node.getAnimations().some(animation=>animation.playState==='running')")

@@ -38,6 +38,71 @@ está em fila. Outro import não pode reservar os mesmos objetos; um pipeline
 normal deixa essas reservas para seu proprietário. Não é necessário executar
 novo discovery apenas para cadastrar o próximo pipeline.
 
+## Discovery pontual no import de pipeline contínuo
+
+Em **Nova configuração → Pipeline contínuo por import de arquivo**, a prévia
+oferece **Descobrir N objetos no S3** quando há chaves ausentes. Carregar o
+arquivo e calcular a prévia não acessam a AWS. Somente a confirmação desse
+botão agenda consultas `HeadObject` às chaves ausentes, usando a conexão AWS
+da source. Não há `ListObjectsV2`, download de conteúdo, restore ou transferência
+nesse discovery; a autenticação STS normal da conexão continua necessária.
+
+O andamento e o resultado por chave aparecem no modal, em páginas de até100
+resultados. `403` significa acesso negado/existência não confirmada, nunca prova
+de ausência; `404` é apresentado como não encontrado. Falhas temporárias não
+viram metadados fictícios. Uma retentativa explícita consulta apenas as chaves
+com falha, mantendo as anteriores encontradas protegidas. `InvalidClientTokenId`
+continua acionando o bloqueio de autenticação existente; corrija e desbloqueie
+a conexão antes de retentar. Não há ciclo automático infinito de consultas.
+
+Os novos registros entram no inventário atual sem substituir o discovery,
+alterar sua geração/data de conclusão ou modificar waves e objetos já existentes.
+Os totais conhecidos são incrementados por diferença, sem nova varredura do
+inventário. Cada inclusão e sua reserva temporária são atômicas. Durante até30
+minutos desde a solicitação, os objetos encontrados ficam indisponíveis para
+outros seletores. A conclusão recalcula a prévia; ainda é necessário confirmar
+**Salvar nova configuração**, que troca essas reservas pela associação definitiva
+ao pipeline na mesma transação. Os demais objetos do inventário não são reservados
+por esse botão e continuam sujeitos às validações normais do import ao salvar.
+
+**Cancelar**, Escape, clique fora, troca de source/arquivo ou nova configuração
+limpam campos, arquivo e prévia e solicitam o cancelamento do discovery. Resultados
+atrasados são descartados. Os metadados já gravados permanecem no inventário;
+somente as reservas temporárias são liberadas. Se o navegador desaparecer ou
+o cancelamento não puder chegar à API, a expiração libera a seleção sem depender
+de um processo de limpeza. Após expirar, revalide o import. O acompanhamento
+no modal é local à visita; jobs/checkpoints continuam duráveis no banco, mas
+recarregar a página não recupera o arquivo local nem cria uma configuração.
+
+Os jobs usam o executor de discovery existente, em lotes de até5 chaves e com
+checkpoint por chave. Esse probe usa timeout de conexão5s/leitura20s e no máximo
+duas tentativas SDK, sem alterar os limites dos demais fluxos AWS. Respeita o
+limite de requisições de discovery da conexão. Parada/manutenção preservam o ponto de retomada; uma
+resposta de executor sem posse da reserva não pode gravar. Nenhuma conexão de
+banco ou lock da source é mantido durante `HeadObject`. Alterações de bucket,
+prefixos, região, roteamento ou geração invalidam o rascunho. A API aplica
+RBAC/CSRF e vínculo de proprietário, arquivo, source e prazo. O cancelamento,
+que não admite trabalho cloud, continua permitido durante manutenção.
+
+Implantação: exige atualização completa de aplicação/executor e migração
+expand-only23 (três tabelas novas, vazias; sem leitura/backfill do inventário).
+Não distribuir somente o JavaScript. Nenhuma mudança em VM nem teste AWS real
+é necessária para as suítes locais dessa funcionalidade.
+
+Validação local:436 casos distintos aprovados (53 backend/HTTP em SQLite e
+PostgreSQL,30 Chromium,296 regressão,25 prontidão da atualização e32 contratos
+de import/discovery/credenciais). Três variantes SQLite de locks não se aplicam;
+os mesmos contratos foram executados no PostgreSQL. Sem chamadas AWS/OCI reais.
+Evidências no workspace em `.worktrees/test-env/`:
+`targeted-import-discovery-backend-timeouts-final.xml`,
+`targeted-import-discovery-browser-closed.xml`,
+`targeted-import-discovery-regression.xml`,
+`targeted-import-discovery-readiness-final.xml` e
+`targeted-import-discovery-operational-imports-final.xml`.
+As rodadas anteriores não são somadas: a fixture de prontidão fixava o schema22
+e foi corrigida para usar a revisão suportada atual; HTTP/Chromium exigiram
+execução local fora do sandbox. Isso não constitui homologação em produção.
+
 ## Edição
 
 O botão **Editar** preenche o formulário com os parâmetros atuais. Somente

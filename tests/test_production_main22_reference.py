@@ -153,7 +153,10 @@ def test_private100_upgrade_requests_bounded_queue_republication_without_replayi
         for control in (first,second):
             row=connection.execute(select(rm.facts.panel_bootstrap).where(
                 rm.facts.panel_bootstrap.c.tenant_id==control['tenant_id'])).mappings().one()
-            assert (row['source_cursor'],row['sources_done'],row['wave_cursor'],row['waves_done'])==(123,True,0,False)
+            # Upgrade now also crosses105: its existing pipeline-history
+            # contract replays source and wave metadata in paid Root pages.
+            # This is not an inventory rewind or a side effect of main23.
+            assert (row['source_cursor'],row['sources_done'],row['wave_cursor'],row['waves_done'])==(0,False,0,False)
             assert (row['project_cursor'],row['projects_done'])==(0,False)
             jobs=list(connection.execute(select(rm.facts.panel_jobs).where(
                 rm.facts.panel_jobs.c.tenant_id==control['tenant_id'])).mappings())

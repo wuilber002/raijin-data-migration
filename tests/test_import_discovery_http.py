@@ -1,0 +1,101 @@
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+from sqlalchemy import func,select
+
+from app import main as m,import_discovery as discovery,maintenance
+from test_maintenance_http import client_for,http_runtime
+
+
+def test_http_roles_csrf_owner_and_maintenance_cancel(http_runtime,monkeypatch):
+    def forbidden(*_a,**_k):raise AssertionError('No cloud in an HTTP handler')
+    from app import real_worker
+    monkeypatch.setattr(real_worker,'aws_clients',forbidden)
+    with m.SessionLocal() as session:
+        source=m.Source(name='http-targeted',s3_bucket='test-bucket',s3_prefix='allowed/',
+            aws_region='us-east-1',destination_bucket='dest',status='DISCOVERED')
+        session.add(source);session.commit();source_id=source.id
+    identity=str(uuid4());path=f'/api/sources/{source_id}/waves/import-discovery/{identity}'
+    body=dict(content='s3://test-bucket/allowed/new',max_bytes=1024,restore_days=3,restore_tier='BULK')
+    assert TestClient(m.app).post(path,json=body).status_code==401
+    assert client_for('VIEWER').post(path,json=body).status_code==403
+    operator=client_for('OPERATOR')
+    assert operator.post(path,json=body,headers={'x-raijin-csrf-token':'wrong'}).status_code==403
+    result=operator.post(path,json=body)
+    assert result.status_code==202,result.text
+    assert result.json()['total']==1
+    assert operator.get(path).status_code==200
+    assert client_for('ADMIN').get(path).status_code==404
+    assert client_for('VIEWER').get(path).status_code==404
+    assert operator.get(path+'?after=-1').status_code==422
+    assert operator.post(path,json=body).status_code==202
+    maintenance.enter(http_runtime[0],actor='test',reason='targeted')
+    assert operator.post(path,json=body).status_code==423
+    assert operator.get(path).status_code==200
+    assert operator.delete(path,headers={'x-raijin-csrf-token':'wrong'}).status_code==403
+    assert operator.delete(path).status_code==200
+    assert operator.get(path).json()['state']=='CANCELLED'
+    with m.SessionLocal() as session:
+        assert session.scalar(select(func.count()).select_from(discovery.holds))==0
+        assert session.scalar(select(func.count()).select_from(m.Wave))==0
+
+
+def test_schema23_upgrade_is_empty_and_keeps_old_migration_receipts(http_runtime):
+    from app.production_migrations import migrate,PRODUCTION_SCHEMA_VERSION
+    from sqlalchemy import text,event
+    engine,_=http_runtime
+    assert migrate(engine,m.Base.metadata)==PRODUCTION_SCHEMA_VERSION
+    with engine.begin() as connection:
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=23'))
+        discovery.metadata.drop_all(connection)
+        receipts=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
+    statements=[]
+    def capture(_c,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
+    event.listen(engine,'before_cursor_execute',capture)
+    try:
+        assert migrate(engine,m.Base.metadata)==PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine,m.Base.metadata)==PRODUCTION_SCHEMA_VERSION
+    finally:event.remove(engine,'before_cursor_execute',capture)
+    with engine.connect() as connection:
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<23 ORDER BY version')))==receipts
+        assert connection.execute(select(discovery.drafts)).first() is None
+        assert connection.execute(select(discovery.items)).first() is None
+        assert connection.execute(select(discovery.holds)).first() is None
+    assert not any('from '+table in sql or 'join '+table in sql for sql in statements for table in ('objects','tasks','sources'))
+
+
+def test_http_discover_preview_save_is_owner_bound_and_consumes_holds(http_runtime,monkeypatch):
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from app import real_worker as worker
+    monkeypatch.setattr(worker,'aws_clients',lambda *_a,**_kw:(SimpleNamespace(head_object=lambda **_k:
+        dict(ContentLength=100,StorageClass='DEEP_ARCHIVE',LastModified=m.utcnow(),ETag='"test"')),None,None))
+    monkeypatch.setattr(m,'release_dynamic_restore_horizon',lambda *_:0)
+    with m.SessionLocal() as session:
+        source=m.Source(name='http-save',s3_bucket='test-bucket',aws_region='us-east-1',destination_bucket='dest',status='DISCOVERED')
+        session.add(source);session.commit();source_id=source.id
+    identity=str(uuid4());path=f'/api/sources/{source_id}/waves/import-discovery/{identity}'
+    body=dict(content='s3://test-bucket/key',max_bytes=1024**4,restore_days=3,restore_tier='BULK')
+    operator=client_for('OPERATOR')
+    assert operator.post(path,json=body).status_code==202
+    with m.SessionLocal() as session:
+        row=discovery.get(session,source_id,identity)
+        job=session.get(m.DiscoveryJob,row['job_id'])
+        job.state='RUNNING';job.worker_id=worker.WORKER_ID;job.lease_expires_at=m.utcnow()+timedelta(minutes=5)
+        session.commit();discovery.execute(session,session.get(m.Source,source_id),m.runtime_settings(session),job)
+        assert session.scalar(select(func.count()).select_from(m.Wave))==0
+        assert session.scalar(select(func.count()).select_from(m.Task))==0
+    own={**body,'discovery_draft_id':identity}
+    preview=f'/api/sources/{source_id}/waves/prioritized-import/preview'
+    save=f'/api/sources/{source_id}/waves/import-pipeline'
+    assert operator.post(preview,json=body).json()['unavailable']==1
+    assert client_for('ADMIN').post(preview,json=own).status_code==404
+    assert client_for('ADMIN').post(save,json=own).status_code==404
+    assert operator.post(preview,json=own).json()['objects']==1
+    saved=operator.post(save,json=own)
+    assert saved.status_code==201,saved.text
+    assert operator.get(path).json()['state']=='CONSUMED'
+    assert operator.delete(path).status_code==409
+    with m.SessionLocal() as session:
+        assert session.scalar(select(func.count()).select_from(discovery.holds))==0
+        assert session.scalar(select(func.count()).select_from(m.ImportPipelineItem))==1

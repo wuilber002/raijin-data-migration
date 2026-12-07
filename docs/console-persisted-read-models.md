@@ -338,6 +338,61 @@ os seeks com20mil entradas invisíveis/20mil retries futuros. Não é regressão
 integral, ensaio representativo de milhões ou aceite F4/F5. Nenhum teste vivo
 permanece neste fechamento; quatro avisos FastAPI preexistentes.
 
+### Convergência com main23 — schema108, fluxo local fechado
+
+A integração main → feature incorpora `b0afce9` (discovery pontual por chaves
+S3) e `d125027` (controles da atualização). Não promove a refatoração para
+main, não altera a VM e não permite chamadas cloud nos testes.
+
+Há dois recibos23 conhecidos e diferentes: o publicado na main instala os
+rascunhos/checkpoints/reservas do import pontual; o privado da feature instala
+a fundação do inventário persistido. Nenhum pode ser renomeado ou receber o
+checksum do outro. O preflight reconhece somente essas linhagens conhecidas;
+main23 requer seu recibo22 canônico, não uma mistura com o antigo feature22.
+Os recibos anteriores permanecem imutáveis. Para main23, a fundação persistida
+faltante é instalada antes do passo24; para a feature107, o passo108 instala
+as três tabelas vazias do import. Ambas convergem no108, sem ativar captura,
+bootstrap, leitores ou exportações.
+
+O preflight do import é somente de catálogo: família completa, colunas/tipos,
+nullabilidade, ordem da PK, índices completos não únicos e constraint de
+idempotência. Família parcial, índice ausente/parcial/indevidamente único ou
+histórico incompatível são recusados antes das alterações. Um recibo main23
+ou108 exige a família completa, mesmo se todas as suas tabelas desaparecerem;
+não há reparo silencioso. O passo108 usa lock500ms/statement3s no PostgreSQL.
+Rascunhos em andamento, itens, reservas, waves e objetos não são enumerados nem
+reescritos pela convergência. Os fixtures `main23-{sqlite,postgresql}.sql`
+foram congelados a partir da DDL real de `b0afce9`, com hashes verificados,
+complementando os fixtures main21/main22, não o ORM atual fingindo ser main23.
+
+As inclusões pontuais são mudanças ordinárias de `objects`, capturadas pela
+outbox e aplicadas pelo mesmo Root. Não criam outro consolidador nem significam
+um novo discovery COMPLETO do bucket: o denominador congelado do último
+completo permanece; o inventário vivo separado recebe os objetos novos.
+Cancelar libera o rascunho/reservas, não apaga os metadados ou sua captura.
+Não há configuração, restore ou transferência implícitos.
+
+Validação:590 casos distintos aprovados,0 skips, sem somar rodadas sobrepostas:
+218 de migrações/import/HTTP/prontidão/launcher,107 da regressão de captura,
+sessões, exportador e configurações de waves,265 Chromium/contratos frontend.
+Artefatos em `.worktrees/test-env/`: `prm-main23-integration-backend.xml`,
+`prm-main23-integration-backend-remaining.xml`,
+`prm-main23-neighbor-regression.xml`, `prm-main23-integration-browser.xml`,
+`prm-main23-receipted-loss.xml` e `prm-main23-root-capture.xml`.
+O primeiro backend foi interrompido após duas falhas conhecidas; seus62 casos
+nomeados aprovados foram reutilizados e os156 falhos/pendentes executados na
+retomada, todos aprovados. Um testcase sem nome da interrupção não é aprovação.
+As duas expectativas antigas ignoravam o replay de metadados de source já
+previsto na migração105; foram corrigidas mantendo preservação de flags,
+recibos/domínio e proibição de varredura do inventário. Os dois casos privados
+de107→108 foram fortalecidos/reaprovados para recusar a perda integral da
+família já receitada, sem alterar recibos nem recriar tabelas; são sobreposição,
+não dois casos adicionais. Os quatro casos de captura também estão na regressão
+de107 casos, agora verificando reservas presentes e removidas no cancelamento.
+Os16 testes iniciais em `prm-main23-convergence.xml` são subconjunto, não soma.
+Nenhum teste vivo neste fechamento. Não é regressão integral, prova em milhões,
+diagnóstico do consumo de memória da VM, aceite F4/F5 ou liberação de produção.
+
 ### Sessões administrativas — schema107 e leitor independente
 
 O Root já responsável pelas janelas de autenticação mantém quatro categorias
