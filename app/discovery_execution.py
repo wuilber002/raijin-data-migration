@@ -51,6 +51,10 @@ def run_once(role: str = ROLE) -> None:
         if not discovery_job:
             return
         source = session.get(Source, discovery_job.source_id)
+        if discovery_job.mode == 'IMPORT_MISSING_KEYS':
+            from app.import_discovery import run
+            run(session,source,settings,discovery_job)
+            return
         is_tiering_enrichment = discovery_job.mode == "INTELLIGENT_TIERING_ARCHIVE_PROBE"
         if (not source or source.archived_at is not None or
                 (not is_tiering_enrichment and source.status != "DISCOVERY_QUEUED")):

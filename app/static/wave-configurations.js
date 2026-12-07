@@ -33,6 +33,7 @@
   }
   function resetDraft() {
     ++draftEpoch;draftChannels.clear();
+    document.dispatchEvent(new Event('raijin:wave-draft-reset'));
     for(const controller of draftControllers)controller.abort();
     draftControllers.clear();
     for(const form of document.querySelectorAll('#wave-creation-card form,#wave-configuration-edit-form'))form.reset();
@@ -314,6 +315,7 @@
     }
     if(preview&&epoch!==draftEpoch)throw new DOMException('Discarded wave draft','AbortError');
     if(create&&sameSource()&&match[1]===context) {
+      if(match[2]==='import-pipeline')window.raijinImportDiscovery?.saved();
       resetDraft();
       void loadWaveConfigurations();
       if(result.status==='QUEUED')say(`Pipeline #${result.pipeline_run_id} cadastrado na fila da source.`);

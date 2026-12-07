@@ -8,6 +8,7 @@ from sqlalchemy import event, text
 
 from app import main, maintenance
 from app.update_readiness import COMPONENTS, heartbeat_ready
+from app.production_migrations import PRODUCTION_SCHEMA_VERSION
 from test_maintenance_http import http_runtime, client_for
 from test_maintenance_postgres import postgres
 
@@ -25,10 +26,10 @@ def ready(http_runtime,monkeypatch):
     for role in COMPONENTS:maintenance.admit(engine,role,worker=True)
     with engine.begin() as connection:
         connection.execute(text('CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY)'))
-        connection.execute(text('INSERT INTO raijin_schema_revisions VALUES (22)'))
+        connection.execute(text('INSERT INTO raijin_schema_revisions VALUES (:version)'),{'version':PRODUCTION_SCHEMA_VERSION})
     state={'request_id':REQUEST,'maintenance_id':entry['execution_id'],'state':'SUCCEEDED',
            'progress':100,'current_revision':REVISION,'available_revision':REVISION,
-           'previous_revision':'c'*40,'message':'PRIVATE ADMIN DETAIL','database_schema_revision':22}
+           'previous_revision':'c'*40,'message':'PRIVATE ADMIN DETAIL','database_schema_revision':PRODUCTION_SCHEMA_VERSION}
     (root/'result.json').write_text(json.dumps(state))
     for role in COMPONENTS:
         (root/(role+'.json')).write_text(json.dumps({'component':role,'state':'READY','revision':REVISION,'updated_at':main.utcnow().isoformat()}))
@@ -88,10 +89,10 @@ def test_each_missing_worker_proof_holds_the_platform(ready,failure):
 
 def test_schema_database_or_maintenance_mismatch_is_not_ready(ready):
     engine,root,state=ready
-    with engine.begin() as connection:connection.execute(text('UPDATE raijin_schema_revisions SET version=21'))
+    with engine.begin() as connection:connection.execute(text('UPDATE raijin_schema_revisions SET version=:version'),{'version':PRODUCTION_SCHEMA_VERSION-1})
     assert 'database_schema' in probe().json()['blockers']
     with engine.begin() as connection:
-        connection.execute(text('UPDATE raijin_schema_revisions SET version=22'))
+        connection.execute(text('UPDATE raijin_schema_revisions SET version=:version'),{'version':PRODUCTION_SCHEMA_VERSION})
         connection.execute(text("UPDATE maintenance_control SET execution_id='wrong'"))
     assert 'maintenance_identity' in probe().json()['blockers']
     with engine.begin() as connection:connection.execute(text('DROP TABLE raijin_schema_revisions'))
@@ -142,7 +143,7 @@ def test_real_postgres_readiness_works_in_a_read_only_transaction(postgres,tmp_p
     for role in COMPONENTS:maintenance.admit(postgres,role,worker=True)
     with postgres.begin() as connection:
         connection.execute(text('CREATE TABLE raijin_schema_revisions (version INTEGER PRIMARY KEY)'))
-        connection.execute(text('INSERT INTO raijin_schema_revisions VALUES (22)'))
+        connection.execute(text('INSERT INTO raijin_schema_revisions VALUES (:version)'),{'version':PRODUCTION_SCHEMA_VERSION})
     (tmp_path/'result.json').write_text(json.dumps({'request_id':REQUEST,'maintenance_id':entry['execution_id'],
         'state':'SUCCEEDED','current_revision':REVISION,'available_revision':REVISION,'progress':100}))
     for role in COMPONENTS:

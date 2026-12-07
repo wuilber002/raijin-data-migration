@@ -933,7 +933,7 @@ def aws_operation_config(source: Source, settings) -> dict[str, str]:
     }
 
 
-def aws_clients(settings, region: str, source: Source, *, _auth_probe=False):
+def aws_clients(settings, region: str, source: Source, *, _auth_probe=False, _request_config=None):
     if not _auth_probe:
         from sqlalchemy.orm import object_session
         owner_session = object_session(source)
@@ -951,7 +951,8 @@ def aws_clients(settings, region: str, source: Source, *, _auth_probe=False):
     s3_endpoint = endpoints["s3_endpoint_url"]
     s3control_endpoint = endpoints["s3control_endpoint_url"]
     verify = endpoints["tls_ca_bundle_path"] or True
-    config = AWS_CLIENT_CONFIG.merge(Config(s3={"addressing_style": addressing_style}))
+    base_config=AWS_CLIENT_CONFIG if _request_config is None else AWS_CLIENT_CONFIG.merge(_request_config)
+    config = base_config.merge(Config(s3={"addressing_style": addressing_style}))
     bootstrap = audited_session(
         aws_access_key_id=values["access_key_id"],
         aws_secret_access_key=values["secret_access_key"],
@@ -1179,7 +1180,7 @@ class DiscoveryMaintenancePause(GracefulWorkerShutdown):
 def release_discovery_for_maintenance(session, job):
     session.rollback()
     source = session.get(Source, job.source_id)
-    if source and source.discovery_started_at:
+    if source and source.discovery_started_at and job.mode != 'IMPORT_MISSING_KEYS':
         started = source.discovery_started_at
         if started.tzinfo is None:
             started = started.replace(tzinfo=timezone.utc)
@@ -5131,6 +5132,10 @@ def run_once(role: str = WORKER_ROLE) -> None:
         discovery_job = claim_discovery_job(session, settings.task_lease_seconds) if role in RAIKOU_DISCOVERY_ROLES else None
         if discovery_job:
             source = session.get(Source, discovery_job.source_id)
+            if discovery_job.mode == 'IMPORT_MISSING_KEYS':
+                from app.import_discovery import run
+                run(session,source,settings,discovery_job)
+                return
             is_tiering_enrichment = discovery_job.mode == "INTELLIGENT_TIERING_ARCHIVE_PROBE"
             if source and aws_auth_blocker.is_blocked(session, source):
                 try:
