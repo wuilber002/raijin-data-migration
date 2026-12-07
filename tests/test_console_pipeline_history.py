@@ -352,13 +352,14 @@ def test_schema105_upgrade_is_metadata_only_idempotent_and_does_not_activate_rea
         empty=main.Source(name='empty-upgrade-history',s3_bucket='dummy-empty',aws_region='us-east-1',destination_bucket='dummy-empty')
         session.add(empty);session.commit();empty_source=empty.id
     seed(factory,source);settle(engine)
-    assert migrate(engine,main.Base.metadata)==105
+    from app.production_migrations import PRODUCTION_SCHEMA_VERSION
+    assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     settle(engine)
     with engine.begin() as connection:
         history.metadata.drop_all(connection)
         index=next(index for index in main.DynamicPipelineRun.__table__.indexes if index.name=='ix_dynamic_pipeline_source_history')
         index.drop(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=105'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=105'))
         connection.execute(delete(rm.snapshots).where(rm.snapshots.c.scope_type=='ui/'+history.FAMILY))
         owner=rm.state(connection)['tenant_id']
         connection.execute(update(rm.facts.checkpoint).where(rm.facts.checkpoint.c.tenant_id==owner,
@@ -370,7 +371,7 @@ def test_schema105_upgrade_is_metadata_only_idempotent_and_does_not_activate_rea
     def observe(_c,_cursor,sql,*_args):statements.append(' '.join(sql.lower().split()))
     event.listen(engine,'before_cursor_execute',observe)
     try:
-        assert migrate(engine,main.Base.metadata)==105
+        assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
         with engine.connect() as connection:
             row=connection.execute(select(rm.facts.checkpoint.c.cursor_id,rm.facts.checkpoint.c.done).where(
                 rm.facts.checkpoint.c.tenant_id==owner,rm.facts.checkpoint.c.entity_type=='dynamic_pipeline_runs')).one()
@@ -380,7 +381,7 @@ def test_schema105_upgrade_is_metadata_only_idempotent_and_does_not_activate_rea
         with engine.begin() as connection:
             connection.execute(update(rm.facts.checkpoint).where(rm.facts.checkpoint.c.tenant_id==owner,
                 rm.facts.checkpoint.c.entity_type=='dynamic_pipeline_runs').values(cursor_id=12,done=False))
-        assert migrate(engine,main.Base.metadata)==105
+        assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(engine,'before_cursor_execute',observe)
     with engine.connect() as connection:
         assert list(connection.execute(select(rm.control)))==controls

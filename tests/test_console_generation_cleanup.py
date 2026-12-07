@@ -99,7 +99,7 @@ def test_allowlist_covers_derived_namespace_tables_but_never_domain_or_evidence(
         rm.facts.metadata, rm.scopes.metadata, rm.queue_index.metadata, rm.membership.metadata,
         rm.event_recovery.metadata, rm.cost_units.metadata, rm.cost_publications.metadata,
         rm.cost_parent_builds.metadata, rm.cost_frames.metadata, rm.cost_wave_frames.metadata,
-        rm.cost_parents.metadata, rm.report_vectors.metadata,rm.pipeline_history.metadata,
+        rm.cost_parents.metadata, rm.report_vectors.metadata,rm.pipeline_history.metadata,rm.observability_navigation.metadata,
         rm.batch_recovery.metadata, rm.batch_reasons.metadata, rm.batch_validation.metadata,
         rm.report_page_tokens.metadata, rm.report_records.metadata, rm.report_history_pages.metadata,
         rm.batch_diagnostics.metadata, rm.archive_index.metadata, rm.failure_groups.metadata,
@@ -748,6 +748,7 @@ def test_cleanup_paginates_validation_proofs_then_retains_small_outcome(db):
         cleanup.migrate_v40_checkpoints(connection)
         cleanup.migrate_v41_checkpoints(connection)
         cleanup.migrate_v42_checkpoints(connection)
+        cleanup.migrate_v43_checkpoints(connection)
     assert clean_unit(db, 2) == 2
     with db.connect() as connection:
         assert list(connection.scalars(select(validation.checks.c.scope_id).order_by(validation.checks.c.scope_id))) == [3, 4, 5, 6, 7]

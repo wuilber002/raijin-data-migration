@@ -138,6 +138,22 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    runbook. As seis categorias históricas ainda consultam histórico/inventário
    no GET: seleção derivada e textos extensos continuam pendentes. Não houve
    redução do escopo nem ativação de leitor por essa alteração de interface.
+   Seleção backend privada de observabilidade integrada ao Root no schema106:
+   seis categorias esparsas, compensação da última tarefa/exclusões/relógios,
+   visibilidade antes do LIMIT e reclassificação limitada por source. Reparo
+   por IDs/tombstones com backoff, sem bloquear leitores existentes; reserva de
+   turno distinta dos custos e crédito por entidade. Paginação keyset privada,
+   com datas nulas separadas e cursor por categoria/namespace/geração. Migração
+   vazia, preflight estrito e GC V43→V44, sem flag ou VM. Faltam DTO/GET público,
+   comparação independente, controles de páginas e chunks de texto; o GET das
+   seis categorias ainda é legado. Replay compacto pode percorrer milhões de
+   entradas e ainda exige medição F4. Não é aceite integral nem corte de escopo.
+   Suíte central:79 casos distintos aprovados (30 novos e49 Root/base),0 skips;
+   complemento de upgrade/GC:17 aprovados,0 skips. XMLs
+   `prm-observability-navigation-*` e discriminação no runbook, sem somar
+   complementos sobrepostos. PG READ ONLY/EXPLAIN com20mil entradas invisíveis
+   e20mil retries futuros confirma seeks; não é carga integral. Regressão
+   ampliada Root/painéis/GC/gerações ainda em execução, não contabilizada.
 4. **Escala/falhas/retomada — PENDENTE.** Medir carga representativa e interferência;
    exercitar falhas nas fronteiras, reinício, manutenção, quotas e downloads.
    Testes pequenos verdes não substituem esses critérios.

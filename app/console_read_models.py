@@ -58,6 +58,7 @@ from app import console_cost_parent_driver as cost_parent_driver
 from app import console_report_statistics as report_statistics
 from app import console_pipeline_statistics as pipeline_statistics
 from app import console_pipeline_history as pipeline_history
+from app import console_observability_navigation as observability_navigation
 from app import console_report_vectors as report_vectors
 from app import console_export_jobs as export_jobs
 from app import console_export_inputs as export_inputs
@@ -237,7 +238,8 @@ def register_tables(target):
         table.to_metadata(target)
     for owner in (cost_parent_builds.metadata, cost_frames.metadata, cost_wave_frames.metadata,
             cost_parents.metadata, cost_parents.comparison_metadata, report_vectors.metadata, export_jobs.metadata,
-            export_inputs.metadata, export_resources.metadata, export_lifecycle.metadata,pipeline_history.metadata):
+            export_inputs.metadata, export_resources.metadata, export_lifecycle.metadata,pipeline_history.metadata,
+            observability_navigation.metadata):
         for table in owner.sorted_tables:
             table.to_metadata(target)
 
@@ -282,6 +284,7 @@ def install(connection, *, entities=None):
     inventory.metadata.create_all(connection)
     facts.metadata.create_all(connection)
     pipeline_history.metadata.create_all(connection)
+    observability_navigation.install(connection)
     scopes.metadata.create_all(connection)
     queue_index.metadata.create_all(connection)
     membership.metadata.create_all(connection)
@@ -1169,6 +1172,7 @@ def _flush(connection, current, batch):
         connection.execute(delete(ledger).where(ledger.c.tenant_id == tenant,
             entity_predicate(ledger, empty)))
     report_records.sync(connection, tenant, batch['ledger'])
+    observability_navigation.observe(connection, current, batch['ledger'])
     from app import console_completion_geometry
     console_completion_geometry.sync(connection, current, batch['ledger'])
     from app import console_completion_queue_links
@@ -1860,9 +1864,9 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             if seeded:
                 version = int(current["version"]) + 1
         if remaining > 0 and next_state == "SHADOW" and time.monotonic() - started < budget_seconds:
-            panel_processed = (panels.tick(connection, current, int(current['version'])+1, preferred_family='wave-cost')
+            panel_processed = (panels.tick(connection, current, int(current['version'])+1, preferred_family='wave-cost', max_units=remaining)
                 if int(current['version']) % 4 == 3 and cost_publications.panel_due(connection, current, now())
-                else panels.tick(connection, current, int(current["version"]) + 1))
+                else panels.tick(connection, current, int(current["version"]) + 1, max_units=remaining))
             inventory_processed += panel_processed
             if panel_processed:
                 version = int(current["version"]) + 1
@@ -2057,6 +2061,7 @@ def status_report(connection):
             "panel_families": sorted(panels.FAMILIES),
             "membership_bootstrap": dict(membership_checkpoint) if membership_checkpoint else None,
             "event_recovery": event_recovery.diagnostics(connection, tenant),
+            'observability_navigation': observability_navigation.diagnostics(connection,current),
             'batch_recovery': batch_driver.diagnostics(connection, current),
             'batch_diagnostics': batch_diagnostics.diagnostics(connection, current),
             'recovery_archives': archive_index.diagnostics(connection, current),

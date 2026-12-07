@@ -372,7 +372,7 @@ def building(connection, tenant):
         models.event_recovery.metadata, models.cost_units.metadata, models.cost_publications.metadata,
         models.cost_parent_builds.metadata, models.cost_frames.metadata, models.cost_wave_frames.metadata,
         models.cost_parents.metadata, models.cost_parents.comparison_metadata, models.report_vectors.metadata,
-        models.pipeline_history.metadata)))
+        models.pipeline_history.metadata, models.observability_navigation.metadata)))
     token = _active.set(view)
     def guard(_connection, _cursor, statement, *_args):
         normalized = " ".join(statement.lower().split())
@@ -583,18 +583,21 @@ def seed(connection, control, version, limit):
 
 
 def pending(connection, tenant):
+    from app import console_read_models as models
     from app.console_read_models import now, membership
-    return not membership.ready(connection, tenant) or seed_pending(connection, tenant) or connection.execute(select(facts.panel_jobs.c.family).where(
+    return not membership.ready(connection, tenant) or seed_pending(connection, tenant) or models.observability_navigation.work_pending(connection, models.state(connection)) or connection.execute(select(facts.panel_jobs.c.family).where(
         facts.panel_jobs.c.tenant_id == tenant,
         (facts.panel_jobs.c.attempts == 0) | (facts.panel_jobs.c.due_at <= now())).limit(1)).first() is not None
 
 
-def tick(connection, control, version, *, preferred_family=None):
+def tick(connection, control, version, *, preferred_family=None, max_units=1):
     from app import console_read_models as models
     if not facts.ready(connection, control["tenant_id"]) or not models.membership.ready(connection, control["tenant_id"]):
         return 0
     if preferred_family is not None and preferred_family != 'wave-cost':
         raise ValueError('Unsupported preferred panel family')
+    if type(max_units) is not int or not 1<=max_units<=1000:
+        raise ValueError('Invalid panel entity budget')
     row = models.cost_publications.select_job(connection, control, models.now()) if preferred_family else None
     if row is None:
         row = connection.execute(select(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id == control["tenant_id"],
@@ -602,6 +605,10 @@ def tick(connection, control, version, *, preferred_family=None):
                 facts.panel_jobs.c.scope_id).limit(1)).mappings().first()
         if row is not None and row['family'] == 'wave-cost':
             row = models.cost_publications.select_job(connection, control, models.now())
+    # The evidence index uses this same Root lane/budget, not another worker.
+    # A reserved cost turn retains priority; ordinary DTOs cannot starve replay.
+    if preferred_family is None and (row is None or version%4==2) and models.observability_navigation.work_pending(connection,control):
+        return models.observability_navigation.advance(connection,control,max_units)
     if row is None:
         return 0
     family, identity = row["family"], row["scope_id"]

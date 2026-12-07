@@ -93,6 +93,7 @@ def sync_heads(connection, current, changes, previous):
         if not task or task.get("task_version") != VERSION or wave.get("s") is None:
             continue
         after[identity] = {"s": wave["s"], "w": identity, "task_id": task_id, "t": task["t"],
+            "attempts": task.get('attempts', 0),
             "kind": task.get("kind"), "failure_count": task["failure_count"], "has_error": task["has_error"],
             "created_at": task.get("task_created_at"), "wave_active": wave.get("t") not in {"COMPLETED", "SUPERSEDED"},
             "counts": dict(counts[identity])}

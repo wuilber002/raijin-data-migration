@@ -253,6 +253,69 @@ retomada e compartilhar o orçamento do Root, sem bloquear leitores existentes;
 o bootstrap deve aproveitar os packets compactos, não reabrir a origem pelo GET.
 Não houve promoção para main nem ação na VM.
 
+### Seleção privada de evidências de observabilidade — schema106
+
+`console_observability_navigation` mantém um índice esparso das seis categorias
+históricas: última tarefa com falha, retomadas, falhas repetidas, checkpoints
+multipart, objetos sem progresso e falhas nas últimas24h. Não copia mensagens,
+erros, chaves de objeto nem JSONs extensos. Os predicados distintos do legado
+são preservados (inclusive retry de wave concluída, multipart vazio não nulo e
+eventos recuperados/sem source). Troca/exclusão da última tarefa e os relógios
+de evento substituem ou retiram suas participações, não incrementam contagens.
+
+O mesmo Root observa os packets aplicados e possui os journals de replay,
+visibilidade e reparo. Bootstrap percorre o ledger compacto por chave, com
+checkpoint transacional e até o orçamento restante de entidades. Não enumera
+originais, abre serviço adicional nem usa páginas de100 como uma única unidade
+de crédito. Recebe turno reservado distinto do turno financeiro; demais
+publicações continuam progredindo. Esse replay pode exigir uma passagem pelo
+ledger de milhões de objetos: o custo de escala ainda precisa ser medido em F4,
+não é eliminado nem transferido ao GET.
+
+Arquivar/desarquivar source reclassifica somente o índice esparso em páginas,
+por source/categoria/ID. A visibilidade faz parte do índice de leitura ANTES
+do LIMIT; não há filtro tardio que percorra histórico arquivado. Eventos
+mantêm a regra anterior de incluir sources arquivadas. A seleção privada recusa
+cobertura parcial/reclassificação pendente, sem bloquear leitores antigos.
+Falha privada guarda os IDs exatos (incluindo tombstones de exclusão), com
+backoff durável e erro categorizado. Um replay de IDs existentes não substituiria
+essa recuperação, pois perderia exclusões e mudanças atrás do cursor.
+
+`select_page` é adaptador PRIVADO: keyset por data/ID, fluxo separado para datas
+nulas, cursor vinculado à categoria/namespace/geração, no máximo500 entradas,
+sem COUNT/OFFSET lógico, join de histórico, texto ou inscrição de trabalho.
+Exige cobertura ALL, baseline, fatos, pertencimento e índice completos. Ainda
+falta conectar o DTO público, comparação independente/promoção e controles de
+paginação/texto no consumidor. `/api/observability/details` permanece legado
+nesta revisão; não afirmar migração concluída ou liberar flag por esses testes.
+Textos deverão reutilizar os chunks operacionais atuais limitados já existentes,
+com sua referência temporal; CSV imutável permanece no exportador nativo.
+
+Migração106 cria apenas as duas tabelas derivadas vazias e traduz checkpoints
+conhecidos de GC V43→V44, preservando DONE/desconhecidos e recibos anteriores.
+Não ativa readers, capture, replay, storage ou VM. Preflight valida colunas,
+tipos, PKs e índices; uma família parcial/incompatível ou ausente com recibo106
+é recusada antes de reparos silenciosos. Manifesto e revisão estão alinhados.
+Diagnóstico administrativo mostra amostra limitada dos jobs e prontidão.
+
+Validação local:79 casos distintos aprovados/0 skips na suíte central (30 do
+índice e49 da base/integração Root), em
+`prm-observability-navigation-complete-final.xml`. Complementos de preflight,
+planos, cursores, cohort ALL, guarda de cobertura incompleta, heads v105 sem
+`attempts` e turno reservado estão em
+`prm-observability-navigation-{schema-final,page-guards-final,legacy-guards-final,scheduling-final}.xml`;
+são subconjuntos, não somar. Os testes PostgreSQL READ ONLY usam20mil entradas
+invisíveis e20mil jobs com retry futuro, sem forçar o planner: índices de página
+e due comprovados, retorno limitado e sem filtro tardio crescente. Não é carga
+representativa nem limite físico/aceite F4/F5.
+
+O complemento de upgrade/checksums/GC aprovou17 casos/0 skips, em
+`prm-observability-navigation-upgrade.xml`; cobre outras famílias de testes,
+não as repetições acima. A regressão ampliada Root/painéis/GC/reconstrução ainda
+está em execução neste checkpoint e não é contabilizada como concluída.
+Quatro avisos FastAPI preexistentes. XMLs em `.worktrees/test-env/`; apenas a
+branch de desenvolvimento é publicada, sem main/VM/cloud nem segundo plano.
+
 ### Insumos numéricos de histórico de pipelines — privados, schema104
 
 `console_pipeline_statistics` acrescenta insumos ao MESMO Root, não um serviço

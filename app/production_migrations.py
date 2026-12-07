@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 105
+PRODUCTION_SCHEMA_VERSION = 106
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -116,6 +116,7 @@ MIGRATION_DESCRIPTIONS = {
     103: "Install inactive native detailed CSV attempt journals and mandatory deployment receipt without enrollment, resource changes or reader promotion",
     104: "Request bounded wave metadata replay for compensable pipeline counts and paid per-wave history inputs without reader activation",
     105: "Install run-owned pipeline time edges, bounded dirty guards and namespace retirement without reader activation",
+    106: "Install Root-owned sparse observability navigation and bounded visibility replay without reader activation",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -225,6 +226,11 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             console_export_pg_attempts.preflight(connection, mandatory=revision>=103)
         except ExportUnavailable:
             raise ProductionMigrationError('Native detailed export schema is absent or incompatible; no repair was attempted') from None
+        from app import console_observability_navigation
+        try:
+            console_observability_navigation.preflight(connection,mandatory=revision>=106)
+        except ValueError:
+            raise ProductionMigrationError('Evidence navigation schema is absent or incompatible; no repair was attempted') from None
         ensure_restore_monitor_column(connection, add=False)
         # Older migration steps import the current control-table model. Add
         # this one small nullable field before they select that model; no
@@ -1392,6 +1398,15 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (105, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[105], 'checksum': migration_checksum(105,MIGRATION_DESCRIPTIONS[105])})
             revision=105
+        if revision < 106:
+            from app import console_observability_navigation
+            from app.console_generation_cleanup import migrate_v43_checkpoints
+            console_observability_navigation.install(connection)
+            migrate_v43_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (106, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[106], 'checksum': migration_checksum(106,MIGRATION_DESCRIPTIONS[106])})
+            revision=106
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:
