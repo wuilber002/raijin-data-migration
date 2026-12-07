@@ -11,6 +11,11 @@ oci_runtime_config=/etc/raijin-data-migration/oci-runtime.json
 image="${RAIJIN_IMAGE:-localhost/raijin-data-migration:latest}"
 network=raijin-data-migration
 runtime_component="${RAIJIN_RUNTIME_COMPONENT:-full}"
+source "$install_root/scripts/runtime-resource-limits.sh"
+raijin_resource_limits web
+web_resource_arguments=("${raijin_resource_arguments[@]}")
+raijin_resource_limits export
+export_resource_arguments=("${raijin_resource_arguments[@]}")
 [[ "$runtime_component" == full || "$runtime_component" == web || "$runtime_component" == controller || "$runtime_component" == restore || "$runtime_component" == discovery || "$runtime_component" == audit || "$runtime_component" == transfer ]] || {
   echo "RAIJIN_RUNTIME_COMPONENT must be full, web, or controller" >&2
   exit 2
@@ -144,6 +149,7 @@ fi
     echo "Applying database migrations before API startup; legacy data repairs may take several minutes."
     previous_schema="$(podman exec raijin-postgres psql -U migration -d migration -Atc 'SELECT coalesce(max(version),0) FROM raijin_schema_revisions' 2>/dev/null || true)"
     podman run --rm --network "$network" \
+      "${web_resource_arguments[@]}" \
  \
       -e DATABASE_URL=postgresql+psycopg://migration@postgres:5432/migration \
       -e POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password \
@@ -156,6 +162,7 @@ fi
     # baseline must never silently authorize processing after migration.
     if [[ ! "$previous_schema" =~ ^[0-9]+$ ]] || (( previous_schema < 19 )); then
       podman run --rm --network "$network" \
+        "${web_resource_arguments[@]}" \
         -e DATABASE_URL=postgresql+psycopg://migration@postgres:5432/migration \
         -e POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password \
         -v "$secret_root/postgres_password:/run/secrets/postgres_password:ro,z" \
@@ -163,6 +170,7 @@ fi
     fi
     if [[ "$runtime_component" == full || "$runtime_component" == web ]]; then
       podman run -d --name raijin-app --replace --restart unless-stopped \
+      "${web_resource_arguments[@]}" \
       --network "$network" -p "$RAIJIN_WEB_BIND_PUBLISH" \
  \
       -e DATABASE_URL=postgresql+psycopg://migration@postgres:5432/migration \
@@ -185,6 +193,7 @@ fi
       -v "$oci_runtime_config:/run/oci-runtime/oci-runtime.json:ro,z" \
       "${web_tls_mounts[@]}" \
         "$image" "${web_server_command[@]}"
+      raijin_verify_resource_limits raijin-app web
       for attempt in $(seq 1 30); do
         web_probe >/dev/null && break
         [[ "$attempt" -lt 30 ]] || { echo "REAL API did not become healthy" >&2; exit 1; }
@@ -226,7 +235,16 @@ fi
       elif [[ "$worker_role" == raiju ]]; then
         worker_command=(python3 -m app.transfer_worker)
       fi
+      case "$worker_role" in
+        raikou-shin) resource_role=controller ;;
+        raikou-sei) resource_role=restore ;;
+        raikou-ko) resource_role=discovery ;;
+        raikou-kai) resource_role=audit ;;
+        raiju) resource_role=transfer ;;
+      esac
+      raijin_resource_limits "$resource_role"
       podman run -d --name "$container" --replace --restart unless-stopped \
+        "${raijin_resource_arguments[@]}" \
         --stop-timeout 120 \
         --network "$network" \
         -e "RAIJIN_WORKER_ID=${worker_role}-vm" -e "RAIJIN_WORKER_ROLE=$worker_role" \
@@ -238,12 +256,13 @@ fi
         -v "$oci_runtime_config:/run/oci-runtime/oci-runtime.json:ro,z" \
         "${worker_runtime[@]}" \
         "$image" "${worker_command[@]}"
+      raijin_verify_resource_limits "$container" "$resource_role"
     done
     if [[ "$runtime_component" == full && "$console_export_native_enabled" == 1 ]]; then
       # Optional, separate read-only-data exporter. No cloud credential/config
       # mount, host port or Root consolidator duty. Same immutable release image.
       podman run -d --name raijin-console-detailed-export --replace --restart unless-stopped \
-        --stop-timeout 120 --cpus 1 --memory 512m --pids-limit 128 \
+        --stop-timeout 120 --pids-limit 128 "${export_resource_arguments[@]}" \
         --network "$network" \
         -e DATABASE_URL=postgresql+psycopg://migration@postgres:5432/migration \
         -e POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password \
@@ -252,6 +271,7 @@ fi
         -v "$runtime_root:/run/platform-status:rw,z" \
         "${console_export_native[@]}" \
         "$image" python3 -m app.console_export_pg_supervisor
+      raijin_verify_resource_limits raijin-console-detailed-export export
       # Remove AFTER replacement: an old process cannot rewrite a fresh READY
       # file between its removal and the replacement. New process pulses in 5s.
       rm -f "$runtime_root/console-detailed-export.json"

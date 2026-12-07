@@ -344,8 +344,10 @@ console_read_models.register_tables(Base.metadata)
 from app import aws_auth_blocker
 from app import wave_configurations
 from app import import_discovery
+from app import discovery_statistics
 aws_auth_blocker.register_tables(Base.metadata)
 import_discovery.register_tables(Base.metadata)
+discovery_statistics.register_tables(Base.metadata)
 
 
 class ObjectState(StrEnum):
@@ -1626,7 +1628,8 @@ def discovery_row_changed(existing: ObjectRecord, row: dict) -> bool:
     return False
 
 
-def merge_discovery_rows(session: Session, source: Source, rows: list[dict], job: DiscoveryJob | None = None) -> tuple[int, int, int]:
+def merge_discovery_rows(session: Session, source: Source, rows: list[dict], job: DiscoveryJob | None = None,
+                         *, checkpoint_guard=None) -> tuple[int, int, int]:
     """Merge a rediscovery without mutating records already assigned to waves.
 
     New keys become eligible for subsequent waves. Changed historical keys are
@@ -1640,8 +1643,11 @@ def merge_discovery_rows(session: Session, source: Source, rows: list[dict], job
         select(ObjectRecord).where(ObjectRecord.source_id == source.id, ObjectRecord.is_current_revision.is_(True), ObjectRecord.object_key.in_(keys))
     )}
     fresh: list[dict] = []
+    statistics_deltas = []
     new = updated = changed = 0
     for row in rows:
+        if checkpoint_guard is not None:
+            checkpoint_guard()
         prior = existing.get(row["object_key"])
         if prior is None:
             # Route resolution is part of the inventory evidence. It happens
@@ -1680,13 +1686,17 @@ def merge_discovery_rows(session: Session, source: Source, rows: list[dict], job
                                     previous_etag=prior.etag, current_etag=row.get("etag"),
                                     previous_version_id=prior.version_id, current_version_id=row.get("version_id"),
                                     previous_last_modified=prior.last_modified, current_last_modified=row.get("last_modified")))
+        statistics_deltas.append((prior.storage_class, -1, -int(prior.size_bytes)))
         for field in ("size_bytes", "version_id", "etag", "storage_class", "archive_status", "last_modified", "source_checksum", "checksum_algorithm"):
             if field in row and row[field] is not None:
                 setattr(prior, field, row[field])
+        statistics_deltas.append((prior.storage_class, 1, int(prior.size_bytes)))
         updated += 1
         changed += 1
     if fresh:
         session.bulk_insert_mappings(ObjectRecord, fresh)
+        statistics_deltas.extend((item.get('storage_class'), 1, int(item['size_bytes'])) for item in fresh)
+    discovery_statistics.account_merge(session, source.id, job, statistics_deltas)
     if job:
         job.objects_new += new
         job.objects_updated += updated
@@ -13885,6 +13895,7 @@ def delete_source(source_id: int, session: Session = Depends(get_session)) -> di
         raise HTTPException(status_code=409, detail="This source has an executed wave and must be deactivated, not deleted")
     try:
         deleted = delete_unexecuted_source_data(session, source_id)
+        discovery_statistics.invalidate(session, source_id)
         session.delete(source)
         session.commit()
     except IntegrityError as error:
@@ -13922,6 +13933,8 @@ def archive_source_compatibility(source_id: int, session: Session = Depends(get_
 @app.post("/api/sources/{source_id}/inventory/import", status_code=201)
 def import_inventory(source_id: int, payload: InventoryImport, session: Session = Depends(get_session)) -> dict:
     source = active_source_or_409(session, source_id)
+    lock_inventory_writer(session, source)
+    discovery_statistics.invalidate(session, source_id)
     require_non_overlapping_source_scope(session, source)
     inserted = skipped_out_of_scope = 0
     for item in payload.items:
@@ -13967,6 +13980,8 @@ def upload_inventory_file(source_id: int, inventory_file: UploadFile = File(...)
     file be parsed in bounded batches directly on the VM.
     """
     source = active_source_or_409(session, source_id)
+    lock_inventory_writer(session, source)
+    discovery_statistics.invalidate(session, source_id)
     require_non_overlapping_source_scope(session, source)
     if not rediscovery and session.scalar(select(Wave.id).where(Wave.source_id == source_id)):
         raise HTTPException(status_code=409, detail="Inventory file import is immutable after waves are created")
@@ -14061,8 +14076,23 @@ def upload_inventory_file(source_id: int, inventory_file: UploadFile = File(...)
         inventory_file.file.close()
 
 
+def lock_inventory_writer(session: Session, source: Source) -> None:
+    """Serialize admission and exclude independent numeric writers during a scan.
+
+    Holds remain READY, so cancellation/failure (not a resource or maintenance
+    pause) is required before another inventory writer may change its baseline.
+    Transfer/restore state changes are deliberately not blocked.
+    """
+    session.execute(select(Source.id).where(Source.id == source.id).with_for_update()).scalar_one()
+    active = session.scalar(select(DiscoveryJob.id).where(DiscoveryJob.source_id == source.id,
+        DiscoveryJob.state.in_([TaskState.READY, TaskState.RUNNING])).limit(1))
+    if active is not None:
+        raise HTTPException(status_code=409, detail=f"Discovery job {active} owns this source inventory; wait or cancel it before changing inventory")
+
+
 def queue_discovery(source: Source, session: Session, *, mode: str = "REMOTE_LIST", manifest_uri: str | None = None,
                     rediscovery: bool = False, justification: str | None = None) -> DiscoveryJob:
+    lock_inventory_writer(session, source)
     require_non_overlapping_source_scope(session, source)
     if source.status == "DISCOVERING":
         raise HTTPException(status_code=409, detail="Discovery already running for this source")
@@ -14592,6 +14622,8 @@ def reprocess_modified_discovery_objects(source_id: int, session: Session = Depe
     the new source revision is scheduled to overwrite that destination key.
     """
     source = active_source_or_409(session, source_id)
+    lock_inventory_writer(session, source)
+    discovery_statistics.invalidate(session, source_id)
     changes = list(session.scalars(select(DiscoveryChange).where(
         DiscoveryChange.source_id == source.id, DiscoveryChange.change_type == "MODIFIED",
         DiscoveryChange.reprocessed_object_id.is_(None)

@@ -231,6 +231,57 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    evidências; solicitar decisão/janela específicas antes de atuar na VM ou
    promover esta refatoração para main. Automação executiva continua após F5.
 
+### Prioridade adicional autorizada em07/12 — segurança do re-discovery
+
+O operador autorizou implementar as seis proteções abaixo após o incidente de
+memória. O processo observado com29,6GiB era a API; simultaneidade com discovery
+não comprova que o worker foi a causa única. Essa entrega não reduz o escopo
+dos leitores nem autoriza produção/main. Manter commits isolados e validação
+local, sem chamadas AWS/OCI reais nem intervenção na VM.
+
+- Limites físicos de CPU/RAM por serviço, com reserva para PostgreSQL/OS/SSH:
+  código local conectado ao bootstrap/launcher, incluindo leitura dos limites
+  reais do PID após startup; prova em host com controladores efetivos pendente.
+  O Podman local recusou o contêiner isolado por falta do controlador CPU.
+  Perfil padrão calculado por capacidade (mínimo8GiB), sem fallback ilimitado.
+- Pausa por pressão/telemetria indisponível, histerese e retomada do checkpoint:
+  ensaios SQLite/PG aprovados, incluindo cancelamento concorrente.
+- Lotes menores e transações com prazo: uma página S3/1000 linhas CSV por
+  checkpoint, timeouts SDK locais, SQL5s/lock500ms/idle60s, orçamento cooperativo
+  de escrita15s (sem contar SDK), backoff cooperativo e
+  SIGTERM conectado ao hold; ensaios funcionais SQLite/PG aprovados.
+- Eliminar a agregação integral no encerramento, preservando totais exatos:
+  código local dos executores REMOTE_LIST/S3_INVENTORY_MANIFEST usa recibos
+  schema109 e deltas atômicos com os cursores. Baseline legado paginado de500
+  linhas físicas antes da listagem, retomável; cache antigo não é prova.
+  Escritores numéricos independentes excluídos enquanto jobREADY/RUNNING e
+  invalidam recibos após alterações. Tamanho histórico de wave preservado.
+  CSV manual síncrono ainda mantém agregado legado fora desses executores.
+- Atualização segura: pré-check local antes do backup/build e build limitado
+  conectados localmente; falhas/limites efetivos e primeiro rollout supervisionado
+  ainda precisam de validação. A manutenção existente continua obrigatória.
+- Console leve: seleção de colunas e páginas históricas já publicadas na feature;
+  demais leitores continuam no escopo. Não ativar flags por essa correção.
+
+Aceite adicional requer interrupção/retomada, pressão sintética, quotas efetivas
+e carga representativa. Uma listagem simulada de64mil chaves comprova o tamanho
+do lote, não performance com7milhões nem ausência de interferência na VM.
+As proteções adicionais NÃO estão fechadas/prontas para rollout neste registro.
+Detalhes e limites no [runbook de atualização segura](../../docs/maintenance-and-safe-update-runbook.md).
+
+Fechamento da implementação privada:233 casos distintos aprovados,0 skips,
+reutilizando os casos ainda válidos e substituindo somente os alterados nas
+rodadas `/tmp/raijin-resource-{closed-flow,statistics-pg,final-targets,
+final-checkpoints,final-neighbors}.xml`. Inclui20mil linhas físicas por banco
+com baseline retomável e teto de12MiB de alocações Python no trecho medido,
+EXPLAIN PostgreSQL com seek natural, pressão/timeout/cancelamento/flag de encerramento,
+rede lenta sem falso prazo de escrita, esquema109 vazio/recusa antes de DDL,
+linhagens main23/privada e vizinhos de importação/manutenção. Os resultados
+iniciais de preflight/asserção do harness foram substituídos pelos casos finais
+aprovados; não somar rodadas sobrepostas. A prova Podman real confirmou somente
+a recusa por controlador CPU indisponível (contêiner temporário removido).
+Não houve chamadas AWS/OCI, alteração na VM/main, ativação de flags nem aceite F4/F5.
+
 Cadência técnica: testes direcionados durante cada alteração, uma regressão
 ampliada ao fechar cada fluxo e regressão integral antes da promoção proposta.
 Reutilizar resultados válidos da mesma revisão; não somar rodadas sobrepostas

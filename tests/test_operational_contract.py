@@ -785,7 +785,7 @@ def test_source_model_has_a_durable_discovery_page_checkpoint():
     assert {"source_id", "prefix"} <= set(SourcePrefix.__table__.columns.keys())
     worker = Path("app/real_worker.py").read_text(encoding="utf-8")
     assert 'request["ContinuationToken"] = continuation_token' in worker
-    assert "DISCOVERY_CHECKPOINT_PAGES = 10" in worker
+    assert "DISCOVERY_CHECKPOINT_PAGES = 1" in worker
     assert "prefixes = source_prefix_values(source)" in worker
     assert "session.bulk_insert_mappings(ObjectRecord, pending_rows)" in worker
     assert "Atomically persist a bounded discovery batch" in worker
@@ -3303,7 +3303,7 @@ def test_remote_discovery_has_a_durable_observable_queue_and_adaptive_throttle()
     assert "def claim_discovery_job" in worker
     assert "DISCOVERY_REQUEST_INTERVAL_SECONDS = 0.1" in worker
     assert "DISCOVERY_MAX_THROTTLE_RETRIES = 5" in worker
-    assert "time.sleep(min(30, 2 ** throttle_attempt))" in worker
+    assert "discovery_wait(session, job, min(30, 2 ** throttle_attempt))" in worker
     app_source = Path("app/main.py").read_text(encoding="utf-8")
     assert '@app.get("/api/discovery-queue")' in app_source
     assert "def discovery_queue(limit: int = 5" in app_source

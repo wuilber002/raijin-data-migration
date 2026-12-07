@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from functools import wraps
 from urllib.parse import quote, unquote, urlparse
 from uuid import UUID, NAMESPACE_URL, uuid4, uuid5
 
@@ -36,10 +37,13 @@ from botocore.exceptions import ClientError, ParamValidationError
 from botocore.session import get_session as get_botocore_session
 from app.aws_call_audit import audited_session, redact_aws_message
 from app import maintenance
+from app import discovery_statistics
 from app import copy_retry
 from app import aws_auth_blocker
 from app import wave_configurations
-from sqlalchemy import and_, case, delete, func, or_, select, update
+from app import host_resources
+from sqlalchemy import and_, case, delete, func, or_, select, text, update
+from sqlalchemy.exc import DBAPIError
 
 from app.duration_format import format_duration
 from app.throughput import planning_mbps
@@ -708,14 +712,16 @@ def stalled_transfer_future_item_ids(session, item_ids: list[int], now: datetime
 RESTORE_POLL_HEAD_CONCURRENCY = 10
 RESTORE_POLL_HEAD_REQUESTS_PER_SECOND = 10
 RESTORE_POLL_HEAD_BATCH_SIZE = 1_000
-# A discovery response contains at most 1,000 S3 keys.  Persisting each
-# response separately is very safe, but it turns a 100-million-object bucket
-# into 100,000 PostgreSQL commits.  Commit a bounded group atomically instead:
-# the object rows and its continuation token always advance together.  After a
-# sudden VM stop Raijin can therefore replay at most nine already-read pages,
-# never lose a confirmed page and never issue a per-object database lookup.
+# Commit each bounded S3 page with its cursor. Extra commits are preferable to
+# holding10k ORM merge candidates/locks while API, restores and updates compete.
 DISCOVERY_MAX_KEYS = 1000
-DISCOVERY_CHECKPOINT_PAGES = 10
+DISCOVERY_CHECKPOINT_PAGES = 1
+DISCOVERY_INVENTORY_CHECKPOINT_ROWS = 1000
+DISCOVERY_REQUEST_CONFIG = Config(connect_timeout=5, read_timeout=20,
+                                  retries={'total_max_attempts': 2, 'mode': 'standard'})
+DISCOVERY_RESOURCE_PROBE = host_resources.Probe()
+DISCOVERY_RESOURCE_RETRY_SECONDS = 30
+DISCOVERY_TRANSACTION_SECONDS = 15
 # The source scan has one worker and uses a deliberate ceiling of ten List API
 # calls per second. It is far below S3's documented scaling envelope, while
 # keeping the customer's API request burst and the VM/database pressure
@@ -1177,8 +1183,29 @@ class DiscoveryMaintenancePause(GracefulWorkerShutdown):
     """A discovery was returned to its last durable checkpoint, not cancelled."""
 
 
-def release_discovery_for_maintenance(session, job):
+class DiscoveryResourcePause(DiscoveryMaintenancePause):
+    """Cooperative resource deferral, not an operational failure or new scan."""
+
+
+def discovery_resource_reason(job):
+    try:
+        return host_resources.pressure(DISCOVERY_RESOURCE_PROBE.sample(),
+            resuming=str(getattr(job, 'error', '') or '').startswith('RESOURCE_'))
+    except host_resources.Unavailable:
+        return 'RESOURCE_TELEMETRY_UNAVAILABLE'
+
+
+def release_discovery_for_maintenance(session, job, *, resource_reason=None):
+    with session.no_autoflush:
+        identity = job.id
     session.rollback()
+    # Serialize the hold with cancellation; never resurrect a CANCELLED job
+    # if the operator committed after the caller's non-locking status probe.
+    discovery_transaction_limits(session)
+    job = session.scalar(select(DiscoveryJob).where(DiscoveryJob.id == identity).with_for_update())
+    if job is None or job.state != TaskState.RUNNING:
+        session.rollback()
+        raise DiscoveryJobCancelled(f"Discovery job #{identity} is no longer running")
     source = session.get(Source, job.source_id)
     if source and source.discovery_started_at and job.mode != 'IMPORT_MISSING_KEYS':
         started = source.discovery_started_at
@@ -1189,7 +1216,15 @@ def release_discovery_for_maintenance(session, job):
         source.status = "DISCOVERY_QUEUED"
     job.state, job.worker_id, job.lease_expires_at = TaskState.READY, None, None
     job.attempts = max(0, int(job.attempts or 0) - 1)
-    event(session, "DISCOVERY_MAINTENANCE_CHECKPOINT", "Discovery held at its last durable checkpoint; no progress was discarded from committed pages.", source_id=job.source_id)
+    if resource_reason:
+        previous = job.error
+        job.error = resource_reason
+        job.available_at = utcnow() + timedelta(seconds=DISCOVERY_RESOURCE_RETRY_SECONDS)
+        if previous != resource_reason:
+            event(session, "DISCOVERY_RESOURCE_CHECKPOINT", "Discovery deferred by " + resource_reason +
+                  "; committed S3/file checkpoints retained; automatic retry after resource recovery.", source_id=job.source_id)
+    else:
+        event(session, "DISCOVERY_MAINTENANCE_CHECKPOINT", "Discovery held at its last durable checkpoint; no progress was discarded from committed pages.", source_id=job.source_id)
     session.commit()
 
 
@@ -1199,6 +1234,10 @@ def ensure_discovery_job_active(session, job: DiscoveryJob, *, lock: bool = Fals
     A row lock before each checkpoint/completion serializes the worker's
     commit against the operator's cancellation request.
     """
+    if discovery_transaction_remaining(session) <= 0:
+        release_discovery_for_maintenance(session, job, resource_reason='RESOURCE_PRESSURE_TRANSACTION')
+        raise DiscoveryResourcePause('RESOURCE_PRESSURE_TRANSACTION')
+    discovery_transaction_limits(session, track=lock)
     statement = select(DiscoveryJob.state).where(DiscoveryJob.id == job.id)
     if lock:
         statement = statement.with_for_update()
@@ -1207,9 +1246,122 @@ def ensure_discovery_job_active(session, job: DiscoveryJob, *, lock: bool = Fals
     if state != TaskState.RUNNING:
         session.rollback()
         raise DiscoveryJobCancelled(f"Discovery job #{job.id} is {state}")
+    if discovery_transaction_remaining(session) <= 0:
+        release_discovery_for_maintenance(session, job, resource_reason='RESOURCE_PRESSURE_TRANSACTION')
+        raise DiscoveryResourcePause('RESOURCE_PRESSURE_TRANSACTION')
+    if worker_shutdown_requested():
+        release_discovery_for_maintenance(session, job)
+        raise DiscoveryMaintenancePause('Discovery held for graceful worker shutdown')
     if maintenance.is_active(session.get_bind()):
         release_discovery_for_maintenance(session, job)
         raise DiscoveryMaintenancePause("Discovery held for maintenance")
+    resource_reason = discovery_resource_reason(job)
+    if resource_reason:
+        release_discovery_for_maintenance(session, job, resource_reason=resource_reason)
+        raise DiscoveryResourcePause(resource_reason)
+    if str(getattr(job, 'error', '') or '').startswith('RESOURCE_'):
+        job.error = None
+        event(session, 'DISCOVERY_RESOURCE_RESUMED', 'Discovery resumed at its durable checkpoint after resource recovery.',
+              source_id=job.source_id)
+    session.info['discovery_last_guard'] = time.monotonic()
+
+
+def discovery_transaction_remaining(session):
+    transaction = session.get_transaction()
+    observed, started = session.info.get('discovery_transaction_clock', (None, 0))
+    if transaction is None or observed is not transaction:
+        return DISCOVERY_TRANSACTION_SECONDS
+    return DISCOVERY_TRANSACTION_SECONDS - (time.monotonic() - started)
+
+
+def discovery_transaction_limits(session, *, track=True):
+    """Local to each page transaction; never change the API/transfer pool."""
+    transaction = session.get_transaction()
+    observed, _started = session.info.get('discovery_transaction_clock', (None, 0))
+    if transaction is None:
+        session.begin()
+        transaction = session.get_transaction()
+    if observed is not transaction:
+        if track:
+            session.info['discovery_transaction_clock'] = (transaction, time.monotonic())
+        else:
+            session.info.pop('discovery_transaction_clock', None)
+    if session.get_bind().dialect.name == 'postgresql':
+        milliseconds = max(1, min(5000, int(discovery_transaction_remaining(session) * 1000)))
+        with session.no_autoflush:
+            session.execute(text("SET LOCAL lock_timeout='500ms'"))
+            session.execute(text(f"SET LOCAL statement_timeout='{milliseconds}ms'"))
+            session.execute(text("SET LOCAL idle_in_transaction_session_timeout='60s'"))
+
+
+def discovery_chunk_guard(session, job):
+    """Cheap per-row deadline, with durable checks at most one second apart.
+
+    A deadline rolls back this bounded chunk. An already-running statement is
+    still governed by its SQL timeout; this is not a hard thread interruption.
+    """
+    if (worker_shutdown_requested() or discovery_transaction_remaining(session) <= 0 or
+            time.monotonic() - session.info.get('discovery_last_guard', 0) >= 1):
+        ensure_discovery_job_active(session, job)
+
+
+def discovery_wait(session, job, seconds):
+    """Throttle/backoff remains responsive to maintenance and SIGTERM."""
+    until = time.monotonic() + max(0, seconds)
+    while time.monotonic() < until:
+        if job:
+            ensure_discovery_job_active(session, job)
+        time.sleep(min(1, max(0, until - time.monotonic())))
+
+
+def prepare_discovery_statistics(session, source, job):
+    if job:
+        ensure_discovery_job_active(session, job, lock=True)
+    else:
+        discovery_transaction_limits(session)
+    session.execute(select(Source.id).where(Source.id == source.id).with_for_update()).scalar_one()
+    discovery_statistics.prepare(session, source, job)
+    session.commit()
+    done = False
+    while not done:
+        if job:
+            ensure_discovery_job_active(session, job, lock=True)
+            job.lease_expires_at = utcnow() + timedelta(seconds=300)
+        else:
+            discovery_transaction_limits(session)
+        session.execute(select(Source.id).where(Source.id == source.id).with_for_update()).scalar_one()
+        done = discovery_statistics.baseline_page(session, source, job, ObjectRecord.__table__)
+        session.commit()
+        if not done:
+            discovery_wait(session, job, .01)
+
+
+def account_discovery_inserts(session, source, job, rows):
+    discovery_statistics.apply(session, source.id, job,
+        [(item.get('storage_class'), 1, int(item['size_bytes'])) for item in rows])
+
+
+def finish_discovery_statistics(session, source, job):
+    discovery_statistics.finish(session, source, job)
+
+
+def discovery_database_work(function):
+    @wraps(function)
+    def guarded(session, source, settings, job=None):
+        identity = getattr(job, 'id', None) if job is not None else None
+        try:
+            return function(session, source, settings, job)
+        except DBAPIError as error:
+            code = getattr(error.orig, 'sqlstate', None) or getattr(error.orig, 'pgcode', None)
+            session.rollback()
+            if identity is not None and code in {'57014', '55P03', '25P03'}:
+                durable_job = session.get(DiscoveryJob, identity)
+                if durable_job is not None:
+                    release_discovery_for_maintenance(session, durable_job,
+                        resource_reason='RESOURCE_PRESSURE_DATABASE')
+                    raise DiscoveryResourcePause('RESOURCE_PRESSURE_DATABASE') from None
+            raise
+    return guarded
 
 
 def succeed(session, task: Task, next_kind: str | None = None) -> None:
@@ -1681,6 +1833,7 @@ def inventory_timestamp(value: str | None):
         return None
 
 
+@discovery_database_work
 def import_s3_inventory_manifest(session, source: Source, settings, job: DiscoveryJob) -> None:
     """Stream every S3 Inventory shard directly from S3 with a durable cursor.
 
@@ -1696,9 +1849,17 @@ def import_s3_inventory_manifest(session, source: Source, settings, job: Discove
     manifest_bucket, manifest_key = parsed.netloc, parsed.path.lstrip("/")
     source.status, source.discovery_error, source.discovery_started_at = "DISCOVERING", None, utcnow()
     session.commit()
-    s3, _, _ = aws_clients(settings, source.aws_region, source)
+    prepare_discovery_statistics(session, source, job)
+    s3, _, _ = aws_clients(settings, source.aws_region, source, _request_config=DISCOVERY_REQUEST_CONFIG)
     manifest_response = s3.get_object(Bucket=manifest_bucket, Key=manifest_key)
-    manifest = json.loads(manifest_response["Body"].read())
+    manifest_body = manifest_response['Body']
+    try:
+        manifest_raw = manifest_body.read(8 * 1024**2 + 1)
+        if len(manifest_raw) > 8 * 1024**2:
+            raise RuntimeError('S3 Inventory manifest exceeds the 8 MiB metadata budget')
+        manifest = json.loads(manifest_raw)
+    finally:
+        manifest_body.close()
     schema = [field.strip() for field in str(manifest.get("fileSchema") or "").split(",")]
     files = manifest.get("files") or []
     if not schema or not files or "Key" not in schema or "Size" not in schema:
@@ -1728,11 +1889,13 @@ def import_s3_inventory_manifest(session, source: Source, settings, job: Discove
             ensure_discovery_job_active(session, job, lock=True)
             if pending:
                 if job.is_rediscovery:
-                    added, _updated, _changed = merge_discovery_rows(session, source, pending, job)
+                    added, _updated, _changed = merge_discovery_rows(session, source, pending, job,
+                        checkpoint_guard=lambda: discovery_chunk_guard(session, job))
                     inserted += added
                     source.discovery_objects_inserted += added
                 else:
                     session.bulk_insert_mappings(ObjectRecord, pending)
+                    account_discovery_inserts(session, source, job, pending)
                     inserted += len(pending)
                     source.discovery_objects_inserted += len(pending)
             job.inventory_rows_completed = row_number
@@ -1774,7 +1937,7 @@ def import_s3_inventory_manifest(session, source: Source, settings, job: Discove
                             "last_modified": inventory_timestamp(row.get("LastModifiedDate")),
                             "state": ObjectState.DISCOVERED,
                         })
-                if processed_since_checkpoint >= 5000:
+                if processed_since_checkpoint >= DISCOVERY_INVENTORY_CHECKPOINT_ROWS:
                     checkpoint()
             checkpoint()
         finally:
@@ -1794,17 +1957,19 @@ def import_s3_inventory_manifest(session, source: Source, settings, job: Discove
         source.discovery_elapsed_seconds = float(source.discovery_elapsed_seconds or 0) + max(0, (finished_at - source.discovery_started_at).total_seconds())
     source.discovery_started_at, source.discovery_completed_at, source.status = None, finished_at, "DISCOVERED"
     source.last_discovery_mode, source.discovery_generation = job.mode, int(source.discovery_generation or 0) + 1
-    refresh_source_inventory_size_cache(session, source)
+    finish_discovery_statistics(session, source, job)
     job.state, job.error, job.lease_expires_at, job.completed_at = TaskState.SUCCEEDED, None, None, finished_at
     detail = f"new {job.objects_new}, updated {job.objects_updated}, changed {job.objects_changed}" if job.is_rediscovery else f"{inserted} object(s) in this run"
     event(session, "INVENTORY_MANIFEST_IMPORTED", f"S3 Inventory manifest import completed: {detail}; {source.discovery_objects_inserted} new object(s) across {source.discovery_pages_completed} shard(s)", source_id=source.id)
     session.commit()
 
 
+@discovery_database_work
 def remote_discover(session, source: Source, settings, job: DiscoveryJob | None = None) -> None:
     if job:
         ensure_discovery_job_active(session, job)
-    s3, _, _ = aws_clients(settings, source.aws_region, source)
+    prepare_discovery_statistics(session, source, job)
+    s3, _, _ = aws_clients(settings, source.aws_region, source, _request_config=DISCOVERY_REQUEST_CONFIG)
     # Discovering through a regional S3 endpoint without checking the bucket
     # region first produces a vague PermanentRedirect during ListObjectsV2.
     # Persist the observed region and stop before listing any inventory so the
@@ -1840,10 +2005,12 @@ def remote_discover(session, source: Source, settings, job: DiscoveryJob | None 
             # Mappings bypass the ORM identity map, keeping memory bounded even
             # when a bucket contains tens of millions of objects.
             if job and job.is_rediscovery:
-                added, _updated, _changed = merge_discovery_rows(session, source, pending_rows, job)
+                added, _updated, _changed = merge_discovery_rows(session, source, pending_rows, job,
+                    checkpoint_guard=lambda: discovery_chunk_guard(session, job))
                 inserted += added
             else:
                 session.bulk_insert_mappings(ObjectRecord, pending_rows)
+                account_discovery_inserts(session, source, job, pending_rows)
                 inserted += len(pending_rows)
         source.discovery_pages_completed += pending_pages
         source.discovery_objects_inserted += (inserted - source.discovery_objects_inserted) if job and job.is_rediscovery else len(pending_rows)
@@ -1874,7 +2041,7 @@ def remote_discover(session, source: Source, settings, job: DiscoveryJob | None 
                 ensure_discovery_job_active(session, job)
             wait = next_request_at - time.monotonic()
             if wait > 0:
-                time.sleep(wait)
+                discovery_wait(session, job, wait)
             try:
                 page = s3.list_objects_v2(**request)
                 next_request_at = time.monotonic() + request_interval
@@ -1886,7 +2053,7 @@ def remote_discover(session, source: Source, settings, job: DiscoveryJob | None 
                 throttle_attempt += 1
                 # Do not checkpoint ahead of S3. The next request keeps the
                 # same continuation token, so this retry cannot skip keys.
-                time.sleep(min(30, 2 ** throttle_attempt))
+                discovery_wait(session, job, min(30, 2 ** throttle_attempt))
                 next_request_at = time.monotonic() + request_interval
         items = page.get("Contents", [])
         pending_rows.extend({
@@ -1916,7 +2083,7 @@ def remote_discover(session, source: Source, settings, job: DiscoveryJob | None 
     source.discovery_continuation_token, source.discovery_prefix_index = None, 0
     source.status, source.discovery_completed_at = "DISCOVERED", finished_at
     source.last_discovery_mode, source.discovery_generation = "REMOTE_LIST", int(source.discovery_generation or 0) + 1
-    refresh_source_inventory_size_cache(session, source)
+    finish_discovery_statistics(session, source, job)
     if job:
         job.state, job.error, job.lease_expires_at, job.completed_at = TaskState.SUCCEEDED, None, None, finished_at
     detail = f"new {job.objects_new}, updated {job.objects_updated}, changed {job.objects_changed}" if job and job.is_rediscovery else f"inserted {inserted} object(s)"
@@ -3014,13 +3181,21 @@ def _raiju_host_capacity(multipart_part_size: int = DEFAULT_MULTIPART_PART_SIZE)
     # /proc reports KiB.  Reserve one GiB for non-Raiju processes and retain
     # one 64 MiB part plus a conservative 32 MiB runtime allowance per slot.
     mem_total_bytes, mem_available_bytes = mem_total * 1024, mem_available * 1024
+    try:
+        container_sample = host_resources.Probe().sample()
+        mem_available_bytes = min(mem_available_bytes, container_sample.memory_headroom_bytes)
+        if container_sample.own_limit_bytes is not None:
+            mem_total_bytes = min(mem_total_bytes, container_sample.own_limit_bytes)
+    except host_resources.Unavailable:
+        # Missing telemetry is not permission to fill an unknown container.
+        mem_available_bytes = 0
     reserve_bytes = 1024 * 1024 * 1024
     per_raiju_bytes = max(96 * 1024 * 1024, int(multipart_part_size) + 32 * 1024 * 1024)
     memory_cap = max(
         RAIJU_MIN_WORKERS,
         int(max(0, mem_available_bytes - reserve_bytes) // per_raiju_bytes),
     ) if mem_total_bytes else RAIJU_MAX_WORKERS
-    memory_ratio = (mem_available / mem_total) if mem_total else 1.0
+    memory_ratio = (mem_available_bytes / mem_total_bytes) if mem_total_bytes else 0.0
     swap_ratio = (swap_free / swap_total) if swap_total else 1.0
     cap = min(RAIJU_MAX_WORKERS, RAIJU_DB_SAFE_WORKERS, memory_cap)
     factor, reason = 1.0, "host and database capacity available"

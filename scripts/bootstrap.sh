@@ -12,6 +12,9 @@ web_auth_config=/etc/raijin-data-migration/web-auth.env
 update_config=/etc/raijin-data-migration/update.env
 temporary_local_secrets_marker=/etc/raijin-data-migration/temporary-local-secrets
 bootstrap_complete=false
+source "$install_root/scripts/runtime-resource-limits.sh"
+raijin_resource_limits postgres
+postgres_resource_arguments=("${raijin_resource_arguments[@]}")
 
 service_version="${RAIJIN_SERVICE_VERSION:-$(tr -d '[:space:]' <"$install_root/VERSION")}"
 build_revision="${RAIJIN_BUILD_REVISION:-}"
@@ -212,6 +215,7 @@ podman network exists raijin-data-migration 2>/dev/null || podman network create
 podman rm -f raijin-console-detailed-export raijin-app raijin-postgres raijin-governance-worker raijin-raikou-shin raijin-raikou-sei raijin-raikou-ko raijin-raikou-kai raijin-transfer-worker 2>/dev/null || true
 
 podman run -d --name raijin-postgres --replace --restart unless-stopped \
+  "${postgres_resource_arguments[@]}" \
   --shm-size=512m \
   --network raijin-data-migration --network-alias postgres \
   -e POSTGRES_DB=migration \
@@ -220,6 +224,8 @@ podman run -d --name raijin-postgres --replace --restart unless-stopped \
   -v "$data_root/postgres:/var/lib/postgresql/data:Z" \
   -v "$secret_root/postgres_password:/run/secrets/postgres_password:ro,z" \
   docker.io/library/postgres:16-alpine
+
+raijin_verify_resource_limits raijin-postgres postgres
 
 postgres_ready=false
 for attempt in $(seq 1 30); do
@@ -266,7 +272,8 @@ if ! podman image exists "$release_image"; then
   # Some Podman releases do not include changed ARG values in every cached
   # layer key. A release image is built only once, without cache, and then
   # addressed by its immutable revision on every subsequent boot.
-  podman build --no-cache \
+  raijin_resource_limits build true
+  podman build --no-cache "${raijin_resource_arguments[@]}" \
     --build-arg "RAIJIN_SERVICE_VERSION=$service_version" \
     --build-arg "RAIJIN_BUILD_REVISION=$build_revision" \
     -t "$release_image" "$install_root"

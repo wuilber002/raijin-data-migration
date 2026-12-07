@@ -15,6 +15,11 @@ from test_restored_transfer_priority import session
 
 @pytest.fixture
 def setup(session,monkeypatch):
+    # These cases exercise provider/import semantics, not the CI host's live
+    # resource state. Dedicated pressure tests cover the real hold/recovery.
+    from app import host_resources
+    monkeypatch.setattr(worker.DISCOVERY_RESOURCE_PROBE, 'sample',
+        lambda: host_resources.Snapshot(30 * host_resources.GIB, 12 * host_resources.GIB))
     source=m.Source(name='targeted-source',s3_bucket='test-bucket',s3_prefix='allowed/',aws_region='us-east-1',
         destination_bucket='dest',destination_prefix='frozen',status='RESTORING',discovery_generation=3,
         discovery_inventory_objects=1,discovery_size_bytes=100,

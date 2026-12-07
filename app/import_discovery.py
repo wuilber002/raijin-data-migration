@@ -329,6 +329,8 @@ def execute(session,source,settings,job):
                     size_bytes=response['ContentLength'],etag=str(response.get('ETag','')).strip('"') or None,
                     storage_class=response.get('StorageClass') or 'STANDARD',archive_status=response.get('ArchiveStatus'),
                     version_id=response.get('VersionId'),last_modified=response['LastModified'],state=m.ObjectState.DISCOVERED)
+                from app import discovery_statistics
+                discovery_statistics.invalidate(session, source.id)
                 session.add(obj);session.flush();cache_insert(source,obj);job.objects_new+=1
             else:result='ALREADY_KNOWN'
             assigned=session.scalar(select(m.ImportPipelineItem.id).join(m.DynamicPipelineRun).where(

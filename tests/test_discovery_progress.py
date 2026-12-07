@@ -86,11 +86,13 @@ def test_remote_discovery_checkpoint_records_volume_and_current_prefix(monkeypat
         checkpoint_prefix=None, objects_new=0, objects_updated=0,
         objects_changed=0,
     )
-    monkeypatch.setattr(worker, "aws_clients", lambda *_args: (S3(), None, None))
+    monkeypatch.setattr(worker, "aws_clients", lambda *_args, **_kwargs: (S3(), None, None))
     monkeypatch.setattr(worker, "reported_bucket_region", lambda *_args: "us-east-1")
     monkeypatch.setattr(worker, "source_prefix_values", lambda _source: ["science/"])
     monkeypatch.setattr(worker, "resolve_destination_object_key", lambda _source, key: key)
-    monkeypatch.setattr(worker, "refresh_source_inventory_size_cache", lambda *_args: None)
+    monkeypatch.setattr(worker, "prepare_discovery_statistics", lambda *_args: None)
+    monkeypatch.setattr(worker, "account_discovery_inserts", lambda *_args: None)
+    monkeypatch.setattr(worker, "finish_discovery_statistics", lambda *_args: None)
     monkeypatch.setattr(worker, "event", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(worker, "publish_console_change_hint", lambda _session, **kwargs: hints.append(kwargs))
     monkeypatch.setattr(worker, "ensure_discovery_job_active", lambda *_args, **_kwargs: None)
@@ -194,10 +196,12 @@ def test_inventory_manifest_checkpoints_signal_progress_without_per_row_notifica
                           is_rediscovery=False, checkpoint_pages_completed=0,
                           checkpoint_objects_observed=0, checkpoint_bytes_observed=0,
                           objects_new=0, objects_updated=0, objects_changed=0)
-    monkeypatch.setattr(worker, "aws_clients", lambda *_args: (S3(), None, None))
+    monkeypatch.setattr(worker, "aws_clients", lambda *_args, **_kwargs: (S3(), None, None))
     monkeypatch.setattr(worker, "source_key_in_scope", lambda *_args: True)
     monkeypatch.setattr(worker, "resolve_destination_object_key", lambda _source, key: key)
-    monkeypatch.setattr(worker, "refresh_source_inventory_size_cache", lambda *_args: None)
+    monkeypatch.setattr(worker, "prepare_discovery_statistics", lambda *_args: None)
+    monkeypatch.setattr(worker, "account_discovery_inserts", lambda *_args: None)
+    monkeypatch.setattr(worker, "finish_discovery_statistics", lambda *_args: None)
     monkeypatch.setattr(worker, "event", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(worker, "publish_console_change_hint", lambda _session, **kwargs: hints.append(kwargs))
 

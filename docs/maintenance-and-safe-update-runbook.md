@@ -185,3 +185,85 @@ workers antigos. Um rollback compatível continua em manutenção.
 Esta entrega preserva o modelo de domínio e não implanta os resumos persistidos
 da console. A prévia evita `COUNT/SUM` sobre inventário/backlog, mas leituras
 gerenciais existentes continuam sob o plano separado de desempenho.
+
+## Proteções de recursos do discovery — implementação privada, não aceite operacional
+
+Esta seção descreve o pacote da `feature/console-persisted-read-models`, não
+uma proteção já instalada na VM. Não repetir o re-discovery grande até concluir
+a janela supervisionada e comprovar os limites no host de destino.
+
+O perfil padrão exige pelo menos 8 GiB e calcula tetos por capacidade física.
+Percentuais de RAM/CPU: PostgreSQL 28/20; transferência 20/25; API 8/7,5;
+controlador 8/7,5; restore, discovery, audit e exportador 4/5 cada; build 10/10.
+Mesmo com exportador e build simultâneos, a soma é 90% ou menos. Os 10%
+externos aos tetos preservam espaço para OS/SSH; tetos não são reservas de RAM
+nem garantia contra pressão de outros programas. Não há fallback ilimitado.
+Cada contêiner usa memória+swap iguais, sem swap adicional; Buildah exige uma
+diferença positiva e recebe somente 1 MiB extra. O build tem prazo padrão de
+1800 s, configurável em `RAIJIN_UPDATE_BUILD_TIMEOUT_SECONDS` entre 30 e7200 s.
+
+O launcher confere os limites efetivos de RAM/swap/CPU nos cgroups do PID
+exato após iniciar cada serviço. Se o kernel/runtime não os aplicar, interrompe
+somente esse contêiner e recusa continuar. Validar suporte/delegação de CPU,
+memória e swap no ambiente Podman, especialmente rootless/cgroup v1; não
+suprimir erros nem remover flags para "fazer funcionar". Migrations/CLI usam
+o teto da API; o banco recebe teto somente ao ser recriado pelo bootstrap,
+nunca uma redução de quota in-place em um PostgreSQL ativo.
+
+Antes do backup, o updater reconfirma a barreira de manutenção, os acks de
+repouso e a ausência de discovery RUNNING, além de consultar recursos por
+processo local independente da API. Telemetria ausente/pressão recusa a
+atualização, preservando manutenção e checkpoints. Repete a checagem de
+recursos antes do build e o repouso antes de migração/reinício. Cancelamento
+continua disponível nos limites seguros; manutenção permanece após login.
+
+A primeira instalação precisa ser supervisionada: um updater antigo não pode
+adquirir retroativamente as novas proteções enquanto constrói esta revisão.
+Não iniciar a primeira construção com a VM sem memória, nem concorrer com
+discovery ainda não retido. Confirmar recuperação do host, backup verificável,
+suporte aos controladores, plano compatível de recuperação de schema e só então
+seguir a atualização autorizada. Não limpar volumes, recibos ou inventário.
+
+No discovery remoto/S3 Inventory, RAM disponível, swap sob pressão, headroom
+do próprio contêiner, carga e I/O wait recente são verificados nos checkpoints.
+PSI não é requisito. Pressão/telemetria inválida devolvem o mesmo job a READY
+com `RESOURCE_*`, tentativa não consumida e nova avaliação em 30 s. A retomada
+exige folga maior (histerese), usa o cursor S3/arquivo já salvo e não cria outro
+job. SIGTERM e manutenção devolvem trabalho ao checkpoint; backoff verifica
+essas condições pelo menos a cada segundo, fora de chamadas SDK em andamento.
+SDK do discovery: conexão 5 s, leitura 20 s, no máximo duas tentativas. Essas
+medidas não prometem interrupção instantânea de um pacote de rede já enviado.
+
+Cada commit de ingestão tem no máximo uma página S3 (1000 chaves) ou 1000
+linhas de shard. PostgreSQL recebe prazos locais: lock 500 ms, statement 5 s,
+idle-in-transaction 60 s. Timeouts SQL recuperáveis pausam o job, sem marcar
+conclusão nem avançar cursor. O orçamento cooperativo de escrita é15 s por
+lote, verificado também durante merges; statements já enviados continuam sob
+seu timeout. O tempo da chamada SDK não consome esse orçamento de escrita.
+O manifesto JSON tem orçamento explícito de8 MiB;
+shards continuam streaming. O cálculo de capacidade de transferência considera
+também o headroom do próprio contêiner, preservando o piso legado do pool; o
+teto físico continua sendo a proteção final contra crescimento desse serviço.
+
+Schema109 cria somente recibos vazios de estatísticas. Inventários legados sem
+recibo confiável são percorridos uma vez ANTES da listagem, por seek no índice
+existente `(source_id, object_key, id)`, até500 linhas físicas por transação,
+incluindo revisões antigas antes do filtro. Esse baseline é retomável. Não há
+backfill no startup/migração/GET. Se o índice de seek não existir, a operação é
+recusada antes da varredura, sem criar um índice grande automaticamente.
+Scans seguintes reutilizam o vetor certificado;
+inclusões e alterações elegíveis compensam-no na mesma transação do cursor.
+Objetos de waves já processadas mantêm tamanho/classe históricos no total.
+Conclusão copia o vetor pequeno, sem GROUP BY integral sobre objetos. Outros
+escritores numéricos da mesma source são bloqueados enquanto houver job
+READY/RUNNING; após cancelamento/conclusão, invalidam o recibo quando necessário.
+Importação CSV manual síncrona mantém seu fluxo legado separado; não confundir
+esse endpoint explícito com os dois executores protegidos ou com refresh da UI.
+
+Aceite ainda exige: host com controladores efetivos, interrupção/reboot e
+retomada, manutenção durante listagem/baseline, cancelamento concorrente,
+pressão e recuperação sem loop de falhas, custo/interferência com inventário
+representativo, builds com falha/timeout e prova de ausência de filhos órfãos.
+O host local de testes recusou o contêiner isolado limitado porque não delega
+o controlador CPU; isso comprova a recusa, NÃO a aplicação de quotas. Os ensaios
+SQLite/PG e probes sintéticos não substituem esse aceite nem autorizam deploy.

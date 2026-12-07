@@ -13,6 +13,7 @@ SOURCE = (ROOT / "scripts/process-update-request.sh").read_text()
     ("none", "SUCCEEDED"), ("backup", "FAILED"), ("build", "FAILED"),
     ("migration", "FAILED"), ("startup", "ROLLED_BACK"), ("both-starts", "FAILED"),
     ("unknown-work", "REJECTED"), ("after-backup", "REJECTED"), ("cancel", "REJECTED"),
+    ("resources", "REJECTED"),
 ])
 def test_host_updates_preserve_maintenance_and_obey_safe_boundaries(tmp_path, failure, expected):
     trace = tmp_path / "trace"
@@ -34,6 +35,7 @@ check_update() { printf '%s\n' "$requested_revision"; }
 update_strategy() { printf '%s\n' WEB_ONLY_ROLLING; }
 write_result() { printf 'state:%s\n' "$1" >>"$TRACE"; }
 wait_for_maintenance() { [[ "$FAILURE" != unknown-work ]]; }
+host_resources_ready() { [[ "$FAILURE" != resources ]]; }
 runtime_is_quiescent_for_update() {
   checks=$((checks+1))
   [[ "$FAILURE" != after-backup || "$checks" -lt 2 ]]
@@ -61,7 +63,7 @@ systemctl() {
     assert result.returncode == 0, result.stderr
     lines = trace.read_text().splitlines()
     assert [line for line in lines if line.startswith("state:")][-1] == f"state:{expected}"
-    if failure in {"unknown-work", "cancel"}:
+    if failure in {"unknown-work", "cancel", "resources"}:
         assert "backup" not in lines and "migration" not in lines
     if failure in {"backup", "build", "after-backup"}:
         assert "migration" not in lines and "systemctl:stop" not in lines

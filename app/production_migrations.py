@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 108
+PRODUCTION_SCHEMA_VERSION = 109
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -119,6 +119,7 @@ MIGRATION_DESCRIPTIONS = {
     106: "Install Root-owned sparse observability navigation and bounded visibility replay without reader activation",
     107: "Index anonymous session repair readiness and request bounded session navigation metadata replay",
     108: "Converge canonical main23 exact-key import discovery and private projection history without changing receipts or reader flags",
+    109: "Add empty resumable inventory statistics receipts without scanning original inventories",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -217,11 +218,12 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
     with engine.begin() as connection:
         if connection.dialect.name == "postgresql":
             connection.execute(text("SELECT pg_advisory_xact_lock(818001604)"))
-        connection.execute(text(
-            f"CREATE TABLE IF NOT EXISTS {REVISION_TABLE} ("
-            "version INTEGER PRIMARY KEY, applied_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, "
-            "description TEXT NOT NULL)"
-        ))
+        if not inspect(connection).has_table(REVISION_TABLE):
+            connection.execute(text(
+                f"CREATE TABLE IF NOT EXISTS {REVISION_TABLE} ("
+                "version INTEGER PRIMARY KEY, applied_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+                "description TEXT NOT NULL)"
+            ))
         revision = int(connection.execute(text(
             f"SELECT max(version) FROM {REVISION_TABLE}"
         )).scalar_one_or_none() or 0)
@@ -230,6 +232,11 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"Database revision {revision} is newer than supported revision {PRODUCTION_SCHEMA_VERSION}"
             )
         validate_existing_revision_history(connection)
+        from app import discovery_statistics
+        try:
+            discovery_statistics.preflight(connection, mandatory=revision >= 109)
+        except ValueError:
+            raise ProductionMigrationError('Discovery statistics schema is absent or incompatible; no repair was attempted') from None
         from app import import_discovery
         main23_receipt=connection.scalar(text(f'SELECT description FROM {REVISION_TABLE} WHERE version=23'))==MAIN_23_DESCRIPTION
         try:
@@ -1444,6 +1451,16 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (108, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[108], 'checksum': migration_checksum(108,MIGRATION_DESCRIPTIONS[108])})
             revision=108
+        if revision < 109:
+            if connection.dialect.name == 'postgresql':
+                connection.execute(text("SET LOCAL lock_timeout='500ms'"))
+                connection.execute(text("SET LOCAL statement_timeout='3s'"))
+            discovery_statistics.metadata.create_all(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (109, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[109],
+                'checksum': migration_checksum(109, MIGRATION_DESCRIPTIONS[109])})
+            revision = 109
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

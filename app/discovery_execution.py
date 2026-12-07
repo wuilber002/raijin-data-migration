@@ -5,6 +5,7 @@ from __future__ import annotations
 from app import maintenance
 from app.real_worker import (
     DiscoveryMaintenancePause,
+    DiscoveryJobCancelled,
     DiscoveryJob, MigrationProject, SessionLocal, Source, TaskState,
     actionable_aws_error_summary, claim_discovery_job, cloud_backend, discover,
     enrich_intelligent_tiering_archive_status, event,
@@ -70,7 +71,7 @@ def run_once(role: str = ROLE) -> None:
                 enrich_intelligent_tiering_archive_status(session, source, settings, discovery_job)
             else:
                 raise RuntimeError(f"Unsupported discovery job mode {discovery_job.mode}")
-        except DiscoveryMaintenancePause:
+        except (DiscoveryMaintenancePause, DiscoveryJobCancelled):
             session.rollback()
             return
         except Exception as error:

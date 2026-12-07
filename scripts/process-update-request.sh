@@ -33,6 +33,7 @@ selective_transfer="${RAIJIN_UPDATE_SELECTIVE_TRANSFER:-false}"
 
 valid_remote='^[A-Za-z0-9_.-]+$'
 [[ "$update_enabled" == true && "$remote" =~ $valid_remote ]] || exit 0
+source "$install_root/scripts/runtime-resource-limits.sh"
 
 update_impact() {
   local current="$1" available="$2"
@@ -343,7 +344,7 @@ runtime_is_drained() {
 
 maintenance_command() {
   local action="$1"
-  podman exec raijin-app env PYTHONPATH=/app python3 scripts/maintenance-control.py \
+  timeout --signal=TERM --kill-after=5 15 podman exec raijin-app env PYTHONPATH=/app python3 scripts/maintenance-control.py \
     "$action" --execution-id "$request_maintenance_id" --revision "$requested_revision"
 }
 
@@ -421,12 +422,23 @@ release_image_for_revision() {
   printf 'localhost/raijin-data-migration:%s\n' "$revision"
 }
 
+host_resources_ready() {
+  # No API/DB/cloud dependency: a saturated API must not be able to attest
+  # that the host is safe. Unknown/low resources stop before backup/build.
+  timeout --signal=TERM --kill-after=5 10 env PYTHONPATH="$install_root" \
+    python3 -m app.host_resources check >/dev/null
+}
+
 build_release_image() {
   local revision="$1" version image
+  local build_timeout="${RAIJIN_UPDATE_BUILD_TIMEOUT_SECONDS:-1800}"
+  [[ "$build_timeout" =~ ^[0-9]+$ ]] && (( build_timeout >= 30 && build_timeout <= 7200 )) || return 1
+  host_resources_ready || return 1
+  raijin_resource_limits build true || return 1
   version="$(tr -d '[:space:]' <"$install_root/VERSION")"
   [[ -n "$version" ]] || return 1
   image="$(release_image_for_revision "$revision")"
-  podman build --no-cache \
+  timeout --signal=TERM --kill-after=30 "$build_timeout" podman build --no-cache "${raijin_resource_arguments[@]}" \
     --build-arg "RAIJIN_SERVICE_VERSION=$version" \
     --build-arg "RAIJIN_BUILD_REVISION=$revision" \
     -t "$image" "$install_root"
@@ -462,8 +474,9 @@ apply_database_migration() {
     return 1
   fi
   write_result DEPLOYING "Applying approved expand-only database migrations." "$(revision HEAD)" "$revision" "" 60
+  raijin_resource_limits web || return 1
   podman run --rm --network raijin-data-migration \
- \
+    "${raijin_resource_arguments[@]}" \
     -e DATABASE_URL=postgresql+psycopg://migration@postgres:5432/migration \
     -e POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password \
     -v /etc/raijin-data-migration/secrets/postgres_password:/run/secrets/postgres_password:ro,z \
@@ -623,6 +636,14 @@ apply_update() {
       ;;
   esac
   cancel_update_at_safe_boundary && return 0
+  if ! runtime_is_quiescent_for_update; then
+    write_result REJECTED "Repouso seguro não confirmado imediatamente antes do backup. A manutenção permanece ativa; nenhum backup ou build foi iniciado." "$current" "$available"
+    return 0
+  fi
+  if ! host_resources_ready; then
+    write_result REJECTED "Recursos do host insuficientes ou indisponíveis para backup/atualização. A manutenção permanece ativa; nenhum backup, build ou reinício foi iniciado." "$current" "$available"
+    return 0
+  fi
   write_result BACKING_UP "Creating a PostgreSQL backup before update." "$current" "$available" "" 35
   if ! "$backup" --reason update; then
     write_result FAILED "PostgreSQL backup failed; no update was applied." "$current" "$available"
