@@ -254,6 +254,24 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    as rodadas antigas. Inclui readonly PG, retomada/repetição, coexistência de
    publicação/erro e três EXPLAIN com20mil fatos, além de main23→110/recibos.
    Não é medição de carga representativa ou aceite; sem main/VM/flags/cloud.
+   Evolução111: o mesmo ponto privado inclui última tarefa (maior ID),
+   contagem/última tentativa de restore (maior data, desempate por ID), sem
+   ler corpos históricos. Reutiliza índices existentes e célula compensável;
+   contador de requests inválido não apaga data válida de retry. O relatório
+   mantém sua ordem pública por ID. Dois campos de preparação independentes
+   no mesmo controle/fila Root preservam cursor/protocolo dos objetos e
+   facts.ready(); nenhuma nova passagem pelo inventário é solicitada para
+   esses metadados. Lane/fila/previsões, composição pública/gates/availability
+   e F4/F5 permanecem pendentes. Sem main/VM/flags/cloud nesta evolução.
+   Fechamento111 em159 casos distintos aprovados, com a variante SQLite de
+   plano exclusivo PostgreSQL não aplicável e seu equivalente PG aprovado.
+   XMLs `/tmp/raijin-flight-metadata-{regression,local-final,plans-exact,migration,main23}.xml`
+   e dois heads válidos reutilizados das rodadas diagnósticas, sem contar seus
+   casos falhos.160 aprovações brutas menos uma sobreposição; regressão128+1NA
+   em3291,40s. SQL exato com20mil entradas por wave e outra wave concorrente,
+   índices naturais7/4 blocos sem Sort/Seq Scan. Preparo desse ensaio reduzido
+   de75,381s para5,20s sem substituir testes funcionais full-model. Demais
+   etapas públicas/F4/F5 continuam pendentes; não é autorização de rollout.
    Configuração AWS: GET consulta cadastro e quatro colunas de compatibilidade
    persistida por chave única, sem ler Secret/probe cloud ou escrever. Interface
    distingue origem local, último refresh e validação atual NÃO realizada;
@@ -329,6 +347,15 @@ Reutilizar resultados válidos da mesma revisão; não somar rodadas sobrepostas
 como testes distintos. Falhas de ambiente/skips não são validação concluída.
 Executar testes independentes em paralelo apenas quando não disputarem recursos
 ou comprometerem a interpretação das medições.
+Selecionar a regressão ampliada pelos contratos afetados, não automaticamente
+por módulos inteiros: um módulo de históricos compartilha fixtures que
+reconstroem o Root e se multiplicam por banco. Registrar casos/parametrizações
+e duração no JUnit, reaproveitando as provas dos contratos não alterados.
+A rodada de129 casos do bordo/históricos terminou em3291,40s:128 aprovados e
+1 variante de plano PG não aplicável ao SQLite, com equivalente PG aprovado;
+o mesmo processo foi acompanhado até o término, sem relançamento por demora.
+Usar essa evidência de custo para dimensionar as seleções seguintes, sem dispensar
+equivalência funcional, PostgreSQL real ou a regressão integral pré-promoção.
 
 Documentação: atualizar este checklist e o runbook ao fechar entregas. Guardar
 detalhes de execução nos artefatos de testes; evitar novo diário por microetapa.

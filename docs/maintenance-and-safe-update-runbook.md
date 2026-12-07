@@ -272,6 +272,22 @@ paginação e comparação ainda precisam ser conectadas. Essa passagem pode
 abranger milhões de entradas; medir o custo e a interferência em F4 antes do
 aceite. Manter a publicação somente na feature até nova autorização.
 
+Schema111 acrescenta os dois campos `board_attempt_cursor`/`board_attempt_done`
+nesse mesmo controle para preparar datas de tentativas de restore. A inscrição
+na fila Root e a resemeadura paginada de waves são somente de metadados, sem
+scan de originais na migração. Mantém intactos o cursor de objetos e o
+checkpoint global de fatos. O protocolo de captura dos objetos permanece1;
+a evolução do DTO privado para2 não solicita outro replay de milhões de
+objetos. O novo preflight exige os dois campos após o recibo111 e recusa reparo
+silencioso. Publicação somente na feature; o GET público do bordo ainda não
+foi migrado nem ativado por essa revisão. Não é autorização de implantação.
+Fechamento local111:159 casos distintos aprovados; a variante de plano
+exclusiva do PostgreSQL foi não aplicável no SQLite e aprovada no PostgreSQL.
+JUnit `/tmp/raijin-flight-metadata-{regression,local-final,plans-exact,migration,main23}.xml`,
+com dois heads válidos reutilizados e sobreposição descontada conforme a
+documentação dos modelos. Migrações110/111, main23→111 e guardas readonly
+aprovados; isso não substitui quotas efetivas, carga representativa ou F4/F5.
+
 Aceite ainda exige: host com controladores efetivos, interrupção/reboot e
 retomada, manutenção durante listagem/baseline, cancelamento concorrente,
 pressão e recuperação sem loop de falhas, custo/interferência com inventário

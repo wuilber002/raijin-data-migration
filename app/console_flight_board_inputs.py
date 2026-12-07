@@ -12,11 +12,19 @@ from sqlalchemy import BigInteger, Boolean, Integer, func, inspect, select, upda
 
 from app import console_read_facts as facts, console_completion_inputs as completion
 
-VERSION = 1
+VERSION = 2
+# Object coverage is independent of the DTO and metadata protocol. Updating
+# task/attempt inputs must never replay a multi-million-object inventory.
+OBJECT_VERSION = 1
+ATTEMPT_VERSION = 1
 FAMILY = 'flight-board-wave'
 REPLAY = 'flight-board-replay'
+ATTEMPT_REPLAY = 'flight-attempt-replay'
+REPLAYS = {'objects': ('board_cursor', 'board_done', REPLAY),
+    'restore_attempts': ('board_attempt_cursor', 'board_attempt_done', ATTEMPT_REPLAY)}
 SCOPE = 'ui/'+FAMILY
 DIMENSION = 'board:objects'
+ATTEMPT_DIMENSION = 'board:attempts'
 ALIAS = 'board_object_times'
 MAX_POINT = 2048
 COUNTS = ('objects', 'restored_objects', 'transferred_objects', 'invalid_objects')
@@ -27,20 +35,28 @@ TIMES = ('restore_requested_at', 'first_available_at', 'last_available_at',
 class InputsPending(RuntimeError):
     """Incomplete upgrade coverage is preparation, not an invented empty wave."""
 
+    def __init__(self, kind='objects'):
+        if kind not in REPLAYS:
+            raise ValueError('Unknown board replay kind')
+        self.kind = kind
+        super().__init__('Board inputs pending: '+kind)
 
-def preflight(connection, *, mandatory=False):
+
+def preflight(connection, *, mandatory=False, attempts_mandatory=False):
     inspector=inspect(connection)
     table=facts.panel_bootstrap.name
     if not inspector.has_table(table):
-        if mandatory: raise ValueError('Board replay metadata is absent')
+        if mandatory or attempts_mandatory: raise ValueError('Board replay metadata is absent')
         return
     columns={column['name']:column for column in inspector.get_columns(table)}
-    for name,expected,defaults in (
-            ('board_cursor',BigInteger,{'0',"'0'::bigint"}),
-            ('board_done',Boolean,{'true','1',"'true'::boolean"})):
+    for name,expected,defaults,required in (
+            ('board_cursor',BigInteger,{'0',"'0'::bigint"},mandatory),
+            ('board_done',Boolean,{'true','1',"'true'::boolean"},mandatory),
+            ('board_attempt_cursor',BigInteger,{'0',"'0'::bigint"},attempts_mandatory),
+            ('board_attempt_done',Boolean,{'true','1',"'true'::boolean"},attempts_mandatory)):
         actual=columns.get(name)
         if actual is None:
-            if mandatory: raise ValueError('Board replay field is absent')
+            if required: raise ValueError('Board replay field is absent')
             continue
         compatible=isinstance(actual['type'],expected)
         if expected is BigInteger and connection.dialect.name=='sqlite':
@@ -50,18 +66,49 @@ def preflight(connection, *, mandatory=False):
 
 
 def encode(kind, row):
+    if kind == 'restore_attempts' and 'created_at' in row:
+        try:
+            stamp = facts.timestamp(row['created_at'])
+            value = stamp.isoformat() if stamp is not None else None
+        except (ValueError, TypeError, OverflowError):
+            value = None
+        return dict(board_attempt_version=ATTEMPT_VERSION, board_attempt_created_at=value)
     required = {'restored_at', 'restore_requested_at', 'transferred_at',
         'restore_expires_at', 'transfer_started_at'}
     if kind != 'objects' or not required <= row.keys():
         return {}
     expiry = row['restore_expires_at'] if row['transferred_at'] is None else None
-    return dict(board_input_version=VERSION,
+    return dict(board_input_version=OBJECT_VERSION,
         board_pending_expiry_at=facts.timestamp(expiry).isoformat() if expiry is not None else None)
 
 
 def _valid_version(payload):
     return (payload and type(payload.get('board_input_version')) is int
-        and payload['board_input_version'] == VERSION)
+        and payload['board_input_version'] == OBJECT_VERSION)
+
+
+def _attempt_version(payload):
+    return (payload and type(payload.get('board_attempt_version')) is int
+        and payload['board_attempt_version'] == ATTEMPT_VERSION)
+
+
+def attempt_time(payload):
+    """Exact created-at, independent of unrelated Batch/report field validity."""
+    value = payload['board_attempt_created_at']
+    if type(value) is not str or not 1 <= len(value) <= 64:
+        raise ValueError('Unknown attempt creation time')
+    return facts.timestamp(value)
+
+
+def attempt_contributions(payload):
+    if not _attempt_version(payload) or payload.get('w') is None:
+        return {}
+    value = dict(objects=1)
+    try:
+        attempt_time(payload)
+    except (ValueError, TypeError, KeyError, OverflowError):
+        value['invalid_objects'] = 1
+    return {('wave', payload['w'], ATTEMPT_DIMENSION): value}
 
 
 def _values(payload):
@@ -115,22 +162,23 @@ def aliases(kind, payload):
     return {ALIAS: value}  # Tombstone removes aliases after reparent/correction/delete.
 
 
-def prepare_upgrade(connection):
+def prepare_upgrade(connection, kind='objects'):
     """Independent Root cursor; do not pause every panel behind facts.ready()."""
     from app import console_read_models as rm
+    cursor, done, family = REPLAYS[kind]
     owners = list(connection.execute(select(rm.control.c.tenant_id,rm.control.c.version).where(
         rm.control.c.id.in_((1, 2)),rm.control.c.capture_enabled.is_(True))))
     if not owners:
         return
     connection.execute(update(facts.panel_bootstrap).where(facts.panel_bootstrap.c.tenant_id.in_([row[0] for row in owners]))
-        .values(wave_cursor=0,waves_done=False,board_cursor=0,board_done=False))
+        .values(**dict(wave_cursor=0,waves_done=False,**{cursor:0,done:False})))
     stamp=rm.now()
-    rm._upsert(connection,facts.panel_jobs,[dict(tenant_id=tenant,family=REPLAY,scope_id=0,
+    rm._upsert(connection,facts.panel_jobs,[dict(tenant_id=tenant,family=family,scope_id=0,
         queued_at=stamp,due_at=stamp,attempts=0,requested_version=version) for tenant,version in owners],
         ('tenant_id','family','scope_id'),('queued_at','due_at','attempts','requested_version'))
 
 
-def advance(connection,current,limit):
+def advance(connection,current,limit,kind='objects'):
     """One restartable applied-ledger page, sharing Root's entity/time budget.
 
     Legacy unassigned objects are skipped without re-reading their originals.
@@ -139,6 +187,7 @@ def advance(connection,current,limit):
     age lets unrelated panels continue during a multi-million-row upgrade.
     """
     from app import console_read_models as rm
+    cursor, done, _family = REPLAYS[kind]
     if type(limit) is not int or not 1<=limit<=1000:
         raise ValueError('Invalid board replay budget')
     if rm.state(connection)['tenant_id']!=current['tenant_id']:
@@ -146,18 +195,18 @@ def advance(connection,current,limit):
     budget=connection.info.get('console_projection_budget')
     def check():
         if budget and budget[0] is connection.get_transaction() and time.monotonic()>=budget[1]:
-            raise InputsPending()
+            raise InputsPending(kind)
     check()
     table=facts.panel_bootstrap
-    row=connection.execute(select(table.c.board_cursor,table.c.board_done).where(
+    row=connection.execute(select(table.c[cursor].label('cursor_id'),table.c[done].label('complete')).where(
         table.c.tenant_id==current['tenant_id'])).first()
-    if row is not None and (type(row.board_cursor) is not int or not 0<=row.board_cursor<2**63):
+    if row is not None and (type(row.cursor_id) is not int or not 0<=row.cursor_id<2**63):
         _fail()
-    if row is None or row.board_done:
+    if row is None or row.complete:
         return 1,True
     page=list(connection.execute(select(rm.ledger.c.entity_id,
         func.substr(rm.ledger.c.payload_json,1,16385)).where(rm.ledger.c.tenant_id==current['tenant_id'],
-            rm.ledger.c.entity_type=='objects',rm.ledger.c.entity_id>row.board_cursor)
+            rm.ledger.c.entity_type==kind,rm.ledger.c.entity_id>row.cursor_id)
         .order_by(rm.ledger.c.entity_id).limit(limit)))
     requests=[];stamp=rm.now()
     for identity,raw in page:
@@ -168,17 +217,18 @@ def advance(connection,current,limit):
             if type(packet) is not dict: _fail()
         except (ValueError,TypeError,RecursionError):
             _fail()
-        if 'w' not in packet or packet['w'] is not None and not _valid_version(packet):
-            requests.append(dict(tenant_id=current['tenant_id'],entity_type='objects',entity_id=identity,
+        known = _valid_version(packet) if kind=='objects' else _attempt_version(packet)
+        if 'w' not in packet or packet['w'] is not None and not known:
+            requests.append(dict(tenant_id=current['tenant_id'],entity_type=kind,entity_id=identity,
                 bootstrap=False,queued_at=stamp,changed_at=stamp,source_id=packet.get('s')))
     if requests:
         rm._upsert(connection,rm.changes,requests,('tenant_id','entity_type','entity_id'),('changed_at',))
     connection.execute(update(table).where(table.c.tenant_id==current['tenant_id']).values(
-        board_cursor=page[-1][0] if page else row.board_cursor,board_done=not page))
+        **{cursor:page[-1][0] if page else row.cursor_id,done:not page}))
     return max(1,len(page)),not page
 
 
-def request_replay(connection,current):
+def request_replay(connection,current,kind='objects'):
     """Root-only repair admission for an inherited pre-v110 namespace.
 
     Fresh captures already have exact counters and never need another full
@@ -187,16 +237,17 @@ def request_replay(connection,current):
     repeatedly or override a replay job's existing error backoff.
     """
     from app import console_read_models as rm
+    cursor, done, family = REPLAYS[kind]
     table=facts.panel_bootstrap
-    row=connection.execute(select(table.c.board_cursor,table.c.board_done).where(
+    row=connection.execute(select(table.c[cursor].label('cursor_id'),table.c[done].label('complete')).where(
         table.c.tenant_id==current['tenant_id'])).first()
-    if row is None or row.board_done and row.board_cursor>0:
+    if row is None or row.complete and row.cursor_id>0:
         return
-    if row.board_done:
+    if row.complete:
         connection.execute(update(table).where(table.c.tenant_id==current['tenant_id'])
-            .values(board_done=False))
+            .values(**{done:False}))
     stamp=rm.now()
-    rm._upsert(connection,facts.panel_jobs,dict(tenant_id=current['tenant_id'],family=REPLAY,scope_id=0,
+    rm._upsert(connection,facts.panel_jobs,dict(tenant_id=current['tenant_id'],family=family,scope_id=0,
         queued_at=stamp,due_at=stamp,attempts=0,requested_version=current['version']),
         ('tenant_id','family','scope_id'),('requested_version',))
 
@@ -225,8 +276,71 @@ def _counts(connection, tenant, identity):
         _fail()
 
 
+def _metadata(view, current, identity):
+    """Fixed counters and two indexed heads, never historical bodies.
+
+    Attempt ordering intentionally differs from report paging: the board's
+    retry boundary is newest (created_at, id), tasks are newest id. Reuse the
+    report time index without changing the report's public ID cursor.
+    """
+    from app import console_read_models as rm, console_report_records as records
+    from app import console_report_statistics as statistics
+    kinds = ('tasks', 'restore_attempts')
+    for table, done in ((rm.bootstrap, 'enumerated'), (facts.checkpoint, 'done')):
+        states = dict(view.connection.execute(select(table.c.entity_type, table.c[done]).where(
+            table.c.tenant_id == view.tenant, table.c.entity_type.in_(kinds))).all())
+        if set(states) != set(kinds) or not all(states.values()):
+            raise InputsPending('restore_attempts')
+
+    def counter(dimension, allowed, *, allow_invalid=False):
+        table = rm.cells
+        raw = view.connection.scalar(select(func.substr(table.c.metrics_json, 1, MAX_POINT+1)).where(
+            table.c.tenant_id == view.tenant, table.c.scope_type == 'wave',
+            table.c.scope_id == identity, table.c.dimension == dimension))
+        try:
+            value = json.loads(raw) if raw is not None else {}
+            if (type(value) is not dict or not set(value) <= allowed
+                    or raw is not None and (len(raw) > MAX_POINT or not value.get('objects'))
+                    or any(type(item) is not int or not 0 <= item < 2**127 for item in value.values())
+                    or value.get('invalid_objects', 0) > value.get('objects', 0)
+                    or not allow_invalid and value.get('invalid_objects', 0)):
+                _fail()
+        except (ValueError, TypeError, RecursionError):
+            _fail()
+        return value.get('objects', 0)
+
+    # Every captured report attempt contributes objects=1, even when its
+    # unrelated request counters are malformed. That must not hide a valid
+    # creation date or invent zero retries in this independent consumer.
+    count = counter('report:restore_attempts', {'objects', 'invalid_objects',
+        *statistics.FIELDS['restore_attempts']}, allow_invalid=True)
+    covered = counter(ATTEMPT_DIMENSION, {'objects', 'invalid_objects'})
+    if covered < count:
+        raise InputsPending('restore_attempts')
+    if covered != count:
+        _fail()
+    table = facts.facts
+    task = view.connection.execute(select(table.c.entity_id, func.substr(table.c.state, 1, 81)).where(
+        table.c.tenant_id == view.tenant, table.c.entity_type == 'tasks', table.c.wave_id == identity)
+        .order_by(table.c.entity_id.desc()).limit(1)).first()
+    if task and (type(task[0]) is not int or not 0 < task[0] < 2**63
+            or type(task[1]) is not str or not 1 <= len(task[1]) <= 80):
+        _fail()
+    table = records.records
+    attempt = view.connection.execute(select(table.c.entity_id, table.c.order_at).where(
+        table.c.tenant_id == view.tenant, table.c.entity_type == 'restore_attempts', table.c.wave_id == identity)
+        .order_by(table.c.order_at.desc(), table.c.entity_id.desc()).limit(1)).first()
+    if bool(attempt) != bool(count):
+        _fail()
+    if attempt and (type(attempt[0]) is not int or not 0 < attempt[0] < 2**63 or attempt[1] is None):
+        _fail()
+    return dict(latest_task_id=task[0] if task else None, latest_task_state=task[1] if task else None,
+        restore_attempt_count=count,
+        latest_restore_attempt=dict(id=attempt[0], created_at=facts.timestamp(attempt[1])) if attempt else None)
+
+
 def build(view, identity):
-    """One paid wave: finite state cells and six indexed extrema, no object SQL."""
+    """One paid wave: finite cells, indexed extrema/heads, no domain history SQL."""
     from app import console_read_models as rm, console_source_report_pages as pages
     from app.console_export_report_values import MAX_WAVE_LEDGER
     if type(identity) is not int or not 0 < identity < 2**63:
@@ -273,7 +387,8 @@ def build(view, identity):
             or (bool(total) and counts['restored_objects'] == total) != (values['last_available_at'] is not None)
             or (bool(total) and counts['transferred_objects'] == total) != (values['transfer_completed_at'] is not None)):
         _fail()
-    value = dict(protocol=VERSION, wave_id=identity, source_id=source, object_times=values)
+    value = dict(protocol=VERSION, wave_id=identity, source_id=source, object_times=values,
+        **_metadata(view, current, identity))
     pages._json(value, MAX_POINT)
     pages._check(view)
     return value

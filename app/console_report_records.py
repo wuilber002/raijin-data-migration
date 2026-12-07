@@ -123,6 +123,7 @@ def ledger_payload(payload):
 
 def sync(connection, tenant, changes):
     from app import console_read_models as rm
+    from app import console_flight_board_inputs as board
     rows, removed = [], []
     for (kind, identity), payload in changes.items():
         if kind not in FIELDS:
@@ -132,9 +133,15 @@ def sync(connection, tenant, changes):
             continue
         record = payload.get('report_record') if payload.get('report_record_version') == VERSION else None
         fields = record['fields'] if record else {}
+        order_at = facts.timestamp(fields.get('started_at')) or EPOCH
+        if kind == 'restore_attempts' and board._attempt_version(payload):
+            try:
+                order_at = board.attempt_time(payload)
+            except (ValueError, TypeError, KeyError, OverflowError):
+                pass  # The compensable board invalid counter blocks its point.
         rows.append(dict(tenant_id=tenant, entity_type=kind, entity_id=identity,
             wave_id=payload['w'], record_kind=fields.get('kind'),
-            order_at=facts.timestamp(fields.get('started_at')) or EPOCH,
+            order_at=order_at,
             payload_json=rm.dumps(record)))
     if rows:
         rm._upsert(connection, records, rows, ('tenant_id', 'entity_type', 'entity_id'),

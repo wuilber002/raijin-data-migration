@@ -618,8 +618,10 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
     try:
         with connection.begin_nested():
             stamp = models.now()
-            if family==models.flight_board_inputs.REPLAY:
-                used,done=models.flight_board_inputs.advance(connection,control,max_units)
+            replay_kind = next((kind for kind, fields in models.flight_board_inputs.REPLAYS.items()
+                if family == fields[2]), None)
+            if replay_kind is not None:
+                used,done=models.flight_board_inputs.advance(connection,control,max_units,kind=replay_kind)
                 if done:
                     connection.execute(delete(facts.panel_jobs).where(condition))
                 else:
@@ -643,8 +645,8 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
                 if family=='pipeline-wave':
                     models.pipeline_history.complete_wave(view,control,identity,payload,version,stamp)
                 connection.execute(delete(facts.panel_jobs).where(condition))
-    except models.flight_board_inputs.InputsPending:
-        models.flight_board_inputs.request_replay(connection,control)
+    except models.flight_board_inputs.InputsPending as error:
+        models.flight_board_inputs.request_replay(connection,control,kind=error.kind)
         stamp=models.now()
         connection.execute(update(facts.panel_jobs).where(condition).values(attempts=0,
             error_code='FLIGHT_BOARD_INPUT_PENDING',queued_at=stamp,due_at=stamp+timedelta(seconds=1)))

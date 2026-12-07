@@ -129,9 +129,12 @@ def test_wave_builder_is_readonly_bounded_and_does_not_scan_domain_history(reque
         finally: event.remove(connection, 'before_cursor_execute', guard)
     assert value['object_times'] == reference(factory, waves[0])
     edges = [sql for sql in statements if 'from console_read_facts ' in sql and 'order by' in sql]
-    assert len(edges) == 4 and all('limit' in sql and 'wave_id =' in sql for sql in edges)
+    assert len(edges) == 5 and all('limit' in sql and 'wave_id =' in sql for sql in edges)
+    assert len([sql for sql in edges if 'substr(' in sql and 'state' in sql]) == 1
+    heads = [sql for sql in statements if 'from console_report_records ' in sql]
+    assert len(heads) == 1 and 'payload_json' not in heads[0] and 'limit' in heads[0]
     cells = [sql for sql in statements if 'from console_read_cells ' in sql]
-    assert len(cells) == 2 and all('substr(' in sql for sql in cells)
+    assert len(cells) == 4 and all('substr(' in sql for sql in cells)
     assert any('dimension >=' in sql and 'dimension <' in sql and 'limit' in sql for sql in cells)
 
 
@@ -310,23 +313,31 @@ def test_postgres_temporal_seeks_do_not_scan_twenty_thousand_rows(pipeline_postg
 
 
 @pytest.mark.parametrize('bad_packet',[False,True])
-def test_private_replay_cannot_starve_or_roll_back_other_panels(fixture,bad_packet):
+@pytest.mark.parametrize('kind', ['objects', 'restore_attempts'])
+def test_private_replay_cannot_starve_or_roll_back_other_panels(fixture,bad_packet,kind):
     engine,factory,_project,source=fixture
-    waves,_objects,_at=seed(factory,source);settle(engine)
+    waves,_objects,at=seed(factory,source)
+    if kind=='restore_attempts':
+        with factory() as session:
+            session.add(main.RestoreAttempt(wave_id=waves[0],aws_region='us-east-1',created_at=at))
+            session.commit()
+    settle(engine)
+    cursor,_done,replay=board.REPLAYS[kind]
     with engine.begin() as connection:
         current=rm.state(connection);stamp=rm.now()
-        board.prepare_upgrade(connection)
+        board.prepare_upgrade(connection,kind=kind)
         assert rm.facts.ready(connection,current['tenant_id'])  # No global checkpoint rewind.
         connection.execute(delete(rm.cells).where(rm.cells.c.tenant_id==current['tenant_id'],
-            rm.cells.c.scope_type=='wave',rm.cells.c.scope_id==waves[0],rm.cells.c.dimension==board.DIMENSION))
+            rm.cells.c.scope_type=='wave',rm.cells.c.scope_id==waves[0],
+            rm.cells.c.dimension==(board.DIMENSION if kind=='objects' else board.ATTEMPT_DIMENSION)))
         if bad_packet:
             first=connection.scalar(select(rm.ledger.c.entity_id).where(rm.ledger.c.tenant_id==current['tenant_id'],
-                rm.ledger.c.entity_type=='objects').order_by(rm.ledger.c.entity_id).limit(1))
+                rm.ledger.c.entity_type==kind).order_by(rm.ledger.c.entity_id).limit(1))
             connection.execute(update(rm.ledger).where(rm.ledger.c.tenant_id==current['tenant_id'],
-                rm.ledger.c.entity_type=='objects',rm.ledger.c.entity_id==first).values(payload_json='invalid-json'))
+                rm.ledger.c.entity_type==kind,rm.ledger.c.entity_id==first).values(payload_json='invalid-json'))
         connection.execute(delete(rm.snapshots).where(rm.snapshots.c.scope_type=='ui/source-report-wave',
             rm.snapshots.c.scope_id==waves[1]))
-        for family,identity,age in ((board.FAMILY,waves[0],3),('source-report-wave',waves[1],2),(board.REPLAY,0,1)):
+        for family,identity,age in ((board.FAMILY,waves[0],3),('source-report-wave',waves[1],2),(replay,0,1)):
             rm._upsert(connection,rm.facts.panel_jobs,dict(tenant_id=current['tenant_id'],family=family,
                 scope_id=identity,queued_at=stamp-timedelta(days=age),due_at=stamp-timedelta(days=age),
                 attempts=0,requested_version=current['version']),('tenant_id','family','scope_id'),
@@ -336,32 +347,34 @@ def test_private_replay_cannot_starve_or_roll_back_other_panels(fixture,bad_pack
         assert connection.scalar(select(rm.snapshots.c.scope_id).where(rm.snapshots.c.scope_type=='ui/source-report-wave',
             rm.snapshots.c.scope_id==waves[1]))==waves[1]
         assert panels.tick(connection,current,current['version'],max_units=1)==1
-        progress=connection.scalar(select(rm.facts.panel_bootstrap.c.board_cursor).where(
+        progress=connection.scalar(select(rm.facts.panel_bootstrap.c[cursor]).where(
             rm.facts.panel_bootstrap.c.tenant_id==current['tenant_id']))
         assert (progress==0) is bad_packet
         job=connection.execute(select(rm.facts.panel_jobs).where(rm.facts.panel_jobs.c.tenant_id==current['tenant_id'],
-            rm.facts.panel_jobs.c.family==board.REPLAY)).mappings().one()
+            rm.facts.panel_jobs.c.family==replay)).mappings().one()
         assert job['attempts']==int(bad_packet)
         assert (job['error_code']=='ProjectionUnavailable') is bad_packet
         assert rm.state(connection)['state']=='SHADOW'
 
 
-def test_inherited_namespace_requests_only_one_pass_and_preserves_error_backoff(fixture):
+@pytest.mark.parametrize('kind', ['objects', 'restore_attempts'])
+def test_inherited_namespace_requests_only_one_pass_and_preserves_error_backoff(fixture, kind):
     engine,_factory,_project,_source=fixture
     with engine.begin() as connection:
         current=rm.state(connection);table=rm.facts.panel_bootstrap
-        key=(rm.facts.panel_jobs.c.tenant_id==current['tenant_id'],rm.facts.panel_jobs.c.family==board.REPLAY,
+        cursor, done, family=board.REPLAYS[kind]
+        key=(rm.facts.panel_jobs.c.tenant_id==current['tenant_id'],rm.facts.panel_jobs.c.family==family,
             rm.facts.panel_jobs.c.scope_id==0)
-        assert connection.scalar(select(table.c.board_done).where(table.c.tenant_id==current['tenant_id'])) is True
-        board.request_replay(connection,current)
-        assert connection.scalar(select(table.c.board_done).where(table.c.tenant_id==current['tenant_id'])) is False
+        assert connection.scalar(select(table.c[done]).where(table.c.tenant_id==current['tenant_id'])) is True
+        board.request_replay(connection,current,kind=kind)
+        assert connection.scalar(select(table.c[done]).where(table.c.tenant_id==current['tenant_id'])) is False
         future=rm.now()+timedelta(minutes=5)
         connection.execute(update(rm.facts.panel_jobs).where(*key).values(attempts=3,due_at=future,error_code='ProjectionUnavailable'))
-        board.request_replay(connection,current)
+        board.request_replay(connection,current,kind=kind)
         job=connection.execute(select(rm.facts.panel_jobs).where(*key)).mappings().one()
         assert job['attempts']==3 and job['error_code']=='ProjectionUnavailable'
         assert rm.facts.timestamp(job['due_at'])==future
-        connection.execute(update(table).where(table.c.tenant_id==current['tenant_id']).values(board_done=True,board_cursor=99))
+        connection.execute(update(table).where(table.c.tenant_id==current['tenant_id']).values(**{done:True,cursor:99}))
         connection.execute(delete(rm.facts.panel_jobs).where(*key))
-        board.request_replay(connection,current)
+        board.request_replay(connection,current,kind=kind)
         assert connection.execute(select(rm.facts.panel_jobs).where(*key)).first() is None

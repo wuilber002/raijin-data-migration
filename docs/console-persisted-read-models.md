@@ -196,7 +196,7 @@ legado atrás de uma flag OFF não é, por si só, fallback de leitor promovido.
 | Caminho / função no código | Uso e lacuna confirmada | Trabalho necessário para fechar |
 | --- | --- | --- |
 | `source_pipeline_history` (`/sources/{id}/pipeline-history`) | Consumidor da console migrado localmente: páginas indexadas de até20 execuções, pontos persistidos por execução e nenhuma escrita no GET. Lifecycle manual movido ao controller; agendados conservam o refresh do horizonte. | Opt-in por source após comparação independente. A forma antiga sem `limit` ainda preserva a lista completa para compatibilidade e precisa de tratamento de crescimento antes do aceite integral. OFF usa referência original, nunca fallback silencioso do leitor promovido. |
-| `flight_board` e `flight_board_availability` | Backend público por source/run/projeto ainda agrega objetos e carrega históricos de tarefas/restore attempts; cap500 não limita esses históricos. Consumidor compartilha coordenador/resposta por visita. Pontos privados exatos de objetos agora são publicados no Root, com preparação independente dos demais painéis. Decoradores antigos já estavam sobrescritos; sua remoção não comprova redução de tráfego duplicado. | Conectar fases/tempos aos pontos privados, migrar tentativas/tarefas, lane/fila/previsões e availability e paginar sem perder evidências ou ações. Não há novo leitor público/flag por este recorte. |
+| `flight_board` e `flight_board_availability` | Backend público por source/run/projeto ainda agrega objetos e carrega históricos de tarefas/restore attempts; cap500 não limita esses históricos. Consumidor compartilha coordenador/resposta por visita. Pontos privados exatos de objetos, última tarefa e contagem/última tentativa já são publicados no Root, com preparação independente dos demais painéis. Decoradores antigos já estavam sobrescritos; sua remoção não comprova redução de tráfego duplicado. | Conectar fases/tempos/metadados aos pontos privados, migrar lane/fila/previsões e availability e paginar sem perder evidências ou ações. Não há novo leitor público/flag por este recorte. |
 | `observability_details` | Leitor público opt-in independente já usa o índice esparso do Root para as seis categorias históricas. Riscos usam pai publicado limitado; disco é metadado local. Sem releitura para associar links; textos completos em partes. | Fechamento local358 casos/0 skips na seção do leitor público. A referência original permanece somente com flag OFF/comparação administrativa; escala/F4/F5 continuam pendentes. |
 | `migration_project_wave_groups` | Enumera sources/waves/tarefas, reestima custo por wave e conta objetos do grupo. | Consumir pais financeiros publicados e contadores/grupos persistidos; manter totais e ações de cada grupo. |
 | `preview_automatic_waves`, `preview_dynamic_waves` (rotas `/waves/preview`, `/waves/dynamic-preview`) | Previews parametrizados contam/somam/percorrem inventário; abrir/alterar o formulário pode refazer o trabalho. | Consulta publicada para parâmetros suportados ou planejamento explícito assíncrono limitado. Não suprimir prefixos/classes, precisão, calibração nem o preview. |
@@ -290,6 +290,57 @@ Ensaios anteriores foram substituídos após corrigir asserções de OFFSET0
 implícito do SQLite e de uma única rodada do agendador; a rodada com checkpoint
 global também não é prova do cursor privado final. Nenhuma ativação de leitor,
 chamada cloud ou promoção/instalação main/VM foi feita por esta entrega.
+
+#### Metadados privados de tarefas e tentativas — schema111
+
+O protocolo2 do mesmo ponto acrescenta `latest_task_id`, `latest_task_state`,
+`restore_attempt_count` e `latest_restore_attempt` (`id`/`created_at`). A tarefa
+é a de maior ID, independentemente da data; a tentativa é a maior tupla
+`(created_at,id)`, preservando o limite de reaprovação/retry do bordo original.
+São dois seeks LIMIT1 nos índices existentes, sem hidratar erros, manifests,
+respostas de fornecedor ou históricos. O índice temporal completo já existente
+de `console_report_records` evita ordenar/percorrer empates de timestamp. Sua
+coluna `order_at` recebe a data exata da tentativa; o relatório público continua
+com paginação por ID, pois tentativas não entram em `TEMPORAL`.
+
+Uma célula compensável `board:attempts` prova cobertura e validade da data,
+comparada à contagem exata já existente `report:restore_attempts`. Contadores
+de requests inválidos do relatório continuam em quarentena nesse relatório,
+mas não apagam uma data válida nem inventam zero retries no bordo. Data
+inválida/conhecida ou cobertura ausente impedem o novo ponto e mantêm o último
+publicado. Correção, exclusão e mudança de wave compensam os dois donos.
+
+Schema111 acrescenta somente `board_attempt_cursor`/`board_attempt_done` no
+mesmo controle e usa um job privado da mesma fila Root. Não cria tabela,
+índice ou consolidador, não reabre checkpoint global e não reinicia
+`board_cursor` dos objetos. O marcador de captura de objetos permanece1,
+separado do protocolo2 do DTO. Retomada, backoff, orçamento e cessão de posição
+são compartilhados; nenhuma passagem pelo inventário de objetos é solicitada
+para essa evolução de metadados. O GET público permanece legado: faltam
+lane/fila/previsões, composição/paginação, comparação/rollback e availability,
+além de carga representativa e aceite F4/F5. Nenhum rollout main/VM é autorizado.
+
+Fechamento111:159 casos distintos aprovados. A regressão ampliada terminou
+com128 aprovados/1 não aplicável ao SQLite (ensaio de plano PostgreSQL cuja
+variante PostgreSQL foi aprovada), em3291,40s. Artefatos
+`/tmp/raijin-flight-metadata-{regression,local-final,plans-exact,migration,main23}.xml`
+mais os dois casos de equivalência de heads aprovados em `-local.xml`/`-pg.xml`,
+reutilizados individualmente: os demais casos diagnósticos falhos desses dois
+artefatos não são aprovações. São160 aprovações brutas, com uma sobreposição
+do builder SQLite descontada. Inclui leitura PG readonly, ordenação por data
+com desempates, correção/exclusão/reparent, protocolo inválido, independência
+dos contadores de requests, retomada/backoff/cessão de posição dos dois replays,
+recibos110/111 e main23→111 sem reescrita de histórico ou flags.
+
+O ensaio final usa a expressão SQL exata,20mil linhas da wave alvo e20mil de
+outra wave em cada índice. Sem Seq Scan/Sort/linhas descartadas, com7/4 blocos
+para tentativa/tarefa. O preparo isolado das duas tabelas derivadas reduziu o
+caso de75,381s para5,20s, sem remover os contratos funcionais full-model nem
+forçar o otimizador. Essa é uma melhoria do custo de teste, não do tempo da
+aplicação em produção. A regressão ampla levou54m51s; não deve ser repetida
+automaticamente por módulo em patches posteriores sem mapear os contratos
+afetados. Não é carga representativa nem aceite F4/F5. Nenhuma chamada cloud,
+ativação de flag, publicação main ou alteração na VM por esta entrega.
 
 ### Consumidor do bordo — visita isolada e cancelamento real no cliente
 

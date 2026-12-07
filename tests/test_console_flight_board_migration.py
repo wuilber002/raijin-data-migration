@@ -72,3 +72,60 @@ def test_receipted_missing_cursor_is_rejected_before_any_ddl(request,backend):
             migrate(engine,main.Base.metadata)
     finally:event.remove(engine,'before_cursor_execute',record)
     assert not any(sql.startswith(('create ','alter ','drop ','insert ','update ','delete ')) for sql in statements)
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_v111_requests_only_attempt_replay_and_preserves_object_progress(request, backend):
+    engine = create_engine('sqlite+pysqlite:///:memory:') if backend=='sqlite' else request.getfixturevalue('pricing_postgres')
+    migrate(engine, main.Base.metadata)
+    with engine.begin() as connection:
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=111'))
+        for column in ('board_attempt_cursor','board_attempt_done'):
+            connection.execute(text('ALTER TABLE console_read_panel_bootstrap DROP COLUMN '+column))
+        current=rm.state(connection)
+        connection.execute(update(rm.control).where(rm.control.c.id==1).values(capture_enabled=True))
+        connection.execute(rm.facts.panel_bootstrap.insert().values(tenant_id=current['tenant_id'],source_cursor=10,
+            project_cursor=11,sources_done=True,projects_done=True,wave_cursor=12,waves_done=True,
+            board_cursor=7654322,board_done=True))
+        connection.execute(rm.facts.checkpoint.insert().values(tenant_id=current['tenant_id'],entity_type='objects',cursor_id=7654322,done=True))
+        history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
+        controls=list(connection.execute(select(rm.control))); flags=list(connection.execute(select(rm.routes)))
+    statements=[]
+    def capture(_c,_cursor,sql,*_args): statements.append(' '.join(sql.lower().split()))
+    event.listen(engine,'before_cursor_execute',capture)
+    try: assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
+    finally: event.remove(engine,'before_cursor_execute',capture)
+    ddl=[sql for sql in statements if sql.startswith(('create ','alter ','drop '))]
+    assert len(ddl)==2 and all(sql.startswith('alter table console_read_panel_bootstrap add column board_attempt_') for sql in ddl)
+    assert not any('from objects' in sql or 'from restore_attempts' in sql or 'from console_read_contributions' in sql
+        or 'update console_read_facts_bootstrap' in sql for sql in statements)
+    with engine.connect() as connection:
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<111 ORDER BY version')))==history
+        assert list(connection.execute(select(rm.control)))==controls
+        assert list(connection.execute(select(rm.routes)))==flags
+        row=connection.execute(select(rm.facts.panel_bootstrap)).mappings().one()
+        assert (row['board_cursor'],row['board_done'])==(7654322,True)
+        assert (row['board_attempt_cursor'],row['board_attempt_done'])==(0,False)
+        assert connection.execute(select(rm.facts.checkpoint.c.cursor_id,rm.facts.checkpoint.c.done)).one()==(7654322,True)
+        assert connection.execute(select(rm.facts.panel_jobs.c.family)).scalars().all()==[board.ATTEMPT_REPLAY]
+    with engine.begin() as connection:
+        connection.execute(update(rm.facts.panel_bootstrap).values(board_attempt_cursor=99))
+    migrate(engine,main.Base.metadata)
+    with engine.connect() as connection:
+        assert connection.scalar(select(rm.facts.panel_bootstrap.c.board_attempt_cursor))==99
+
+
+@pytest.mark.parametrize('backend',['sqlite','postgres'])
+def test_receipted_attempt_cursor_missing_is_rejected_before_repair(request,backend):
+    engine=create_engine('sqlite+pysqlite:///:memory:') if backend=='sqlite' else request.getfixturevalue('pricing_postgres')
+    migrate(engine,main.Base.metadata)
+    with engine.begin() as connection:
+        connection.execute(text('ALTER TABLE console_read_panel_bootstrap DROP COLUMN board_attempt_cursor'))
+    statements=[]
+    def capture(_c,_cursor,sql,*_args): statements.append(' '.join(sql.lower().split()))
+    event.listen(engine,'before_cursor_execute',capture)
+    try:
+        with pytest.raises(ProductionMigrationError,match='Flight board replay'):
+            migrate(engine,main.Base.metadata)
+    finally: event.remove(engine,'before_cursor_execute',capture)
+    assert not any(sql.startswith(('create ','alter ','drop ','insert ','update ','delete ')) for sql in statements)

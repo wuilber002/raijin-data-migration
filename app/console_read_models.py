@@ -956,7 +956,10 @@ def _contributions(entity_type, payload):
     if entity_type == "events":
         return event_statistics.contributions(payload)
     if entity_type in report_statistics.KINDS:
-        return report_statistics.contributions(entity_type, payload)
+        result = report_statistics.contributions(entity_type, payload)
+        if entity_type == 'restore_attempts':
+            result.update(flight_board_inputs.attempt_contributions(payload))
+        return result
     if entity_type not in {"objects", "transfer_queue_items"}:
         if payload.get("panel_version") != 1:
             return {}
