@@ -45,7 +45,8 @@ def test_v112_empty_schema_preserves_receipts_object_and_attempt_progress(reques
         row=connection.execute(select(rm.facts.panel_bootstrap)).mappings().one()
         assert (row['board_cursor'],row['board_done'],row['board_attempt_cursor'],row['board_attempt_done'])==(7654322,True,321,True)
         assert (row['board_lane_cursor'],row['board_lane_done'])==(0,False)
-        assert list(connection.scalars(select(rm.facts.panel_jobs.c.family)))==[board.REPLAYS[lane.KIND][2]]
+        assert set(connection.scalars(select(rm.facts.panel_jobs.c.family)))=={
+            board.REPLAYS[lane.KIND][2],board.REPLAYS['transfer_queue_items'][2]}
     with engine.begin() as connection:
         connection.execute(update(rm.facts.panel_bootstrap).values(board_lane_cursor=99))
     migrate(engine,main.Base.metadata)

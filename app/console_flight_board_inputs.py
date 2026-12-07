@@ -22,7 +22,8 @@ REPLAY = 'flight-board-replay'
 ATTEMPT_REPLAY = 'flight-attempt-replay'
 REPLAYS = {'objects': ('board_cursor', 'board_done', REPLAY),
     'restore_attempts': ('board_attempt_cursor', 'board_attempt_done', ATTEMPT_REPLAY),
-    'transfer_lane_segments': ('board_lane_cursor', 'board_lane_done', 'flight-lane-replay')}
+    'transfer_lane_segments': ('board_lane_cursor', 'board_lane_done', 'flight-lane-replay'),
+    'transfer_queue_items': ('board_queue_cursor','board_queue_done','flight-queue-replay')}
 SCOPE = 'ui/'+FAMILY
 DIMENSION = 'board:objects'
 ATTEMPT_DIMENSION = 'board:attempts'
@@ -43,11 +44,11 @@ class InputsPending(RuntimeError):
         super().__init__('Board inputs pending: '+kind)
 
 
-def preflight(connection, *, mandatory=False, attempts_mandatory=False, lane_mandatory=False):
+def preflight(connection, *, mandatory=False, attempts_mandatory=False, lane_mandatory=False, queue_mandatory=False):
     inspector=inspect(connection)
     table=facts.panel_bootstrap.name
     if not inspector.has_table(table):
-        if mandatory or attempts_mandatory or lane_mandatory: raise ValueError('Board replay metadata is absent')
+        if mandatory or attempts_mandatory or lane_mandatory or queue_mandatory: raise ValueError('Board replay metadata is absent')
         return
     columns={column['name']:column for column in inspector.get_columns(table)}
     for name,expected,defaults,required in (
@@ -56,7 +57,9 @@ def preflight(connection, *, mandatory=False, attempts_mandatory=False, lane_man
             ('board_attempt_cursor',BigInteger,{'0',"'0'::bigint"},attempts_mandatory),
             ('board_attempt_done',Boolean,{'true','1',"'true'::boolean"},attempts_mandatory),
             ('board_lane_cursor',BigInteger,{'0',"'0'::bigint"},lane_mandatory),
-            ('board_lane_done',Boolean,{'true','1',"'true'::boolean"},lane_mandatory)):
+            ('board_lane_done',Boolean,{'true','1',"'true'::boolean"},lane_mandatory),
+            ('board_queue_cursor',BigInteger,{'0',"'0'::bigint"},queue_mandatory),
+            ('board_queue_done',Boolean,{'true','1',"'true'::boolean"},queue_mandatory)):
         actual=columns.get(name)
         if actual is None:
             if required: raise ValueError('Board replay field is absent')
@@ -223,6 +226,9 @@ def advance(connection,current,limit,kind='objects'):
         if kind == 'transfer_lane_segments':
             from app import console_flight_lane_inputs
             known = console_flight_lane_inputs.known(packet) and console_flight_lane_inputs.expiry_known(packet)
+        elif kind=='transfer_queue_items':
+            from app import console_flight_queue_inputs
+            known=console_flight_queue_inputs.known(packet)
         else:
             known = _valid_version(packet) if kind=='objects' else _attempt_version(packet)
         if 'w' not in packet or packet['w'] is not None and not known:

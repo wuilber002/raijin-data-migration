@@ -480,6 +480,63 @@ substitui a futura retenção por build. GET público continua legado, sem leito
 ou flag novos habilitados. Publicação somente na feature; main/VM/cloud e
 automação executiva não foram alterados/iniciados.
 
+#### Previsões da fila congelada — schema114, ainda sem produtor de capacidade
+
+O mesmo coordenador Root admite opcionalmente protocolo2: CAPTURE →
+CAPTURE_QUEUE → FIRST → RESOLVE → UNION → FORECAST → DONE. As filas selecionadas
+têm pertencimento e metadados congelados por primeiras imagens, inclusive
+durante CAPTURE_QUEUE. Alterações de estado/prioridade, exclusão, reparent e
+inserções tardias não alteram a previsão admitida. Tráfego de objetos depois
+da captura observada não pode abortar a captura da fila por prazo já gasto.
+
+A elegibilidade reproduz o cálculo original: AVAILABLE, READY e
+MULTIPART_RESUME, além de RETRY_WAIT com retry ausente ou vencido no relógio
+fixo. A ordem global é prioridade descendente, expiração, disponibilidade e
+ID, com NULLS LAST explícito. Cada objeto paga seu próprio ceil de duração
+(mínimo1s); relógios são serializados por source, iniciados no instante fixo,
+sem ancoragem no fim observado. Só runs globalmente adjacentes da mesma wave
+são fundidos; a intercalação entre sources/waves não é reagrupada. O split de
+overrun do legado é inalcançável nesse ponto fixo, não deve ser inventado.
+
+Capacidade e nomes são entradas OBRIGATÓRIAS, vinculadas ao mesmo tenant,
+geração e versão Root, com cobertura exata da coorte. Este módulo NÃO produz
+as taxas da hierarquia runtime → projeto → source; falta esse produtor. Não
+existe fallback para limite configurado quando a taxa não foi fornecida nem
+consulta de capacidade por GET. Os testes fornecem as taxas exatas da
+referência original no ponto admitido; isso prova o consumidor, não o produtor.
+
+Schema114 cria uma tabela VAZIA e dois índices nela, acrescentando somente
+cursor/done independentes para replay dos metadados da fila. Não reinicia
+objetos/tentativas/segmentos, não percorre originais na migração nem promove
+leitores. Cobertura compensável exige todos os estados da fila, não só os
+elegíveis. No EOF, total capturado e total elegível projetado precisam coincidir
+com suas coberturas; linhas perdidas não viram sucesso parcial. Contadores
+usam intervalo alfabético queue..queuf, pois a ordenação de pontuação do
+PostgreSQL invalidava queue:..queue;. Datas epoch pertencem somente às chaves
+privadas, não substituem NULL nos valores públicos.
+
+Saída FORECAST/cursor são atômicos; somente DONE permite páginas contíguas
+privadas, sem releitura de fila, ledger ou histórico. O cursor limita-se a
+500 nomes/relógios/bounds (até2MiB), sem acumular objetos. Protocolo1 observado
+permanece compatível. Recibo114 exige família/tipos/PK/índices íntegros; GC47
+adiciona a tabela sem reinterpretar cursores futuros ou históricos DONE.
+
+Validação composta:144 casos distintos aprovados, sem skips/falhas pendentes,
+nos XMLs /tmp/raijin-flight-queue-{final-targets,migration,neighbors,
+root-plans-final,recovery-final,replay-final,upgrade-compatibility}.xml.
+São147 observações brutas menos3 substituições de falhas de preparação dos
+testes: JSON SQL agora parametrizado e campos obrigatórios completos na fixture.
+Inclui SQLite/PG, Root real com alterações concorrentes, igualdade ao original,
+rollback, suspensão/retomada, replay independente e GC por chave composta.
+Três seeks naturais (prioridade, pertencimento, contadores) usaram4 blocos cada,
+sem Sort/Seq Scan/linhas descartadas, com40mil filas e20mil células concorrentes.
+Não é ensaio de milhões/RSS/interferência nem aceite F4/F5.
+
+Continuam pendentes produtor exato de capacidade, idle, coorte/metadados
+públicos, admissão/coalescência/retenção por build, HTTP/UX/comparação/rollback
+e páginas públicas, demais leitores e ensaios gerais. Nenhuma ativação,
+alteração main/VM/cloud ou início da automação executiva nesta entrega.
+
 ### Consumidor do bordo — visita isolada e cancelamento real no cliente
 
 Reprodutor Chromium no código anterior: fechar o modal enquanto a resposta está

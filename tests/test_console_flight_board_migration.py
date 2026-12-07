@@ -108,7 +108,7 @@ def test_v111_and_later_replay_only_metadata_and_preserve_object_progress(reques
         assert (row['board_attempt_cursor'],row['board_attempt_done'])==(0,False)
         assert connection.execute(select(rm.facts.checkpoint.c.cursor_id,rm.facts.checkpoint.c.done)).one()==(7654322,True)
         assert set(connection.execute(select(rm.facts.panel_jobs.c.family)).scalars())=={
-            board.ATTEMPT_REPLAY, board.REPLAYS['transfer_lane_segments'][2]}
+            board.ATTEMPT_REPLAY, board.REPLAYS['transfer_lane_segments'][2],board.REPLAYS['transfer_queue_items'][2]}
     with engine.begin() as connection:
         connection.execute(update(rm.facts.panel_bootstrap).values(board_attempt_cursor=99))
     migrate(engine,main.Base.metadata)

@@ -317,6 +317,24 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    pronta/previsões/capacidade/idle, admissão/retenção por build, HTTP/UX/gates/
    paginação e aceite operacional. GET continua legado; somente feature, sem
    main/VM/cloud/flags/automação. Evidências e limites no runbook dos modelos.
+   Fila congelada114: protocolo2 do mesmo coordenador Root captura metadados
+   e pertencimento da fila por primeiras imagens e produz previsões em páginas
+   de8. Elegibilidade AVAILABLE/READY/MULTIPART_RESUME/RETRY_WAIT vencido,
+   prioridade global/NULLS LAST, ceil por objeto, relógios por source e fusão
+   apenas de runs globalmente adjacentes preservam o cálculo original. Taxas
+   são entradas explícitas do MESMO ponto Root: o produtor exato de capacidade
+   continua PENDENTE, sem fallback ou consulta no GET. Uma tabela vazia/dois
+   índices, cursor independente de replay só da fila e GC47; sem reiniciar
+   inventário/tentativas/segmentos ou admitir builds na migração. EOF exige
+   cobertura capturada e elegível completa; saída/cursor atômicos e páginas
+   privadas só DONE.144 casos distintos aprovados/0 skips/falhas pendentes em
+   /tmp/raijin-flight-queue-{final-targets,migration,neighbors,root-plans-final,
+   recovery-final,replay-final,upgrade-compatibility}.xml;147 observações brutas
+   menos3 substituições após corrigir preparação dos testes. Root SQLite/PG,
+   concorrência/original inalterado, retomada/replay/GC/readonly e3 seeks naturais
+   de4 blocos sem scan/sort aprovados. Não é escala/F4/F5. Capacidade/idle,
+   coorte pública/admissão/retenção/HTTP/UX/gates/páginas e demais leitores ainda
+   abertos; somente feature, sem main/VM/cloud/flags/automação.
    Configuração AWS: GET consulta cadastro e quatro colunas de compatibilidade
    persistida por chave única, sem ler Secret/probe cloud ou escrever. Interface
    distingue origem local, último refresh e validação atual NÃO realizada;

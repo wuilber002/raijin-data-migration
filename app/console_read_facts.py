@@ -74,6 +74,8 @@ panel_bootstrap = Table("console_read_panel_bootstrap", metadata,
     Column('board_attempt_done', Boolean, nullable=False, server_default=text('true')),
     Column('board_lane_cursor', BigInteger, nullable=False, server_default=text('0')),
     Column('board_lane_done', Boolean, nullable=False, server_default=text('true')),
+    Column('board_queue_cursor', BigInteger, nullable=False, server_default=text('0')),
+    Column('board_queue_done', Boolean, nullable=False, server_default=text('true')),
 )
 for name in TIMES:
     Index("ix_console_facts_wave_" + name, facts.c.tenant_id, facts.c.entity_type, facts.c.wave_id, facts.c[name],

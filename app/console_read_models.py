@@ -87,6 +87,7 @@ from app import console_completion_texts as completion_texts
 from app import console_completion_events as completion_events
 from app import console_source_completion_driver as source_completion_driver
 from app import console_flight_lane_builds as flight_lane_builds
+from app import console_flight_queue_inputs as flight_queue_inputs, console_flight_queue_frames as flight_queue_frames
 from app import console_source_series_driver as source_series_driver
 from app import console_source_series_reference as source_series_reference
 from app import console_source_raw_replay as source_raw_replay
@@ -288,6 +289,7 @@ def install(connection, *, entities=None):
     facts.metadata.create_all(connection)
     flight_lane_inputs.install(connection)
     flight_lane_builds.install(connection)
+    flight_queue_frames.install(connection)
     pipeline_history.metadata.create_all(connection)
     observability_navigation.install(connection)
     scopes.metadata.create_all(connection)
@@ -716,6 +718,7 @@ def _encode_payload(entity_type, row):
     result.update(completion_inputs.encode(entity_type, row))
     result.update(flight_board_inputs.encode(entity_type, row))
     result.update(flight_lane_inputs.encode(entity_type, row))
+    result.update(flight_queue_inputs.encode(entity_type,row))
     result["detail_version"] = object_statistics.DETAIL_VERSION
     if entity_type in {"objects", "tasks", "events", "transfer_queue_items"}:
         result["queue_version"] = queue_index.VERSION
@@ -985,6 +988,7 @@ def _contributions(entity_type, payload):
         result.update(restore_risk.contributions(payload))
     if entity_type == "transfer_queue_items":
         result.update(queue_index.extra_contributions(payload))
+        result.update(flight_queue_inputs.contributions(payload))
     for scope, identity in (("source", payload["s"]), ("wave", payload.get("w"))):
         if identity is None:
             continue
