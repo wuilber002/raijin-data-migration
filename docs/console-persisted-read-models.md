@@ -196,7 +196,7 @@ legado atrás de uma flag OFF não é, por si só, fallback de leitor promovido.
 | Caminho / função no código | Uso e lacuna confirmada | Trabalho necessário para fechar |
 | --- | --- | --- |
 | `source_pipeline_history` (`/sources/{id}/pipeline-history`) | Consumidor da console migrado localmente: páginas indexadas de até20 execuções, pontos persistidos por execução e nenhuma escrita no GET. Lifecycle manual movido ao controller; agendados conservam o refresh do horizonte. | Opt-in por source após comparação independente. A forma antiga sem `limit` ainda preserva a lista completa para compatibilidade e precisa de tratamento de crescimento antes do aceite integral. OFF usa referência original, nunca fallback silencioso do leitor promovido. |
-| `flight_board` e `flight_board_availability` | Backend por source/run/projeto ainda agrega objetos e carrega históricos de tarefas/restore attempts; cap500 não limita esses históricos. Consumidor agora compartilha o coordenador e uma resposta por visita/refresh. Decoradores antigos de releitura foram removidos; já estavam sobrescritos, portanto não representam tráfego duplicado comprovado no fluxo anterior. | Migrar backend/availability aos insumos persistidos e paginação sem perder fases, previsão ou ações. Consumidor com cancelamento, prazo e preservação de dados está descrito abaixo; não encerra a migração do bordo. |
+| `flight_board` e `flight_board_availability` | Backend público por source/run/projeto ainda agrega objetos e carrega históricos de tarefas/restore attempts; cap500 não limita esses históricos. Consumidor compartilha coordenador/resposta por visita. Pontos privados exatos de objetos agora são publicados no Root, com preparação independente dos demais painéis. Decoradores antigos já estavam sobrescritos; sua remoção não comprova redução de tráfego duplicado. | Conectar fases/tempos aos pontos privados, migrar tentativas/tarefas, lane/fila/previsões e availability e paginar sem perder evidências ou ações. Não há novo leitor público/flag por este recorte. |
 | `observability_details` | Leitor público opt-in independente já usa o índice esparso do Root para as seis categorias históricas. Riscos usam pai publicado limitado; disco é metadado local. Sem releitura para associar links; textos completos em partes. | Fechamento local358 casos/0 skips na seção do leitor público. A referência original permanece somente com flag OFF/comparação administrativa; escala/F4/F5 continuam pendentes. |
 | `migration_project_wave_groups` | Enumera sources/waves/tarefas, reestima custo por wave e conta objetos do grupo. | Consumir pais financeiros publicados e contadores/grupos persistidos; manter totais e ações de cada grupo. |
 | `preview_automatic_waves`, `preview_dynamic_waves` (rotas `/waves/preview`, `/waves/dynamic-preview`) | Previews parametrizados contam/somam/percorrem inventário; abrir/alterar o formulário pode refazer o trabalho. | Consulta publicada para parâmetros suportados ou planejamento explícito assíncrono limitado. Não suprimir prefixos/classes, precisão, calibração nem o preview. |
@@ -239,6 +239,57 @@ divergente, histórico congelado, HTTP ADMIN/CSRF/manutenção, Chromium real no
 dois idiomas, sintaxe de todos os scripts inline e regressão dos contratos
 frontend/autenticação/admissão. Não houve chamada cloud real, mudança de schema,
 ativação de flag, promoção main ou acesso à VM.
+
+### Insumos privados do bordo — contagens e marcos exatos por wave
+
+`console_flight_board_inputs` publica `ui/flight-board-wave` pelo Root existente,
+em unidades por wave e até2KiB por ponto. Não há novo consolidador/serviço nem
+agregação de inventário nesse produtor: uma célula compensável e o intervalo
+finito de dimensões `all:` fornecem cobertura/contagens; seis seeks temporais
+fornecem limites. Somente quando todos os objetos têm o timestamp correspondente
+o último timestamp passa a ser marco de conclusão. Zero objetos não inventa
+conclusão. Estado atual, revisão histórica e timestamps são domínios distintos:
+o contador do bordo usa timestamp não nulo, reproduzindo a consulta original.
+
+A disponibilidade sem pedido de restore reutiliza o packet exato já existente
+de completion. Um alias esparso preserva esse caso e a expiração de objetos
+ainda não transferidos, sem mudar os fatos filtrados do relatório nem criar
+relógio operacional. Reparent/exclusão/correção compensam a célula e o alias na
+mesma aplicação/ack do Root. Versão ausente é cobertura desconhecida; protocolo
+conhecido inválido cria um contador compensável de desconhecidos. Nenhum dos
+dois pode ser publicado como zero. Membership pendente mantém o ponto anterior.
+
+Schema110 adiciona somente `board_cursor`/`board_done` no controle de preparação
+já existente e solicita um job privado na mesma fila do Root. Não reabre o
+checkpoint global de fatos: essa alternativa inicial seguraria os demais
+painéis durante uma passagem longa. O job usa a PK do ledger aplicado, página,
+orçamento de entidades/prazo e transação existentes; só identidades antigas
+atribuídas a waves voltam à outbox normal. Objetos sabidamente não atribuídos
+não provocam releitura da tabela original. Cursor+inscrição são atômicos e
+retomáveis. Jobs em preparação cedem posição, e erro de replay tem backoff em
+savepoint, sem rollback de publicação vizinha. Namespaces herdados podem
+solicitar sua primeira passagem no próprio Root, nunca por GET.
+
+A migração não lê objetos/ledger, não cria tabela ou índice no inventário e
+preserva flags, recibos e controles anteriores. Preflight recusa cursor receitado
+ausente/incompatível antes de DDL. Uma passagem do ledger ainda pode conter
+milhões de entradas e exige medição F4; não se afirma que a preparação é rápida
+ou que o teto de trabalho equivale a uma medição de interferência. O GET público
+do bordo permanece legado até completar lane/fila, tarefas/tentativas,
+capacidade, DTO/compare gate e paginação. Main/VM e automação não são promovidos.
+
+Fechamento local:83 casos distintos aprovados,0 skips. Artefatos
+`/tmp/raijin-flight-board-inputs-{final,neighbors,root-final,inherited,membership-final}.xml`:
+27+21+34+1, com a reaplicação final do caso de membership substituindo sua versão
+anterior, não somada. Inclui SQLite/PostgreSQL READ ONLY, compensação/histórico,
+replay interrompido/repetido, ausência de starvation/rollback vizinho, backoff,
+preflight/migrações109/110, main23→110 e três planos PostgreSQL com20mil fatos
+sintéticos. Os planos usam os índices temporais naturais, sem Seq Scan/Sort e
+menos de64 blocos por seek; não comprovam carga representativa ou F4/F5.
+Ensaios anteriores foram substituídos após corrigir asserções de OFFSET0
+implícito do SQLite e de uma única rodada do agendador; a rodada com checkpoint
+global também não é prova do cursor privado final. Nenhuma ativação de leitor,
+chamada cloud ou promoção/instalação main/VM foi feita por esta entrega.
 
 ### Consumidor do bordo — visita isolada e cancelamento real no cliente
 

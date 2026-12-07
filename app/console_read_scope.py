@@ -108,7 +108,7 @@ def covers_reader(connection, family, identity):
         return identity in cohort
     if family=='pipeline-run':
         return connection.scalar(text('SELECT source_id FROM dynamic_pipeline_runs WHERE id=:id'),dict(id=identity)) in cohort
-    if family in {'wave', 'wave-cost', 'wave-report', 'source-report-wave', 'restore-monitor-wave', 'pipeline-wave'}:
+    if family in {'wave', 'wave-cost', 'wave-report', 'source-report-wave', 'restore-monitor-wave', 'pipeline-wave','flight-board-wave'}:
         source = connection.execute(text("SELECT source_id FROM waves WHERE id=:id"), {"id": identity}).scalar_one_or_none()
         return source in cohort
     if family in {"project", "project-summary", "executive", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"} and identity:
@@ -126,7 +126,7 @@ def retain_during_expansion(connection, scope, identity):
         return identity in cohort
     if family=='pipeline-run':
         return connection.scalar(text('SELECT source_id FROM dynamic_pipeline_runs WHERE id=:id'),dict(id=identity)) in cohort
-    if family in {'wave', 'wave-cost', 'wave-report', 'source-report-wave', 'restore-monitor-wave', 'pipeline-wave'}:
+    if family in {'wave', 'wave-cost', 'wave-report', 'source-report-wave', 'restore-monitor-wave', 'pipeline-wave','flight-board-wave'}:
         source = connection.execute(text("SELECT source_id FROM waves WHERE id=:id"), {"id": identity}).scalar_one_or_none()
         return source in cohort
     if family in {"project", "project-summary", "executive", "discovery-queue", "deep-audits", "active-operations", "transfer-queue", "operations"} and identity:

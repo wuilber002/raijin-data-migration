@@ -238,6 +238,22 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    nove contratos operacionais e cache/versionamento. Rodadas anteriores
    sobrepostas e o ensaio de assets cancelado no sandbox não foram somados.
    Nenhuma publicação main, mudança na VM ou ativação de flags.
+   Insumos do bordo: Root publica ponto privado por wave de até2KiB com
+   contagens por timestamp e marcos completos, incluindo disponibilidade sem
+   pedido de restore e revisões históricas. Reutiliza packet de completion,
+   célula compensável e aliases esparsos; não muda o relatório filtrado.
+   Schema110 acrescenta dois campos ao controle de preparação existente e
+   solicita replay limitado na fila Root, sem reabrir facts.ready() ou criar
+   outro consolidador. Cursor/inscrição atômicos, posição cedida por jobs em
+   preparação e backoff isolado. Não ativa GET/flag nem encerra a timeline:
+   lane/fila, previsões, tarefas/tentativas, availability, gates e paginação
+   seguem pendentes, assim como custo/interferência da passagem de milhões/F4/F5.
+   Fechamento local83 casos distintos/0 skips, em
+   `/tmp/raijin-flight-board-inputs-{final,neighbors,root-final,inherited,membership-final}.xml`.
+   Caso final de membership substitui o anterior; não somar a sobreposição nem
+   as rodadas antigas. Inclui readonly PG, retomada/repetição, coexistência de
+   publicação/erro e três EXPLAIN com20mil fatos, além de main23→110/recibos.
+   Não é medição de carga representativa ou aceite; sem main/VM/flags/cloud.
    Configuração AWS: GET consulta cadastro e quatro colunas de compatibilidade
    persistida por chave única, sem ler Secret/probe cloud ou escrever. Interface
    distingue origem local, último refresh e validação atual NÃO realizada;

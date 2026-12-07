@@ -68,6 +68,8 @@ panel_bootstrap = Table("console_read_panel_bootstrap", metadata,
     Column("projects_done", Boolean, nullable=False),
     Column('wave_cursor', BigInteger, nullable=False, server_default=text('0')),
     Column('waves_done', Boolean, nullable=False, server_default=text('false')),
+    Column('board_cursor', BigInteger, nullable=False, server_default=text('0')),
+    Column('board_done', Boolean, nullable=False, server_default=text('true')),
 )
 for name in TIMES:
     Index("ix_console_facts_wave_" + name, facts.c.tenant_id, facts.c.entity_type, facts.c.wave_id, facts.c[name],
@@ -98,12 +100,13 @@ def sync(connection, tenant, changes):
     from app import console_auth_statistics as auth_statistics
     from app import console_report_timeline as report_timeline
     from app.console_transfer_read_model import TRANSFER_KINDS, WAVE_EVENT_STATES
-    from app import console_restore_monitor
+    from app import console_restore_monitor, console_flight_board_inputs
     rows, removed = [], []
     expanded = dict(changes)
     for (kind, identity), payload in changes.items():
         expanded.update({(alias, identity): value for alias, value in console_restore_monitor.aliases(kind, payload).items()})
         expanded.update({(alias, identity): value for alias, value in report_timeline.aliases(kind, payload).items()})
+        expanded.update({(alias, identity): value for alias, value in console_flight_board_inputs.aliases(kind, payload).items()})
         if kind == 'restore_object_results':
             # Applied owner references / reason indexes own this growing
             # history. Do not duplicate every Batch result as a timestamp-free

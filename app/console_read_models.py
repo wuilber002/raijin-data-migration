@@ -58,6 +58,7 @@ from app import console_cost_parent_driver as cost_parent_driver
 from app import console_report_statistics as report_statistics
 from app import console_pipeline_statistics as pipeline_statistics
 from app import console_pipeline_history as pipeline_history
+from app import console_flight_board_inputs as flight_board_inputs
 from app import console_observability_navigation as observability_navigation
 from app import console_report_vectors as report_vectors
 from app import console_export_jobs as export_jobs
@@ -709,6 +710,7 @@ def _encode_payload(entity_type, row):
     result.update(report_timeline.encode(entity_type, row))
     result.update(report_records.encode(entity_type, row))
     result.update(completion_inputs.encode(entity_type, row))
+    result.update(flight_board_inputs.encode(entity_type, row))
     result["detail_version"] = object_statistics.DETAIL_VERSION
     if entity_type in {"objects", "tasks", "events", "transfer_queue_items"}:
         result["queue_version"] = queue_index.VERSION
@@ -968,6 +970,7 @@ def _contributions(entity_type, payload):
                 (("source", payload.get("s")), ("wave", payload.get("w"))) if identity is not None}
     result = {}
     if entity_type == "objects":
+        result.update(flight_board_inputs.contributions(payload))
         result.update(activity_statistics.contributions(payload))
         result.update(restore_risk.contributions(payload))
     if entity_type == "transfer_queue_items":
@@ -1274,11 +1277,13 @@ def scope_payload(connection, current, scope, identity, *, observe=False):
 
 def _store(connection, current, scope, identity, version, payload, *, computed_at=None):
     old_payload=snapshots.c.payload_json
-    if scope in {'ui/source-report','ui/source-report-wave','ui/restore-monitor-wave','ui/observability',pipeline_statistics.SCOPE,pipeline_history.SCOPE,'ui/pipeline-history'}:
+    if scope in {'ui/source-report','ui/source-report-wave','ui/restore-monitor-wave','ui/observability',pipeline_statistics.SCOPE,pipeline_history.SCOPE,'ui/pipeline-history',flight_board_inputs.SCOPE}:
         from app import console_source_report_pages
         if scope=='ui/observability':
             from app import console_observability_details
             maximum=console_observability_details.MAX_PARENT
+        elif scope==flight_board_inputs.SCOPE:
+            maximum=flight_board_inputs.MAX_POINT
         elif scope in {pipeline_statistics.SCOPE,pipeline_history.SCOPE,'ui/pipeline-history'}:
             maximum=pipeline_statistics.MAX_POINT
         elif scope=='ui/restore-monitor-wave':
@@ -1926,8 +1931,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
 def read_snapshot(connection, scope, identity, *, allow_building=False):
     """Read only. Missing/stale projections never enqueue or call a fallback."""
     current = state(connection)
-    bounded_pipeline=scope in {pipeline_statistics.SCOPE,pipeline_history.SCOPE,'ui/pipeline-history'}
-    maximum=pipeline_history.MAX_POINT if bounded_pipeline else None
+    bounded_pipeline=scope in {pipeline_statistics.SCOPE,pipeline_history.SCOPE,'ui/pipeline-history',flight_board_inputs.SCOPE}
+    maximum=(flight_board_inputs.MAX_POINT if scope==flight_board_inputs.SCOPE else pipeline_history.MAX_POINT) if bounded_pipeline else None
     if scope=='ui/observability':
         from app import console_observability_details
         maximum=console_observability_details.MAX_PARENT
@@ -1942,8 +1947,8 @@ def read_snapshot(connection, scope, identity, *, allow_building=False):
                 "contract_version": CONTRACT_VERSION, "generation": current["generation"],
                 "reason_codes": ["SNAPSHOT_MISSING" if not row else "BASELINE_NOT_COMPLETE"]}
     incompatible = []
-    if bounded_pipeline and len(row['payload_json'])>pipeline_history.MAX_POINT:
-        incompatible.append('OVERSIZED_PIPELINE_POINT')
+    if bounded_pipeline and len(row['payload_json'])>maximum:
+        incompatible.append('OVERSIZED_FLIGHT_BOARD_POINT' if scope==flight_board_inputs.SCOPE else 'OVERSIZED_PIPELINE_POINT')
     if scope=='ui/observability' and (len(row['payload_json'])>maximum or len(row['payload_json'].encode('utf-8'))>maximum):
         incompatible.append('OVERSIZED_OBSERVABILITY_POINT')
     if row["contract_version"] != CONTRACT_VERSION:

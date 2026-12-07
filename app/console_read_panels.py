@@ -32,7 +32,7 @@ REPORT_FAMILIES = frozenset({'wave-report'})
 SOURCE_REPORT_FAMILIES = frozenset({'source-completion','source-throughput'})
 DETAIL_FAMILIES = frozenset({'observability-details','console-sessions'})
 READERS = FAMILIES | PARENT_FAMILIES | REPORT_FAMILIES | SOURCE_REPORT_FAMILIES | DETAIL_FAMILIES
-INTERNAL_FAMILIES = frozenset({'source-report-wave','restore-monitor-wave','pipeline-wave','pipeline-run'})
+INTERNAL_FAMILIES = frozenset({'source-report-wave','restore-monitor-wave','pipeline-wave','pipeline-run','flight-board-wave'})
 PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts", "operations", "observability", 'restore-monitor-wave'}), "audit": frozenset({"deep-audits"}),
                      "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations", "observability", 'restore-monitor-wave'}),
                      "security": frozenset({"console-security"}), 'cost': frozenset(), 'report': frozenset()}
@@ -473,7 +473,7 @@ def publish(connection, control, touched, version, *, families=None):
         return
     pairs = {(family, identity) for identity in source_ids for family in ("source-summary", "waves", "source-report",'pipeline-history')}
     pairs.update((family,identity) for scope,identity in touched if scope=='wave'
-        for family in ('source-report-wave','restore-monitor-wave','pipeline-wave'))
+        for family in ('source-report-wave','restore-monitor-wave','pipeline-wave','flight-board-wave'))
     pairs.update({("sources", 0), ("projects", 0), ("discovery-queue", 0), ("deep-audits", 0), ("active-operations", 0), ("transfer-queue", 0), ("operational-alerts", 0), ("operations", 0), ("observability", 0)})
     pairs.add(("console-security", 0))
     project_ids = {identity for scope, identity in touched if scope == "project"}
@@ -566,7 +566,7 @@ def seed(connection, control, version, limit):
         predicate=text(models.scopes.enumeration_predicate(connection,'waves',names))
         ids=list(connection.scalars(select(main.Wave.id).where(main.Wave.id>row['wave_cursor'],predicate)
             .order_by(main.Wave.id).limit(limit)))
-        pairs.update((family,identity) for identity in ids for family in ('source-report-wave','restore-monitor-wave','pipeline-wave'))
+        pairs.update((family,identity) for identity in ids for family in ('source-report-wave','restore-monitor-wave','pipeline-wave','flight-board-wave'))
         values=dict(wave_cursor=ids[-1] if ids else row['wave_cursor'],waves_done=len(ids)<limit)
     else:
         return 0
@@ -618,6 +618,14 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
     try:
         with connection.begin_nested():
             stamp = models.now()
+            if family==models.flight_board_inputs.REPLAY:
+                used,done=models.flight_board_inputs.advance(connection,control,max_units)
+                if done:
+                    connection.execute(delete(facts.panel_jobs).where(condition))
+                else:
+                    connection.execute(update(facts.panel_jobs).where(condition).values(
+                        queued_at=stamp,due_at=stamp,attempts=0,error_code=None))
+                return used
             with building(connection, control["tenant_id"]) as view, at_time(stamp):
                 if models.membership.panel_blocked(connection, control["tenant_id"], family, identity):
                     raise models.membership.MembershipPending()
@@ -635,14 +643,22 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
                 if family=='pipeline-wave':
                     models.pipeline_history.complete_wave(view,control,identity,payload,version,stamp)
                 connection.execute(delete(facts.panel_jobs).where(condition))
+    except models.flight_board_inputs.InputsPending:
+        models.flight_board_inputs.request_replay(connection,control)
+        stamp=models.now()
+        connection.execute(update(facts.panel_jobs).where(condition).values(attempts=0,
+            error_code='FLIGHT_BOARD_INPUT_PENDING',queued_at=stamp,due_at=stamp+timedelta(seconds=1)))
     except models.pipeline_history.InputsPending:
         connection.execute(update(facts.panel_jobs).where(condition).values(attempts=0,
             error_code='PIPELINE_INPUT_PENDING',due_at=models.now()+timedelta(seconds=1)))
     except models.membership.MembershipPending:
         # Expected preparation, not an exponential error/backoff. A long
         # materialization must become publishable soon after its final ack.
-        connection.execute(update(facts.panel_jobs).where(condition).values(attempts=0,
-            error_code="MEMBERSHIP_PENDING", due_at=models.now()+timedelta(seconds=1)))
+        stamp=models.now()
+        values=dict(attempts=0,error_code="MEMBERSHIP_PENDING",due_at=stamp+timedelta(seconds=1))
+        if family==models.flight_board_inputs.FAMILY:
+            values['queued_at']=stamp
+        connection.execute(update(facts.panel_jobs).where(condition).values(**values))
     except models.event_recovery.RecoveryPending:
         connection.execute(update(facts.panel_jobs).where(condition).values(attempts=0,
             error_code="EVENT_RECOVERY_PENDING", due_at=models.now()+timedelta(seconds=1)))
@@ -697,6 +713,9 @@ def build_payload(session, family, identity):
     if family == 'pipeline-wave':
         from app import console_pipeline_statistics
         return console_pipeline_statistics.build_wave(current(session), identity)
+    if family == 'flight-board-wave':
+        from app import console_flight_board_inputs
+        return console_flight_board_inputs.build(current(session), identity)
     if family == 'pipeline-run':
         from app import console_pipeline_history
         return console_pipeline_history.build_run(current(session),identity)

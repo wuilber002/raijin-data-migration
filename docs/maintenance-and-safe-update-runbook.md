@@ -260,6 +260,18 @@ READY/RUNNING; após cancelamento/conclusão, invalidam o recibo quando necessá
 Importação CSV manual síncrona mantém seu fluxo legado separado; não confundir
 esse endpoint explícito com os dois executores protegidos ou com refresh da UI.
 
+Schema110 prepara somente os insumos privados de objetos do bordo: adiciona
+`board_cursor`/`board_done` ao controle de preparação existente, sem reabrir o
+checkpoint global de fatos. A passagem do ledger aplicado usa a fila/orçamento
+do Root; apenas IDs legados atribuídos retornam à outbox normal. Jobs em
+preparação cedem posição, erros têm backoff e o cursor sobrevive à interrupção.
+O preflight recusa os novos campos receitados ausentes/incompatíveis, sem
+recriá-los silenciosamente. Não ativa um leitor, não altera o GET público da
+timeline e não libera implantação: tarefas/tentativas, lane/fila/previsões,
+paginação e comparação ainda precisam ser conectadas. Essa passagem pode
+abranger milhões de entradas; medir o custo e a interferência em F4 antes do
+aceite. Manter a publicação somente na feature até nova autorização.
+
 Aceite ainda exige: host com controladores efetivos, interrupção/reboot e
 retomada, manutenção durante listagem/baseline, cancelamento concorrente,
 pressão e recuperação sem loop de falhas, custo/interferência com inventário

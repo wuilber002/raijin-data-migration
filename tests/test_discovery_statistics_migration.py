@@ -13,7 +13,7 @@ def test_v109_adds_empty_receipts_without_reading_inventory_or_rewriting_history
     migrate(engine, main.Base.metadata)
     with engine.begin() as connection:
         statistics.receipts.drop(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=109'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=109'))
         history = list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
     statements = []
     def capture(_c, _cursor, sql, *_args):

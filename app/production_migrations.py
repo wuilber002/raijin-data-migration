@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 109
+PRODUCTION_SCHEMA_VERSION = 110
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -120,6 +120,7 @@ MIGRATION_DESCRIPTIONS = {
     107: "Index anonymous session repair readiness and request bounded session navigation metadata replay",
     108: "Converge canonical main23 exact-key import discovery and private projection history without changing receipts or reader flags",
     109: "Add empty resumable inventory statistics receipts without scanning original inventories",
+    110: "Request bounded applied object replay for exact private flight-board wave timing points",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -232,6 +233,11 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"Database revision {revision} is newer than supported revision {PRODUCTION_SCHEMA_VERSION}"
             )
         validate_existing_revision_history(connection)
+        from app import console_flight_board_inputs
+        try:
+            console_flight_board_inputs.preflight(connection,mandatory=revision>=110)
+        except ValueError:
+            raise ProductionMigrationError('Flight board replay schema is absent or incompatible; no repair was attempted') from None
         from app import discovery_statistics
         try:
             discovery_statistics.preflight(connection, mandatory=revision >= 109)
@@ -1461,6 +1467,21 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             ), {'description': MIGRATION_DESCRIPTIONS[109],
                 'checksum': migration_checksum(109, MIGRATION_DESCRIPTIONS[109])})
             revision = 109
+        if revision < 110:
+            from app import console_flight_board_inputs
+            if connection.dialect.name=='postgresql':
+                connection.execute(text("SET LOCAL lock_timeout='500ms'"))
+                connection.execute(text("SET LOCAL statement_timeout='3s'"))
+            columns={column['name'] for column in inspect(connection).get_columns('console_read_panel_bootstrap')}
+            for name,definition in (('board_cursor','BIGINT NOT NULL DEFAULT 0'),('board_done','BOOLEAN NOT NULL DEFAULT true')):
+                if name not in columns:
+                    connection.execute(text('ALTER TABLE console_read_panel_bootstrap ADD COLUMN '+name+' '+definition))
+            console_flight_board_inputs.prepare_upgrade(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (110, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[110],
+                'checksum': migration_checksum(110, MIGRATION_DESCRIPTIONS[110])})
+            revision = 110
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

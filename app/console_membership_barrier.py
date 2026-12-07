@@ -30,7 +30,7 @@ class MembershipPending(RuntimeError):
 
 
 def panel_blocked(connection, tenant, family, identity):
-    if family in {'source-report-wave','restore-monitor-wave'}:
+    if family in {'source-report-wave','restore-monitor-wave','flight-board-wave'}:
         from app.console_read_facts import facts
         source=connection.scalar(select(facts.c.source_id).where(facts.c.tenant_id==tenant,
             facts.c.entity_type=='waves',facts.c.entity_id==identity))
