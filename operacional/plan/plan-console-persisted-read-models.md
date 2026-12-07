@@ -286,6 +286,20 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    main23→112, migração vazia, recibos, GC e seek natural20mil+20mil aprovados.
    Nenhum teste vivo/erro pendente; não é suíte global ou escala representativa.
    Somente feature; nenhuma mudança main/VM/cloud ou ativação.
+   Continuação da lane: kernel privado preserva términos/CONTROL/eventos
+   instantâneos, dedup pela ordem dos grupos e união por source com uma janela
+   aberta. Páginas físicas de8 pelo índice temporal existente, dependências
+   por PK no ledger, ausência explícita e contador/cursor cercado por geração.
+   Sem tabela/migração/serviço adicional.89 casos distintos/0 skips nos XMLs
+   `/tmp/raijin-flight-lane-{windows-final,pages,pages-root-final,original-regression}.xml`
+   (49+27+4+9), incluindo Root SQLite/PG e comparação com o cálculo original
+   inalterado, quatro partições e30mil janelas com estado constante no ensaio.
+   Seek PG20mil+20mil/4 blocos, sem scan/sort/filtro descartado. A expiração
+   naive do legado SQLite é normalizada só no teste; nenhum código legado mudou.
+   Ainda faltam coordenador de ponto congelado/ordenação/publicação, fila
+   pronta/previsões/capacidade/idle, composição HTTP/gates/páginas e F4/F5.
+   Não apresentar kernel/página como snapshot ou timeline pública concluída.
+   Nenhum teste vivo, main/VM/cloud/flags ou automação por esta entrega.
    Configuração AWS: GET consulta cadastro e quatro colunas de compatibilidade
    persistida por chave única, sem ler Secret/probe cloud ou escrever. Interface
    distingue origem local, último refresh e validação atual NÃO realizada;

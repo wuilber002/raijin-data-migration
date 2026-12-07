@@ -301,6 +301,13 @@ distintos aprovados em SQLite/PG, artefatos `raijin-flight-lane-*.xml` e detalhe
 na documentação dos modelos. Não habilitar flags ou implantar por esse recibo;
 continua restrito à feature e sujeito aos gates operacionais abaixo.
 
+Após112, o kernel privado de união observada e a leitura de até8 segmentos por
+unidade reutilizam os índices/packets existentes. Não há nova migração ou
+ativação.89 casos distintos locais aprovados (SQLite/PG, comparação original,
+Root real e planos); o kernel não é coordenador nem snapshot entre transações.
+Publicação pública ainda depende de congelamento/ordenação/EOF e gate próprio,
+além de fila/previsões/capacidade/idle. Não habilitar o GET por esse resultado.
+
 Aceite ainda exige: host com controladores efetivos, interrupção/reboot e
 retomada, manutenção durante listagem/baseline, cancelamento concorrente,
 pressão e recuperação sem loop de falhas, custo/interferência com inventário

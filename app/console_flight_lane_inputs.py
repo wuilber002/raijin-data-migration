@@ -8,7 +8,7 @@ admission, or a second consolidator. Historical report order is unchanged.
 import json
 
 from sqlalchemy import (BigInteger, Column, DateTime, Index, Integer, MetaData,
-    String, Table, delete, func, inspect, select, text)
+    String, Table, delete, func, inspect, select, text, tuple_)
 
 from app import console_completion_inputs as completion
 from app.console_read_facts import timestamp
@@ -17,6 +17,8 @@ VERSION = 1
 KIND = 'transfer_lane_segments'
 DIMENSION = 'board:segments'
 MAX_PACKET = 2048
+MAX_PAGE = 8  # SQL-bounded report + 3 dependency packets stay below 11MiB.
+MAX_LEDGER = 65536
 metadata = MetaData()
 positives = Table('console_flight_positive_segments', metadata,
     Column('tenant_id', String(64), primary_key=True),
@@ -162,18 +164,9 @@ def counts(view, wave):
     return dict(segments=total, positive_segments=covered.get('positive_segments', 0))
 
 
-def head(view, wave, queue):
-    """Latest positive candidate in ONE wave; never collapse cross-wave scope.
-
-    The final board must combine these candidates using its selected-wave
-    order and inner queue join. This helper does not claim that a queue still
-    exists, nor publish a lane interval or a byte/object total by itself.
-    """
-    from app import console_source_report_pages as pages, console_read_models as rm
+def _source(view, wave):
+    from app import console_read_models as rm
     from app.console_export_report_values import MAX_WAVE_LEDGER
-    if type(queue) is not int or not 0 < queue < 2**63:
-        raise ValueError('Invalid lane queue identity')
-    counts(view, wave)
     raw = view.connection.scalar(select(func.substr(rm.ledger.c.payload_json, 1, MAX_WAVE_LEDGER+1)).where(
         rm.ledger.c.tenant_id == view.tenant, rm.ledger.c.entity_type == 'waves', rm.ledger.c.entity_id == wave))
     try:
@@ -184,8 +177,117 @@ def head(view, wave, queue):
         raise rm.ProjectionUnavailable('Wave da lane fora da cobertura aplicada.') from error
     if not rm.scopes.source_allowed(view.connection, source):
         raise rm.ProjectionUnavailable('Wave da lane fora da cobertura aplicada.')
+    return source
+
+
+def head(view, wave, queue):
+    """Latest positive candidate in ONE wave; never collapse cross-wave scope.
+
+    The final board must combine these candidates using its selected-wave
+    order and inner queue join. This helper does not claim that a queue still
+    exists, nor publish a lane interval or a byte/object total by itself.
+    """
+    from app import console_source_report_pages as pages
+    if type(queue) is not int or not 0 < queue < 2**63:
+        raise ValueError('Invalid lane queue identity')
+    counts(view, wave)
+    _source(view, wave)
     row = view.connection.execute(select(positives.c.entity_id, positives.c.started_at).where(
         positives.c.tenant_id == view.tenant, positives.c.wave_id == wave, positives.c.queue_id == queue)
         .order_by(positives.c.started_at.desc(), positives.c.entity_id.desc()).limit(1)).first()
     pages._check(view)
     return dict(id=row[0], started_at=timestamp(row[1])) if row else None
+
+
+def _packets(view, kind, identities):
+    """One bounded batch of applied PKs, returning explicit absent identities."""
+    from app import console_read_models as rm
+    values = dict.fromkeys(identities)
+    if not values:
+        return values
+    table = rm.ledger
+    for identity, raw in view.connection.execute(select(table.c.entity_id,
+            func.substr(table.c.payload_json, 1, MAX_LEDGER+1)).where(table.c.tenant_id == view.tenant,
+                table.c.entity_type == kind, table.c.entity_id.in_(values))):
+        try:
+            if type(raw) is not str or len(raw) > MAX_LEDGER:
+                raise ValueError('Oversized board lane dependency')
+            value = json.loads(raw)
+            item = completion.packet(kind, value)
+            if item['source_id'] != value.get('s') or item['wave_id'] != value.get('w'):
+                raise ValueError('Board lane dependency owner mismatch')
+            if kind == KIND and not known(value):
+                raise ValueError('Board lane dependency replay pending')
+            # Never expose the rest of a ledger body to the lane compositor.
+            values[identity] = dict(completion_input_version=completion.VERSION, completion_input=item)
+        except (ValueError, TypeError, KeyError, RecursionError, OverflowError) as error:
+            raise rm.ProjectionUnavailable('Dependência da lane inválida; nenhum original foi consultado.') from error
+    return values
+
+
+def segment_page(view, wave, *, cursor=None, limit=MAX_PAGE):
+    """One applied-point unit, NOT a cross-transaction snapshot/certificate.
+
+    The temporal index pays every physical segment, including queue orphans;
+    filtering joined rows before LIMIT could walk arbitrary history. Queue
+    and outer-object dependencies are fixed PK batches from the SAME ledger.
+    Caller must freeze these inputs, membership and total before combining
+    different units, and commit this cursor with its output. GETs must never
+    use this helper. A short/missing index cannot certify an empty history.
+    """
+    from app import console_read_models as rm, console_report_records as records
+    from app import console_source_report_pages as pages
+    current = pages._check(view)
+    if type(limit) is not int or not 1 <= limit <= MAX_PAGE:
+        raise ValueError('Invalid board lane page budget')
+    if cursor is None:
+        position, consumed = None, 0
+    else:
+        if (type(cursor) is not dict or set(cursor) != {'protocol','tenant','generation','wave_id','after','consumed'}
+                or type(cursor['protocol']) is not int or cursor['protocol'] != 1
+                or cursor['tenant'] != view.tenant or cursor['generation'] != current['generation']
+                or type(cursor['wave_id']) is not int or cursor['wave_id'] != wave
+                or type(cursor['consumed']) is not int or not 0 < cursor['consumed'] < 2**127
+                or type(cursor['after']) is not dict or set(cursor['after']) != {'at', 'id'}
+                or type(cursor['after']['id']) is not int or not 0 < cursor['after']['id'] < 2**63
+                or type(cursor['after']['at']) is not str or len(cursor['after']['at']) > 48):
+            raise ValueError('Invalid board lane page cursor')
+        position, consumed = cursor['after'], cursor['consumed']
+        if timestamp(position['at']) is None:
+            raise ValueError('Missing board lane page timestamp')
+    total = counts(view, wave)['segments']
+    _source(view, wave)
+    table = records.records
+    query = select(table.c.entity_id, table.c.wave_id, table.c.order_at,
+        func.substr(table.c.payload_json, 1, records.MAX_PACKET+1).label('body')).where(
+            table.c.tenant_id == view.tenant, table.c.entity_type == KIND, table.c.wave_id == wave)
+    if position is not None:
+        query = query.where(tuple_(table.c.order_at, table.c.entity_id)
+            > tuple_(timestamp(position['at']), position['id']))
+    rows = list(view.connection.execute(query.order_by(table.c.order_at, table.c.entity_id).limit(limit)).mappings())
+    seen = consumed+len(rows)
+    if seen > total or len(rows) < limit and seen != total:
+        raise rm.ProjectionUnavailable('Índice da lane incompleto; nenhum prefixo foi publicado como histórico completo.')
+    segments = _packets(view, KIND, [row['entity_id'] for row in rows])
+    items = []
+    for row in rows:
+        stored = segments[row['entity_id']]
+        if stored is None:
+            raise rm.ProjectionUnavailable('Segmento da lane ausente no ponto aplicado.')
+        item = completion.packet(KIND, stored)
+        report = records._decode(KIND, row)
+        if (item['wave_id'] != wave or timestamp(item['started_at']) != timestamp(report.started_at)
+                or timestamp(item['completed_at']) != timestamp(report.completed_at)
+                or item['bytes_transferred'] != report.bytes_transferred):
+            raise rm.ProjectionUnavailable('Ordem e metadados da lane divergem no ponto aplicado.')
+        items.append(dict(id=row['entity_id'], wave_id=wave, queue_item_id=item['queue_item_id'],
+            started_at=item['started_at'], completed_at=item['completed_at'],
+            bytes_transferred=item['bytes_transferred'], nearest_expiry_at=report.nearest_expiry_at))
+    queues = _packets(view, 'transfer_queue_items', sorted({item['queue_item_id'] for item in items}))
+    object_ids = sorted({value['completion_input']['object_id'] for value in queues.values() if value is not None})
+    objects = _packets(view, 'objects', object_ids)
+    after = dict(at=timestamp(rows[-1]['order_at']).isoformat(), id=rows[-1]['entity_id']) if rows else position
+    pages._check(view)
+    return dict(items=items, queues=queues, objects=objects, total_segments=total,
+        cursor=dict(protocol=1,tenant=view.tenant,generation=current['generation'],wave_id=wave,
+            after=after,consumed=seen) if after is not None else None, done=len(rows) < limit)

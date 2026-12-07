@@ -383,6 +383,47 @@ o contrato existente (cursor vazio), sem alterar o coletor. Esse diagnóstico
 falho não é contado. Não é regressão integral nem prova de milhões/F4/F5;
 publicação restrita à feature, sem main/VM/cloud ou flags.
 
+#### União observada e páginas de insumos do bordo — implementação privada
+
+`console_flight_lane_windows` resolve páginas sobre dependências de um MESMO
+ponto congelado e mantém somente uma janela aberta. Preserva a precedência
+exata do bordo: término observado, término da wave/segmento anterior, duração
+lógica CONTROL, relógio de segmento aberto e evento instantâneo de1s. O head
+positivo por wave é combinado pela ordem do PRIMEIRO segmento com fila presente
+em cada wave, não pelo maior ID/data global. O inner join da fila e o outer
+join do objeto permanecem distintos de dependência ainda não congelada.
+
+A união exige entrada globalmente ordenada por source/início/término, aceita
+no máximo100 intervalos por unidade e emite janelas fechadas, sem guardar o
+histórico. Conserva membros/bytes/objetos/segmentos/expiração mínima, merge de
+adjacência e isolamento por source. Checkpoint JSON é validado e não sofre
+mutação parcial em erro. O formatter preserva todos os campos/textos públicos;
+a implementação original continua independente, para comparação posterior.
+
+`segment_page` lê até8 registros físicos pelo índice temporal já existente,
+sem filtro de join antes do LIMIT e sem OFFSET. Dependências de segmento/fila/
+objeto são lotes de PK do ledger aplicado, com ausência explícita e sem ler
+originais ou transportar campos alheios ao packet. Substrings SQL limitam
+payload bruto conservador a menos de11MiB por unidade (não é teto de RSS).
+Cursor vinculado a namespace/geração/wave e contagem consumida impede certificar
+índice curto como vazio/completo. Não há nova tabela, migração, job ou flag.
+Esse helper é um ponto de leitura, NÃO snapshot entre transações: o coordenador
+ainda precisa congelar pertencimento, dependências, heads e contagens, ordenar
+duravelmente e persistir saída/cursor/checkpoint juntos antes de publicar.
+
+Fechamento local deste recorte:89 casos distintos,0 skips/falhas/erros pendentes,
+nos XMLs `/tmp/raijin-flight-lane-{windows-final,pages,pages-root-final,
+original-regression}.xml` (49+27+4+9, sem sobreposição). Inclui comparação com o
+bordo original em SQLite/PG por projeto/source e quatro tamanhos de página,
+Root real nos dois bancos, órfãos/owner estrangeiro, cursor/índice corrompido e
+30mil janelas com checkpoint menor que1KiB no ensaio. O único ajuste após o
+primeiro diagnóstico foi normalizar no teste a expiração naive retornada pelo
+legado SQLite; PostgreSQL preserva timezone e o código legado não foi alterado.
+Plano exato com20mil empates e20mil registros de outra wave:4 blocos, sem
+Sort/Seq Scan/linhas descartadas. Não é baseline de RSS/milhões/interferência.
+Faltam coordenador congelado/ordenação/publicação, fila pronta/previsões,
+capacidade/idle, HTTP/gate/páginas e F4/F5. Feature apenas; nenhum main/VM/cloud.
+
 ### Consumidor do bordo — visita isolada e cancelamento real no cliente
 
 Reprodutor Chromium no código anterior: fechar o modal enquanto a resposta está
