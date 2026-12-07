@@ -89,6 +89,7 @@ from app import console_source_completion_driver as source_completion_driver
 from app import console_flight_lane_builds as flight_lane_builds
 from app import console_flight_queue_inputs as flight_queue_inputs, console_flight_queue_frames as flight_queue_frames
 from app import console_flight_source_capacity as flight_source_capacity
+from app import console_flight_capacity_inputs as flight_capacity_inputs
 from app import console_source_series_driver as source_series_driver
 from app import console_source_series_reference as source_series_reference
 from app import console_source_raw_replay as source_raw_replay
@@ -180,6 +181,7 @@ ENTITY_TABLES = (
     "events",
     "transfer_dispatch_batches", "transfer_autoscale_states", "transfer_lane_measurements",
     "runtime_lane_control_states", "project_restore_admission_states",
+    *flight_capacity_inputs.INDEPENDENT,
     *auth_statistics.KINDS,
     *transfer_evidence.KINDS,
     *cost_inputs.KINDS,
@@ -292,6 +294,7 @@ def install(connection, *, entities=None):
     flight_lane_builds.install(connection)
     flight_queue_frames.install(connection)
     flight_source_capacity.install(connection)
+    flight_capacity_inputs.install(connection)
     pipeline_history.metadata.create_all(connection)
     observability_navigation.install(connection)
     scopes.metadata.create_all(connection)
@@ -378,6 +381,15 @@ def install(connection, *, entities=None):
         "ON CONFLICT (id) DO NOTHING"
     ), {"tenant": "local-" + uuid.uuid4().hex, "generation": uuid.uuid4().hex})
     capture_namespace.install_guard(connection)
+    install_capture(connection,entities=entities,reconcile=True)
+
+
+def install_capture(connection,*,entities,reconcile=False):
+    """Install only requested capture hooks; metadata must already be migrated.
+
+    Independent metadata upgrades must not reinstall unrelated namespace or
+    Batch guards. Full installation retains its existing reconciliation path.
+    """
     present = set(inspect(connection).get_table_names())
     if entities is not None and not set(entities) <= set(ENTITY_TABLES):
         raise ValueError("Unknown capture table")
@@ -481,7 +493,7 @@ def install(connection, *, entities=None):
                     ON CONFLICT(tenant_id,entity_type,entity_id) DO UPDATE SET changed_at=excluded.changed_at;
                 END
             """))
-    batch_activation.reconcile_install(connection)
+    if reconcile:batch_activation.reconcile_install(connection)
     current = state(connection)
     if current["capture_enabled"]:
         transfer_evidence.prepare(connection, current)
@@ -496,10 +508,13 @@ def install(connection, *, entities=None):
         for name in added:
             connection.execute(insert(bootstrap).values(tenant_id=current["tenant_id"],
                 entity_type=name, cursor_id=0, enumerated=False))
-        if added:
+        if added and not set(added)<=set(flight_capacity_inputs.INDEPENDENT):
             facts.prepare(connection, current["tenant_id"])
             connection.execute(delete(facts.panel_bootstrap).where(
                 facts.panel_bootstrap.c.tenant_id == current["tenant_id"]))
+        elif added:
+            flight_capacity_inputs.prepare_independent_facts(connection,current)
+        flight_capacity_inputs.prepare(connection,current)
 
 
 def state(connection):
@@ -564,6 +579,7 @@ def start_bootstrap(engine, *, project_id=None, source_id=None):
         from app import console_completion_queue_links
         console_completion_queue_links.prepare_empty(connection, state(connection))
         completion_events.prepare_empty(connection, state(connection))
+        flight_capacity_inputs.prepare(connection,state(connection),fresh=True)
         return state(connection)
 
 
@@ -721,6 +737,7 @@ def _encode_payload(entity_type, row):
     result.update(flight_board_inputs.encode(entity_type, row))
     result.update(flight_lane_inputs.encode(entity_type, row))
     result.update(flight_queue_inputs.encode(entity_type,row))
+    result.update(flight_capacity_inputs.encode(entity_type,row))
     result["detail_version"] = object_statistics.DETAIL_VERSION
     if entity_type in {"objects", "tasks", "events", "transfer_queue_items"}:
         result["queue_version"] = queue_index.VERSION
@@ -728,8 +745,11 @@ def _encode_payload(entity_type, row):
         result.update(queue_index.encode(row))
     if entity_type == "tasks" and row.get("available_at") is not None:
         result["fact_requested_at"] = facts.timestamp(row["available_at"]).isoformat()
+    # Runtime observations live only in the bounded capacity packet. Copying
+    # their raw float here would bypass quarantine for NaN/infinity and abort
+    # unrelated Root contributions during JSON serialization.
     if entity_type in {"transfer_dispatch_batches", "transfer_lane_measurements"}:
-        stamp = row.get("observed_at") if entity_type == "transfer_lane_measurements" else row.get("started_at")
+        stamp = row.get("started_at") if entity_type == "transfer_dispatch_batches" else row.get("observed_at")
         if stamp is not None:
             result["fact_observed_at"] = facts.timestamp(stamp).isoformat()
         if row.get("aggregate_mbps") is not None:
@@ -1198,6 +1218,7 @@ def _flush(connection, current, batch):
     from app import console_completion_queue_links
     console_completion_queue_links.sync(connection, current, batch['ledger'])
     flight_lane_inputs.sync(connection, current, batch['ledger'])
+    flight_capacity_inputs.sync(connection,current,batch['ledger'])
     completion_events.sync(connection, current, batch['ledger'])
     source_completion_driver.record_applied(connection,current,batch['ledger'])
     source_completion_driver.watch.notify(connection,current,batch['ledger'],batch.get('previous',{}))
@@ -1522,7 +1543,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         if current["baseline_complete"]:
             kinds = set(connection.scalars(select(bootstrap.c.entity_type).where(
                 bootstrap.c.tenant_id == current["tenant_id"], bootstrap.c.enumerated.is_(False))))
-            retain_metadata_baseline = kinds <= (set(auth_statistics.KINDS) | set(transfer_evidence.KINDS) | set(cost_inputs.KINDS)) and (bool(kinds) or current["state"] == "BUILDING")
+            retain_metadata_baseline = kinds <= (set(auth_statistics.KINDS) | set(transfer_evidence.KINDS) | set(cost_inputs.KINDS)
+                | set(flight_capacity_inputs.INDEPENDENT)) and (bool(kinds) or current["state"] == "BUILDING")
         _enumerate(connection, current, batch_size)
         # Reserve a share for a pending generation even under continuous
         # object traffic. Both lanes still share the same per-unit entity cap.
@@ -1635,10 +1657,16 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         if consumed:
             capture_namespace.acknowledge(connection, current, selected, consumed)
         source_raw_processed=source_raw_replay.acknowledge(connection,current,source_raw_inputs,consumed)
-        enumerating = connection.execute(select(bootstrap.c.entity_type).where(
-            bootstrap.c.tenant_id == current["tenant_id"], bootstrap.c.enumerated.is_(False)).limit(1)).first()
-        baseline_pending = connection.execute(select(changes.c.entity_id).where(
-            changes.c.tenant_id == current["tenant_id"], changes.c.bootstrap.is_(True)).limit(1)).first()
+        enumeration_query=select(bootstrap.c.entity_type).where(
+            bootstrap.c.tenant_id==current["tenant_id"],bootstrap.c.enumerated.is_(False))
+        baseline_query=select(changes.c.entity_id).where(changes.c.tenant_id==current["tenant_id"],changes.c.bootstrap.is_(True))
+        if current['baseline_complete']:
+            # Only these independent metadata additions may keep every other
+            # panel running. Initial inventory/cohort expansion still blocks.
+            enumeration_query=enumeration_query.where(bootstrap.c.entity_type.not_in(flight_capacity_inputs.INDEPENDENT))
+            baseline_query=baseline_query.where(changes.c.entity_type.not_in(flight_capacity_inputs.INDEPENDENT))
+        enumerating=connection.execute(enumeration_query.limit(1)).first()
+        baseline_pending=connection.execute(baseline_query.limit(1)).first()
         next_state = "BUILDING" if enumerating or baseline_pending else "SHADOW"
         # Auxiliary membership shares the unit's object budget. It advances
         # only after the outbox's initial ledger is complete; no HTTP initiates

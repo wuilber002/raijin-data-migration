@@ -161,6 +161,7 @@ def request(engine):
         from app import console_completion_queue_links
         console_completion_queue_links.prepare_empty(connection, candidate)
         rm.completion_events.prepare_empty(connection,candidate)
+        rm.flight_capacity_inputs.prepare(connection,candidate,fresh=True)
         execution = uuid.uuid4().hex
         connection.execute(jobs.insert().values(id=1, execution_id=execution,
             active_tenant=active['tenant_id'], candidate_tenant=tenant,

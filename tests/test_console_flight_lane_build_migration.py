@@ -30,7 +30,8 @@ def test_v113_is_empty_idempotent_metadata_only_and_preserves_object_attempt_cur
     finally:event.remove(engine,'before_cursor_execute',capture)
     assert not any('from '+name+' ' in sql or 'join '+name+' ' in sql or 'update '+name+' ' in sql
         for sql in statements for name in ('objects','transfer_queue_items','transfer_lane_segments','console_read_contributions'))
-    ddl=[sql for sql in statements if sql.startswith(('create ','alter ','drop '))]
+    from test_console_flight_capacity_inputs_migration import without_runtime_capture_ddl
+    ddl=without_runtime_capture_ddl([sql for sql in statements if sql.startswith(('create ','alter ','drop '))])
     assert len(ddl)==7  # Four EMPTY tables, three indexes on those empty tables.
     with engine.begin() as connection:
         assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<113 ORDER BY version')))==receipts
@@ -40,7 +41,7 @@ def test_v113_is_empty_idempotent_metadata_only_and_preserves_object_attempt_cur
         assert (cursor['board_cursor'],cursor['board_attempt_cursor'],cursor['board_lane_cursor'])==(7654322,321,0)
         assert cursor['board_done'] and cursor['board_attempt_done'] and not cursor['board_lane_done']
         assert set(connection.scalars(select(rm.facts.panel_jobs.c.family)))=={
-            board.REPLAYS['transfer_lane_segments'][2],board.REPLAYS['transfer_queue_items'][2]}
+            board.REPLAYS['transfer_lane_segments'][2],board.REPLAYS['transfer_queue_items'][2],rm.flight_capacity_inputs.FAMILY}
         connection.execute(update(rm.facts.panel_bootstrap).values(board_lane_cursor=123))
     migrate(engine,main.Base.metadata)
     with engine.connect() as connection:assert connection.scalar(select(rm.facts.panel_bootstrap.c.board_lane_cursor))==123

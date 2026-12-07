@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 115
+PRODUCTION_SCHEMA_VERSION = 116
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -126,6 +126,7 @@ MIGRATION_DESCRIPTIONS = {
     113: "Install inactive coherent observed flight lane builds and replay only segment expiry metadata without reader activation",
     114: "Install empty frozen ready queue frames and independent bounded queue metadata replay without capacity fallback or reader activation",
     115: "Install inactive exact frozen source lane calibration without runtime project fallback or reader activation",
+    116: "Install sparse applied capacity inputs and independent runtime metadata capture without resetting inventory or panel progress",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -265,6 +266,11 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             console_flight_source_capacity.preflight(connection,mandatory=revision>=115)
         except ValueError:
             raise ProductionMigrationError('Source flight capacity schema is absent or incompatible; no repair was attempted') from None
+        from app import console_flight_capacity_inputs
+        try:
+            console_flight_capacity_inputs.preflight(connection,mandatory=revision>=116)
+        except ValueError:
+            raise ProductionMigrationError('Flight capacity input schema is absent or incompatible; no repair was attempted') from None
         try:
             discovery_statistics.preflight(connection, mandatory=revision >= 109)
         except ValueError:
@@ -1583,6 +1589,32 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (115, :description, :checksum)"
             ), {'description':MIGRATION_DESCRIPTIONS[115],'checksum':migration_checksum(115,MIGRATION_DESCRIPTIONS[115])})
             revision = 115
+        if revision < 116:
+            from app import console_read_models as rm,console_flight_capacity_inputs
+            from app.console_generation_cleanup import migrate_v48_checkpoints
+            if connection.dialect.name=='postgresql':
+                connection.execute(text("SET LOCAL lock_timeout='500ms'"))
+                connection.execute(text("SET LOCAL statement_timeout='3s'"))
+            # Only the new independent metadata capture. No source/measurement
+            # re-enumeration or object replay during this DDL transaction.
+            console_flight_capacity_inputs.install(connection)
+            rm.install_capture(connection,entities=console_flight_capacity_inputs.INDEPENDENT)
+            for slot in (1,2):
+                control=connection.execute(rm.control.select().where(rm.control.c.id==slot)).mappings().first()
+                if control and control['capture_enabled']:
+                    if slot==2:
+                        present=connection.execute(rm.bootstrap.select().where(rm.bootstrap.c.tenant_id==control['tenant_id'],
+                            rm.bootstrap.c.entity_type==console_flight_capacity_inputs.RUNTIME)).first()
+                        if not present:
+                            connection.execute(rm.bootstrap.insert().values(tenant_id=control['tenant_id'],
+                                entity_type=console_flight_capacity_inputs.RUNTIME,cursor_id=0,enumerated=False))
+                            console_flight_capacity_inputs.prepare_independent_facts(connection,control)
+                    console_flight_capacity_inputs.prepare(connection,control)
+            migrate_v48_checkpoints(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (116, :description, :checksum)"
+            ), {'description':MIGRATION_DESCRIPTIONS[116],'checksum':migration_checksum(116,MIGRATION_DESCRIPTIONS[116])})
+            revision = 116
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

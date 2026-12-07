@@ -594,6 +594,75 @@ captura positiva runtime/projeto e seus vínculos aplicados, bases global/ativa
 congeladas, capacidade da mesma coorte pública, idle/HTTP/UX/gates/retentores e
 demais leitores/ensaios do plano.
 
+#### Insumos aplicados de capacidade runtime/projeto — schema116
+
+`console_flight_capacity_inputs` captura metadados compactos de observações
+positivas globais/per-source e pertencimento source→projeto. São INSUMOS
+PRIVADOS paginados do ponto aplicado, não a hierarquia de capacidade pronta
+nem páginas congeladas. Não há leitor/flag/endpoint público novo. O futuro
+coordenador precisa congelar a coorte, obter/mesclar as últimas360 amostras
+e vincular taxas/bases globais/ativas ao mesmo ponto antes de usar as previsões.
+
+O registro de owners é incondicional no flush Root, sem depender de head
+financeiro configurado. Trocar o projeto substitui somente UMA linha; não
+reparenta nem regrava todo o histórico de medições. Páginas de sources por
+projeto exigem cobertura ALL, recusando completar um projeto com apenas o
+piloto. Medições usam índices esparsos por runtime ou source: zero/negativo
+não ocupa página; metadados desconhecidos/futuros/inválidos são quarentenados,
+nunca convertidos em taxa0. Workers ativos não filtram amostras positivas,
+como exige a hierarquia original (diferente da série de throughput).
+
+As substituições do lote custam até4 comandos SQL, sem um par de comandos por
+medição. A captura de runtime não duplica sua série de zeros no índice temporal
+genérico, e NaN/infinito não escapam do pacote validado para quebrar a
+serialização de contribuições não relacionadas. Pacotes contêm somente
+IDs/vínculo/data/taxa, sem credenciais, configurações de sessão ou texto externo.
+
+Schema116 cria três tabelas VAZIAS/quatro índices e instala somente o trigger
+novo de runtime, pelo instalador de captura restrito: NÃO refaz os guards de
+namespace ou Batch. A migração registra seus checkpoints, sem varrer originais/
+ledger nem recomeçar objetos, tentativas, segmentos ou cursores dos painéis.
+Captura inicial de runtime progride pela enumeração PK existente do Root,
+completeness própria e sem baixar SHADOW/denominadores publicados de uma
+baseline já completa. Isso NÃO dispensa a barreira da baseline inicial ou
+expansão de inventário: somente runtime está nessa exceção explícita.
+
+Replay independente percorre IDs aplicados de sources e das duas famílias de
+medidas, até8 por turno na MESMA fila de painéis Root. Solicita somente seus
+metadados pelo caminho normal e espera o ACK das identidades da página antes
+de avançar. Cursor/pedidos revertem juntos, inclusive se o chamador capturar a
+exceção. Novas gerações recebem cobertura vazia própria, nunca herdada da
+ativa. Recibo116 exige shape/tipos/PKs/índices; perda parcial/total recusa reparo
+antes de DDL/DML. GC49 acrescenta a família sem reescrever contratos históricos.
+
+Seeks naturais em60mil observações e40mil owners: runtime4, source7 e owners3
+blocos, sem Seq Scan/Sort/filtro descartado. Não é baseline de milhões, RSS,
+latência final de bootstrap/replay ou interferência. A ordenação data/ID
+estabiliza estas páginas de insumos; ainda NÃO certifica a seleção/amostra
+de360 ou resolve a ambiguidade do limite em empates do cálculo legado.
+Permanecem congelamento/seleção/mescla e prova contra o cálculo original,
+composição da hierarquia, bases global/ativa e mesma coorte das lanes, idle,
+HTTP/UX/gates/retenção/páginas e demais consumidores/ensaios F4/F5.
+
+Validação composta:116 casos distintos aprovados/0 skips/falhas pendentes,
+161 observações brutas menos45 sobreposições/substituições nos XMLs
+/tmp/raijin-flight-capacity-inputs-{local,root,migration,upgrade,neighbors,
+guards-final,bulk-final,migration-final,compatibility-final,installation-final,
+install-guards-final}.xml. As5 falhas da regressão inicial revelaram o uso
+indevido do instalador completo no upgrade; ele foi substituído pelo restrito,
+e os testes legados permitem SOMENTE os DDLs adicionais conhecidos do trigger
+de runtime, mantendo seus demais DDLs/coberturas exatos. Inclui SQLite/PG,
+Root real, upgrade sem perder SHADOW/cursor de7,65milhões, manutenção das
+gerações ativa/candidata e da baseline inicial, substituição/exclusão/reparent,
+quarentena, replay/ACK/rollback, readonly, GC e índices naturais acima.
+Não é suíte global, calibração final, medição de escala ou aceite F4/F5.
+Nenhum teste permanece em execução.
+
+Desenvolvimento e checkpoints continuam LOCAIS; o envio dos dois commits
+anteriores aguarda confirmação explícita após recusa de segurança. Nenhuma
+tentativa alternativa de push, alteração em main/VM/cloud/flags ou início da
+automação executiva.
+
 ### Consumidor do bordo — visita isolada e cancelamento real no cliente
 
 Reprodutor Chromium no código anterior: fechar o modal enquanto a resposta está

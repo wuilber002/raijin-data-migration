@@ -30,7 +30,8 @@ def test_v115_adds_only_empty_metadata_and_preserves_all_existing_progress_and_a
     event.listen(engine,'before_cursor_execute',record)
     try:assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(engine,'before_cursor_execute',record)
-    assert len([s for s in statements if s.startswith(('create ','alter ','drop '))])==4
+    from test_console_flight_capacity_inputs_migration import without_runtime_capture_ddl
+    assert len(without_runtime_capture_ddl([s for s in statements if s.startswith(('create ','alter ','drop '))]))==4
     assert not any('from '+name+' ' in s or 'join '+name+' ' in s or 'update '+name+' ' in s for s in statements
         for name in ('objects','transfer_queue_items','transfer_lane_segments','runtime_lane_measurements',
             'transfer_lane_measurements','console_read_contributions'))
@@ -38,7 +39,7 @@ def test_v115_adds_only_empty_metadata_and_preserves_all_existing_progress_and_a
         assert list(c.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<115 ORDER BY version')))==receipts
         assert list(c.execute(select(rm.control)))==controls and list(c.execute(select(rm.routes)))==routes
         assert list(c.execute(select(rm.facts.panel_bootstrap)))==cursors
-        assert c.execute(select(rm.facts.panel_jobs)).first() is None
+        assert set(c.scalars(select(rm.facts.panel_jobs.c.family)))=={rm.flight_capacity_inputs.FAMILY}
         for t in capacity.metadata.sorted_tables:assert c.execute(select(t)).first() is None
     migrate(engine,main.Base.metadata)
 

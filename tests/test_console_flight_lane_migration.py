@@ -34,7 +34,8 @@ def test_v112_empty_schema_preserves_receipts_object_and_attempt_progress(reques
     assert not any('from '+name+' ' in sql or 'join '+name+' ' in sql or 'update '+name+' ' in sql
         for name in ('objects','transfer_lane_segments','transfer_queue_items','console_read_contributions') for sql in statements)
     assert not any('update console_read_facts_bootstrap' in sql for sql in statements)
-    ddl=[sql for sql in statements if sql.startswith(('create ','alter ','drop '))]
+    from test_console_flight_capacity_inputs_migration import without_runtime_capture_ddl
+    ddl=without_runtime_capture_ddl([sql for sql in statements if sql.startswith(('create ','alter ','drop '))])
     assert len(ddl)==5  # One empty table, its two indexes, two metadata columns.
     assert not any('index' in sql and 'console_read_facts' in sql for sql in ddl)
     with engine.connect() as connection:
@@ -46,7 +47,7 @@ def test_v112_empty_schema_preserves_receipts_object_and_attempt_progress(reques
         assert (row['board_cursor'],row['board_done'],row['board_attempt_cursor'],row['board_attempt_done'])==(7654322,True,321,True)
         assert (row['board_lane_cursor'],row['board_lane_done'])==(0,False)
         assert set(connection.scalars(select(rm.facts.panel_jobs.c.family)))=={
-            board.REPLAYS[lane.KIND][2],board.REPLAYS['transfer_queue_items'][2]}
+            board.REPLAYS[lane.KIND][2],board.REPLAYS['transfer_queue_items'][2],rm.flight_capacity_inputs.FAMILY}
     with engine.begin() as connection:
         connection.execute(update(rm.facts.panel_bootstrap).values(board_lane_cursor=99))
     migrate(engine,main.Base.metadata)

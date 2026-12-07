@@ -352,6 +352,28 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    recusou o push; confirmação explícita do operador solicitada. Não contornar
    recusa. Nenhuma mudança main/VM/cloud/flag/automação. Capacidade completa/idle,
    coorte pública/admissão/retenção/HTTP/UX/gates/páginas e demais leitores abertos.
+   Insumos de capacidade116: captura positiva runtime/source e vínculo aplicado
+   source→projeto incondicional no Root, sem dependência do financeiro. Trocar
+   projeto muda uma linha, sem reparentar histórico; índices esparsos/guardas
+   recusam desconhecido/futuro/inválido em vez de inventar0. São páginas privadas
+   APLICADAS, ainda não taxas finais/congeladas da mesma coorte. Três tabelas
+   vazias/quatro índices, recibo estrito/GC49. Captura/replay de metadados
+   independentes preservam cursores de objetos/painéis e SHADOW de baseline
+   completa; inicial/expansão de inventário continuam bloqueantes. ACK/cursor/
+   pedidos atômicos, namespace candidata próprio, até4 comandos por lote.
+   Upgrade usa instalador RESTRITO ao runtime, sem reinstalar guards namespace/
+   Batch.116 casos distintos aprovados/0 skips/falhas pendentes,161 observações
+   menos45 sobreposições/substituições nos XMLs /tmp/raijin-flight-capacity-inputs-
+   {local,root,migration,upgrade,neighbors,guards-final,bulk-final,migration-final,
+   compatibility-final,installation-final,install-guards-final}.xml. As5 falhas
+   iniciais do upgrade foram substituídas após isolar o instalador e admitir
+   nos contratos legados somente DDLs extras conhecidos do trigger de runtime.
+   Root SQLite/PG, gerações/replay/ACK/readonly/GC, manutenção da baseline e
+   Três seeks naturais4/7/3 blocos, sem scan/sort, em60mil observações/40mil owners.
+   Nenhum teste vivo. Não é escala/F4/F5 nem capacidade integral: faltam
+   congelamento/seleção/mescla das360 amostras, comparação/empates na fronteira,
+   bases global/ativa e integração à mesma coorte, idle/HTTP/UX/gates/retenção
+   e demais leitores/ensaios. Tudo LOCAL, sem push/main/VM/cloud/flags/automação.
    Configuração AWS: GET consulta cadastro e quatro colunas de compatibilidade
    persistida por chave única, sem ler Secret/probe cloud ou escrever. Interface
    distingue origem local, último refresh e validação atual NÃO realizada;

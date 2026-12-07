@@ -95,7 +95,8 @@ def test_v111_and_later_replay_only_metadata_and_preserve_object_progress(reques
     event.listen(engine,'before_cursor_execute',capture)
     try: assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     finally: event.remove(engine,'before_cursor_execute',capture)
-    ddl=[sql for sql in statements if sql.startswith(('create ','alter ','drop '))]
+    from test_console_flight_capacity_inputs_migration import without_runtime_capture_ddl
+    ddl=without_runtime_capture_ddl([sql for sql in statements if sql.startswith(('create ','alter ','drop '))])
     assert len(ddl)==2 and all(sql.startswith('alter table console_read_panel_bootstrap add column board_attempt_') for sql in ddl)
     assert not any('from objects' in sql or 'from restore_attempts' in sql or 'from console_read_contributions' in sql
         or 'update console_read_facts_bootstrap' in sql for sql in statements)
@@ -106,9 +107,10 @@ def test_v111_and_later_replay_only_metadata_and_preserve_object_progress(reques
         row=connection.execute(select(rm.facts.panel_bootstrap)).mappings().one()
         assert (row['board_cursor'],row['board_done'])==(7654322,True)
         assert (row['board_attempt_cursor'],row['board_attempt_done'])==(0,False)
-        assert connection.execute(select(rm.facts.checkpoint.c.cursor_id,rm.facts.checkpoint.c.done)).one()==(7654322,True)
+        assert connection.execute(select(rm.facts.checkpoint.c.cursor_id,rm.facts.checkpoint.c.done)
+            .where(rm.facts.checkpoint.c.entity_type=='objects')).one()==(7654322,True)
         assert set(connection.execute(select(rm.facts.panel_jobs.c.family)).scalars())=={
-            board.ATTEMPT_REPLAY, board.REPLAYS['transfer_lane_segments'][2],board.REPLAYS['transfer_queue_items'][2]}
+            board.ATTEMPT_REPLAY, board.REPLAYS['transfer_lane_segments'][2],board.REPLAYS['transfer_queue_items'][2],rm.flight_capacity_inputs.FAMILY}
     with engine.begin() as connection:
         connection.execute(update(rm.facts.panel_bootstrap).values(board_attempt_cursor=99))
     migrate(engine,main.Base.metadata)

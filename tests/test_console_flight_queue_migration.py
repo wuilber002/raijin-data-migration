@@ -27,7 +27,8 @@ def test_v114_preserves_receipts_and_other_cursors_and_installs_only_empty_queue
     event.listen(engine,'before_cursor_execute',capture)
     try:assert migrate(engine,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(engine,'before_cursor_execute',capture)
-    assert len([s for s in sql if s.startswith(('create ','alter ','drop '))])==5
+    from test_console_flight_capacity_inputs_migration import without_runtime_capture_ddl
+    assert len(without_runtime_capture_ddl([s for s in sql if s.startswith(('create ','alter ','drop '))]))==5
     assert not any('from '+name+' ' in s or 'join '+name+' ' in s or 'update '+name+' ' in s
         for s in sql for name in ('objects','transfer_queue_items','transfer_lane_segments','console_read_contributions'))
     with engine.begin() as c:
@@ -37,7 +38,7 @@ def test_v114_preserves_receipts_and_other_cursors_and_installs_only_empty_queue
         assert (row['board_cursor'],row['board_attempt_cursor'],row['board_lane_cursor'],row['board_queue_cursor'])==(7654322,321,456,0)
         assert row['board_done'] and row['board_attempt_done'] and row['board_lane_done'] and not row['board_queue_done']
         assert c.execute(select(frames.rows)).first() is None
-        assert list(c.scalars(select(rm.facts.panel_jobs.c.family)))==[board.REPLAYS['transfer_queue_items'][2]]
+        assert set(c.scalars(select(rm.facts.panel_jobs.c.family)))=={board.REPLAYS['transfer_queue_items'][2],rm.flight_capacity_inputs.FAMILY}
         c.execute(update(rm.facts.panel_bootstrap).values(board_queue_cursor=999))
     migrate(engine,main.Base.metadata)
     with engine.connect() as c:assert c.scalar(select(rm.facts.panel_bootstrap.c.board_queue_cursor))==999

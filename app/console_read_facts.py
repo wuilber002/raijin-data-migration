@@ -118,6 +118,10 @@ def sync(connection, tenant, changes):
             # history. Do not duplicate every Batch result as a timestamp-free
             # row in the general recent-metadata index.
             expanded[(kind, identity)] = None
+        elif kind=='runtime_lane_measurements':
+            # Sparse capacity observations own this metadata; do not copy
+            # the zero-valued runtime history into the generic time index.
+            expanded[(kind,identity)]=None
         elif kind in auth_statistics.KINDS:
             if kind in auth_statistics.CLOCKS:
                 expanded[(auth_statistics.CLOCKS[kind], identity)] = auth_statistics.clock(payload)
@@ -229,10 +233,10 @@ def oldest_due(connection, tenant, at):
 
 
 def prepare(connection, tenant, *, fresh=False):
-    from app.console_read_models import ENTITY_TABLES, _upsert
+    from app.console_read_models import ENTITY_TABLES, _upsert,flight_capacity_inputs
     present = set(inspect(connection).get_table_names())
     existing = set(connection.execute(select(checkpoint.c.entity_type).where(checkpoint.c.tenant_id == tenant)).scalars())
-    rows = [dict(tenant_id=tenant, entity_type=kind, cursor_id=0, done=fresh)
+    rows = [dict(tenant_id=tenant, entity_type=kind, cursor_id=0, done=fresh or kind in flight_capacity_inputs.INDEPENDENT)
             for kind in ENTITY_TABLES if kind in present and kind not in existing]
     if rows:
         _upsert(connection, checkpoint, rows, ("tenant_id", "entity_type"), ("cursor_id", "done"))
