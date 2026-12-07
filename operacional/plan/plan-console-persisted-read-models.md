@@ -374,6 +374,15 @@ acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste pont
    congelamento/seleção/mescla das360 amostras, comparação/empates na fronteira,
    bases global/ativa e integração à mesma coorte, idle/HTTP/UX/gates/retenção
    e demais leitores/ensaios. Tudo LOCAL, sem push/main/VM/cloud/flags/automação.
+   Diagnóstico da fronteira360: cálculo ORIGINAL confirmado ambíguo no PG
+   isolado com361 datas iguais/taxas1..361. Os mesmos dados deram P25=91Mbps
+   em Index Scan Backward e90Mbps em Seq Scan/Sort. Não é oscilação medida
+   na VM nem prova de impacto real. Três diagnósticos aprovados/3,18s em
+   /tmp/raijin-flight-capacity-tie-boundary.xml. Candidatos data DESC + ID DESC/
+   ASC são estáveis (91/90, respectivamente), mantendo360. Recomendado ID
+   maior primeiro; política ainda depende de decisão do operador, sem alterar
+   a consulta produtiva ou aprovar equivalência silenciosa nessa fronteira.
+   Schema116 e app intactos; somente teste/registro local, sem push/VM/cloud.
    Configuração AWS: GET consulta cadastro e quatro colunas de compatibilidade
    persistida por chave única, sem ler Secret/probe cloud ou escrever. Interface
    distingue origem local, último refresh e validação atual NÃO realizada;

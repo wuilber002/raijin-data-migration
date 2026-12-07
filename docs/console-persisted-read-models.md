@@ -663,6 +663,37 @@ anteriores aguarda confirmação explícita após recusa de segurança. Nenhuma
 tentativa alternativa de push, alteração em main/VM/cloud/flags ou início da
 automação executiva.
 
+#### Decisão pendente — desempate no limite de360 amostras de capacidade
+
+Ensaio local posterior ao checkpoint72455b9 comprovou a ambiguidade prevista.
+A consulta ORIGINAL de `hierarchical_lane_capacity_profile` foi executada
+inalterada em PostgreSQL isolado:361 medições positivas com a MESMA data,
+taxas1..361Mbps e limite360. Index Scan Backward selecionou P25=91Mbps;
+Seq Scan/Sort selecionou P25=90Mbps, sem qualquer mudança nos dados. Isso
+não depende de browser, refresh ou re-discovery. O teste usa os parâmetros
+locais de planner apenas na transação do ensaio, não no produto/VM.
+
+O índice novo não pode ser chamado de equivalente em TODOS os casos apenas
+por ordenar data/ID: o limite legado não define o desempate. Dois candidatos
+estáveis foram comprovados: data DESC + ID DESC resulta91Mbps nesse ensaio;
+data DESC + ID ASC resulta90Mbps, ambos mantendo360 amostras. Os exemplos
+são sintéticos, não taxas observadas em produção nem estimativa de impacto.
+
+Recomendação apresentada para decisão: manter360 e, em datas iguais,
+preferir ID maior (DESC). A política ainda NÃO foi aprovada/aplicada ao
+produto ou ao coordenador congelado. Não ampliar a amostra, trocar a
+estatística ou ignorar divergência como forma de contornar essa decisão.
+Continuam pendentes captura/coorte congelada, mescla por projeto e demais
+contratos da hierarquia/timeline; este diagnóstico não conclui capacidade.
+
+Três diagnósticos aprovados em3,18s no PostgreSQL de ensaio isolado:
+`/tmp/raijin-flight-capacity-tie-boundary.xml`.
+O teste do legado registra os resultados/planos sem exigir que TODAS as
+versões futuras do PostgreSQL escolham ordens implícitas diferentes. Os
+candidatos explícitos são estáveis nos dois planos. Nenhum código produtivo,
+schema116, flag, main, remoto, VM ou chamada cloud foi alterado. Publicação
+permanece sujeita à confirmação externa já solicitada.
+
 ### Consumidor do bordo — visita isolada e cancelamento real no cliente
 
 Reprodutor Chromium no código anterior: fechar o modal enquanto a resposta está
