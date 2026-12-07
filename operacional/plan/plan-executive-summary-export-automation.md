@@ -2,9 +2,16 @@
 
 **Criado em:** 02/12/2026, America/Sao_Paulo.
 
-**Status:** AUTORIZADO EM SEQUÊNCIA — implementação não iniciada; aguardando conclusão/aceite dos modelos de leitura persistidos.
+**Status:** EM IMPLEMENTAÇÃO — gate técnico local E-CSV atendido; tarefa interna ECSV-01 ativa. Não implica publicação, implantação ou aceite operacional final.
 
 **Rodada atual:** R01 — tamanhos numéricos em GB e apresentação legível aprovados; sequenciamento dos planos e contrato consumidor registrados em 02/12/2026.
+
+**Prioridade em07/12:** o operador reforçou que a entrega prioritária é liberar
+as dependências para implementar ESTE plano e APROVOU trocar o aceite integral
+da refatoração pelo aceite específico do contrato executivo compartilhado
+(E-CSV), mantendo os outros leitores no escopo posterior. A aprovação do gate
+não comprova sua conclusão nem autoriza deploy/agenda/uploads reais. CSVs
+detalhados de milhões de objetos são outra frente e não bloqueiam esta entrada.
 
 **Responsáveis:** operador/proprietário do produto nas decisões; desenvolvimento no desenho, implementação autorizada e testes.
 
@@ -17,19 +24,21 @@ e o mesmo contrato CSV, independentemente da configuração do agendador e da PA
 
 Este documento é o registro de acompanhamento, decisões, fases e evidências.
 Em 02/12/2026 o operador autorizou implementar este plano autonomamente até sua
-conclusão ou decisão material, **depois** do plano de modelos persistidos. Criar
-nova tarefa interna quando o gate predecessor for atendido; por enquanto existe
-somente a tarefa ativa do primeiro plano. A autorização não inclui agendamentos
+conclusão ou decisão material, inicialmente **depois** do plano de modelos
+persistidos. Em07/12 autorizou antecipar sua entrada pelo gate executivo E-CSV.
+Criada em07/12 a tarefa interna **ECSV-01**, após comprovar esse gate. O objetivo
+é implementar integralmente este plano, começando pelo pipeline comum manual;
+não substituir seu escopo pela existência de um serializador. A refatoração dos
+demais leitores continua aberta no plano predecessor. A autorização não inclui agendamentos
 reais, upload cloud, alteração de IAM ou intervenção na VM sem janela específica.
 Não criar tarefas de restore/discovery para produzir relatórios.
 
 Dependência do [plano de resumos persistidos da console](plan-console-persisted-read-models.md).
-A ordem de planejamento recomendada, a partir da proposta do operador em
-02/12/2026, é implementar, validar e aceitar os modelos de leitura primeiro;
-somente depois implementar esta automação. Este plano consome os resumos
+A ordem inicial de02/12/2026 exigia aceitar todos os modelos antes da automação;
+a decisão de07/12 substituiu essa dependência pelo aceite focado E-CSV. Este plano consome os resumos
 versionados já prontos, sem criar outro consolidador, outbox ou cálculo paralelo.
-O predecessor já tem implementação autorizada em andamento; esta automação ainda
-aguarda seu aceite F5 e não deve duplicar a fundação iniciada nele.
+O predecessor continua em andamento; E-CSV foi atendido localmente e esta
+automação não deve duplicar a fundação nem aguardar os demais leitores/F5.
 Respeitar o [modo de manutenção e atualização segura já aceito](ok/plan-ok-maintenance-mode-and-safe-updates.md).
 
 ## 2. Requisitos confirmados pelo operador
@@ -204,10 +213,12 @@ não exibir números de gerações incompatíveis com o arquivo baixado.
 
 ### 5.1.1. Gate de entrada e contrato do plano predecessor
 
-Antes de iniciar a implementação da automação, comprovar aceite operacional
-do plano de modelos de leitura (F5), incluindo resumo executivo por projeto e
+Antes de iniciar a implementação da automação, comprovar o aceite específico
+E-CSV do produtor compartilhado (decisão de07/12), incluindo resumo executivo por projeto e
 source, totais AWS, cobertura OCI sem dupla contagem, tiers, identidade AWS,
 última transferência UTC/epoch, geração/versão e data de referência.
+O restante da refatoração permanece aberto; F5 global e implantação na VM/cloud
+não são implicitamente aprovados por esse gate de desenvolvimento.
 
 O relatório lê um snapshot coerente desse contrato; não junta novamente
 `objects`/backlog para preencher campo faltante. Novos campos necessários
@@ -310,11 +321,11 @@ CSV atual de dois cabeçalhos para um cabeçalho normalizado exige nota de relea
 - [x] Criar plano persistido, sem iniciar implementação.
 - [x] Registrar nome do indicador, total files, UPPERCASE, remoção local da PAR e Unix timestamp da última transferência por source.
 - [x] Registrar aceite de GB numérico e DISPLAY para ambas as clouds, preservando bytes exatos internamente.
-- [x] Registrar sequência planejada: modelos de leitura aceitos primeiro, automação consumidora depois, sem duplicação de consolidador.
+- [x] Registrar sequência atual: aceite específico E-CSV do contrato compartilhado primeiro, automação consumidora depois, sem duplicação de consolidador; F5 global deixa de bloquear a entrada conforme aprovação de07/12.
 - [ ] Fechar precisão de apresentação/percentual, colunas opcionais e comportamento manual proposto.
 - [ ] Fechar política de agenda sem PAR, nomes/colisões/renomeação e mínimo de frequência.
-- [ ] Comprovar gate do plano predecessor: modelos de leitura implementados, validados e aceitos operacionalmente.
-- [ ] Obter autorização para implementar; não inferir da criação deste documento.
+- [x] Comprovar gate executivo E-CSV do produtor: dois fluxos completos SQLite/PG e seis casos vizinhos aprovados em07/12, sem encerrar a refatoração inteira nem autorizar VM/cloud. Evidências no plano predecessor, seção1.2.
+- [x] Registrar autorização de implementação após o gate E-CSV, conforme decisão explícita de07/12; não inferir autorização de deploy ou cloud.
 
 ### F1 — dados e artefato comum
 
@@ -359,7 +370,9 @@ CSV atual de dois cabeçalhos para um cabeçalho normalizado exige nota de relea
 | R00 — escopo | Confirmada em 02/12/2026 | Um CSV por projeto, agenda, PAR local, Automation e download comum |
 | R01 — contrato e independência | Parcialmente decidida em 02/12/2026 | GB numérico + DISPLAY aprovados; manual sem agenda/PAR proposto; demais opções de formato, nomes e política sem PAR em revisão |
 | R01-D02 — sequência | Planejada em 02/12/2026 | Proposta do operador e recomendação técnica: aceitar modelos de leitura antes da automação, que será apenas consumidora dos indicadores |
-| R02 — implementação | Não autorizada nesta solicitação | Consolidar decisões antes de DDL, worker e alteração do CSV público |
+| R01-D03 — prioridade | Aprovada em07/12/2026 | Aceite focado E-CSV substitui o F5 global como entrada; demais leitores permanecem no escopo, sem deploy/cloud implícitos |
+| E-CSV — entrada | Atendida localmente em07/12/2026 |8 casos distintos aprovados/0 skips, contrato exato/READ ONLY e fronteiras transacionais; tarefa ECSV-01 ativa, sem F5 global ou deploy |
+| R02 — implementação | Autorizada após E-CSV | Consolidar decisões antes de DDL, worker e alteração do CSV público |
 | R03 — aceite técnico/operacional | Pendente | Registrar testes, publicação e validação da VM/OCI separadamente |
 
 ## 10. Diário e próxima ação
@@ -370,8 +383,10 @@ CSV atual de dois cabeçalhos para um cabeçalho normalizado exige nota de relea
 | 02/12/2026 | Operador acrescentou Unix timestamp da conclusão/última transferência da source | Incluído como coluna obrigatória SOURCE_LAST_TRANSFER_UNIX_TIMESTAMP, persistida por sucesso e vazia quando não há evidência |
 | 02/12/2026 | Operador aprovou colunas GB + DISPLAY para ambas as clouds e propôs implementar os modelos de leitura primeiro | Contrato atualizado para 12 colunas obrigatórias; dependência e gate de aceite registrados, sem início de implementação |
 
-**Próxima ação:** priorizar o planejamento/execução autorizada do plano de modelos
-de leitura; completar as decisões de contrato consumidor sem implementar esta
-automação antes do aceite do predecessor. GB + DISPLAY já estão aprovados;
+**Próxima ação:** implementar o pipeline comum do CSV executivo, consumindo
+somente o contrato compartilhado validado. Começar pelo serializador exato e
+seguir até artefatos/API/UI manual, depois agenda/PAR; não anunciar conclusão
+por componente isolado. Completar as decisões de contrato consumidor antes das mudanças correspondentes.
+GB + DISPLAY já estão aprovados;
 não reabrir essa decisão como pendência de unidade. Não ativar cron, alterar
 a exportação existente ou enviar arquivo ao OCI nesta etapa.

@@ -8,6 +8,17 @@ na VM. O plano central é
 
 ## Entrega ativa: fluxo dos cinco CSVs detalhados (feature, 06/12/2026)
 
+**Prioridade atualizada em07/12:** o consumidor prioritário é a automação do
+RESUMO EXECUTIVO, distinta dos cinco CSVs detalhados abaixo. O operador aprovou
+sua entrada após aceite específico E-CSV, sem exigir o F5 global. Esse gate
+técnico local foi fechado com8 casos distintos SQLite/PG: entradas exatas,
+conta textual/tiers/epoch UTC, vazio versus desconhecido, re-discovery, erro/
+geração, READ ONLY sem inventário/cells/ledger/cloud, publicação atômica,
+manutenção e rollback. Provas /tmp/raijin-executive-consumer-{acceptance-final,
+neighbors}.xml; código de aceite tests/test_console_executive_export_contract.py.
+Tarefa ECSV-01 ativa no plano consumidor. Não fecha os outros leitores/F4/F5,
+não comprova escala em milhões e não autoriza publicação/deploy/cloud reais.
+
 `app.console_export_pg_supervisor` conecta a seleção automática dos jobs já
 cadastrados aos cinco provedores existentes: inventários de source/projeto,
 manifesto, tarefas e eventos. Usa os mesmos journals, quotas, partes, assinaturas,

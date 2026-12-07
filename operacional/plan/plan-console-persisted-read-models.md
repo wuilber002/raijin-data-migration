@@ -38,6 +38,18 @@ O operador aprovou acelerar a execução sem reduzir escopo ou segurança.
 A estimativa anterior de aproximadamente 90% deixa de ser a medida de entrega;
 acompanhar os fluxos aceitos abaixo. Não há ETA integral confiável neste ponto.
 
+**Prioridade reforçada pelo operador em07/12:** disponibilizar o necessário
+para implementar o plano consumidor de exportação automática do RESUMO
+EXECUTIVO. Os cinco CSVs detalhados e o fechamento do flight board não são
+dependências de dados desse consumidor. Auditar/fechar primeiro o contrato de
+projeto/source, totais exatos, cobertura OCI, tiers, conta, última cópia UTC e
+referência coerente. Não iniciar outra estrutura do bordo enquanto se resolve
+esse sequenciamento. O escopo integral desta refatoração permanece aberto.
+O operador APROVOU substituir o gate F5 GLOBAL, somente como dependência do
+próximo plano, pelo aceite específico do contrato executivo (E-CSV). A aprovação
+do sequenciamento não comprova os critérios desse aceite nem autoriza deploy
+ou execução cloud. O restante da refatoração continua sujeito ao F5 integral.
+
 1. **Integração main → feature — CONCLUÍDA LOCALMENTE.** Incorporados os patches
    da main até `60a7f0c`, preservando leitores persistidos, comportamento da
    interface e recibos de migração. Monitor persistido adaptado às mesmas regras
@@ -531,16 +543,17 @@ Este arquivo é o registro central de escopo, decisões, tarefas e evidências.
 Em 02/12/2026 o operador autorizou implementar este plano autonomamente até a
 conclusão ou necessidade de decisão material e, depois de seu aceite, implementar
 o plano de automação. Foi criada tarefa interna ativa para o primeiro plano.
+Em07/12, o operador antecipou a liberação do consumidor pelo gate E-CSV abaixo,
+sem exigir o encerramento dos demais leitores e sem retirar seu escopo.
 Essa autorização substitui a restrição anterior de somente planejamento, mas
 não autoriza intervir na VM nem submeter operações cloud reais. Confirmar a
 janela operacional e o estado do teste de restore antes de promoção na VM.
 
 Em 02/12/2026, o operador propôs executar os modelos de leitura antes da
-automação de relatórios. Essa ordem é a recomendação técnica registrada:
-fundação, implantação e aceite deste plano primeiro; CSV agendado/PAR depois.
-O código do primeiro plano está autorizado agora. A automação terá nova tarefa
-interna depois do gate F5; não iniciar cron/PAR antes disso. Backfill e mudança
-de produção continuam dependendo da janela e dos gates registrados abaixo.
+automação de relatórios. Essa ordem foi substituída em07/12 APENAS para a entrada
+do plano consumidor: ele terá tarefa interna depois do gate executivo E-CSV,
+sem esperar o F5 global. Backfill e mudança de produção continuam dependendo
+da janela e dos gates registrados abaixo; não ativar cron/PAR real por isso.
 
 ### 1.1. Entrega compartilhada e limites entre os planos
 
@@ -556,11 +569,48 @@ ser corrigida no produtor compartilhado, não por uma query pesada no exportador
 
 Priorizar o resumo executivo de source/projeto entre os consumidores piloto,
 sem retirar do escopo seletores, fila rica e demais painéis deste plano. A
-ordem dos painéis ainda exige os gates R01–R05. O gate para começar a automação
-é o aceite operacional deste plano (F5), não apenas a existência de tabelas.
-Não antecipar cron/PAR ou mudar o layout público do CSV nesta fundação: migrar
+ordem dos painéis ainda exige os gates R01–R05. Desde a decisão de07/12, o gate
+para começar a automação é E-CSV, não o encerramento global F5 nem apenas a
+existência de tabelas. Não antecipar cron/PAR ou mudar o layout público do CSV nesta fundação: migrar
 as leituras do resumo/CSV atual para dados persistidos preservando seus contratos
 até a implementação autorizada do plano consumidor.
+
+### 1.2. Gate executivo E-CSV — prioridade aprovada em07/12
+
+Libera somente a implementação do plano consumidor, sem declarar concluída a
+refatoração inteira. Não depende de CSVs detalhados, flight board, previsões ou
+da migração de todos os outros leitores. Não aprova implantação na VM, migração
+produtiva, agenda real ou uploads OCI. Critérios de entrada:
+
+- [x] Comprovar o contrato por projeto/source: totais AWS e OCI em inteiros
+  exatos, cobertura sem dupla contagem, tiers ordenados, conta AWS textual,
+  região/bucket e última cópia em segundos UTC, inclusive ausência explícita.
+- [x] Comprovar inventário completo vazio versus desconhecido/parcial, último
+  completo durante re-discovery e preservação da evidência de cópia ao reprocessar.
+- [x] Comprovar consumo coerente por geração/versão/data, leitura somente leitura,
+  ausência/erro/desatualização explícitos e nenhum fallback para inventário/cloud.
+- [x] Registrar provas locais SQLite/PostgreSQL do fluxo promovido, comparação,
+  manutenção/retomada e rollback, reutilizando evidências válidas do produtor.
+- [x] Registrar o aceite focado e abrir a tarefa do plano consumidor, com as
+  pendências globais/F4/F5 mantidas e limitações de escala/deploy explícitas.
+
+As doze colunas novas e sua serialização/artefatos/agenda/PAR pertencem ao plano
+consumidor; não precisam ser reimplementadas na fundação para liberar sua entrada.
+
+**Aceite técnico local E-CSV registrado em07/12; entrada do consumidor liberada.**
+Dois fluxos completos (SQLite e PostgreSQL) cobrem as quatro situações do mesmo
+projeto: entradas exatas/READ ONLY/CSV atual, re-discovery/reprocessamento,
+inventário desconhecido e ponto suspenso/ausente/corrompido/outra geração. Mais
+seis casos vizinhos aprovados: publicação atômica source/projeto, disputa com
+discovery, evidências fora de ordem/epoch0/adoção nos dois bancos, rollback do
+leitor e barreira dos cinco participantes.8 casos distintos/0 skips/falhas nos
+XMLs /tmp/raijin-executive-consumer-{acceptance-final,neighbors}.xml.
+O primeiro ensaio encontrou timezone perdido pela própria fixture SQLite;
+ela agora persiste UTC como o domínio exige, mantendo a verificação do epoch
+de um instante +05:30. Não houve alteração em cálculo produtivo para fazê-lo
+passar. O gate não é prova de escala de milhões, F5 integral, publicação remota
+ou aceite da VM. Tarefa interna ECSV-01 aberta no plano consumidor; os demais
+leitores permanecem pendentes neste objetivo. Nenhum cron/PAR real habilitado.
 
 ## 2. Contexto e restrições já estabelecidas
 
@@ -816,7 +866,7 @@ na VM são estados diferentes e devem constar no registro de execução.
 - [ ] Validar na VM e registrar revisão, schema, duração, métricas e limitações.
 - [ ] Documentar runbook de atraso, erro, reconstrução e retenção da outbox.
 - [ ] Atualizar arquitetura e este plano; mover para `ok/` somente após aceite final.
-- [ ] Registrar gate de liberação do plano de automação somente após este aceite, sem acionar cron ou configurar PAR como parte desta entrega.
+- [ ] Registrar separadamente o gate executivo E-CSV e o aceite integral F5; liberar o plano consumidor por E-CSV conforme decisão de07/12, sem acionar cron/PAR reais nem declarar esta refatoração concluída.
 
 ## 7. Metas propostas e provas de aceite
 
