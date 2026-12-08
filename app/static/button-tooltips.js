@@ -40,6 +40,16 @@
   }
   function normalize(button) {
     if (!(button instanceof HTMLButtonElement)) return false;
+    // Source selection is a form control, not an action needing a popup.
+    // Besides covering the options, shared help suppresses its ::after arrow.
+    if (button.matches('.source-select-trigger,.source-select-option')) {
+      hint.delete(button);
+      button.classList.remove('raijin-button-help');
+      for (const node of [button, ...button.querySelectorAll('[title]')]) {
+        if (node.getAttribute('title') !== '') node.setAttribute('title', '');
+      }
+      return false;
+    }
     const native = button.getAttribute('title');
     if (native) hint.set(button, native);
     const data = content(button);

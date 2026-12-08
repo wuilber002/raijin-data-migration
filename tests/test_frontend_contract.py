@@ -1573,7 +1573,9 @@ def test_source_selector_shows_all_sources_when_no_project_is_active():
     assert "sources.filter(source=>String(source.migration_project_id||'')===projectId):sources" in page
     assert "async function applyProjectSourceContext()" in page
     assert "trigger.disabled=false" in page
-    assert "Mostrando todas as sources; selecione um projeto para cadastrar uma nova origem." in page
+    # The selector remains available without a project, but no longer emits a
+    # hover popup; it has an explicit accessible name instead.
+    assert "trigger.title='';trigger.setAttribute('aria-label'" in page
     assert "document.addEventListener('raijin:project-changed',()=>applyProjectSourceContext()" in page
 
 
