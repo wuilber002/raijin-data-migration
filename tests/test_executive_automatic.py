@@ -21,6 +21,7 @@ def test_lifetime_reuses_exact_bytes_across_owners_without_producer(service, mon
     monkeypatch.setattr(exports, 'now', lambda: created+timedelta(hours=2)-timedelta(microseconds=1))
     monkeypatch.setattr(producer, 'published_payload', lambda *_a, **_k: pytest.fail('Cache hit regenerated'))
     monkeypatch.setattr(producer, 'route_enabled', lambda *_a, **_k: pytest.fail('Cache hit consulted producer'))
+    monkeypatch.setattr(exports, 'MAX_ACTIVE', 0)  # Ready receipts are not active jobs.
     second = queue(service, owner=8)
     assert second['state'] == 'READY' and state(service, second)['reused']
     with exports.transaction(service, readonly=True) as c:

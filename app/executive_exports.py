@@ -203,16 +203,16 @@ def enqueue(connection, project_id, owner_id, request_key):
         return dict(existing)
     at = now()
     _cleanup(connection, at)
+    cached = reusable(connection, project_id, at)
     total = connection.scalar(select(func.count()).select_from(jobs))
     active = connection.scalar(select(func.count()).select_from(jobs).where(jobs.c.state.in_(ACTIVE)))
-    if total >= MAX_JOBS or active >= MAX_ACTIVE:
+    if total >= MAX_JOBS or cached is None and active >= MAX_ACTIVE:
         raise Unavailable('EXECUTIVE_EXPORT_QUEUE_FULL')
     values = dict(id=uuid.uuid4().hex, project_id=project_id, owner_id=owner_id,
         request_key=request_key, state='QUEUED', requested_at=at, updated_at=at,
         available_at=at, expires_at=at+RETENTION, attempts=0, error_code=None, artifact_id=None)
     connection.execute(jobs.insert().values(**values))
     # Cache hits read metadata only, never snapshots or inventories from HTTP.
-    cached = reusable(connection, project_id, at)
     if cached:
         values.update(state='READY', artifact_id=cached['id'])
         connection.execute(jobs.update().where(jobs.c.id == values['id']).values(

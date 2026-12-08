@@ -84,3 +84,24 @@ A migração 120 semeia somente a política: não varre inventário, altera rota
 reinicia checkpoints ou habilita capture. A ativação é trabalho admitido do
 controlador após partida e liberação da manutenção. Publicar na main não
 atualiza a VM automaticamente.
+
+## Validação desta entrega
+
+521 casos selecionados distintos aprovados em 07/12/2026: 133 de backend,
+378 de migração/regressões/recursos e 10 de Chromium. A conferência final de
+cache/fila e produtor real repete quatro casos, sem somá-los novamente.
+Sem falhas ou skips pendentes nesses recortes; não é a suíte integral/F5.
+
+A prova automática usa 1.001 objetos reais em schemas SQLite/PostgreSQL
+isolados: primeiro pedido aguardando, ativação sem CLI, lotes interrompidos
+pela manutenção, checkpoints preservados, retomada, alteração de cobertura,
+barreira de mudanças anteriores ao pedido e projeto/source novos sem reinício.
+Outra prova mantém um download PostgreSQL em snapshot enquanto um escritor
+substitui o corpo, sem erro ou mistura de versões.
+
+Carga sintética do renderizador: 5.000 sources com contagens de milhões de
+objetos representadas por linha; pico Python rastreado de até 2.278.256 bytes.
+Não equivale ao RSS total nem a benchmark físico de sete milhões de objetos.
+Migrações testadas desde main24 e 119 para 120, idempotência e recusa de schema
+receipted perdido; limites de memória/CPU e contratos operacionais regredidos.
+Não houve deploy na VM, ativação de agenda ou chamadas AWS/OCI reais.

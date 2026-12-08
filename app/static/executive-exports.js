@@ -109,21 +109,23 @@
   function applyPolicy(value){
     if(!Number.isInteger(value?.minimum_age_minutes)||typeof value.automatic_summaries!=='boolean')return;
     ageInput.value=String(value.minimum_age_minutes);autoInput.checked=value.automatic_summaries;
+    policyButton.disabled=false;ageInput.disabled=false;autoInput.disabled=false;
     policyHint.textContent=`Validade mínima: ${value.minimum_age_minutes} minuto(s). Dentro da validade, o CSV atual é reutilizado; depois, o próximo pedido aguarda um resumo atualizado. Preparação automática: ${value.automatic_summaries?'ativa':'pausada'}.`;
   }
   async function loadPolicy(){
     const current=epoch;policyVisibility();
+    policyButton.disabled=true;ageInput.disabled=true;autoInput.disabled=true;
     try{const value=await call('/api/executive-export-settings');if(current===epoch&&shown())applyPolicy(value)}
     catch(_error){if(current===epoch&&shown())policyHint.textContent='Não foi possível consultar a validade. O servidor continuará aplicando a política configurada.'}
   }
   async function savePolicy(event){
     event.preventDefault();if(policyButton.disabled||!policyForm.reportValidity())return;
-    const current=epoch;policyButton.disabled=true;
+    const current=epoch;policyButton.disabled=true;ageInput.disabled=true;autoInput.disabled=true;
     try{
       const value=await call('/api/executive-export-settings',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({minimum_age_minutes:Number(ageInput.value),automatic_summaries:autoInput.checked})});
       if(current===epoch&&shown()){applyPolicy(value);message.textContent='Política salva. A nova validade será aplicada aos próximos pedidos.'}
     }catch(error){if(current===epoch&&shown())message.textContent=`Não foi possível salvar a política: ${error.message}`}
-    finally{policyButton.disabled=false}
+    finally{if(current===epoch){policyButton.disabled=false;ageInput.disabled=false;autoInput.disabled=false}}
   }
   document.addEventListener('raijin:auth-ready',policyVisibility);
   window.RaijinExecutiveExports={open,close,retry:()=>create(false)};

@@ -149,3 +149,14 @@ def test_cached_file_displays_reference_and_reuse_window(page):
     assert 'cópia atual reutilizada' in modal(page).inner_text()
     assert 'Reutilizável até:' in modal(page).inner_text()
     assert not posts(page)
+
+
+def test_policy_read_failure_never_allows_saving_unread_defaults(page):
+    page.evaluate("""()=>{
+      const original=window.api;
+      window.api=(path,options)=>path==='/api/executive-export-settings'?Promise.reject(Error('indisponível')):original(path,options);
+      window.raijinConsoleRole='ADMIN';RaijinExecutiveExports.open(7,false);
+    }""")
+    page.wait_for_function("document.querySelector('#executive-exports-modal').textContent.includes('Não foi possível consultar a validade')")
+    assert page.locator('#executive-export-policy').get_by_role('button',name='Salvar política').is_disabled()
+    assert not posts(page)

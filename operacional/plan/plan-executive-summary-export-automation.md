@@ -4,7 +4,7 @@
 
 **Status:** EM IMPLEMENTAÇÃO — marco manual e fundação publicados na main em07/12, revisão de código `80442620c78953886870dc52e547d1d40632f3c4`, após617 casos distintos aprovados. Agenda/PAR e aceite operacional continuam pendentes; VM não atualizada.
 
-**Rodada atual:** R03 — em07/12 o operador autorizou preparação automática dos resumos para projetos ativos e validade mínima configurável do CSV, padrão2h: reutilização dentro do prazo; após o prazo, o pedido aguarda resumo atualizado. Sem promover outros leitores, atualizar a VM ou chamar cloud. Implementação e validação desta evolução em andamento.
+**Rodada atual:** R03 — preparação automática e validade mínima configurável implementadas e validadas em07/12, padrão2h. Dentro do prazo reutiliza; após o prazo o pedido aguarda resumo atualizado.521 casos distintos selecionados aprovados; sem promover outros leitores, atualizar a VM ou chamar cloud. Publicação autorizada na main, não representa conclusão de agenda/PAR/F5.
 
 **Prioridade em07/12:** o operador reforçou que a entrega prioritária é liberar
 as dependências para implementar ESTE plano e APROVOU trocar o aceite integral
@@ -465,8 +465,8 @@ Avisos de depreciação FastAPI e de propriedades JUnit permanecem não bloquean
 | 07/12/2026 | Operador aprovou precisão/formato e publicação da fundação junto ao CSV manual | Aceite focado E-CSV; sem ativar outros leitores, agenda/PAR ou atualizar VM |
 | 07/12/2026 | Publicado o marco manual/fundação na main `8044262`, integrado à antiga ponta `00723cf` |617 casos distintos selecionados aprovados; trabalho aberto original preservado em sua árvore. Demais leitores OFF, nenhuma intervenção na VM |
 
-**Próxima ação:** concluir, validar e publicar a preparação automática e a
-validade mínima de2h conforme [runbook](../../docs/executive-csv-automatic.md).
+**Próxima ação:** publicar a preparação automática e a validade mínima de2h
+validadas conforme [runbook](../../docs/executive-csv-automatic.md).
 Essa decisão substitui a preparação/promoção manual para o CSV. Depois seguir
 agenda/PAR/Automation. Nome único por projeto, sempre sobrescrevendo a mesma
 chave, sem histórico de corpos CSV, foi aprovado em07/12; a futura política de

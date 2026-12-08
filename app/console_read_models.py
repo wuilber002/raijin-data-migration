@@ -2239,6 +2239,8 @@ def _executive_request_barrier(connection, project_id, payload, requested_at):
     """
     if not isinstance(requested_at, datetime):
         raise ProjectionUnavailable('EXECUTIVE_SNAPSHOT_INVALID')
+    if connection.execute(text('SELECT id FROM migration_projects WHERE id=:id'), {'id':project_id}).first() is None:
+        raise ProjectionUnavailable('EXECUTIVE_SNAPSHOT_NOT_AVAILABLE')
     sources = list(connection.execute(text('SELECT id,aws_connection_id FROM sources '
         'WHERE migration_project_id=:id ORDER BY id LIMIT 5001'), {'id':project_id}))
     if len(sources) > 5000:
