@@ -85,7 +85,7 @@ def test_partial_source_cannot_be_published_and_resume_preserves_cursor(mixed):
         s.execute(main.ObjectRecord.__table__.insert(), [dict(id=100100+i, source_id=17, object_key=f'extra-{i:05}',
             size_bytes=1, storage_class='STANDARD', state='DISCOVERED') for i in range(35)])
     automation.prepare(engine)
-    rm.consume(engine, batch_size=8)
+    wait_for_initial_turn(engine,17)
     partial = read_without_inventory(engine, client).json()
     assert partial['coverage']['preparing_sources']==1 and partial['total_files'] is None
     progress=partial['sources'][0]['summary']['preparation']
@@ -104,6 +104,20 @@ def test_partial_source_cannot_be_published_and_resume_preserves_cursor(mixed):
     rm.suspend(engine, resume=True)
     point, _ = run_until_ready(engine, client)
     assert point['total_files'] == 37 and point['total_size_bytes'] == 435
+
+
+def wait_for_initial_turn(engine,source_id):
+    # Equal rotation no longer starts with the smallest size hint. Wait for
+    # this source's bounded turn instead of assuming it is always first.
+    for _ in range(8):
+        result=rm.consume(engine,batch_size=8)
+        assert result['processed']+result.get('inventory_processed',0)<=8
+        with engine.connect() as c:
+            cursor=c.execute(select(scope.cursors).where(scope.cursors.c.entity_type==ready.KIND,
+                scope.cursors.c.owner_id==source_id)).mappings().first()
+            if cursor and cursor['cursor_id'] and not cursor['done']:
+                return
+    pytest.fail('Source did not receive its fair initial turn')
 
 
 def test_native_pending_and_rediscovery_never_waived_as_global_bootstrap(mixed):
@@ -204,7 +218,7 @@ def test_busy_source_does_not_abort_root_or_erase_priority_checkpoint(mixed, sum
             object_key=f'extra-{i:05}', size_bytes=1, storage_class='STANDARD', state='DISCOVERED')
             for i in range(35)])
     automation.prepare(engine)
-    rm.consume(engine, batch_size=8)
+    wait_for_initial_turn(engine,17)
     with engine.connect() as c:
         current = rm.state(c)
         before = [dict(r) for r in c.execute(select(scope.cursors).where(

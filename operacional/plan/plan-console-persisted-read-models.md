@@ -20,6 +20,13 @@ ou chamadas cloud. O plano consumidor registra a execução deste marco.
 
 **Rodada atual:** R01/D01 aprovada — último inventário completo e parcial separado; piloto em projeto pequeno concluído. F1–F4 em implementação e validação local; F5/aceite operacional pendente, sem janela de produção autorizada.
 
+**Rodízio executivo R09 aprovado em08/12:** turnos iguais por source na carga
+inicial, alternância persistida para deltas e publicação rotativa, preservando
+checkpoints e orçamento. Último turno separado do avanço na tela/bundle. Sem
+nova migração (schema122), outro produtor, promoção de leitores/F5 ou VM/cloud.
+Validação registrada no plano consumidor e no runbook executivo; não encerra
+o plano global nem amplia a exceção E-CSV.
+
 **Ajuste executivo aprovado em08/12, validado localmente:** isolamento por source;
 discovery falho/informação ausente não retém as demais. Totais integrais continuam
 desconhecidos quando faltar cobertura; subtotais disponíveis são rotulados

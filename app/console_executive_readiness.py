@@ -16,6 +16,9 @@ KIND = 'executive-objects-v1'
 PROGRESS = 'executive-progress-v1'
 ROTATION = 'executive-inputs-v1'
 SCAN_ROTATION = 'executive-scans-v1'
+PUBLICATION_ROTATION = 'executive-publications-v1'
+LANE_ROTATION = 'executive-lanes-v1'
+TURN = 'executive-turn-v1'
 MAX_SOURCES = 5000
 
 
@@ -74,27 +77,24 @@ def _source(connection, source_id, *, lock=False):
 
 
 def _unfinished(connection, current, excluded=()):
-    # Cached discovery counts are scheduling HINTS only, never denominators or
-    # completeness evidence. The existing source/key/id index supplies objects.
+    # Equal circular admission, independent of discovery counts/bytes and Root
+    # versions. Reuse the existing durable pointer without resetting coverage.
     base = ('SELECT s.id FROM sources s LEFT JOIN console_read_scope_cursors c '
         'ON c.tenant_id=:tenant AND c.entity_type=:kind AND c.owner_id=s.id '
+        'LEFT JOIN console_inventory_heads h ON h.tenant_id=:tenant AND h.source_id=s.id '
         "WHERE s.status='DISCOVERED' AND s.discovery_completed_at IS NOT NULL "
-        'AND (c.owner_id IS NULL OR c.done=false) ')
+        'AND (c.owner_id IS NULL OR c.done=false) AND coalesce(h.paused,false)=false ')
     args = {'tenant': current['tenant_id'], 'kind': KIND}
     if excluded:
         base += 'AND s.id NOT IN ('+','.join(':skip'+str(i) for i in range(len(excluded)))+') '
         args.update({'skip'+str(i):identity for i,identity in enumerate(excluded)})
-    if int(current['version']) % 16 == 5:
-        # Inaccurate/missing hints cannot let one huge source monopolize the
-        # priority lane. Give every unfinished source a finite rotating turn.
-        after = connection.scalar(select(scopes.cursors.c.cursor_id).where(*_key(current, 0, SCAN_ROTATION))) or 0
-        identity = connection.scalar(text(base+'AND s.id>:after ORDER BY s.id LIMIT 1'), dict(args, after=after))
-        if identity is None:
-            identity = connection.scalar(text(base+'ORDER BY s.id LIMIT 1'), args)
-        if identity is not None:
-            _rotation(connection, current, SCAN_ROTATION, identity)
-        return identity
-    return connection.scalar(text(base+'ORDER BY coalesce(s.discovery_objects_inserted,0),s.id LIMIT 1'), args)
+    after = connection.scalar(select(scopes.cursors.c.cursor_id).where(*_key(current, 0, SCAN_ROTATION))) or 0
+    identity = connection.scalar(text(base+'AND s.id>:after ORDER BY s.id LIMIT 1'), dict(args, after=after))
+    if identity is None:
+        identity = connection.scalar(text(base+'ORDER BY s.id LIMIT 1'), args)
+    if identity is not None:
+        _rotation(connection, current, SCAN_ROTATION, identity)
+    return identity
 
 
 def _rotation(connection, current, kind, identity):
@@ -109,6 +109,13 @@ def _completed_turn(connection, current, excluded=()):
     c = scopes.cursors
     after = connection.scalar(select(c.c.cursor_id).where(*_key(current, 0, ROTATION))) or 0
     base = select(c.c.owner_id).where(c.c.tenant_id == current['tenant_id'], c.c.entity_type == KIND, c.c.done.is_(True))
+    base=base.where(text("EXISTS (SELECT 1 FROM sources eligible_source "
+        "WHERE eligible_source.id=console_read_scope_cursors.owner_id "
+        "AND eligible_source.status='DISCOVERED' AND eligible_source.discovery_completed_at IS NOT NULL)"))
+    paused = exists(select(inventory.heads.c.source_id).where(
+        inventory.heads.c.tenant_id == current['tenant_id'], inventory.heads.c.source_id == c.c.owner_id,
+        inventory.heads.c.paused.is_(True)))
+    base = base.where(~paused)
     # Separate index-prefix probes avoid sorting/scanning a source's backlog.
     # A captured bootstrap key may have coalesced a later real transfer; never
     # discard it based on that flag. Initial scans retain their separate share.
@@ -168,17 +175,27 @@ def page(connection, current, limit):
     empty = dict(work=[], selected=[], source=None, rows=[], eof=False, overhead=0)
     if limit <= 0 or not enabled(connection, current):
         return empty
+    # Reserve alternating opportunities for delivery deltas without depending
+    # on unrelated global version increments. An empty delta lane donates its
+    # slot to initial scans; failed/skipped work never resets an object cursor.
+    lane = connection.scalar(select(scopes.cursors.c.cursor_id).where(*_key(current,0,LANE_ROTATION))) or 0
+    changes_turn = lane == 0
+    _rotation(connection,current,LANE_ROTATION,1 if changes_turn else 0)
     skipped = []
     source = None
     for _ in range(inventory.MAX_SOURCE_PROBES):
-        source_id = _completed_turn(connection, current, skipped) if int(current['version']) % 8 < 4 else None
+        source_id = _completed_turn(connection, current, skipped) if changes_turn else None
         if source_id is None:
             source_id = _unfinished(connection, current, skipped)
+        if source_id is None and not changes_turn:
+            source_id = _completed_turn(connection,current,skipped)
         if source_id is None:
             break
         skipped.append(source_id)
         candidate = _source(connection, source_id, lock=True)
-        if candidate and inventory.completion(candidate):
+        paused = connection.scalar(select(inventory.heads.c.paused).where(
+            inventory.heads.c.tenant_id==current['tenant_id'],inventory.heads.c.source_id==source_id))
+        if candidate and inventory.completion(candidate) and not paused:
             source = candidate
             break
     if source is None:
@@ -192,8 +209,10 @@ def page(connection, current, limit):
             ('tenant_id', 'entity_type', 'owner_id'), ('cursor_key', 'cursor_id', 'done'))
         cursor = dict(cursor_key=json.dumps(data), cursor_id=0, done=False)
     if cursor['done']:
+        _turn(connection,current,source,'CHANGES')
         selected, overhead = _inputs(connection, current, source, limit)
         return dict(empty, work=selected, selected=selected, overhead=overhead)
+    _turn(connection,current,source,'ENUMERATION')
     data = _decode(cursor)
     after = '' if data['key'] is None else ' AND (object_key,id)>(:key,:id)'
     rows = list(connection.execute(text('SELECT id,object_key FROM objects WHERE source_id=:source'+after+
@@ -232,6 +251,15 @@ def _clock():
     return rm.now().isoformat()
 
 
+def _turn(connection,current,source,phase):
+    """Admission clock, separate from proof that applied work made progress."""
+    from app import console_read_models as rm
+    rm._upsert(connection,scopes.cursors,dict(tenant_id=current['tenant_id'],entity_type=TURN,
+        owner_id=source['id'],cursor_id=0,done=False,cursor_key=json.dumps(dict(
+            generation=current['generation'],token=inventory.completion(source),turn_at=_clock(),phase=phase))),
+        ('tenant_id','entity_type','owner_id'),('cursor_key',))
+
+
 def _progress(connection, current, source_id):
     """Only admitted, committed work advances this timestamp, never a read/probe."""
     row = connection.execute(select(scopes.cursors).where(*_key(current, source_id))).mappings().first()
@@ -246,11 +274,11 @@ def _progress(connection, current, source_id):
             ('tenant_id','entity_type','owner_id'),('cursor_key','cursor_id','done'))
 
 
-def _progress_clock(current, row, token=None):
+def _progress_clock(current, row, token=None, *, field='progress_at'):
     from datetime import datetime
     try:
         data=json.loads(row['cursor_key'])
-        value=data['progress_at']
+        value=data[field]
         if data['generation']!=current['generation'] or token is not None and data['token']!=token:
             return None
         if not isinstance(value,str) or len(value)>40 or datetime.fromisoformat(value).tzinfo is None:
@@ -260,7 +288,7 @@ def _progress_clock(current, row, token=None):
         return None
 
 
-def preparation(current, source, head, cursor, progress=None):
+def preparation(current, source, head, cursor, progress=None, turn=None):
     """Safe, stable checkpoint metadata; IDs are not counts or percentages."""
     matched = cursor and _matches(current, cursor, source)
     if current['state'] == 'SUSPENDED' or head and head['paused']:
@@ -273,7 +301,8 @@ def preparation(current, source, head, cursor, progress=None):
     else:
         phase, message = 'WAITING_PUBLICATION', 'Aguardando aplicação das alterações e publicação.'
     return dict(phase=phase, message=message, checkpoint_id=cursor['cursor_id'] if matched else None,
-        enumerated=bool(matched and cursor['done']), last_progress_at=_progress_clock(current,progress,inventory.completion(source)))
+        enumerated=bool(matched and cursor['done']), last_progress_at=_progress_clock(current,progress,inventory.completion(source)),
+        last_turn_at=_progress_clock(current,turn,inventory.completion(source),field='turn_at'))
 
 
 def covered(connection, current, source):
@@ -284,18 +313,25 @@ def covered(connection, current, source):
 def advance_inventory(connection, current, limit):
     """Reuse the same frozen inventory generations, only for proven sources."""
     from app import console_read_models as rm
+    if limit<=0:
+        return dict(processed=0,touched=set())
     if not rm.transfer_evidence.ready(connection, current):
         # This imports only the old per-source maxima catalog, not objects.
         # Publish the initial source point after its retained timestamp exists.
         return dict(processed=0, touched=set())
     c, h = scopes.cursors.c, inventory.heads.c
-    candidates = list(connection.scalars(select(c.owner_id).join(inventory.heads,
+    query = select(c.owner_id).join(inventory.heads,
         and_(h.tenant_id == c.tenant_id, h.source_id == c.owner_id)).where(
         c.tenant_id == current['tenant_id'], c.entity_type == KIND, c.done.is_(True), h.paused.is_(False),
         or_(h.building_generation.is_not(None), and_(h.complete.is_(True), or_(
             h.active_token.is_(None), h.active_token != h.requested_token, h.rebuild_requested.is_(True)))))
-        .order_by(h.checked_at.asc().nulls_first(), c.owner_id).limit(inventory.MAX_SOURCE_PROBES)))
+    after=connection.scalar(select(c.cursor_id).where(*_key(current,0,PUBLICATION_ROTATION))) or 0
+    candidates=list(connection.scalars(query.where(c.owner_id>after).order_by(c.owner_id).limit(inventory.MAX_SOURCE_PROBES)))
+    if len(candidates)<inventory.MAX_SOURCE_PROBES:
+        candidates.extend(connection.scalars(query.where(c.owner_id<=after).order_by(c.owner_id)
+            .limit(inventory.MAX_SOURCE_PROBES-len(candidates))))
     for candidate in candidates:
+        _rotation(connection,current,PUBLICATION_ROTATION,candidate)
         source = _source(connection, candidate, lock=True)
         if source is None:
             # A locked row is not a deleted source or an invalid checkpoint.
@@ -307,6 +343,7 @@ def advance_inventory(connection, current, limit):
         if not covered(connection, current, source):
             connection.execute(update(scopes.cursors).where(*_key(current, candidate)).values(done=False))
             return dict(processed=1, touched={candidate})
+        _turn(connection,current,source,'PUBLICATION')
         advanced = inventory.advance(connection, current['tenant_id'], limit, source_id=candidate,
             covered_bootstrap=True)
         if advanced['processed']:
@@ -475,12 +512,16 @@ def diagnostics(connection, current):
         c.cursor_id.label('last_applied_object_id'), h.active_generation, h.building_generation)
         .outerjoin(inventory.heads, and_(h.tenant_id == c.tenant_id, h.source_id == c.owner_id))
         .where(c.tenant_id == current['tenant_id'], c.entity_type == KIND).order_by(c.owner_id).limit(21)).mappings())
-    clocks={row['owner_id']:row for row in connection.execute(select(scopes.cursors).where(
-        c.tenant_id==current['tenant_id'],c.entity_type==PROGRESS,c.owner_id.in_([r['source_id'] for r in rows[:20]]))).mappings()}
+    telemetry=list(connection.execute(select(scopes.cursors).where(
+        c.tenant_id==current['tenant_id'],c.entity_type.in_((PROGRESS,TURN)),
+        c.owner_id.in_([r['source_id'] for r in rows[:20]]))).mappings())
+    clocks={row['owner_id']:row for row in telemetry if row['entity_type']==PROGRESS}
+    turns={row['owner_id']:row for row in telemetry if row['entity_type']==TURN}
     sources = []
     for row in rows[:20]:
         item = dict(row)
         item['last_progress_at'] = _progress_clock(current,clocks.get(row['source_id']))
+        item['last_turn_at'] = _progress_clock(current,turns.get(row['source_id']),field='turn_at')
         sources.append(item)
     return dict(protocol=1, global_baseline_complete=bool(current['baseline_complete']),
         sources=sources, more=len(rows) > 20)
@@ -504,9 +545,10 @@ def source_diagnostics(connection, current, *, limit=1000):
     heads = {r['source_id']:r for r in connection.execute(select(inventory.heads).where(
         h.tenant_id == current['tenant_id'], h.source_id.in_(ids))).mappings()} if ids else {}
     cursor_rows = list(connection.execute(select(scopes.cursors).where(
-        c.tenant_id == current['tenant_id'], c.entity_type.in_((KIND,PROGRESS)), c.owner_id.in_(ids))).mappings()) if ids else []
+        c.tenant_id == current['tenant_id'], c.entity_type.in_((KIND,PROGRESS,TURN)), c.owner_id.in_(ids))).mappings()) if ids else []
     cursors = {r['owner_id']:r for r in cursor_rows if r['entity_type']==KIND}
     clocks = {r['owner_id']:r for r in cursor_rows if r['entity_type']==PROGRESS}
+    turns = {r['owner_id']:r for r in cursor_rows if r['entity_type']==TURN}
     g = inventory.generations.c
     builds = [row['building_generation'] for row in heads.values() if row['building_generation']]
     checkpoints = dict(connection.execute(select(g.generation, g.cursor_id).where(
@@ -519,7 +561,7 @@ def source_diagnostics(connection, current, *, limit=1000):
     for source in sources[:limit]:
         identity = source['id']
         head, cursor = heads.get(identity), cursors.get(identity)
-        progress = preparation(current, source, head, cursor,clocks.get(identity))
+        progress = preparation(current, source, head, cursor,clocks.get(identity),turns.get(identity))
         if source['status'] == 'DISCOVERY_FAILED':
             progress.update(phase='BLOCKED', message='Falha no discovery.')
         elif inventory.completion(source) is None:

@@ -145,6 +145,25 @@ def test_source_checkpoint_progress_repaints_without_new_root_version_and_is_esc
     assert 'último avanço registrado' not in progress.inner_text() and content(page).locator('img').count()==0
 
 
+def test_last_turn_age_refreshes_on_unchanged_point_without_replacing_dom(page):
+    page.evaluate("""() => {
+      response=point();response.sources[0].source_id=17;
+      response.sources[0].summary={state:'PREPARING',message:'Preparando.',preparation:{
+        phase:'ENUMERATING',message:'Lendo inventário em lotes.',checkpoint_id:900,
+        last_progress_at:'2026-12-08T12:00:00Z',last_turn_at:new Date(Date.now()-60_000).toISOString()}};
+      openProjectExecutiveSummaryModal();
+    }""")
+    turn=content(page).locator('[data-source-last-turn]')
+    assert 'há 1min' in turn.inner_text() and 'Rodízio por source' in turn.inner_text()
+    page.evaluate("document.querySelector('[data-source-last-turn]').dataset.kept='yes'")
+    page.clock.run_for(30_001)
+    page.wait_for_function('calls.length>=2')
+    page.clock.run_for(30_001)
+    page.wait_for_function('calls.length>=3')
+    assert 'há 2min' in turn.inner_text() and turn.get_attribute('data-kept')=='yes'
+    assert '12:00' in content(page).locator('[data-source-preparation]').inner_text() or 'último avanço registrado' in content(page).inner_text()
+
+
 def test_cached_point_is_preserved_and_blockers_removed_after_recovery(page):
     page.evaluate('openProjectExecutiveSummaryModal()')
     page.evaluate("""response={project_id:1,project_name:'Projeto um',state:'BLOCKED',message:'Discovery pendente.',

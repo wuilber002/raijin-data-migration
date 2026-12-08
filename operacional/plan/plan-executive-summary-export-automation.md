@@ -4,7 +4,15 @@
 
 **Status:** ENTREGA TÉCNICA VALIDADA — marco manual/fundação e preparação automática já publicados. Agenda/PAR/Automation publicadas na main `4409f76`, schema121; rodada R06 de isolamento por source validada localmente, com publicação autorizada. Aceite operacional continua pendente; VM não atualizada.
 
-**Rodada atual:** R08 — operador aprovou10min para instalações novas e para o padrão original de120min, preservando configurações administrativas. Migração pontual122 validada localmente;260 casos distintos selecionados aprovados/0 skips ou falhas finais. Mantidos o produtor compartilhado, checkpoints e isolamento por source; sem promover outros leitores, atualizar a VM, habilitar cron ou chamar cloud real. [Runbook e evidências](../../docs/executive-csv-agenda-par.md).
+**Rodada atual:** R09 — operador aprovou rodízio igual entre sources pendentes,
+sem preferência por tamanho. Implementação e validação local concluídas:
+ponteiros duráveis para enumeração/deltas/publicação, reserva alternada para
+alterações diferenciais, retomada dos checkpoints e último turno separado de
+avanço efetivo. Limites/worker e schema122 preservados; sem promover outros
+leitores, atualizar VM, habilitar cron ou chamar cloud real.365 casos distintos
+selecionados aprovados/zero skips ou falhas finais, em SQLite/PostgreSQL reais
+locais e Chromium; não constitui aceite operacional ou regressão integral.
+[Contrato](../../docs/executive-csv-automatic.md).
 
 **Decisão R06 —08/12, validada localmente:** erro ou falta de informação de uma
 source não pode bloquear o resumo das demais. O operador aprovou explicitamente
@@ -62,6 +70,19 @@ automação não deve duplicar a fundação nem aguardar os demais leitores/F5.
 Respeitar o [modo de manutenção e atualização segura já aceito](ok/plan-ok-maintenance-mode-and-safe-updates.md).
 
 ## 2. Requisitos confirmados pelo operador
+
+**R09 — rodízio igual aprovado em08/12:** cada source elegível recebe um lote e
+vai para o fim da fila; as concluídas deixam a fila inicial, liberando capacidade
+para as restantes. Marcadores persistidos independentes de tamanho/versão global;
+oportunidades alternadas para deltas de sources cobertas, cedidas à outra fila
+quando vazias. Publicação também rotativa. Falhas de discovery, pausas e linhas
+ocupadas não prendem o prefixo; erros globais continuam com rollback/gates.
+Preserva trabalho anterior, orçamento e política CSV de10min. Acompanhamento
+distingue último turno de último avanço, sem fabricar percentual ou gravar no
+GET. Não há nova tabela/migração, produtor paralelo, VM/cloud ou promoção F5.
+Validação:46 protocolo/rodízio,221 navegador/contratos,27 integração/CSV e71
+worker/inventários/modelos, sem repetir casos. Evidências
+`/tmp/raijin-round-robin-{protocol-final,browser-final,integration,shared-final}.xml`.
 
 **R08 — prazo de10min aprovado em08/12:** substitui a sugestão de5min e o padrão
 original120min. Novas instalações usam10min; migração122 reconhece o seed por

@@ -86,12 +86,15 @@ generation proof. No missing member suppresses another member's publication.
         inventory.heads.c.tenant_id == current['tenant_id'], inventory.heads.c.source_id.in_(ids))).mappings()} if ids else {}
     cursors = {}
     clocks = {}
+    turns = {}
     if ids:
         cursor_rows = list(connection.execute(select(scopes.cursors).where(
             scopes.cursors.c.tenant_id == current['tenant_id'], scopes.cursors.c.entity_type.in_(
-                (rm.executive_readiness.KIND,rm.executive_readiness.PROGRESS)),scopes.cursors.c.owner_id.in_(ids))).mappings())
+                (rm.executive_readiness.KIND,rm.executive_readiness.PROGRESS,rm.executive_readiness.TURN)),
+            scopes.cursors.c.owner_id.in_(ids))).mappings())
         cursors = {row['owner_id']:row for row in cursor_rows if row['entity_type']==rm.executive_readiness.KIND}
         clocks = {row['owner_id']:row for row in cursor_rows if row['entity_type']==rm.executive_readiness.PROGRESS}
+        turns = {row['owner_id']:row for row in cursor_rows if row['entity_type']==rm.executive_readiness.TURN}
     # Copy each source only once below; do not transiently duplicate the whole
     #16MiB source list a second time in the web process.
     result = {key: deepcopy(value) for key,value in payload.items() if key != 'sources'}
@@ -132,7 +135,8 @@ generation proof. No missing member suppresses another member's publication.
             row['summary'] = dict(state=state, reason_code=reason,
                 message=PROVIDER_ERRORS[provider] if provider else REASONS[reason], provider_code=provider)
             if reason in {'SUMMARY_PREPARING', 'CONSOLIDATION_PAUSED'}:
-                row['summary']['preparation'] = rm.executive_readiness.preparation(current, source, head, cursor,clocks.get(identity))
+                row['summary']['preparation'] = rm.executive_readiness.preparation(current,source,head,cursor,
+                    clocks.get(identity),turns.get(identity))
         else:
             row['summary'] = dict(state='AVAILABLE', reason_code=None, message=None, provider_code=None)
             available.append(row)

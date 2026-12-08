@@ -103,6 +103,59 @@ preparo PostgreSQL, em `CREATE TRIGGER` de uma migração antiga, antes da122;
 o mesmo caso passou isoladamente com os limites originais, substituindo esse
 resultado. Não é regressão integral ou aceite na VM. Sem deploy, cron ou cloud.
 
+### Rodízio igual e persistido por source — R09,08/12/2026
+
+A preparação inicial concede um lote por vez a cada source elegível, em ordem
+circular por ID, independentemente de tamanho ou contagem informada pelo
+discovery. A source atendida vai para o fim da fila; ao concluir a enumeração,
+sai dessa fila. As restantes passam a receber turnos mais frequentes. Não há
+estimativa de conclusão baseada em bytes: estes lotes processam metadados.
+
+As oportunidades para enumeração e alterações diferenciais de sources já
+cobertas alternam por marcador persistido, não pela versão global do Root.
+Cada fila mantém sua própria posição; se uma não tiver trabalho, cede a
+oportunidade à outra. A publicação inicial dos inventários também possui um
+rodízio independente. A captura continua usando o mesmo ledger/outbox: não há
+recálculo integral a cada transferência nem um novo produtor.
+
+Discovery falho/incompleto e sources pausadas não consomem turnos de enumeração
+ou deltas. Após regularização, voltam a ser elegíveis sem zerar outras sources.
+Linhas ocupadas são puladas com `SKIP LOCKED`, até oito probes por admissão;
+o ponteiro avança pelos candidatos considerados, inclusive quando todos esses
+oito estiverem ocupados, permitindo alcançar os seguintes na próxima unidade.
+Isso não transforma erro de integridade ou indisponibilidade global do banco
+em sucesso: esses erros continuam sujeitos aos gates e ao rollback existentes.
+
+Mantêm-se os limites globais do worker (padrão200 entradas/2s por unidade),
+sem aumentar concorrência ou reservar um worker por source. Igualdade de
+oportunidades não é igualdade exata de tempo de CPU, nem garantia de prazo.
+Checkpoints anteriores de objeto e geração são preservados. Os ponteiros e
+relógios são confirmados com a transação do trabalho; rollback também desfaz
+a admissão. Não há nova tabela, migração ou reconstrução; schema122 mantido.
+
+A tela e o bundle distinguem **último turno recebido** (`last_turn_at`) de
+**último avanço efetivo** (`last_progress_at`). Um turno pode aguardar entradas
+sem avançar o checkpoint. A interface mostra a idade do turno ao atualizar o
+modal; consultar/reabrir não grava esses relógios. Ausência de marca anterior
+permanece desconhecida até a próxima admissão. Há uma única marca de turno por
+source, em `executive-turn-v1`, sem histórico crescente ou chave de objeto.
+As novas marcas não alteram o formato da prova de cobertura anterior.
+
+**Validação R09:**365 casos distintos selecionados aprovados, zero skips ou
+falhas finais:46 de protocolo/rodízio,221 de navegador/contratos frontend,27 de
+integração executiva/CSV e71 de regressão do worker/inventários/modelos. SQLite
+e PostgreSQL locais reais, Chromium, retomada, rollback, entrada/saída de
+sources, pausas, deltas contínuos, mais de oito linhas ocupadas, relógio de
+admissão sem falso progresso e leitura de diagnóstico READ ONLY. O fluxo real
+inclui20mil objetos em outro projeto sem impedir o CSV pequeno.
+
+Evidências: `/tmp/raijin-round-robin-{protocol-final,browser-final,integration,shared-final}.xml`.
+Contagem sem repetições. A primeira sincronização do relógio virtual do novo
+teste browser foi corrigida; a regressão compartilhada foi repetida com o
+arquivo de senha do ambiente de teste, ausente na primeira coleta. Resultados
+supersedidos não entram na contagem. Não é suíte integral, benchmark de escala
+ou aceite na produção. Nenhum deploy, cron, acesso AWS/OCI ou promoção F5.
+
 ### Atualização diferencial e acompanhamento por source —08/12/2026
 
 Gerar o CSV não recalcula o inventário. Serializa uma linha por source do ponto
@@ -231,8 +284,8 @@ geração/versão/data identificam o corte utilizado.
 ### Liberação independente por projeto (08/12/2026)
 
 O resumo e o primeiro CSV não precisam mais esperar o inventário de **todos os
-projetos**. Durante a primeira carga, o mesmo Root prioriza sources menores
-(usando a contagem de discovery somente como dica de ordem), pagina pelo índice
+projetos**. Durante a primeira carga, o mesmo Root atende sources em rodízio
+igual (R09 substitui a antiga prioridade por tamanho de discovery), pagina pelo índice
 `(source_id, object_key, id)` e aplica cada objeto pelo ledger compensado existente.
 Reserva parte do mesmo orçamento para publicar as gerações de inventário já
 utilizadas pelo CSV. Não soma inventário novamente nem cria totais paralelos.
@@ -244,13 +297,13 @@ trabalho. A outra parte do orçamento continua atendendo captura/carga global.
 Sources já enumeradas recebem turnos rotativos para drenar suas alterações, sem
 ficarem atrás das milhões de entradas de outro projeto.
 
-Um projeto só é liberado quando **todas** as suas sources atuais têm cobertura
-comprovada, inventário completo publicado e tokens compatíveis com o discovery
-atual. Mudança de composição, re-discovery ou geração incompatível impede a
-liberação de dados parciais. Alterações nativas pendentes, captura raw opt-in,
-erros, suspensão e heartbeat continuam bloqueando um CSV novo/atual; apenas a
-enumeração inicial de objetos sem proprietário de outros projetos deixa de
-contar como pendência desse projeto. Leitores não executivos mantêm seus gates.
+Na regra atual (R06), cada source é liberada quando tem cobertura comprovada,
+inventário completo publicado e tokens compatíveis com o discovery atual.
+Membros ainda sem cobertura ou com discovery falho permanecem explicitamente
+em preparação/bloqueados, sem impedir os demais; seus números desconhecidos
+não entram nos subtotais nem viram zero. Isso substitui o gate histórico de
+todas as sources do projeto. Erros globais, suspensão e heartbeat continuam
+respeitando seus gates. Leitores não executivos mantêm suas regras anteriores.
 
 Projeto grande ainda exige a preparação de suas próprias sources. O avanço é
 visível em `scripts/console-read-models.py status`, campo

@@ -20,9 +20,11 @@ def catalog(request,monkeypatch):
         rm.changes.create(c)
         scope.metadata.create_all(c)
         c.execute(text('CREATE TABLE migration_projects (id INTEGER PRIMARY KEY,name TEXT)'))
-        c.execute(text('CREATE TABLE sources (id INTEGER PRIMARY KEY,migration_project_id INTEGER)'))
+        c.execute(text("CREATE TABLE sources (id INTEGER PRIMARY KEY,migration_project_id INTEGER,"
+            "status TEXT DEFAULT 'DISCOVERED',discovery_completed_at TEXT DEFAULT '2026-12-08T00:00:00Z')"))
+        inventory.heads.create(c)
         c.execute(text("INSERT INTO migration_projects VALUES (7,'one'),(8,'two'),(9,'empty')"))
-        c.execute(text('INSERT INTO sources VALUES (17,7),(18,8)'))
+        c.execute(text('INSERT INTO sources (id,migration_project_id) VALUES (17,7),(18,8),(19,8),(20,8)'))
     monkeypatch.setattr(rm.scopes, 'covers_project', lambda *_a: True)
     monkeypatch.setattr(rm, '_notify_publication', lambda *_a: None)
     yield engine, current
