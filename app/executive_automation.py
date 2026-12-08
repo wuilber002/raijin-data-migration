@@ -37,7 +37,7 @@ def _generation(connection, row):
         _fail(connection,row,'EXECUTIVE_PREPARATION_TIMEOUT'); return
     if not row['export_job_id']:
         current=producer.state(connection)
-        if not current['baseline_complete'] or current['state']=='SUSPENDED':
+        if current['state']=='SUSPENDED':
             _update(connection,row,error_code='EXECUTIVE_SNAPSHOT_NOT_AVAILABLE',available_at=at+timedelta(seconds=30))
             return
         try:
@@ -56,10 +56,10 @@ def _generation(connection, row):
         _update(connection,row,state='PENDING',generation_state='READY',artifact_id=job['artifact_id'],
             export_job_id=None,available_at=at,error_code=None)
     elif job['state'] in exports.ACTIVE:
-        if at-exports.utc(job['requested_at'])>timedelta(minutes=15):
-            _fail(connection,row,'EXECUTIVE_PREPARATION_TIMEOUT')
-        else:
-            _update(connection,row,error_code=job['error_code'],available_at=at+timedelta(seconds=5))
+        # Share the manual producer's project-local readiness and preserve the
+        # internal receipt while preparation advances. The durable work's 24h
+        # deadline bounds this cycle; a 15min cutoff would abort large sources.
+        _update(connection,row,error_code=job['error_code'],available_at=at+timedelta(seconds=5))
     else:
         _fail(connection,row,job['error_code'] or 'EXECUTIVE_GENERATION_FAILED')
 
@@ -272,7 +272,8 @@ def _send(engine, claim, request, cipher, held):
         return {'status':200,'code':'PAR_ETAG_REQUIRED'}
     headers={'If-Match':head['etag']} if head['status']==200 else {'If-None-Match':'*'}
     headers.update({'opc-meta-raijin-sequence':str(row['sequence']),'opc-meta-raijin-sha256':claim['sha256'],
-        'Content-MD5':base64.b64encode(hashlib.md5(claim['body']).digest()).decode()})
+        'opc-meta-raijin-data-as-of':claim['data_as_of'],
+        'Content-MD5':base64.b64encode(hashlib.md5(claim['body'],usedforsecurity=False).digest()).decode()})
     result=request('PUT',url,body=claim['body'],headers=headers,timeout=12)
     if row['project_id']==0 and head['status']==404 and result['status'] in (200,201):
         return dict(result,confirmed=False,code='PAR_OVERWRITE_CHECK_PENDING')

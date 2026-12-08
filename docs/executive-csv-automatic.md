@@ -18,8 +18,9 @@ aplica a política global:
   reutilização. Comparações usam UTC; apresentação usa o fuso do navegador.
 
 É validade **por pedido**, não cron: completar duas horas sozinho não dispara
-geração/upload. Manual independe de PAR. Agenda, PAR e publicação OCI continuam
-na etapa seguinte, sem chamadas cloud introduzidas aqui.
+geração/upload. Manual independe de PAR. A etapa complementar de schema 121
+acrescenta [agenda e publicação via PAR](executive-csv-agenda-par.md), inicialmente
+desativadas. Configurar ou abrir o download manual não habilita essa agenda.
 
 ## Preparação automática
 

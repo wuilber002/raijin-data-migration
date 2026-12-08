@@ -54,7 +54,10 @@ def due(engine,project=7):
 def ready(engine):
     queue(engine)
     assert automation.advance(engine)
-    assert exports.advance(engine)
+    with engine.connect() as c:
+        cached=c.scalar(select(exports.jobs.c.state).where(exports.jobs.c.id==item(engine)['export_job_id']))=='READY'
+    if not cached:
+        assert exports.advance(engine)
     due(engine)
     assert automation.advance(engine)
     assert item(engine)['state']=='PENDING'
@@ -70,8 +73,8 @@ class Remote:
         assert method=='PUT'
         if old and headers.get('If-Match')!=old['headers']['etag']:return {'status':412}
         if not old and headers.get('If-None-Match')!='*':return {'status':412}
-        import hashlib
-        stored={'etag':hashlib.md5(body).hexdigest(),'sequence':headers['opc-meta-raijin-sequence'],
+        # OCI's opaque resource ETag is distinct from the Content-MD5 checksum.
+        stored={'etag':uuid4().hex,'sequence':headers['opc-meta-raijin-sequence'],
             'sha256':headers['opc-meta-raijin-sha256']}
         self.objects[url]={'body':body,'headers':stored}
         return {'status':200,'etag':stored['etag'],'request_id':'request-test'}
@@ -103,6 +106,7 @@ def test_generation_uses_existing_csv_and_internal_receipt_is_released(automated
     assert len(remote.objects)==1
     name=next(iter(remote.objects))
     assert name.endswith('/raijin/report/projeto-a-report.csv')
+    assert remote.calls[-1][2]['opc-meta-raijin-data-as-of']
     queue(engine)
     assert automation.advance(engine)
     due(engine);assert automation.advance(engine)  # fresh cache returns a READY receipt
@@ -239,3 +243,67 @@ def test_concurrent_cycle_intents_are_owner_idempotent_and_coalesce(automated):
     else:rows=list(map(start,keys))
     assert {row['state'] for row in rows}=={'ENUMERATING','COALESCED'}
     assert start(keys[0])['id']==rows[0]['id']
+
+
+def test_scheduler_does_not_reintroduce_global_baseline_gate(automated,monkeypatch):
+    engine=automated;attach(engine)
+    monkeypatch.setattr(producer,'state',lambda _c:{'baseline_complete':False,'state':'BUILDING'})
+    ready(engine)
+    assert item(engine)['state']=='PENDING'
+
+
+def test_first_preparation_can_wait_more_than_fifteen_minutes(automated):
+    engine=automated;attach(engine);queue(engine)
+    assert automation.advance(engine)
+    row=item(engine)
+    with engine.begin() as c:
+        c.execute(exports.jobs.update().where(exports.jobs.c.id==row['export_job_id']).values(
+            requested_at=exports.now()-timedelta(minutes=20)))
+    due(engine);assert automation.advance(engine)
+    assert item(engine)['state']=='WAITING' and item(engine)['export_job_id']==row['export_job_id']
+
+
+def test_remote_newer_sequence_never_gets_overwritten(automated):
+    engine=automated;attach(engine);ready(engine);remote=Remote()
+    def newer(method,url,**kwargs):
+        assert method=='HEAD', 'A newer remote point must never receive PUT'
+        return {'status':200,'etag':uuid4().hex,'sequence':str(item(engine)['sequence']+1),'sha256':'a'*64}
+    assert automation.publish(engine,request=newer,cipher=CIPHER)
+    assert item(engine)['state']=='FAILED' and item(engine)['error_code']=='PAR_REMOTE_NEWER'
+
+
+def test_delayed_old_put_is_fenced_even_when_new_csv_has_identical_bytes(automated):
+    engine=automated;attach(engine);ready(engine);remote=Remote();pending=[]
+    assert automation.publish(engine,request=remote,cipher=CIPHER)
+    ready(engine)
+    # An old request reaches the server late, after its local client timed out.
+    def deferred(method,url,**kwargs):
+        if method=='PUT':
+            pending.append((url,kwargs));return {'status':0,'code':'PAR_TIMEOUT'}
+        return remote(method,url,**kwargs)
+    assert automation.publish(engine,request=deferred,cipher=CIPHER)
+    assert pending and item(engine)['state']=='PENDING'
+    with engine.begin() as c:
+        c.execute(store.work.update().where(store.work.c.project_id==7).values(state='FAILED',attempts=3))
+    first_sequence=item(engine)['sequence']
+    ready(engine)  # Retry uses the same fresh cached CSV, but a new sequence.
+    assert item(engine)['sequence']>first_sequence
+    assert automation.publish(engine,request=remote,cipher=CIPHER)
+    url,kwargs=pending[0]
+    assert kwargs['headers'].get('If-Match')
+    assert kwargs['body']==remote.objects[url]['body']
+    assert remote('PUT',url,**kwargs)['status']==412
+    assert int(remote.objects[url]['headers']['sequence'])==item(engine)['sequence']
+
+
+def test_clock_is_present_in_runtime_image():
+    from pathlib import Path
+    assert 'openssl tzdata' in Path('Dockerfile').read_text()
+
+
+def test_cycle_receipts_are_bounded_even_with_many_coalesced_requests(automated):
+    engine=automated;attach(engine)
+    with exports.transaction(engine) as c:
+        for _ in range(70):
+            store.start_cycle(c,owner=7,request_key=uuid4().hex)
+            assert c.scalar(select(func.count()).select_from(store.cycles))<=32

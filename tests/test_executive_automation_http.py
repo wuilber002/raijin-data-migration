@@ -97,3 +97,18 @@ def test_run_request_is_idempotent_and_does_not_enable_cron(automated_http):
     assert first.status_code==202 and admin.post(BASE+'/run',json=body).json()==first.json()
     assert not admin.get(BASE).json()['config']['enabled']
     with engine.connect() as c:assert c.scalar(select(func.count()).select_from(store.cycles))==1
+
+
+def test_schedule_preview_validates_before_save_without_writes_or_cloud(automated_http):
+    engine,admin,viewer=automated_http
+    with engine.connect() as c:before=store.current(c)
+    assert viewer.get(BASE+'/preview',params={'cron':'0 * * * *','timezone':'America/Sao_Paulo'}).status_code==403
+    response=admin.get(BASE+'/preview',params={'cron':'*/15 * * * *','timezone':'America/Sao_Paulo'})
+    assert response.status_code==200 and len(response.json()['next_occurrences'])==5
+    response=admin.get(BASE+'/preview',params={'cron':'*/5 * * * *','timezone':'America/Sao_Paulo'})
+    assert response.status_code==422 and response.json()['code']=='CRON_MINIMUM_15_MINUTES'
+    assert admin.get(BASE+'/preview',params={'cron':'0 * * * *','timezone':'invalid'}).status_code==422
+    with engine.connect() as c:
+        assert store.current(c)==before
+        assert c.execute(select(store.work)).first() is None
+        assert c.execute(select(store.cycles)).first() is None

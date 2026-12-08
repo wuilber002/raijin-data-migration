@@ -6,7 +6,7 @@ ENV RAIJIN_SERVICE_VERSION=${RAIJIN_SERVICE_VERSION} \
     RAIJIN_BUILD_REVISION=${RAIJIN_BUILD_REVISION}
 
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends openssl \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssl tzdata \
     && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt

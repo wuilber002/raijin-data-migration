@@ -33,6 +33,7 @@ def page():
               return {id:'a'.repeat(32),state:'ENUMERATING'};
             }
             if(fail)throw Error('temporário');
+            if(path.includes('/preview?')){if(window.previewFail)throw Error('intervalo mínimo de 15 minutos');return {next_occurrences:cfg.next_occurrences}}
             if(defer)return new Promise(resolve=>pendingReads.push(resolve));
             return {config:{...cfg},items,next_cursor:null,cycle:null};
           };
@@ -86,6 +87,8 @@ def test_save_schedule_and_probe_are_explicit_not_triggered_by_refresh(page):
     attach(page)
     modal(page).locator('[name=cron]').fill('*/15 * * * *')
     modal(page).locator('[name=enabled]').check()
+    page.clock.run_for(351)
+    page.wait_for_function("!document.querySelector('#executive-automation-settings button').disabled")
     modal(page).get_by_role('button',name='Salvar agenda',exact=True).click()
     page.wait_for_function("calls.some(c=>c.path.endsWith('/settings')&&c.method==='POST')")
     assert posts(page)[0]['body']['enabled'] is True
@@ -103,7 +106,7 @@ def test_save_schedule_and_probe_are_explicit_not_triggered_by_refresh(page):
 def test_lost_run_response_reuses_request_key_and_remove_requires_confirmation(page):
     attach(page);page.evaluate('window.lose=true')
     modal(page).locator('[data-action=run]').click()
-    page.wait_for_function("document.querySelector('[role=status]').textContent.includes('Não confirmado')")
+    page.wait_for_function("document.querySelector('#executive-automation-message').textContent.includes('Não confirmado')")
     modal(page).locator('[data-action=run]').click()
     page.wait_for_function("calls.filter(c=>c.method==='POST').length===2")
     assert posts(page)[0]['body']['request_key']==posts(page)[1]['body']['request_key']
@@ -145,3 +148,33 @@ def test_late_read_after_close_does_not_reopen_or_keep_polling(page):
     assert not modal(page).is_visible()
     page.clock.run_for(30_000)
     assert page.evaluate('calls.length')==1
+
+
+def test_draft_preview_before_save_invalid_draft_blocks_submission(page):
+    attach(page)
+    page.evaluate('window.previewFail=true')
+    modal(page).locator('[name=cron]').fill('*/5 * * * *')
+    assert modal(page).get_by_role('button',name='Salvar agenda',exact=True).is_disabled()
+    page.clock.run_for(351)
+    page.wait_for_function("document.querySelector('#executive-automation-preview').textContent.includes('15 minutos')")
+    assert posts(page)==[]
+    page.evaluate('window.previewFail=false')
+    modal(page).locator('[name=cron]').fill('0 3 * * *')
+    page.clock.run_for(351)
+    page.wait_for_function("!document.querySelector('#executive-automation-settings button').disabled")
+    assert 'ainda não salvo' in modal(page).locator('#executive-automation-preview').inner_text()
+    assert posts(page)==[]
+
+
+def test_par_save_preserves_unsaved_schedule_and_does_not_send_to_unsaved_prefix(page):
+    open(page)
+    modal(page).locator('[name=prefix]').fill('cliente-novo')
+    modal(page).locator('[name=par_url]').fill('https://objectstorage.sa-saopaulo-1.oraclecloud.com/p/TEST_ONLY/n/test/b/b/o/')
+    modal(page).get_by_role('button',name='Salvar/substituir PAR').click()
+    page.wait_for_function("cfg.par_configured && !document.querySelector('#executive-automation-settings button').disabled")
+    assert modal(page).locator('[name=prefix]').input_value()=='cliente-novo'
+    assert modal(page).locator('[data-action=run]').is_disabled()
+    assert modal(page).locator('[data-action=test]').is_disabled()
+    modal(page).get_by_role('button',name='Salvar agenda',exact=True).click()
+    page.wait_for_function("calls.some(c=>c.path.endsWith('/settings')&&c.method==='POST')")
+    assert posts(page)[1]['body']['prefix']=='cliente-novo' and posts(page)[1]['body']['revision']==2

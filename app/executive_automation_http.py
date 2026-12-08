@@ -10,6 +10,7 @@ from starlette.responses import JSONResponse
 from app import executive_exports as exports, executive_automation_store as store, executive_par as par
 from app.console_export_http import ExportRoute
 from app.executive_cron import Invalid as InvalidCron
+from app.executive_cron import Schedule
 
 
 class AutomationRoute(ExportRoute):
@@ -97,6 +98,9 @@ def failure(error):
     if isinstance(error,DBAPIError):
         return JSONResponse(status_code=503,content={'code':'AUTOMATION_TEMPORARILY_UNAVAILABLE',
             'detail':'Tente novamente com o mesmo pedido; nenhum segredo é exibido.'})
+    if isinstance(error,InvalidCron):
+        return JSONResponse(status_code=422,content={'code':str(error),
+            'detail':'Use um cron numérico de cinco campos, com intervalo mínimo de 15 minutos, e um fuso IANA válido.'})
     return JSONResponse(status_code=409,content={'code':str(error),
         'detail':'A automação não está disponível nesse estado. Confira a configuração e atualize a tela.'})
 
@@ -106,6 +110,16 @@ def _revision(c,value):
     if row['revision']!=value:
         raise store.Unavailable('AUTOMATION_CONFIG_CHANGED')
     return row
+
+
+@router.get('/preview')
+def preview(cron:str=Query(min_length=1,max_length=160),timezone:str=Query(min_length=1,max_length=80)):
+    """Validate the draft before saving. No database writes, capture or cloud."""
+    try:
+        schedule=Schedule(cron,timezone)
+        return {'cron':schedule.expression,'timezone':timezone,'next_occurrences':schedule.upcoming(exports.now())}
+    except InvalidCron as error:
+        return failure(error)
 
 
 @router.get('')

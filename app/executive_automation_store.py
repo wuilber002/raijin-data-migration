@@ -211,7 +211,7 @@ def start_cycle(connection, *, owner, request_key, cause='MANUAL'):
         raise Unavailable('PAR_NOT_CONFIGURED')
     active=connection.execute(select(cycles).where(cycles.c.state=='ENUMERATING').limit(1)).mappings().first()
     old=list(connection.execute(select(cycles.c.id).where(cycles.c.state!='ENUMERATING')
-        .order_by(cycles.c.created_at.desc(),cycles.c.id.desc()).offset(31).limit(32)).scalars())
+        .order_by(cycles.c.created_at.desc(),cycles.c.id.desc()).offset(30 if active else 31).limit(32)).scalars())
     if old:
         connection.execute(cycles.delete().where(cycles.c.id.in_(old)))
     at=exports.now()

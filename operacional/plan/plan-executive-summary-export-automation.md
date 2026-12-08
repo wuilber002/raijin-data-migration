@@ -2,9 +2,9 @@
 
 **Criado em:** 02/12/2026, America/Sao_Paulo.
 
-**Status:** EM IMPLEMENTAÇÃO — marco manual e fundação publicados na main em07/12, revisão de código `80442620c78953886870dc52e547d1d40632f3c4`, após617 casos distintos aprovados. Agenda/PAR e aceite operacional continuam pendentes; VM não atualizada.
+**Status:** ENTREGA TÉCNICA VALIDADA — marco manual/fundação e preparação automática já publicados. Agenda/PAR/Automation implementadas no schema 121, com 962 casos distintos selecionados aprovados, para publicação na main conforme autorização vigente. Aceite operacional continua pendente; VM não atualizada.
 
-**Rodada atual:** R03 — preparação automática e validade mínima configurável implementadas e validadas em07/12, padrão2h. Dentro do prazo reutiliza; após o prazo o pedido aguarda resumo atualizado.521 casos distintos selecionados aprovados; sem promover outros leitores, atualizar a VM ou chamar cloud. Publicação autorizada na main, não representa conclusão de agenda/PAR/F5.
+**Rodada atual:** R04 — agenda cron/PAR/Automation retomadas após a correção por projeto da main `96d3c91`. Preservados o produtor compartilhado, o cache de 2h e a liberação por projeto durante baseline global incompleta. Publicação de código autorizada; sem promover outros leitores, atualizar a VM, habilitar cron ou chamar cloud real. [Runbook e evidências](../../docs/executive-csv-agenda-par.md).
 
 **Prioridade em07/12:** o operador reforçou que a entrega prioritária é liberar
 as dependências para implementar ESTE plano e APROVOU trocar o aceite integral
@@ -318,7 +318,7 @@ CSV atual de dois cabeçalhos para um cabeçalho normalizado exige nota de relea
 - [x] Registrar aceite de GB numérico e DISPLAY para ambas as clouds, preservando bytes exatos internamente.
 - [x] Registrar sequência atual: aceite específico E-CSV do contrato compartilhado primeiro, automação consumidora depois, sem duplicação de consolidador; F5 global deixa de bloquear a entrada conforme aprovação de07/12.
 - [x] Fechar precisão de apresentação/percentual, ausência de opcionais e comportamento manual, aprovados em07/12.
-- [ ] Fechar política de agenda sem PAR, nomes/colisões/renomeação e mínimo de frequência.
+- [x] Política aprovada: bloquear agenda sem PAR; mínimo 15min, padrão horário desativado/São Paulo; coalescer horários perdidos. Nome único/fixo por projeto, sem histórico: reserva inicial estável após renomeação, colisões bloqueadas sem acrescentar IDs.
 - [x] Comprovar gate executivo E-CSV do produtor: dois fluxos completos SQLite/PG e seis casos vizinhos aprovados em07/12, sem encerrar a refatoração inteira nem autorizar VM/cloud. Evidências no plano predecessor, seção1.2.
 - [x] Registrar autorização de implementação após o gate E-CSV, conforme decisão explícita de07/12; não inferir autorização de deploy ou cloud.
 
@@ -326,7 +326,7 @@ CSV atual de dois cabeçalhos para um cabeçalho normalizado exige nota de relea
 
 - [x] Integrar o contrato aceito ao job/artefato/API manual, sem outro consolidador nem fallback para inventário.
 - [x] Validar a referência da última transferência persistida pelo produtor, sem manter outro contador/backfill: gate E-CSV e gerador cobrem UTC/segundos, epoch0, ausência, adoção e preservação ao reprocessar.
-- [ ] Definir persistência de configuração, runs, referências aos snapshots e artefatos.
+- [x] Schema 121: quatro tabelas de configuração/ciclos/trabalho/destino; referências ao mesmo artefato do manual, sem segundo corpo CSV ou consolidador. Até 5.000 projetos e 32 recibos de ciclo.
 - [x] Testar ausência/atraso/erro do snapshot no gerador e nos jobs, sem fallback para inventário.
 - [x] Implementar serializador único e testes de contrato, precisão e segurança CSV, conectado ao consumidor manual.
 - [x] Substituir export manual por fluxo assíncrono independente de cron/PAR.
@@ -417,26 +417,26 @@ Avisos de depreciação FastAPI e de propriedades JUnit permanecem não bloquean
 
 ### F2 — scheduler e publicação
 
-- [ ] Agenda persistente, cron/timezone, lock, coalescência e retomada após reboot.
-- [ ] Upload PAR separado da geração, com retries limitados e preservação da versão válida.
-- [ ] Gestão local da PAR, proteção do segredo e revisão de configuração em voo.
-- [ ] Integrar executor/claims/checkpoints ao protocolo de manutenção existente.
+- [x] Agenda persistente, cron/timezone, lock, coalescência e retomada durável após reinício do processo (ensaio da VM separado).
+- [x] Upload PAR separado da geração, três tentativas com 60s/300s e preservação da versão válida; HEAD/PUT condicionais e sequência/hash.
+- [x] Gestão local da PAR cifrada, segredo oculto e revisão de configuração em voo; confirmação de substituição/remoção/teste.
+- [x] Executor na mesma lane, admissão por recursos, barreira e operação de publicação; recuperação CLI com morte comprovada, sem expiração por idade.
 
 ### F3 — interface e operação
 
-- [ ] Modal Automation, subseção, configuração e próximos horários.
-- [ ] Estado por projeto, geração manual, teste PAR e remoção com confirmação.
+- [x] Modal Automation, subseção, configuração e prévia dos próximos horários antes de salvar; somente ADMIN.
+- [x] Estado paginado por projeto, geração/envio separados, publicação explícita, teste PAR e remoção com confirmação.
 - [x] Atualizar download manual do resumo executivo e informar referência dos dados.
-- [x] Documentar novo contrato CSV e runbook do marco manual; Automation permanece pendente.
+- [x] Documentar contrato CSV, fluxo manual e runbook Automation/PAR, incluindo nomes fixos, permissões e recuperação protegida.
 
 ### F4 — validação, publicação e aceite
 
-- [ ] Testes unitários, PostgreSQL real de concorrência/migração e navegador.
-- [ ] Testar geração manual sem configuração, agenda desativada, sem PAR e após remoção.
-- [ ] Testar fonte ausente/vazia/incompleta, adoção OCI, arquivo pequeno e escala TB/PB.
-- [ ] Testar timestamp Unix em segundos: source sem cópia, parcial, finalizada, adoção sem cópia, reprocessamento, eventos fora de ordem e fuso do navegador.
-- [ ] Testar falhas parciais por projeto, upload/retry e versão velha concorrente.
-- [ ] Testar manutenção, reboot, deduplicação, alteração de cron e remoção em voo.
+- [x] Testes unitários, PostgreSQL local real de concorrência/migração e Chromium; evidências e limites no runbook.
+- [x] Geração manual sem configuração, agenda desativada/sem PAR e independência da remoção; nenhum upload implícito.
+- [x] Fonte ausente/vazia/incompleta, adoção, arquivo pequeno e escala lógica TB/PB cobertos no contrato/artefato comum; sem varredura física de milhões nesta rodada.
+- [x] Timestamp Unix em segundos e semântica de ausência/adoção/reprocessamento preservados pelo serializador/produtor comuns e regressões.
+- [x] Falhas isoladas, três tentativas, resposta ambígua e PUT antigo atrasado mesmo com bytes idênticos, usando transporte simulado.
+- [x] Manutenção, recuperação após morte comprovada, lock ocupado, deduplicação, cron e remoção em voo testados localmente; reboot/OCI da VM não ensaiados.
 - [ ] Validar SQL/planos das leituras dos modelos e custo de geração/publicação por projeto, sem repetir bootstrap/consolidação do predecessor.
 - [x] Publicar o marco manual e sua fundação em main conforme autorização específica: `80442620c78953886870dc52e547d1d40632f3c4`. Publicação das fases restantes permanece pendente.
 - [ ] Implantação/ensaio OCI somente com autorização operacional específica.
@@ -447,13 +447,14 @@ Avisos de depreciação FastAPI e de propriedades JUnit permanecem não bloquean
 | Rodada | Estado | Registro |
 | --- | --- | --- |
 | R00 — escopo | Confirmada em 02/12/2026 | Um CSV por projeto, agenda, PAR local, Automation e download comum |
-| R01 — contrato e independência | Formato manual aprovado em07/12/2026 |12 colunas sem opcionais; GB até9/percentual até6/DISPLAY até2; manual independente de cron/PAR. Nomes de objetos e política da agenda sem PAR ainda pendentes |
+| R01 — contrato e independência | Formato manual aprovado em07/12/2026 |12 colunas sem opcionais; GB até9/percentual até6/DISPLAY até2; manual independente de cron/PAR. Agenda e nomes fechados em R04 |
 | R01-D02 — sequência | Planejada em 02/12/2026 | Proposta do operador e recomendação técnica: aceitar modelos de leitura antes da automação, que será apenas consumidora dos indicadores |
 | R01-D03 — prioridade | Aprovada em07/12/2026 | Aceite focado E-CSV substitui o F5 global como entrada; demais leitores permanecem no escopo, sem deploy/cloud implícitos |
 | E-CSV — entrada | Atendida localmente em07/12/2026 |8 casos distintos aprovados/0 skips, contrato exato/READ ONLY e fronteiras transacionais; tarefa ECSV-01 ativa, sem F5 global ou deploy |
 | R02 — implementação | Marco manual e publicação autorizados em07/12 | Fundação compartilhada/migrações e CSV manual na main após testes; demais leitores desativados e sem atualizar VM |
 | R02-M — entrega manual | Publicada em07/12/2026 | main `8044262`, schema119;617 casos distintos aprovados. Dados exigem preparação/promoção explícita do executivo por projeto; nenhum deploy ou chamada cloud |
-| R03 — aceite técnico/operacional | Pendente | Registrar testes, publicação e validação da VM/OCI separadamente |
+| R03 — aceite técnico/operacional | Aceite local parcial; operacional pendente | Testes e publicação de código não equivalem à validação da VM/OCI |
+| R04 — agenda/PAR | Decisões aprovadas em07/12; implementação retomada em08/12 | Cron horário desativado, mínimo15min, São Paulo e uma recuperação coalescida; agenda bloqueada sem PAR; nome estável único por projeto, sem histórico de corpos; testes locais não autorizam VM/cloud |
 
 ## 10. Diário e próxima ação
 
@@ -469,9 +470,14 @@ Avisos de depreciação FastAPI e de propriedades JUnit permanecem não bloquean
 `f02d84ccef0fb15b4a29898ee5d722382bde9cc7`, schema120, após521 casos distintos
 selecionados aprovados. VM não atualizada. [Runbook](../../docs/executive-csv-automatic.md).
 
-**Próxima ação:** seguir agenda/PAR/Automation. A entrega publicada substitui
-a preparação/promoção manual para o CSV. Depois seguir
-agenda/PAR/Automation. Nome único por projeto, sempre sobrescrevendo a mesma
-chave, sem histórico de corpos CSV, foi aprovado em07/12; a futura política de
-renomeação deve preservar essa chave. Não anunciar o plano inteiro como
-concluído; não atualizar VM, ativar cron ou fazer upload cloud nesta etapa.
+**Entrega R04:** 962 casos distintos selecionados aprovados, sem skips finais,
+incluindo SQLite, PostgreSQL local real, Chromium, migração main24→121,
+readiness, produtor por projeto e publicação simulada com concorrência/retry.
+Evidências e limites no [runbook](../../docs/executive-csv-agenda-par.md).
+
+**Próxima ação após publicação do código:** solicitar janela própria para atualização/ensaio operacional,
+configuração da PAR e ativação voluntária da agenda. Não anunciar aceite global
+ou arquivar em `ok/`: SQL/planos e custos na VM, reboot e OCI real não foram
+ensaiados nesta rodada. Não atualizar VM, ativar cron ou fazer upload cloud
+implicitamente. O [runbook](../../docs/executive-csv-agenda-par.md) é a referência
+operacional desta entrega.

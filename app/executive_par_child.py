@@ -42,7 +42,7 @@ def execute(payload):
     body = base64.b64decode(payload.get('body',''), validate=True)
     if len(body) > MAX_BODY or payload['method'] not in ('HEAD','PUT'):
         raise ValueError()
-    allowed = {'If-Match','If-None-Match','Content-MD5','opc-meta-raijin-sequence','opc-meta-raijin-sha256'}
+    allowed = {'If-Match','If-None-Match','Content-MD5','opc-meta-raijin-sequence','opc-meta-raijin-sha256','opc-meta-raijin-data-as-of'}
     headers = payload.get('headers',{})
     if not set(headers) <= allowed or any(not isinstance(v,str) or len(v)>256 or '\n' in v or '\r' in v for v in headers.values()):
         raise ValueError()
