@@ -348,12 +348,14 @@ from app import discovery_statistics
 from app import import_missing_reports
 from app import executive_exports
 from app import executive_export_policy
+from app import executive_automation_store
 aws_auth_blocker.register_tables(Base.metadata)
 import_discovery.register_tables(Base.metadata)
 discovery_statistics.register_tables(Base.metadata)
 import_missing_reports.register_tables(Base.metadata)
 executive_exports.register_tables(Base.metadata)
 executive_export_policy.register_tables(Base.metadata)
+executive_automation_store.register_tables(Base.metadata)
 
 
 class ObjectState(StrEnum):
@@ -20219,3 +20221,5 @@ from app.console_export_http import router as console_export_router
 app.include_router(console_export_router)
 from app.executive_export_http import router as executive_export_router
 app.include_router(executive_export_router)
+from app.executive_automation_http import router as executive_automation_router
+app.include_router(executive_automation_router)

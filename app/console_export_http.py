@@ -32,6 +32,7 @@ from app.update_readiness import NATIVE_EXPORT_COMPONENT, heartbeat_ready
 
 class ExportRoute(MaintenanceRoute):
     """Bound metadata bodies before JSON parsing, admission, or SQL."""
+    body_limit = 2048
     def get_route_handler(self):
         handler = super().get_route_handler()
         async def bounded(request):
@@ -40,12 +41,12 @@ class ExportRoute(MaintenanceRoute):
                     length = request.headers.get('content-length')
                     if length is not None and (not length.isdecimal() or len(length)>10):
                         return _error('EXPORT_BODY_INVALID', 400)
-                    if length is not None and int(length)>2048:
+                    if length is not None and int(length)>self.body_limit:
                         return _error('EXPORT_BODY_TOO_LARGE', 413)
                     body = bytearray()
                     with fail_after(5):
                         async for chunk in request.stream():
-                            if len(body)+len(chunk)>2048:
+                            if len(body)+len(chunk)>self.body_limit:
                                 return _error('EXPORT_BODY_TOO_LARGE', 413)
                             body.extend(chunk)
                     if body and request.headers.get('content-type', '').split(';',1)[0].strip().lower() != 'application/json':
