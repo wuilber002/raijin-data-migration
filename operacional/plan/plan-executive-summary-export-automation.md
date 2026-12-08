@@ -6,6 +6,15 @@
 
 **Rodada atual:** R04 — agenda cron/PAR/Automation retomadas após a correção por projeto da main `96d3c91`. Preservados o produtor compartilhado, o cache de 2h e a liberação por projeto durante baseline global incompleta. Publicação de código autorizada; sem promover outros leitores, atualizar a VM, habilitar cron ou chamar cloud real. [Runbook e evidências](../../docs/executive-csv-agenda-par.md).
 
+**Correção pontual R05 — 08/12:** após análise do bundle `20261208T115611Z-a26934ba1998`,
+o operador autorizou corrigir contenção em `sources ... FOR SHARE` e o estado
+genérico de preparação. Admissão não bloqueante/rotativa e impedimentos por
+source implementados, sem relaxar tokens ou liberar inventário desconhecido.
+458 casos distintos selecionados aprovados, sem skips finais; publicação de
+código autorizada na main, sem VM/cloud. As seis sources com discovery falho do
+HIAE-Varstation precisam de regularização operacional separada. Detalhes e
+evidências no [runbook do preparo](../../docs/executive-csv-automatic.md).
+
 **Prioridade em07/12:** o operador reforçou que a entrega prioritária é liberar
 as dependências para implementar ESTE plano e APROVOU trocar o aceite integral
 da refatoração pelo aceite específico do contrato executivo compartilhado

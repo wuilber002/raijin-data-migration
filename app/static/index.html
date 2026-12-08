@@ -2795,7 +2795,17 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
       $('#project-executive-summary-title').textContent=`Resumo executivo — ${data.project_name}`;
       if(data.read_model?.availability==='PREPARING'){
         delay=10_000;
-        executiveSummaryNotice(`${state.cache.has(projectId)?'Última versão recebida preservada. ':''}${data.message||'Preparando o resumo persistido em segundo plano.'}`,data.state==='PAUSED'||state.cache.has(projectId));
+        executiveSummaryNotice(`${state.cache.has(projectId)?'Última versão recebida preservada. ':''}${data.message||'Preparando o resumo persistido em segundo plano.'}`,['PAUSED','ERROR','BLOCKED'].includes(data.state)||state.cache.has(projectId));
+        const content=$('#project-executive-summary-content');content.querySelector('[data-executive-blockers]')?.remove();
+        if(data.preparation){
+          const details=document.createElement('div');details.dataset.executiveBlockers='';
+          if(data.preparation.consecutive_failures){const p=document.createElement('p');p.className='warning';p.textContent=`Falhas consecutivas do consolidador: ${data.preparation.consecutive_failures} · Código: ${data.preparation.last_error_code||'CONSOLIDATION_ERROR'}${data.preparation.last_error_at?' · Último erro: '+new Date(data.preparation.last_error_at).toLocaleString():''}`;details.append(p)}
+          const list=document.createElement('ul');
+          for(const source of (data.preparation.blocked_sources||[]).slice(0,20)){const item=document.createElement('li');item.textContent=`#${source.source_id} · ${source.source_name} — ${source.reason_code==='DISCOVERY_FAILED'?'Falha no discovery':'Discovery ainda não concluído'}`;list.append(item)}
+          if(list.children.length)details.append(list);
+          if(data.preparation.more){const p=document.createElement('p');p.textContent=`Exibindo até 20 de ${data.preparation.blocked_count} sources com impedimentos.`;details.append(p)}
+          content.querySelector('[data-executive-read-status]').after(details);
+        }
       }else{
         renderProjectExecutiveSummary(data,projectId);
         state.cache.delete(projectId);state.cache.set(projectId,data);

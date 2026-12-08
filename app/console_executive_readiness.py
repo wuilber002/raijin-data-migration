@@ -67,11 +67,12 @@ def enabled(connection, current):
 
 
 def _source(connection, source_id, *, lock=False):
-    suffix = ' FOR SHARE' if lock and connection.dialect.name == 'postgresql' else ''
+    # Only work admission may skip a busy row; it is never completeness proof.
+    suffix = ' FOR SHARE SKIP LOCKED' if lock and connection.dialect.name == 'postgresql' else ''
     return connection.execute(text('SELECT * FROM sources WHERE id=:id'+suffix), {'id': source_id}).mappings().first()
 
 
-def _unfinished(connection, current):
+def _unfinished(connection, current, excluded=()):
     # Cached discovery counts are scheduling HINTS only, never denominators or
     # completeness evidence. The existing source/key/id index supplies objects.
     base = ('SELECT s.id FROM sources s LEFT JOIN console_read_scope_cursors c '
@@ -79,6 +80,9 @@ def _unfinished(connection, current):
         "WHERE s.status='DISCOVERED' AND s.discovery_completed_at IS NOT NULL "
         'AND (c.owner_id IS NULL OR c.done=false) ')
     args = {'tenant': current['tenant_id'], 'kind': KIND}
+    if excluded:
+        base += 'AND s.id NOT IN ('+','.join(':skip'+str(i) for i in range(len(excluded)))+') '
+        args.update({'skip'+str(i):identity for i,identity in enumerate(excluded)})
     if int(current['version']) % 16 == 5:
         # Inaccurate/missing hints cannot let one huge source monopolize the
         # priority lane. Give every unfinished source a finite rotating turn.
@@ -98,11 +102,13 @@ def _rotation(connection, current, kind, identity):
         cursor_key='{}', cursor_id=identity, done=False), ('tenant_id', 'entity_type', 'owner_id'), ('cursor_id',))
 
 
-def _completed_turn(connection, current):
+def _completed_turn(connection, current, excluded=()):
     """One rotating source per turn; neither a hot source nor empty probes starve others."""
     c = scopes.cursors
     after = connection.scalar(select(c.c.cursor_id).where(*_key(current, 0, ROTATION))) or 0
     base = select(c.c.owner_id).where(c.c.tenant_id == current['tenant_id'], c.c.entity_type == KIND, c.c.done.is_(True))
+    if excluded:
+        base = base.where(c.c.owner_id.not_in(excluded))
     identity = connection.scalar(base.where(c.c.owner_id > after).order_by(c.c.owner_id).limit(1))
     if identity is None:
         identity = connection.scalar(base.order_by(c.c.owner_id).limit(1))
@@ -149,13 +155,20 @@ def page(connection, current, limit):
     empty = dict(work=[], selected=[], source=None, rows=[], eof=False, overhead=0)
     if limit <= 0 or not enabled(connection, current):
         return empty
-    source_id = _completed_turn(connection, current) if int(current['version']) % 8 < 4 else None
-    if source_id is None:
-        source_id = _unfinished(connection, current)
-    if source_id is None:
-        return empty
-    source = _source(connection, source_id, lock=True)
-    if not source or not inventory.completion(source):
+    skipped = []
+    source = None
+    for _ in range(inventory.MAX_SOURCE_PROBES):
+        source_id = _completed_turn(connection, current, skipped) if int(current['version']) % 8 < 4 else None
+        if source_id is None:
+            source_id = _unfinished(connection, current, skipped)
+        if source_id is None:
+            break
+        skipped.append(source_id)
+        candidate = _source(connection, source_id, lock=True)
+        if candidate and inventory.completion(candidate):
+            source = candidate
+            break
+    if source is None:
         return empty
     cursor = connection.execute(select(scopes.cursors).where(*_key(current, source_id))).mappings().first()
     if not _matches(current, cursor, source):
@@ -212,21 +225,29 @@ def advance_inventory(connection, current, limit):
         # Publish the initial source point after its retained timestamp exists.
         return dict(processed=0, touched=set())
     c, h = scopes.cursors.c, inventory.heads.c
-    candidate = connection.scalar(select(c.owner_id).join(inventory.heads,
+    candidates = list(connection.scalars(select(c.owner_id).join(inventory.heads,
         and_(h.tenant_id == c.tenant_id, h.source_id == c.owner_id)).where(
         c.tenant_id == current['tenant_id'], c.entity_type == KIND, c.done.is_(True), h.paused.is_(False),
         or_(h.building_generation.is_not(None), and_(h.complete.is_(True), or_(
             h.active_token.is_(None), h.active_token != h.requested_token, h.rebuild_requested.is_(True)))))
-        .order_by(h.checked_at.asc().nulls_first(), c.owner_id).limit(1))
-    if candidate is None:
-        return dict(processed=0, touched=set())
-    source = _source(connection, candidate, lock=True)
-    if not source or not covered(connection, current, source):
-        # A restarted discovery invalidates this cursor, never the global one.
-        connection.execute(update(scopes.cursors).where(*_key(current, candidate)).values(done=False))
-        return dict(processed=1, touched={candidate})
-    return inventory.advance(connection, current['tenant_id'], limit, source_id=candidate,
-        covered_bootstrap=True)
+        .order_by(h.checked_at.asc().nulls_first(), c.owner_id).limit(inventory.MAX_SOURCE_PROBES)))
+    for candidate in candidates:
+        source = _source(connection, candidate, lock=True)
+        if source is None:
+            # A locked row is not a deleted source or an invalid checkpoint.
+            # Rotate this bounded prefix so >8 busy sources cannot starve a
+            # ready source behind them. Only scheduling metadata changes.
+            connection.execute(update(inventory.heads).where(h.tenant_id == current['tenant_id'],
+                h.source_id == candidate).values(checked_at=rm.now()))
+            continue
+        if not covered(connection, current, source):
+            connection.execute(update(scopes.cursors).where(*_key(current, candidate)).values(done=False))
+            return dict(processed=1, touched={candidate})
+        advanced = inventory.advance(connection, current['tenant_id'], limit, source_id=candidate,
+            covered_bootstrap=True)
+        if advanced['processed']:
+            return advanced
+    return dict(processed=0, touched=set())
 
 
 def pending(connection, current, source_id, *, before=None):
@@ -319,6 +340,60 @@ def project_pending(connection, current, project_id, payload, *, before=None):
         if any(connection.execute(base.where(p).limit(1)).first() is not None for p in predicates):
             return True
     return _pending_sources(connection, current, [row['source_id'] for row in rows], before=before)
+
+
+def preparation_status(connection, current, project_id, *, automatic=True):
+    """Bounded catalog-only explanation, even before a project point exists.
+
+    No raw error/history fields, original objects, inventory counts, writes or
+    reader promotion. Unknown sources remain blockers, never invented zeros.
+    """
+    rows = list(connection.execute(text('SELECT id,name,status,discovery_completed_at '
+        'FROM sources WHERE migration_project_id=:id ORDER BY id LIMIT 5001'), {'id': project_id}).mappings())
+    blockers = []
+    failed = 0
+    for row in rows[:MAX_SOURCES]:
+        if row['status'] != 'DISCOVERED' or row['discovery_completed_at'] is None:
+            failed += int(row['status'] == 'DISCOVERY_FAILED')
+            blockers.append(dict(source_id=row['id'], source_name=row['name'][:200],
+                status=row['status'], reason_code='DISCOVERY_FAILED' if row['status']=='DISCOVERY_FAILED'
+                else 'DISCOVERY_NOT_COMPLETE'))
+    reasons = []
+    failures = int(current.get('consecutive_failures') or 0)
+    if failures:
+        reasons.append('CONSOLIDATION_ERROR')
+    if failed:
+        reasons.append('DISCOVERY_FAILED')
+    if len(blockers) > failed:
+        reasons.append('DISCOVERY_NOT_COMPLETE')
+    if len(rows) > MAX_SOURCES:
+        reasons.append('EXECUTIVE_EXPORT_SOURCE_LIMIT')
+    if not automatic or current['state'] == 'SUSPENDED':
+        state = 'PAUSED'
+        message = 'A preparação do resumo está pausada. Revise a configuração administrativa.'
+    elif failures:
+        state = 'ERROR'
+        message = ('O consolidador registrou falhas; ainda não há um resumo atualizado disponível. '
+            'A tela continuará verificando, mas isso não comprova avanço da preparação.')
+    elif blockers or len(rows) > MAX_SOURCES:
+        state = 'BLOCKED'
+        message = 'O resumo está bloqueado: há sources sem discovery concluído ou o limite de sources foi excedido.'
+    else:
+        state = 'PREPARING'
+        message = ('O primeiro resumo está sendo preparado em segundo plano, em lotes com checkpoints. '
+            'A tela acompanhará automaticamente; reabrir não reinicia a preparação.')
+    if blockers:
+        message += (f' {len(blockers)} source(s) sem inventário completo, sendo {failed} com falha de discovery. '
+            'Revise as sources indicadas; inventário desconhecido não será tratado como zero.')
+    safe_errors = {'OperationalError', 'DBAPIError', 'IntegrityError', 'DataError', 'ProgrammingError',
+        'LOCK_NOT_AVAILABLE', 'STATEMENT_CANCELED', 'DEADLOCK_DETECTED', 'SERIALIZATION_FAILURE'}
+    return dict(state=state, message=message, reason_codes=reasons,
+        preparation=dict(blocked_sources=blockers[:20], blocked_count=len(blockers),
+            more=len(blockers)>20, failed_discoveries=failed, source_limit_exceeded=len(rows)>MAX_SOURCES,
+            consecutive_failures=failures,
+            last_error_code=(current.get('last_error_code') if current.get('last_error_code') in safe_errors
+                else 'CONSOLIDATION_ERROR') if failures else None,
+            last_error_at=current.get('last_error_at') if failures else None))
 
 
 def diagnostics(connection, current):

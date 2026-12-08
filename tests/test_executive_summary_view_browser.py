@@ -71,6 +71,38 @@ def test_first_preparation_is_explicit_and_becomes_ready_without_reopening(page)
     assert page.evaluate('calls.length') == 2
 
 
+def test_blocked_preparation_shows_safe_sources_and_recovers_automatically(page):
+    page.evaluate("""() => {
+      response={project_id:1,project_name:'Projeto um',state:'ERROR',
+        message:'O consolidador registrou falhas; há discovery com falha.',
+        read_model:{availability:'PREPARING'},preparation:{consecutive_failures:4,
+          last_error_code:'LOCK_NOT_AVAILABLE',last_error_at:'2026-12-08T11:55:35Z',
+          blocked_sources:[{source_id:18,source_name:'<img src=x onerror=alert(1)>',reason_code:'DISCOVERY_FAILED'}]}};
+      openProjectExecutiveSummaryModal();
+    }""")
+    assert content(page).locator('[data-executive-read-status]').get_attribute('class')=='warning'
+    assert 'LOCK_NOT_AVAILABLE' in content(page).inner_text()
+    assert '#18' in content(page).inner_text() and 'Falha no discovery' in content(page).inner_text()
+    assert content(page).locator('img').count()==0 and content(page).locator('.metric').count()==0
+    page.evaluate('response=point()')
+    page.clock.run_for(10_001)
+    assert content(page).locator('.metric').count()==6
+    assert content(page).locator('[data-executive-blockers]').count()==0
+
+
+def test_cached_point_is_preserved_and_blockers_removed_after_recovery(page):
+    page.evaluate('openProjectExecutiveSummaryModal()')
+    page.evaluate("""response={project_id:1,project_name:'Projeto um',state:'BLOCKED',message:'Discovery pendente.',
+      read_model:{availability:'PREPARING'},preparation:{blocked_sources:[{source_id:18,source_name:'nova',reason_code:'DISCOVERY_NOT_COMPLETE'}]}}""")
+    page.clock.run_for(30_001)
+    assert content(page).locator('.metric').count()==6
+    assert 'Última versão recebida preservada' in content(page).inner_text()
+    assert 'Discovery ainda não concluído' in content(page).inner_text()
+    page.evaluate('response=point(1,2)')
+    page.clock.run_for(10_001)
+    assert content(page).locator('[data-executive-blockers]').count()==0
+
+
 def test_reopen_immediately_preserves_last_point_while_refreshing_and_on_failure(page):
     page.evaluate('openProjectExecutiveSummaryModal()')
     page.evaluate("""() => {

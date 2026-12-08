@@ -18,6 +18,8 @@ from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, MetaData, 
                         Table, Text, and_, delete, or_, select, text, update)
 
 
+MAX_SOURCE_PROBES = 8
+
 metadata = MetaData()
 heads = Table("console_inventory_heads", metadata,
     Column("tenant_id", String(64), primary_key=True),
@@ -280,14 +282,22 @@ def advance(connection, tenant, limit, *, source_id=None, covered_bootstrap=Fals
             or_(heads.c.rebuild_requested.is_(True), heads.c.active_token.is_(None), heads.c.active_token != heads.c.requested_token))))
     if source_id is not None:
         query = query.where(heads.c.source_id == source_id)
-    head = connection.execute(query.order_by(heads.c.checked_at.asc().nulls_first(), heads.c.source_id).limit(1)).mappings().first()
-    if not head:
+    candidates = list(connection.execute(query.order_by(heads.c.checked_at.asc().nulls_first(), heads.c.source_id)
+        .limit(MAX_SOURCE_PROBES)).mappings())
+    for head in candidates:
+        source_id = head['source_id']
+        connection.execute(update(heads).where(_key(heads, tenant, source_id=source_id)).values(
+            checked_at=datetime.now(timezone.utc)))
+        suffix = " FOR SHARE SKIP LOCKED" if connection.dialect.name == "postgresql" else ""
+        source = connection.execute(text("SELECT * FROM sources WHERE id=:id" + suffix), {"id": source_id}).mappings().first()
+        if source is not None:
+            break
+        # SKIP LOCKED also returns no row. Check existence with ordinary MVCC
+        # before retiring anything; never erase a busy source's generations.
+        if connection.scalar(text('SELECT id FROM sources WHERE id=:id'), {'id': source_id}) is None:
+            break
+    else:
         return {"processed": 0, "touched": set()}
-    source_id = head["source_id"]
-    connection.execute(update(heads).where(_key(heads, tenant, source_id=source_id)).values(
-        checked_at=datetime.now(timezone.utc)))
-    suffix = " FOR SHARE" if connection.dialect.name == "postgresql" else ""
-    source = connection.execute(text("SELECT * FROM sources WHERE id=:id" + suffix), {"id": source_id}).mappings().first()
     token = completion(source) if source else None
     building = (connection.execute(select(generations).where(
         _key(generations, tenant, generation=head["building_generation"]))).mappings().one()

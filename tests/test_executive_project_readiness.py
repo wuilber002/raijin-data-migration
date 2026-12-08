@@ -7,7 +7,7 @@ from datetime import timedelta
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 
 from app import main, console_read_models as rm, executive_exports as exports
 from app import console_executive_readiness as ready, console_read_scope as scope
@@ -183,3 +183,37 @@ def test_wrong_discovery_size_hint_cannot_starve_other_projects(mixed):
     assert point['total_files'] == 2
     with engine.connect() as c:
         assert not rm.state(c)['baseline_complete']
+
+
+@pytest.mark.parametrize('summary_service', ['postgresql'], indirect=True)
+def test_busy_source_does_not_abort_root_or_erase_priority_checkpoint(mixed, summary_service):
+    engine, client = mixed
+    with main.SessionLocal.begin() as s:
+        s.execute(main.ObjectRecord.__table__.insert(), [dict(id=100100+i, source_id=17,
+            object_key=f'extra-{i:05}', size_bytes=1, storage_class='STANDARD', state='DISCOVERED')
+            for i in range(35)])
+    automation.prepare(engine)
+    rm.consume(engine, batch_size=8)
+    with engine.connect() as c:
+        current = rm.state(c)
+        before = [dict(r) for r in c.execute(select(scope.cursors).where(
+            scope.cursors.c.entity_type == ready.KIND, scope.cursors.c.owner_id == 17)).mappings()]
+        assert len(before)==1 and before[0]['cursor_id'] and not before[0]['done']
+    with engine.connect() as writer:
+        transaction = writer.begin()
+        writer.execute(text('SELECT id FROM sources WHERE id=17 FOR UPDATE'))
+        try:
+            for _ in range(4):
+                result = rm.consume(engine, batch_size=40)
+                assert result['processed'] + result.get('inventory_processed', 0) <= 40
+            with engine.connect() as c:
+                assert rm.state(c)['version'] > current['version']
+                after = [dict(r) for r in c.execute(select(scope.cursors).where(
+                    scope.cursors.c.entity_type == ready.KIND, scope.cursors.c.owner_id == 17)).mappings()]
+                assert after == before
+                assert c.scalar(select(rm.ledger.c.entity_id).where(rm.ledger.c.entity_type=='objects').limit(1))
+            assert read_without_inventory(engine, client).status_code == 202
+        finally:
+            transaction.rollback()
+    point, _ = run_until_ready(engine, client)
+    assert point['total_files'] == 37 and point['total_size_bytes'] == 435

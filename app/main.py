@@ -12461,21 +12461,17 @@ def migration_project_executive_summary(project_id: int,
         from app import executive_export_policy
         automatic = executive_export_policy.get(connection)['automatic_summaries']
         current = console_read_models.state(connection)
-        paused = not automatic or current['state'] == 'SUSPENDED'
+        detail = console_read_models.executive_readiness.preparation_status(
+            connection, current, project.id, automatic=automatic)
         if response is not None:
             response.status_code = 202
             response.headers["Cache-Control"] = "private, no-store"
             response.headers["Retry-After"] = "10"
         return {
             "project_id": project.id, "project_name": project.name,
-            "state": "PAUSED" if paused else "PREPARING",
-            "message": (
-                "A preparação do resumo está pausada. Revise a configuração administrativa."
-                if paused else
-                "O primeiro resumo está sendo preparado em segundo plano, em lotes com checkpoints. "
-                "A tela acompanhará automaticamente; reabrir não reinicia a preparação."
-            ),
-            "read_model": {"availability": "PREPARING", "reason_codes": error.reason_codes},
+            "state": detail['state'], "message": detail['message'], "preparation": detail['preparation'],
+            "read_model": {"availability": "PREPARING",
+                "reason_codes": list(dict.fromkeys([*error.reason_codes, *detail['reason_codes']]))},
         }
     except console_read_models.ProjectionUnavailable as error:
         raise HTTPException(status_code=503, detail=str(error), headers={"Retry-After": "10"}) from error

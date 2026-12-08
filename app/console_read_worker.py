@@ -71,7 +71,7 @@ def start(engine, *, budget=None):
                 delay = _poll_delay(result,budget)
             except Exception as error:
                 # SQL/URL/credentials must not appear in controller logs.
-                print(f"console consolidator transaction failed: {type(error).__name__}", flush=True)
+                print(f"console consolidator transaction failed: {console_read_models.safe_error_code(error)}", flush=True)
                 delay = min(60.0, max(5.0, delay * 2))
             stop.wait(delay)
 

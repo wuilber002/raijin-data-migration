@@ -1466,6 +1466,14 @@ def _publish_projects(connection, current, touched, version, *, force=False):
         _store(connection, current, "executive", project["id"], version, payload)
 
 
+def safe_error_code(error):
+    """Useful database diagnostics without SQL, parameters or exception text."""
+    original = getattr(error, 'orig', None)
+    sqlstate = getattr(original, 'sqlstate', None) or getattr(original, 'pgcode', None)
+    return {'55P03': 'LOCK_NOT_AVAILABLE', '57014': 'STATEMENT_CANCELED',
+        '40P01': 'DEADLOCK_DETECTED', '40001': 'SERIALIZATION_FAILURE'}.get(sqlstate, type(error).__name__[:80])
+
+
 def consume(engine, *, batch_size=200, budget_seconds=2.0):
     """One admitted, bounded unit in the existing controller process."""
     from app import maintenance
@@ -1483,7 +1491,7 @@ def consume(engine, *, batch_size=200, budget_seconds=2.0):
                     connection.execute(text("SET LOCAL statement_timeout='3s'"))
                     connection.execute(text("SET LOCAL lock_timeout='500ms'"))
                 connection.execute(update(control).where(control.c.id == generation_context.slot()).values(
-                    last_error_code=type(error).__name__[:80], last_error_at=now(),
+                    last_error_code=safe_error_code(error), last_error_at=now(),
                     consecutive_failures=control.c.consecutive_failures + 1))
         except Exception:
             pass  # A failed diagnostic must not replace the original error.

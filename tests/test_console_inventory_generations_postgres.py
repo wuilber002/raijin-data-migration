@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
+import json
 
 import pytest
 from sqlalchemy import select, text
@@ -36,7 +37,7 @@ def begin_rebuild(engine):
     rm.consume(engine, batch_size=1)  # Apply source change, with no member budget.
     rm.consume(engine, batch_size=1)  # Begin candidate and copy first member.
     with engine.connect() as connection:
-        head = connection.execute(select(inv.heads)).mappings().one()
+        head = connection.execute(select(inv.heads).where(inv.heads.c.source_id == 1)).mappings().one()
         assert head["building_generation"]
         return dict(head)
 
@@ -74,7 +75,7 @@ def test_generation_source_and_project_become_visible_only_after_commit(inventor
     assert after["total_size_bytes"] == 40
 
 
-def test_new_discovery_writer_lock_rolls_back_builder_instead_of_crossing_boundary(inventory_postgres):
+def test_new_discovery_writer_lock_skips_builder_without_crossing_boundary(inventory_postgres):
     engine = inventory_postgres
     before = executive(engine)
     head = begin_rebuild(engine)
@@ -84,9 +85,12 @@ def test_new_discovery_writer_lock_rolls_back_builder_instead_of_crossing_bounda
         writer.execute(text("UPDATE sources SET status='DISCOVERING',discovery_completed_at=NULL WHERE id=1"))
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(rm.consume, engine)
-            with pytest.raises(DBAPIError):
-                future.result(timeout=5)
+            future.result(timeout=5)
         assert executive(engine)["sources"][0]["inventory_generation"] == before["sources"][0]["inventory_generation"]
+        with engine.connect() as connection:
+            current = connection.execute(select(inv.heads)).mappings().one()
+            assert current['building_generation'] == head['building_generation']
+            assert current['active_generation'] == head['active_generation']
         transaction.commit()
     finally:
         if transaction.is_active:
@@ -97,6 +101,71 @@ def test_new_discovery_writer_lock_rolls_back_builder_instead_of_crossing_bounda
         current = connection.execute(select(inv.heads)).mappings().one()
         assert current["active_generation"] == head["active_generation"]
         assert current["building_generation"] is None
+
+
+def test_busy_inventory_preserves_candidate_and_another_source_publishes(inventory_postgres):
+    engine = inventory_postgres
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO sources VALUES(2,'DISCOVERED',now(),now(),1,1)"))
+    settle(engine)
+    head = begin_rebuild(engine)
+    with engine.begin() as c:
+        tenant = rm.state(c)['tenant_id']
+        second_before = c.scalar(select(inv.heads.c.active_generation).where(inv.heads.c.source_id==2))
+        assert second_before
+        c.execute(inv.heads.update().values(checked_at=None))
+        c.execute(inv.heads.update().where(inv.heads.c.source_id==2).values(rebuild_requested=True))
+        candidate_before = dict(c.execute(select(inv.generations).where(
+            inv.generations.c.generation==head['building_generation'])).mappings().one())
+    with engine.connect() as writer:
+        transaction = writer.begin()
+        writer.execute(text('SELECT id FROM sources WHERE id=1 FOR UPDATE'))
+        try:
+            with engine.begin() as c:
+                c.execute(text("SET LOCAL lock_timeout='100ms'"))
+                advanced = inv.advance(c, tenant, 4)
+                assert advanced['touched']=={2}
+                assert c.scalar(select(inv.heads.c.active_generation).where(inv.heads.c.source_id==2)) != second_before
+                assert dict(c.execute(select(inv.generations).where(
+                    inv.generations.c.generation==head['building_generation'])).mappings().one()) == candidate_before
+        finally:
+            transaction.rollback()
+    settle(engine)
+    assert executive(engine)['sources'][0]['inventory_status']=='COMPLETE'
+
+
+@pytest.mark.parametrize('lane', ['normal', 'executive'])
+def test_more_than_probe_limit_busy_sources_cannot_starve_unlocked_inventory(inventory_postgres, lane):
+    from app import console_executive_readiness as ready, console_read_scope as scope
+    engine = inventory_postgres
+    with engine.begin() as c:
+        for identity in range(2, inv.MAX_SOURCE_PROBES+2):
+            c.execute(text("INSERT INTO sources VALUES(:id,'DISCOVERED',now(),now(),1,1)"), {'id':identity})
+    settle(engine)
+    with engine.begin() as c:
+        current = rm.state(c)
+        c.execute(inv.heads.update().values(checked_at=None, rebuild_requested=True))
+        for source in c.execute(text('SELECT * FROM sources')).mappings():
+            c.execute(scope.cursors.insert().values(tenant_id=current['tenant_id'], entity_type=ready.KIND,
+                owner_id=source['id'], cursor_id=0, done=True, cursor_key=json.dumps(dict(
+                    generation=current['generation'], token=inv.completion(source), key=None))))
+    with engine.connect() as writer:
+        transaction = writer.begin()
+        writer.execute(text('SELECT id FROM sources WHERE id<=:last FOR UPDATE'), {'last':inv.MAX_SOURCE_PROBES})
+        try:
+            with engine.begin() as c:
+                c.execute(text("SET LOCAL lock_timeout='100ms'"))
+                if lane=='normal':
+                    first=inv.advance(c,current['tenant_id'],4)
+                    second=inv.advance(c,current['tenant_id'],4)
+                else:
+                    first=ready.advance_inventory(c,current,4)
+                    second=ready.advance_inventory(c,current,4)
+                assert first['processed']==0
+                assert second['touched']=={inv.MAX_SOURCE_PROBES+1}
+                assert all(c.scalars(select(scope.cursors.c.done).where(scope.cursors.c.entity_type==ready.KIND)))
+        finally:
+            transaction.rollback()
 
 
 def test_late_committed_identity_below_candidate_cursor_is_included(inventory_postgres):

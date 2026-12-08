@@ -98,6 +98,69 @@ visível em `scripts/console-read-models.py status`, campo
 **não** contagem). Não exige migração nova, bootstrap manual ou reinício da carga
 existente. Atualizar o código retoma o Root e preserva os checkpoints globais.
 
+### Sources ocupadas e impedimentos explícitos (08/12/2026)
+
+O bundle `raijin-diagnostic-20261208T115611Z-a26934ba1998.zip`, da revisão
+`96d3c91`, revelou timeouts repetidos em `SELECT * FROM sources ... FOR SHARE`
+até 08:55:35 de Brasília. O erro abortava o lote do consolidador. O mesmo projeto
+tinha seis sources sem discovery concluído (`18, 20, 22, 23, 27, 32`), com
+`PermanentRedirect`; só corrigir a contenção não torna esse inventário completo.
+
+O Root e o publicador das gerações congeladas agora tentam até oito sources por
+turno com `FOR SHARE SKIP LOCKED`. Sources ocupadas voltam em turnos posteriores,
+com rotação para uma sequência ocupada maior que oito não reter indefinidamente
+as demais. A proteção SHARE continua mantida até o commit da publicação: um
+discovery concorrente não pode atravessar a troca atômica de geração. Não se
+reduziu o lock nem se aumentou timeout/transação/orçamento de inventário.
+
+Uma linha pulada não significa source removida: não se apaga a geração ativa,
+não se invalida sua cobertura, não se avança o checkpoint nem se declara EOF.
+Só metadados de escalonamento podem mudar. A existência é conferida por MVCC
+antes de retirar uma source realmente ausente do catálogo. O uso para admissão,
+nunca para comprovar completude, segue as ressalvas do
+[PostgreSQL sobre SKIP LOCKED](https://www.postgresql.org/docs/16/sql-select.html).
+
+Antes da primeira publicação, o HTTP mantém `202`/`availability: PREPARING`, mas
+o estado operacional distingue `BLOCKED` (discovery incompleto/falho), `ERROR`
+(falhas consecutivas do consolidador), `PAUSED` e preparação normal. O modal
+mostra até 20 sources com ID/nome/motivo, total de impedimentos, código seguro e
+horário da última falha. Consulta somente até 5.001 registros do catálogo; não
+carrega inventários, campos de erro bruto/histórico, nem altera a preparação.
+Nomes são texto, nunca HTML. A última versão recebida permanece identificada
+como anterior até recuperar; os avisos somem na próxima publicação válida.
+
+Novas falhas PostgreSQL podem ser identificadas por códigos seguros
+`LOCK_NOT_AVAILABLE`, `STATEMENT_CANCELED`, `DEADLOCK_DETECTED` e
+`SERIALIZATION_FAILURE`, em vez de apenas `OperationalError`, sem expor SQL,
+parâmetros ou segredos. Fontes antigas continuam com seu código genérico.
+
+Não há liberação de CSV incompleto, substituição de desconhecidos por zero,
+desativação/exclusão silenciosa de sources ou correção automática de endpoint
+AWS. O operador precisa regularizar os discoveries falhos para obter o resumo
+completo desse projeto. Instalar o ajuste retoma os checkpoints existentes,
+sem novo bootstrap. Sem migração adicional; a main mantém o schema 121 da agenda.
+
+**Validação local:** 458 casos distintos selecionados aprovados, sem skips
+finais: 38 de impedimentos/cobertura/protocolo e concorrência PostgreSQL, 261 de
+resumo/inventário/controlador/frontend, 141 de CSV/cache/automação/produtor real e
+18 de Chromium. Não é a suíte integral, benchmark de produção ou ensaio na VM.
+
+As provas mantêm locks reais em outras conexões: uma source com checkpoint
+parcial fica intacta, outra source avança/publica, oito ocupadas não bloqueiam
+uma nona e o lock SHARE continua protegendo a publicação contra novo discovery.
+Incluem retenção da geração anterior, publicação de inventário com 10 mil
+membros, corte por projeto com 20 mil objetos em outro projeto, orçamento por
+lote, discovery falho sem CSV READY e recuperação após regularização. O HTTP é
+instrumentado contra SQL de inventário e escritas. O navegador cobre nomes com
+HTML malicioso, estado de erro/bloqueio, cache anterior e recuperação automática.
+
+Evidências locais: `/tmp/raijin-executive-locks-{initial,rotation,regression,csv,browser,final,candidate}.xml`.
+A execução inicial registrou uma falha no helper de teste que pressupunha uma
+única source; foi restringido à source pretendida e o cenário passou. As
+conferências finais repetem casos (incluindo checkpoint parcialmente aplicado),
+sem contá-los novamente. Depreciações FastAPI existentes são não bloqueantes.
+Nenhum upload, chamada AWS/OCI, deploy ou correção de discovery em produção.
+
 ## Proteções
 
 - Mesma lane do controlador, alternando produção e CSV; orçamento padrão de
