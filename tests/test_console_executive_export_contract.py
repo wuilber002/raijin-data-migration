@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy import event,select,update
 
 from app import main,console_read_models as rm,executive_summary_csv as executive_csv
+from app import executive_export_policy
 from test_console_read_models import settle
 from test_console_read_models_integration import fixture
 from test_console_pipeline_statistics import pipeline_postgres
@@ -25,6 +26,8 @@ ADOPTED=5*1000**4
 @pytest.fixture(params=['fixture','pipeline_postgres'])
 def executive(request):
     engine,factory,_project,_source=request.getfixturevalue(request.param)
+    with engine.begin() as c:
+        executive_export_policy.install(c)
     with factory() as session:
         connection=main.AwsConnection(id=27,label='executive-dummy',secret_ocid='never-read',
             aws_account_id='001234567890',default_region='sa-east-1',control_bucket='dummy')
@@ -90,7 +93,8 @@ def check_shared_executive_contract_supplies_every_csv_input_exactly_without_inv
         if c.dialect.name=='postgresql':c.exec_driver_sql('SET TRANSACTION READ ONLY')
         def guard(_c,_cursor,sql,*_args):
             sql=' '.join(sql.lower().split());statements.append(sql)
-            assert sql.startswith('select ')
+            assert sql.startswith('select ') or sql in {
+                "set local lock_timeout='250ms'", "set local statement_timeout='2s'"}
             assert not any('from '+name+' ' in sql or 'join '+name+' ' in sql for name in (
                 'objects','transfer_queue_items','transfer_lane_segments','console_read_contributions',
                 'console_read_cells','console_read_ledger','aws_connections'))
@@ -128,8 +132,10 @@ def check_stale_missing_and_wrong_generation_never_generate_fake_current_executi
         assert failure.value.status_code==503
         with engine.begin() as c:c.execute(update(rm.snapshots).where(condition).values(**{field:before[field]}))
     with engine.begin() as c:c.execute(rm.snapshots.delete().where(condition))
-    with pytest.raises(HTTPException) as failure:summary(executive)
-    assert failure.value.status_code==503
+    preparing=summary(executive)
+    assert preparing['state']=='PREPARING'
+    assert preparing['read_model']['availability']=='PREPARING'
+    assert 'total_files' not in preparing and 'total_oci_size_bytes' not in preparing
 
 
 def check_rediscovery_and_reprocessing_keep_last_complete_denominator_and_copy_evidence(executive):

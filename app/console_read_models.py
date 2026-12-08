@@ -2164,6 +2164,14 @@ class ProjectionUnavailable(RuntimeError):
     pass
 
 
+class ProjectionPreparing(ProjectionUnavailable):
+    """No point yet; callers may show preparation without starting work."""
+
+    def __init__(self, message, reason_codes):
+        super().__init__(message)
+        self.reason_codes = reason_codes
+
+
 class ArchivePending(ProjectionUnavailable):
     """Recovery evidence awaits its bounded index, not a legacy blob fallback."""
 
@@ -2217,12 +2225,18 @@ def route_enabled(connection, route, identity, *, fallback_global=False):
 def published_payload(connection, scope, identity, *, max_bytes=None, require_current_at=None):
     family = scope[3:] if scope.startswith("ui/") else scope
     if not scopes.covers_reader(connection, family, identity):
+        if scope == "executive":
+            raise ProjectionPreparing(
+                "Preparando cobertura persistida deste projeto; nenhum cálculo foi iniciado por esta leitura.",
+                ["SCOPE_NOT_COVERED"])
         raise ProjectionUnavailable("Escopo fora da cobertura do piloto; leitura não promovida nem recalculada.")
     snapshot = read_snapshot(connection, scope, identity, max_bytes=max_bytes)
     if snapshot["payload"] is None:
         if snapshot["availability"] == "ERROR":
             raise ProjectionUnavailable("Resumo persistido incompatível ou inválido; necessária revisão administrativa.")
-        raise ProjectionUnavailable("Preparando informações persistidas; nenhum cálculo foi iniciado por esta leitura.")
+        raise ProjectionPreparing(
+            "Preparando informações persistidas; nenhum cálculo foi iniciado por esta leitura.",
+            snapshot["reason_codes"])
     if require_current_at is not None:
         if scope != 'executive':
             raise ProjectionUnavailable('EXECUTIVE_SNAPSHOT_INVALID')

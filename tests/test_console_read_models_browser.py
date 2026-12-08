@@ -137,7 +137,7 @@ def test_large_wave_lists_use_full_totals_only_when_the_reader_is_published(publ
 def test_summary_keeps_six_cards_and_never_displays_unknown_as_zero(unknown, stale, partial):
     playwright = pytest.importorskip("playwright.sync_api")
     shell = Path("app/static/index.html").read_text()
-    functions = shell[shell.index("  async function openProjectExecutiveSummaryModal()"):
+    functions = shell[shell.index("  const executiveSummaryView="):
                       shell.index("  function closeProjectClosureModal()")]
     styles = "\n".join(re.findall(r"<style>(.*?)</style>", shell, re.S))
     with playwright.sync_playwright() as p:

@@ -1,4 +1,4 @@
-"""Full-model shadow comparison and opt-in executive HTTP-reader contract."""
+"""Full-model shadow comparison and automatic executive HTTP-reader contract."""
 
 from datetime import datetime, timedelta, timezone
 import os
@@ -15,6 +15,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
 
 from app import main, maintenance, console_read_models as rm
+from app import executive_export_policy
 from test_console_read_models import settle
 
 
@@ -31,6 +32,7 @@ def fixture():
     with engine.begin() as connection:
         maintenance.locked_control(connection)
         rm.install(connection)
+        executive_export_policy.install(connection)
     with factory() as session:
         session.add(main.RuntimeSettings(id=1))
         project = main.MigrationProject(name="Executive fixture")
@@ -55,7 +57,7 @@ def fixture():
     engine.dispose()
 
 
-def test_executive_shadow_equals_legacy_and_tracks_confirmed_coverage(fixture):
+def test_automatic_executive_reader_reuses_published_totals_and_confirmed_coverage(fixture):
     engine, factory, project_id, source_id = fixture
     with factory() as session:
         original = main.migration_project_executive_summary(project_id, session=session)
@@ -64,7 +66,7 @@ def test_executive_shadow_equals_legacy_and_tracks_confirmed_coverage(fixture):
     assert projected["total_files"] == original["total_files"] == 3
     assert projected["total_oci_files"] == original["total_oci_files"] == 2
     assert projected["total_copied_percentage"] == original["total_copied_percentage"] == 75
-    assert projected["sources"][0]["aws"] == {**original["sources"][0]["aws"], "account_id": None}
+    assert projected["sources"][0]["aws"] == original["sources"][0]["aws"]
     assert projected["sources"][0]["source_last_transfer_unix_timestamp"] > 0
 
 
@@ -87,14 +89,15 @@ def test_promoted_reader_and_existing_csv_do_not_query_object_inventory(fixture)
     assert not any("from objects" in sql or "join objects" in sql or "from transfer_queue_items" in sql for sql in queries)
 
 
-def test_promoted_missing_projection_fails_explicitly_without_fallback(fixture):
+def test_missing_projection_reports_preparation_without_fallback(fixture):
     engine, factory, project_id, source_id = fixture
     rm.promote_executive(engine, project_id)
     with engine.begin() as connection:
         connection.execute(delete(rm.snapshots).where(rm.snapshots.c.scope_type == "executive"))
-    with factory() as session, pytest.raises(HTTPException) as failure:
-        main.migration_project_executive_summary(project_id, session=session)
-    assert failure.value.status_code == 503
+    with factory() as session:
+        payload = main.migration_project_executive_summary(project_id, session=session)
+    assert payload["state"] == "PREPARING"
+    assert payload["read_model"]["availability"] == "PREPARING"
 
 
 def test_promoted_incompatible_projection_fails_without_legacy_inventory_query(fixture):

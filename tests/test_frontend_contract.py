@@ -2572,7 +2572,8 @@ def test_project_executive_summary_has_project_button_modal_and_compact_delivery
     assert ".project-executive-summary-metrics{grid-template-columns:repeat(6,minmax(0,1fr))" in page
     assert "project-executive-summary-table-wrap{max-width:100%;flex:1 1 auto;min-height:0;overflow:auto" in page
     assert "project-executive-summary-table th:first-child,.project-executive-summary-table td:first-child{position:sticky" in page
-    assert "const data=await api(`/api/migration-projects/${projectId}/executive-summary`),number=value=>value==null?'Preparando':fmt(value)" in page
+    assert "const data=await api(`/api/migration-projects/${projectId}/executive-summary`,{signal:controller.signal})" in page
+    assert "const number=value=>value==null?'Preparando':fmt(value)" in page
     assert '<td class="executive-cell-left"><b>${escape(source.source_name)}</b>' in page
     assert "deliveryStatus(source.percentage?.size)" in page
     assert "executive-delivery-status" in page

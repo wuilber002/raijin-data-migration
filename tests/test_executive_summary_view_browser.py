@@ -1,0 +1,145 @@
+"""Real modal lifecycle with controlled clock/network; no external requests."""
+import os
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
+
+
+@pytest.fixture
+def page():
+    pw = pytest.importorskip('playwright.sync_api')
+    shell = Path('app/static/index.html').read_text()
+    functions = shell[shell.index('  const executiveSummaryView='):
+                      shell.index('  function closeProjectClosureModal()')]
+    with pw.sync_playwright() as runner:
+        browser = runner.chromium.launch(headless=True, args=['--no-sandbox'])
+        page = browser.new_page()
+        page.clock.install()
+        page.set_content("""
+          <style>.hidden{display:none}</style>
+          <section id="project-executive-summary-modal" class="modal hidden">
+            <h2 id="project-executive-summary-title"></h2>
+            <button id="project-executive-summary-export">Exportar CSV</button>
+            <div id="project-executive-summary-content"></div>
+          </section>""")
+        page.evaluate("""() => {
+          window.$=s=>document.querySelector(s);window.raijinSelectedProjectId=1;
+          window.raijinSelectedProjectName='Projeto um';window.raijinLocale=()=> 'pt-BR';
+          window.openModal=s=>$(s).classList.remove('hidden');
+          window.closeModal=s=>$(s).classList.add('hidden');
+          window.fmt=v=>Number(v).toLocaleString('pt-BR');
+          window.escape=v=>{const e=document.createElement('span');e.textContent=String(v??'');return e.innerHTML};
+          window.calls=[];window.pending=[];window.fail=false;window.defer=false;window.preparing=false;
+          window.point=(id=Number(raijinSelectedProjectId),version=1)=>({
+            project_id:id,project_name:'Projeto '+id,source_count:1,
+            total_files:20000000,total_size_bytes:4000000000000,total_oci_files:1,
+            total_oci_size_bytes:100,total_copied_percentage:25,inventory_available:true,
+            sources:[{source_name:'source '+id,aws:{bucket_files:20000000,bucket_size_bytes:4000000000000},
+              oci:{bucket_files:1,bucket_size_bytes:100},percentage:{size:25}}],
+            read_model:{availability:'AVAILABLE',generation:'a',version,computed_at:'2026-12-07T12:00:00Z'}});
+          window.response=point();
+          window.api=async(path,options={})=>{
+            calls.push({path,signal:options.signal});
+            if(defer)return new Promise(resolve=>pending.push(resolve));
+            if(fail)throw Error('<img src=x onerror=alert(1)> timeout');
+            if(preparing)return {project_id:Number(raijinSelectedProjectId),project_name:'Projeto um',
+              state:'PREPARING',message:'Primeira preparação em segundo plano; não reiniciada.',
+              read_model:{availability:'PREPARING',reason_codes:['SNAPSHOT_MISSING']}};
+            return response;
+          };
+        }""")
+        page.add_script_tag(content=functions)
+        yield page
+        browser.close()
+
+
+def content(page):
+    return page.locator('#project-executive-summary-content')
+
+
+def test_first_preparation_is_explicit_and_becomes_ready_without_reopening(page):
+    page.evaluate('preparing=true;openProjectExecutiveSummaryModal()')
+    assert 'Primeira preparação' in content(page).inner_text()
+    assert content(page).locator('.metric').count() == 0
+    assert not page.locator('#project-executive-summary-export').is_disabled()
+    page.evaluate('preparing=false')
+    page.clock.run_for(10_001)
+    assert content(page).locator('.metric').count() == 6
+    assert 'Versão 1' in content(page).inner_text()
+    assert page.evaluate('calls.length') == 2
+
+
+def test_reopen_immediately_preserves_last_point_while_refreshing_and_on_failure(page):
+    page.evaluate('openProjectExecutiveSummaryModal()')
+    page.evaluate("""() => {
+      closeProjectExecutiveSummaryModal();defer=true;
+      window.opening=openProjectExecutiveSummaryModal();
+    }""")
+    assert content(page).locator('.metric').count() == 6
+    assert 'Última versão recebida; verificando' in content(page).inner_text()
+    assert 'Carregando resumo' not in content(page).inner_text()
+    page.evaluate('pending.shift()(point(1,2));opening')
+    assert 'Versão 2' in content(page).inner_text()
+    page.evaluate('defer=false;fail=true')
+    page.clock.run_for(30_001)
+    assert content(page).locator('.metric').count() == 6
+    assert 'Última versão recebida preservada' in content(page).inner_text()
+    assert content(page).locator('img').count() == 0
+    page.evaluate('fail=false;response=point(1,3)')
+    page.clock.run_for(30_001)
+    assert 'Versão 3' in content(page).inner_text()
+    assert content(page).locator('[data-executive-read-status]').count() == 0
+
+
+def test_unchanged_poll_preserves_dom_and_has_single_timer(page):
+    page.evaluate('openProjectExecutiveSummaryModal()')
+    page.evaluate("document.querySelector('tbody tr').dataset.kept='yes'")
+    page.clock.run_for(30_001)
+    assert content(page).locator('tbody tr[data-kept=yes]').count() == 1
+    assert page.evaluate('calls.length') == 2
+    page.evaluate('closeProjectExecutiveSummaryModal()')
+    page.clock.run_for(90_000)
+    assert page.evaluate('calls.length') == 2
+
+
+def test_project_switch_fences_late_response_and_bounds_cache(page):
+    page.evaluate('openProjectExecutiveSummaryModal()')
+    page.evaluate("""() => {
+      defer=true;window.oldRequest=openProjectExecutiveSummaryModal();
+      raijinSelectedProjectId=2;window.newRequest=openProjectExecutiveSummaryModal();
+    }""")
+    assert content(page).locator('.metric').count() == 0
+    assert page.evaluate('calls[1].signal.aborted') is True
+    page.evaluate('pending[1](point(2,22));newRequest')
+    page.evaluate('pending[0](point(1,99));oldRequest')
+    assert 'Versão 22' in content(page).inner_text() and 'Versão 99' not in content(page).inner_text()
+    assert 'Projeto 2' in page.locator('#project-executive-summary-title').inner_text()
+    page.evaluate('defer=false;raijinSelectedProjectId=3;response=point(3,3);openProjectExecutiveSummaryModal()')
+    assert page.evaluate('executiveSummaryView.cache.size') == 2
+    assert page.evaluate('executiveSummaryView.cache.has(1)') is False
+
+
+def test_escape_or_generic_close_aborts_pending_read_and_stops_polling(page):
+    page.evaluate("""() => {
+      defer=true;window.opening=openProjectExecutiveSummaryModal();
+      closeModal('#project-executive-summary-modal');
+    }""")
+    page.wait_for_function('calls[0].signal.aborted')
+    page.evaluate('pending[0](point());opening')
+    assert content(page).locator('.metric').count() == 0
+    page.clock.run_for(90_000)
+    assert page.evaluate('calls.length') == 1
+
+
+def test_paused_or_preparing_refresh_never_erases_last_known_values(page):
+    page.evaluate('openProjectExecutiveSummaryModal()')
+    page.evaluate("""() => {
+      preparing=true;
+      window.api=async()=>({project_id:1,project_name:'Projeto um',state:'PAUSED',
+        message:'Preparação pausada explicitamente.',read_model:{availability:'PREPARING'}});
+    }""")
+    page.clock.run_for(30_001)
+    assert content(page).locator('.metric').count() == 6
+    assert 'Preparação pausada explicitamente' in content(page).locator('.warning').inner_text()

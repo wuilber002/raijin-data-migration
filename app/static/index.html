@@ -2760,19 +2760,83 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
   .project-executive-summary-table thead tr:first-child th:nth-child(4){background:#dc2626;color:#fff}
 </style>
 <script>
-  function closeProjectExecutiveSummaryModal(){closeModal('#project-executive-summary-modal')}
+  const executiveSummaryView={cache:new Map(),token:0,projectId:null,controller:null,timer:null};
+  function cancelProjectExecutiveSummaryRead(){
+    executiveSummaryView.token++;executiveSummaryView.projectId=null;
+    executiveSummaryView.controller?.abort();clearTimeout(executiveSummaryView.timer);
+  }
+  function closeProjectExecutiveSummaryModal(){
+    cancelProjectExecutiveSummaryRead();
+    closeModal('#project-executive-summary-modal');
+  }
+  new MutationObserver(()=>{
+    if($('#project-executive-summary-modal').classList.contains('hidden')&&executiveSummaryView.projectId!==null)cancelProjectExecutiveSummaryRead();
+  }).observe($('#project-executive-summary-modal'),{attributes:true,attributeFilter:['class']});
+  document.addEventListener('raijin:project-changed',()=>{
+    if(executiveSummaryView.projectId!==null&&Number(window.raijinSelectedProjectId)!==executiveSummaryView.projectId)closeProjectExecutiveSummaryModal();
+  });
   function exportProjectExecutiveSummaryCsv(){const projectId=Number($('#project-executive-summary-export').dataset.projectId||0);if(!projectId)return;window.location.assign(`/api/migration-projects/${projectId}/executive-summary.csv`)}
+  function executiveSummaryNotice(message,warning=false){
+    const content=$('#project-executive-summary-content');
+    let note=content.querySelector('[data-executive-read-status]');
+    if(!note){note=document.createElement('p');note.dataset.executiveReadStatus='';note.setAttribute('role','status');content.prepend(note)}
+    note.className=warning?'warning':'hint';note.textContent=message;
+  }
+  async function refreshProjectExecutiveSummary(projectId,token){
+    const state=executiveSummaryView;
+    if(token!==state.token||projectId!==state.projectId)return;
+    if(document.hidden){state.timer=setTimeout(()=>refreshProjectExecutiveSummary(projectId,token),10_000);return}
+    const controller=new AbortController();state.controller=controller;
+    let delay=30_000;
+    try{
+      const data=await api(`/api/migration-projects/${projectId}/executive-summary`,{signal:controller.signal});
+      if(controller.signal.aborted||token!==state.token||projectId!==state.projectId)return;
+      if(data.project_id!==projectId)throw new Error('Resposta de outro projeto ignorada.');
+      $('#project-executive-summary-title').textContent=`Resumo executivo — ${data.project_name}`;
+      if(data.read_model?.availability==='PREPARING'){
+        delay=10_000;
+        executiveSummaryNotice(`${state.cache.has(projectId)?'Última versão recebida preservada. ':''}${data.message||'Preparando o resumo persistido em segundo plano.'}`,data.state==='PAUSED'||state.cache.has(projectId));
+      }else{
+        renderProjectExecutiveSummary(data,projectId);
+        state.cache.delete(projectId);state.cache.set(projectId,data);
+        while(state.cache.size>2)state.cache.delete(state.cache.keys().next().value);
+      }
+    }catch(error){
+      if(controller.signal.aborted||token!==state.token||projectId!==state.projectId)return;
+      executiveSummaryNotice(`${state.cache.has(projectId)?'Última versão recebida preservada. ':''}Não foi possível atualizar o resumo: ${error.message}. Nova tentativa automática em 30 segundos.`,true);
+    }finally{
+      if(token===state.token&&projectId===state.projectId&&!controller.signal.aborted){
+        state.controller=null;state.timer=setTimeout(()=>refreshProjectExecutiveSummary(projectId,token),delay);
+      }
+    }
+  }
   async function openProjectExecutiveSummaryModal(){
     const projectId=Number(window.raijinSelectedProjectId||0);if(!projectId)return say('Selecione um projeto.',true);
-    const content=$('#project-executive-summary-content'),exportButton=$('#project-executive-summary-export');exportButton.disabled=false;exportButton.dataset.projectId=String(projectId);content.innerHTML='<p class="hint">Carregando resumo e evidência de entrega por source…</p>';openModal('#project-executive-summary-modal');
-    try{const data=await api(`/api/migration-projects/${projectId}/executive-summary`),number=value=>value==null?'Preparando':fmt(value),size=value=>{if(value==null)return 'Preparando';const bytes=Math.max(0,Number(value)||0),units=['B','KB','MB','GB','TB','PB'],index=bytes?Math.min(Math.floor(Math.log(bytes)/Math.log(1000)),units.length-1):0;return `${(bytes/1000**index).toLocaleString(raijinLocale(),{minimumFractionDigits:index?2:0,maximumFractionDigits:2})} ${units[index]}`},percent=value=>value==null?'Preparando':`${Number(value||0).toLocaleString(raijinLocale(),{minimumFractionDigits:2,maximumFractionDigits:2})}%`,deliveryStatus=value=>{if(value==null)return '<span class="hint">Preparando</span>';const percentage=Math.min(100,Math.max(0,Number(value)||0)),hue=Math.round(percentage*1.2);return `<span class="executive-delivery-status" style="--delivery-status-hue:${hue}" title="${percentage.toFixed(2)}% do tamanho AWS confirmado no OCI, incluindo arquivos preexistentes validados">${percent(percentage)}</span>`},tier=value=>String(value||'—').split(/\s*\/\s*/).map(escape).join('<br>'),partial=source=>{const p=source.partial_inventory;if(!p||(!p.is_rediscovery&&!p.awaiting_publication&&!p.consolidation_paused))return '';const label=p.consolidation_paused?'Consolidação pausada':p.awaiting_publication?'Novo inventário em consolidação':p.source_status==='DISCOVERY_FAILED'?'Rediscovery interrompido':'Rediscovery em andamento';return `<br><small class="hint" data-partial-inventory>${label} · catálogo observado: ${number(p.totals?.objects)} arquivo(s), ${size(p.totals?.bytes)}. ${p.last_complete_available?'Último inventário completo preservado.':'Aguardando primeira publicação completa.'}</small>`},rows=(data.sources||[]).map(source=>`<tr><td class="executive-cell-left"><b>${escape(source.source_name)}</b>${source.inventory_status&&source.inventory_status!=='COMPLETE'?`<br><small class="hint">${source.inventory_status==='PARTIAL'?'Inventário parcial':'Preparando inventário'}</small>`:''}${partial(source)}</td><td class="executive-cell-center">${deliveryStatus(source.percentage?.size)}</td><td class="executive-cell-center">${escape(source.aws?.region||'—')}</td><td class="executive-cell-left">${escape(source.aws?.bucket_name||'—')}</td><td class="executive-cell-center executive-tier-cell">${tier(source.aws?.bucket_tier)}</td><td class="executive-cell-right">${number(source.aws?.bucket_files)}</td><td class="executive-cell-right">${size(source.aws?.bucket_size_bytes)}</td><td class="executive-cell-right">${number(source.oci?.bucket_files)}</td><td class="executive-cell-right">${size(source.oci?.bucket_size_bytes)}</td></tr>`).join('')||'<tr><td colspan="9">Nenhuma source cadastrada neste projeto.</td></tr>';
+    const state=executiveSummaryView,token=++state.token;
+    state.controller?.abort();clearTimeout(state.timer);state.projectId=projectId;
+    const content=$('#project-executive-summary-content'),exportButton=$('#project-executive-summary-export');
+    exportButton.disabled=false;exportButton.dataset.projectId=String(projectId);
+    $('#project-executive-summary-title').textContent=`Resumo executivo — ${window.raijinSelectedProjectName||'#'+projectId}`;
+    const cached=state.cache.get(projectId);
+    if(cached)renderProjectExecutiveSummary(cached,projectId);else content.replaceChildren();
+    executiveSummaryNotice(cached?'Última versão recebida; verificando atualização…':'Consultando versão persistida do resumo…');
+    openModal('#project-executive-summary-modal');
+    await refreshProjectExecutiveSummary(projectId,token);
+  }
+  function renderProjectExecutiveSummary(data,projectId){
+    const content=$('#project-executive-summary-content'),exportButton=$('#project-executive-summary-export');
+    const model=data.read_model,key=model?JSON.stringify([projectId,raijinLocale(),model.generation,model.version,model.availability,model.reason_codes]):null;
+    if(key&&content.raijinExecutiveKey===key&&content.querySelector('.project-executive-summary-metrics')){
+      content.querySelector('[data-executive-read-status]')?.remove();return;
+    }
+    content.raijinExecutiveKey=key;
+    const number=value=>value==null?'Preparando':fmt(value),size=value=>{if(value==null)return 'Preparando';const bytes=Math.max(0,Number(value)||0),units=['B','KB','MB','GB','TB','PB'],index=bytes?Math.min(Math.floor(Math.log(bytes)/Math.log(1000)),units.length-1):0;return `${(bytes/1000**index).toLocaleString(raijinLocale(),{minimumFractionDigits:index?2:0,maximumFractionDigits:2})} ${units[index]}`},percent=value=>value==null?'Preparando':`${Number(value||0).toLocaleString(raijinLocale(),{minimumFractionDigits:2,maximumFractionDigits:2})}%`,deliveryStatus=value=>{if(value==null)return '<span class="hint">Preparando</span>';const percentage=Math.min(100,Math.max(0,Number(value)||0)),hue=Math.round(percentage*1.2);return `<span class="executive-delivery-status" style="--delivery-status-hue:${hue}" title="${percentage.toFixed(2)}% do tamanho AWS confirmado no OCI, incluindo arquivos preexistentes validados">${percent(percentage)}</span>`},tier=value=>String(value||'—').split(/\s*\/\s*/).map(escape).join('<br>'),partial=source=>{const p=source.partial_inventory;if(!p||(!p.is_rediscovery&&!p.awaiting_publication&&!p.consolidation_paused))return '';const label=p.consolidation_paused?'Consolidação pausada':p.awaiting_publication?'Novo inventário em consolidação':p.source_status==='DISCOVERY_FAILED'?'Rediscovery interrompido':'Rediscovery em andamento';return `<br><small class="hint" data-partial-inventory>${label} · catálogo observado: ${number(p.totals?.objects)} arquivo(s), ${size(p.totals?.bytes)}. ${p.last_complete_available?'Último inventário completo preservado.':'Aguardando primeira publicação completa.'}</small>`},rows=(data.sources||[]).map(source=>`<tr><td class="executive-cell-left"><b>${escape(source.source_name)}</b>${source.inventory_status&&source.inventory_status!=='COMPLETE'?`<br><small class="hint">${source.inventory_status==='PARTIAL'?'Inventário parcial':'Preparando inventário'}</small>`:''}${partial(source)}</td><td class="executive-cell-center">${deliveryStatus(source.percentage?.size)}</td><td class="executive-cell-center">${escape(source.aws?.region||'—')}</td><td class="executive-cell-left">${escape(source.aws?.bucket_name||'—')}</td><td class="executive-cell-center executive-tier-cell">${tier(source.aws?.bucket_tier)}</td><td class="executive-cell-right">${number(source.aws?.bucket_files)}</td><td class="executive-cell-right">${size(source.aws?.bucket_size_bytes)}</td><td class="executive-cell-right">${number(source.oci?.bucket_files)}</td><td class="executive-cell-right">${size(source.oci?.bucket_size_bytes)}</td></tr>`).join('')||'<tr><td colspan="9">Nenhuma source cadastrada neste projeto.</td></tr>';
       $('#project-executive-summary-title').textContent=`Resumo executivo — ${data.project_name}`;
       exportButton.dataset.projectId=String(projectId);exportButton.disabled=false;
       content.innerHTML=`<div class="project-executive-summary-metrics"><div class="metric executive-summary-metric"><span class="with-help">Projeto <span class="help" tabindex="0" data-help="Nome do projeto de migração ao qual pertencem todas as sources e os totais exibidos neste resumo.">i</span></span><b>${escape(data.project_name)}</b></div><div class="metric executive-summary-metric"><span class="with-help">Sources <span class="help" tabindex="0" data-help="Quantidade de sources cadastradas neste projeto. Cada source representa um bucket AWS e seu destino OCI configurado.">i</span></span><b>${fmt(data.source_count||0)}</b></div><div class="metric executive-summary-metric"><span class="with-help">Total de arquivos <span class="help" tabindex="0" data-help="Quantidade total de objetos da versão atual do inventário AWS, somada entre todas as sources do projeto.">i</span></span><b>${number(data.total_files)}</b></div><div class="metric executive-summary-metric"><span class="with-help">Total de dados <span class="help" tabindex="0" data-help="Volume total da versão atual do inventário AWS, somado entre todas as sources. A unidade é escolhida automaticamente para facilitar a leitura.">i</span></span><b>${size(data.total_size_bytes)}</b></div></div><p class="hint">AWS mostra o inventário descoberto; OCI mostra objetos copiados pelo Raijin ou preexistentes validados no destino. O status usa o percentual de tamanho confirmado no OCI por source; O CSV executivo usa o contrato de 12 indicadores por source, com geração acompanhada e download separado.</p><div class="project-executive-summary-table-wrap"><table class="project-executive-summary-table"><thead><tr><th rowspan="2">Source</th><th rowspan="2">Status</th><th colspan="5">AWS (Origem)</th><th colspan="2">OCI (Destino)</th></tr><tr><th>Região</th><th>Bucket name</th><th>Bucket tier</th><th>Bucket files</th><th>Bucket total size</th><th>Bucket files</th><th>Bucket total size</th></tr></thead><tbody>${rows}</tbody></table></div>`;
       content.querySelector('.project-executive-summary-metrics').insertAdjacentHTML('beforeend',`<div class="metric executive-summary-metric"><span class="with-help">Total OCI <span class="help" tabindex="0" data-help="Soma dos bytes confirmados no OCI em todas as sources deste projeto, incluindo cópias do Raijin e arquivos preexistentes validados no destino. Não é uma leitura em tempo real dos buckets OCI.">i</span></span><b>${size(data.total_oci_size_bytes)}</b><small class="executive-summary-oci-count">${number(data.total_oci_files)} arquivo(s) confirmado(s)</small></div><div class="metric executive-summary-metric"><span class="with-help">Total copiado (%) <span class="help" tabindex="0" data-help="Percentual do volume total AWS confirmado no OCI, incluindo arquivos preexistentes validados: bytes OCI divididos pelos bytes AWS do projeto. Não é a média dos percentuais das sources.">i</span></span><b>${percent(data.total_copied_percentage)}</b></div>`);
       if(data.inventory_available===false)content.insertAdjacentHTML('afterbegin','<p class="warning">Preparando informações: há sources sem inventário observado. O CSV ficará disponível quando os totais forem conhecidos.</p>');
       if(data.read_model){const model=data.read_model;content.insertAdjacentHTML('afterbegin',`<p class="${model.availability==='STALE'?'warning':'hint'}" data-read-model-state="${escape(model.availability)}">${model.availability==='STALE'?'Dados desatualizados — última versão preservada.':'Resumo persistido.'} Versão ${escape(model.version)} · calculado em ${escape(new Date(model.computed_at).toLocaleString(raijinLocale()))}.</p>`)}
-    }catch(error){content.innerHTML=`<p class="error">${escape(error.message)}</p>`}
   }
   function closeProjectClosureModal(){closeModal('#project-closure-modal')}
   async function openProjectClosureModal(){

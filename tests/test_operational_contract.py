@@ -1294,6 +1294,21 @@ def test_project_transfer_control_exposes_a_global_drain_as_the_effective_blocke
         assert project_waves["transfer_drain"]["blocked_by_global"] is True
 
 
+def _prepare_executive_contract_point(session):
+    """These HTTP assertions consume the background-produced point, not SQL totals."""
+    from app import console_read_models as producer, executive_export_policy, maintenance
+    from app import executive_summary_automation
+    from test_console_read_models import settle
+    for source in session.scalars(select(Source)):
+        source.status = 'DISCOVERED'
+        source.discovery_completed_at = real_worker.utcnow()
+    session.commit()
+    with session.bind.begin() as c:
+        producer.install(c); executive_export_policy.install(c); maintenance.locked_control(c)
+    assert executive_summary_automation.prepare(session.bind)
+    settle(session.bind)
+
+
 def test_project_executive_summary_reports_inventory_and_delivered_oci_evidence():
     import app.main as main
     from fastapi.responses import Response
@@ -1314,6 +1329,7 @@ def test_project_executive_summary_reports_inventory_and_delivered_oci_evidence(
         ])
         session.commit()
 
+        _prepare_executive_contract_point(session)
         report = main.migration_project_executive_summary(project.id, session=session)
 
         assert report["source_count"] == 1
@@ -1340,6 +1356,8 @@ def test_project_executive_summary_reports_inventory_and_delivered_oci_evidence(
         pending = session.scalar(select(ObjectRecord).where(ObjectRecord.object_key == "pending"))
         pending.state = ObjectState.TRANSFERRED
         session.commit()
+        from test_console_read_models import settle
+        settle(engine)
         changed_response = Response()
         changed = main.migration_project_executive_summary(
             project.id, session=session,
@@ -1385,6 +1403,7 @@ def test_project_executive_summary_includes_confirmed_preexisting_oci_objects(pr
         ))
         session.commit()
 
+        _prepare_executive_contract_point(session)
         report = main.migration_project_executive_summary(project.id, session=session)
         row = report["sources"][0]
         expected_files = int(bool(present_bytes))
@@ -1420,6 +1439,7 @@ def test_project_executive_summary_copied_percentage_is_weighted_by_bytes():
         ])
         session.commit()
 
+        _prepare_executive_contract_point(session)
         report = main.migration_project_executive_summary(project.id, session=session)
 
         assert report["total_size_bytes"] == 1000

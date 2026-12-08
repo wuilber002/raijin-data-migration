@@ -28,6 +28,31 @@ arquivados. Para gerar CSV, não é mais necessário executar bootstrap ou promo
 o leitor executivo manualmente. Nenhuma flag de outros leitores é promovida.
 Novos projetos/sources entram pela captura existente, sem reiniciar a baseline.
 
+### Modal de resumo executivo
+
+A abertura do resumo também consome a publicação persistida automaticamente,
+sem exigir a antiga promoção manual do leitor executivo. O GET não inicia carga,
+não promove leitores e não agrega `objects`, mesmo se o ponto estiver ausente,
+incompatível ou fora da cobertura inicial. Não altera o prazo de 120 minutos do
+CSV: o resumo visual acompanha as publicações incrementais do consolidador.
+
+Sem ponto completo, a API retorna **202**, `PREPARING` e `Retry-After: 10`;
+com preparação desativada ou consolidador suspenso, informa `PAUSED`.
+Nenhuma dessas respostas fabrica totais zero. Ponto incompatível continua
+sendo erro **503**, sem fallback. Ponto anterior válido e desatualizado é
+exibido como `STALE`, com versão e data.
+
+O modal acompanha a primeira publicação a cada 10s e verifica uma versão pronta
+a cada 30s enquanto aberto e visível. Reabrir reapresenta imediatamente a última
+resposta recebida nesta página e verifica a publicação em segundo plano.
+São mantidos no máximo dois projetos no cache visual. Falha de atualização
+preserva os dados com aviso, nunca um carregamento vazio permanente.
+Fechar (inclusive Escape), reabrir ou trocar o projeto cancela a leitura anterior
+e impede respostas atrasadas de substituir o projeto atual. Fechar a tela não
+cancela a preparação no controlador. Não há segundo produtor, DDL ou escrita de
+checkpoint em HTTP. Leitura do ponto limitada a 16MiB; statements PostgreSQL
+limitados a 2s e espera de lock a 250ms.
+
 Na primeira ativação, a carga percorre o PostgreSQL em lotes com checkpoints e
 pode demorar em inventários grandes. Não é re-discovery S3, não ocorre no HTTP e
 não é repetida a cada pedido. Pilotos restritos são ampliados uma vez: preservam
@@ -105,3 +130,27 @@ Não equivale ao RSS total nem a benchmark físico de sete milhões de objetos.
 Migrações testadas desde main24 e 119 para 120, idempotência e recusa de schema
 receipted perdido; limites de memória/CPU e contratos operacionais regredidos.
 Não houve deploy na VM, ativação de agenda ou chamadas AWS/OCI reais.
+
+### Aceite do ajuste do modal
+
+Correção isolada sobre a publicação anterior, sem incluir agenda/PAR e sem
+migração adicional (schema 120). Foram aprovados 424 casos distintos nos recortes:
+
+- 8 HTTP SQLite/PostgreSQL do primeiro preparo, reabertura, ETag/304,
+  atualização incremental, pausa, corrupção e preservação do último ponto;
+- 23 de integração/contrato, incluindo mais 2 HTTP de expansão de cobertura
+  e limite de leitura de 16MiB;
+- 74 de regressão do CSV automático, validade mínima, autorização e controlador;
+- 210 contratos frontend, 6 contratos operacionais e 25 testes Chromium;
+- 78 da fundação/escopos/memória/PostgreSQL, incluindo carga de 100 mil registros
+  e dez leitores simultâneos sem consultar o inventário.
+
+No último grupo, 77 passaram na execução conjunta. O teste SSE recebeu uma
+notificação `executive` de outro schema de testes executado em paralelo no
+mesmo banco/canal global. Repetido isoladamente, passou sem alteração no código;
+não é contabilizado duas vezes. Os XMLs locais preservam tanto a ocorrência
+quanto a repetição. As primeiras verificações também exigiram corrigir a
+instrumentação dos testes para proibir a promoção somente em HTTP (não no
+produtor) e atualizar o contrato de ausência de ponto de 503 para 202.
+Não houve skips nos recortes finais. Não é a suíte integral nem benchmark de
+sete milhões de objetos. A VM não foi atualizada.

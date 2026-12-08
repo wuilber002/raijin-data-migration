@@ -12446,81 +12446,38 @@ def migration_project_executive_summary(project_id: int,
                                         session: Session = Depends(get_session),
                                         request: FastAPIRequest = None,
                                         response: Response = None) -> dict | None:
-    """Compact per-source migration evidence for an executive status view."""
+    """Read the automatically prepared point; never aggregate inventory in HTTP."""
+    connection = session.connection()
+    if connection.dialect.name == "postgresql":
+        connection.execute(text("SET LOCAL lock_timeout='250ms'"))
+        connection.execute(text("SET LOCAL statement_timeout='2s'"))
     project = migration_project_or_404(session, project_id)
-    if console_read_models.route_enabled(session.connection(), "executive", project_id):
-        try:
-            payload = console_read_models.published_payload(session.connection(), "executive", project_id)
-        except console_read_models.ProjectionUnavailable as error:
-            raise HTTPException(status_code=503, detail=str(error), headers={"Retry-After": "5"}) from error
-        console_read_panels.note_http_read(payload["read_model"])
-        return conditional_json_payload(payload, request, response)
-    sources = list(session.scalars(select(Source).where(
-        Source.migration_project_id == project.id
-    ).order_by(Source.name, Source.id)))
-    source_ids = [source.id for source in sources]
-    totals: dict[int, dict] = {}
-    tiers: dict[int, set[str]] = {}
-    # Destination reconciliation confirms pre-existing copies without marking
-    # them as Raijin transfers. They still count toward OCI delivery coverage.
-    confirmed_in_oci = ObjectRecord.state.in_([
-        ObjectState.TRANSFERRED, ObjectState.VERIFIED, ObjectState.PRESENT_IN_DESTINATION,
-    ])
-    if source_ids:
-        rows = session.execute(select(
-            ObjectRecord.source_id, ObjectRecord.storage_class,
-            func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
-            func.coalesce(func.sum(case((confirmed_in_oci, 1), else_=0)), 0),
-            func.coalesce(func.sum(case((confirmed_in_oci, ObjectRecord.size_bytes), else_=0)), 0),
-        ).where(
-            ObjectRecord.source_id.in_(source_ids), ObjectRecord.is_current_revision.is_(True)
-        ).group_by(ObjectRecord.source_id, ObjectRecord.storage_class)).all()
-        for source_id, storage_class, objects, size_bytes, delivered, delivered_bytes in rows:
-            entry = totals.setdefault(int(source_id), {
-                "objects": 0, "bytes": 0, "delivered_objects": 0, "delivered_bytes": 0,
-            })
-            entry["objects"] += int(objects or 0)
-            entry["bytes"] += int(size_bytes or 0)
-            entry["delivered_objects"] += int(delivered or 0)
-            entry["delivered_bytes"] += int(delivered_bytes or 0)
-            tiers.setdefault(int(source_id), set()).add(str(storage_class or "UNKNOWN"))
-    source_rows = []
-    for source in sources:
-        inventory = totals.get(source.id, {})
-        source_rows.append({
-            "source_id": source.id, "source_name": source.name,
-            "aws": {"region": source.aws_region, "bucket_name": source.s3_bucket,
-                    "bucket_tier": " / ".join(sorted(tiers.get(source.id, {"—"}))),
-                    "bucket_files": int(inventory.get("objects", 0)),
-                    "bucket_size_bytes": int(inventory.get("bytes", 0))},
-            # The OCI SDK configuration is intentionally not exposed through
-            # RuntimeContext.  Keep this field explicit rather than guessing
-            # a region from the AWS source or a deployment-specific file.
-            "oci": {"region": "—",
-                    "bucket_name": source.destination_bucket, "bucket_tier": "STANDARD",
-                    "bucket_files": int(inventory.get("delivered_objects", 0)),
-                    "bucket_size_bytes": int(inventory.get("delivered_bytes", 0))},
-            "percentage": {"files": (
-                int(inventory.get("delivered_objects", 0)) / int(inventory.get("objects", 0)) * 100
-                if inventory.get("objects", 0) else 0
-            ), "size": (
-                int(inventory.get("delivered_bytes", 0)) / int(inventory.get("bytes", 0)) * 100
-                if inventory.get("bytes", 0) else 0
-            )},
-        })
-    total_files = sum(row["aws"]["bucket_files"] for row in source_rows)
-    total_size_bytes = sum(row["aws"]["bucket_size_bytes"] for row in source_rows)
-    total_oci_files = sum(row["oci"]["bucket_files"] for row in source_rows)
-    total_oci_size_bytes = sum(row["oci"]["bucket_size_bytes"] for row in source_rows)
-    payload = {"project_id": project.id, "project_name": project.name,
-            "source_count": len(sources),
-            "total_files": total_files, "total_size_bytes": total_size_bytes,
-            "total_oci_files": total_oci_files,
-            "total_oci_size_bytes": total_oci_size_bytes,
-            "total_copied_percentage": (
-                total_oci_size_bytes / total_size_bytes * 100 if total_size_bytes else 0
+    try:
+        payload = console_read_models.published_payload(
+            connection, "executive", project_id, max_bytes=16 * 1024**2)
+    except console_read_models.ProjectionPreparing as error:
+        from app import executive_export_policy
+        automatic = executive_export_policy.get(connection)['automatic_summaries']
+        current = console_read_models.state(connection)
+        paused = not automatic or current['state'] == 'SUSPENDED'
+        if response is not None:
+            response.status_code = 202
+            response.headers["Cache-Control"] = "private, no-store"
+            response.headers["Retry-After"] = "10"
+        return {
+            "project_id": project.id, "project_name": project.name,
+            "state": "PAUSED" if paused else "PREPARING",
+            "message": (
+                "A preparação do resumo está pausada. Revise a configuração administrativa."
+                if paused else
+                "O primeiro resumo está sendo preparado em segundo plano, em lotes com checkpoints. "
+                "A tela acompanhará automaticamente; reabrir não reinicia a preparação."
             ),
-            "sources": source_rows}
+            "read_model": {"availability": "PREPARING", "reason_codes": error.reason_codes},
+        }
+    except console_read_models.ProjectionUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error), headers={"Retry-After": "10"}) from error
+    console_read_panels.note_http_read(payload["read_model"])
     return conditional_json_payload(payload, request, response)
 
 
