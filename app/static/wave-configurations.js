@@ -170,6 +170,24 @@
     status.classList.remove('hidden');
   }
 
+  function creationState() {
+    const blocked=(code,message)=>({blocked:true,code,message});
+    if(!currentSource())return blocked('SOURCE_REQUIRED','Selecione uma source antes de cadastrar a configuração.');
+    if(currentSource().deactivated)return blocked('SOURCE_DEACTIVATED','A source está desativada e disponível somente para consulta.');
+    if(!canWrite())return blocked('ROLE_READ_ONLY','Seu perfil não permite cadastrar configurações.');
+    if(saving||creationRequests||window.raijinImportSubmissionBusy||el('wave-create-submit').classList.contains('wave-create-busy'))return blocked('SUBMISSION_PENDING','Há uma solicitação em andamento. Aguarde a confirmação do servidor.');
+    const imported=['import-pipeline','priority-import'].includes(el('wave-creation-method').value),imports=window.raijinMissingImports;
+    if(el('wave-creation-method').value==='import-pipeline'&&window.raijinImportDiscovery?.pending())return blocked('DISCOVERY_PENDING','Aguarde a conclusão do discovery pontual antes de salvar.');
+    if(imported&&!imports)return blocked('IMPORT_VALIDATOR_UNAVAILABLE','A validação do import não foi carregada. Feche o modal e recarregue a página.');
+    const state=imports?.status?.()||(imports?.blocked?.()?blocked('PREVIEW_REQUIRED','Revalide a lista antes de salvar.'):{blocked:false,code:'READY',message:''});
+    if(imported&&!state.blocked){
+      const form=el(el('wave-creation-method').value==='import-pipeline'?'import-pipeline-wave-form':'priority-import-wave-form');
+      const payload=el('wave-creation-method').value==='import-pipeline'?importPipelinePayload():prioritizedWaveImportPayload();
+      if(!payload.max_bytes||payload.max_bytes>10*1024**4||[...form.elements].some(control=>control.willValidate&&!control.validity.valid))return blocked('INVALID_PARAMETERS','Revise os parâmetros: tamanho válido até 10 TB por wave e retenção entre 1 e 30 dias.');
+    }
+    return state;
+  }
+  let lastCreationState=null;
   function sync() {
     const source = currentSource();
     launch.disabled = !source || saving || Boolean(creationRequests);
@@ -186,14 +204,21 @@
     for (const option of method.options) option.disabled = Boolean(source?.pipeline_wave_creation_locked) && !['dynamic','import-pipeline'].includes(option.value);
     if (method.selectedOptions[0]?.disabled) {method.value = 'import-pipeline';showWaveCreationMethod();}
     const action = el('wave-create-submit');
+    const state=creationState();lastCreationState=Object.freeze({...state});
     if (!action.classList.contains('wave-create-busy')) {
-      action.disabled = !source || !canWrite() || saving || Boolean(creationRequests) || Boolean(window.raijinImportSubmissionBusy) || Boolean(window.raijinMissingImports?.blocked());
+      action.disabled = state.blocked;
       action.textContent = 'Salvar nova configuração';
       action.setAttribute('aria-disabled', String(action.disabled));
     }
+    action.dataset.disabledReason=state.code;
+    const message=el('wave-creation-readiness'),revalidate=el('wave-creation-revalidate');
+    if(message){message.textContent=state.message;message.dataset.reason=state.code;message.classList.toggle('hidden',!state.blocked);}
+    if(revalidate){const imported=['import-pipeline','priority-import'].includes(method.value);revalidate.classList.toggle('hidden',!imported);revalidate.disabled=!canWrite()||Boolean(saving||creationRequests||window.raijinImportSubmissionBusy)||['FILE_REQUIRED','PREVIEW_PENDING','DISCOVERY_PENDING','IMPORT_VALIDATOR_UNAVAILABLE'].includes(state.code);}
     el('continuous-wave-creation-lock').classList.toggle('hidden', !source?.pipeline_wave_creation_locked);
     window.raijinMissingImports?.sync();
   }
+  window.raijinWaveCreationState=Object.freeze({sync,get:()=>lastCreationState});
+  el('wave-creation-card').addEventListener('input',()=>sync());
   const originalSync = syncSourceDependentControls;
   syncSourceDependentControls = function(){originalSync();sync();};
   const originalSummary = loadSummary;
@@ -446,10 +471,14 @@
     const preview=/^\/api\/sources\/\d+\/waves\/(?:preview(?:\?|$)|dynamic-preview(?:\?|$)|prioritized-import\/preview(?:\?|$))/.test(path);
     const epoch=draftEpoch,controller=preview?new AbortController():null;
     if(controller){draftControllers.add(controller);options={...options,signal:controller.signal};}
+    let previewTimedOut=false;
+    const previewTimer=controller?setTimeout(()=>{previewTimedOut=true;controller.abort();},60000):null;
     if(create){creationRequests++;el('wave-configurations-cancel').disabled=true;sync();}
     let result;
     try {result=await originalApi(path,options);}
+    catch(error){if(previewTimedOut)throw Object.assign(new Error('A validação demorou mais de 60 segundos. Revalide a lista; nenhum cadastro foi enviado.'),{code:'IMPORT_PREVIEW_TIMEOUT'});throw error;}
     finally {
+      clearTimeout(previewTimer);
       if(controller)draftControllers.delete(controller);
       if(create){creationRequests--;el('wave-configurations-cancel').disabled=Boolean(saving||creationRequests);sync();}
     }

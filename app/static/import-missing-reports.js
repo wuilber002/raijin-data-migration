@@ -93,6 +93,24 @@
       <p role="status">${escape(s.message||(s.confirmed?'Download e aceite registrados. Você pode salvar a configuração.':s.downloaded?'CSV recebido. Confirme a exclusão acima para continuar.':'É obrigatório baixar o CSV e confirmar a exclusão antes de salvar.'))}</p>`;
     syncSourceDependentControls();sync();
   }
+  function status(){
+    const mode=activeMode(),s=states.get(mode);
+    const blocked=(code,message)=>({blocked:true,code,message});
+    if(!modes.includes(mode))return {blocked:false,code:'READY',message:''};
+    if(!contentFor(mode))return blocked('FILE_REQUIRED','Selecione um arquivo TXT de URIs S3 para validar a lista.');
+    if(!s||!current(s))return blocked('PREVIEW_REQUIRED','A lista ou o filtro mudou. Revalide a lista antes de salvar.');
+    if(s.previewing)return blocked('PREVIEW_PENDING','Validando a lista com o discovery. Aguarde a conclusão.');
+    if(!s.preview)return blocked('PREVIEW_FAILED','A lista não foi validada. Revise o erro e revalide a lista.');
+    if(s.preview.unavailable)return blocked('OBJECTS_UNAVAILABLE','Há arquivos já reservados ou processados. Ajuste a lista e revalide.');
+    if(s.preview.filtered_out)return blocked('STORAGE_CLASS_MISMATCH','Há arquivos fora da classe S3 selecionada. Ajuste o filtro ou a lista e revalide.');
+    if(!s.preview.objects)return blocked('NO_ELIGIBLE_OBJECTS','Nenhum objeto elegível foi encontrado nesta seleção.');
+    if(s.preview.missing){
+      if(s.busy)return blocked('EXCLUSION_PENDING','Aguardando o CSV ou o registro do aceite dos ausentes.');
+      if(!s.downloaded)return blocked('MISSING_CSV_REQUIRED','Baixe o CSV obrigatório dos ausentes antes de salvar.');
+      if(!s.confirmed)return blocked('EXCLUSION_CONSENT_REQUIRED','Confirme a declaração de exclusão dos ausentes antes de salvar.');
+    }
+    return {blocked:false,code:'READY',message:''};
+  }
   api=async function(url,options={}){
     const isPreview=/^\/api\/sources\/\d+\/waves\/prioritized-import\/preview$/.test(url)&&options.method==='POST';
     const mode=activeMode();
@@ -157,7 +175,8 @@
   });
   window.raijinMissingImports=Object.freeze({
     sync,
-    blocked(){const mode=activeMode(),s=states.get(mode);return modes.includes(mode)&&(!s||!current(s)||s.previewing||!s.preview||Boolean(s.preview.missing&&(!s.downloaded||!s.confirmed||s.busy)));},
+    status,
+    blocked(){return status().blocked;},
     authorize(pipeline,preview,payload){
       const mode=pipeline?'import-pipeline':'prioritized-import',s=states.get(mode);
       if(!preview.missing){delete payload.missing_report_id;payload.accept_missing=false;return true;}

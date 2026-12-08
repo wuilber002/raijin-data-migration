@@ -26,12 +26,14 @@
   function reset(){
     clearTimeout(timer);timer=null;++epoch;missing=0;after=0;failures=0;
     const previous=active;active=null;host.replaceChildren();void release(previous);
+    window.raijinWaveCreationState?.sync();
   }
   function offer(){
     if(active||!missing)return;
     host.innerHTML=`<p>Você pode consultar somente as chaves ausentes, sem varrer o bucket. Nenhum restore ou transferência será iniciado.</p><button type="button" class="secondary" data-discover>Descobrir ${fmt(missing)} ${missing===1?'objeto':'objetos'} no S3</button>`;
   }
   function draw(data){
+    window.raijinWaveCreationState?.sync();
     const done=data.state==='COMPLETED';
     host.innerHTML=`<div class="wave-configuration-save-status" role="status">${!done&&['QUEUED','RUNNING'].includes(data.state)?'<span class="wave-configuration-save-spinner" aria-hidden="true"></span>':''}<span>Discovery pontual: ${escape(states[data.state]||data.state)} · ${fmt(data.completed)}/${fmt(data.total)} consultado(s), ${fmt(data.found)} encontrado(s).</span></div>
       <p>Proteção temporária até ${escape(new Date(data.expires_at).toLocaleString(raijinLocale()))}. Salvar nova configuração continua sendo uma ação separada.</p>
@@ -69,6 +71,7 @@
     if(active||epoch!==startEpoch||String(selectedSource)!==source||content!==importPipelineContent)return;
     const identity={id:identifier(),source,content,state:'QUEUED'},token=++epoch;
     active=identity;after=0;
+    window.raijinWaveCreationState?.sync();
     host.textContent='Enviando discovery pontual…';
     try{
       await api(path(identity),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(originalPayload())});

@@ -111,6 +111,42 @@ ausência de leituras após commit, liberação posterior pelo controlador e
 preservação do arquivo/parâmetros em erros. Não é comprovação de desempenho em
 produção nem confirmação da causa da oscilação original do botão fora do envio.
 
+### Estabilidade do botão no import por arquivo
+
+O diagnóstico posterior reproduziu uma causa da oscilação na página completa:
+`populateWaveStorageClasses` zerava o filtro quando o catálogo de classes do
+resumo mudava. A prévia aceita continuava aparecendo, mas já não correspondia
+ao filtro e a próxima sincronização desativava **Salvar nova configuração**.
+Além disso, o leitor do filtro usava o primeiro select do documento, que podia
+pertencer ao método manual oculto, em vez do formulário visível.
+
+Agora o filtro é lido do método ativo e preservado nos refreshes da mesma
+source, mesmo se o catálogo vier temporariamente vazio ou perder uma classe.
+Nesse último caso a opção aparece como seleção preservada: o servidor ainda
+valida a classe e todos os objetos antes de cadastrar. Trocar de source não
+herda o filtro anterior; respostas de resumo atrasadas não alteram a nova
+source. Refresh de estatísticas não dispara outra prévia nem nova geração AWS.
+
+Uma única autoridade mantém a disponibilidade do botão; o refresh genérico
+não o habilita por cima das travas de negócio. Quando estiver desativado, o
+motivo aparece no modal: validação pendente/falha, arquivos indisponíveis,
+filtro incompatível, CSV obrigatório, aceite pendente, discovery em andamento,
+perfil sem permissão, source desativada ou envio já em curso. **Revalidar lista**
+repete somente a prévia local, sem cadastrar nem iniciar restore/transferência.
+A espera da prévia no navegador tem limite de 60 s e permite retentativa
+explícita após timeout; isso não garante cancelar uma consulta já em andamento
+no servidor. Respostas antigas não substituem a validação mais recente.
+
+A validação integrada carrega a página e todos os scripts reais, com endpoints
+de import reais, sessão/CSRF, SQLite isolado e 1.288 arquivos sintéticos. Cobre
+refresh com catálogo igual/adicionado/removido/vazio, filtro All/específico,
+cadastro único em fila atrás de um pipeline de geração anterior, ausência de
+novas waves enquanto o predecessor trabalha, materialização posterior somente
+da lista importada e CSV/aceite auditado de ausentes. Nenhuma AWS/OCI é chamada.
+Validação final: 336 testes distintos aprovados, incluindo 17 cenários da
+página completa, 87 outros casos de navegador e contratos HTTP/RBAC/CSRF e de
+admissão operacional. A VM de produção não foi alterada por essa validação.
+
 ## Discovery pontual no import de pipeline contínuo
 
 Em **Nova configuração → Pipeline contínuo por import de arquivo**, a prévia
