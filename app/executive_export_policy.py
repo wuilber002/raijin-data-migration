@@ -5,9 +5,10 @@ import re
 from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, Integer, MetaData, Table, inspect, select
 
 metadata = MetaData()
+DEFAULT_MINIMUM_AGE_MINUTES = 10
 settings = Table('executive_export_settings', metadata,
     Column('id', Integer, primary_key=True),
-    Column('minimum_age_minutes', Integer, nullable=False, server_default='120'),
+    Column('minimum_age_minutes', Integer, nullable=False, server_default='10'),
     Column('automatic_summaries', Boolean, nullable=False, server_default='true'),
     Column('updated_at', DateTime(timezone=True), nullable=False),
     Column('updated_by', Integer, nullable=False),
@@ -46,8 +47,22 @@ def install(connection):
         metadata.create_all(connection)
     preflight(connection, mandatory=True)
     if connection.execute(select(settings.c.id).where(settings.c.id == 1)).first() is None:
-        connection.execute(settings.insert().values(id=1, minimum_age_minutes=120,
+        connection.execute(settings.insert().values(id=1, minimum_age_minutes=DEFAULT_MINIMUM_AGE_MINUTES,
             automatic_summaries=True, updated_at=datetime.now(timezone.utc), updated_by=0))
+
+
+def adopt_original_default(connection):
+    """Revision122 only: migrate the untouched system policy, never every boot.
+
+    Zero is the seed/system actor. An identified admin save, any different age
+    or explicitly paused preparation preserves the entire configured policy.
+    """
+    get(connection)  # Missing singleton is an error, not permission to reseed.
+    result = connection.execute(settings.update().where(settings.c.id == 1,
+        settings.c.minimum_age_minutes == 120, settings.c.updated_by == 0,
+        settings.c.automatic_summaries.is_(True)).values(
+            minimum_age_minutes=DEFAULT_MINIMUM_AGE_MINUTES, updated_at=datetime.now(timezone.utc)))
+    return result.rowcount == 1
 
 
 def get(connection):

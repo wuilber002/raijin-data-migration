@@ -34,7 +34,7 @@
     const hint=node('p','CSV v2: 14 colunas, uma linha por source, incluindo situação e motivo. Sources bloqueadas ou em preparação não impedem as demais; seus números desconhecidos ficam em branco. Independente de agenda e PAR. Fechar não cancela o pedido.','hint');
     policyHint=node('p','Consultando validade mínima do CSV…','hint');
     policyForm=node('form',undefined,'row hidden');policyForm.id='executive-export-policy';
-    const ageLabel=node('label','Validade mínima do CSV (minutos) ');ageInput=node('input');ageInput.type='number';ageInput.min='1';ageInput.max='43200';ageInput.step='1';ageInput.value='120';ageInput.required=true;ageInput.style.width='100px';ageLabel.append(ageInput);
+    const ageLabel=node('label','Validade mínima do CSV (minutos) ');ageInput=node('input');ageInput.type='number';ageInput.min='1';ageInput.max='43200';ageInput.step='1';ageInput.value='10';ageInput.required=true;ageInput.style.width='100px';ageLabel.append(ageInput);
     const autoLabel=node('label',' Preparar resumos automaticamente ');autoInput=node('input');autoInput.type='checkbox';autoInput.checked=true;autoLabel.prepend(autoInput);
     policyButton=node('button','Salvar política','secondary');policyButton.type='submit';policyForm.append(ageLabel,autoLabel,policyButton);policyForm.onsubmit=savePolicy;
     const controls=node('div',undefined,'row');createButton=node('button','Obter CSV atual');createButton.type='button';createButton.id='executive-export-create';createButton.onclick=()=>void create(intents.get(project)?.registered===true);

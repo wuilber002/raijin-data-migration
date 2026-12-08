@@ -11,7 +11,7 @@ def test_revision121_is_additive_disabled_and_idempotent(service):
     migrate(service,main.Base.metadata)
     with service.begin() as c:
         store.metadata.drop_all(c)
-        c.execute(text('DELETE FROM raijin_schema_revisions WHERE version=121'))
+        c.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=121'))
         receipts=c.execute(text('SELECT * FROM raijin_schema_revisions ORDER BY version')).all()
         current=producer.state(c)
     statements=[]
@@ -20,8 +20,8 @@ def test_revision121_is_additive_disabled_and_idempotent(service):
         assert not any('from '+name+' ' in value for name in ('objects','sources','transfer_queue_items','console_read_contributions'))
     event.listen(service,'before_cursor_execute',guard)
     try:
-        assert migrate(service,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION==121
-        assert migrate(service,main.Base.metadata)==121
+        assert migrate(service,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
+        assert migrate(service,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
     finally:event.remove(service,'before_cursor_execute',guard)
     with service.connect() as c:
         assert c.execute(text('SELECT * FROM raijin_schema_revisions WHERE version<121 ORDER BY version')).all()==receipts

@@ -35,8 +35,9 @@ página; abrir/atualizar a tela não lê CSVs/inventários nem acessa a nuvem.
 
 **Exportar CSV** no projeto permanece independente de agenda/PAR. Ambos usam o
 mesmo artefato completo persistido no PostgreSQL e os mesmos bytes. A validade
-mínima global continua configurável no modal do CSV, padrão 120 minutos. Uma
-agenda de 15 minutos não força a geração de outro CSV a cada 15 minutos.
+mínima global continua configurável no modal do CSV, padrão10 minutos desde o
+schema122 (configurações personalizadas preservadas). A agenda não ignora esse
+prazo: se ele for aumentado, pode reutilizar o arquivo entre execuções.
 
 ## Nome fixo e retenção
 

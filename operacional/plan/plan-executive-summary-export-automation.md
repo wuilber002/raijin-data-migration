@@ -4,7 +4,7 @@
 
 **Status:** ENTREGA TÉCNICA VALIDADA — marco manual/fundação e preparação automática já publicados. Agenda/PAR/Automation publicadas na main `4409f76`, schema121; rodada R06 de isolamento por source validada localmente, com publicação autorizada. Aceite operacional continua pendente; VM não atualizada.
 
-**Rodada atual:** R04 — agenda cron/PAR/Automation retomadas após a correção por projeto da main `96d3c91`. Preservados o produtor compartilhado, o cache de 2h e a liberação por projeto durante baseline global incompleta. Publicação de código autorizada; sem promover outros leitores, atualizar a VM, habilitar cron ou chamar cloud real. [Runbook e evidências](../../docs/executive-csv-agenda-par.md).
+**Rodada atual:** R08 — operador aprovou10min para instalações novas e para o padrão original de120min, preservando configurações administrativas. Migração pontual122 validada localmente;260 casos distintos selecionados aprovados/0 skips ou falhas finais. Mantidos o produtor compartilhado, checkpoints e isolamento por source; sem promover outros leitores, atualizar a VM, habilitar cron ou chamar cloud real. [Runbook e evidências](../../docs/executive-csv-agenda-par.md).
 
 **Decisão R06 —08/12, validada localmente:** erro ou falta de informação de uma
 source não pode bloquear o resumo das demais. O operador aprovou explicitamente
@@ -63,6 +63,16 @@ Respeitar o [modo de manutenção e atualização segura já aceito](ok/plan-ok-
 
 ## 2. Requisitos confirmados pelo operador
 
+**R08 — prazo de10min aprovado em08/12:** substitui a sugestão de5min e o padrão
+original120min. Novas instalações usam10min; migração122 reconhece o seed por
+120min/ator0/preparação ativa, sem reescrever valores personalizados, alterações
+por ADMIN identificado ou pausa. Aplicada apenas uma vez; não muda cron/PAR ou
+inicia geração/inventário. Legados sem autenticação que regravaram exatamente
+o seed como ator0 não têm como distinguir o salvamento da inicialização; ver
+ressalva explícita no runbook.260 casos distintos selecionados aprovados em
+SQLite/PostgreSQL reais e Chromium; não é regressão integral ou aceite na VM.
+Evidências `raijin-csv-ten-minutes-{backend,browser,pg-check}.xml` no runbook.
+
 **R07 — eficiência e diagnóstico executivo,08/12/2026 (validado localmente):**
 recomposição restrita aos projetos afetados, com associação anterior/nova e
 importação histórica preservadas; prioridade rotativa para alterações de
@@ -104,7 +114,7 @@ da execução agendada e não depende de OCI para funcionar.
    ativos, em lotes/checkpoints, conforme autorização de07/12. O job aguarda um
    ponto completo/coerente. HTTP não agrega inventário nem executa bootstrap.
 3. Persiste o CSV completo e sua versão; então oferece o download autenticado.
-4. CSV com menos de2h(padrão configurável): reutiliza os mesmos bytes, com a
+4. CSV com menos de10min(padrão configurável desde R08/schema122): reutiliza os mesmos bytes, com a
    referência visível, mesmo com mudanças de estatísticas no intervalo. Na
    igualdade ou após o limite, gera sob demanda após consolidação. Não é cron.
 5. Geração manual não liga o agendador, não exige cron/PAR e não faz upload

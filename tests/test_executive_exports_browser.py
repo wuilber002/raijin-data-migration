@@ -140,6 +140,17 @@ def test_admin_configures_lifetime_without_creating_a_csv_job(page):
         'body':'{"minimum_age_minutes":60,"automatic_summaries":true}'}]
 
 
+@pytest.mark.parametrize('minutes',[10,120])
+def test_ten_minute_default_and_preserved_custom_policy_come_from_api(page,minutes):
+    page.evaluate('''minutes=>{
+      window.policy.minimum_age_minutes=minutes;
+      window.raijinConsoleRole='ADMIN';RaijinExecutiveExports.open(7,false);
+    }''',minutes)
+    page.wait_for_function('minutes=>document.querySelector("#executive-exports-modal").textContent.includes(`${minutes} minuto(s)`)',arg=minutes)
+    assert page.get_by_label('Validade mínima do CSV (minutos)').input_value()==str(minutes)
+    assert posts(page)==[]
+
+
 def test_cached_file_displays_reference_and_reuse_window(page):
     page.evaluate("""()=>{
       items=[{...job('READY'),generated_at:'2026-12-07T14:00:00Z',reuse_until:'2026-12-07T16:00:00Z',reused:true}];

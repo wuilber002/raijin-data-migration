@@ -111,7 +111,7 @@ def test_lifetime_configuration_requires_admin_and_csrf(service):
     engine, viewer = service
     path = '/api/executive-export-settings'
     initial = viewer.get(path)
-    assert initial.status_code == 200 and initial.json()['minimum_age_minutes'] == 120
+    assert initial.status_code == 200 and initial.json()['minimum_age_minutes'] == 10
     assert 'no-store' in initial.headers['cache-control']
     change = {'minimum_age_minutes': 30, 'automatic_summaries': True}
     assert viewer.post(path, json=change).status_code == 403

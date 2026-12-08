@@ -32,7 +32,7 @@ def test_revision120_is_additive_without_activation(service):
         assert producer.state(c) == current and c.execute(select(producer.routes)).all() == routes
         assert c.execute(select(producer.bootstrap)).all() == checkpoints
         assert c.execute(text('SELECT * FROM raijin_schema_revisions WHERE version<120 ORDER BY version')).all() == receipts
-        assert policy.get(c)['minimum_age_minutes'] == 120 and policy.get(c)['automatic_summaries'] is True
+        assert policy.get(c)['minimum_age_minutes'] == 10 and policy.get(c)['automatic_summaries'] is True
     assert not any(sql.startswith(('update console_read_', 'delete from console_read_')) for sql in statements)
 
 

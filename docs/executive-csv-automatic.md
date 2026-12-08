@@ -28,7 +28,8 @@ e `SOURCE_STATUS_REASON`. Inclui **todas** as sources; inclusive um relatório
 com todas bloqueadas pode ser gerado para informar os impedimentos. O motivo
 usa códigos/descrições controlados; para erros conhecidos, inclui código AWS
 seguro e orientação, não o texto bruto da exceção nem credenciais. Manual e
-agenda consomem o mesmo serializador. O prazo configurável de120min permanece;
+agenda consomem o mesmo serializador. O prazo continua configurável; o padrão
+passou a10min no schema122, conforme decisão administrativa abaixo;
 arquivos antigos de12 colunas continuam acessíveis, mas não satisfazem um novo
 pedido v2 pelo cache. Nenhuma chamada cloud é iniciada ao ler ou gerar o CSV.
 Corrigir a source atualiza a tela após publicação de sua cobertura. Um CSV v2
@@ -72,14 +73,44 @@ nenhuma chamada AWS/OCI, novo discovery, cron real ou upload foi executado.
 
 ## Utilização
 
+### Validade mínima aprovada:10min — schema122
+
+O operador aprovou10 minutos, em vez dos5 sugeridos ou das2h originais.
+Instalações novas recebem10min. A migração122 altera uma única linha somente
+quando ainda contém a combinação inicial `minimum_age_minutes=120`,
+`updated_by=0` (ator de inicialização/sistema) e `automatic_summaries=true`.
+Prazo personalizado, salvamento por ADMIN identificado (inclusive120min) ou
+preparação pausada são preservados, incluindo sua referência de auditoria.
+O prazo continua configurável de1 a43.200min, sem modificar o cron ou a PAR.
+
+A mudança é aplicada uma vez, pela migração explícita. Não é reparo em cada
+startup/GET. Salvar120min depois dela será respeitado, inclusive com ator local0.
+Legados sem autenticação que regravaram exatamente a combinação inicial como
+ator0 não possuem marca que distinga esse salvamento do seed; são tratados
+como política original. Valores diferentes e pausas continuam preservados.
+Não há nova tabela, leitura de inventário, bootstrap, geração ou upload durante
+a migração. Nenhum CSV já pronto é excluído: o novo prazo é usado no próximo
+pedido, reaproveitando arquivos com menos de10min e atualizando a partir desse
+limite. A espera por um resumo elegível continua independente desse prazo.
+
+**Validação R08:**260 casos distintos selecionados aprovados, zero skips ou
+falhas finais, por união de `/tmp/raijin-csv-ten-minutes-{backend,browser,pg-check}.xml`.
+Cobrem SQLite/PostgreSQL reais, Chromium, manifesto/recibos, instalação nova,
+políticas preservadas, migração única/idempotente, manutenção/RBAC/CSRF e
+reutilização até9:59,999999 versus atualização a partir de10:00. A migração não
+lê inventário nem altera checkpoints/pedidos existentes. Uma rodada falhou no
+preparo PostgreSQL, em `CREATE TRIGGER` de uma migração antiga, antes da122;
+o mesmo caso passou isoladamente com os limites originais, substituindo esse
+resultado. Não é regressão integral ou aceite na VM. Sem deploy, cron ou cloud.
+
 ### Atualização diferencial e acompanhamento por source —08/12/2026
 
 Gerar o CSV não recalcula o inventário. Serializa uma linha por source do ponto
 persistido; limites de5.000 sources/8MiB continuam válidos. O prazo de120min é
 uma política de reutilização, não uma necessidade técnica do serializador nem
-o intervalo de atualização das estatísticas. Recomendação operacional:5min,
-configurável por ADMIN no modal do CSV. O valor salvo não é alterado por este
-ajuste; o administrador pode reduzi-lo sem novo discovery/bootstrap. O prazo
+o intervalo de atualização das estatísticas. A sugestão inicial de5min foi
+substituída pelo aceite de10min acima; permanece configurável por ADMIN no
+modal do CSV, sem novo discovery/bootstrap. O prazo
 não garante que uma consolidação pendente estará pronta ao vencer.
 
 Medição local isolada (cinco repetições, dados sintéticos já em memória): mediana
@@ -136,17 +167,17 @@ schema121 e política de validade mínima configurada permanecem inalterados.
 No resumo do projeto, **Exportar CSV** abre o acompanhamento. **Obter CSV atual**
 aplica a política global:
 
-- Menos de **120 minutos** desde a geração: reutiliza os mesmos bytes, sem ler
+- Menos de **10 minutos** desde a geração, no padrão atual: reutiliza os mesmos bytes, sem ler
   ou reconstruir o resumo. Alterações de estatísticas nesse intervalo não geram
   outro arquivo. Cada usuário recebe seu recibo autenticado.
 - Idade igual ou superior ao limite, ou primeiro pedido: consome o resumo
   atualizado, com impedimentos isolados por source, e substitui o CSV atomicamente.
 - ADMIN configura o prazo no próprio modal, em **Validade mínima do CSV
-  (minutos)**, entre 1 e 43.200 minutos. Padrão: 120 minutos (2h).
+  (minutos)**, entre 1 e 43.200 minutos. Padrão:10 minutos; valores personalizados são preservados.
 - Interface distingue referência dos dados, instante da geração e validade da
   reutilização. Comparações usam UTC; apresentação usa o fuso do navegador.
 
-É validade **por pedido**, não cron: completar duas horas sozinho não dispara
+É validade **por pedido**, não cron: completar dez minutos sozinho não dispara
 geração/upload. Manual independe de PAR. A etapa complementar de schema 121
 acrescenta [agenda e publicação via PAR](executive-csv-agenda-par.md), inicialmente
 desativadas. Configurar ou abrir o download manual não habilita essa agenda.
@@ -163,7 +194,7 @@ Novos projetos/sources entram pela captura existente, sem reiniciar a baseline.
 A abertura do resumo também consome a publicação persistida automaticamente,
 sem exigir a antiga promoção manual do leitor executivo. O GET não inicia carga,
 não promove leitores e não agrega `objects`, mesmo se o ponto estiver ausente,
-incompatível ou fora da cobertura inicial. Não altera o prazo de 120 minutos do
+incompatível ou fora da cobertura inicial. Não altera o prazo configurado do
 CSV: o resumo visual acompanha as publicações incrementais do consolidador.
 
 Sem ponto completo, a API retorna **202**, `PREPARING` e `Retry-After: 10`;
@@ -321,7 +352,7 @@ usuário/projeto pode sobreviver à retenção. Quota cheia é erro explícito.
 
 - GET `/api/executive-export-settings`: VIEWER, política sem segredos.
 - POST no mesmo caminho: ADMIN+CSRF, JSON estrito
-  `{"minimum_age_minutes":120,"automatic_summaries":true}`.
+  `{"minimum_age_minutes":10,"automatic_summaries":true}`.
 - POST `/api/migration-projects/{id}/executive-exports`: idempotência/recibo
   por usuário; pode retornar READY imediatamente quando reutiliza o arquivo.
 - Downloads autenticados, privados e `no-store`, sem depender de PAR.

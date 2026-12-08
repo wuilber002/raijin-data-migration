@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 121
+PRODUCTION_SCHEMA_VERSION = 122
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -132,6 +132,7 @@ MIGRATION_DESCRIPTIONS = {
     119: "Persist bounded manual executive CSV jobs and PostgreSQL artifacts without scheduling, cloud calls or reader activation",
     120: "Configure automatic executive summary preparation and minimum CSV lifetime without inventory backfill during migration",
     121: "Add disabled executive cron and encrypted PAR publication metadata with bounded project work and stable object names",
+    122: "Adopt ten-minute executive CSV lifetime only for the original system policy while preserving administrator settings",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -1687,6 +1688,16 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (121, :description, :checksum)"
             ), {'description':MIGRATION_DESCRIPTIONS[121], 'checksum':migration_checksum(121,MIGRATION_DESCRIPTIONS[121])})
             revision = 121
+        if revision < 122:
+            from app import executive_export_policy
+            if connection.dialect.name == 'postgresql':
+                connection.execute(text("SET LOCAL lock_timeout='500ms'"))
+                connection.execute(text("SET LOCAL statement_timeout='3s'"))
+            executive_export_policy.adopt_original_default(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (122, :description, :checksum)"
+            ), {'description':MIGRATION_DESCRIPTIONS[122], 'checksum':migration_checksum(122,MIGRATION_DESCRIPTIONS[122])})
+            revision = 122
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:
