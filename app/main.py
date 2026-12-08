@@ -15253,15 +15253,11 @@ def export_inventory(source_id: int, session: Session = Depends(get_session)) ->
     from app.console_export_http import legacy_detailed_redirect
     redirected=legacy_detailed_redirect(session,'source-inventory',source_id)
     if redirected is not None:return redirected
-    source_or_404(session, source_id)
-    content = io.StringIO()
-    writer = csv.writer(content, lineterminator="\n")
-    writer.writerow(["object_key", "destination_object_key", "version_id", "size_bytes", "etag", "storage_class", "archive_status", "last_modified", "state", "delivery_evidence", "delivery_evidence_at", "wave_id", "metadata_json", "tags_json"])
-    for obj in session.scalars(select(ObjectRecord).where(ObjectRecord.source_id == source_id, ObjectRecord.is_current_revision.is_(True)).order_by(ObjectRecord.object_key)):
-        writer.writerow([obj.object_key, object_destination_key(obj), obj.version_id or "", obj.size_bytes, obj.etag or "", obj.storage_class or "", obj.archive_status or "",
-                         obj.last_modified.isoformat() if obj.last_modified else "", obj.state, obj.delivery_integrity_status or "",
-                         obj.delivery_integrity_verified_at.isoformat() if obj.delivery_integrity_verified_at else "", obj.wave_id or "", obj.metadata_json, obj.tags_json])
-    return StreamingResponse(iter([content.getvalue()]), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="source-{source_id}-inventory.csv"'})
+    # Release adapter metadata reads before the dedicated read-only snapshot.
+    bind = session.get_bind()
+    session.rollback()
+    from app.inventory_csv import export
+    return export(bind, source_id)
 
 
 def normalize_storage_class_filter(value: str | None) -> str:

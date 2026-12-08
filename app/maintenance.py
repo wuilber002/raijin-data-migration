@@ -185,10 +185,16 @@ def _samples(connection, sql):
 def status(engine, *, inspect_work=True) -> dict:
     with engine.begin() as connection:
         current = locked_control(connection)
+        # Only the fenced read-only inventory protocol can be reconciled from
+        # database evidence. Legacy HTTP calls and workers never expire here.
+        from app.inventory_csv import reconcile
+        recovered = reconcile(connection, current)
         worker_rows = [dict(row) for row in connection.execute(select(participants)).mappings()]
         active = [dict(row) for row in connection.execute(select(operations).order_by(operations.c.started_at).limit(21)).mappings()]
         result = {**current, "protocol": PROTOCOL_VERSION, "workers": worker_rows,
                   "operations": active[:20], "operations_more": len(active) > 20}
+        if recovered:
+            result["recovered_http_exports"] = recovered
         result["capability_ready"] = all(any(row["component"] == component and row["protocol"] == PROTOCOL_VERSION
                                               for row in worker_rows) for component in COMPONENTS)
         if current["execution_id"]:

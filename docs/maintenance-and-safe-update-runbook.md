@@ -232,6 +232,63 @@ manutenção após validar memória disponível, proteções de recursos e o tra
 que será retomado. A recuperação do registro não corrige o exportador legado nem
 instala limites de memória/CPU; não repetir uma varredura grande por causa dela.
 
+### Inventário CSV direto: memória limitada e reconciliação automática
+
+O incidente de 08/12/2026 deixou uma exportação iniciada às 21:02:21 UTC
+registrada após o reinício do `raijin-app` às 21:02:57 UTC (`OOM=true`). A
+manutenção posterior esperou esse registro até rejeitar a atualização. O bundle
+`raijin-diagnostic-20261208T222234Z-1f5fd5667daf.zip` cobre logs a partir de
+21:21:49 UTC: confirma a revisão instalada e o contexto posterior, mas não
+contém o instante do OOM. Não é prova de que a exportação foi sua única causa.
+O exportador legado, porém, carregava o resultado e o CSV inteiro na memória.
+
+O fallback de `GET /api/sources/{source_id}/inventory.csv` agora:
+
+- Usa um único snapshot PostgreSQL `REPEATABLE READ READ ONLY`, sem reconectar
+  nem repetir uma tentativa após perder a conexão.
+- Lê somente as colunas do CSV em páginas indexadas de 64 linhas, por chave e
+  ID; limita no SQL o transporte de metadados/tags a 65.537 caracteres por célula.
+  Uma célula acima de 65.536 é recusada, nunca truncada silenciosamente.
+- Escreve em arquivo temporário em disco, não em `StringIO` do inventário todo.
+  Só envia cabeçalhos de download depois de concluir o arquivo; informa seu
+  tamanho e fecha o arquivo também em desconexão anterior ao primeiro chunk.
+- Usa orçamento de preparação e timeout de download de 120 s e limite de
+  arquivo de 512 MiB por padrão, SQL a 2 s, espera de lock a 250 ms e
+  inatividade de transação a 15 s. Há um preparador por banco e até
+  dois arquivos/downloads por processo API. Não há chamadas AWS/OCI.
+- Verifica a manutenção entre páginas e antes de publicar. Uma manutenção
+  interrompe a preparação com HTTP 423; não entrega CSV parcial. O download
+  de um arquivo já pronto não mantém snapshot nem bloqueio de manutenção.
+
+`RAIJIN_INVENTORY_CSV_SECONDS` aceita 1–600 s;
+`RAIJIN_INVENTORY_CSV_MAX_BYTES` aceita 1.024–2.147.483.648 bytes. São limites
+do fallback direto, não uma ativação da infraestrutura de exportação assíncrona.
+Essa infraestrutura, quando explicitamente configurada, mantém prioridade e
+seu redirecionamento existente. Exportações de projeto e outros CSVs não são
+migrados implicitamente por esta correção.
+Os logs `INVENTORY_EXPORT_STARTED`, `INVENTORY_EXPORT_PREPARED`,
+`INVENTORY_EXPORT_ABORTED` e `INVENTORY_EXPORT_ACK_PENDING` identificam tentativa,
+source, volume/tempo ou falha sem registrar chaves dos objetos nem metadados.
+
+A nova operação possui componente
+`HTTP READONLY v1 /api/sources/{source_id}/inventory.csv`. **Antes** de registrá-la,
+o exportador mantém um advisory lock transacional próprio, na mesma conexão que
+lerá os objetos. Só ele usa esse marcador. Após queda/OOM ou falha de confirmação,
+o status de manutenção pode obter esse lock e comprovar que o snapshot terminou.
+Nesse caso, remove apenas a operação desse protocolo e grava, na mesma transação,
+um evento `HTTP_INVENTORY_EXPORT_RECOVERED`, incluindo os identificadores e a
+evidência `readonly-snapshot-transaction-ended`. Não é uma inferência de morte por
+tempo, PID reutilizado ou heartbeat. Um snapshot vivo conserva seu bloqueio,
+mesmo que seja antigo. Erro na auditoria ou no banco faz rollback da recuperação.
+
+A recuperação não desativa manutenção, não marca atualização como concluída,
+não altera pausas, filas, leases ou jobs AWS e não atua durante `UPDATING`.
+O atualizador pode continuar sua checagem normal de repouso após a reconciliação.
+Registros legados `HTTP GET ...`, workers, protocolos desconhecidos e gerações
+futuras nunca são recuperados automaticamente. Para eles continuam valendo as
+evidências e o procedimento assistido acima. SQLite de desenvolvimento mantém
+o caminho conservador, sem a reconciliação PostgreSQL.
+
 Validação local desta recuperação: 58 testes passaram em SQLite/PostgreSQL,
 incluindo prévia e confirmação pelo CLI, preservação de políticas/backlog,
 rollback após falha, recusa de dono vivo e mudança concorrente para `UPDATING`.

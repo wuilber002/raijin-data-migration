@@ -13,6 +13,11 @@ class MaintenanceRoute(APIRoute):
         handler = super().get_route_handler()
 
         async def guarded(request):
+            # Match the actual route, not its raw URL: FastAPI also accepts
+            # integer spellings such as +34 or 034. This handler owns a fenced
+            # snapshot admission; a generic token would create a second orphan.
+            if request.method == "GET" and self.path == "/api/sources/{source_id}/inventory.csv":
+                return await handler(request)
             if not maintenance.request_requires_admission(request.url.path, request.method):
                 return await handler(request)
             from app.main import SessionLocal

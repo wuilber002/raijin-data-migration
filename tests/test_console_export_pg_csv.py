@@ -102,6 +102,26 @@ def data(csv_database):
 
 def legacy(data, kind, scope):
     with Session(data.engine) as session:
+        if kind == 'source-inventory':
+            # Frozen original serializer is a golden reference, not an HTTP
+            # request. The direct route now deliberately refuses oversized
+            # cells and new builds in maintenance; the native producer must
+            # still preserve arbitrary legacy bytes in both cases.
+            output = io.StringIO()
+            writer = csv.writer(output, lineterminator='\n')
+            writer.writerow(['object_key', 'destination_object_key', 'version_id', 'size_bytes',
+                'etag', 'storage_class', 'archive_status', 'last_modified', 'state',
+                'delivery_evidence', 'delivery_evidence_at', 'wave_id', 'metadata_json', 'tags_json'])
+            for obj in session.scalars(select(main.ObjectRecord).where(
+                    main.ObjectRecord.source_id == scope,
+                    main.ObjectRecord.is_current_revision.is_(True)).order_by(main.ObjectRecord.object_key)):
+                writer.writerow([obj.object_key, main.object_destination_key(obj), obj.version_id or '',
+                    obj.size_bytes, obj.etag or '', obj.storage_class or '', obj.archive_status or '',
+                    obj.last_modified.isoformat() if obj.last_modified else '', obj.state,
+                    obj.delivery_integrity_status or '',
+                    obj.delivery_integrity_verified_at.isoformat() if obj.delivery_integrity_verified_at else '',
+                    obj.wave_id or '', obj.metadata_json, obj.tags_json])
+            return output.getvalue().encode('utf-8')
         # Explicit internal reference, never a public query parameter. Keep
         # comparing the original serializer rather than its new landing URL.
         session.info['console_projection_validation']=True
