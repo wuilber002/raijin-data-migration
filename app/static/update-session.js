@@ -1,6 +1,12 @@
 /* Loaded BEFORE the dashboard/login: independent of API auth and panel polling. */
 (() => {
   'use strict';
+  // The emergency admin page/login never clears the original update record
+  // and never unlocks the operational console. Server RBAC remains mandatory.
+  const diagnosticQuery = new URLSearchParams(location.search);
+  if (location.pathname === '/diagnostics' || (location.pathname === '/login'
+      && [...diagnosticQuery.keys()].length === 1 && diagnosticQuery.getAll('diagnostics').length === 1
+      && diagnosticQuery.get('diagnostics') === '1')) return;
   const key='raijin-update-session',legacyKey='raijin-update-request-id';
   const nativeFetch=window.fetch.bind(window),streams=new Set(),requests=new Set();
   let record=null,timer=null,probing=false,epoch=0,proofs=0,proofIdentity=null,overlay=null,last=null;
@@ -8,7 +14,9 @@
   const valid=value=>value&&/^[a-f0-9]{32}$/.test(value.request_id)&&(!value.revision||/^[a-f0-9]{40}$/.test(value.revision));
   const active=()=>Boolean(record&&record.phase!=='LOGIN_READY');
   const persist=()=>sessionStorage.setItem(key,JSON.stringify(record));
-  const allowed=path=>/^\/api\/admin\/updates(?:\/|$)/.test(path)||path==='/api/auth/logout';
+  const diagnosticPaths=new Set(['/api/admin/application-logs','/api/admin/application-logs/download',
+    '/api/admin/diagnostic-bundle','/api/admin/diagnostic-bundle/par']);
+  const allowed=path=>/^\/api\/admin\/updates(?:\/|$)/.test(path)||path==='/api/auth/logout'||diagnosticPaths.has(path);
   const pausedError=()=>new DOMException('Platform update in progress','AbortError');
   window.fetch=async function(input,options={}){
     const url=new URL(typeof input==='string'||input instanceof URL?input:input.url,location.href);
@@ -52,6 +60,10 @@
       // default [hidden] styling. Keep cancellation truly hidden when unsafe.
       style.textContent+='#raijin-update-session [hidden]{display:none!important}';
       document.head.append(style);document.body.append(overlay);
+      const diagnostic=document.createElement('a');diagnostic.href='/diagnostics';
+      diagnostic.target='_blank';diagnostic.rel='noopener noreferrer';diagnostic.style.color='#8ed5ff';
+      diagnostic.textContent='Diagnóstico / enviar logs pela PAR';
+      overlay.firstElementChild.append(diagnostic);
       const steps=document.createElement('ol');steps.dataset.updateSteps='';
       for(const label of ['Validar revisão e manutenção','Reter executores em checkpoint seguro','Criar backup do PostgreSQL','Instalar nova revisão','Validar API, banco e todos os executores']){
         const step=document.createElement('li');step.textContent=label;steps.append(step);

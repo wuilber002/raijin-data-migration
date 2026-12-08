@@ -2692,6 +2692,8 @@ def auth_route_requirement(path: str, method: str) -> ConsoleRole | str | None:
         return ConsoleRole.ADMIN
     if path.startswith("/api/"):
         return ConsoleRole.VIEWER if method in {"GET", "HEAD", "OPTIONS"} else ConsoleRole.OPERATOR
+    if path == "/diagnostics":
+        return ConsoleRole.ADMIN
     if path == "/" or path.startswith("/static/"):
         return ConsoleRole.VIEWER
     return "DENY"
@@ -2709,7 +2711,7 @@ def apply_console_security_headers(response: Response, path: str) -> Response:
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
-    if path.startswith("/api/") or path in {"/", "/login"}:
+    if path.startswith("/api/") or path in {"/", "/login", "/diagnostics"}:
         # An SSE stream must remain unbuffered by an intermediary; ordinary
         # API responses continue to be strictly non-cacheable.
         response.headers["Cache-Control"] = (
@@ -2769,6 +2771,8 @@ async def console_authentication_guard(request: FastAPIRequest, call_next):
         session.commit()
     if principal is None:
         response = auth_response(401, "Authentication required", redirect=not path.startswith("/api/"))
+        if path == '/diagnostics':
+            response = RedirectResponse('/login?diagnostics=1', status_code=303, headers={'Cache-Control': 'no-store'})
         if path=='/':
             from app.console_export_http import export_login_path
             destination=export_login_path(request.query_params)
@@ -3298,6 +3302,22 @@ def stop_console_change_listener_on_shutdown() -> None:
 def get_session() -> Generator[Session, None, None]:
     with SessionLocal() as session:
         yield session
+
+
+def get_diagnostic_session() -> Generator[Session, None, None]:
+    """Bound required configuration/audit SQL too, not just optional evidence."""
+    with SessionLocal() as session:
+        try:
+            if session.get_bind().dialect.name == 'postgresql':
+                session.execute(text("SET LOCAL statement_timeout='2000ms'"))
+                session.execute(text("SET LOCAL lock_timeout='250ms'"))
+            yield session
+        except DBAPIError:
+            session.rollback()
+            raise HTTPException(status_code=503, detail=(
+                "O banco não disponibilizou a configuração ou auditoria do diagnóstico no prazo. "
+                "Tente novamente; não é necessário encerrar a manutenção."
+            )) from None
 
 
 def get_cost_session(session: Session = Depends(get_session)) -> Generator[Session, None, None]:
@@ -6296,7 +6316,7 @@ def console_get_application_logs(include_content: bool = Query(default=True),
 
 @app.post("/api/admin/application-logs", status_code=202)
 def console_collect_application_logs(payload: ConsoleApplicationLogRequest, request: FastAPIRequest,
-                                     session: Session = Depends(get_session)) -> dict:
+                                     session: Session = Depends(get_diagnostic_session)) -> dict:
     start_at, end_at = payload.start_at, payload.end_at
     component = payload.component.strip().lower()
     level = payload.level.strip().lower()
@@ -6420,9 +6440,10 @@ def diagnostic_rows(session: Session, model, fields: tuple[str, ...], limit: int
     # incident into a 500 response.
     mapped_fields = set(model.__mapper__.attrs.keys())
     fields = tuple(field for field in fields if field in mapped_fields)
-    rows = session.scalars(select(model).order_by(model.id.desc()).limit(limit)).all()
+    rows = session.execute(select(*(getattr(model, field) for field in fields))
+                           .order_by(model.id.desc()).limit(limit)).mappings().all()
     return [
-        {field: redact_diagnostic_text(value) if isinstance(value := getattr(row, field), str) else value
+        {field: redact_diagnostic_text(value) if isinstance(value := row[field], str) else value
          for field in fields}
         for row in rows
     ]
@@ -6615,38 +6636,41 @@ def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
                             archive_path: Path) -> tuple[str, dict]:
     """Write a complete-log ZIP without loading the log or archive into memory."""
     generated_at = utcnow()
-    settings = runtime_settings(session)
+    from app.diagnostic_collection import Collector, maintenance_snapshot
+    capture = Collector(session)
     entries = {
-        "runtime.json": {
+        "runtime.json": capture.get("runtime.json", lambda: {
             "generated_at": generated_at,
             "service_version": RAIJIN_SERVICE_VERSION,
             "build_revision": RAIJIN_BUILD_REVISION,
             "host": {"platform": os.uname().sysname, "release": os.uname().release},
-            "settings": settings_dict(settings),
-        },
-        "host-status.json": platform_status(),
-        "host-resource-history.json": platform_status_history(),
-        "postgres-diagnostics.json": postgres_diagnostic_snapshot(session),
-        "executive-preparation.json": executive_diagnostic_snapshot(session),
-        "api-latency.json": api_latency_snapshot(),
+            "settings": settings_dict(runtime_settings(session)),
+        }),
+        "host-status.json": capture.get("host-status.json", platform_status, database=False),
+        "host-resource-history.json": capture.get("host-resource-history.json", platform_status_history, database=False),
+        "maintenance.json": capture.get("maintenance.json", lambda: maintenance_snapshot(session)),
+        "postgres-diagnostics.json": capture.get("postgres-diagnostics.json", lambda: postgres_diagnostic_snapshot(session)),
+        "executive-preparation.json": capture.get("executive-preparation.json", lambda: executive_diagnostic_snapshot(session)),
+        "api-latency.json": capture.get("api-latency.json", api_latency_snapshot, database=False),
         # Never make a diagnostic collection aggregate every inventory row.
         # The compact source view carries the persisted discovery-size cache.
-        "sources.json": list_sources(session, compact=True),
-        "projects.json": diagnostic_rows(session, MigrationProject,
-            ("id", "name", "status", "continuous_transfer_drain_requested", "created_at", "updated_at")),
-        "waves.json": diagnostic_rows(session, Wave,
-            ("id", "source_id", "name", "status", "restore_tier", "restore_days", "created_at", "last_poll_at")),
-        "tasks.json": diagnostic_rows(session, Task,
-            ("id", "wave_id", "kind", "state", "attempts", "error", "available_at", "lease_expires_at", "created_at")),
-        "discovery-jobs.json": diagnostic_rows(session, DiscoveryJob,
-            ("id", "source_id", "mode", "state", "attempts", "checkpoint_pages_completed", "checkpoint_objects_observed", "checkpoint_bytes_observed", "checkpoint_prefix", "error", "created_at", "completed_at")),
-        "transfer-queue.json": diagnostic_rows(session, TransferQueueItem,
-            ("id", "project_id", "source_id", "wave_id", "object_id", "size_bytes", "state", "attempts", "priority_score", "priority_band", "retry_at", "lease_expires_at", "decision_reason", "priority_details_json", "created_at", "updated_at")),
-        "transfer-failures.json": diagnostic_transfer_failures(session),
-        "events.json": diagnostic_rows(session, Event,
-            ("id", "source_id", "wave_id", "migration_project_id", "kind", "message", "created_at")),
+        "sources.json": capture.get("sources.json", lambda: list_sources(session, compact=True)),
+        "projects.json": capture.get("projects.json", lambda: diagnostic_rows(session, MigrationProject,
+            ("id", "name", "status", "continuous_transfer_drain_requested", "created_at", "updated_at"))),
+        "waves.json": capture.get("waves.json", lambda: diagnostic_rows(session, Wave,
+            ("id", "source_id", "name", "status", "restore_tier", "restore_days", "created_at", "last_poll_at"))),
+        "tasks.json": capture.get("tasks.json", lambda: diagnostic_rows(session, Task,
+            ("id", "wave_id", "kind", "state", "attempts", "error", "available_at", "lease_expires_at", "created_at"))),
+        "discovery-jobs.json": capture.get("discovery-jobs.json", lambda: diagnostic_rows(session, DiscoveryJob,
+            ("id", "source_id", "mode", "state", "attempts", "checkpoint_pages_completed", "checkpoint_objects_observed", "checkpoint_bytes_observed", "checkpoint_prefix", "error", "created_at", "completed_at"))),
+        "transfer-queue.json": capture.get("transfer-queue.json", lambda: diagnostic_rows(session, TransferQueueItem,
+            ("id", "project_id", "source_id", "wave_id", "object_id", "size_bytes", "state", "attempts", "priority_score", "priority_band", "retry_at", "lease_expires_at", "decision_reason", "priority_details_json", "created_at", "updated_at"))),
+        "transfer-failures.json": capture.get("transfer-failures.json", lambda: diagnostic_transfer_failures(session)),
+        "events.json": capture.get("events.json", lambda: diagnostic_rows(session, Event,
+            ("id", "source_id", "wave_id", "migration_project_id", "kind", "message", "created_at"))),
         "application-log-collection.json": {key: app_logs.get(key) for key in ("status", "from", "until", "component", "level", "collected_at", "truncated", "full_export")},
     }
+    entries["collection-errors.json"] = capture.errors
     manifest = {
         "format": "raijin-diagnostic-bundle/v1",
         "generated_at": generated_at,
@@ -6655,6 +6679,8 @@ def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
         "application_log_bytes": log_path.stat().st_size,
         "secrets_included": False,
         "par_included": False,
+        "partial": bool(capture.errors),
+        "unavailable_datasets": sorted(capture.errors),
     }
     with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED,
                          allowZip64=True) as bundle:
@@ -6671,18 +6697,19 @@ def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
     digest = checksum.hexdigest()
     filename = f"bundles/raijin-diagnostic-{generated_at.strftime('%Y%m%dT%H%M%SZ')}-{digest[:12]}.zip"
     return filename, {"sha256": digest, "size_bytes": archive_path.stat().st_size,
-                      "generated_at": generated_at, "application_log_bytes": log_path.stat().st_size}
+                      "generated_at": generated_at, "application_log_bytes": log_path.stat().st_size,
+                      "partial": bool(capture.errors), "unavailable_datasets": sorted(capture.errors)}
 
 
 @app.get("/api/admin/diagnostic-bundle")
-def diagnostic_bundle_status(session: Session = Depends(get_session)) -> dict:
+def diagnostic_bundle_status(session: Session = Depends(get_diagnostic_session)) -> dict:
     settings = runtime_settings(session)
     return {"configured": bool(settings.diagnostic_par_encrypted and settings.diagnostic_par_prefix)}
 
 
 @app.delete("/api/admin/diagnostic-bundle/par")
 def discard_diagnostic_bundle_par(request: FastAPIRequest, confirm: bool = Query(default=False),
-                                  session: Session = Depends(get_session)) -> dict:
+                                  session: Session = Depends(get_diagnostic_session)) -> dict:
     """Forget the active diagnostic PAR without touching bundles already uploaded."""
     if not confirm:
         raise HTTPException(status_code=409, detail="Confirme a substituição da PAR ativa")
@@ -6697,7 +6724,7 @@ def discard_diagnostic_bundle_par(request: FastAPIRequest, confirm: bool = Query
 
 @app.put("/api/admin/diagnostic-bundle/par")
 def configure_diagnostic_bundle_par(payload: DiagnosticParUpdate, request: FastAPIRequest,
-                                    session: Session = Depends(get_session)) -> dict:
+                                    session: Session = Depends(get_diagnostic_session)) -> dict:
     try:
         par_url = normalize_diagnostic_par_url(payload.par_url)
         prefix = normalize_diagnostic_par_prefix(payload.prefix)
@@ -6712,9 +6739,22 @@ def configure_diagnostic_bundle_par(payload: DiagnosticParUpdate, request: FastA
     return {"configured": True}
 
 
+DIAGNOSTIC_BUNDLE_LOCK = Lock()
+
+
 @app.post("/api/admin/diagnostic-bundle")
 def upload_diagnostic_bundle(payload: DiagnosticBundleRequest, request: FastAPIRequest,
-                             session: Session = Depends(get_session)) -> dict:
+                             session: Session = Depends(get_diagnostic_session)) -> dict:
+    if not DIAGNOSTIC_BUNDLE_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Um bundle de diagnóstico já está sendo preparado ou enviado. Aguarde o envio atual.")
+    try:
+        return _upload_diagnostic_bundle_once(payload, request, session)
+    finally:
+        DIAGNOSTIC_BUNDLE_LOCK.release()
+
+
+def _upload_diagnostic_bundle_once(payload: DiagnosticBundleRequest, request: FastAPIRequest,
+                                  session: Session) -> dict:
     start_at, end_at = payload.start_at, payload.end_at
     now = utcnow()
     if (start_at.tzinfo is None or end_at.tzinfo is None or
@@ -6743,6 +6783,9 @@ def upload_diagnostic_bundle(payload: DiagnosticBundleRequest, request: FastAPIR
     try:
         par_url = normalize_diagnostic_par_url(diagnostic_par_decrypt(settings.diagnostic_par_encrypted))
         prefix = normalize_diagnostic_par_prefix(settings.diagnostic_par_prefix or "")
+        # Do not retain settings/table locks over network preflight or upload.
+        if callable(getattr(session, "rollback", None)):
+            session.rollback()
         diagnostic_par_preflight(par_url, prefix)
     except ValueError as error:
         auth_audit(session, "DIAGNOSTIC_BUNDLE_PAR_INVALID", actor_user_id=console_principal(request)["id"],
@@ -7411,6 +7454,13 @@ def dashboard() -> HTMLResponse:
     # the spinner despite the document already showing the new Cancel button.
     content = version_console_assets(content, RAIJIN_BUILD_REVISION)
     return HTMLResponse(content=content, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/diagnostics", response_class=HTMLResponse, include_in_schema=False)
+def diagnostics_page() -> HTMLResponse:
+    content = Path("app/static/diagnostics.html").read_text(encoding="utf-8")
+    return HTMLResponse(version_console_assets(content, RAIJIN_BUILD_REVISION),
+                        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
 @app.get("/api/platform/status")

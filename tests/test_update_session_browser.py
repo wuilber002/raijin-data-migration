@@ -53,6 +53,18 @@ def begin(page):
     page.locator('#raijin-update-session').wait_for()
 
 
+def test_diagnostic_link_remains_accessible_without_unlocking_operational_requests(page):
+    begin(page)
+    link = page.locator('#raijin-update-session a[href="/diagnostics"]')
+    assert link.is_visible() and link.get_attribute('target') == '_blank'
+    assert 'noopener' in link.get_attribute('rel')
+    assert page.evaluate('raijinUpdateSession.active()')
+    assert page.evaluate("fetch('/api/sources').then(()=>false,error=>error.name==='AbortError')")
+    assert page.evaluate("fetch('/api/admin/diagnostic-bundle').then(()=>true,()=>false)")
+    assert page.evaluate("fetch('/api/admin/application-logs',{method:'POST'}).then(()=>true,()=>false)")
+    assert page.evaluate("fetch('/api/admin/diagnostic-bundle/extra').then(()=>false,error=>error.name==='AbortError')")
+
+
 def tick(page):
     before=page.evaluate("calls.filter(call=>call.path==='/api/update-readiness').length")
     page.clock.fast_forward(3100)

@@ -289,6 +289,48 @@ futuras nunca são recuperados automaticamente. Para eles continuam valendo as
 evidências e o procedimento assistido acima. SQLite de desenvolvimento mantém
 o caminho conservador, sem a reconciliação PostgreSQL.
 
+### Diagnóstico disponível durante manutenção e atualização
+
+O fluxo administrativo de logs é independente da admissão de trabalho. Coletar
+logs, consultar/baixar a coleta, gerar/enviar o ZIP e cadastrar/renovar a PAR
+continuam permitidos em `DRAINING`, `QUIESCENT`, `UPDATING`, `ERROR_PAUSED`,
+`PAUSED_AFTER_UPDATE` e estados desconhecidos. Esses endpoints exatos não criam
+tokens em `maintenance_operations`; o próprio diagnóstico não deve deixar outro
+bloqueio órfão. Nenhum prefixo administrativo genérico é liberado.
+
+Use **Diagnóstico / enviar logs pela PAR** no painel de manutenção ou na tela
+bloqueante da atualização. Também é possível abrir diretamente **`/diagnostics`**
+no mesmo endereço do Raijin. A página é leve e independente do dashboard, dos
+leitores de estatísticas e do acompanhamento normal da atualização. Exige ADMIN,
+sessão válida e CSRF nas mutações. Sessão expirada leva ao login dedicado
+`/login?diagnostics=1`, preservando MFA e troca obrigatória de senha. Esse caminho
+não apaga o acompanhamento da atualização nem desbloqueia a console operacional.
+Não há parâmetro de redirecionamento arbitrário.
+
+O botão **Gerar e enviar pela PAR** usa o coletor existente de todos os
+componentes/níveis. **Enviar coleta já disponível** permite repetir apenas o
+upload após falha de rede ou renovação de PAR, sem coletar tudo novamente. A
+validação de período, coleta completa, frescor e PAR continua obrigatória. Um
+envio por processo API evita ZIPs/uploads concorrentes; concorrência é informada
+como HTTP 409, não como bloqueio de manutenção. Arquivos temporários e a coleta
+seguem a regra de limpeza existente: o log só é apagado após confirmação OCI.
+
+Falha em uma coleta opcional do banco não impede o ZIP: cada conjunto tem
+rollback independente, timeout SQL de 2 s/lock de 250 ms e marcação explícita de
+indisponibilidade, sem substituir informações desconhecidas por zero. O ZIP
+inclui `maintenance.json` (leitura direta, sem reconciliar/retomar operações) e
+`collection-errors.json`. O manifesto e a resposta indicam `partial` e
+`unavailable_datasets`; a interface avisa quando o bundle é parcial. Os logs
+coletados continuam completos. Transações de coleta são encerradas antes do
+upload para não conservar locks de tabelas durante acesso à PAR.
+
+"Disponível em qualquer estado" não significa funcionamento sem infraestrutura:
+a API e o banco de autenticação/configuração precisam responder, o coletor do
+host precisa estar operacional, e PAR, rede OCI e espaço temporário devem estar
+válidos. Durante o reinício efetivo da API, aguarde sua volta e autentique-se
+novamente se necessário. Não se deve desligar autenticação, retirar a manutenção
+nem liberar workers para obter diagnóstico.
+
 Validação local desta recuperação: 58 testes passaram em SQLite/PostgreSQL,
 incluindo prévia e confirmação pelo CLI, preservação de políticas/backlog,
 rollback após falha, recusa de dono vivo e mudança concorrente para `UPDATING`.

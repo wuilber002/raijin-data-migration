@@ -274,8 +274,23 @@ def resume(engine, *, execution_id: str) -> dict:
 
 SAFE_MUTATIONS = {"/api/admin/maintenance/enter", "/api/admin/maintenance/resume", "/api/admin/updates/check", "/api/admin/updates/apply", "/api/admin/updates/cancel", "/api/console-presence/heartbeat"}
 
+# Evidence collection is not migration work. Keep the whole administrative
+# diagnostic flow available in EVERY barrier state, without durable operation
+# tokens that could themselves become orphaned. RBAC and CSRF still apply.
+DIAGNOSTIC_REQUESTS = {
+    ("GET", "/api/admin/application-logs"),
+    ("POST", "/api/admin/application-logs"),
+    ("GET", "/api/admin/application-logs/download"),
+    ("GET", "/api/admin/diagnostic-bundle"),
+    ("POST", "/api/admin/diagnostic-bundle"),
+    ("PUT", "/api/admin/diagnostic-bundle/par"),
+    ("DELETE", "/api/admin/diagnostic-bundle/par"),
+}
+
 
 def request_requires_admission(path, method):
+    if (method, path) in DIAGNOSTIC_REQUESTS:
+        return False
     if not path.startswith("/api/") or path.startswith("/api/auth/") or path in SAFE_MUTATIONS:
         return False
     # Cancellation only releases a draft; it never admits cloud/planning work.

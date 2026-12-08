@@ -539,6 +539,10 @@
     }
     applyAuthTranslations(logMenuItem);
     logMenuItem.addEventListener("click", () => window.openSettingsSection?.("console-application-logs-section"));
+    const diagnosticLink=document.createElement('a');diagnosticLink.href='/diagnostics';
+    diagnosticLink.target='_blank';diagnosticLink.rel='noopener noreferrer';
+    diagnosticLink.textContent='Abrir diagnóstico independente da manutenção';
+    query('#console-application-logs-section').querySelector('h2').after(diagnosticLink);
     const updateModal = document.createElement("section");
     updateModal.id = "console-update-workflow-modal";
     updateModal.className = "modal hidden";
@@ -1289,6 +1293,7 @@
       try {
         const result = await apiCall("/api/admin/diagnostic-bundle", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify(interval)});
         diagnosticStatus.textContent = `Bundle enviado: ${result.object_name} · ${result.size_bytes} bytes · logs completos: ${result.application_log_bytes} bytes · SHA-256 ${result.sha256}`;
+        if(result.partial)diagnosticStatus.textContent+=` · Bundle parcial: dados indisponíveis em ${(result.unavailable_datasets||[]).join(', ')}. Os logs coletados foram incluídos.`;
         pendingDiagnosticInterval = null;
         closeDiagnosticParModal();
       } catch (error) {

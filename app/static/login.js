@@ -2,6 +2,7 @@
   if(window.raijinUpdateSession?.active())return;
   const destination=(()=>{
     const query=new URLSearchParams(location.search),kinds=query.getAll('export'),scopes=query.getAll('scope_id');
+    if ([...query.keys()].length === 1 && query.getAll('diagnostics').length === 1 && query.get('diagnostics') === '1') return '/diagnostics';
     const known=['source-report','source-inventory','project-inventory','wave-manifest','tasks','events'];
     if([...query.keys()].length!==2||kinds.length!==1||scopes.length!==1||!known.includes(kinds[0]))return '/';
     const kind=kinds[0],scope=scopes[0];

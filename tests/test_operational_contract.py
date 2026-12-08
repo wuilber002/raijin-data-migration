@@ -2226,11 +2226,11 @@ def test_diagnostic_bundle_captures_sanitized_postgres_and_host_pressure_evidenc
     assert overview == {"requests": 2, "errors": 0, "p95_seconds": 0.42}
     assert "query strings" in latency["redaction"]
     source = Path("app/main.py").read_text(encoding="utf-8")
-    assert '"host-status.json": platform_status()' in source
-    assert '"host-resource-history.json": platform_status_history()' in source
-    assert '"postgres-diagnostics.json": postgres_diagnostic_snapshot(session)' in source
-    assert '"api-latency.json": api_latency_snapshot()' in source
-    assert '"sources.json": list_sources(session, compact=True)' in source
+    assert '"host-status.json": capture.get("host-status.json", platform_status, database=False)' in source
+    assert '"host-resource-history.json": capture.get("host-resource-history.json", platform_status_history, database=False)' in source
+    assert '"postgres-diagnostics.json": capture.get("postgres-diagnostics.json", lambda: postgres_diagnostic_snapshot(session))' in source
+    assert '"api-latency.json": capture.get("api-latency.json", api_latency_snapshot, database=False)' in source
+    assert '"sources.json": capture.get("sources.json", lambda: list_sources(session, compact=True))' in source
     assert "pg_stat_database" in source
     assert "pg_stat_activity" in source
     assert "pg_locks" in source

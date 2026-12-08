@@ -1,0 +1,201 @@
+"""Emergency diagnostics stay administrative, never maintenance work."""
+from datetime import timedelta
+from contextlib import contextmanager
+import io
+import json
+import zipfile
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import insert, select, text, update
+from sqlalchemy.orm import Session
+from sqlalchemy.orm import sessionmaker
+from fastapi import HTTPException
+
+from app import main, maintenance as m
+from app.diagnostic_collection import Collector, maintenance_snapshot
+from test_maintenance_http import http_runtime, client_for
+from test_maintenance_postgres import postgres
+
+PAR = 'https://objectstorage.test/p/private-test-token/n/ns/b/bucket/o/'
+STATES = ['NORMAL', 'DRAINING', 'QUIESCENT', 'UPDATING', 'ERROR_PAUSED', 'PAUSED_AFTER_UPDATE', 'UNKNOWN']
+
+
+def prepare(engine, state):
+    with engine.begin() as connection:
+        m.locked_control(connection)
+    if state != 'NORMAL':
+        m.enter(engine, actor='test', reason='diagnostic incident')
+        with engine.begin() as connection:
+            connection.execute(update(m.control).values(state=state))
+    with engine.begin() as connection:
+        connection.execute(insert(m.operations).values(id='d'*32, process_id='e'*32,
+            component='HTTP GET /api/sources/{source_id}/inventory.csv', generation=0, started_at=m.now()))
+
+
+def barrier(engine):
+    with engine.connect() as connection:
+        return {table.name: [tuple(row) for row in connection.execute(select(table))]
+                for table in (m.control, m.runs, m.operations, m.participants)}
+
+
+@pytest.mark.parametrize('state', STATES)
+def test_complete_par_workflow_during_every_state_preserves_barrier_and_logs(http_runtime, monkeypatch, state):
+    engine, root = http_runtime
+    prepare(engine, state)
+    before = barrier(engine)
+    monkeypatch.setenv('RAIJIN_APPLICATION_LOG_REQUEST_FILE', str(root / 'request-log.json'))
+    monkeypatch.setenv('RAIJIN_APPLICATION_LOG_RESULT_FILE', str(root / 'result-log.json'))
+    def no_admission(*args, **kwargs):
+        raise AssertionError('Diagnostics must not acquire a durable operation token')
+    monkeypatch.setattr(m, 'admit', no_admission)
+    client = client_for('ADMIN')
+    assert client.get('/diagnostics').status_code == 200
+    assert client.put('/api/admin/diagnostic-bundle/par', json={'par_url': PAR, 'prefix':'incident/'}).status_code == 200
+    configuration = client.get('/api/admin/diagnostic-bundle')
+    assert configuration.json() == {'configured': True} and 'private-test-token' not in configuration.text
+    end = main.utcnow() - timedelta(seconds=2)
+    interval = dict(start_at=(end - timedelta(hours=1)).isoformat(), end_at=end.isoformat())
+    response = client.post('/api/admin/application-logs', json={**interval,
+        'component':'all', 'level':'all', 'full_export':True})
+    assert response.status_code == 202
+    request_file = root / 'request-log.json'
+    assert json.loads(request_file.read_text())['full_export']
+    request_file.unlink()  # Emulate the independently running host collector.
+    log = b'collected while maintenance was blocked\n'
+    (root / 'bundle.log').write_bytes(log)
+    (root / 'application.log').write_bytes(b'bounded log preview')
+    (root / 'bundle-result.json').write_text(json.dumps(dict(status='SUCCEEDED',
+        component='all', level='all', full_export=True, truncated=False,
+        **{'from': interval['start_at'], 'until': interval['end_at'], 'collected_at':main.utcnow().isoformat()})))
+    assert client.get('/api/admin/application-logs?bundle=true&include_content=false').json()['available']
+    assert client.get('/api/admin/application-logs/download').content == b'bounded log preview'
+    uploaded = []
+    monkeypatch.setattr(main, 'diagnostic_par_preflight', lambda *args: None)
+    def broken_optional(*args, **kwargs):
+        raise RuntimeError(PAR)  # Provider details/credentials must not leak.
+    monkeypatch.setattr(main, 'list_sources', broken_optional)
+    class Accepted:
+        def __enter__(self): return self
+        def __exit__(self, *args): return None
+        def getcode(self): return 200
+    def upload(request, *, timeout):
+        assert timeout == 90 and hasattr(request.data, 'read')
+        uploaded.append(request.data.read())
+        # Statistics locks were released BEFORE the network upload.
+        with engine.connect() as connection:
+            assert connection.execute(select(m.control.c.state)).scalar_one() == state
+        return Accepted()
+    monkeypatch.setattr(main, 'urlopen', upload)
+    response = client.post('/api/admin/diagnostic-bundle', json=interval)
+    assert response.status_code == 200, response.text
+    assert response.json()['uploaded'] and response.json()['partial']
+    assert 'sources.json' in response.json()['unavailable_datasets']
+    with zipfile.ZipFile(io.BytesIO(uploaded[0])) as archive:
+        assert archive.read('application-log.txt') == log
+        manifest = json.loads(archive.read('manifest.json'))
+        assert manifest['partial'] and 'sources.json' in manifest['unavailable_datasets']
+        assert json.loads(archive.read('sources.json'))['available'] is False
+        errors = archive.read('collection-errors.json')
+        assert b'private-test-token' not in errors
+        assert all(b'private-test-token' not in archive.read(name)
+                   for name in archive.namelist() if name.endswith('.json'))
+        evidence = json.loads(archive.read('maintenance.json'))
+        assert evidence['control']['state'] == state and len(evidence['operations']) == 1
+    assert not (root / 'bundle.log').exists()
+    assert client.delete('/api/admin/diagnostic-bundle/par?confirm=true').status_code == 200
+    assert client.put('/api/admin/diagnostic-bundle/par', json={'par_url': PAR, 'prefix':'renewed/'}).status_code == 200
+    assert barrier(engine) == before
+
+
+def test_diagnostics_do_not_bypass_authentication_roles_csrf_or_allow_other_operations(http_runtime):
+    engine, root = http_runtime
+    prepare(engine, 'ERROR_PAUSED')
+    before = barrier(engine)
+    anonymous = TestClient(main.app)
+    page = anonymous.get('/diagnostics', follow_redirects=False)
+    assert page.status_code == 303 and page.headers['location'] == '/login?diagnostics=1'
+    for method, path in m.DIAGNOSTIC_REQUESTS:
+        assert anonymous.request(method, path, json={}).status_code == 401
+        for role in ('VIEWER', 'OPERATOR'):
+            assert client_for(role).request(method, path, json={}).status_code == 403
+        if method not in ('GET', 'HEAD'):
+            assert client_for('ADMIN').request(method, path, json={}, headers={'x-raijin-csrf-token':'wrong'}).status_code == 403
+    assert client_for('VIEWER').get('/diagnostics').status_code == 403
+    assert client_for('OPERATOR').get('/diagnostics').status_code == 403
+    assert client_for('ADMIN').post('/api/sources', json={}).status_code == 423
+    assert barrier(engine) == before
+
+
+def test_single_flight_and_log_validation_still_apply_in_maintenance(http_runtime):
+    engine, _ = http_runtime
+    prepare(engine, 'UPDATING')
+    before = barrier(engine)
+    client = client_for('ADMIN')
+    end = main.utcnow() - timedelta(seconds=2)
+    payload = dict(start_at=(end - timedelta(hours=1)).isoformat(), end_at=end.isoformat())
+    assert main.DIAGNOSTIC_BUNDLE_LOCK.acquire(blocking=False)
+    try:
+        response = client.post('/api/admin/diagnostic-bundle', json=payload)
+        assert response.status_code == 409 and 'já está' in response.json()['detail']
+    finally:
+        main.DIAGNOSTIC_BUNDLE_LOCK.release()
+    # Absent/stale logs are not silently uploaded merely because maintenance is active.
+    assert client.post('/api/admin/diagnostic-bundle', json=payload).status_code == 409
+    assert barrier(engine) == before
+
+
+def test_exception_is_exact_not_an_admin_prefix_bypass():
+    for method, path in m.DIAGNOSTIC_REQUESTS:
+        assert not m.request_requires_admission(path, method)
+    for path in ['/api/admin/diagnostic-bundle/extra', '/api/admin/application-logs-extra',
+                 '/api/admin/users', '/api/sources', '/api/admin/diagnostic-bundle/par']:
+        assert m.request_requires_admission(path, 'POST')
+
+
+def test_optional_locked_postgres_dataset_does_not_abort_following_evidence(postgres):
+    with postgres.begin() as connection:
+        connection.exec_driver_sql('CREATE TABLE diagnostic_blocked_fixture (id INTEGER)')
+    blocker = postgres.connect()
+    try:
+        blocker.exec_driver_sql('LOCK diagnostic_blocked_fixture IN ACCESS EXCLUSIVE MODE')
+        with Session(postgres) as session:
+            capture = Collector(session)
+            failed = capture.get('blocked.json', lambda: session.execute(text('SELECT * FROM diagnostic_blocked_fixture')).all())
+            assert not failed['available'] and failed['reason'] == 'DIAGNOSTIC_DATASET_UNAVAILABLE'
+            assert not session.in_transaction()
+            assert capture.get('next.json', lambda: {'answer':session.scalar(text('SELECT 42'))}) == {'answer':42}
+            assert not session.in_transaction() and list(capture.errors) == ['blocked.json']
+    finally:
+        blocker.close()
+
+
+def test_maintenance_evidence_never_calls_status_or_recovers_an_operation(postgres, monkeypatch):
+    m.enter(postgres, actor='test', reason='keep held')
+    with postgres.begin() as connection:
+        connection.execute(insert(m.operations).values(id='a'*32, process_id='b'*32,
+            component='HTTP READONLY v1 /api/sources/{source_id}/inventory.csv', generation=0, started_at=m.now()))
+    before = barrier(postgres)
+    monkeypatch.setattr(m, 'status', lambda *args, **kwargs: pytest.fail('Diagnostics must not reconcile maintenance'))
+    with Session(postgres) as session:
+        result = Collector(session).get('maintenance.json', lambda: maintenance_snapshot(session))
+    assert result['available'] and result['control']['state'] == 'DRAINING'
+    assert len(result['operations']) == 1 and barrier(postgres) == before
+
+
+def test_required_diagnostic_configuration_queries_are_bounded_too(postgres, monkeypatch):
+    monkeypatch.setattr(main, 'SessionLocal', sessionmaker(bind=postgres))
+    with postgres.begin() as connection:
+        connection.exec_driver_sql('CREATE TABLE diagnostic_configuration_fixture (id INTEGER)')
+    blocker = postgres.connect()
+    try:
+        blocker.exec_driver_sql('LOCK diagnostic_configuration_fixture IN ACCESS EXCLUSIVE MODE')
+        with pytest.raises(HTTPException) as raised:
+            with contextmanager(main.get_diagnostic_session)() as session:
+                assert session.scalar(text('SHOW statement_timeout')) == '2s'
+                assert session.scalar(text('SHOW lock_timeout')) == '250ms'
+                session.execute(text('SELECT * FROM diagnostic_configuration_fixture'))
+        assert raised.value.status_code == 503
+        assert 'manutenção' in raised.value.detail
+    finally:
+        blocker.close()
