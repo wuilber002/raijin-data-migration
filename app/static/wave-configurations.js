@@ -56,6 +56,7 @@
     for(const [node,message] of previewDefaults)node.textContent=message;
     el('continuous-pipeline-launch-status').textContent='';el('continuous-pipeline-launch-status').classList.add('hidden');
     el('wave-creation-card').classList.add('hidden');
+    el('wave-configuration-creation-status').classList.add('hidden');
     closeEditor();el('wave-configuration-save-message').textContent='';
     el('wave-configuration-edit-context').textContent='';
   }
@@ -148,6 +149,13 @@
     el('wave-configuration-save-message').textContent=message;
     status.classList.remove('hidden');
   }
+  window.raijinWaveCreationFeedback = function(message, state='busy') {
+    const status=el('wave-configuration-creation-status');
+    status.dataset.state=state;
+    status.setAttribute('role',state==='error'?'alert':'status');
+    el('wave-configuration-creation-message').textContent=message;
+    status.classList.remove('hidden');
+  };
   function closeEditor() {
     editing=null;
     el('wave-configuration-editor').classList.add('hidden');
@@ -179,7 +187,7 @@
     if (method.selectedOptions[0]?.disabled) {method.value = 'import-pipeline';showWaveCreationMethod();}
     const action = el('wave-create-submit');
     if (!action.classList.contains('wave-create-busy')) {
-      action.disabled = !source || !canWrite() || saving || Boolean(creationRequests) || Boolean(window.raijinMissingImports?.blocked());
+      action.disabled = !source || !canWrite() || saving || Boolean(creationRequests) || Boolean(window.raijinImportSubmissionBusy) || Boolean(window.raijinMissingImports?.blocked());
       action.textContent = 'Salvar nova configuração';
       action.setAttribute('aria-disabled', String(action.disabled));
     }

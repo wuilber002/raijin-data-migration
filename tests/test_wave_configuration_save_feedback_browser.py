@@ -143,7 +143,7 @@ def test_both_save_indicators_keep_visible_animation_while_waiting(page,motion):
     start_save(page)
     page.clock.resume()
     states=page.evaluate('''() => [
-      ['.wave-configuration-save-spinner',null],['.wave-config-save-busy','::before']
+      ['#wave-configuration-save-status .wave-configuration-save-spinner',null],['.wave-config-save-busy','::before']
     ].map(([selector,pseudo])=>{
       const node=document.querySelector(selector),style=getComputedStyle(node,pseudo);
       return {selector,pseudo,name:style.animationName,state:style.animationPlayState,
@@ -161,5 +161,5 @@ def test_both_save_indicators_keep_visible_animation_while_waiting(page,motion):
     assert page.evaluate("calls.filter(call=>call.options.method==='PUT').length")==1
     page.evaluate('failSave()')
     page.wait_for_function("document.querySelector('#wave-configuration-save-status').dataset.state==='error'")
-    assert not page.locator('.wave-configuration-save-spinner').is_visible()
+    assert not page.locator('#wave-configuration-save-status .wave-configuration-save-spinner').is_visible()
     assert page.evaluate("getComputedStyle(document.querySelector('#wave-configuration-edit-form button[type=submit]'),'::before').content") in ('none','normal')

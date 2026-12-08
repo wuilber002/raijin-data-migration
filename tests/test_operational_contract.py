@@ -5594,12 +5594,14 @@ def test_dynamic_schedule_uses_safety_to_advance_later_restore_not_delay_first_w
 
 
 def test_dynamic_scheduler_uses_a_durable_restore_horizon_and_not_all_jobs_at_once():
+    import inspect
+    from app import main
     source = Path("app/main.py").read_text(encoding="utf-8")
     worker = Path("app/real_worker.py").read_text(encoding="utf-8")
     assert "def release_dynamic_restore_horizon" in source
     assert "restore_horizon_waves" in source
     assert "materialize_dynamic_pipeline_horizon" in source
-    assert "release_dynamic_restore_horizon(session, settings)" in source
+    assert "release_dynamic_restore_horizon(session, settings)" not in inspect.getsource(main._create_import_continuous_pipeline_once)
     assert "release_dynamic_restore_horizon(session, settings)" in worker
 
 

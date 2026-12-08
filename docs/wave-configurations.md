@@ -76,6 +76,41 @@ está em fila. Outro import não pode reservar os mesmos objetos; um pipeline
 normal deixa essas reservas para seu proprietário. Não é necessário executar
 novo discovery apenas para cadastrar o próximo pipeline.
 
+### Cadastro de import: isolamento e conflitos temporários
+
+O cadastro por arquivo bloqueia e valida somente a source selecionada e pode
+materializar seu horizonte inicial. Não executa a rotina global de liberação
+de restores dentro dessa transação: essa passagem continua pertencendo ao
+controlador, após o commit do cadastro. Assim, cadastrar uma configuração não
+precisa adquirir locks das outras sources nem disparar tarefas de restore no
+próprio request HTTP. A ordem da fila, reservas e proteção de configurações já
+iniciadas permanecem inalteradas.
+
+Somente conflitos comprovados do PostgreSQL (`55P03`, `40P01`, `40001`) ou a
+rejeição identificada de source ocupada recebem retentativa automática. São
+no máximo três tentativas no servidor, com esperas de 200 ms e 500 ms, sempre
+depois de rollback e sem transação aberta durante a espera. Cada tentativa
+revalida source ativa, objetos elegíveis, reservas, discovery pontual e o CSV
+entregue/aceite de exclusões. A admissão de manutenção cobre todo o request.
+Ao esgotar, retorna HTTP 409 com `X-Raijin-Error-Code: SOURCE_CONFIGURATION_BUSY`.
+Conflitos de negócio, timeout de instrução e falhas de conexão/resultado incerto
+não são reenviados automaticamente. Não há repetição de chamadas AWS nesse fluxo.
+
+O modal mostra a validação, o envio e os erros de cadastro localmente. Uma falha
+não limpa o TXT, os parâmetros ou os aceites ainda válidos; um novo envio passa
+novamente pelas verificações. Se a confirmação de gravação for incerta, consulte
+**Atualizar lista** antes de reenviar. A interface impede envios simultâneos e
+verifica se o rascunho mudou enquanto a confirmação estava aberta. Detalhes de
+erro da prévia do pipeline aparecem também junto ao arquivo, não apenas nas
+notificações globais que ficam ocultas com o modal aberto.
+
+Validação desta correção: 387 testes distintos aprovados em recortes de domínio,
+PostgreSQL local, HTTP/RBAC/CSRF/manutenção, contratos e Chromium. Inclui conflito
+real de row lock, transação PostgreSQL abortada, revalidação após rollback,
+ausência de leituras após commit, liberação posterior pelo controlador e
+preservação do arquivo/parâmetros em erros. Não é comprovação de desempenho em
+produção nem confirmação da causa da oscilação original do botão fora do envio.
+
 ## Discovery pontual no import de pipeline contínuo
 
 Em **Nova configuração → Pipeline contínuo por import de arquivo**, a prévia

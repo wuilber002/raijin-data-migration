@@ -511,6 +511,7 @@
   <div class="row"><button id="wave-configuration-new" type="button" onclick="newWaveConfiguration()">Nova configuração</button><button id="wave-configurations-refresh" type="button" class="secondary" onclick="loadWaveConfigurations()">Atualizar lista</button></div>
   <div id="wave-configuration-removal-status" class="hidden wave-configuration-save-status" role="status" aria-live="polite" aria-atomic="true"><span class="wave-configuration-save-spinner" aria-hidden="true"></span><span id="wave-configuration-removal-message"></span></div>
   <div id="wave-configurations-list" class="report-content" aria-live="polite"></div><button id="wave-configurations-more" type="button" class="secondary hidden" onclick="loadWaveConfigurations(true)">Mais configurações</button>
+  <div id="wave-configuration-creation-status" class="hidden wave-configuration-save-status" role="status" aria-live="polite" aria-atomic="true"><span class="wave-configuration-save-spinner" aria-hidden="true"></span><span id="wave-configuration-creation-message"></span></div>
   <section id="wave-configuration-editor" class="hidden"><h3 id="wave-configuration-editor-title">Editar configuração</h3><p id="wave-configuration-edit-context" class="hint"></p>
   <div id="wave-configuration-save-status" class="hidden wave-configuration-save-status" role="status" aria-live="polite" aria-atomic="true"><span class="wave-configuration-save-spinner" aria-hidden="true"></span><span id="wave-configuration-save-message"></span></div>
   <form id="wave-configuration-edit-form" class="grid">
@@ -1396,7 +1397,7 @@ $('#priority-import-wave-form').addEventListener('submit',async event=>{event.pr
 let importPipelineContent='';
 function importPipelinePayload(){return {content:importPipelineContent,max_bytes:waveBytes('#import-pipeline-wave-size','#import-pipeline-wave-unit'),restore_days:Number($('#import-pipeline-restore-days').value),restore_tier:$('#import-pipeline-restore-tier').value,storage_class:storageClassValue(),transfer_release_policy:'AS_OBJECTS_AVAILABLE'}}
 async function loadImportPipelineFile(){const file=$('#import-pipeline-file').files?.[0],target=$('#import-pipeline-wave-preview'),draft=window.raijinWaveDraft?.capture('import-pipeline-file');if(draft&&!draft.current())return;importPipelineContent='';if(!file){target.textContent='Selecione o arquivo de URIs S3.';return}if(file.size>8*1024*1024){target.textContent='O arquivo excede o limite de 8 MB.';say('O arquivo de importação excede o limite de 8 MB.',true);return}try{const content=await file.text();if((draft&&!draft.current())||$('#import-pipeline-file').files?.[0]!==file)return;importPipelineContent=content;await previewImportPipelineFile()}catch(error){if((draft&&!draft.current())||$('#import-pipeline-file').files?.[0]!==file)return;target.textContent='Não foi possível ler o arquivo selecionado.';say(`Pipeline por import: ${error.message}`,true)}}
-async function previewImportPipelineFile(){const target=$('#import-pipeline-wave-preview'),draft=window.raijinWaveDraft?.capture('import-pipeline-wave-preview');if(draft&&!draft.current())return;if(!selectedSource||!importPipelineContent)return;const payload=importPipelinePayload();if(!payload.max_bytes){target.textContent='Informe um tamanho alvo válido.';return}try{target.textContent='Validando integralmente a lista com o discovery…';const d=await api(`/api/sources/${selectedSource}/waves/prioritized-import/preview`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});if(draft&&!draft.current())return;target.innerHTML=prioritizedWaveImportPreviewMarkup(d);window.raijinImportDiscovery?.previewed(d)}catch(error){if(draft&&!draft.current())return;target.textContent='A lista não pôde ser validada.';say(`Pipeline por import: ${error.message}`,true)}}
+async function previewImportPipelineFile(){const target=$('#import-pipeline-wave-preview'),draft=window.raijinWaveDraft?.capture('import-pipeline-wave-preview');if(draft&&!draft.current())return;if(!selectedSource||!importPipelineContent)return;const payload=importPipelinePayload();if(!payload.max_bytes){target.textContent='Informe um tamanho alvo válido.';return}try{target.textContent='Validando integralmente a lista com o discovery…';const d=await api(`/api/sources/${selectedSource}/waves/prioritized-import/preview`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});if(draft&&!draft.current())return;target.innerHTML=prioritizedWaveImportPreviewMarkup(d);window.raijinImportDiscovery?.previewed(d)}catch(error){if(draft&&!draft.current())return;target.textContent=`A lista não pôde ser validada: ${error.message}`;say(`Pipeline por import: ${error.message}`,true)}}
 $('#import-pipeline-wave-form').addEventListener('submit',async event=>{event.preventDefault();if(!selectedSource)return say('Selecione uma origem antes de iniciar o pipeline.',true);if(!importPipelineContent)return say('Selecione um arquivo de URIs S3.',true);const payload=importPipelinePayload();if(!payload.max_bytes)return say('Informe um tamanho alvo válido.',true);try{const preview=await api(`/api/sources/${selectedSource}/waves/prioritized-import/preview`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});$('#import-pipeline-wave-preview').innerHTML=prioritizedWaveImportPreviewMarkup(preview);if(preview.missing||preview.unavailable)return say('A lista deve coincidir integralmente com o discovery atual; nenhum pipeline foi iniciado.',true);if(!preview.objects)return say('Nenhum objeto elegível foi encontrado na lista.',true);if(!await ask(`Iniciar pipeline contínuo com ${fmt(preview.objects)} objeto(s) (${bytes(preview.bytes)})? Somente as primeiras waves serão materializadas agora; as demais serão criadas conforme a capacidade avançar.`))return;const d=await api(`/api/sources/${selectedSource}/waves/import-pipeline`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});say(`Pipeline por import #${d.pipeline_run_id} iniciado com ${fmt(d.objects)} objeto(s); ${fmt(d.waves)} wave(s) criada(s) no horizonte inicial.`);await Promise.all([loadSummary(),loadInventory(),loadWaves(),loadTasks(),loadHealth(),loadEvents(),loadPipelineHistory()])}catch(error){say(`Pipeline por import: ${error.message}`,true)}});
 $('#prefix-wave-form').addEventListener('submit',async e=>{e.preventDefault();await submitAutomaticWaveForm(true)});
 $('#dynamic-wave-form').addEventListener('submit',async e=>{e.preventDefault();await submitDynamicWaves()});
@@ -1613,6 +1614,7 @@ const submitAutomaticWaveFormWithoutStorageClass=submitAutomaticWaveForm;submitA
 $('#wave-form').addEventListener('submit',async event=>{event.preventDefault();event.stopImmediatePropagation();if(!selectedSource)return say('Selecione uma origem antes de criar a onda.',true);const maxBytes=waveBytes('#wave-size','#wave-size-unit');if(!maxBytes)return say('Informe uma quantidade válida para a onda.',true);try{const d=await api(`/api/sources/${selectedSource}/waves`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:$('#wave-name').value.trim(),max_bytes:maxBytes,restore_days:Number($('#restore-days').value),restore_tier:$('#restore-tier').value,storage_class:storageClassValue(),transfer_release_policy:$('#wave-transfer-release-policy').value})});say(`Onda ${d.name} criada com ${fmt(d.objects)} objetos (${bytes(d.bytes)}).`);await Promise.all([loadSummary(),loadInventory(),loadWaves(),loadTasks(),loadHealth(),loadEvents()])}catch(error){say(error.message,true)}},true);
 const prioritizedWaveImportPreviewMarkupWithoutStorageClass=prioritizedWaveImportPreviewMarkup;prioritizedWaveImportPreviewMarkup=function(data){const base=prioritizedWaveImportPreviewMarkupWithoutStorageClass(data),filtered=Number(data.filtered_out||0);if(!filtered)return base;const example=data.filtered_out_examples?.[0]||{};return `${base}<p class="warning"><b>${fmt(filtered)}</b> objeto(s) da lista não pertencem à classe de armazenamento selecionada. Exemplo: <code>${escape(example.key||'')}</code> (${escape(example.storage_class||'UNKNOWN')}). Escolha “Todas as classes” ou ajuste o arquivo.</p>`};
 async function submitStorageClassFilteredImport(pipeline){
+  if(window.raijinImportSubmissionBusy)return;
   if(pipeline&&window.raijinImportDiscovery?.pending())return say('Aguarde a conclusão do discovery pontual antes de salvar a configuração.',true);
   const sourceId=String(selectedSource||'');
   const draft=window.raijinWaveDraft?.capture(pipeline?'submit-import-pipeline':'submit-priority-import');if(draft&&!draft.current())return;
@@ -1622,22 +1624,42 @@ async function submitStorageClassFilteredImport(pipeline){
   const payload=pipeline?importPipelinePayload():prioritizedWaveImportPayload();
   if(!payload.max_bytes)return say('Informe um tamanho alvo válido.',true);
   const previewTarget=$(pipeline?'#import-pipeline-wave-preview':'#priority-import-wave-preview');
+  const signature=JSON.stringify(payload),method=pipeline?'import-pipeline':'priority-import';
+  const current=()=>String(selectedSource)===sourceId&&(!draft||draft.current())&&$('#wave-creation-method').value===method
+    &&JSON.stringify(pipeline?importPipelinePayload():prioritizedWaveImportPayload())===signature;
+  const feedback=(message,state='busy')=>window.raijinWaveCreationFeedback?.(message,state);
+  const ensureCurrent=()=>{
+    if(current())return true;
+    if(String(selectedSource)===sourceId&&(!draft||draft.current()))feedback('O formulário mudou durante a confirmação. Confira a nova prévia e salve novamente; nada foi cadastrado.','error');
+    return false;
+  };
+  let confirmed=false;
+  window.raijinImportSubmissionBusy=true;syncSourceDependentControls();
+  feedback('Revalidando a lista antes de salvar… Aguarde a confirmação do servidor.');
   try{
     const preview=await api(`/api/sources/${sourceId}/waves/prioritized-import/preview`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
-    if(String(selectedSource)!==sourceId)return;
-    if(draft&&!draft.current())return;
+    if(!ensureCurrent())return;
     previewTarget.innerHTML=prioritizedWaveImportPreviewMarkup(preview);
     if(pipeline)window.raijinImportDiscovery?.previewed(preview);
-    if(preview.unavailable||preview.filtered_out)return say('Há arquivos indisponíveis ou fora da classe selecionada; ajuste a lista antes de continuar.',true);
-    if(preview.missing&&!window.raijinMissingImports?.authorize(pipeline,preview,payload))return;
+    if(preview.unavailable||preview.filtered_out){feedback('Há arquivos indisponíveis ou fora da classe selecionada; ajuste a lista antes de continuar. Nada foi cadastrado.','error');return;}
+    if(preview.missing&&!window.raijinMissingImports?.authorize(pipeline,preview,payload)){feedback('Baixe o CSV obrigatório dos ausentes e confirme a exclusão antes de salvar. Nada foi cadastrado.','error');return;}
     if(!preview.missing)window.raijinMissingImports?.authorize(pipeline,preview,payload);
-    if(!preview.objects)return say('Nenhum objeto elegível foi encontrado na lista.',true);
-    if(!await ask(pipeline?`Cadastrar pipeline contínuo com ${fmt(preview.objects)} objeto(s) (${bytes(preview.bytes)})? Ele aguardará os pipelines anteriores desta source.`:`Criar ${fmt(preview.estimated_waves)} wave(s) prioritária(s) para ${fmt(preview.objects)} objeto(s) (${bytes(preview.bytes)})?`))return;
-    if(String(selectedSource)!==sourceId)return;
+    if(!preview.objects){feedback('Nenhum objeto elegível foi encontrado na lista. Nada foi cadastrado.','error');return;}
+    if(!await ask(pipeline?`Cadastrar pipeline contínuo com ${fmt(preview.objects)} objeto(s) (${bytes(preview.bytes)})? Ele aguardará os pipelines anteriores desta source.`:`Criar ${fmt(preview.estimated_waves)} wave(s) prioritária(s) para ${fmt(preview.objects)} objeto(s) (${bytes(preview.bytes)})?`)){feedback('Cadastro não enviado. O formulário foi preservado.','success');return;}
+    if(!ensureCurrent())return;
+    feedback(pipeline?'Salvando configuração… Conflitos temporários terão até 3 tentativas no servidor. Não reenvie a solicitação.':'Salvando waves prioritárias… Aguarde a confirmação do servidor.');
     const endpoint=pipeline?'import-pipeline':'prioritized-import',d=await api(`/api/sources/${sourceId}/waves/${endpoint}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
+    confirmed=true;
     say(pipeline?`Pipeline por import #${d.pipeline_run_id} ${d.status==='QUEUED'?'cadastrado em fila':'registrado'} com ${fmt(d.objects)} objeto(s).`:`${fmt(d.waves)} wave(s) prioritária(s) criada(s), com ${fmt(d.objects)} objeto(s) (${bytes(d.bytes)}).`);
     if(String(selectedSource)===sourceId)await Promise.all([loadSummary(),loadInventory(),loadWaves(),loadTasks(),loadHealth(),loadEvents(),...(pipeline?[loadPipelineHistory()]:[])]);
-  }catch(error){if(!draft||draft.current())say(`${pipeline?'Pipeline por import':'Importação prioritária'}: ${error.message}`,true)}
+  }catch(error){
+    if(String(selectedSource)===sourceId&&(confirmed||!draft||draft.current())){
+      const rejected=[400,401,403,404,409,422,423,429].includes(error.status);
+      const message=confirmed?'Configuração cadastrada, mas não foi possível atualizar a tela. Atualize a lista para conferir.'
+        :`${rejected?'Não foi possível cadastrar a configuração.':'Não foi possível confirmar o cadastro. Atualize a lista antes de reenviar.'} ${error.message} O formulário foi preservado.`;
+      feedback(message,'error');say(message,true);
+    }
+  }finally{window.raijinImportSubmissionBusy=false;syncSourceDependentControls();}
 }
 $('#priority-import-wave-form').addEventListener('submit',event=>{event.preventDefault();event.stopImmediatePropagation();submitStorageClassFilteredImport(false)},true);
 $('#import-pipeline-wave-form').addEventListener('submit',event=>{event.preventDefault();event.stopImmediatePropagation();submitStorageClassFilteredImport(true)},true);

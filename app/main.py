@@ -58,7 +58,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint, and_, case, create_engine, delete, false, func, insert, inspect, or_, select, text, update
 from sqlalchemy.engine import URL, make_url
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, mapped_column, relationship, selectinload, sessionmaker
 
 from app.cloud_backends import backend_for
@@ -16601,6 +16601,35 @@ def create_prioritized_import_waves(source_id: int, payload: PrioritizedWaveImpo
 @app.post("/api/sources/{source_id}/waves/import-pipeline", status_code=201)
 def create_import_continuous_pipeline(source_id: int, payload: PrioritizedWaveImport,
                                       session: Session = Depends(get_session),request: FastAPIRequest = None) -> dict:
+    """Retry only proven transaction conflicts, never an ambiguous acknowledgement.
+
+    Each attempt starts again at the source lock and repeats every eligibility,
+    reservation, discovery and audited-exclusion check. Sleep with no open
+    transaction; connection errors and ordinary business conflicts are not safe
+    to replay. The route's maintenance admission covers the whole request.
+    """
+    for attempt in range(3):
+        try:
+            return _create_import_continuous_pipeline_once(source_id, payload, session, request)
+        except (DBAPIError, HTTPException) as error:
+            retryable = (getattr(getattr(error, "orig", None), "sqlstate", None)
+                         in {"55P03", "40P01", "40001"}) or (
+                isinstance(error, HTTPException) and error.status_code == 409
+                and (error.headers or {}).get("X-Raijin-Error-Code") == wave_configurations.SOURCE_BUSY_CODE
+            )
+            if not retryable:
+                raise
+            session.rollback()
+            if attempt == 2:
+                raise HTTPException(409,
+                    "A source permaneceu ocupada após 3 tentativas. A configuração não foi cadastrada; "
+                    "o formulário foi preservado. Atualize a lista antes de tentar novamente.",
+                    headers={"X-Raijin-Error-Code": wave_configurations.SOURCE_BUSY_CODE}) from error
+            time.sleep((0.2, 0.5)[attempt])
+
+
+def _create_import_continuous_pipeline_once(source_id: int, payload: PrioritizedWaveImport,
+                                           session: Session, request: FastAPIRequest = None) -> dict:
     """Start a continuous pipeline that can consume only a validated file list."""
     source = wave_configurations.lock_source(session, source_id, nowait=True)
     active_source_or_409(session, source_id)
@@ -16647,17 +16676,23 @@ def create_import_continuous_pipeline(source_id: int, payload: PrioritizedWaveIm
     created = materialize_dynamic_pipeline_horizon(
         session, settings, run, now=source_scheduler_clock(source).effective_now
     )
-    release_dynamic_restore_horizon(session, settings)
+    # Do not run the global restore scheduler while holding this source's lock.
+    # It locks other sources and can deadlock with the controller's ordered
+    # pass. The controller releases due restores after this local commit.
     record_event(
         session, "IMPORT_CONTINUOUS_PIPELINE_STARTED",
         f"Import pipeline run {run.id} started with {len(plan['objects'])} validated object(s) / "
         f"{plan['bytes']} byte(s); {len(created)} wave(s) materialized in the initial horizon.",
         source_id=source.id,
     )
+    # Serialize before commit: SessionLocal expires ORM instances on commit.
+    # Reading them afterwards could open a new transaction and misclassify a
+    # response-read failure as a replayable failure of the committed creation.
+    response = {"pipeline_run_id": run.id, "status": run.status, "waves": len(created), "objects": len(plan["objects"]),
+                "bytes": plan["bytes"], "scheduled_restores": True,
+                "names": [wave.name for wave in created]}
     session.commit()
-    return {"pipeline_run_id": run.id, "status": run.status, "waves": len(created), "objects": len(plan["objects"]),
-            "bytes": plan["bytes"], "scheduled_restores": True,
-            "names": [wave.name for wave in created]}
+    return response
 
 
 def import_pipeline_recovery_assessment(session: Session, run: DynamicPipelineRun) -> dict:
