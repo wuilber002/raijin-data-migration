@@ -131,7 +131,7 @@ def fold(connection, current, batch):
         connection.execute(delete(receipts).where(receipts.c.id.in_(copied)))
 
 
-def advance(connection, current, limit):
+def advance(connection, current, limit, *, touched=None):
     """Import previously known maxima, never original objects, in bounded pages."""
     if context.slot() != 1 or limit <= 0:
         return 0
@@ -150,6 +150,8 @@ def advance(connection, current, limit):
         models.history.c.tenant_id == row['input_tenant_id'], models.history.c.source_id > row['cursor_source_id'])
         .order_by(models.history.c.source_id).limit(limit)))
     _maxima(connection, dict(page))
+    if touched is not None:
+        touched.update(source for source, _ in page)
     connection.execute(update(bootstrap).where(bootstrap.c.capture_tenant_id == canonical,
         bootstrap.c.input_tenant_id == row['input_tenant_id']).values(
             cursor_source_id=page[-1][0] if page else row['cursor_source_id'], done=len(page) < limit))

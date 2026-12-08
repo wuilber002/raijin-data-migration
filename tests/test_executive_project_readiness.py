@@ -88,6 +88,9 @@ def test_partial_source_cannot_be_published_and_resume_preserves_cursor(mixed):
     rm.consume(engine, batch_size=8)
     partial = read_without_inventory(engine, client).json()
     assert partial['coverage']['preparing_sources']==1 and partial['total_files'] is None
+    progress=partial['sources'][0]['summary']['preparation']
+    assert progress['phase']=='ENUMERATING' and progress['last_progress_at']
+    assert progress['checkpoint_id'] and 'key' not in progress
     with engine.connect() as c:
         before = c.execute(select(scope.cursors).where(scope.cursors.c.entity_type == ready.KIND,
             scope.cursors.c.owner_id == 17)).mappings().one()

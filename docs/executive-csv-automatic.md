@@ -72,6 +72,67 @@ nenhuma chamada AWS/OCI, novo discovery, cron real ou upload foi executado.
 
 ## Utilização
 
+### Atualização diferencial e acompanhamento por source —08/12/2026
+
+Gerar o CSV não recalcula o inventário. Serializa uma linha por source do ponto
+persistido; limites de5.000 sources/8MiB continuam válidos. O prazo de120min é
+uma política de reutilização, não uma necessidade técnica do serializador nem
+o intervalo de atualização das estatísticas. Recomendação operacional:5min,
+configurável por ADMIN no modal do CSV. O valor salvo não é alterado por este
+ajuste; o administrador pode reduzi-lo sem novo discovery/bootstrap. O prazo
+não garante que uma consolidação pendente estará pronta ao vencer.
+
+Medição local isolada (cinco repetições, dados sintéticos já em memória): mediana
+de2,05ms/20 sources e7,13ms/65 sources; no teto de5.000,703,32ms. Não inclui
+PostgreSQL, admissão, fila ou rede; não é benchmark de produção nem SLA. Mostra
+a diferença entre serialização pequena e a primeira consolidação de milhões
+de objetos, que continua em lotes fora do HTTP.
+
+Publicações executivas agora recompõem somente os projetos afetados. Alteração
+de associação da source atualiza tanto o projeto anterior quanto o novo;
+importação da evidência histórica informa explicitamente as sources tocadas.
+Turnos auxiliares apenas semeiam projetos ainda sem ponto, sem desserializar
+inventários persistidos de todos os outros projetos. Nada limita a captura às
+duas sources hoje em transferência: mudanças legítimas continuam capturadas.
+
+Durante a carga inicial, os turnos reservados aos deltas de sources já cobertas
+rotacionam entre as que possuem trabalho capturado. Sources prontas sem
+alterações não consomem esses turnos. Uma entrada de bootstrap pode ter recebido
+uma transferência posterior coalescida e por isso não é ignorada. Mantêm-se
+o teto total por unidade, os checkpoints, a parte para enumeração e as demais
+lanes. Não é um novo worker nem um recálculo integral por transferência.
+
+A tela distingue espera pela enumeração, leitura inicial, publicação em lotes
+e espera pela publicação. Mostra checkpoint ID e último avanço registrado,
+quando conhecido. **ID não é contagem nem percentual**; reabrir/consultar não
+avança o relógio. O registro `executive-progress-v1` usa o catálogo de cursores
+existente, na mesma transação do trabalho, separado da prova de cobertura:
+checkpoints anteriores continuam válidos, inclusive numa reversão de código.
+Não há nova tabela, migração ou reconstrução para habilitar o acompanhamento.
+
+O bundle acrescenta `executive-preparation.json`, até1.000 sources, com etapa,
+cursor da leitura, cursor da geração em publicação, última publicação da source,
+geração e saúde do consolidador. Não contém chaves de objetos ou exceções brutas
+e não varre inventários. Compare dois bundles para comprovar avanço por source;
+heartbeat/versão global, sozinhos, não são essa prova. Checkpoint antigo sem
+relógio informa nulo até o próximo avanço efetivo. Falha de coleta é explícita
+e não impede produzir o restante do ZIP.
+
+**Validação R07:**383 casos distintos selecionados aprovados, zero skips e
+falhas finais, com SQLite/PostgreSQL locais e Chromium. Incluem deltas sem
+republicar projeto inativo, mudança de associação, seed de projeto vazio,
+recuperação/rediscovery, fonte ocupada, retomada/rollback, formato CSV v2 e
+download real durante a carga de20mil objetos em outro projeto. Bundle testado
+com coleta READ ONLY sem inventário/DML e com log de5MiB preservado integralmente.
+Semântica de campos desconhecidos, controle de acesso e limites preservados.
+
+Evidências: `/tmp/raijin-executive-efficiency-{baseline,browser,final,integration,format-final,e2e-final}.xml`.
+Repetições foram descontadas; casos unitários supersedidos foram substituídos
+pelos equivalentes finais SQLite/PG. Uma importação faltante na primeira rodada
+e campo obrigatório ausente no fixture foram corrigidos e repetidos. Não é
+regressão integral, prova de escala operacional ou aceite F5. Sem VM/cloud;
+schema121 e política de validade mínima configurada permanecem inalterados.
+
 No resumo do projeto, **Exportar CSV** abre o acompanhamento. **Obter CSV atual**
 aplica a política global:
 

@@ -35,6 +35,14 @@ no empate, maior ID primeiro no limite360. A implementação/validação desse
 desempate permanece pendente enquanto se prioriza o incidente executivo;
 não altera os gates ou constitui aceite do pipeline de capacidade completo.
 
+**Eficiência executiva em08/12 — R07 do plano consumidor:** publicação apenas
+dos projetos afetados, rotação das sources já cobertas com alterações capturadas
+e progresso por source na tela/bundle, sem inventário no HTTP ou novo produtor.
+383 casos distintos selecionados aprovados/0 skips ou falhas finais, em
+SQLite/PostgreSQL locais e Chromium. Checkpoints anteriores/rollback preservados,
+schema121 e política de reutilização do CSV mantidos. Não conclui este plano,
+não libera os demais leitores/F5 nem autoriza VM/cloud. Ver runbook executivo.
+
 **Abrangência confirmada em 02/12/2026:** aplicar à ferramenta inteira. O executivo
 é o primeiro consumidor, não o limite da entrega. Catálogos, fila rica, status,
 métricas, gráficos, relatórios, custos/previsões e exportações permanecem no escopo.

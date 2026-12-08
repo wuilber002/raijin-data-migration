@@ -2318,6 +2318,8 @@ def test_diagnostic_bundle_preserves_complete_log_beyond_preview_limit(tmp_path,
     monkeypatch.setattr(main, "platform_status", lambda: {})
     monkeypatch.setattr(main, "platform_status_history", lambda: {})
     monkeypatch.setattr(main, "postgres_diagnostic_snapshot", lambda _session: {})
+    monkeypatch.setattr(main, "executive_diagnostic_snapshot", lambda _session: {
+        'available':True,'sources':[{'source_id':17,'checkpoint_id':987,'last_progress_at':None}]})
     monkeypatch.setattr(main, "api_latency_snapshot", lambda: {})
     monkeypatch.setattr(main, "list_sources", lambda _session, compact: [])
     monkeypatch.setattr(main, "diagnostic_rows", lambda _session, _model, _fields: [])
@@ -2333,6 +2335,9 @@ def test_diagnostic_bundle_preserves_complete_log_beyond_preview_limit(tmp_path,
         manifest = json.loads(bundle.read("manifest.json"))
         assert manifest["application_log_bytes"] == len(log_bytes)
         assert "application_log_bytes" not in manifest["limits"]
+        assert 'executive-preparation.json' in manifest['contains']
+        checkpoints=json.loads(bundle.read('executive-preparation.json'))
+        assert checkpoints['available'] and checkpoints['sources'][0]['checkpoint_id']==987
 
 
 def test_diagnostic_bundle_streams_upload_and_removes_local_files(tmp_path, monkeypatch):

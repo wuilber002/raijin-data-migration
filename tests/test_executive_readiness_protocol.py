@@ -27,7 +27,7 @@ def test_empty_eof_keeps_last_applied_checkpoint(checkpoint):
     engine, current, source = checkpoint
     with engine.begin() as c:
         ready.acknowledge(c, current, dict(source=source, rows=[], eof=True), [('sources', 17)])
-        row = c.execute(select(scope.cursors)).mappings().one()
+        row = c.execute(select(scope.cursors).where(scope.cursors.c.entity_type==ready.KIND)).mappings().one()
         assert row['done'] and row['cursor_id'] == 55
         assert json.loads(row['cursor_key'])['key'] == 'last-key'
         assert ready.covered(c, current, source)
@@ -44,7 +44,7 @@ def test_only_contiguous_applied_prefix_advances(checkpoint, consumed, identity,
     page = dict(source=source, rows=[dict(id=60, object_key='next-1'), dict(id=65, object_key='next-2')], eof=True)
     with engine.begin() as c:
         ready.acknowledge(c, current, page, consumed)
-        row = c.execute(select(scope.cursors)).mappings().one()
+        row = c.execute(select(scope.cursors).where(scope.cursors.c.entity_type==ready.KIND)).mappings().one()
         assert row['cursor_id'] == identity and row['done'] is done
         assert json.loads(row['cursor_key'])['key'] == key
 

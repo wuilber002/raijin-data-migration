@@ -70,6 +70,40 @@ def test_automatic_executive_reader_reuses_published_totals_and_confirmed_covera
     assert projected["sources"][0]["source_last_transfer_unix_timestamp"] > 0
 
 
+def test_copy_delta_does_not_recompose_or_republish_inactive_project(fixture,monkeypatch):
+    engine,factory,project_id,source_id=fixture
+    with factory.begin() as session:
+        other=main.MigrationProject(name='Inactive project');session.add(other);session.flush()
+        source=main.Source(name='inactive',s3_bucket='idle',aws_region='sa-east-1',destination_bucket='dest',
+            migration_project_id=other.id,status='DISCOVERED',discovery_completed_at=rm.now())
+        session.add(source);session.flush()
+        session.add(main.ObjectRecord(source_id=source.id,object_key='old-copy',size_bytes=73,
+            storage_class='STANDARD',state='TRANSFERRED',transferred_at=rm.now()))
+        other_id=other.id
+    settle(engine)
+    def saved():
+        with engine.connect() as c:
+            return dict(c.execute(select(rm.snapshots).where(rm.snapshots.c.scope_type=='executive',
+                rm.snapshots.c.scope_id==other_id)).mappings().one())
+    before=saved()
+    calls=[]
+    original=rm.executive_contract
+    def compose(project,rows):
+        calls.append(project['id']);return original(project,rows)
+    monkeypatch.setattr(rm,'executive_contract',compose)
+    with factory.begin() as session:
+        record=session.scalar(select(main.ObjectRecord).where(main.ObjectRecord.source_id==source_id,
+            main.ObjectRecord.object_key=='waiting'))
+        record.state='TRANSFERRED';record.transferred_at=rm.now()
+    settle(engine)
+    assert calls and set(calls)=={project_id}
+    assert saved()==before
+    with engine.connect() as c:
+        point=rm.published_payload(c,'executive',project_id)
+    assert point['total_files']==3 and point['total_oci_files']==3
+    assert point['total_size_bytes']==2000 and point['total_oci_size_bytes']==2000
+
+
 def test_promoted_reader_and_existing_csv_do_not_query_object_inventory(fixture):
     engine, factory, project_id, source_id = fixture
     assert rm.promote_executive(engine, project_id)["matches"]

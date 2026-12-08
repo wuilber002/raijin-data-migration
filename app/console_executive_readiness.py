@@ -6,13 +6,14 @@ publication. No second worker, aggregate, reader promotion or HTTP writes.
 """
 import json
 
-from sqlalchemy import and_, inspect, or_, select, text, update
+from sqlalchemy import and_, exists, inspect, or_, select, text, update
 
 from app import console_generation_context as context
 from app import console_inventory_generations as inventory
 from app import console_read_scope as scopes
 
 KIND = 'executive-objects-v1'
+PROGRESS = 'executive-progress-v1'
 ROTATION = 'executive-inputs-v1'
 SCAN_ROTATION = 'executive-scans-v1'
 MAX_SOURCES = 5000
@@ -103,10 +104,22 @@ def _rotation(connection, current, kind, identity):
 
 
 def _completed_turn(connection, current, excluded=()):
-    """One rotating source per turn; neither a hot source nor empty probes starve others."""
+    """Rotate sources with real captured work, not empty already-ready sources."""
+    from app import console_read_models as rm
     c = scopes.cursors
     after = connection.scalar(select(c.c.cursor_id).where(*_key(current, 0, ROTATION))) or 0
     base = select(c.c.owner_id).where(c.c.tenant_id == current['tenant_id'], c.c.entity_type == KIND, c.c.done.is_(True))
+    # Separate index-prefix probes avoid sorting/scanning a source's backlog.
+    # A captured bootstrap key may have coalesced a later real transfer; never
+    # discard it based on that flag. Initial scans retain their separate share.
+    # No hardcoded source names or new worker/budget.
+    change = rm.changes.c
+    owners = rm.capture_namespace.input_tenants(current)
+    base = base.where(or_(*(exists(select(change.entity_id).where(
+        change.tenant_id == owner, predicate).limit(1).offset(0))
+        for owner in owners for predicate in (
+            change.source_id == c.c.owner_id, change.previous_source_id == c.c.owner_id,
+            and_(change.entity_type == 'sources', change.entity_id == c.c.owner_id)))))
     if excluded:
         base = base.where(c.c.owner_id.not_in(excluded))
     identity = connection.scalar(base.where(c.c.owner_id > after).order_by(c.c.owner_id).limit(1))
@@ -204,12 +217,63 @@ def acknowledge(connection, current, page, consumed):
         return
     if not rows:
         connection.execute(update(scopes.cursors).where(*_key(current, page['source']['id'])).values(done=page['eof']))
+        _progress(connection, current, page['source']['id'])
         return  # EOF preserves the last applied key, including across restarts.
     values = dict(generation=current['generation'], token=inventory.completion(page['source']),
         key=prefix[-1]['object_key'] if prefix else None)
     connection.execute(update(scopes.cursors).where(*_key(current, page['source']['id'])).values(
         cursor_key=json.dumps(values), cursor_id=prefix[-1]['id'] if prefix else 0,
         done=page['eof'] and len(prefix) == len(rows)))
+    _progress(connection, current, page['source']['id'])
+
+
+def _clock():
+    from app import console_read_models as rm
+    return rm.now().isoformat()
+
+
+def _progress(connection, current, source_id):
+    """Only admitted, committed work advances this timestamp, never a read/probe."""
+    row = connection.execute(select(scopes.cursors).where(*_key(current, source_id))).mappings().first()
+    data = _decode(row) if row else None
+    if data and data['generation'] == current['generation']:
+        from app import console_read_models as rm
+        # Separate telemetry from the coverage cursor protocol: a rollback to
+        # the previous release still reads/resumes exactly the same checkpoint.
+        rm._upsert(connection, scopes.cursors, dict(tenant_id=current['tenant_id'], entity_type=PROGRESS,
+            owner_id=source_id, cursor_key=json.dumps(dict(generation=data['generation'],token=data['token'],
+                progress_at=_clock())),cursor_id=row['cursor_id'],done=row['done']),
+            ('tenant_id','entity_type','owner_id'),('cursor_key','cursor_id','done'))
+
+
+def _progress_clock(current, row, token=None):
+    from datetime import datetime
+    try:
+        data=json.loads(row['cursor_key'])
+        value=data['progress_at']
+        if data['generation']!=current['generation'] or token is not None and data['token']!=token:
+            return None
+        if not isinstance(value,str) or len(value)>40 or datetime.fromisoformat(value).tzinfo is None:
+            return None
+        return value
+    except (KeyError,ValueError,TypeError):
+        return None
+
+
+def preparation(current, source, head, cursor, progress=None):
+    """Safe, stable checkpoint metadata; IDs are not counts or percentages."""
+    matched = cursor and _matches(current, cursor, source)
+    if current['state'] == 'SUSPENDED' or head and head['paused']:
+        phase, message = 'PAUSED', 'Preparação pausada.'
+    elif not current['baseline_complete'] and (not matched or not cursor['done']):
+        phase = 'ENUMERATING' if matched else 'WAITING_ENUMERATION'
+        message = 'Lendo inventário em lotes.' if matched else 'Aguardando turno de leitura inicial.'
+    elif head and head['building_generation']:
+        phase, message = 'BUILDING_INVENTORY', 'Publicando inventário em lotes.'
+    else:
+        phase, message = 'WAITING_PUBLICATION', 'Aguardando aplicação das alterações e publicação.'
+    return dict(phase=phase, message=message, checkpoint_id=cursor['cursor_id'] if matched else None,
+        enumerated=bool(matched and cursor['done']), last_progress_at=_progress_clock(current,progress,inventory.completion(source)))
 
 
 def covered(connection, current, source):
@@ -246,6 +310,7 @@ def advance_inventory(connection, current, limit):
         advanced = inventory.advance(connection, current['tenant_id'], limit, source_id=candidate,
             covered_bootstrap=True)
         if advanced['processed']:
+            _progress(connection, current, candidate)
             return advanced
     return dict(processed=0, touched=set())
 
@@ -410,5 +475,68 @@ def diagnostics(connection, current):
         c.cursor_id.label('last_applied_object_id'), h.active_generation, h.building_generation)
         .outerjoin(inventory.heads, and_(h.tenant_id == c.tenant_id, h.source_id == c.owner_id))
         .where(c.tenant_id == current['tenant_id'], c.entity_type == KIND).order_by(c.owner_id).limit(21)).mappings())
+    clocks={row['owner_id']:row for row in connection.execute(select(scopes.cursors).where(
+        c.tenant_id==current['tenant_id'],c.entity_type==PROGRESS,c.owner_id.in_([r['source_id'] for r in rows[:20]]))).mappings()}
+    sources = []
+    for row in rows[:20]:
+        item = dict(row)
+        item['last_progress_at'] = _progress_clock(current,clocks.get(row['source_id']))
+        sources.append(item)
     return dict(protocol=1, global_baseline_complete=bool(current['baseline_complete']),
-        sources=[dict(row) for row in rows[:20]], more=len(rows) > 20)
+        sources=sources, more=len(rows) > 20)
+
+
+def source_diagnostics(connection, current, *, limit=1000):
+    """Catalog/checkpoint evidence only; never object keys, secrets or COUNTs.
+
+    Two bundles can prove cursor advancement even when a source has not yet
+    published. Existing checkpoints without a progress clock report null, not
+    an invented timestamp. A heartbeat alone is never evidence of progress.
+    """
+    from app import console_read_models as rm
+    if type(limit) is not int or not 1 <= limit <= MAX_SOURCES:
+        raise ValueError('Invalid executive diagnostics limit')
+    sources = list(connection.execute(text('SELECT id,substr(name,1,200) AS name,migration_project_id,status,'
+        'discovery_generation,discovery_requested_at,discovery_completed_at FROM sources ORDER BY id LIMIT :cap'),
+        dict(cap=limit+1)).mappings())
+    ids = [s['id'] for s in sources[:limit]]
+    h, c = inventory.heads.c, scopes.cursors.c
+    heads = {r['source_id']:r for r in connection.execute(select(inventory.heads).where(
+        h.tenant_id == current['tenant_id'], h.source_id.in_(ids))).mappings()} if ids else {}
+    cursor_rows = list(connection.execute(select(scopes.cursors).where(
+        c.tenant_id == current['tenant_id'], c.entity_type.in_((KIND,PROGRESS)), c.owner_id.in_(ids))).mappings()) if ids else []
+    cursors = {r['owner_id']:r for r in cursor_rows if r['entity_type']==KIND}
+    clocks = {r['owner_id']:r for r in cursor_rows if r['entity_type']==PROGRESS}
+    g = inventory.generations.c
+    builds = [row['building_generation'] for row in heads.values() if row['building_generation']]
+    checkpoints = dict(connection.execute(select(g.generation, g.cursor_id).where(
+        g.tenant_id == current['tenant_id'], g.generation.in_(builds))).all()) if builds else {}
+    s = rm.snapshots.c
+    publications = dict(connection.execute(select(s.scope_id, s.computed_at).where(
+        s.tenant_id == current['tenant_id'], s.scope_type == 'source', s.generation == current['generation'],
+        s.scope_id.in_(ids))).all()) if ids else {}
+    rows = []
+    for source in sources[:limit]:
+        identity = source['id']
+        head, cursor = heads.get(identity), cursors.get(identity)
+        progress = preparation(current, source, head, cursor,clocks.get(identity))
+        if source['status'] == 'DISCOVERY_FAILED':
+            progress.update(phase='BLOCKED', message='Falha no discovery.')
+        elif inventory.completion(source) is None:
+            progress.update(phase='WAITING_DISCOVERY', message='Discovery ainda não concluído.')
+        elif (current['state'] != 'SUSPENDED' and head and head['active_token'] == inventory.completion(source)
+                and not head['building_generation'] and not head['rebuild_requested'] and not head['paused']):
+            progress.update(phase='INVENTORY_PUBLISHED', message='Geração de inventário publicada; alterações são diferenciais.')
+        rows.append(dict(source_id=identity, source_name=source['name'], project_id=source['migration_project_id'],
+            **progress, active_generation=head['active_generation'] if head else None,
+            building_generation=head['building_generation'] if head else None,
+            inventory_checkpoint_id=checkpoints.get(head['building_generation']) if head else None,
+            last_source_publication_at=publications.get(identity)))
+    return dict(protocol=2, global_baseline_complete=bool(current['baseline_complete']),
+        consolidation_state=current['state'], consolidation_version=current.get('version'),
+        consolidator_updated_at=current.get('updated_at'), consecutive_failures=current.get('consecutive_failures',0),
+        sources=rows, more=len(sources)>limit, limit=limit,
+        checkpoint_note='IDs são checkpoints, não contagens nem percentuais. Compare capturas sucessivas.',
+        last_error_code=(
+            current.get('last_error_code') if current.get('last_error_code') in {
+                'LOCK_NOT_AVAILABLE','STATEMENT_CANCELED','DEADLOCK_DETECTED','SERIALIZATION_FAILURE'} else None))

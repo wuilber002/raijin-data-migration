@@ -4,7 +4,7 @@ import io
 import json
 from uuid import uuid4
 
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 
 from app import main, console_read_models as rm, executive_exports as exports
 from app import executive_summary_csv as renderer
@@ -132,3 +132,37 @@ def test_old_twelve_column_cache_cannot_satisfy_new_contract(summary_service):
             computed_at='2026-12-08T12:00:00Z',created_at=exports.now(),expires_at=exports.now()+exports.RETENTION,
             filename='old.csv',rows=1,size_bytes=6,sha256='a'*64,body=b'old-v1'))
         assert exports.reusable(c,7,exports.now()) is None
+
+
+def test_bundle_has_safe_readonly_per_source_checkpoints_and_explicit_missing_progress(summary_service,monkeypatch):
+    engine,_=summary_service
+    prepare(engine)
+    add_blocked()
+    with main.SessionLocal.begin() as s:
+        s.add(main.Source(id=101,name='waiting',migration_project_id=7,s3_bucket='test',aws_region='sa-east-1',
+            destination_bucket='dest',status='DISCOVERED',discovery_completed_at=main.utcnow()))
+    statements=[]
+    def guard(_c,_cursor,sql,*_args):
+        sql=' '.join(sql.lower().split());statements.append(sql)
+        assert not sql.startswith(('insert ','update ','delete ','create ','alter '))
+        assert 'from objects' not in sql and 'join objects' not in sql and 'console_inventory_members' not in sql
+    event.listen(engine,'before_cursor_execute',guard)
+    try:
+        with main.SessionLocal() as s:
+            result=main.executive_diagnostic_snapshot(s)
+    finally:
+        event.remove(engine,'before_cursor_execute',guard)
+    assert result['available'],result
+    rows={row['source_id']:row for row in result['sources']}
+    assert rows[17]['phase']=='INVENTORY_PUBLISHED'
+    assert rows[100]['phase']=='BLOCKED' and rows[101]['phase']=='WAITING_PUBLICATION'
+    assert rows[101]['last_progress_at'] is None
+    assert rows[17]['last_source_publication_at']
+    assert 'secret' not in str(result).lower() and 'cursor_key' not in str(result)
+    if engine.dialect.name=='postgresql':
+        assert 'set transaction read only' in statements
+    with monkeypatch.context() as patch:
+        patch.setattr(rm.executive_readiness,'source_diagnostics',lambda *_a,**_k:(_ for _ in ()).throw(RuntimeError('SECRET')))
+        with main.SessionLocal() as s:
+            failed=main.executive_diagnostic_snapshot(s)
+    assert failed==dict(available=False,reason='EXECUTIVE_CHECKPOINT_COLLECTION_UNAVAILABLE')

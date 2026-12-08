@@ -128,6 +128,23 @@ def test_blocked_preparation_shows_safe_sources_and_recovers_automatically(page)
     assert content(page).locator('[data-executive-blockers]').count()==0
 
 
+def test_source_checkpoint_progress_repaints_without_new_root_version_and_is_escaped(page):
+    page.evaluate("""() => {
+      response=point();response.sources[0].source_id=17;
+      response.sources[0].summary={state:'PREPARING',message:'Inventário em consolidação.',preparation:{
+        phase:'ENUMERATING',message:'Lendo inventário em lotes.',checkpoint_id:900,
+        last_progress_at:'2026-12-08T12:00:00Z'}};
+      openProjectExecutiveSummaryModal();
+    }""")
+    progress=content(page).locator('[data-source-preparation]')
+    assert 'checkpoint ID 900' in progress.inner_text()
+    assert 'não é contagem nem percentual' in progress.inner_text() and 'último avanço registrado' in progress.inner_text()
+    page.evaluate("response.sources[0].summary.preparation={phase:'WAITING_PUBLICATION',message:'<img src=x onerror=alert(1)>',checkpoint_id:999}")
+    page.clock.run_for(30_001)
+    assert 'checkpoint ID 999' in progress.inner_text() and '<img' in progress.inner_text()
+    assert 'último avanço registrado' not in progress.inner_text() and content(page).locator('img').count()==0
+
+
 def test_cached_point_is_preserved_and_blockers_removed_after_recovery(page):
     page.evaluate('openProjectExecutiveSummaryModal()')
     page.evaluate("""response={project_id:1,project_name:'Projeto um',state:'BLOCKED',message:'Discovery pendente.',

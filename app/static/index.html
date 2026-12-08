@@ -2855,7 +2855,10 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
     const partial=source=>{
       if(source.summary?.state&&source.summary.state!=='AVAILABLE'){
         const last=source.last_complete_inventory;
-        return `<br><small class="warning" data-source-summary-reason>${escape(source.summary.message||source.summary.reason_code||'Informações indisponíveis.')}</small>${last?`<br><small class="hint" data-last-complete-inventory>Último inventário completo: ${number(last.aws_files)} arquivo(s), ${size(last.aws_bytes)} · ${escape(new Date(last.completed_at).toLocaleString(raijinLocale()))}. Referência anterior, não incluída nos totais atuais.</small>`:''}`;
+        const progress=source.summary.preparation;
+        const advance=progress?.last_progress_at?` · último avanço registrado: ${new Date(progress.last_progress_at).toLocaleString(raijinLocale())}`:'';
+        const checkpoint=progress?.checkpoint_id!=null?` · checkpoint ID ${progress.checkpoint_id} (não é contagem nem percentual)`:'';
+        return `<br><small class="warning" data-source-summary-reason>${escape(source.summary.message||source.summary.reason_code||'Informações indisponíveis.')}</small>${progress?`<br><small class="hint" data-source-preparation>${escape(progress.message||progress.phase||'Aguardando turno.')}${escape(checkpoint)}${escape(advance)}</small>`:''}${last?`<br><small class="hint" data-last-complete-inventory>Último inventário completo: ${number(last.aws_files)} arquivo(s), ${size(last.aws_bytes)} · ${escape(new Date(last.completed_at).toLocaleString(raijinLocale()))}. Referência anterior, não incluída nos totais atuais.</small>`:''}`;
       }
       const p=source.partial_inventory;if(!p||(!p.is_rediscovery&&!p.awaiting_publication&&!p.consolidation_paused))return '';
       const label=p.consolidation_paused?'Consolidação pausada':p.awaiting_publication?'Novo inventário em consolidação':p.source_status==='DISCOVERY_FAILED'?'Rediscovery interrompido':'Rediscovery em andamento';

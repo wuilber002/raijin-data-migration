@@ -19,7 +19,7 @@ import hashlib
 import math
 from contextlib import contextmanager, nullcontext
 
-from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, Integer, MetaData,
+from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, Integer, MetaData, bindparam,
                         String, Table, Text, and_, delete, func, inspect, insert,
                         select, text, tuple_, update)
 
@@ -1444,12 +1444,29 @@ def _publish_projects(connection, current, touched, version, *, force=False):
         return  # Private diagnostic counters do not change project inventories.
     if not (touched or force) or not connection.dialect.has_table(connection, "migration_projects"):
         return
-    projects = list(connection.execute(text("SELECT id,name FROM migration_projects")).mappings())
     members = dict(connection.execute(text("SELECT id,migration_project_id FROM sources")).all())
+    affected = {identity for scope, identity in touched if scope == 'project'}
+    affected.update(members[identity] for scope, identity in touched
+        if scope == 'source' and members.get(identity) is not None)
+    if force:
+        # Auxiliary work used to deserialize/recompose every executive point
+        # on every turn. It only needs to seed missing projects. Actual source
+        # changes (including inventory publication/history import) are explicit.
+        present = select(snapshots.c.scope_id).where(snapshots.c.tenant_id == current['tenant_id'],
+            snapshots.c.scope_type == 'executive', snapshots.c.generation == current['generation'],
+            snapshots.c.contract_version == CONTRACT_VERSION)
+        existing = set(connection.scalars(present))
+        affected.update(identity for identity in connection.scalars(text('SELECT id FROM migration_projects'))
+            if identity not in existing)
+    if not affected:
+        return
+    projects = list(connection.execute(text('SELECT id,name FROM migration_projects WHERE id IN :ids')
+        .bindparams(bindparam('ids', expanding=True)), dict(ids=sorted(affected))).mappings())
+    source_ids = [identity for identity, project_id in members.items() if project_id in affected]
     payloads = [json.loads(raw) for raw in connection.execute(select(snapshots.c.payload_json).where(
         snapshots.c.tenant_id == current["tenant_id"], snapshots.c.scope_type == "source",
         snapshots.c.contract_version == CONTRACT_VERSION,
-        snapshots.c.generation == current["generation"])).scalars()]
+        snapshots.c.generation == current["generation"], snapshots.c.scope_id.in_(source_ids))).scalars()]
     by_project = defaultdict(list)
     for payload in payloads:
         source = payload.get("source")
@@ -1689,6 +1706,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         general_touched.update(head_touched)
         inventory_touched = {("source", identity) for identity in inventory.sync_objects(
             connection, current["tenant_id"], batch["inventory_changes"])}
+        for _, identity in inventory_touched:
+            executive_readiness._progress(connection, current, identity)
         touched.update(inventory_touched)
         general_touched.update(inventory_touched)
         if consumed:
@@ -1798,7 +1817,10 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             inventory_processed += report_vector_processed
             remaining -= report_vector_processed
         if remaining > 0 and time.monotonic() - started < budget_seconds:
-            imported = transfer_evidence.advance(connection, current, max(1, remaining//4)) if remaining > 0 else 0
+            history_sources = set()
+            imported = transfer_evidence.advance(connection, current, max(1, remaining//4), touched=history_sources) if remaining > 0 else 0
+            touched.update(('source', identity) for identity in history_sources)
+            general_touched.update(('source', identity) for identity in history_sources)
             inventory_processed += imported
             remaining -= imported
             if remaining > 0:
@@ -1842,6 +1864,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             remaining -= initial["processed"]
             if initial["ready"] and next_state == "SHADOW" and remaining > 0:
                 advanced = inventory.advance(connection, current["tenant_id"], remaining)
+                for identity in advanced['touched']:
+                    executive_readiness._progress(connection, current, identity)
                 inventory_processed += advanced["processed"]
                 remaining -= advanced["processed"]
                 touched.update(("source", identity) for identity in advanced["touched"])

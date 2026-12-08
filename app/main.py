@@ -6599,6 +6599,18 @@ def platform_status_history(limit: int = 120) -> dict:
         return {"available": False, "samples": []}
 
 
+def executive_diagnostic_snapshot(session: Session) -> dict:
+    """Bounded, independent read-only collection; failure cannot abort the ZIP."""
+    from app import executive_exports, console_read_models, console_executive_readiness
+    try:
+        with executive_exports.transaction(session.get_bind(), readonly=True, coherent=True) as connection:
+            current = console_read_models.state(connection)
+            return dict(available=True, captured_at=utcnow(),
+                **console_executive_readiness.source_diagnostics(connection, current))
+    except Exception:
+        return {'available': False, 'reason': 'EXECUTIVE_CHECKPOINT_COLLECTION_UNAVAILABLE'}
+
+
 def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
                             archive_path: Path) -> tuple[str, dict]:
     """Write a complete-log ZIP without loading the log or archive into memory."""
@@ -6615,6 +6627,7 @@ def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
         "host-status.json": platform_status(),
         "host-resource-history.json": platform_status_history(),
         "postgres-diagnostics.json": postgres_diagnostic_snapshot(session),
+        "executive-preparation.json": executive_diagnostic_snapshot(session),
         "api-latency.json": api_latency_snapshot(),
         # Never make a diagnostic collection aggregate every inventory row.
         # The compact source view carries the persisted discovery-size cache.

@@ -63,6 +63,20 @@ Respeitar o [modo de manutenção e atualização segura já aceito](ok/plan-ok-
 
 ## 2. Requisitos confirmados pelo operador
 
+**R07 — eficiência e diagnóstico executivo,08/12/2026 (validado localmente):**
+recomposição restrita aos projetos afetados, com associação anterior/nova e
+importação histórica preservadas; prioridade rotativa para alterações de
+sources já cobertas durante bootstrap, sem ampliar orçamento; etapa/checkpoint
+e relógio de avanço na tela e no bundle. Telemetria em cursor separado, sem
+mudar a prova de cobertura, migração, VM/cloud ou liberação de outros leitores.
+O prazo120min do CSV não determina o ritmo das estatísticas diferenciais.
+Medição local do serializador fundamenta recomendação5min; configuração salva
+permanece preservada até decisão explícita. Detalhes no runbook executivo.
+383 casos distintos selecionados aprovados/0 skips ou falhas finais, em
+SQLite/PostgreSQL locais e Chromium; não é suíte integral ou aceite operacional.
+Schema121 mantido. Nenhuma atualização de VM, chamada cloud ou ativação de
+outros leitores. Evidências `raijin-executive-efficiency-*.xml` no runbook.
+
 - Uma configuração global da automação, com arquivo individual por projeto cadastrado.
 - Menu **Automation**, modal com subseção **Exportação do Resumo Executivo**.
 - Configurar periodicidade semelhante a crontab, PAR e prefixo de destino.
