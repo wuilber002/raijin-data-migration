@@ -1,8 +1,9 @@
 # Automation — agenda e publicação do CSV executivo
 
 Entrega técnica de 08/12/2026, schema 121. Complementa o
-[CSV manual e validade mínima](executive-csv-automatic.md), sem alterar suas 12
-colunas, seu controle de acesso ou a liberação independente por projeto.
+[CSV manual e validade mínima](executive-csv-automatic.md). A revisão de08/12
+adota o CSV v2 de14 colunas no mesmo pipeline, com impedimentos isolados por
+source, sem alterar o controle de acesso ou habilitar a agenda automaticamente.
 
 ## Configuração e uso
 
@@ -71,10 +72,14 @@ incluídos por padrão e podem ser excluídos explicitamente na configuração.
 - Horários perdidos viram uma única execução presente. Não há avalanche após
   reinício. UTC é persistido; o modal usa o fuso configurado, com fallback UTC
   explícito se o navegador não reconhecer um alias IANA.
-- A geração usa a disponibilidade **do projeto**, não a baseline global. Pode
+- A geração usa a disponibilidade **do projeto**, não a baseline global. Uma
+  source bloqueada/em preparação não retém as demais: o CSV inclui sua linha,
+  situação/motivo e números desconhecidos em branco. Pode
   aguardar a preparação inicial por mais de 15 minutos; o ciclo tem prazo de
-  24h, sem reiniciar checkpoints. CSV incompleto/desatualizado não é publicado
-  como novo; o arquivo remoto anterior não é apagado em caso de falha.
+  24h, sem reiniciar checkpoints. Corpo incompleto ou produtor globalmente
+  desatualizado não é publicado como novo; o arquivo remoto anterior não é
+  apagado em caso de falha. Relatório parcial explicitamente identificado não
+  significa corpo truncado: todas as sources continuam representadas.
 - Até três tentativas de envio, com esperas de 60s e 300s. Um novo ciclo permite
   tentar novamente após corrigir acesso/PAR. Sem PAR, a agenda fica bloqueada,
   em vez de repetir falhas de envio. O cron armazenado permanece intacto.

@@ -320,13 +320,20 @@ def project_pending(connection, current, project_id, payload, *, before=None):
         return True
     # The minimal legacy adapters have no account link. This small catalog
     # probe never hydrates source error/history/settings fields in HTTP.
-    columns = {column['name'] for column in inspect(connection).get_columns('sources')}
-    account = 'aws_connection_id' if 'aws_connection_id' in columns else 'NULL AS aws_connection_id'
+    # Public v2 has the production schema contract already; no catalog
+    # reflection/SQLite PRAGMA per refresh. Only legacy private adapters may
+    # lack this optional account field.
+    account = 'aws_connection_id'
+    if not payload.get('coverage'):
+        columns = {column['name'] for column in inspect(connection).get_columns('sources')}
+        account = 'aws_connection_id' if 'aws_connection_id' in columns else 'NULL AS aws_connection_id'
     members = list(connection.execute(text('SELECT id,'+account+' FROM sources '
         'WHERE migration_project_id=:id ORDER BY id LIMIT 5001'), {'id': project_id}))
     if {r.id for r in members} != {r['source_id'] for r in rows} or len(members) > MAX_SOURCES:
         return True
-    accounts = {r.aws_connection_id for r in members if r.aws_connection_id is not None}
+    ids = {row['source_id'] for row in rows if not payload.get('coverage')
+        or row['summary']['state'] == 'AVAILABLE'}
+    accounts = {r.aws_connection_id for r in members if r.id in ids and r.aws_connection_id is not None}
     for owner in rm.capture_namespace.input_tenants(current):
         base = select(table.c.entity_id).where(table.c.tenant_id == owner)
         if before is not None:
@@ -339,7 +346,7 @@ def project_pending(connection, current, project_id, payload, *, before=None):
         # project dependency (a busy foreign source may keep it nonempty).
         if any(connection.execute(base.where(p).limit(1)).first() is not None for p in predicates):
             return True
-    return _pending_sources(connection, current, [row['source_id'] for row in rows], before=before)
+    return _pending_sources(connection, current, ids, before=before)
 
 
 def preparation_status(connection, current, project_id, *, automatic=True):
@@ -375,12 +382,13 @@ def preparation_status(connection, current, project_id, *, automatic=True):
         state = 'ERROR'
         message = ('O consolidador registrou falhas; ainda não há um resumo atualizado disponível. '
             'A tela continuará verificando, mas isso não comprova avanço da preparação.')
-    elif blockers or len(rows) > MAX_SOURCES:
+    elif len(rows) > MAX_SOURCES:
         state = 'BLOCKED'
-        message = 'O resumo está bloqueado: há sources sem discovery concluído ou o limite de sources foi excedido.'
+        message = 'O limite de sources por resumo foi excedido; necessária revisão administrativa.'
     else:
         state = 'PREPARING'
         message = ('O primeiro resumo está sendo preparado em segundo plano, em lotes com checkpoints. '
+            'Sources com impedimentos serão identificadas individualmente, sem bloquear as demais. '
             'A tela acompanhará automaticamente; reabrir não reinicia a preparação.')
     if blockers:
         message += (f' {len(blockers)} source(s) sem inventário completo, sendo {failed} com falha de discovery. '

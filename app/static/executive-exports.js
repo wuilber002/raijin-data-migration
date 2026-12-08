@@ -31,7 +31,7 @@
     const panel=node('div',undefined,'modal-panel wide'),header=node('div',undefined,'modal-header');
     const title=node('h2','CSV executivo');title.id='executive-exports-title';header.append(title);
     const done=node('button','Fechar','secondary modal-close');done.type='button';done.onclick=close;header.append(done);
-    const hint=node('p','Uma linha por source. Independente de agenda e PAR. Resumos preparados automaticamente em segundo plano, sem varrer o inventário a cada pedido. Fechar não cancela o pedido.','hint');
+    const hint=node('p','CSV v2: 14 colunas, uma linha por source, incluindo situação e motivo. Sources bloqueadas ou em preparação não impedem as demais; seus números desconhecidos ficam em branco. Independente de agenda e PAR. Fechar não cancela o pedido.','hint');
     policyHint=node('p','Consultando validade mínima do CSV…','hint');
     policyForm=node('form',undefined,'row hidden');policyForm.id='executive-export-policy';
     const ageLabel=node('label','Validade mínima do CSV (minutos) ');ageInput=node('input');ageInput.type='number';ageInput.min='1';ageInput.max='43200';ageInput.step='1';ageInput.value='120';ageInput.required=true;ageInput.style.width='100px';ageLabel.append(ageInput);
@@ -61,7 +61,7 @@
       const reference=node('td',item.data_as_of?`${item.data_as_of} · versão ${item.data_version}`:'Ainda sem uma versão completa disponível');
       if(item.generated_at)reference.append(node('p',`Gerado em: ${new Date(item.generated_at).toLocaleString()}${item.reused?' · cópia atual reutilizada':''}`,'hint'));
       if(item.reuse_until)reference.append(node('p',`Reutilizável até: ${new Date(item.reuse_until).toLocaleString()}`,'hint'));
-      const file=node('td',item.size_bytes==null?'—':`${item.rows} source(s) · ${item.size_bytes} bytes`),actions=node('td');
+      const file=node('td',item.size_bytes==null?'—':`${item.rows} source(s) · ${item.size_bytes} bytes${item.csv_version?' · CSV v'+item.csv_version:''}`),actions=node('td');
       if(item.state==='READY'&&item.download_url){const link=node('a','Baixar CSV');link.href=`${root}/${item.id}/download`;link.setAttribute('download','');actions.append(link)}
       if(active.has(item.state)){const button=node('button','Cancelar pedido','secondary');button.type='button';button.onclick=()=>void cancel(item.id);actions.append(button)}
       row.append(state,reference,file,actions);body.append(row);

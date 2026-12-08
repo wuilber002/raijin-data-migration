@@ -39,7 +39,8 @@ def run_until_ready(engine, client, *, maximum=100):
         result = rm.consume(engine, batch_size=40)
         assert result['processed'] + result.get('inventory_processed', 0) <= 40
         response = read_without_inventory(engine, client)
-        if response.status_code == 200 and response.json()['read_model']['availability'] == 'AVAILABLE':
+        if (response.status_code == 200 and response.json()['read_model']['availability'] == 'AVAILABLE'
+                and next(row for row in response.json()['sources'] if row['source_id']==17)['summary']['state']=='AVAILABLE'):
             return response.json(), turn
     with engine.connect() as c:
         pytest.fail(str(rm.status_report(c)))
@@ -55,8 +56,8 @@ def test_small_project_and_real_csv_ready_before_large_global_bootstrap(mixed):
         current = rm.state(c)
         assert not current['baseline_complete'] and current['state'] == 'BUILDING'
         assert rm.read_snapshot(c, 'source', 17)['payload'] is None, 'Other readers retain their global gate'
-        with pytest.raises(rm.ProjectionPreparing):
-            rm.published_payload(c, 'executive', 1)
+        large = rm.published_payload(c, 'executive', 1, isolate_sources=True)
+        assert large['coverage']['preparing_sources']==1 and large['total_files'] is None
         assert c.execute(select(rm.routes)).first() is None
         proof = ready.diagnostics(c, current)
         assert next(s for s in proof['sources'] if s['source_id'] == 17)['enumerated']
@@ -85,7 +86,8 @@ def test_partial_source_cannot_be_published_and_resume_preserves_cursor(mixed):
             size_bytes=1, storage_class='STANDARD', state='DISCOVERED') for i in range(35)])
     automation.prepare(engine)
     rm.consume(engine, batch_size=8)
-    assert read_without_inventory(engine, client).status_code == 202
+    partial = read_without_inventory(engine, client).json()
+    assert partial['coverage']['preparing_sources']==1 and partial['total_files'] is None
     with engine.connect() as c:
         before = c.execute(select(scope.cursors).where(scope.cursors.c.entity_type == ready.KIND,
             scope.cursors.c.owner_id == 17)).mappings().one()
@@ -118,11 +120,11 @@ def test_native_pending_and_rediscovery_never_waived_as_global_bootstrap(mixed):
     response = read_without_inventory(engine, client)
     assert response.json()['read_model']['availability'] == 'STALE'
     with engine.connect() as c:
-        at_request = rm.published_payload(c, 'executive', 7, require_current_at=cutoff)
+        at_request = rm.published_payload(c, 'executive', 7, require_current_at=cutoff, isolate_sources=True)
         assert at_request['read_model']['availability'] == 'AVAILABLE'
         assert at_request['total_oci_size_bytes'] == 100, 'Post-cut changes belong to a later point'
     with engine.connect() as c, pytest.raises(rm.ProjectionUnavailable, match='NOT_CURRENT'):
-        rm.published_payload(c, 'executive', 7, require_current_at=cutoff+timedelta(seconds=2))
+        rm.published_payload(c, 'executive', 7, require_current_at=cutoff+timedelta(seconds=2), isolate_sources=True)
     point, _ = run_until_ready(engine, client)
     assert point['total_oci_size_bytes'] == 400
     with main.SessionLocal.begin() as s:
@@ -130,7 +132,8 @@ def test_native_pending_and_rediscovery_never_waived_as_global_bootstrap(mixed):
         source.status = 'DISCOVERING'
         source.discovery_generation += 1
         source.discovery_requested_at = main.utcnow()
-    assert read_without_inventory(engine, client).status_code == 202
+    rediscovery = read_without_inventory(engine, client).json()
+    assert rediscovery['coverage']['preparing_sources']==1 and rediscovery['total_files'] is None
     with main.SessionLocal.begin() as s:
         source = s.get(main.Source, 17)
         source.status = 'DISCOVERED'
@@ -147,8 +150,12 @@ def test_new_members_and_generation_mismatch_cannot_use_older_project_proof(mixe
     with main.SessionLocal.begin() as s:
         s.add(main.Source(id=18, name='new-member', migration_project_id=7, s3_bucket='new',
             aws_region='sa-east-1', destination_bucket='dest', status='DISCOVERED', discovery_completed_at=main.utcnow()))
-    assert read_without_inventory(engine, client).status_code == 202
-    point, _ = run_until_ready(engine, client)
+    added = read_without_inventory(engine, client).json()
+    assert added['coverage']['preparing_sources']==1 and added['available_totals']['total_files']==2
+    for _ in range(100):
+        point, _ = run_until_ready(engine, client)
+        if point['coverage']['state']=='COMPLETE':break
+    assert point['coverage']['state']=='COMPLETE'
     assert point['source_count'] == 2 and point['total_files'] == 2
     with engine.begin() as c:
         row = c.execute(select(scope.cursors).where(scope.cursors.c.entity_type == ready.KIND,
@@ -156,7 +163,8 @@ def test_new_members_and_generation_mismatch_cannot_use_older_project_proof(mixe
         data = json.loads(row['cursor_key']); data['generation'] = 'wrong'
         c.execute(scope.cursors.update().where(scope.cursors.c.entity_type == ready.KIND,
             scope.cursors.c.owner_id == 17).values(cursor_key=json.dumps(data)))
-    assert read_without_inventory(engine, client).status_code == 202
+    invalid = read_without_inventory(engine, client).json()
+    assert next(row for row in invalid['sources'] if row['source_id']==17)['summary']['state']=='PREPARING'
 
 
 def test_priority_cursor_and_contributions_rollback_together(mixed, monkeypatch):
@@ -212,7 +220,8 @@ def test_busy_source_does_not_abort_root_or_erase_priority_checkpoint(mixed, sum
                     scope.cursors.c.entity_type == ready.KIND, scope.cursors.c.owner_id == 17)).mappings()]
                 assert after == before
                 assert c.scalar(select(rm.ledger.c.entity_id).where(rm.ledger.c.entity_type=='objects').limit(1))
-            assert read_without_inventory(engine, client).status_code == 202
+            pending = read_without_inventory(engine, client).json()
+            assert next(row for row in pending['sources'] if row['source_id']==17)['summary']['state']=='PREPARING'
         finally:
             transaction.rollback()
     point, _ = run_until_ready(engine, client)

@@ -1,4 +1,4 @@
-"""Exact twelve-column contract of the common executive CSV renderer."""
+"""Exact fourteen-column v2 contract of the common executive CSV renderer."""
 from copy import deepcopy
 import csv
 from dataclasses import FrozenInstanceError
@@ -40,9 +40,10 @@ def test_exact_required_header_small_bytes_decimal_percent_epoch_zero_and_refere
     raw=point();before=deepcopy(raw);artifact=renderer.render(raw)
     assert artifact.body.startswith(b'\xef\xbb\xbf') and artifact.body.count(b'\xef\xbb\xbf')==1
     header,record=parsed(artifact)
-    assert tuple(header)==renderer.HEADERS and len(header)==len(record)==12
+    assert tuple(header)==renderer.HEADERS and len(header)==len(record)==14
     assert record==['33.333333','001234567890','sa-east-1','bucket','GLACIER|STANDARD','2',
-        '0.000000003','3 B','1','0.000000001','1 B','0']
+        '0.000000003','3 B','1','0.000000001','1 B','0','AVAILABLE','']
+    assert artifact.csv_version==2
     assert artifact.project_id==7 and artifact.project_name=='project é' and artifact.rows==1
     assert artifact.computed_at=='2026-12-07T03:40:11Z' and artifact.generation=='a'*32 and artifact.version==42
     assert artifact.inventory_generations==((1,'b'*32),)
@@ -154,12 +155,56 @@ def test_explicit_format_does_not_depend_on_global_decimal_context():
 
 def test_known_numeric_pre_epoch_timestamp_is_not_formula_escaped():
     raw=point();raw['sources'][0]['source_last_transfer_unix_timestamp']=-1
-    assert parsed(renderer.render(raw))[1][-1]=='-1'
+    assert parsed(renderer.render(raw))[1][11]=='-1'
 
 
 def test_project_without_sources_has_header_only_and_known_zero_totals():
     artifact=renderer.render(point([]))
     assert parsed(artifact)==[list(renderer.HEADERS)] and artifact.rows==0
+
+
+def partial_point():
+    raw=point([source(),source(2,name='blocked')])
+    row=raw['sources'][1]
+    row.update(inventory_status='UNKNOWN',inventory_generation=None,inventory_completed_at=None,
+        source_last_transfer_unix_timestamp=None,
+        summary=dict(state='BLOCKED',reason_code='DISCOVERY_FAILED',message='AWS PermanentRedirect: revise o endpoint.'))
+    for cloud in ('aws','oci'):
+        row[cloud].update(bucket_files=None,bucket_size_bytes=None)
+    raw.update(inventory_available=False,
+        coverage=dict(state='PARTIAL',available_sources=1,blocked_sources=1,preparing_sources=0,total_sources=2))
+    raw['available_totals']=dict(total_files=2,total_size_bytes=3,total_oci_files=1,total_oci_size_bytes=1)
+    for key in raw['available_totals']:raw[key]=None
+    return raw
+
+
+def test_partial_csv_v2_keeps_all_members_and_never_invents_zeros():
+    raw=partial_point();before=deepcopy(raw)
+    artifact=renderer.render(raw);records=parsed(artifact)
+    assert artifact.rows==2 and artifact.csv_version==2 and raw==before
+    assert len(records)==3 and all(len(record)==14 for record in records)
+    good=next(record for record in records[1:] if record[12]=='AVAILABLE')
+    blocked=next(record for record in records[1:] if record[12]=='BLOCKED')
+    assert good[5]=='2' and 'PermanentRedirect' in blocked[13]
+    assert blocked[0]=='' and all(value=='' for value in blocked[5:12])
+    assert artifact.body.startswith(renderer.HEADER_BYTES)
+
+
+@pytest.mark.parametrize('damage',['unknown-as-zero','lying-coverage','boolean-count','fake-total',
+    'partial-sum','missing-reason','unknown-status','historic-as-current','no-coverage'])
+def test_partial_contract_still_fails_closed_on_inconsistent_evidence(damage):
+    raw=partial_point();row=raw['sources'][1]
+    if damage=='unknown-as-zero':row['aws']['bucket_files']=0
+    elif damage=='lying-coverage':raw['coverage']['available_sources']=2
+    elif damage=='boolean-count':raw['coverage']['blocked_sources']=True
+    elif damage=='fake-total':raw['total_files']=2
+    elif damage=='partial-sum':raw['available_totals']['total_files']=4
+    elif damage=='missing-reason':row['summary']['message']=''
+    elif damage=='unknown-status':row['summary']['state']='READY'
+    elif damage=='historic-as-current':row['inventory_completed_at']='2026-12-08T00:00:00Z'
+    elif damage=='no-coverage':del raw['coverage']
+    with pytest.raises(renderer.Unavailable,match='^EXECUTIVE_'):
+        renderer.render(raw)
 
 
 def test_sqlite_naive_utc_reference_matches_postgres_aware_reference():

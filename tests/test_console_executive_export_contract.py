@@ -5,6 +5,7 @@ The automation must consume these integers/identity/reference fields rather
 than rediscovering objects or trusting presentation percentages as inputs.
 """
 from datetime import datetime,timedelta,timezone
+import re
 
 import pytest
 from fastapi import HTTPException
@@ -93,8 +94,13 @@ def check_shared_executive_contract_supplies_every_csv_input_exactly_without_inv
         if c.dialect.name=='postgresql':c.exec_driver_sql('SET TRANSACTION READ ONLY')
         def guard(_c,_cursor,sql,*_args):
             sql=' '.join(sql.lower().split());statements.append(sql)
+            # Optional raw-capture metadata is probed inside a savepoint so
+            # an incompatible receipt cannot poison this READ ONLY txn.
+            # Transaction framing is not DML/preparation; keep every other
+            # statement disallowed, including arbitrary PRAGMAs and DDL.
             assert sql.startswith('select ') or sql in {
-                "set local lock_timeout='250ms'", "set local statement_timeout='2s'"}
+                "set local lock_timeout='250ms'", "set local statement_timeout='2s'"} or re.fullmatch(
+                    r'(?:savepoint|release savepoint|rollback to savepoint) sa_savepoint_\d+',sql)
             assert not any('from '+name+' ' in sql or 'join '+name+' ' in sql for name in (
                 'objects','transfer_queue_items','transfer_lane_segments','console_read_contributions',
                 'console_read_cells','console_read_ledger','aws_connections'))
@@ -151,14 +157,16 @@ def check_rediscovery_and_reprocessing_keep_last_complete_denominator_and_copy_e
     settle(engine)
     during=summary(executive)
     row=next(r for r in during['sources'] if r['source_id']==ids[0])
-    assert during['total_size_bytes']==before['total_size_bytes']
-    assert row['inventory_generation']==next(r for r in before['sources'] if r['source_id']==ids[0])['inventory_generation']
-    assert row['partial_inventory']['is_rediscovery'] is True
-    assert row['source_last_transfer_unix_timestamp']==int(AT.timestamp())
-    assert row['oci']['bucket_size_bytes']==ADOPTED+1
-    assert row['partial_inventory']['totals']['bytes']==LARGE+ADOPTED+14+777
-    # A retained, dated generation is not a claim of an up-to-date discovery.
-    assert row['inventory_status']=='COMPLETE'
+    assert during['total_size_bytes'] is None and during['coverage']['state']=='PARTIAL'
+    assert row['inventory_generation'] is None and row['summary']['state']=='PREPARING'
+    assert row['source_last_transfer_unix_timestamp'] is None
+    assert row['oci']['bucket_size_bytes'] is None
+    last=row['last_complete_inventory']
+    assert last['generation']==next(r for r in before['sources'] if r['source_id']==ids[0])['inventory_generation']
+    assert last['source_last_transfer_unix_timestamp']==int(AT.timestamp())
+    assert last['oci_bytes']==ADOPTED+1
+    # A retained, dated generation remains accessible but is not current.
+    assert row['inventory_status']=='UNKNOWN'
 
 
 def check_unknown_inventory_is_not_an_empty_row_or_a_downloadable_zero_csv(executive):
@@ -175,8 +183,8 @@ def check_unknown_inventory_is_not_an_empty_row_or_a_downloadable_zero_csv(execu
     assert row['aws']['bucket_files'] is None and row['aws']['bucket_size_bytes'] is None
     assert row['oci']['bucket_files'] is None and row['oci']['bucket_size_bytes'] is None
     assert row['source_last_transfer_unix_timestamp'] is None
-    with pytest.raises(executive_csv.Unavailable,match='INVENTORY_NOT_COMPLETE'):
-        executive_csv.render(data)
+    artifact=executive_csv.render(data)
+    assert artifact.rows==data['source_count'] and b'PREPARING' in artifact.body
     with factory() as session:
         assert main.export_migration_project_executive_summary(project,session=session).status_code==303
 

@@ -20,6 +20,21 @@ ou chamadas cloud. O plano consumidor registra a execução deste marco.
 
 **Rodada atual:** R01/D01 aprovada — último inventário completo e parcial separado; piloto em projeto pequeno concluído. F1–F4 em implementação e validação local; F5/aceite operacional pendente, sem janela de produção autorizada.
 
+**Ajuste executivo aprovado em08/12, validado localmente:** isolamento por source;
+discovery falho/informação ausente não retém as demais. Totais integrais continuam
+desconhecidos quando faltar cobertura; subtotais disponíveis são rotulados
+parciais. CSV v2 aprovado com situação/motivo em duas novas colunas (14 ao todo),
+preservando todas as sources e deixando números desconhecidos vazios. Usa os
+mesmos pontos/cobertura, sem inventário no HTTP ou novo produtor. Não libera
+outros leitores nem substitui F5. Ver o runbook executivo e a rodada R06 do
+plano consumidor.439 casos distintos selecionados aprovados/0 skips/falhas
+pendentes; não é regressão integral nem aceite F5. Sem VM/cloud.
+
+**Decisão do bordo em08/12:** operador aprovou ordenar amostras por data DESC e,
+no empate, maior ID primeiro no limite360. A implementação/validação desse
+desempate permanece pendente enquanto se prioriza o incidente executivo;
+não altera os gates ou constitui aceite do pipeline de capacidade completo.
+
 **Abrangência confirmada em 02/12/2026:** aplicar à ferramenta inteira. O executivo
 é o primeiro consumidor, não o limite da entrega. Catálogos, fila rica, status,
 métricas, gráficos, relatórios, custos/previsões e exportações permanecem no escopo.

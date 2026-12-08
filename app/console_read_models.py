@@ -1460,9 +1460,18 @@ def _publish_projects(connection, current, touched, version, *, force=False):
             continue
         required = {identity for identity, project_id in members.items() if project_id == project["id"]}
         available = {item["source"]["id"] for item in by_project[project["id"]]}
-        if not required <= available:
-            continue  # An absent member must not become a fabricated zero.
         payload = executive_contract(project, by_project[project["id"]])
+        # Membership is explicit even before a source's first point. The
+        # reader verifies each member independently; unknown is never zero.
+        from app.console_executive_partial import placeholder
+        payload['sources'].extend(placeholder(dict(id=identity, name=None))
+            for identity in sorted(required - available))
+        payload['source_count'] = len(payload['sources'])
+        if required - available:
+            payload['inventory_available'] = False
+            for name in ('total_files', 'total_size_bytes', 'total_oci_files',
+                         'total_oci_size_bytes', 'total_copied_percentage'):
+                payload[name] = None
         _store(connection, current, "executive", project["id"], version, payload)
 
 
@@ -2009,7 +2018,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 "published": len(touched), "version": version}
 
 
-def read_snapshot(connection, scope, identity, *, allow_building=False, max_bytes=None, executive_cutoff=None):
+def read_snapshot(connection, scope, identity, *, allow_building=False, max_bytes=None, executive_cutoff=None,
+                  isolate_sources=False):
     """Read only. Missing/stale projections never enqueue or call a fallback."""
     current = state(connection)
     bounded_pipeline=scope in {pipeline_statistics.SCOPE,pipeline_history.SCOPE,'ui/pipeline-history',flight_board_inputs.SCOPE}
@@ -2057,7 +2067,14 @@ def read_snapshot(connection, scope, identity, *, allow_building=False, max_byte
     if incompatible:
         return {"availability": "ERROR", "payload": None, "reason_codes": incompatible,
                 "contract_version": CONTRACT_VERSION, "generation": current["generation"]}
-    locally_complete = local_executive and executive_readiness.project_complete(connection, current, identity, payload)
+    isolated_executive = isolate_sources and scope == 'executive' and generation_context.slot() == 1
+    if isolated_executive:
+        from app.console_executive_partial import project_view
+        payload = project_view(connection, current, identity, payload)
+        if max_bytes is not None and len(dumps(payload).encode('utf-8')) > max_bytes:
+            raise ProjectionUnavailable('EXECUTIVE_EXPORT_SIZE_LIMIT')
+    locally_complete = isolated_executive or (local_executive
+        and executive_readiness.project_complete(connection, current, identity, payload))
     if local_executive and not retained and not locally_complete:
         return {'availability': 'PREPARING', 'payload': None, 'contract_version': CONTRACT_VERSION,
                 'generation': current['generation'], 'reason_codes': ['PROJECT_BASELINE_NOT_COMPLETE']}
@@ -2269,7 +2286,7 @@ def route_enabled(connection, route, identity, *, fallback_global=False):
     return bool(connection.execute(query.order_by(routes.c.scope_id.desc()).limit(1)).scalar_one_or_none())
 
 
-def published_payload(connection, scope, identity, *, max_bytes=None, require_current_at=None):
+def published_payload(connection, scope, identity, *, max_bytes=None, require_current_at=None, isolate_sources=False):
     if require_current_at is not None and (scope != 'executive' or not isinstance(require_current_at, datetime)):
         raise ProjectionUnavailable('EXECUTIVE_SNAPSHOT_INVALID')
     family = scope[3:] if scope.startswith("ui/") else scope
@@ -2280,6 +2297,7 @@ def published_payload(connection, scope, identity, *, max_bytes=None, require_cu
                 ["SCOPE_NOT_COVERED"])
         raise ProjectionUnavailable("Escopo fora da cobertura do piloto; leitura não promovida nem recalculada.")
     snapshot = read_snapshot(connection, scope, identity, max_bytes=max_bytes,
+        **({'isolate_sources': True} if isolate_sources else {}),
         **({'executive_cutoff': require_current_at} if require_current_at is not None else {}))
     if snapshot["payload"] is None:
         if snapshot["availability"] == "ERROR":
@@ -2312,16 +2330,18 @@ def _executive_request_barrier(connection, project_id, payload, requested_at):
     ids = [row.id for row in sources]
     if set(ids) != {row.get('source_id') for row in payload.get('sources', [])}:
         raise ProjectionUnavailable('EXECUTIVE_SNAPSHOT_NOT_CURRENT')
-    accounts = {row.aws_connection_id for row in sources if row.aws_connection_id is not None}
+    if payload.get('coverage'):
+        ids = {row['source_id'] for row in payload['sources'] if row['summary']['state'] == 'AVAILABLE'}
+    accounts = {row.aws_connection_id for row in sources if row.id in ids and row.aws_connection_id is not None}
     current = state(connection)
     for tenant in capture_namespace.input_tenants(current):
         base = select(changes.c.entity_id).where(changes.c.tenant_id == tenant,
             changes.c.queued_at <= requested_at)
         unknown = and_(changes.c.entity_type == 'objects', changes.c.source_id.is_(None))
         if not current['baseline_complete']:
-            # read_snapshot has already proved complete, generation-bound
-            # coverage of every project source. Ignore only unrelated initial
-            # inventory pages, never native/late/unknown-owner changes.
+            # read_snapshot proves each available member independently and
+            # explicitly labels the others. Ignore only initial unowned pages,
+            # never native/late/unknown-owner changes affecting current data.
             unknown = and_(unknown, changes.c.bootstrap.is_(False))
         predicates = [and_(changes.c.entity_type == 'migration_projects', changes.c.entity_id == project_id), unknown]
         if ids:

@@ -15,11 +15,12 @@ import re
 from app.console_read_contracts import CONTRACT_VERSION
 
 
-CSV_VERSION=1
+CSV_VERSION=2
 HEADERS=('OCI_CONFIRMED_SIZE_PERCENT','AWS_ACCOUNT_ID','AWS_REGION','AWS_BUCKET_NAME','AWS_TIER_LIST',
     'AWS_BUCKET_TOTAL_FILES','AWS_BUCKET_TOTAL_SIZE_GB','AWS_BUCKET_TOTAL_SIZE_DISPLAY',
     'OCI_BUCKET_TOTAL_FILES','OCI_BUCKET_TOTAL_SIZE_GB','OCI_BUCKET_TOTAL_SIZE_DISPLAY',
-    'SOURCE_LAST_TRANSFER_UNIX_TIMESTAMP')
+    'SOURCE_LAST_TRANSFER_UNIX_TIMESTAMP','SOURCE_STATUS','SOURCE_STATUS_REASON')
+HEADER_BYTES=('\ufeff'+','.join(HEADERS)+'\n').encode('utf-8')
 UNITS=('B','KB','MB','GB','TB','PB','EB','ZB','YB')
 
 
@@ -132,8 +133,38 @@ def _row(row,policy):
     return tuple(_safe(value) if index in (1,2,3,4) else value for index,value in enumerate(values)),(count,size,confirmed,confirmed_size)
 
 
+def _status(row):
+    value=row.get('summary',dict(state='AVAILABLE',reason_code=None,message=None))
+    state=value['state']
+    if state=='AVAILABLE':
+        if value.get('reason_code') or value.get('message'):raise ValueError('Contradictory source state')
+        return state,''
+    codes={'BLOCKED':{'DISCOVERY_FAILED','CONSOLIDATION_PAUSED','SUMMARY_INVALID'},
+        'PREPARING':{'DISCOVERY_NOT_COMPLETE','SUMMARY_PREPARING'}}
+    if state not in codes or value['reason_code'] not in codes[state]:raise ValueError('Invalid source state')
+    message=_text(value['message'])
+    if len(message)>512:raise ValueError('Invalid source reason')
+    return state,value['reason_code']+': '+message
+
+
+def _unavailable_row(row):
+    # An explicit failure is a row, not omission and not a fictitious zero.
+    if (row['inventory_status']!='UNKNOWN' or row['inventory_generation'] is not None
+            or row['inventory_completed_at'] is not None):
+        raise ValueError('Unknown row carries inventory')
+    if any(row[cloud][field] is not None for cloud in ('aws','oci')
+            for field in ('bucket_files','bucket_size_bytes')):
+        raise ValueError('Blocked row carries current totals')
+    if row.get('source_last_transfer_unix_timestamp') is not None:raise ValueError('Unknown copy time')
+    account=row['aws']['account_id']
+    if account is not None and (not isinstance(account,str) or re.fullmatch('[0-9]{12}',account) is None):
+        raise ValueError('Invalid account')
+    return ('',_safe(account or ''),_safe(_text(row['aws']['region'] or '',empty=True)),
+        _safe(_text(row['aws']['bucket_name'] or '',empty=True)),'','','','','','','','')
+
+
 def render(snapshot,*,policy=None):
-    """Render a complete CURRENT point, or fail without yielding a partial CSV.
+    """Render a CURRENT point with explicit per-source coverage (CSV v2).
 
 Old artifacts remain a separate download concern; this function never labels
 a stale/in-progress point as a newly generated current report.
@@ -144,7 +175,9 @@ a stale/in-progress point as a newly generated current report.
         point=snapshot['read_model']
         if point['availability']!='AVAILABLE':raise Unavailable('EXECUTIVE_SNAPSHOT_NOT_CURRENT')
         if point['reason_codes']!=[]:raise ValueError('Point availability disagrees')
-        if snapshot['inventory_available'] is not True:raise Unavailable('EXECUTIVE_INVENTORY_NOT_COMPLETE')
+        coverage=snapshot.get('coverage')
+        if snapshot['inventory_available'] is not True and not coverage:
+            raise Unavailable('EXECUTIVE_INVENTORY_NOT_COMPLETE')
         if type(point['contract_version']) is not int or point['contract_version']!=CONTRACT_VERSION:
             raise ValueError('Unsupported producer contract')
         generation=_hex(point['generation']);version=_integer(point['version']);computed=_timestamp(point['computed_at'])
@@ -155,13 +188,35 @@ a stale/in-progress point as a newly generated current report.
         if len(set(ids))!=len(ids):raise ValueError('Duplicate source')
         ordered=sorted(rows,key=lambda row:(_text(row['source_name'],empty=True),row['source_id']))
         output=io.StringIO(newline='');writer=csv.writer(output,lineterminator='\n');writer.writerow(HEADERS)
-        totals=[0,0,0,0];generations=[]
+        totals=[0,0,0,0];generations=[];states=[]
         for row in ordered:
-            values,numbers=_row(row,policy);writer.writerow(values)
-            totals=[left+right for left,right in zip(totals,numbers)]
-            generations.append((row['source_id'],row['inventory_generation']))
+            state,reason=_status(row);states.append(state)
+            if state=='AVAILABLE':
+                values,numbers=_row(row,policy)
+                totals=[left+right for left,right in zip(totals,numbers)]
+                generations.append((row['source_id'],row['inventory_generation']))
+            else:
+                if not coverage:raise ValueError('Missing explicit partial coverage')
+                values=_unavailable_row(row)
+                generations.append((row['source_id'],None))
+            writer.writerow((*values,state,_safe(reason)))
+        complete=all(state=='AVAILABLE' for state in states)
+        if coverage:
+            expected=dict(state='COMPLETE' if complete else 'PARTIAL',available_sources=states.count('AVAILABLE'),
+                blocked_sources=states.count('BLOCKED'),preparing_sources=states.count('PREPARING'),total_sources=len(rows))
+            if (coverage!=expected or snapshot['inventory_available'] is not complete
+                    or any(type(coverage[key]) is not int for key in expected if key!='state')):
+                raise ValueError('Coverage disagrees')
         for field,total in zip(('total_files','total_size_bytes','total_oci_files','total_oci_size_bytes'),totals):
-            if _integer(snapshot[field])!=total:raise ValueError('Project totals disagree')
+            if complete:
+                if _integer(snapshot[field])!=total:raise ValueError('Project totals disagree')
+            else:
+                if snapshot[field] is not None:raise ValueError('Partial total labeled complete')
+                expected=total if 'AVAILABLE' in states else None
+                actual=snapshot['available_totals'][field]
+                if (expected is None and actual is not None
+                        or expected is not None and _integer(actual)!=expected):
+                    raise ValueError('Partial totals disagree')
         body=output.getvalue().encode('utf-8-sig')
         return Artifact(body,hashlib.sha256(body).hexdigest(),project_id,project_name,len(rows),CSV_VERSION,
             CONTRACT_VERSION,generation,version,computed,tuple(generations),(policy.percent_places,policy.display_places))

@@ -2,9 +2,20 @@
 
 **Criado em:** 02/12/2026, America/Sao_Paulo.
 
-**Status:** ENTREGA TÉCNICA VALIDADA — marco manual/fundação e preparação automática já publicados. Agenda/PAR/Automation implementadas no schema 121, com 962 casos distintos selecionados aprovados, para publicação na main conforme autorização vigente. Aceite operacional continua pendente; VM não atualizada.
+**Status:** ENTREGA TÉCNICA VALIDADA — marco manual/fundação e preparação automática já publicados. Agenda/PAR/Automation publicadas na main `4409f76`, schema121; rodada R06 de isolamento por source validada localmente, com publicação autorizada. Aceite operacional continua pendente; VM não atualizada.
 
 **Rodada atual:** R04 — agenda cron/PAR/Automation retomadas após a correção por projeto da main `96d3c91`. Preservados o produtor compartilhado, o cache de 2h e a liberação por projeto durante baseline global incompleta. Publicação de código autorizada; sem promover outros leitores, atualizar a VM, habilitar cron ou chamar cloud real. [Runbook e evidências](../../docs/executive-csv-agenda-par.md).
+
+**Decisão R06 —08/12, validada localmente:** erro ou falta de informação de uma
+source não pode bloquear o resumo das demais. O operador aprovou explicitamente
+CSV v2 com14 colunas: as12 originais mais situação e motivo. Todas as sources
+permanecem listadas; números desconhecidos ficam vazios, totais disponíveis
+são identificados como parciais. Isso substitui o gate de completude de todas
+as sources para este consumidor, não saúde global/cobertura dos números nem
+autorização de VM/cloud.439 casos distintos aprovados/0 skips/falhas pendentes,
+incluindo produtor/inventário privados, cobertura/retomada SQLite/PG, READ ONLY,
+CSV/cache/agenda simulada e navegador. Sem migração adicional; schema121.
+[Contrato e evidências](../../docs/executive-csv-automatic.md).
 
 **Correção pontual R05 — 08/12:** após análise do bundle `20261208T115611Z-a26934ba1998`,
 o operador autorizou corrigir contenção em `sources ... FOR SHARE` e o estado
@@ -174,10 +185,12 @@ Percentuais sempre usam os bytes exatos originais.
 ### 4.3. Cabeçalho aprovado, na ordem solicitada
 
 ```csv
-OCI_CONFIRMED_SIZE_PERCENT,AWS_ACCOUNT_ID,AWS_REGION,AWS_BUCKET_NAME,AWS_TIER_LIST,AWS_BUCKET_TOTAL_FILES,AWS_BUCKET_TOTAL_SIZE_GB,AWS_BUCKET_TOTAL_SIZE_DISPLAY,OCI_BUCKET_TOTAL_FILES,OCI_BUCKET_TOTAL_SIZE_GB,OCI_BUCKET_TOTAL_SIZE_DISPLAY,SOURCE_LAST_TRANSFER_UNIX_TIMESTAMP
+OCI_CONFIRMED_SIZE_PERCENT,AWS_ACCOUNT_ID,AWS_REGION,AWS_BUCKET_NAME,AWS_TIER_LIST,AWS_BUCKET_TOTAL_FILES,AWS_BUCKET_TOTAL_SIZE_GB,AWS_BUCKET_TOTAL_SIZE_DISPLAY,OCI_BUCKET_TOTAL_FILES,OCI_BUCKET_TOTAL_SIZE_GB,OCI_BUCKET_TOTAL_SIZE_DISPLAY,SOURCE_LAST_TRANSFER_UNIX_TIMESTAMP,SOURCE_STATUS,SOURCE_STATUS_REASON
 ```
 
-As doze colunas obrigatórias incluem os nove indicadores iniciais, o timestamp
+As14 colunas obrigatórias incluem as12 anteriores e `SOURCE_STATUS`/`SOURCE_STATUS_REASON`
+(adição aprovada em08/12; `AVAILABLE`, `BLOCKED`, `PREPARING`, com motivo controlado).
+Números desconhecidos ficam vazios. As12 originais incluem os nove indicadores iniciais, o timestamp
 e as duas colunas DISPLAY aprovadas. Os sufixos `_GB` e `_DISPLAY` distinguem
 cálculo de apresentação. Não confundir o timestamp de transferência com
 `GENERATED_AT_UTC`. A ordem e o formato manual foram aprovados em07/12.

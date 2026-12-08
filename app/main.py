@@ -12456,7 +12456,7 @@ def migration_project_executive_summary(project_id: int,
     project = migration_project_or_404(session, project_id)
     try:
         payload = console_read_models.published_payload(
-            connection, "executive", project_id, max_bytes=16 * 1024**2)
+            connection, "executive", project_id, max_bytes=16 * 1024**2, isolate_sources=True)
     except console_read_models.ProjectionPreparing as error:
         from app import executive_export_policy
         automatic = executive_export_policy.get(connection)['automatic_summaries']

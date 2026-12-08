@@ -71,6 +71,44 @@ def test_first_preparation_is_explicit_and_becomes_ready_without_reopening(page)
     assert page.evaluate('calls.length') == 2
 
 
+def test_partial_summary_shows_good_sources_and_specific_blocker_without_fabricated_zero(page):
+    page.evaluate("""() => {
+      response=point();response.source_count=2;
+      response.coverage={state:'PARTIAL',available_sources:1,blocked_sources:1,preparing_sources:0,total_sources:2};
+      response.available_totals={total_files:20000000,total_size_bytes:4000000000000,
+        total_oci_files:1,total_oci_size_bytes:100,total_copied_percentage:25};
+      response.total_files=null;response.total_size_bytes=null;response.inventory_available=false;
+      response.sources[0].source_id=1;response.sources[0].summary={state:'AVAILABLE'};
+      response.sources.push({source_id:18,source_name:'<img src=x onerror=alert(1)>',
+        summary:{state:'BLOCKED',reason_code:'DISCOVERY_FAILED',message:'AWS PermanentRedirect: revise a região e o endpoint.'},
+        last_complete_inventory:{aws_files:77,aws_bytes:5000,completed_at:'2026-12-01T12:00:00Z'},
+        aws:{bucket_name:'blocked',bucket_files:null,bucket_size_bytes:null},
+        oci:{bucket_files:null,bucket_size_bytes:null},percentage:{size:null}});
+      openProjectExecutiveSummaryModal();
+    }""")
+    assert content(page).locator('tbody tr').count()==2
+    assert 'Resumo parcial: 1 de 2' in content(page).inner_text()
+    assert 'não o projeto inteiro' in content(page).inner_text()
+    bad=content(page).locator('tr[data-source-id="18"]')
+    assert 'Bloqueada' in bad.inner_text() and 'PermanentRedirect' in bad.inner_text()
+    assert 'Último inventário completo: 77' in bad.inner_text()
+    assert 'não incluída nos totais atuais' in bad.inner_text()
+    assert bad.locator('td').nth(5).inner_text()=='—'
+    assert bad.locator('td').nth(7).inner_text()=='—'
+    assert '20.000.000' in content(page).locator('.metric').nth(2).inner_text()
+    assert 'parcial' in content(page).locator('.metric').nth(2).inner_text()
+    assert content(page).locator('img').count()==0
+    assert not page.locator('#project-executive-summary-export').is_disabled()
+    # A source-only state change must repaint even before Root changes version.
+    page.evaluate("response.sources[1].summary={state:'PREPARING',reason_code:'SUMMARY_PREPARING',message:'Inventário em consolidação.'}")
+    page.clock.run_for(30_001)
+    assert 'Preparando' in bad.inner_text() and 'Inventário em consolidação' in bad.inner_text()
+    page.evaluate('response=point(1,2)')
+    page.clock.run_for(30_001)
+    assert content(page).locator('[data-executive-partial]').count()==0
+    assert content(page).locator('tbody tr').count()==1
+
+
 def test_blocked_preparation_shows_safe_sources_and_recovers_automatically(page):
     page.evaluate("""() => {
       response={project_id:1,project_name:'Projeto um',state:'ERROR',

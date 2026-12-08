@@ -2573,9 +2573,10 @@ def test_project_executive_summary_has_project_button_modal_and_compact_delivery
     assert "project-executive-summary-table-wrap{max-width:100%;flex:1 1 auto;min-height:0;overflow:auto" in page
     assert "project-executive-summary-table th:first-child,.project-executive-summary-table td:first-child{position:sticky" in page
     assert "const data=await api(`/api/migration-projects/${projectId}/executive-summary`,{signal:controller.signal})" in page
-    assert "const number=value=>value==null?'Preparando':fmt(value)" in page
+    assert "const number=value=>value==null?'—':fmt(value)" in page
     assert '<td class="executive-cell-left"><b>${escape(source.source_name)}</b>' in page
-    assert "deliveryStatus(source.percentage?.size)" in page
+    assert "deliveryStatus(source)" in page
+    assert 'data-source-summary-reason' in page and 'data-executive-partial' in page
     assert "executive-delivery-status" in page
     assert 'class="executive-cell-right">${number(source.aws?.bucket_files)}</td>' in page
     assert 'data-read-model-state="${escape(model.availability)}"' in page
@@ -2586,7 +2587,7 @@ def test_project_executive_summary_has_project_button_modal_and_compact_delivery
     assert '<script src="/static/executive-exports.js"></script>' in page
     assert "tier=value=>String(value||'—').split(/\\s*\\/\\s*/).map(escape).join('<br>')" in page
     assert 'class="executive-cell-center executive-tier-cell">${tier(source.aws?.bucket_tier)}</td>' in page
-    assert "O CSV executivo usa o contrato de 12 indicadores por source" in page
+    assert "O CSV executivo v2 contém 14 colunas por source" in page
     assert "Bucket total size (GB)" not in page
     assert 'class="metric executive-summary-metric"' in page
     assert 'th rowspan="2">Source</th>' in page

@@ -1,6 +1,74 @@
 # CSV executivo automático e validade mínima
 
-Decisão de 07/12/2026; schema 120. As 12 colunas do CSV permanecem iguais.
+Preparação automática desde o schema120; agenda no schema121. A decisão de
+08/12/2026 abaixo substitui a exigência anterior de cobertura integral para CSV
+e amplia o formato de12 para14 colunas. Não requer migração adicional.
+
+## Isolamento por source e CSV v2 — decisão de08/12/2026
+
+Uma source com erro, discovery incompleto, consolidação pausada ou preparação
+pendente **não bloqueia as demais**. O resumo mantém uma linha para cada source
+atual do projeto, inclusive membros recém-adicionados que ainda não possuem
+ponto. Cada linha informa `AVAILABLE`, `BLOCKED` ou `PREPARING`, com motivo.
+O bundle `raijin-diagnostic-20261208T124147Z-40cd3d71df7d.zip` confirma seis
+`PermanentRedirect` no HIAE-Varstation; região/endpoint ainda precisam de ajuste
+operacional. O código não executa correção AWS nem novo discovery por conta própria.
+
+Somente números com cobertura própria comprovada são apresentados como atuais.
+Sources sem prova têm números nulos em JSON, traços na tela e campos vazios no
+CSV — **não zero**. A última publicação íntegra permanece preservada no banco;
+ela não é reclassificada como inventário atual após falha/novo discovery.
+Os totais integrais ficam nulos enquanto faltar qualquer membro. O campo
+`available_totals` e os cards identificados como **parciais** somam apenas as
+sources disponíveis. Se nenhuma estiver disponível, os parciais também são
+desconhecidos; projeto genuinamente vazio continua com zero conhecido.
+
+O CSV v2 contém as12 colunas anteriores, na mesma ordem, mais `SOURCE_STATUS`
+e `SOURCE_STATUS_REASON`. Inclui **todas** as sources; inclusive um relatório
+com todas bloqueadas pode ser gerado para informar os impedimentos. O motivo
+usa códigos/descrições controlados; para erros conhecidos, inclui código AWS
+seguro e orientação, não o texto bruto da exceção nem credenciais. Manual e
+agenda consomem o mesmo serializador. O prazo configurável de120min permanece;
+arquivos antigos de12 colunas continuam acessíveis, mas não satisfazem um novo
+pedido v2 pelo cache. Nenhuma chamada cloud é iniciada ao ler ou gerar o CSV.
+Corrigir a source atualiza a tela após publicação de sua cobertura. Um CSV v2
+já gerado, mesmo parcial, continua reutilizável dentro do prazo configurado;
+a recuperação não ignora implicitamente a política de validade mínima.
+
+A reconciliação lê até5.001 linhas de metadados e provas indexadas de cada
+source, nunca inventários. Respeita geração/token/checkpoint e limites do ponto.
+Uma recuperação passa de bloqueada para preparação e depois disponível sem
+reiniciar a carga das outras sources. O ETag e a chave visual consideram também
+a composição/situação atual, mesmo antes de mudar a versão Root. Os gates
+globais de captura, saúde, suspensão e inputs relevantes às sources disponíveis
+continuam válidos; erro global do produtor não vira declaração de atualização.
+
+As seções históricas abaixo que exigiam **todas** as sources foram substituídas
+por esta decisão. Elas documentam a implementação anterior, não o contrato atual.
+
+**Validação R06:**439 casos distintos selecionados aprovados, sem skips ou
+falhas pendentes, por união dos XMLs finais abaixo. Incluem fontes falhas ou
+novas, todas bloqueadas, números inconsistentes isolados, campos desconhecidos
+vazios, recuperação automática, ETag/DOM sem mudança da versão Root, proteção
+contra HTML/fórmulas, compatibilidade do cache v1/v2 e preservação histórica.
+SQLite/PostgreSQL reais e Chromium; CSV real antes da baseline de20mil objetos
+de outro projeto; barreira temporal/rediscovery e READ ONLY sem inventário/DML.
+Os leitores privados mantêm o comportamento anterior para suas comparações;
+somente resumo público e pipeline comum de exportação usam `isolate_sources`.
+
+Evidências locais: `/tmp/raijin-partial-frontend-final2.xml`,
+`/tmp/raijin-partial-cache-final.xml`,
+`/tmp/raijin-source-isolation-{final,browser-final,history-browser,automation-final,baseline-final,contract-final2}.xml`
+e os41 casos aprovados em `/tmp/raijin-source-isolation-producer-final.xml`.
+A falha restante dessa rodada inicial do produtor foi substituída pelo contrato
+final: retirou-se reflexão desnecessária do refresh público e o teste admite
+somente enquadramento de savepoint, além de SELECT/SET LOCAL já permitidos.
+Não se permitiu DML/DDL em READ ONLY. Helpers iniciais que reativavam preparação
+já ativa ou confundiam renovação autenticada de sessão com escrita de projeção
+também foram corrigidos e repetidos. Duas rodadas antigas foram interrompidas
+durante contenção de fsync; não contam como sucesso. Depreciações FastAPI
+preexistentes permanecem. Não é suíte integral, benchmark ou aceite na VM;
+nenhuma chamada AWS/OCI, novo discovery, cron real ou upload foi executado.
 
 ## Utilização
 
@@ -10,8 +78,8 @@ aplica a política global:
 - Menos de **120 minutos** desde a geração: reutiliza os mesmos bytes, sem ler
   ou reconstruir o resumo. Alterações de estatísticas nesse intervalo não geram
   outro arquivo. Cada usuário recebe seu recibo autenticado.
-- Idade igual ou superior ao limite, ou primeiro pedido: aguarda um resumo
-  completo e atualizado e gera/substitui o CSV atomicamente.
+- Idade igual ou superior ao limite, ou primeiro pedido: consome o resumo
+  atualizado, com impedimentos isolados por source, e substitui o CSV atomicamente.
 - ADMIN configura o prazo no próprio modal, em **Validade mínima do CSV
   (minutos)**, entre 1 e 43.200 minutos. Padrão: 120 minutos (2h).
 - Interface distingue referência dos dados, instante da geração e validade da
