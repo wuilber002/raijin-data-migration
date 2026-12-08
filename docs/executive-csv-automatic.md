@@ -65,9 +65,37 @@ gatilhos/outbox existentes. Antes de gerar um arquivo vencido, o produtor confer
 a composição do projeto e mudanças anteriores ao pedido por metadados e buscas
 indexadas na outbox. Não usa agregação de objects nem o validador integral de
 `promote-executive`. Alterações posteriores podem entrar no próximo ponto;
-geração/versão/data identificam o corte utilizado. Os gates de frescor e baseline
-continuam conservadores: a primeira baseline compartilhada incompleta pode
-manter os pedidos aguardando.
+geração/versão/data identificam o corte utilizado.
+
+### Liberação independente por projeto (08/12/2026)
+
+O resumo e o primeiro CSV não precisam mais esperar o inventário de **todos os
+projetos**. Durante a primeira carga, o mesmo Root prioriza sources menores
+(usando a contagem de discovery somente como dica de ordem), pagina pelo índice
+`(source_id, object_key, id)` e aplica cada objeto pelo ledger compensado existente.
+Reserva parte do mesmo orçamento para publicar as gerações de inventário já
+utilizadas pelo CSV. Não soma inventário novamente nem cria totais paralelos.
+
+Os checkpoints `executive-objects-v1` no catálogo de cursores existente guardam
+geração Root, token de conclusão do discovery e última chave aplicada. Cursor e
+contribuições são confirmados na mesma transação; reiniciar ou pausar não zera o
+trabalho. A outra parte do orçamento continua atendendo captura/carga global.
+Sources já enumeradas recebem turnos rotativos para drenar suas alterações, sem
+ficarem atrás das milhões de entradas de outro projeto.
+
+Um projeto só é liberado quando **todas** as suas sources atuais têm cobertura
+comprovada, inventário completo publicado e tokens compatíveis com o discovery
+atual. Mudança de composição, re-discovery ou geração incompatível impede a
+liberação de dados parciais. Alterações nativas pendentes, captura raw opt-in,
+erros, suspensão e heartbeat continuam bloqueando um CSV novo/atual; apenas a
+enumeração inicial de objetos sem proprietário de outros projetos deixa de
+contar como pendência desse projeto. Leitores não executivos mantêm seus gates.
+
+Projeto grande ainda exige a preparação de suas próprias sources. O avanço é
+visível em `scripts/console-read-models.py status`, campo
+`executive_preparation` (até 20 sources; `last_applied_object_id` é checkpoint,
+**não** contagem). Não exige migração nova, bootstrap manual ou reinício da carga
+existente. Atualizar o código retoma o Root e preserva os checkpoints globais.
 
 ## Proteções
 
@@ -154,3 +182,25 @@ instrumentação dos testes para proibir a promoção somente em HTTP (não no
 produtor) e atualizar o contrato de ausência de ponto de 503 para 202.
 Não houve skips nos recortes finais. Não é a suíte integral nem benchmark de
 sete milhões de objetos. A VM não foi atualizada.
+
+### Aceite da liberação por projeto — 08/12/2026
+
+439 casos distintos aprovados nos recortes, sem skips finais: 18 novos de
+cobertura/checkpoints e fluxo real SQLite/PostgreSQL/HTTP/CSV; 26 de publicação
+transacional PostgreSQL e pilotos; 30 do Root; 51 de resumo/automação/inventário;
+314 de CSV/controlador/frontend. As repetições finais não são somadas novamente.
+
+A carga comparativa semeia 20.000 objetos em outro projeto, com IDs anteriores
+aos da source pequena. Com a baseline global ainda `BUILDING`, o projeto pequeno
+publica 2 arquivos/400 bytes e disponibiliza um CSV autenticado real. Também
+foram verificados pausa/retomada, rollback após checkpoint, re-discovery, novos
+membros, geração incompatível, estimativa de tamanho incorreta, alterações antes
+e depois do corte e precedência da comprovação local sobre o fallback de um
+piloto ampliado. Leituras HTTP são instrumentadas contra SQL de inventário e
+escritas. A regressão PostgreSQL inclui inventário de 10 mil membros e locks.
+
+Os primeiros testes ajustaram a precisão de segundos do relógio SQLite no
+cenário de corte e revelaram a necessidade de preservar adaptadores mínimos
+sem vínculo de conta AWS; os recortes corrigidos passaram. Não é suíte integral
+nem benchmark físico de milhões de objetos. Sem migração adicional, deploy na
+VM, ativação de agenda ou chamadas AWS/OCI reais.

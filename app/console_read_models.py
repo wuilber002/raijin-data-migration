@@ -25,6 +25,7 @@ from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Index, Integer, M
 
 from app.console_read_contracts import CONTRACT_VERSION, source_contract, executive_contract
 from app import console_inventory_generations as inventory
+from app import console_executive_readiness as executive_readiness
 from app import console_read_facts as facts
 from app import console_read_panels as panels
 from app import console_export_report_values as export_report_values
@@ -1619,9 +1620,18 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             # Other units keep the usual fair shares; this one has no applied
             # domain batch before its export phase.
             reserve = batch_size
-        source_raw_inputs=source_raw_replay.fetch(connection,current,batch_size-reserve)
-        selected=source_raw_inputs['selected']
-        work=source_raw_inputs['work']
+        local_bootstrap = executive_readiness.enabled(connection, current)
+        if local_bootstrap:
+            # Same unit, same deadline and entity cap. Reserve inventory member
+            # publication as well as live input/ordinary global progress.
+            reserve = max(reserve, max(1, batch_size//4) if batch_size > 1 else int(int(current['version']) % 4 == 2))
+        priority_limit = min(max(1, batch_size//4), batch_size-reserve) if (
+            local_bootstrap and (batch_size > 1 or int(current['version']) % 4 == 1)) else 0
+        priority = executive_readiness.page(connection, current, priority_limit)
+        source_raw_inputs=source_raw_replay.fetch(connection,current,batch_size-reserve-len(priority['work'])-priority['overhead'])
+        selected=priority['selected']+source_raw_inputs['selected']
+        work=capture_namespace.compact(priority['work']+source_raw_inputs['work'])
+        priority_objects = {row['id'] for row in priority['rows']}
         payloads = _payloads(connection, work)
         identities = [(item["entity_type"], item["entity_id"]) for item in work]
         previous = {(kind, identity): raw for kind, identity, raw in connection.execute(select(
@@ -1636,6 +1646,11 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 break
             payload = payloads.get((item["entity_type"], item["entity_id"]))
             touched.update(_apply(connection, current, item["entity_type"], item["entity_id"], payload, batch))
+            if item['entity_type'] == 'objects' and item['entity_id'] in priority_objects:
+                # An older ledger may predate live inventory mirroring. A
+                # duplicate contribution is still exact/idempotent; coverage
+                # certifies the live input as well, not just the main cells.
+                batch['inventory_changes'][item['entity_id']] = payload
             consumed.append((item["entity_type"], item["entity_id"]))
             processed += 1
         _flush(connection, current, batch)
@@ -1662,6 +1677,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         if consumed:
             capture_namespace.acknowledge(connection, current, selected, consumed)
         source_raw_processed=source_raw_replay.acknowledge(connection,current,source_raw_inputs,consumed)
+        executive_readiness.acknowledge(connection, current, priority, consumed)
         enumeration_query=select(bootstrap.c.entity_type).where(
             bootstrap.c.tenant_id==current["tenant_id"],bootstrap.c.enumerated.is_(False))
         baseline_query=select(changes.c.entity_id).where(changes.c.tenant_id==current["tenant_id"],changes.c.bootstrap.is_(True))
@@ -1676,7 +1692,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         # Auxiliary membership shares the unit's object budget. It advances
         # only after the outbox's initial ledger is complete; no HTTP initiates
         # or assists this work, and no original inventory is scanned here.
-        inventory_processed, cost_processed, cost_publication_processed = source_raw_inputs['overhead'], 0, 0
+        inventory_processed, cost_processed, cost_publication_processed = source_raw_inputs['overhead']+priority['overhead'], 0, 0
         cost_parent_processed = 0
         report_vector_processed = 0
         batch_processed = 0
@@ -1692,7 +1708,13 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         export_processed = 0
         export_attempted = False
         cost_attempted = False
-        remaining = batch_size - processed - source_raw_inputs['overhead']
+        remaining = batch_size - processed - source_raw_inputs['overhead'] - priority['overhead']
+        if local_bootstrap and remaining > 0 and time.monotonic()-started < budget_seconds:
+            advanced = executive_readiness.advance_inventory(connection, current, min(remaining, max(1, batch_size//4)))
+            inventory_processed += advanced['processed']
+            remaining -= advanced['processed']
+            touched.update(('source', identity) for identity in advanced['touched'])
+            general_touched.update(('source', identity) for identity in advanced['touched'])
         if not processed and not batch['ledger'] and not batch['deltas'] and not source_raw_inputs['overhead']:
             connection.info['console_export_capture_boundary'] = connection.get_transaction()
         if (remaining > 0 and export_pending and int(current['version']) % 32 == 24
@@ -1979,7 +2001,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 "published": len(touched), "version": version}
 
 
-def read_snapshot(connection, scope, identity, *, allow_building=False, max_bytes=None):
+def read_snapshot(connection, scope, identity, *, allow_building=False, max_bytes=None, executive_cutoff=None):
     """Read only. Missing/stale projections never enqueue or call a fallback."""
     current = state(connection)
     bounded_pipeline=scope in {pipeline_statistics.SCOPE,pipeline_history.SCOPE,'ui/pipeline-history',flight_board_inputs.SCOPE}
@@ -1997,7 +2019,8 @@ def read_snapshot(connection, scope, identity, *, allow_building=False, max_byte
         snapshots.c.tenant_id == current["tenant_id"], snapshots.c.scope_type == scope,
         snapshots.c.scope_id == identity)).mappings().first()
     retained = not current["baseline_complete"] and scopes.retain_during_expansion(connection, scope, identity)
-    if not row or (not current["baseline_complete"] and not allow_building and not retained):
+    local_executive = scope == 'executive' and not current['baseline_complete'] and generation_context.slot() == 1
+    if not row or (not current["baseline_complete"] and not allow_building and not retained and not local_executive):
         return {"availability": "PREPARING", "payload": None,
                 "contract_version": CONTRACT_VERSION, "generation": current["generation"],
                 "reason_codes": ["SNAPSHOT_MISSING" if not row else "BASELINE_NOT_COMPLETE"]}
@@ -2026,12 +2049,27 @@ def read_snapshot(connection, scope, identity, *, allow_building=False, max_byte
     if incompatible:
         return {"availability": "ERROR", "payload": None, "reason_codes": incompatible,
                 "contract_version": CONTRACT_VERSION, "generation": current["generation"]}
-    oldest = capture_namespace.oldest(connection, current)
-    health = projection_health(connection, current, oldest)
+    locally_complete = local_executive and executive_readiness.project_complete(connection, current, identity, payload)
+    if local_executive and not retained and not locally_complete:
+        return {'availability': 'PREPARING', 'payload': None, 'contract_version': CONTRACT_VERSION,
+                'generation': current['generation'], 'reason_codes': ['PROJECT_BASELINE_NOT_COMPLETE']}
+    if scope == 'executive' and generation_context.slot() == 1:
+        # Other projects' bootstrap, timing/queue indexes and inbox lag are not
+        # this project's inventory coverage. Administrative/error/heartbeat
+        # health still applies; relevant pending inputs make this point stale.
+        health = _health(dict(current, baseline_complete=True,
+            state='SHADOW' if current['state'] == 'BUILDING' else current['state']), None)
+        health['lag_scope'] = 'project'
+        if executive_readiness.project_pending(connection, current, identity, payload, before=executive_cutoff):
+            health['availability'] = 'STALE'
+            health['reason_codes'].append('PROJECT_CHANGES_PENDING')
+    else:
+        oldest = capture_namespace.oldest(connection, current)
+        health = projection_health(connection, current, oldest)
     if scope == "ui/observability" and event_recovery.pending(connection, current["tenant_id"]):
         health["availability"] = "STALE"
         health["reason_codes"].append("EVENT_RECOVERY_PENDING")
-    if retained:
+    if retained and not locally_complete:
         health["availability"] = "STALE"
     return {**health, "payload": payload,
             "contract_version": row["contract_version"], "generation": row["generation"],
@@ -2122,6 +2160,7 @@ def status_report(connection):
     return {**dict(current), **projection_health(connection, current, queued[0]["queued_at"] if queued else None),
             "activation_scope": {"kind": cohort["kind"], "identity": cohort["identity"],
                 "source_count": len(cohort["source_ids"]) if cohort["source_ids"] is not None else None},
+            "executive_preparation": executive_readiness.diagnostics(connection, current),
             "contract_version": CONTRACT_VERSION,
             "pending": {"count_lower_bound": len(queued), "more": len(queued) > 20,
                         "items": [dict(row) for row in queued[:20]]},
@@ -2223,6 +2262,8 @@ def route_enabled(connection, route, identity, *, fallback_global=False):
 
 
 def published_payload(connection, scope, identity, *, max_bytes=None, require_current_at=None):
+    if require_current_at is not None and (scope != 'executive' or not isinstance(require_current_at, datetime)):
+        raise ProjectionUnavailable('EXECUTIVE_SNAPSHOT_INVALID')
     family = scope[3:] if scope.startswith("ui/") else scope
     if not scopes.covers_reader(connection, family, identity):
         if scope == "executive":
@@ -2230,7 +2271,8 @@ def published_payload(connection, scope, identity, *, max_bytes=None, require_cu
                 "Preparando cobertura persistida deste projeto; nenhum cálculo foi iniciado por esta leitura.",
                 ["SCOPE_NOT_COVERED"])
         raise ProjectionUnavailable("Escopo fora da cobertura do piloto; leitura não promovida nem recalculada.")
-    snapshot = read_snapshot(connection, scope, identity, max_bytes=max_bytes)
+    snapshot = read_snapshot(connection, scope, identity, max_bytes=max_bytes,
+        **({'executive_cutoff': require_current_at} if require_current_at is not None else {}))
     if snapshot["payload"] is None:
         if snapshot["availability"] == "ERROR":
             raise ProjectionUnavailable("Resumo persistido incompatível ou inválido; necessária revisão administrativa.")
@@ -2267,8 +2309,13 @@ def _executive_request_barrier(connection, project_id, payload, requested_at):
     for tenant in capture_namespace.input_tenants(current):
         base = select(changes.c.entity_id).where(changes.c.tenant_id == tenant,
             changes.c.queued_at <= requested_at)
-        predicates = [and_(changes.c.entity_type == 'migration_projects', changes.c.entity_id == project_id),
-            and_(changes.c.entity_type == 'objects', changes.c.source_id.is_(None))]
+        unknown = and_(changes.c.entity_type == 'objects', changes.c.source_id.is_(None))
+        if not current['baseline_complete']:
+            # read_snapshot has already proved complete, generation-bound
+            # coverage of every project source. Ignore only unrelated initial
+            # inventory pages, never native/late/unknown-owner changes.
+            unknown = and_(unknown, changes.c.bootstrap.is_(False))
+        predicates = [and_(changes.c.entity_type == 'migration_projects', changes.c.entity_id == project_id), unknown]
         if ids:
             predicates.extend((changes.c.source_id.in_(ids), changes.c.previous_source_id.in_(ids)))
         if accounts:

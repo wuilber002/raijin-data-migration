@@ -266,7 +266,7 @@ def _pending(connection, tenant, source_id):
     return console_capture_namespace.pending(connection, tenant, source_id=source_id, unknown_objects=True)
 
 
-def advance(connection, tenant, limit):
+def advance(connection, tenant, limit, *, source_id=None, covered_bootstrap=False):
     """One source and at most ``limit`` indexed members per admitted unit.
 
     Must run after bootstrap enumeration and outbox acknowledgement. Source
@@ -275,10 +275,12 @@ def advance(connection, tenant, limit):
     """
     if limit <= 0:
         return {"processed": 0, "touched": set()}
-    head = connection.execute(select(heads).where(heads.c.tenant_id == tenant, heads.c.paused.is_(False),
+    query = select(heads).where(heads.c.tenant_id == tenant, heads.c.paused.is_(False),
         or_(heads.c.building_generation.is_not(None), and_(heads.c.complete.is_(True),
             or_(heads.c.rebuild_requested.is_(True), heads.c.active_token.is_(None), heads.c.active_token != heads.c.requested_token))))
-        .order_by(heads.c.checked_at.asc().nulls_first(), heads.c.source_id).limit(1)).mappings().first()
+    if source_id is not None:
+        query = query.where(heads.c.source_id == source_id)
+    head = connection.execute(query.order_by(heads.c.checked_at.asc().nulls_first(), heads.c.source_id).limit(1)).mappings().first()
     if not head:
         return {"processed": 0, "touched": set()}
     source_id = head["source_id"]
@@ -299,7 +301,13 @@ def advance(connection, tenant, limit):
             _retire(connection, tenant, head["active_generation"])
             connection.execute(delete(heads).where(_key(heads, tenant, source_id=source_id)))
         return {"processed": 1, "touched": {source_id}}
-    if _pending(connection, tenant, source_id):
+    if covered_bootstrap:
+        from app import console_read_models as rm, console_executive_readiness as readiness
+        current = rm.state(connection)
+        blocked = not readiness.covered(connection, current, source) or readiness.pending(connection, current, source_id)
+    else:
+        blocked = _pending(connection, tenant, source_id)
+    if blocked:
         return {"processed": 0, "touched": set()}
     gen = head["building_generation"]
     if not gen:
