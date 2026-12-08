@@ -1,8 +1,8 @@
 """ADMIN/CSRF commands; GET never generates, uploads or exposes PAR secrets."""
-from typing import Literal
+import json
 from fastapi import APIRouter, Query, Request
 from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from starlette.responses import JSONResponse
@@ -49,7 +49,14 @@ class Secret(Command):
 
 
 class Remove(Command):
-    confirm:Literal[True]
+    confirm:bool
+
+    @field_validator('confirm')
+    @classmethod
+    def approved(cls,value):
+        if value is not True:
+            raise ValueError('Explicit confirmation required')
+        return value
 
 
 class Intent(Command):
@@ -57,7 +64,14 @@ class Intent(Command):
 
 
 class Probe(Intent):
-    confirm_write:Literal[True]
+    confirm_write:bool
+
+    @field_validator('confirm_write')
+    @classmethod
+    def approved(cls,value):
+        if value is not True:
+            raise ValueError('Explicit write confirmation required')
+        return value
 
 
 def engine():
@@ -68,6 +82,15 @@ def engine():
 def actor(request):
     from app import main
     return int(main.console_principal(request)['id']) if main.web_auth_settings.enabled else 0
+
+
+def audit(c,request,kind,**detail):
+    from app import main
+    principal=main.console_principal(request) if main.web_auth_settings.enabled else {}
+    c.execute(main.ConsoleAuthAuditEvent.__table__.insert().values(
+        actor_user_id=principal.get('id'),actor_username=principal.get('username'),
+        event_type='EXECUTIVE_AUTOMATION_'+kind,target='executive-csv',
+        result='SUCCEEDED',detail_json=json.dumps(detail,sort_keys=True,separators=(',',':'))))
 
 
 def failure(error):
@@ -96,7 +119,7 @@ def status(after:int=Query(default=-1,ge=-1,le=2**63-1)):
                 'last_sha256','last_data_as_of','last_config_revision')]
             query=select(*columns).select_from(store.work.outerjoin(store.targets,
                 store.targets.c.project_id==store.work.c.project_id)).where(store.work.c.project_id>after)
-            rows=[dict(row) for row in c.execute(query.order_by(store.work.c.project_id).limit(51)).mappings()]
+            rows=[store.dated(row) for row in c.execute(query.order_by(store.work.c.project_id).limit(51)).mappings()]
             ids=[row['project_id'] for row in rows[:50] if row['project_id']]
             names={}
             if ids:
@@ -105,10 +128,12 @@ def status(after:int=Query(default=-1,ge=-1,le=2**63-1)):
                     .bindparams(bindparam('ids',expanding=True)),{'ids':ids}).all())
             for row in rows[:50]:
                 row['project_name']='Teste de acesso' if row['project_id']==0 else names.get(row['project_id'],'Projeto removido')
+                end=exports.now() if row['state'] in store.ACTIVE else exports.utc(row['updated_at'])
+                row['duration_seconds']=max(0,int((end-exports.utc(row['created_at'])).total_seconds()))
             cycle=c.execute(select(store.cycles).order_by(store.cycles.c.created_at.desc(),store.cycles.c.id.desc())
                 .limit(1)).mappings().first()
             return {'config':cfg,'items':rows[:50],'next_cursor':rows[49]['project_id'] if len(rows)>50 else None,
-                'cycle':dict(cycle) if cycle else None}
+                'cycle':store.dated(cycle) if cycle else None}
     except (store.Unavailable,DBAPIError) as error:
         return failure(error)
 
@@ -117,7 +142,9 @@ def status(after:int=Query(default=-1,ge=-1,le=2**63-1)):
 def configure(payload:Settings,request:Request):
     try:
         with exports.transaction(engine()) as c:
-            return store.configure(c,**payload.model_dump(),actor=actor(request))
+            result=store.configure(c,**payload.model_dump(),actor=actor(request))
+            audit(c,request,'SETTINGS',revision=result['revision'],enabled=result['enabled'])
+            return result
     except (store.Unavailable,par.Invalid,InvalidCron,DBAPIError) as error:
         return failure(error)
 
@@ -131,7 +158,9 @@ def save_par(payload:Secret,request:Request):
             cfg=_revision(c,payload.revision)
             if cfg['par_encrypted'] and not payload.confirm_replace:
                 raise store.Unavailable('PAR_REPLACE_CONFIRMATION_REQUIRED')
-            return store.save_par(c,revision=payload.revision,encrypted=encrypted,actor=actor(request))
+            result=store.save_par(c,revision=payload.revision,encrypted=encrypted,actor=actor(request))
+            audit(c,request,'PAR_SAVED',revision=result['revision'])
+            return result
     except (store.Unavailable,par.Invalid,DBAPIError) as error:
         return failure(error)
 
@@ -140,7 +169,9 @@ def save_par(payload:Secret,request:Request):
 def remove_par(payload:Remove,request:Request):
     try:
         with exports.transaction(engine()) as c:
-            return store.save_par(c,revision=payload.revision,encrypted=None,actor=actor(request))
+            result=store.save_par(c,revision=payload.revision,encrypted=None,actor=actor(request))
+            audit(c,request,'PAR_REMOVED',revision=result['revision'])
+            return result
     except (store.Unavailable,DBAPIError) as error:
         return failure(error)
 
@@ -150,7 +181,9 @@ def run(payload:Intent,request:Request):
     try:
         with exports.transaction(engine()) as c:
             _revision(c,payload.revision)
-            return store.start_cycle(c,owner=actor(request),request_key=payload.request_key)
+            result=store.start_cycle(c,owner=actor(request),request_key=payload.request_key)
+            audit(c,request,'REQUESTED',cycle_id=result['id'])
+            return result
     except (store.Unavailable,DBAPIError) as error:
         return failure(error)
 
@@ -163,6 +196,7 @@ def test_par(payload:Probe,request:Request):
             if not cfg['par_encrypted']:
                 raise store.Unavailable('PAR_NOT_CONFIGURED')
             row=store.queue_project(c,0,'Teste de acesso',request_key=payload.request_key,owner=actor(request))
+            audit(c,request,'TEST_REQUESTED',sequence=row['sequence'])
             return {'project_id':0,'sequence':row['sequence'],'state':row['state']}
     except (store.Unavailable,DBAPIError) as error:
         return failure(error)

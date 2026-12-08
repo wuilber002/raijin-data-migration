@@ -7,7 +7,7 @@ import threading
 import time
 import uuid
 
-from sqlalchemy import select, text, or_
+from sqlalchemy import select, text, or_, func
 from sqlalchemy.exc import DBAPIError
 
 from app import executive_exports as exports, executive_automation_store as store
@@ -27,7 +27,8 @@ def _update(connection, row, **values):
 
 def _fail(connection, row, code):
     store._release_export(connection,row)
-    _update(connection,row,state='FAILED',error_code=code,export_job_id=None)
+    _update(connection,row,state='FAILED',error_code=code,export_job_id=None,
+        generation_state='FAILED' if row['generation_state']=='WAITING' else row['generation_state'])
 
 
 def _generation(connection, row):
@@ -65,6 +66,24 @@ def _generation(connection, row):
 
 def _metadata_turn(connection):
     cfg=store.current(connection,locked=True); at=exports.now(); paid=0
+    # Only absence of the admitted operation AND a free publisher lock proves
+    # that the local IO unit ended. Age/heartbeat alone never reclaim a sender.
+    orphan=connection.execute(select(store.work).outerjoin(maintenance.operations,
+        maintenance.operations.c.id==store.work.c.operation_id).where(
+        store.work.c.state=='UPLOADING',maintenance.operations.c.id.is_(None))
+        .order_by(store.work.c.project_id).limit(1)).mappings().first()
+    if orphan:
+        if connection.dialect.name=='postgresql':
+            available=bool(connection.scalar(text('SELECT pg_try_advisory_xact_lock(:key)'),{'key':UPLOAD_LOCK}))
+        else:
+            available=_sqlite_lock.acquire(blocking=False)
+        try:
+            if available:
+                _update(connection,orphan,state='PENDING',operation_id=None,process_id=None,
+                    available_at=at,error_code='PAR_RECONCILE_REQUIRED'); paid+=1
+        finally:
+            if available and connection.dialect.name!='postgresql':
+                _sqlite_lock.release()
     # Coalesce ALL missed slots into one present cycle. Runtime floor also
     # protects unusual DST folds and edits/reboots from sub15-minute bursts.
     if (cfg['enabled'] and cfg['par_encrypted'] and cfg['next_due_at'] is not None
@@ -73,6 +92,12 @@ def _metadata_turn(connection):
         store.start_cycle(connection,owner=0,request_key=uuid.uuid4().hex,cause='CRON')
         connection.execute(store.config.update().where(store.config.c.id==1).values(
             last_scheduled_at=at,next_due_at=Schedule(cfg['cron'],cfg['timezone']).next(at)))
+        paid+=1
+    elif (cfg['enabled'] and cfg['par_encrypted'] and cfg['next_due_at'] is not None
+            and exports.utc(cfg['next_due_at'])<=at and cfg['last_scheduled_at'] is not None):
+        floor=exports.utc(cfg['last_scheduled_at'])+timedelta(minutes=15)
+        connection.execute(store.config.update().where(store.config.c.id==1).values(
+            next_due_at=Schedule(cfg['cron'],cfg['timezone']).next(floor-timedelta(microseconds=1))))
         paid+=1
     stale=connection.execute(select(store.work).where(store.work.c.state.in_(('WAITING','PENDING')),
         store.work.c.config_revision!=cfg['revision']).order_by(store.work.c.project_id).limit(1)).mappings().first()
@@ -120,7 +145,10 @@ def advance(engine):
         waiting=c.execute(select(store.work.c.project_id).where(or_(
             (store.work.c.state=='WAITING') & (store.work.c.available_at<=exports.now()),
             store.work.c.state.in_(('WAITING','PENDING')) & (store.work.c.config_revision!=cfg['revision']))).limit(1)).first()
-        if not (scheduled or queued or waiting):
+        orphan=c.execute(select(store.work.c.project_id).outerjoin(maintenance.operations,
+            maintenance.operations.c.id==store.work.c.operation_id).where(
+            store.work.c.state=='UPLOADING',maintenance.operations.c.id.is_(None)).limit(1)).first()
+        if not (scheduled or queued or waiting or orphan):
             return False
     token=maintenance.admit(engine,'console-consolidator')
     if token is None:
@@ -179,21 +207,24 @@ def _claim(engine, token):
         if row is None or not cfg['par_encrypted']:
             return None
         row=dict(row)
-        if row['attempts']>=3:
-            _fail(c,row,'PAR_RETRIES_EXHAUSTED'); return None
+        if exports.utc(row['deadline_at'])<=exports.now():
+            _fail(c,row,'AUTOMATION_PUBLICATION_TIMEOUT'); return None
         target=c.execute(select(store.targets).where(store.targets.c.project_id==row['project_id'])).mappings().one()
         if row['project_id']==0:
-            body=PROBE; data_as_of=exports.now().isoformat()
+            body=PROBE+row['generation_state'].encode()+b'\r\n'; data_as_of=exports.now().isoformat()
         else:
             artifact=c.execute(select(exports.artifacts.c.sha256,exports.artifacts.c.size_bytes,
-                exports.artifacts.c.computed_at,exports.artifacts.c.body).where(
+                exports.artifacts.c.computed_at,func.substr(exports.artifacts.c.body,1,exports.MAX_BODY+1).label('body')).where(
                 exports.artifacts.c.id==row['artifact_id'],exports.artifacts.c.project_id==row['project_id'])).mappings().first()
             if artifact is None:
                 _update(c,row,state='WAITING',generation_state='WAITING',artifact_id=None,available_at=exports.now()); return None
             body=bytes(artifact['body']); data_as_of=artifact['computed_at']
             if len(body)>exports.MAX_BODY or len(body)!=artifact['size_bytes'] or hashlib.sha256(body).hexdigest()!=artifact['sha256']:
                 _fail(c,row,'EXECUTIVE_EXPORT_ARTIFACT_INVALID'); return None
-        row.update(operation_id=token,process_id=maintenance.PROCESS_ID,attempts=row['attempts']+1)
+        # After an ambiguous third PUT, recovery gets one HEAD-only check,
+        # never an unauthorised fourth PUT.
+        row.update(operation_id=token,process_id=maintenance.PROCESS_ID,
+            reconcile_only=row['attempts']>=3,attempts=min(3,row['attempts']+1))
         _update(c,row,state='UPLOADING',operation_id=token,process_id=maintenance.PROCESS_ID,
             attempts=row['attempts'],error_code=None)
         return dict(row=row,config=cfg,target=dict(target),body=body,data_as_of=data_as_of,
@@ -235,12 +266,16 @@ def _send(engine, claim, request, cipher, held):
         return {'status':0,'code':fence or 'AUTOMATION_LOCK_LOST'}
     if remote_sequence==row['sequence'] and head.get('sha256')==claim['sha256']:
         return dict(head,confirmed=True)
+    if row.get('reconcile_only'):
+        return {'status':head['status'],'code':'PAR_RETRIES_EXHAUSTED'}
     if head['status']==200 and not head.get('etag'):
         return {'status':200,'code':'PAR_ETAG_REQUIRED'}
     headers={'If-Match':head['etag']} if head['status']==200 else {'If-None-Match':'*'}
     headers.update({'opc-meta-raijin-sequence':str(row['sequence']),'opc-meta-raijin-sha256':claim['sha256'],
         'Content-MD5':base64.b64encode(hashlib.md5(claim['body']).digest()).decode()})
     result=request('PUT',url,body=claim['body'],headers=headers,timeout=12)
+    if row['project_id']==0 and head['status']==404 and result['status'] in (200,201):
+        return dict(result,confirmed=False,code='PAR_OVERWRITE_CHECK_PENDING')
     return dict(result,confirmed=result['status'] in (200,201),
         code=None if result['status'] in (200,201) else result.get('code') or 'PAR_HTTP_'+str(result['status']))
 
@@ -264,6 +299,8 @@ def _settle(engine, claim, result):
             values.update(state='SUPERSEDED',error_code='AUTOMATION_CONFIG_CHANGED')
         elif success:
             values.update(state='SUCCEEDED',error_code=None)
+        elif code=='PAR_OVERWRITE_CHECK_PENDING':
+            values.update(state='PENDING',generation_state='VERIFY_OVERWRITE',available_at=at+timedelta(seconds=2))
         elif code=='EXECUTIVE_ARTIFACT_CHANGED':
             values.update(state='WAITING',generation_state='WAITING',artifact_id=None,available_at=at)
         elif code=='MAINTENANCE_ACTIVE':
@@ -277,8 +314,11 @@ def _settle(engine, claim, result):
 
 def publish(engine, *, request=None, cipher=None):
     with exports.transaction(engine,readonly=True) as c:
+        cfg=store.current(c)
+        if not cfg['par_encrypted']:
+            return False
         if c.execute(select(store.work.c.project_id).where(store.work.c.state=='PENDING',
-            store.work.c.available_at<=exports.now()).limit(1)).first() is None:
+            store.work.c.config_revision==cfg['revision'],store.work.c.available_at<=exports.now()).limit(1)).first() is None:
             return False
     with publication_lock(engine) as held:
         if held is None:

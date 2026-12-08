@@ -1,6 +1,6 @@
 """Strict five-field numeric cron, IANA zones and UTC durable due times.
 
-No ticking minute scan. At most eight years of calendar days are considered;
+No ticking minute scan. At most eight years per requested occurrence are considered;
 nonexistent local times are skipped and repeated local times stay distinct.
 """
 from datetime import datetime, timedelta, timezone
@@ -64,12 +64,12 @@ class Schedule:
         return dom or dow
 
     def upcoming(self, after, count=5):
-        if not isinstance(after, datetime) or after.tzinfo is None or not 1 <= count <= 16:
+        if not isinstance(after, datetime) or after.tzinfo is None or type(count) is not int or not 1 <= count <= 16:
             raise Invalid('CRON_REFERENCE_INVALID')
         after = after.astimezone(timezone.utc)
         first = after.astimezone(self.zone).date()
         result = []
-        for offset in range(366*8):
+        for offset in range(366*8*count):
             date = first+timedelta(days=offset)
             if date.month not in self.month or not self._day_matches(date):
                 continue

@@ -13,6 +13,28 @@ from test_executive_summary_csv import point
 from test_restored_transfer_priority import session
 
 
+def test_archived_only_projects_start_preparation_only_for_explicit_work(session):
+    from app import executive_automation_store as scheduled
+    from app import executive_par
+    engine=session.bind
+    with engine.begin() as c:
+        producer.install(c);exports.install(c);policy.install(c);scheduled.install(c)
+        maintenance.locked_control(c)
+    session.add(main.MigrationProject(id=7,name='Archived only',archived_at=exports.now()))
+    session.commit()
+    assert not automation.prepare(engine)
+    with exports.transaction(engine) as c:
+        encrypted=executive_par.Cipher('test-only').encrypt(
+            'https://objectstorage.sa-saopaulo-1.oraclecloud.com/p/TEST/n/test/b/test/o/')
+        scheduled.save_par(c,revision=1,encrypted=encrypted,actor=1)
+        scheduled.queue_project(c,7,'Archived only')
+    assert automation.prepare(engine)
+    with engine.connect() as c:
+        current=producer.state(c)
+        assert current['capture_enabled'] and current['state']=='BUILDING'
+    assert not automation.prepare(engine)
+
+
 def test_lifetime_reuses_exact_bytes_across_owners_without_producer(service, monkeypatch):
     first = queue(service); exports.advance(service)
     with exports.transaction(service, readonly=True) as c:

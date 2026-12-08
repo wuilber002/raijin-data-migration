@@ -1,5 +1,5 @@
 """Finite automation metadata; CSV bytes remain in the existing artifact store."""
-from datetime import timedelta
+from datetime import datetime, timedelta
 import re
 import unicodedata
 import uuid
@@ -147,6 +147,10 @@ def current(connection, *, locked=False):
     return dict(row)
 
 
+def dated(row):
+    return {key:exports.utc(value) if isinstance(value,datetime) else value for key,value in row.items()}
+
+
 def public(row):
     result={key:row[key] for key in ('revision','enabled','cron','timezone','prefix','include_archived',
         'next_due_at','last_scheduled_at','updated_at')}
@@ -154,7 +158,7 @@ def public(row):
     result['effective_enabled']=bool(row['enabled'] and row['par_encrypted'])
     result['blocked_reason']='PAR_NOT_CONFIGURED' if row['enabled'] and not row['par_encrypted'] else None
     result['next_occurrences']=Schedule(row['cron'],row['timezone']).upcoming(exports.now())
-    return result
+    return dated(result)
 
 
 def _release_export(connection, row):
@@ -202,7 +206,7 @@ def start_cycle(connection, *, owner, request_key, cause='MANUAL'):
         raise Unavailable('AUTOMATION_REQUEST_INVALID')
     found=connection.execute(select(cycles).where(cycles.c.owner_id==owner,cycles.c.request_key==request_key)).mappings().first()
     if found:
-        return dict(found)
+        return dated(found)
     if not row['par_encrypted']:
         raise Unavailable('PAR_NOT_CONFIGURED')
     active=connection.execute(select(cycles).where(cycles.c.state=='ENUMERATING').limit(1)).mappings().first()
@@ -235,7 +239,7 @@ def queue_project(connection, project_id, name, cycle_id=None, *, request_key=No
         if previous['config_revision']==row['revision'] or previous['state']=='UPLOADING':
             return dict(previous)
         _release_export(connection,previous)
-    if previous is None and row['registered_projects']>=MAX_PROJECTS:
+    if previous is None and project_id and row['registered_projects']>=MAX_PROJECTS:
         raise Unavailable('AUTOMATION_PROJECT_LIMIT')
     target=connection.execute(select(targets).where(targets.c.project_id==project_id)).mappings().first()
     error=None
@@ -251,11 +255,11 @@ def queue_project(connection, project_id, name, cycle_id=None, *, request_key=No
             error=str(failure)
     sequence=row['sequence']+1; at=exports.now()
     connection.execute(config.update().where(config.c.id==1).values(sequence=sequence,
-        registered_projects=row['registered_projects']+int(previous is None)))
+        registered_projects=row['registered_projects']+int(previous is None and project_id!=0)))
     values=dict(project_id=project_id,cycle_id=cycle_id,request_key=request_key,owner_id=owner,
         sequence=sequence,config_revision=row['revision'],
         state='FAILED' if error else 'PENDING' if project_id==0 else 'WAITING',
-        generation_state='READY' if project_id==0 else 'WAITING',export_job_id=None,artifact_id=None,
+        generation_state='FAILED' if error else 'READY' if project_id==0 else 'WAITING',export_job_id=None,artifact_id=None,
         attempts=0,available_at=at,created_at=at,deadline_at=at+timedelta(hours=24),updated_at=at,
         operation_id=None,process_id=None,error_code=error,http_status=None,request_id=None)
     if previous:

@@ -2,6 +2,7 @@
 import pytest
 from sqlalchemy import event, select, text
 from app import main, executive_export_policy as policy, console_read_models as producer
+from app import executive_automation_store
 from app.production_migrations import migrate, PRODUCTION_SCHEMA_VERSION, ProductionMigrationError
 from test_executive_exports import service
 from test_restored_transfer_priority import session
@@ -11,7 +12,8 @@ def test_revision120_is_additive_without_activation(service):
     migrate(service, main.Base.metadata)
     with service.begin() as c:
         policy.metadata.drop_all(c)
-        c.execute(text('DELETE FROM raijin_schema_revisions WHERE version=120'))
+        executive_automation_store.metadata.drop_all(c)
+        c.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=120'))
         receipts = c.execute(text('SELECT * FROM raijin_schema_revisions ORDER BY version')).all()
         current = producer.state(c)
         routes = c.execute(select(producer.routes)).all()
@@ -22,8 +24,8 @@ def test_revision120_is_additive_without_activation(service):
         assert not any('from '+name+' ' in sql for name in ('objects','sources','transfer_queue_items','console_read_contributions'))
     event.listen(service, 'before_cursor_execute', guard)
     try:
-        assert migrate(service, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION == 120
-        assert migrate(service, main.Base.metadata) == 120
+        assert migrate(service, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
+        assert migrate(service, main.Base.metadata) == PRODUCTION_SCHEMA_VERSION
     finally:
         event.remove(service, 'before_cursor_execute', guard)
     with service.connect() as c:

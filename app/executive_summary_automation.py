@@ -3,7 +3,7 @@
 No second consolidator, inventory aggregation, cloud call or reader promotion.
 An explicit SUSPENDED state is never automatically resumed.
 """
-from sqlalchemy import text
+from sqlalchemy import text, select
 from app import console_read_models as producer, console_read_scope as scope
 from app import executive_export_policy as policy, executive_exports as exports, host_resources, maintenance
 
@@ -33,7 +33,16 @@ def prepare(engine):
         if current['state'] != 'OFF' and kind == 'ALL':
             return False
         if connection.execute(text('SELECT id FROM migration_projects WHERE archived_at IS NULL ORDER BY id LIMIT 1')).first() is None:
-            return False
+            # Archived-only tenancies remain idle unless an explicit CSV request
+            # or an admitted automation cycle actually needs their summary.
+            manual=connection.execute(select(exports.jobs.c.id).where(exports.jobs.c.state.in_(exports.ACTIVE)).limit(1)).first()
+            from app import executive_automation_store as scheduled
+            work=connection.execute(select(scheduled.work.c.project_id).join(scheduled.config,
+                scheduled.config.c.revision==scheduled.work.c.config_revision).where(
+                scheduled.config.c.id==1,scheduled.config.c.par_encrypted.is_not(None),
+                scheduled.work.c.state=='WAITING').limit(1)).first()
+            if not manual and not work:
+                return False
     token = maintenance.admit(engine, 'console-consolidator')
     if token is None:
         return False
