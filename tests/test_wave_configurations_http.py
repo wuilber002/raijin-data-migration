@@ -78,6 +78,33 @@ def test_remove_is_queued_only_and_does_not_create_restore_tasks(configurations)
         assert m.runtime_settings(session).continuous_transfer_drain_requested
 
 
+def test_busy_response_is_explicit_and_next_http_request_rechecks_maintenance(configurations,http_runtime,monkeypatch):
+    from sqlalchemy.exc import DBAPIError
+    from types import SimpleNamespace
+    ids=configurations;path=f"/api/sources/{ids['source']}/wave-configurations/{ids['queued']}?revision=1"
+    original=m.wave_configurations.lock_source
+    def busy(session, source_id, **kwargs):
+        class BusySession:
+            def scalar(self, _query):
+                error=DBAPIError('held source',{},Exception('busy'))
+                error.orig=SimpleNamespace(sqlstate='55P03')
+                raise error
+        return original(BusySession(),source_id,**kwargs)
+    monkeypatch.setattr(m.wave_configurations,'lock_source',busy)
+    operator=client_for('OPERATOR')
+    first=operator.delete(path)
+    assert first.status_code==409
+    assert first.headers['X-Raijin-Error-Code']=='SOURCE_CONFIGURATION_BUSY'
+    monkeypatch.setattr(m.wave_configurations,'lock_source',original)
+    engine,_=http_runtime
+    maintenance.enter(engine,actor='test',reason='maintenance between attempts')
+    second=operator.delete(path)
+    assert second.status_code==423 and 'X-Raijin-Error-Code' not in second.headers
+    with m.SessionLocal() as session:
+        assert session.get(m.WaveCreationConfiguration,ids['queued']) is not None
+        assert session.scalar(select(func.count(m.Event.id)).where(m.Event.kind=='WAVE_CONFIGURATION_REMOVED'))==0
+
+
 def test_extra_fields_and_foreign_source_cannot_change_selection(configurations):
     ids=configurations;operator=client_for('OPERATOR')
     path=f"/api/sources/{ids['source']}/wave-configurations/{ids['queued']}"

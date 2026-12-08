@@ -132,6 +132,8 @@
     .wave-configuration-save-status[data-state=error]{border-color:#f87171;background:#451a1a;color:#fee2e2}
     .wave-configuration-save-spinner{display:inline-block;flex:none;width:1.1rem;height:1.1rem;border:2px solid #60a5fa55;border-top-color:#93c5fd;border-radius:50%;animation:wave-config-save-spin .8s linear infinite}
     .wave-configuration-save-status[data-state=error] .wave-configuration-save-spinner{display:none}
+    .wave-configuration-save-status[data-state=success]{border-color:#4ade80;background:#14532d;color:#dcfce7}
+    .wave-configuration-save-status[data-state=success] .wave-configuration-save-spinner{display:none}
     .wave-config-save-busy{display:inline-flex;align-items:center;justify-content:center}
     .wave-config-save-busy::before{content:"";display:inline-block;flex:none;width:.85rem;height:.85rem;margin-right:.45rem;border:2px solid #93c5fd55;border-top-color:#dbeafe;border-radius:50%;animation:wave-config-save-spin .8s linear infinite}
     @keyframes wave-config-save-spin{to{transform:rotate(360deg)}}
@@ -152,21 +154,32 @@
     el('wave-configuration-save-status').classList.add('hidden');
   }
 
+  function removalFeedback(message, state='busy') {
+    const status=el('wave-configuration-removal-status');
+    status.dataset.state=state;
+    status.setAttribute('role',state==='error'?'alert':'status');
+    el('wave-configuration-removal-message').textContent=message;
+    status.classList.remove('hidden');
+  }
+
   function sync() {
     const source = currentSource();
     launch.disabled = !source || saving || Boolean(creationRequests);
     el('wave-configuration-new').disabled = !source || !canWrite() || saving || Boolean(creationRequests);
+    for(const button of el('wave-configurations-list').querySelectorAll('[data-config-edit],[data-config-delete]'))button.disabled=saving||Boolean(creationRequests)||!canWrite();
+    el('wave-configurations-refresh').disabled=saving||Boolean(creationRequests);
+    el('wave-configurations-more').disabled=saving||Boolean(creationRequests);
     if (visible() && !sameSource()) {
       ++requestId; rows = []; editing = null; context = null;
       closeModal(modalId);
     }
     const method = el('wave-creation-method');
-    method.disabled = !source || !canWrite() || Boolean(creationRequests);
+    method.disabled = !source || !canWrite() || saving || Boolean(creationRequests);
     for (const option of method.options) option.disabled = Boolean(source?.pipeline_wave_creation_locked) && !['dynamic','import-pipeline'].includes(option.value);
     if (method.selectedOptions[0]?.disabled) {method.value = 'import-pipeline';showWaveCreationMethod();}
     const action = el('wave-create-submit');
     if (!action.classList.contains('wave-create-busy')) {
-      action.disabled = !source || !canWrite() || Boolean(creationRequests) || Boolean(window.raijinMissingImports?.blocked());
+      action.disabled = !source || !canWrite() || saving || Boolean(creationRequests) || Boolean(window.raijinMissingImports?.blocked());
       action.textContent = 'Salvar nova configuração';
       action.setAttribute('aria-disabled', String(action.disabled));
     }
@@ -204,6 +217,7 @@
       <td>${item.can_edit&&canWrite()?`<button type="button" class="secondary" data-config-edit="${item.id}">Editar</button>`:'Somente consulta'} ${item.can_delete&&canWrite()?`<button type="button" class="secondary" data-config-delete="${item.id}">Remover da fila</button>`:''}</td>
     </tr>`).join('')}</tbody></table>` : '<p>Nenhuma configuração cadastrada para esta source.</p>';
     el('wave-configurations-more').classList.toggle('hidden', !nextBefore);
+    for(const button of el('wave-configurations-list').querySelectorAll('[data-config-edit],[data-config-delete]'))button.disabled=saving||Boolean(creationRequests)||!canWrite();
   }
   function dataMarkup(item) {
     const data=item.data_totals;
@@ -248,6 +262,7 @@
     if(!selectedSource)return say('Selecione uma origem.',true);
     rememberDefaults();resetDraft();
     context = String(selectedSource);editing=null;syncSourceDependentControls();
+    el('wave-configuration-removal-status').classList.add('hidden');
     el('wave-configurations-source').textContent = `Source: ${currentSource()?.name||context}`;
     el('wave-creation-card').classList.add('hidden');
     el('wave-configuration-editor').classList.add('hidden');
@@ -325,13 +340,43 @@
     const item=rows.find(row=>row.id===id),source=context;
     if(!item?.can_delete||!sameSource()||saving||creationRequests||!canWrite())return;
     if(!await ask(`Remover a configuração #${id} da fila? Apenas uma configuração que nunca iniciou pode ser removida; suas reservas serão liberadas.`))return;
-    if(!sameSource()||context!==source)return;
-    saving=true;
+    if(!sameSource()||context!==source||saving||creationRequests||!canWrite()||!visible())return;
+    saving=true;sync();
+    const current=()=>sameSource()&&context===source&&visible();
+    let confirmed=false;
     try {
-      await api(`/api/sources/${source}/wave-configurations/${id}?revision=${item.revision}`,{method:'DELETE'});
-      if(sameSource()){closeEditor();await loadWaveConfigurations();say('Configuração removida da fila.');}
-    } catch(error) {if(sameSource())say(`Não foi possível remover: ${error.message}`,true);}
-    finally {saving=false;}
+      for(let attempt=1;attempt<=3;attempt++) {
+        if(!current())return;
+        removalFeedback(`Removendo a configuração #${id}… Tentativa ${attempt} de 3. A elegibilidade será revalidada pelo servidor.`);
+        try {
+          const result=await api(`/api/sources/${source}/wave-configurations/${id}?revision=${item.revision}`,{method:'DELETE'});
+          if(result?.removed!==true)throw new Error('O servidor não confirmou a remoção.');
+          confirmed=true;break;
+        } catch(error) {
+          // Only a definite NOWAIT rejection is safe to repeat automatically.
+          // Revision/eligibility conflicts and ambiguous network failures are NOT.
+          if(error.status!==409||error.code!=='SOURCE_CONFIGURATION_BUSY'||attempt===3)throw error;
+          if(!current())return;
+          removalFeedback(`A source está ocupada. Nada foi removido por esta tentativa. Nova tentativa em ${attempt} s (${attempt+1} de 3).`);
+          await new Promise(resolve=>setTimeout(resolve,attempt*1000));
+        }
+      }
+      if(current()) {
+        closeEditor();
+        removalFeedback(`Configuração #${id} removida. Atualizando a lista…`);
+        const refreshed=await loadWaveConfigurations();
+        if(current())removalFeedback(refreshed?`Configuração #${id} removida da fila.`
+          :`Configuração #${id} removida, mas não foi possível atualizar a lista. Clique em Atualizar lista.`,refreshed?'success':'error');
+      }
+    } catch(error) {
+      if(current()) {
+        const rejected=!confirmed&&[400,401,403,404,409,422,423,429].includes(error.status);
+        removalFeedback(confirmed?`Configuração #${id} removida, mas não foi possível atualizar a lista.`
+          :rejected?`Não foi possível remover a configuração #${id}. Nada foi removido por esta solicitação. ${error.code==='SOURCE_CONFIGURATION_BUSY'
+            ?'A source continuou ocupada após 3 tentativas. Atualize a lista e tente novamente mais tarde.':error.message}`
+          :`Não foi possível confirmar a remoção da configuração #${id}. Atualize a lista antes de tentar novamente. ${error.message}`,'error');
+      }
+    } finally {saving=false;sync();}
   }
   el('wave-configurations-list').addEventListener('click',event=>{
     const edit=event.target.closest('[data-config-edit]'),remove=event.target.closest('[data-config-delete]'),parameters=event.target.closest('[data-config-parameters]');

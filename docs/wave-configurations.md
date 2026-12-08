@@ -279,6 +279,25 @@ Após o início, a configuração não pode ser removida, mesmo que suas waves
 estejam pausadas. Essa regra é validada no servidor com o mesmo lock usado
 pela materialização. Edições e exclusões com revisão antiga são rejeitadas.
 
+Se outra transação estiver usando a source, o servidor rejeita imediatamente
+o lock (`409` com `X-Raijin-Error-Code: SOURCE_CONFIGURATION_BUSY`), sem remover
+a configuração. O modal mostra o estado e tenta novamente após 1s e 2s, no
+máximo três solicitações ao todo. Não há espera segurando uma transação:
+cada solicitação passa novamente por autenticação/CSRF, manutenção, lock,
+revisão, início, existência de waves e demais regras de elegibilidade.
+
+Só esse conflito temporário identificado é repetido. Conflito de revisão,
+configuração já iniciada, manutenção, autorização e falhas de rede não geram
+reenvio automático. O aviso de falha permanece dentro do modal, mesmo sem
+o formulário de edição aberto, e informa quando a solicitação não removeu nada.
+Falha de rede/servidor com resultado incerto pede atualização da lista antes
+de outra tentativa; não afirma falsamente que nada foi removido. Se a exclusão
+foi confirmada e apenas a atualização da lista falhou, isso é informado
+separadamente. A proteção existente mantém o modal aberto enquanto houver
+solicitação em curso. Se o contexto deixar de estar visível ou a source mudar,
+as próximas tentativas são interrompidas; uma solicitação já enviada ao servidor
+não é cancelada por essa mudança.
+
 ## Histórico legado e atualização
 
 A atualização usa migração aditiva v21, pelo processo habitual de manutenção

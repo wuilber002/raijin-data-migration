@@ -17,6 +17,7 @@ from app import wave_configuration_totals as data_totals
 
 TERMINAL = ("COMPLETED", "HISTORICAL")
 UNITS = {"MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
+SOURCE_BUSY_CODE = "SOURCE_CONFIGURATION_BUSY"
 
 
 class ConfigurationEdit(BaseModel):
@@ -36,7 +37,8 @@ def lock_source(session, source_id, *, nowait=False):
                                 .with_for_update(nowait=nowait).execution_options(populate_existing=True))
     except DBAPIError as error:
         if getattr(error.orig, 'sqlstate', None) == '55P03':
-            raise HTTPException(409, "Source is materializing or changing a configuration; refresh and try again") from error
+            raise HTTPException(409, "Source is materializing or changing a configuration; refresh and try again",
+                                headers={"X-Raijin-Error-Code": SOURCE_BUSY_CODE}) from error
         raise
     if source is None:
         raise HTTPException(404, "Source not found")
