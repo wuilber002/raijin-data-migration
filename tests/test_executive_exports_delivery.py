@@ -9,7 +9,7 @@ from sqlalchemy import event, select, text
 
 from app import executive_exports as exports, main, console_read_models as producer
 from app.production_migrations import migrate, PRODUCTION_SCHEMA_VERSION, ProductionMigrationError
-from test_executive_exports import service, queue, state
+from test_executive_exports import service, queue, state, age_out
 from test_executive_summary_csv import source, point, parsed
 from test_restored_transfer_priority import session
 
@@ -87,6 +87,7 @@ def test_maximum_source_count_has_bounded_memory_independent_of_object_counts(se
     assert exports.advance(service) and state(service,row)['rows']==5000
     too_many=point(raw['sources']+[source(5001,name='extra')])
     monkeypatch.setattr(producer,'published_payload',lambda *_a,**_kw:too_many)
+    age_out(monkeypatch)
     rejected=queue(service);assert exports.advance(service)
     assert state(service,rejected)['state']=='FAILED'
     assert state(service,rejected)['error_code']=='EXECUTIVE_EXPORT_SOURCE_LIMIT'

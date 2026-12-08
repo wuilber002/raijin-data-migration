@@ -6,6 +6,7 @@ from sqlalchemy.exc import DBAPIError
 from starlette.responses import JSONResponse, Response
 
 from app import executive_exports as exports
+from app import executive_export_policy as policy
 from app.console_export_http import ExportRoute
 
 # Shared API middleware enforces no-store for status and artifact responses.
@@ -15,6 +16,30 @@ router = APIRouter(route_class=ExportRoute)
 class Intent(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     request_key: str = Field(pattern='^[0-9a-f]{32}$')
+
+
+class Settings(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    minimum_age_minutes: int = Field(ge=1, le=43200)
+    automatic_summaries: bool
+
+
+@router.get('/api/executive-export-settings')
+def settings():
+    try:
+        with exports.transaction(_engine(), readonly=True) as connection:
+            return policy.get(connection)
+    except DBAPIError as error:
+        return _failure(error)
+
+
+@router.post('/api/executive-export-settings')
+def configure_settings(intent: Settings, request: Request):
+    try:
+        with exports.transaction(_engine()) as connection:
+            return policy.configure(connection, **intent.model_dump(), actor=_owner(request))
+    except DBAPIError as error:
+        return _failure(error)
 
 
 def _owner(request):
@@ -89,7 +114,7 @@ def cancel(job_id: str, request: Request):
 @router.api_route('/api/executive-exports/{job_id}/download', methods=['GET','HEAD'])
 def download(job_id: str, request: Request):
     try:
-        with exports.transaction(_engine(), readonly=True) as connection:
+        with exports.transaction(_engine(), readonly=True, coherent=True) as connection:
             filename, body = exports.download(connection, job_id, _owner(request))
         # No database connection/transaction remains held during delivery.
         return Response(body if request.method == 'GET' else b'', media_type='text/csv', headers={

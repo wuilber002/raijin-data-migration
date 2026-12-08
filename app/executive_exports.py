@@ -17,6 +17,7 @@ from sqlalchemy import (BigInteger, CheckConstraint, Column, DateTime, Index, In
 from sqlalchemy.exc import DBAPIError
 
 from app import executive_summary_csv as csv
+from app import executive_export_policy as policy
 
 MAX_BODY = 8*1024**2
 MAX_POINT = 16*1024**2
@@ -24,7 +25,8 @@ MAX_SOURCES = 5000
 MAX_TOTAL_BYTES = 64*1024**2
 MAX_JOBS = 128
 MAX_ACTIVE = 32
-MAX_ATTEMPTS = 360
+# Multi-million-object preparation can legitimately exceed the pilot's6h cap.
+MAX_ATTEMPTS = 10080
 RETENTION = timedelta(days=7)
 ACTIVE = ('QUEUED', 'WAITING')
 metadata = MetaData()
@@ -169,10 +171,16 @@ def _cleanup(connection, at):
         or_(later.c.created_at > artifacts.c.created_at,
             (later.c.created_at == artifacts.c.created_at) & (later.c.id > artifacts.c.id))))
     latest = select(artifacts.c.id).where(~has_newer)
+    newer_job = jobs.alias('newer_executive_receipt')
+    superseded_receipt = exists(select(newer_job.c.id).where(
+        newer_job.c.owner_id == jobs.c.owner_id, newer_job.c.project_id == jobs.c.project_id,
+        newer_job.c.state == 'READY',
+        or_(newer_job.c.requested_at > jobs.c.requested_at,
+            (newer_job.c.requested_at == jobs.c.requested_at) & (newer_job.c.id > jobs.c.id))))
     # Keep the last valid body AND its owning receipt even past the ordinary
     # history window. Quotas remain finite; failures cannot erase the last CSV.
     connection.execute(jobs.delete().where(jobs.c.expires_at <= at,
-        or_(jobs.c.artifact_id.is_(None), ~jobs.c.artifact_id.in_(latest))))
+        or_(jobs.c.artifact_id.is_(None), ~jobs.c.artifact_id.in_(latest), superseded_receipt)))
     expired = list(connection.execute(select(artifacts.c.id, artifacts.c.size_bytes).where(
         artifacts.c.expires_at <= at, has_newer).limit(MAX_JOBS)))
     if expired:
@@ -203,7 +211,21 @@ def enqueue(connection, project_id, owner_id, request_key):
         request_key=request_key, state='QUEUED', requested_at=at, updated_at=at,
         available_at=at, expires_at=at+RETENTION, attempts=0, error_code=None, artifact_id=None)
     connection.execute(jobs.insert().values(**values))
+    # Cache hits read metadata only, never snapshots or inventories from HTTP.
+    cached = reusable(connection, project_id, at)
+    if cached:
+        values.update(state='READY', artifact_id=cached['id'])
+        connection.execute(jobs.update().where(jobs.c.id == values['id']).values(
+            state='READY', artifact_id=cached['id']))
     return values
+
+
+def reusable(connection, project_id, at):
+    minutes = policy.get(connection)['minimum_age_minutes']
+    return connection.execute(select(artifacts.c.id, artifacts.c.created_at).where(
+        artifacts.c.project_id == project_id, artifacts.c.created_at <= at,
+        artifacts.c.created_at > at-timedelta(minutes=minutes)).order_by(
+        artifacts.c.created_at.desc(), artifacts.c.id.desc()).limit(1)).mappings().first()
 
 
 def get(connection, job_id, owner_id):
@@ -224,13 +246,17 @@ def describe(connection, row):
         values.update(state='EXPIRED', error_code='EXECUTIVE_CSV_EXPIRED')
     if retained:
         values['expires_at'] = None
-    values.update(size_bytes=None, rows=None, data_version=None, data_generation=None, data_as_of=None, download_url=None)
+    values.update(size_bytes=None, rows=None, data_version=None, data_generation=None, data_as_of=None,
+        generated_at=None, reuse_until=None, reused=False, download_url=None)
     if row['artifact_id'] and values['state'] == 'READY':
         artifact = connection.execute(select(*[c for c in artifacts.c if c.name != 'body']).where(
             artifacts.c.id == row['artifact_id'], or_(artifacts.c.expires_at > now(), artifacts.c.id == latest_id))).mappings().first()
         if artifact:
             values.update(size_bytes=artifact['size_bytes'], rows=artifact['rows'], data_version=str(artifact['data_version']),
                 data_generation=artifact['generation'], data_as_of=artifact['computed_at'],
+                generated_at=artifact['created_at'],
+                reuse_until=utc(artifact['created_at'])+timedelta(minutes=policy.get(connection)['minimum_age_minutes']),
+                reused=utc(artifact['created_at']) < utc(row['requested_at']),
                 download_url=f"/api/executive-exports/{row['id']}/download")
         else:
             values.update(state='EXPIRED', error_code='EXECUTIVE_CSV_EXPIRED')
@@ -267,9 +293,17 @@ def _advance(connection):
         return False
     result = dict(updated_at=at, attempts=row['attempts']+1)
     try:
-        if not producer.route_enabled(connection, 'executive', row['project_id']):
+        cached = reusable(connection, row['project_id'], at)
+        if cached:
+            connection.execute(jobs.update().where(jobs.c.id == row['id']).values(**result,
+                state='READY', artifact_id=cached['id'], error_code=None))
+            return True
+        # No unrelated reader flags are promoted. Contract checks still apply.
+        if (not policy.get(connection)['automatic_summaries']
+                and not producer.route_enabled(connection, 'executive', row['project_id'])):
             raise Unavailable('EXECUTIVE_MODEL_NOT_PROMOTED')
-        point = producer.published_payload(connection, 'executive', row['project_id'], max_bytes=MAX_POINT)
+        point = producer.published_payload(connection, 'executive', row['project_id'], max_bytes=MAX_POINT,
+            require_current_at=utc(row['requested_at']))
         if point.get('project_id') != row['project_id']:
             raise Unavailable('EXECUTIVE_SNAPSHOT_INVALID')
         if type(point.get('source_count')) is not int or point['source_count'] > MAX_SOURCES:
@@ -278,7 +312,10 @@ def _advance(connection):
         if len(artifact.body) > MAX_BODY:
             raise Unavailable('EXECUTIVE_EXPORT_SIZE_LIMIT')
         used = connection.scalar(select(control.c.artifact_bytes).where(control.c.id == 1))
-        if used+len(artifact.body) > MAX_TOTAL_BYTES:
+        previous = list(connection.execute(select(artifacts.c.id, artifacts.c.size_bytes).where(
+            artifacts.c.project_id == row['project_id']).limit(MAX_JOBS)))
+        released = sum(item.size_bytes for item in previous)
+        if used-released+len(artifact.body) > MAX_TOTAL_BYTES:
             raise Unavailable('EXECUTIVE_EXPORT_STORAGE_FULL')
         artifact_id = uuid.uuid4().hex
         connection.execute(artifacts.insert().values(id=artifact_id, project_id=row['project_id'],
@@ -286,7 +323,12 @@ def _advance(connection):
             created_at=at, expires_at=at+RETENTION, filename=_filename(artifact.project_name), rows=artifact.rows,
             size_bytes=len(artifact.body), sha256=artifact.sha256, body=artifact.body))
         connection.execute(control.update().where(control.c.id == 1).values(
-            artifact_bytes=control.c.artifact_bytes+len(artifact.body)))
+            artifact_bytes=control.c.artifact_bytes-released+len(artifact.body)))
+        if previous:
+            old_ids = [item.id for item in previous]
+            connection.execute(jobs.update().where(jobs.c.artifact_id.in_(old_ids)).values(
+                state='EXPIRED', artifact_id=None, error_code='EXECUTIVE_CSV_REPLACED', updated_at=at))
+            connection.execute(artifacts.delete().where(artifacts.c.id.in_(old_ids)))
         result.update(state='READY', artifact_id=artifact_id, error_code=None)
         _cleanup(connection, at)
     except (producer.ProjectionUnavailable, csv.Unavailable, Unavailable, RecursionError) as error:

@@ -347,11 +347,13 @@ from app import import_discovery
 from app import discovery_statistics
 from app import import_missing_reports
 from app import executive_exports
+from app import executive_export_policy
 aws_auth_blocker.register_tables(Base.metadata)
 import_discovery.register_tables(Base.metadata)
 discovery_statistics.register_tables(Base.metadata)
 import_missing_reports.register_tables(Base.metadata)
 executive_exports.register_tables(Base.metadata)
+executive_export_policy.register_tables(Base.metadata)
 
 
 class ObjectState(StrEnum):
@@ -2649,6 +2651,8 @@ def auth_route_requirement(path: str, method: str) -> ConsoleRole | str | None:
         return ConsoleRole.VIEWER
     if path == '/api/console-exports' and method in {'GET', 'POST'}:
         return ConsoleRole.VIEWER
+    if path == '/api/executive-export-settings':
+        return ConsoleRole.VIEWER if method == 'GET' else ConsoleRole.ADMIN if method == 'POST' else 'DENY'
     if (re.fullmatch(r'/api/migration-projects/[0-9]+/executive-exports', path) and method in {'GET', 'POST'}
             or re.fullmatch(r'/api/executive-exports/[0-9a-f]{32}', path) and method == 'GET'
             or re.fullmatch(r'/api/executive-exports/[0-9a-f]{32}/cancel', path) and method == 'POST'

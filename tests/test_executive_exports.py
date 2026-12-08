@@ -10,6 +10,7 @@ import test_maintenance_http
 from test_restored_transfer_priority import session
 from test_executive_summary_csv import point
 from app import main, maintenance, executive_exports as exports, console_read_models as producer
+from app import executive_export_policy as policy
 
 
 @pytest.fixture
@@ -17,6 +18,8 @@ def service(session, monkeypatch):
     engine = session.bind
     with engine.begin() as c:
         exports.install(c)
+        policy.install(c)
+        policy.configure(c, minimum_age_minutes=120, automatic_summaries=False, actor=0)
         maintenance.locked_control(c)
     monkeypatch.setattr(producer, 'route_enabled', lambda *_a, **_kw: True)
     monkeypatch.setattr(producer, 'published_payload', lambda *_a, **_kw: point())
@@ -31,6 +34,11 @@ def queue(engine, key=None, owner=7, project=7):
 def state(engine, row):
     with exports.transaction(engine, readonly=True) as c:
         return exports.describe(c, exports.get(c, row['id'], row['owner_id']))
+
+
+def age_out(monkeypatch):
+    at = exports.now()+timedelta(hours=3)
+    monkeypatch.setattr(exports, 'now', lambda: at)
 
 
 def test_queue_generation_download_and_reference_without_inventory_or_cloud(service):
@@ -72,6 +80,7 @@ def test_idempotent_request_conflict_and_owner_bound_download(service):
 def test_waiting_on_missing_or_stale_data_never_creates_an_empty_csv(service,monkeypatch,problem):
     original=queue(service);assert exports.advance(service)
     frozen=state(service,original)
+    age_out(monkeypatch)
     if problem=='unpromoted':monkeypatch.setattr(producer,'route_enabled',lambda *_a,**_kw:False)
     elif problem=='missing':
         def absent(*_a,**_kw):raise producer.ProjectionUnavailable('Preparando informações persistidas')
@@ -134,6 +143,7 @@ def test_retention_releases_quota_and_expired_body_is_not_downloadable(service,m
     with exports.transaction(service) as c:
         c.execute(exports.artifacts.update().values(expires_at=exports.now()-timedelta(seconds=1)))
     assert state(service,old)['state']=='READY','The last valid CSV must survive ordinary history expiry'
+    age_out(monkeypatch)
     new=queue(service);assert exports.advance(service)
     with exports.transaction(service,readonly=True) as c:
         assert c.scalar(select(func.count()).select_from(exports.artifacts))==1
@@ -142,7 +152,8 @@ def test_retention_releases_quota_and_expired_body_is_not_downloadable(service,m
 
 def test_budget_exhaustion_preserves_previous_artifact_and_limits_catalog(service,monkeypatch):
     old=queue(service);exports.advance(service)
-    monkeypatch.setattr(exports,'MAX_TOTAL_BYTES',state(service,old)['size_bytes'])
+    monkeypatch.setattr(exports,'MAX_TOTAL_BYTES',state(service,old)['size_bytes']-1)
+    age_out(monkeypatch)
     new=queue(service);exports.advance(service)
     assert state(service,new)['state']=='WAITING' and state(service,old)['state']=='READY'
     monkeypatch.setattr(exports,'MAX_ACTIVE',1)

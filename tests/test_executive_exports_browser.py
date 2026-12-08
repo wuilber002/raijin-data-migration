@@ -20,10 +20,15 @@ def page():
         page.goto('https://raijin.test/')
         page.evaluate('''()=>{
           window.calls=[];window.items=[];window.lost=false;window.failStatus=false;
+          window.policy={minimum_age_minutes:120,automatic_summaries:true};
           window.job=(state='QUEUED')=>({id:'a'.repeat(32),project_id:7,state,data_version:'42',data_as_of:state==='READY'?'2026-12-07T03:40:11Z':null,
             rows:state==='READY'?1:null,size_bytes:state==='READY'?123:null,download_url:state==='READY'?'/ready':null});
           window.api=async(path,options={})=>{
             const method=options.method||'GET';calls.push({path,method,body:options.body});
+            if(path==='/api/executive-export-settings'){
+              if(method==='POST')window.policy=JSON.parse(options.body);
+              return window.policy;
+            }
             if(method==='POST'&&!path.endsWith('/cancel')){
               items=[job()];if(lost){lost=false;throw Error('Resposta perdida')};
               if(window.defer)return new Promise(resolve=>window.finish=()=>resolve(job()));return job();
@@ -89,7 +94,7 @@ def test_refresh_failure_keeps_ready_file_and_does_not_create_another_job(page):
 def test_waiting_is_explicit_and_never_offers_download_or_recalculates(page):
     page.evaluate("items=[{...job('WAITING'),error_code:'EXECUTIVE_MODEL_NOT_PROMOTED'}];RaijinExecutiveExports.open(7,false)")
     page.wait_for_selector('#executive-exports-modal tbody tr')
-    assert 'liberação administrativa' in modal(page).inner_text()
+    assert 'preparação automática está pausada' in modal(page).inner_text()
     assert modal(page).get_by_role('link',name='Baixar CSV').count()==0 and not posts(page)
 
 
@@ -119,3 +124,28 @@ def test_project_change_closes_old_pending_view_without_creating_another_job(pag
     page.evaluate("document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId:8}}));finish()")
     page.wait_for_timeout(50)
     assert not modal(page).is_visible() and len(posts(page))==1
+
+
+def test_admin_configures_lifetime_without_creating_a_csv_job(page):
+    page.evaluate("window.raijinConsoleRole='VIEWER';RaijinExecutiveExports.open(7,false)")
+    assert not page.locator('#executive-export-policy').is_visible()
+    page.wait_for_function("document.querySelector('#executive-exports-modal').textContent.includes('120 minuto(s)')")
+    page.evaluate("window.raijinConsoleRole='ADMIN';document.dispatchEvent(new Event('raijin:auth-ready'))")
+    form = page.locator('#executive-export-policy')
+    assert form.is_visible()
+    form.get_by_label('Validade mínima do CSV (minutos)').fill('60')
+    form.get_by_role('button',name='Salvar política').click()
+    page.wait_for_function("document.querySelector('#executive-exports-modal').textContent.includes('Política salva')")
+    assert posts(page)==[{'path':'/api/executive-export-settings','method':'POST',
+        'body':'{"minimum_age_minutes":60,"automatic_summaries":true}'}]
+
+
+def test_cached_file_displays_reference_and_reuse_window(page):
+    page.evaluate("""()=>{
+      items=[{...job('READY'),generated_at:'2026-12-07T14:00:00Z',reuse_until:'2026-12-07T16:00:00Z',reused:true}];
+      RaijinExecutiveExports.open(7,false);
+    }""")
+    page.wait_for_selector('#executive-exports-modal a')
+    assert 'cópia atual reutilizada' in modal(page).inner_text()
+    assert 'Reutilizável até:' in modal(page).inner_text()
+    assert not posts(page)

@@ -3,9 +3,11 @@
 from dataclasses import dataclass
 import math
 import os
+import time
 from threading import Event, Thread
 
 from app import console_read_models, executive_exports
+from app import executive_summary_automation as automation
 
 
 @dataclass(frozen=True)
@@ -37,12 +39,20 @@ def start(engine, *, budget=None):
     if not isinstance(budget, Budget):
         raise ValueError("Invalid console read-model resource budget")
     stop = Event()
+    admission = automation.Admission()
 
     def loop():
         delay = 1.0
         executive_turn = False
+        next_preparation = 0.0
         while not stop.is_set():
             try:
+                if not admission.allowed():
+                    stop.wait(budget.idle_seconds)
+                    continue
+                if time.monotonic() >= next_preparation:
+                    next_preparation = time.monotonic()+60
+                    automation.prepare(engine)
                 # Alternate paid consumer opportunities with producer turns.
                 # One CSV cannot start another consolidator or starve the Root.
                 if executive_turn and executive_exports.advance(engine):

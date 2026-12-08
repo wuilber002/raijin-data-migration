@@ -11392,6 +11392,12 @@ foram descontadas. Quatro avisos FastAPI preexistentes, sem relação com o patc
 
 ## Marco E-CSV — CSV executivo manual e fundação,07/12/2026
 
+**Atualização posterior, schema120:** foi autorizada preparação automática
+para projetos ativos e validade mínima configurável, padrão2h. O procedimento
+atual está no [runbook automático](executive-csv-automatic.md). O registro abaixo
+descreve a entrega original8044262/schema119; a exigência manual de bootstrap
+e promoção para o CSV foi substituída pela nova decisão.
+
 Este marco tem autorização específica para publicação na main, incluindo a
 fundação e migrações, sem esperar o aceite global dos demais leitores. As
 referências históricas acima a “sem feature→main” descrevem os checkpoints

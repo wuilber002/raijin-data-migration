@@ -8,6 +8,7 @@ from sqlalchemy import event, func, select
 from sqlalchemy.orm import sessionmaker
 
 from app import main, maintenance, executive_exports as exports, console_read_models as producer
+from app import executive_export_policy as policy
 from app.web_auth import load_web_auth_settings
 from test_maintenance_http import client_for, http_runtime
 from test_executive_summary_csv import point
@@ -34,6 +35,7 @@ def service(request, monkeypatch):
                     csrf_hash=main.hash_opaque_token('csrf'),idle_expires_at=main.utcnow()+timedelta(hours=1),expires_at=main.utcnow()+timedelta(hours=1)))
     with engine.begin() as c:
         exports.install(c)
+        policy.install(c)
         maintenance.locked_control(c)
     with main.SessionLocal.begin() as session:session.add(main.MigrationProject(id=7,name='Executive HTTP'))
     monkeypatch.setattr(producer,'route_enabled',lambda *_a,**_kw:True)
@@ -84,9 +86,11 @@ def test_readonly_status_and_download_do_not_hydrate_inventory_or_hold_admission
     assert statements
 
 
-def test_maintenance_blocks_admission_and_worker_but_keeps_ready_download(service):
+def test_maintenance_blocks_admission_and_worker_but_keeps_ready_download(service,monkeypatch):
     engine,client=service;path='/api/migration-projects/7/executive-exports'
     ready=client.post(path,json={'request_key':uuid4().hex}).json();exports.advance(engine)
+    at=exports.now()+timedelta(hours=3)
+    monkeypatch.setattr(exports,'now',lambda:at)
     pending=client.post(path,json={'request_key':uuid4().hex}).json()
     maintenance.enter(engine,actor='test',reason='update')
     assert client.post(path,json={'request_key':uuid4().hex}).status_code==423
@@ -101,3 +105,23 @@ def test_legacy_csv_get_only_redirects_without_calculation_or_job(service,monkey
     response=client.get('/api/migration-projects/7/executive-summary.csv',follow_redirects=False)
     assert response.status_code==303 and response.headers['location']=='/?executive_csv_project=7'
     with engine.connect() as c:assert c.scalar(select(func.count()).select_from(exports.jobs))==0
+
+
+def test_lifetime_configuration_requires_admin_and_csrf(service):
+    engine, viewer = service
+    path = '/api/executive-export-settings'
+    initial = viewer.get(path)
+    assert initial.status_code == 200 and initial.json()['minimum_age_minutes'] == 120
+    assert 'no-store' in initial.headers['cache-control']
+    change = {'minimum_age_minutes': 30, 'automatic_summaries': True}
+    assert viewer.post(path, json=change).status_code == 403
+    admin = client_for('ADMIN')
+    assert admin.post(path, json=change, headers={'x-raijin-csrf-token': 'wrong'}).status_code == 403
+    assert admin.post(path, json={**change, 'minimum_age_minutes': 0}).status_code == 422
+    assert admin.post(path, json={**change, 'minimum_age_minutes': True}).status_code == 422
+    assert admin.post(path, json={**change, 'force': True}).status_code == 422
+    assert admin.post(path, json=change).json()['minimum_age_minutes'] == 30
+    assert viewer.get(path).json()['minimum_age_minutes'] == 30
+    maintenance.enter(engine, actor='test', reason='update')
+    assert admin.post(path, json=change).status_code == 423
+    assert viewer.get(path).status_code == 200

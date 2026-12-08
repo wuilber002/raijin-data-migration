@@ -9,6 +9,12 @@ import pytest
 from app import console_read_worker as worker
 
 
+@pytest.fixture(autouse=True)
+def no_runtime_probe_or_activation(monkeypatch):
+    monkeypatch.setattr(worker.automation.Admission, 'allowed', lambda self: True)
+    monkeypatch.setattr(worker.automation, 'prepare', lambda _engine: False)
+
+
 def test_close_waits_for_in_flight_transaction(monkeypatch):
     entered, release, closing, closed = Event(), Event(), Event(), Event()
 

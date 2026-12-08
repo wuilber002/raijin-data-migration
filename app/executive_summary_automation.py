@@ -1,0 +1,47 @@
+"""Automatic enrollment in the existing bounded shared producer lane.
+
+No second consolidator, inventory aggregation, cloud call or reader promotion.
+An explicit SUSPENDED state is never automatically resumed.
+"""
+from sqlalchemy import text
+from app import console_read_models as producer, console_read_scope as scope
+from app import executive_export_policy as policy, executive_exports as exports, host_resources, maintenance
+
+
+class Admission:
+    def __init__(self):
+        self.probe = host_resources.Probe()
+        self.paused = False
+
+    def allowed(self):
+        try:
+            self.paused = bool(host_resources.pressure(self.probe.sample(), resuming=self.paused))
+        except host_resources.Unavailable:
+            self.paused = True
+        return not self.paused
+
+
+def prepare(engine):
+    """Arm capture/checkpoints only; never enumerate inventory in activation."""
+    with exports.transaction(engine, readonly=True) as connection:
+        if not policy.get(connection)['automatic_summaries']:
+            return False
+        current = producer.state(connection)
+        if current['state'] == 'SUSPENDED':
+            return False
+        kind = scope.configuration(connection)['kind']
+        if current['state'] != 'OFF' and kind == 'ALL':
+            return False
+        if connection.execute(text('SELECT id FROM migration_projects WHERE archived_at IS NULL ORDER BY id LIMIT 1')).first() is None:
+            return False
+    token = maintenance.admit(engine, 'console-consolidator')
+    if token is None:
+        return False
+    try:
+        if current['state'] == 'OFF':
+            producer.start_bootstrap(engine)
+        else:
+            producer.expand_bootstrap(engine)
+        return True
+    finally:
+        maintenance.finish(engine, token, 'console-consolidator')

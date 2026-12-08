@@ -1,0 +1,86 @@
+# CSV executivo automático e validade mínima
+
+Decisão de 07/12/2026; schema 120. As 12 colunas do CSV permanecem iguais.
+
+## Utilização
+
+No resumo do projeto, **Exportar CSV** abre o acompanhamento. **Obter CSV atual**
+aplica a política global:
+
+- Menos de **120 minutos** desde a geração: reutiliza os mesmos bytes, sem ler
+  ou reconstruir o resumo. Alterações de estatísticas nesse intervalo não geram
+  outro arquivo. Cada usuário recebe seu recibo autenticado.
+- Idade igual ou superior ao limite, ou primeiro pedido: aguarda um resumo
+  completo e atualizado e gera/substitui o CSV atomicamente.
+- ADMIN configura o prazo no próprio modal, em **Validade mínima do CSV
+  (minutos)**, entre 1 e 43.200 minutos. Padrão: 120 minutos (2h).
+- Interface distingue referência dos dados, instante da geração e validade da
+  reutilização. Comparações usam UTC; apresentação usa o fuso do navegador.
+
+É validade **por pedido**, não cron: completar duas horas sozinho não dispara
+geração/upload. Manual independe de PAR. Agenda, PAR e publicação OCI continuam
+na etapa seguinte, sem chamadas cloud introduzidas aqui.
+
+## Preparação automática
+
+O controlador existente prepara a fundação compartilhada quando há projetos não
+arquivados. Para gerar CSV, não é mais necessário executar bootstrap ou promover
+o leitor executivo manualmente. Nenhuma flag de outros leitores é promovida.
+Novos projetos/sources entram pela captura existente, sem reiniciar a baseline.
+
+Na primeira ativação, a carga percorre o PostgreSQL em lotes com checkpoints e
+pode demorar em inventários grandes. Não é re-discovery S3, não ocorre no HTTP e
+não é repetida a cada pedido. Pilotos restritos são ampliados uma vez: preservam
+contribuições aplicadas, mas reenumeram para comprovar a cobertura ampliada.
+A captura compartilhada pode incluir metadados de entidades arquivadas; isso
+não agenda nem publica CSV delas. Não há outro consolidador ou total paralelo.
+
+Após a carga inicial, as estatísticas são atualizadas incrementalmente por
+gatilhos/outbox existentes. Antes de gerar um arquivo vencido, o produtor confere
+a composição do projeto e mudanças anteriores ao pedido por metadados e buscas
+indexadas na outbox. Não usa agregação de objects nem o validador integral de
+`promote-executive`. Alterações posteriores podem entrar no próximo ponto;
+geração/versão/data identificam o corte utilizado. Os gates de frescor e baseline
+continuam conservadores: a primeira baseline compartilhada incompleta pode
+manter os pedidos aguardando.
+
+## Proteções
+
+- Mesma lane do controlador, alternando produção e CSV; orçamento padrão de
+  200 entradas/2s. Nenhum novo processo, thread ou worker.
+- Ativação checada no máximo uma vez por minuto, com barreira de lock de 1s e
+  statements de 3s. Timeout reverte a unidade, sem zerar checkpoints confirmados.
+- Pressão de memória/swap/load/I/O ou telemetria indisponível pausa os turnos.
+  Histerese evita oscilações; a retomada usa os checkpoints.
+- Manutenção bloqueia mutações e preserva o último CSV pronto. Suspensão
+  administrativa explícita `SUSPENDED` nunca é revertida automaticamente.
+- ADMIN pode desativar a preparação automática para CSV. Isso não desliga a
+  fundação já ativa que atende outros consumidores.
+- Espera com backoff de 5–60s, até 10.080 tentativas e retenção de 7 dias. A
+  primeira carga grande não falha pelo antigo teto de 360 tentativas.
+- Falha, inventário desconhecido, re-discovery ou snapshot incompleto não
+  substituem o arquivo válido por zeros. Referência antiga permanece explícita.
+- Após substituição, apenas o último corpo por projeto é mantido. Recibos
+  anteriores ficam “Substituído ou expirado”; não há histórico de corpos CSV.
+- Pedidos concorrentes reutilizam o primeiro resultado confirmado. Quota e
+  substituição são atômicas; falha não apaga o corpo anterior.
+- Download lê um snapshot transacional coerente e libera a conexão antes do
+  envio, inclusive se outro pedido substituir o arquivo durante a leitura.
+
+Tetos existentes: 5.000 sources, snapshot 16MiB, CSV 8MiB, total 64MiB, 128
+recibos e 32 ativos. Metadados comuns: 7 dias; o último recibo válido por
+usuário/projeto pode sobreviver à retenção. Quota cheia é erro explícito.
+
+## API e implantação
+
+- GET `/api/executive-export-settings`: VIEWER, política sem segredos.
+- POST no mesmo caminho: ADMIN+CSRF, JSON estrito
+  `{"minimum_age_minutes":120,"automatic_summaries":true}`.
+- POST `/api/migration-projects/{id}/executive-exports`: idempotência/recibo
+  por usuário; pode retornar READY imediatamente quando reutiliza o arquivo.
+- Downloads autenticados, privados e `no-store`, sem depender de PAR.
+
+A migração 120 semeia somente a política: não varre inventário, altera rotas,
+reinicia checkpoints ou habilita capture. A ativação é trabalho admitido do
+controlador após partida e liberação da manutenção. Publicar na main não
+atualiza a VM automaticamente.

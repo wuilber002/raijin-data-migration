@@ -4,7 +4,7 @@
 
 **Status:** EM IMPLEMENTAÇÃO — marco manual e fundação publicados na main em07/12, revisão de código `80442620c78953886870dc52e547d1d40632f3c4`, após617 casos distintos aprovados. Agenda/PAR e aceite operacional continuam pendentes; VM não atualizada.
 
-**Rodada atual:** R02 — em07/12 o operador aprovou as12 colunas, percentual até6 casas, DISPLAY até2 e GB até9, sem opcionais. Aprovou também publicar a fundação compartilhada e suas migrações junto ao CSV manual, mantendo demais leitores desativados, sem atualizar a VM.
+**Rodada atual:** R03 — em07/12 o operador autorizou preparação automática dos resumos para projetos ativos e validade mínima configurável do CSV, padrão2h: reutilização dentro do prazo; após o prazo, o pedido aguarda resumo atualizado. Sem promover outros leitores, atualizar a VM ou chamar cloud. Implementação e validação desta evolução em andamento.
 
 **Prioridade em07/12:** o operador reforçou que a entrega prioritária é liberar
 as dependências para implementar ESTE plano e APROVOU trocar o aceite integral
@@ -66,14 +66,13 @@ Respeitar o [modo de manutenção e atualização segura já aceito](ok/plan-ok-
 da execução agendada e não depende de OCI para funcionar.
 
 1. **Exportar CSV** solicita um job manual somente para o projeto selecionado.
-2. O job obtém uma versão coerente dos modelos de leitura compartilhados e chama
-   o gerador comum. Se ainda não houver resumo disponível, aguarda a preparação
-   pelo consolidador existente e informa "Preparando relatório". Não agrega
-   inventário nem inicia backfill implícito: uma reconstrução administrativa
-   necessária segue a autorização e o fluxo do plano predecessor.
+2. O controlador prepara automaticamente os modelos compartilhados para projetos
+   ativos, em lotes/checkpoints, conforme autorização de07/12. O job aguarda um
+   ponto completo/coerente. HTTP não agrega inventário nem executa bootstrap.
 3. Persiste o CSV completo e sua versão; então oferece o download autenticado.
-4. Se a mesma versão dos dados já tiver artefato válido, pode reutilizá-lo,
-   informando a data de referência. Relatório antigo não é anunciado como atual.
+4. CSV com menos de2h(padrão configurável): reutiliza os mesmos bytes, com a
+   referência visível, mesmo com mudanças de estatísticas no intervalo. Na
+   igualdade ou após o limite, gera sob demanda após consolidação. Não é cron.
 5. Geração manual não liga o agendador, não exige cron/PAR e não faz upload
    implícito. Falha de upload não impede baixar um artefato local válido.
 6. O worker é um recurso do runtime; desabilitar a agenda não deve desligar a
@@ -226,10 +225,10 @@ testes no produtor, em vez de corrigidos por cálculo isolado no exportador.
 
 ### 5.2. Execução e durabilidade
 
-- Cron de cinco campos, timezone IANA explícito; recomendar `America/Sao_Paulo`.
+- Cron de cinco campos, timezone IANA `America/Sao_Paulo`, aprovado em07/12.
   Validar expressão e mostrar próximas execuções antes de salvar.
-- Definir frequência mínima e orçamento de CPU/tempo/consulta na R01, antes de
-  escolher o padrão; não habilitar agenda automaticamente na atualização.
+- Frequência mínima15min, padrão `0 * * * *` inicialmente desativado e uma
+  execução coalescida após horários perdidos, aprovados em07/12.
 - Persistir execuções, versão de configuração, projeto, gatilho manual/agendado,
   referência dos dados, tempos, tentativas e resultado de geração/upload separados.
 - Impedir concorrência duplicada por projeto e publicação atrasada sobre versão
@@ -276,11 +275,8 @@ Não reproduzir validação frouxa de URL ou mensagens que exponham tokens.
 - Ação e rótulo: **Remover PAR configurada**; exige confirmação e ADMIN/CSRF.
 - Remover apenas a configuração local; não alterar IAM, invalidar a PAR OCI nem
   apagar relatórios já enviados. Nenhum recurso cloud é revogado pelo botão.
-- Sem PAR, upload fica indisponível/identificado; geração e download manual
-  continuam possíveis. Não gerar falhas repetidas em cada tick do agendador.
-- Definir separação entre habilitar geração agendada e habilitar publicação:
-  propor agenda gerando localmente mesmo sem PAR, com status de envio não
-  configurado. Cadastro/remoção de PAR não deve alterar cron implicitamente.
+- Sem PAR, bloquear agenda, conforme decisão de07/12. Manual permanece
+  independente. Cadastro/remoção da PAR não altera a expressão cron.
 - Troca/remoção usa revisão da configuração e bloqueia novos envios com segredo
   removido. Upload já iniciado pode concluir; informar esse limite sem prometer
   cancelar uma requisição externa já enviada.
@@ -469,10 +465,10 @@ Avisos de depreciação FastAPI e de propriedades JUnit permanecem não bloquean
 | 07/12/2026 | Operador aprovou precisão/formato e publicação da fundação junto ao CSV manual | Aceite focado E-CSV; sem ativar outros leitores, agenda/PAR ou atualizar VM |
 | 07/12/2026 | Publicado o marco manual/fundação na main `8044262`, integrado à antiga ponta `00723cf` |617 casos distintos selecionados aprovados; trabalho aberto original preservado em sua árvore. Demais leitores OFF, nenhuma intervenção na VM |
 
-**Próxima ação:** seguir para agenda/PAR/Automation, fechando as decisões
-próprias dessas etapas antes da implementação correspondente. A publicação do
-marco manual está concluída. A ativação do produtor executivo na VM exige uma
-janela específica, com preparação/checkpoints e promoção somente por projeto.
-Usar o mesmo artefato/serializador. Não anunciar o plano inteiro
-como concluído pelo marco manual. Formato e PostgreSQL já estão aprovados;
-não reabrir essas decisões. Não ativar cron ou enviar arquivo ao OCI nesta etapa.
+**Próxima ação:** concluir, validar e publicar a preparação automática e a
+validade mínima de2h conforme [runbook](../../docs/executive-csv-automatic.md).
+Essa decisão substitui a preparação/promoção manual para o CSV. Depois seguir
+agenda/PAR/Automation. Nome único por projeto, sempre sobrescrevendo a mesma
+chave, sem histórico de corpos CSV, foi aprovado em07/12; a futura política de
+renomeação deve preservar essa chave. Não anunciar o plano inteiro como
+concluído; não atualizar VM, ativar cron ou fazer upload cloud nesta etapa.

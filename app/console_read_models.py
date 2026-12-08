@@ -542,6 +542,8 @@ def start_bootstrap(engine, *, project_id=None, source_id=None):
     if any(value is not None and value <= 0 for value in (project_id, source_id)):
         raise ValueError("Scope IDs must be positive")
     with projection_transaction(engine) as connection:
+        if connection.dialect.name == 'postgresql':
+            connection.exec_driver_sql("SET LOCAL statement_timeout='3000ms'")
         if not _lock(connection):
             raise RuntimeError("Consolidator is already running")
         current = state(connection)
@@ -2212,7 +2214,7 @@ def route_enabled(connection, route, identity, *, fallback_global=False):
     return bool(connection.execute(query.order_by(routes.c.scope_id.desc()).limit(1)).scalar_one_or_none())
 
 
-def published_payload(connection, scope, identity, *, max_bytes=None):
+def published_payload(connection, scope, identity, *, max_bytes=None, require_current_at=None):
     family = scope[3:] if scope.startswith("ui/") else scope
     if not scopes.covers_reader(connection, family, identity):
         raise ProjectionUnavailable("Escopo fora da cobertura do piloto; leitura não promovida nem recalculada.")
@@ -2221,8 +2223,43 @@ def published_payload(connection, scope, identity, *, max_bytes=None):
         if snapshot["availability"] == "ERROR":
             raise ProjectionUnavailable("Resumo persistido incompatível ou inválido; necessária revisão administrativa.")
         raise ProjectionUnavailable("Preparando informações persistidas; nenhum cálculo foi iniciado por esta leitura.")
+    if require_current_at is not None:
+        if scope != 'executive':
+            raise ProjectionUnavailable('EXECUTIVE_SNAPSHOT_INVALID')
+        _executive_request_barrier(connection, identity, snapshot['payload'], require_current_at)
     return {**snapshot["payload"], "read_model": {name: snapshot[name] for name in
             ("availability", "contract_version", "generation", "version", "computed_at", "reason_codes")}}
+
+
+def _executive_request_barrier(connection, project_id, payload, requested_at):
+    """Bounded metadata/index seeks, never inventory validation/aggregation.
+
+    Drain inputs preceding this request, not an ever-moving empty-queue target.
+    Repeatable-read export transactions see membership/snapshot/inputs coherently.
+    """
+    if not isinstance(requested_at, datetime):
+        raise ProjectionUnavailable('EXECUTIVE_SNAPSHOT_INVALID')
+    sources = list(connection.execute(text('SELECT id,aws_connection_id FROM sources '
+        'WHERE migration_project_id=:id ORDER BY id LIMIT 5001'), {'id':project_id}))
+    if len(sources) > 5000:
+        raise ProjectionUnavailable('EXECUTIVE_EXPORT_SOURCE_LIMIT')
+    ids = [row.id for row in sources]
+    if set(ids) != {row.get('source_id') for row in payload.get('sources', [])}:
+        raise ProjectionUnavailable('EXECUTIVE_SNAPSHOT_NOT_CURRENT')
+    accounts = {row.aws_connection_id for row in sources if row.aws_connection_id is not None}
+    current = state(connection)
+    for tenant in capture_namespace.input_tenants(current):
+        base = select(changes.c.entity_id).where(changes.c.tenant_id == tenant,
+            changes.c.queued_at <= requested_at)
+        predicates = [and_(changes.c.entity_type == 'migration_projects', changes.c.entity_id == project_id),
+            and_(changes.c.entity_type == 'objects', changes.c.source_id.is_(None))]
+        if ids:
+            predicates.extend((changes.c.source_id.in_(ids), changes.c.previous_source_id.in_(ids)))
+        if accounts:
+            predicates.append(and_(changes.c.entity_type == 'aws_connections', changes.c.entity_id.in_(accounts)))
+        for predicate in predicates:
+            if connection.execute(base.where(predicate).limit(1)).first() is not None:
+                raise ProjectionUnavailable('EXECUTIVE_SNAPSHOT_NOT_CURRENT')
 
 
 def validate_executive(connection, project_id):
