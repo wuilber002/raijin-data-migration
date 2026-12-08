@@ -465,9 +465,12 @@ Avisos de depreciação FastAPI e de propriedades JUnit permanecem não bloquean
 | 07/12/2026 | Operador aprovou precisão/formato e publicação da fundação junto ao CSV manual | Aceite focado E-CSV; sem ativar outros leitores, agenda/PAR ou atualizar VM |
 | 07/12/2026 | Publicado o marco manual/fundação na main `8044262`, integrado à antiga ponta `00723cf` |617 casos distintos selecionados aprovados; trabalho aberto original preservado em sua árvore. Demais leitores OFF, nenhuma intervenção na VM |
 
-**Próxima ação:** publicar a preparação automática e a validade mínima de2h
-validadas conforme [runbook](../../docs/executive-csv-automatic.md).
-Essa decisão substitui a preparação/promoção manual para o CSV. Depois seguir
+**Publicação R03:** código automático/validade mínima publicado na main em
+`f02d84ccef0fb15b4a29898ee5d722382bde9cc7`, schema120, após521 casos distintos
+selecionados aprovados. VM não atualizada. [Runbook](../../docs/executive-csv-automatic.md).
+
+**Próxima ação:** seguir agenda/PAR/Automation. A entrega publicada substitui
+a preparação/promoção manual para o CSV. Depois seguir
 agenda/PAR/Automation. Nome único por projeto, sempre sobrescrevendo a mesma
 chave, sem histórico de corpos CSV, foi aprovado em07/12; a futura política de
 renomeação deve preservar essa chave. Não anunciar o plano inteiro como
