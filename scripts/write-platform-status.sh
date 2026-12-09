@@ -38,6 +38,9 @@ database_bytes=$(podman exec raijin-postgres psql -U migration -d migration -Atq
   'SELECT pg_database_size(current_database())' 2>/dev/null | tr -d '[:space:]' || true)
 [[ "$database_bytes" =~ ^[0-9]+$ ]] || database_bytes=''
 backup_inventory_json=$(python3 /opt/raijin-data-migration/release/scripts/backup-inventory.py "$backup_root" "$database_bytes" 2>/dev/null || printf '{}')
+if ! image_retention_json=$(python3 /usr/local/sbin/raijin-image-retention status 2>/dev/null); then
+  image_retention_json='{"state":"UNAVAILABLE"}'
+fi
 
 # CPU is calculated from consecutive host-wide /proc/stat samples. The status
 # timer runs every minute, so this represents VM utilization during the last
@@ -63,7 +66,7 @@ memory_used_kb=$((memory_total_kb - memory_available_kb))
 memory_percent=$(awk -v total="$memory_total_kb" -v used="$memory_used_kb" 'BEGIN { printf "%.2f", used*100/total }')
 
 temporary_file=$(mktemp "$runtime_root/status.XXXXXX")
-printf '{"available":true,"generated_at":"%s","resources":{"cpu_percent":%s,"cpu_count":%s,"memory_total_bytes":%s,"memory_used_bytes":%s,"memory_percent":%s},"services":{"migration_systemd":"%s","postgres_container":"%s","app_container":"%s","raikou_shin_worker":"%s","raikou_sei_worker":"%s","raikou_ko_worker":"%s","raikou_kai_worker":"%s","transfer_worker":"%s","postgres_backup_timer":"%s","platform_status_timer":"%s"},"last_postgres_backups":{"REAL":%s},"postgres_backup_inventory":%s}\n' \
+printf '{"available":true,"generated_at":"%s","resources":{"cpu_percent":%s,"cpu_count":%s,"memory_total_bytes":%s,"memory_used_bytes":%s,"memory_percent":%s},"services":{"migration_systemd":"%s","postgres_container":"%s","app_container":"%s","raikou_shin_worker":"%s","raikou_sei_worker":"%s","raikou_ko_worker":"%s","raikou_kai_worker":"%s","transfer_worker":"%s","postgres_backup_timer":"%s","platform_status_timer":"%s"},"last_postgres_backups":{"REAL":%s},"postgres_backup_inventory":%s,"runtime_image_retention":%s}\n' \
   "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   "$cpu_percent" \
   "$cpu_count" \
@@ -81,7 +84,8 @@ printf '{"available":true,"generated_at":"%s","resources":{"cpu_percent":%s,"cpu
   "$(unit_state raijin-backup-postgres.timer)" \
   "$(unit_state raijin-platform-status.timer)" \
   "$real_backup_json" \
-  "$backup_inventory_json" >"$temporary_file"
+  "$backup_inventory_json" \
+  "$image_retention_json" >"$temporary_file"
 chmod 644 "$temporary_file"
 mv "$temporary_file" "$status_file"
 

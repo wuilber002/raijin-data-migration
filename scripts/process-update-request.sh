@@ -30,6 +30,8 @@ selective_restore="${RAIJIN_UPDATE_SELECTIVE_RESTORE:-false}"
 selective_discovery="${RAIJIN_UPDATE_SELECTIVE_DISCOVERY:-false}"
 selective_audit="${RAIJIN_UPDATE_SELECTIVE_AUDIT:-false}"
 selective_transfer="${RAIJIN_UPDATE_SELECTIVE_TRANSFER:-false}"
+image_retention_enabled="${RAIJIN_IMAGE_RETENTION_ENABLED:-true}"
+image_retention_previous="${RAIJIN_IMAGE_RETENTION_KEEP_PREVIOUS:-2}"
 
 valid_remote='^[A-Za-z0-9_.-]+$'
 [[ "$update_enabled" == true && "$remote" =~ $valid_remote ]] || exit 0
@@ -262,6 +264,9 @@ PY
       FAILED|ROLLED_BACK|REJECTED) maintenance_command failed >/dev/null 2>&1 || true ;;
     esac
   fi
+  if [[ "$state" == SUCCEEDED ]]; then
+    image_retention success "$available"
+  fi
 }
 
 revision() { git -C "$install_root" rev-parse --verify "$1^{commit}"; }
@@ -422,6 +427,20 @@ release_image_for_revision() {
   printf 'localhost/raijin-data-migration:%s\n' "$revision"
 }
 
+image_retention() {
+  local action="$1" revision="$2" strategy="${3:-FULL_CONTROLLED_RESTART}"
+  [[ "$image_retention_enabled" == true ]] || return 0
+  # Host-private state is outside all container mounts. fd9 carries the
+  # updater lock into this bounded child; cleanup failure cannot roll back a
+  # healthy installation or release maintenance.
+  if ! timeout --signal=TERM --kill-after=5 60 python3 /usr/local/sbin/raijin-image-retention \
+      "$action" --revision "$revision" --request-id "${request_id:-}" \
+      --strategy "$strategy" --keep-previous "$image_retention_previous"; then
+    echo 'WARNING: runtime image retention skipped/incomplete; installation state is unchanged.' >&2
+  fi
+  return 0
+}
+
 host_resources_ready() {
   # No API/DB/cloud dependency: a saturated API must not be able to attest
   # that the host is safe. Unknown/low resources stop before backup/build.
@@ -439,6 +458,7 @@ build_release_image() {
   [[ -n "$version" ]] || return 1
   image="$(release_image_for_revision "$revision")"
   timeout --signal=TERM --kill-after=30 "$build_timeout" podman build --no-cache "${raijin_resource_arguments[@]}" \
+    --label io.raijin.image-retention=1 --label "io.raijin.revision=$revision" \
     --build-arg "RAIJIN_SERVICE_VERSION=$version" \
     --build-arg "RAIJIN_BUILD_REVISION=$revision" \
     -t "$image" "$install_root"
@@ -609,6 +629,7 @@ apply_update() {
     write_result REJECTED "Installed release contains local source changes; automatic update is unsafe." "$current" "$available"
     return 0
   fi
+  image_retention prepare "$available" "$strategy"
   if [[ "$strategy" == WEB_ONLY_ROLLING ]]; then
     apply_web_only_update "$current" "$available"
     return $?

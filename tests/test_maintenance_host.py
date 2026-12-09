@@ -44,6 +44,7 @@ runtime_is_drained() { return 1; }
 cancel_update_at_safe_boundary() { [[ "$FAILURE" == cancel ]] && { write_result REJECTED cancelled; return 0; }; return 1; }
 update_cancel_requested() { return 1; }
 build_release_image() { printf 'build\n' >>"$TRACE"; [[ "$FAILURE" != build ]]; }
+image_retention() { :; }
 apply_database_migration() {
   printf 'migration\n' >>"$TRACE"
   [[ "$FAILURE" != migration ]] || { write_result FAILED migration; return 1; }

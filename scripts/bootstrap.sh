@@ -274,6 +274,7 @@ if ! podman image exists "$release_image"; then
   # addressed by its immutable revision on every subsequent boot.
   raijin_resource_limits build true
   podman build --no-cache "${raijin_resource_arguments[@]}" \
+    --label io.raijin.image-retention=1 --label "io.raijin.revision=$build_revision" \
     --build-arg "RAIJIN_SERVICE_VERSION=$service_version" \
     --build-arg "RAIJIN_BUILD_REVISION=$build_revision" \
     -t "$release_image" "$install_root"
@@ -284,6 +285,7 @@ install -m 0750 "$install_root/scripts/console-admin.sh" /usr/local/sbin/raijin-
 install -m 0750 "$install_root/scripts/console-auth-preflight.sh" /usr/local/sbin/raijin-console-auth-preflight
 install -m 0750 "$install_root/scripts/process-web-bind-request.sh" /usr/local/sbin/raijin-process-web-bind-request
 install -m 0750 "$install_root/scripts/process-update-request.sh" /usr/local/sbin/raijin-process-update-request
+install -m 0750 "$install_root/scripts/runtime_image_retention.py" /usr/local/sbin/raijin-image-retention
 install -m 0750 "$install_root/scripts/maintenance-preflight.sh" /usr/local/sbin/raijin-maintenance-preflight
 install -d -m 0750 /var/lib/raijin-data-migration/update-control
 printf '%s\n' 1 >/var/lib/raijin-data-migration/update-control/maintenance-protocol-required

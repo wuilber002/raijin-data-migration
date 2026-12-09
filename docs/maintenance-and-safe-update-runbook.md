@@ -74,6 +74,90 @@ foi corrigida para percorrer os catálogos iniciais e substituída pela confirma
 As instruções de teste exigem `RAIJIN_TEST_POSTGRES_URL` apontando apenas para
 `maintenance_test` em loopback; os testes recusam outro destino.
 
+## Retenção automática de imagens — sem adotar o backlog
+
+A retenção roda exclusivamente após `SUCCEEDED`, depois da validação do runtime,
+no mesmo lock do atualizador. Não roda em `FAILED`, `ROLLED_BACK`, `REJECTED`,
+boot comum ou timer próprio. Não encerra a manutenção, não toca em backups,
+PostgreSQL/WAL, volumes, containers ou checkpoints. Falha da limpeza gera aviso,
+sem converter uma atualização saudável em falha ou rollback.
+
+O bootstrap instala o helper root-owned `/usr/local/sbin/raijin-image-retention`.
+Na primeira atualização **subsequente** com o novo atualizador, `prepare`
+registra todos os IDs preexistentes, inclusive intermediários, como baseline
+excluído permanentemente da limpeza automática. O acúmulo já existente será
+tratado manualmente com o operador; instalar este recurso NÃO libera os
+135,4GB estimados no levantamento de09/12. A estimativa do Podman não garante
+espaço efetivamente recuperável, pois há camadas compartilhadas.
+
+Somente novas imagens `localhost/raijin-data-migration:<SHA40>`, identificadas
+pelos labels `io.raijin.image-retention=1` e `io.raijin.revision=<SHA40>`, podem
+entrar no gerenciamento. Pais intermediários novos e sem tag entram apenas com
+prova de pertencimento à árvore de uma dessas imagens; seu ownership é salvo
+antes de remover a imagem-filha, permitindo continuar a limpeza em outro turno.
+Pais do baseline, imagens sem identificação e aliases de outros repositórios
+nunca são adotados. Não há `system prune`, `image prune`, `--all` de exclusão ou
+`--force`.
+
+São preservados todos os containers, inclusive parados e externos ao Raijin,
+a revisão validada atual e as duas anteriores **por componente**, a candidata
+da atualização e toda a ancestralidade dessas imagens. Outros filhos/aliases
+também protegem seus pais. Atualizações seletivas de web não descartam os
+rollbacks de workers antigos. O histórico é construído a partir das imagens
+realmente substituídas e validadas, não da data de criação das tags; revisões
+anteriores à ativação continuam protegidas pelo baseline manual.
+
+O estado privado fica em `/var/lib/raijin-data-migration/image-retention/`,
+0700/root, sem montagem nos containers. JSON é escrito atomicamente, com fsync;
+arquivo ausente/incompatível, symlink, permissões inseguras, metadados incompletos
+ou perda do contexto da atualização bloqueiam a limpeza. O fd9 herdado mantém
+o lock do atualizador inclusive durante reinício completo. O helper não libera
+esse lock do processo pai. Cada remoção revalida containers, referências,
+ownership, pais e ID; usa referência exata ou ID completo do pai comprovado,
+sempre com `podman image rm --no-prune`, sem força. A opção é necessária porque
+o comando comum pode remover pais implicitamente; ver a
+[documentação oficial do Podman](https://docs.podman.io/en/v4.4/markdown/podman-rmi.1.html).
+Sem suporte a `--no-prune`, a coleta registra `PODMAN_NO_PRUNE_UNSUPPORTED` e
+não remove nada. O operador confirmou esse suporte na VM em09/12.
+
+Limites por rodada: inventário de até10.000 imagens/1024 containers, JSON privado
+de até2MiB, árvore gerenciada de até128 níveis,20 remoções,45s de orçamento
+cooperativo e timeout externo de60s
+(mais5s para encerramento). Cada chamada Podman tem até10s ou o saldo restante.
+Trabalho excedente permanece registrado para outra atualização bem-sucedida.
+Nenhum timer de limpeza pesada é adicionado.
+
+Política opcional no arquivo root-owned `/etc/raijin-data-migration/update.env`:
+
+```bash
+RAIJIN_IMAGE_RETENTION_ENABLED=true
+RAIJIN_IMAGE_RETENTION_KEEP_PREVIOUS=2
+```
+
+O padrão é ativo e duas anteriores; o número aceita2–10, nunca menos de duas.
+`false` suspende novas rodadas, sem apagar estado ou mudar o runtime. Configuração
+inválida falha fechada. `prepare` não remove imagens; `success` é uma operação
+interna do atualizador, não um comando de limpeza manual a ser executado fora
+do fluxo validado. Para consulta sem Podman, DB ou mutação:
+
+```bash
+sudo /usr/local/sbin/raijin-image-retention status
+```
+
+O resumo allowlisted também sai em `host-status.json.runtime_image_retention`
+nos bundles: estado, timestamp, motivo seguro e contadores de candidatos,
+removidos e adiados, sem credenciais ou inventário completo. Relatório privado:
+`image-retention/report.json`; pins/baseline/ownership em `state.json`.
+
+Validação local:155 casos selecionados aprovados, sem skips/falhas finais,
+incluindo baseline de2306 imagens, rollback por componente, pais intermediários,
+retomada limitada de pais órfãos novos, aliases/filhos externos, mudança de
+container entre leituras, limites/erros do Podman, fd9 herdado, corrupção/symlink,
+gates do atualizador e limites de recursos. JUnit local:
+`/tmp/raijin-image-retention-complete.xml`. Não são suíte integral ou aceite na
+VM. Todos os testes de exclusão usam adaptador inerte; a integração local com
+Podman real foi somente leitura de metadados, sem remover imagens/containers.
+
 ## Operação pela console (após a primeira instalação)
 
 1. Em **Configurações → Atualizações**, verificar a revisão aprovada e clicar em
