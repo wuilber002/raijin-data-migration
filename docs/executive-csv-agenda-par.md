@@ -25,6 +25,18 @@ a atualização automática e o download do último CSV disponível.
 No formulário, defina nome da configuração e do CSV, adicione os projetos pelo
 combobox e configure os cinco campos do cron. Remover um projeto da lista o
 devolve ao seletor. Projetos arquivados podem ser escolhidos explicitamente.
+Criação e edição usam o mesmo layout: título central, ativação e LED no canto
+superior direito, quatro dados gerais no topo, projetos à esquerda, cinco campos
+da agenda ao centro e próximas execuções em lista à direita. A PAR ocupa a faixa
+inferior, com remoção ao lado do campo. Os projetos são retirados por um **×**
+vermelho à esquerda de cada nome. Em telas estreitas as seções se empilham.
+
+Os combos oferecem valores individuais, sem atalhos de frequência ou grupos de
+dias; as opções gerais “Todos…” permanecem. Meses aparecem como **01 - Janeiro**
+até **12 - Dezembro**. Ao editar uma agenda antiga com expressão composta, o valor
+existente é mantido como “agenda atual”, sem oferecer novos atalhos nem alterar o
+cron ao salvar outros campos. Esse valor temporário não passa para novos cadastros.
+
 Os padrões são agenda desativada, `0 * * * *` e `America/Sao_Paulo`; o intervalo
 mínimo continua sendo 15 minutos. Horários perdidos são condensados em uma única
 execução, sem reproduzir todos os horários anteriores.

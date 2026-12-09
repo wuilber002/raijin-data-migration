@@ -14,7 +14,7 @@
     finally{clearTimeout(timeout)}
   }
   const stamp=(v,zone)=>{if(!v)return '—';try{return new Date(v).toLocaleString('pt-BR',zone?{timeZone:zone}:{})}catch(_){return new Date(v).toISOString()}};
-  const led=enabled=>{const n=el('span',undefined,'report-export-led');n.style.background=enabled?'#22c55e':'#000';n.setAttribute('aria-label',enabled?'Ativado':'Desativado');n.title=enabled?'Ativado':'Desativado';return n};
+  const led=enabled=>{const n=el('span',undefined,'report-export-led');n.style.background=enabled?'#22c55e':'#000';n.dataset.enabled=String(Boolean(enabled));n.setAttribute('aria-label',enabled?'Ativado':'Desativado');n.title=enabled?'Ativado':'Desativado';return n};
   const button=(text,fn)=>{const n=el('button',text);n.type='button';n.addEventListener('click',fn);return n};
   function show(node){if(window.openModal)window.openModal('#'+node.id);else node.classList.remove('hidden')}
   function hide(node){if(window.closeModal)window.closeModal('#'+node.id);else node.classList.add('hidden')}
@@ -44,40 +44,47 @@
     modal.append(panel);document.body.append(modal);
     editor=el('section',undefined,'modal hidden');editor.id='executive-report-editor';editor.setAttribute('role','dialog');editor.setAttribute('aria-modal','true');editor.setAttribute('aria-labelledby','executive-report-editor-title');
     const box=el('div',undefined,'modal-panel wide');box.style.maxHeight='calc(100vh - 2rem)';box.style.overflow='auto';
-    editorStatus=el('div',undefined,'row');box.append(editorStatus);
-    form=el('form');form.id='executive-report-form';fields={};const grid=el('div',undefined,'report-export-grid');
+    form=el('form');form.id='executive-report-form';fields={};
+    const editorHeading=el('header',undefined,'report-editor-heading'),editorTitle=el('h2');editorTitle.id='executive-report-editor-title';
+    const enabled=el('label',undefined,'report-editor-activation'),check=el('input');check.type='checkbox';check.name='enabled';fields.enabled=check;
+    editorStatus=el('span',undefined,'report-editor-status');enabled.append(check,el('span','Ativar agendamento'),editorStatus);check.addEventListener('change',renderEditorStatus);
+    editorHeading.append(editorTitle,enabled);form.append(editorHeading);
+    const grid=el('div',undefined,'report-export-grid report-editor-general');
     for(const [name,label,max] of [['name','Nome da configuração',120],['export_filename','Nome do arquivo exportado (.csv)',184],['timezone','Fuso do agendamento',80],['prefix','Prefixo no bucket OCI',512]]){
       const wrap=el('label'),input=el('input');input.name=name;input.type='text';input.required=true;input.maxLength=max;wrap.append(el('span',label),input);grid.append(wrap);fields[name]=input;
     }
-    form.append(grid,el('h3','Selecionar projetos para exportar'));
-    const projectRow=el('div',undefined,'row');projectCombo=el('select');projectCombo.id='executive-report-project';projectCombo.setAttribute('aria-label','Projeto para adicionar');projectRow.append(projectCombo,button('Adicionar projeto',()=>{if(projectCombo.value){selected.add(Number(projectCombo.value));renderProjects()}}));form.append(projectRow);
-    projectList=el('ul',undefined,'report-export-projects');form.append(projectList,el('h3','Agendamento'));
-    const cronGrid=el('div',undefined,'report-export-grid');
+    form.append(grid);
+    const body=el('div',undefined,'report-editor-body'),projects=el('section',undefined,'report-editor-project-section');projects.append(el('h3','Selecionar projetos para exportar'));
+    const projectRow=el('div',undefined,'report-editor-project-picker');projectCombo=el('select');projectCombo.id='executive-report-project';projectCombo.setAttribute('aria-label','Projeto para adicionar');
+    const addProject=button('Adicionar',()=>{if(projectCombo.value){selected.add(Number(projectCombo.value));renderProjects()}});addProject.setAttribute('aria-label','Adicionar projeto');
+    projectList=el('ul',undefined,'report-export-projects');projectList.setAttribute('aria-label','Projetos selecionados');projectRow.append(projectCombo,addProject,projectList);projects.append(projectRow);
+    const schedule=el('section',undefined,'report-editor-schedule');schedule.append(el('h3','Agendamento'));const cronGrid=el('div',undefined,'report-editor-cron');
     const sequence=(n,start=0)=>Array.from({length:n},(_,i)=>[String(i+start),String(i+start).padStart(2,'0')]);
-    const options=[['minute','Minutos',[['0','00'],['*/15','A cada 15 minutos'],['*/20','A cada 20 minutos'],['*/30','A cada 30 minutos'],['*/45','Minutos 00 e 45'],...sequence(59,1)]],
-      ['hour','Horas',[['*','Todas as horas'],['*/2','A cada 2 horas'],['*/3','A cada 3 horas'],['*/4','A cada 4 horas'],['*/6','A cada 6 horas'],['*/8','A cada 8 horas'],['*/12','A cada 12 horas'],...sequence(24)]],
-      ['day','Dia do mês',[['*','Todos os dias'],...sequence(31,1)]],['month','Mês',[['*','Todos os meses'],...sequence(12,1)]],
-      ['weekday','Dia da semana',[['*','Todos os dias'],['1-5','Segunda a sexta'],['0,6','Fim de semana'],...['Domingo','Segunda','Terça','Quarta','Quinta','Sexta','Sábado'].map((s,i)=>[String(i),s])]]];
-    for(const [name,label,values] of options){const wrap=el('label'),select=el('select');select.name=name;for(const [value,text] of values){const opt=el('option',text);opt.value=value;select.append(opt)}wrap.append(el('span',label),select);cronGrid.append(wrap);fields[name]=select;select.addEventListener('change',queuePreview)}
-    form.append(cronGrid);preview=el('p',undefined,'hint');preview.setAttribute('role','status');form.append(preview);fields.timezone.addEventListener('input',queuePreview);
-    const enabled=el('label'),check=el('input');check.type='checkbox';check.name='enabled';fields.enabled=check;enabled.append(check,document.createTextNode(' Ativar agendamento (intervalo mínimo de 15 minutos)'));check.addEventListener('change',renderEditorStatus);form.append(enabled);
-    form.append(el('p','Cron: dia do mês e dia da semana seguem a semântica OR quando ambos forem definidos. Horários perdidos geram no máximo uma execução de recuperação.','hint'),el('h3','PAR de exportação'));
-    const secretLabel=el('label',undefined,'field'),secret=el('input');secret.type='password';secret.name='par_url';secret.autocomplete='new-password';secret.maxLength=3500;fields.par_url=secret;
-    secretLabel.append(el('span','PAR OCI com leitura e escrita — informe apenas para configurar ou substituir'),secret);form.append(secretLabel);
-    const revoke=button('Revogar/remover PAR do Raijin',revokePar);revoke.dataset.revoke='';form.append(revoke);
-    form.append(el('p','A PAR fica criptografada e nunca é exibida novamente. Removê-la aqui desativa a agenda, mas não revoga a credencial na OCI. Para revogação efetiva, use o console da OCI. O destino é <prefixo>/report/<arquivo>. Envios substituem esse mesmo objeto; renomear ou excluir a configuração não apaga objetos antigos.','hint'));
+    const months=['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
+    const options=[['minute','Minutos',sequence(60)],['hour','Horas',[['*','Todas as horas'],...sequence(24)]],
+      ['day','Dia do mês',[['*','Todos os dias'],...sequence(31,1)]],
+      ['month','Mês',[['*','Todos os meses'],...months.map((name,i)=>[String(i+1),String(i+1).padStart(2,'0')+' - '+name])]],
+      ['weekday','Dia da semana',[['*','Todos os dias'],...['Domingo','Segunda','Terça','Quarta','Quinta','Sexta','Sábado'].map((s,i)=>[String(i),s])]]];
+    for(const [name,label,values] of options){const wrap=el('label',undefined,'report-editor-cron-field'),select=el('select');select.name=name;for(const [value,text] of values){const opt=el('option',text);opt.value=value;select.append(opt)}wrap.append(el('span',label),select);cronGrid.append(wrap);fields[name]=select;select.addEventListener('change',queuePreview)}
+    schedule.append(cronGrid);preview=el('div',undefined,'report-editor-preview hint');preview.setAttribute('role','status');body.append(projects,schedule,preview);form.append(body);fields.timezone.addEventListener('input',queuePreview);
+    form.append(el('p','Intervalo mínimo: 15 minutos. Dia do mês e dia da semana seguem a semântica OR quando ambos forem definidos. Horários perdidos geram no máximo uma execução de recuperação.','report-editor-cron-note hint'));
+    const parSection=el('section',undefined,'report-editor-par');parSection.append(el('h3','PAR de exportação'));
+    const secretLabel=el('label','PAR OCI com leitura e escrita — informe apenas para configurar ou substituir','report-editor-par-label'),secret=el('input');secret.id='executive-report-par';secretLabel.htmlFor=secret.id;secret.type='password';secret.name='par_url';secret.autocomplete='new-password';secret.maxLength=3500;fields.par_url=secret;
+    const parRow=el('div',undefined,'report-editor-par-row'),revoke=button('Revogar/remover PAR do Raijin',revokePar);revoke.dataset.revoke='';parRow.append(secret,revoke);parSection.append(secretLabel,parRow);
+    parSection.append(el('p','A PAR fica criptografada e nunca é exibida novamente. Removê-la aqui desativa a agenda, mas não revoga a credencial na OCI. Para revogação efetiva, use o console da OCI.','hint'),el('p','O destino é <prefixo>/report/<arquivo>. Envios substituem esse mesmo objeto; renomear ou excluir a configuração não apaga objetos antigos.','hint'));form.append(parSection);
     editNotice=el('p');editNotice.id='executive-report-editor-notice';editNotice.setAttribute('role','status');form.append(editNotice);
-    const footer=el('div',undefined,'row'),save=el('button','Salvar configuração');save.type='submit';footer.append(save,button('Cancelar',closeEditor));form.append(footer);box.append(form);editor.append(box);document.body.append(editor);form.addEventListener('submit',saveEditor);
+    const footer=el('div',undefined,'report-editor-footer'),save=el('button','Salvar configuração');save.type='submit';footer.append(save,button('Cancelar',closeEditor));form.append(footer);box.append(form);editor.append(box);document.body.append(editor);form.addEventListener('submit',saveEditor);
     document.addEventListener('keydown',event=>{if(event.key!=='Escape'||!shown()||document.querySelector('#confirm-modal:not(.hidden)'))return;event.preventDefault();event.stopImmediatePropagation();if(editorShown())closeEditor();else close()},true);
   }
-  function renderEditorStatus(){editorStatus.replaceChildren(led(fields.enabled.checked));const title=el('h2',editing?'Editar configuração':'Nova configuração');title.id='executive-report-editor-title';editorStatus.append(title,el('span',fields.enabled.checked?'Ativado':'Desativado'))}
+  function renderEditorStatus(){editorStatus.replaceChildren(led(fields.enabled.checked));editor.querySelector('#executive-report-editor-title').textContent=editing?'Editar configuração':'Nova configuração'}
+  function projectEntry(id,label){const row=el('li'),remove=button('×',()=>{selected.delete(id);renderProjects()});remove.className='report-editor-remove-project';remove.setAttribute('aria-label','Remover projeto '+label);row.append(remove,el('span',label));return row}
   function renderProjects(){
     const previous=projectCombo.value;projectCombo.replaceChildren();projectList.replaceChildren();
     for(const project of catalog){
-      if(selected.has(project.id)){const row=el('li');row.append(el('span',project.name+(project.archived_at?' (arquivado)':'')),button('Remover',()=>{selected.delete(project.id);renderProjects()}));projectList.append(row)}
+      if(selected.has(project.id))projectList.append(projectEntry(project.id,project.name+(project.archived_at?' (arquivado)':'')));
       else {const opt=el('option',project.name+(project.archived_at?' (arquivado)':''));opt.value=project.id;projectCombo.append(opt)}
     }
-    for(const id of selected)if(!catalog.some(p=>p.id===id)){const row=el('li');row.append(el('span','Projeto indisponível #'+id),button('Remover',()=>{selected.delete(id);renderProjects()}));projectList.append(row)}
+    for(const id of selected)if(!catalog.some(p=>p.id===id))projectList.append(projectEntry(id,'Projeto indisponível #'+id));
     if([...projectCombo.options].some(o=>o.value===previous))projectCombo.value=previous;controls();
   }
   function cron(){return ['minute','hour','day','month','weekday'].map(n=>fields[n].value).join(' ')}
@@ -85,13 +92,13 @@
   async function previewSchedule(){
     const token=editEpoch,expression=cron(),zone=fields.timezone.value;previewReader=new AbortController();
     try{const data=await window.api('/api/admin/executive-automation/preview?'+new URLSearchParams({cron:expression,timezone:zone}),{signal:previewReader.signal});
-      if(token===editEpoch&&editorShown()&&expression===cron()&&zone===fields.timezone.value)preview.textContent='Cron: '+data.cron+' · Próximas execuções ('+zone+'): '+data.next_occurrences.map(v=>stamp(v,zone)).join(' · ');
+      if(token===editEpoch&&editorShown()&&expression===cron()&&zone===fields.timezone.value){const dates=el('ul');for(const value of data.next_occurrences)dates.append(el('li',stamp(value,zone)));preview.replaceChildren(el('p','Próximas execuções ('+zone+'):'),dates)}
     }catch(error){if(error.name!=='AbortError'&&token===editEpoch&&editorShown())preview.textContent='Agenda inválida: '+errorText(error)}
   }
   function openEditor(row){
     if(busy)return;editEpoch++;editing=row;selected=new Set(row?.project_ids||[]);
     fields.name.value=row?.name||'';fields.export_filename.value=row?.filename||'resumo-executivo.csv';fields.timezone.value=row?.timezone||'America/Sao_Paulo';fields.prefix.value=row?.prefix||'raijin';fields.enabled.checked=Boolean(row?.enabled);fields.par_url.value='';
-    (row?.cron||'0 * * * *').split(/\s+/).forEach((value,i)=>{const select=fields[['minute','hour','day','month','weekday'][i]];if(![...select.options].some(o=>o.value===value)){const opt=el('option',value+' (atual)');opt.value=value;select.append(opt)}select.value=value});
+    (row?.cron||'0 * * * *').split(/\s+/).forEach((value,i)=>{const select=fields[['minute','hour','day','month','weekday'][i]];for(const opt of select.querySelectorAll('[data-current-only]'))opt.remove();if(![...select.options].some(o=>o.value===value)){const opt=el('option',value+' (agenda atual)');opt.value=value;opt.dataset.currentOnly='true';opt.disabled=true;select.append(opt)}select.value=value});
     editNotice.textContent=row?.par_configured?'PAR configurada. Deixe o campo em branco para mantê-la.':'PAR não configurada. A agenda permanece indisponível até configurá-la.';
     renderEditorStatus();renderProjects();show(editor);queuePreview();
   }

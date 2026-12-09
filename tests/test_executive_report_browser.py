@@ -18,7 +18,7 @@ def page():
           window.ask=async()=>approved;
           window.api=async(path,options={})=>{
             const method=options.method||'GET',body=options.body?JSON.parse(options.body):null;calls.push({path,method,body});
-            if(path.includes('/preview?'))return {cron:'0 * * * *',next_occurrences:['2026-12-08T15:00:00Z']};
+            if(path.includes('/preview?'))return {cron:new URL('https://raijin.test'+path).searchParams.get('cron'),next_occurrences:['2026-12-14T04:00:00Z','2026-12-21T04:00:00Z','2026-12-28T04:00:00Z','2027-01-04T04:00:00Z','2027-01-11T04:00:00Z']};
             if(path.endsWith('/projects'))return {items:[{id:7,name:'Projeto A'},{id:8,name:'Projeto <B>',archived_at:'2026-01-01'}]};
             if(method!=='GET'){
               if(fail)throw Object.assign(Error('Bloqueio temporário'),{code:'REPORT_TEMPORARILY_UNAVAILABLE'});
@@ -47,9 +47,9 @@ def test_entry_section_project_combobox_roundtrip_and_cron_fields(page):
     assert root(page).get_by_role('heading',name='Report Executivo - Export').is_visible() and editor(page).locator('[aria-label="Desativado"]').count()==1
     combo=editor(page).locator('#executive-report-project');assert combo.locator('option').count()==2
     combo.select_option('8');editor(page).get_by_role('button',name='Adicionar projeto').click()
-    assert combo.locator('option').count()==1 and 'Projeto <B>' in editor(page).locator('ul').inner_text()
-    assert editor(page).locator('ul img').count()==0
-    editor(page).get_by_role('button',name='Remover',exact=True).click();assert combo.locator('option').count()==2
+    assert combo.locator('option').count()==1 and 'Projeto <B>' in editor(page).locator('.report-export-projects').inner_text()
+    assert editor(page).locator('.report-export-projects img').count()==0
+    editor(page).get_by_role('button',name='Remover projeto Projeto <B> (arquivado)',exact=True).click();assert combo.locator('option').count()==2
     for name in ['minute','hour','day','month','weekday']:assert editor(page).locator('[name='+name+']').count()==1
     editor(page).locator('[name=enabled]').check();assert editor(page).locator('[aria-label="Ativado"]').count()==1
     assert not [c for c in page.evaluate('calls') if c['method']!='GET']
@@ -60,7 +60,7 @@ def test_save_error_keeps_draft_edit_delete_and_secret_clear(page):
     editor(page).get_by_role('button',name='Adicionar projeto').click();editor(page).locator('[name=par_url]').fill('SECRET_TEST_ONLY');editor(page).locator('[name=enabled]').check()
     page.evaluate('fail=true');editor(page).get_by_role('button',name='Salvar configuração').click()
     assert 'formulário foi preservado' in editor(page).inner_text() and editor(page).locator('[name=name]').input_value()=='Config clínica'
-    assert editor(page).locator('ul li').count()==1
+    assert editor(page).locator('.report-export-projects li').count()==1
     page.evaluate('fail=false');editor(page).get_by_role('button',name='Salvar configuração').click()
     page.wait_for_function("document.querySelector('#executive-report-editor').classList.contains('hidden')")
     assert editor(page).locator('[name=par_url]').input_value()=='' and 'Config clínica' in root(page).inner_text()
@@ -68,7 +68,7 @@ def test_save_error_keeps_draft_edit_delete_and_secret_clear(page):
     assert root(page).locator('details').get_attribute('open') is not None
     root(page).get_by_role('button',name='Editar',exact=True).click()
     assert editor(page).locator('[name=par_url]').input_value()=='' and editor(page).locator('[name=name]').input_value()=='Config clínica'
-    assert editor(page).locator('ul li').count()==1
+    assert editor(page).locator('.report-export-projects li').count()==1
     editor(page).locator('[name=par_url]').fill('other-secret');page.keyboard.press('Escape')
     assert editor(page).is_hidden() and editor(page).locator('[name=par_url]').input_value()==''
     root(page).locator('summary').click();root(page).get_by_role('button',name='Deletar',exact=True).click()
@@ -118,10 +118,11 @@ def test_command_timeout_unblocks_controls_and_preserves_form(page):
       new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('Timeout','AbortError')))):original(path,options)}""")
     editor(page).get_by_role('button',name='Salvar configuração').click()
     assert editor(page).get_by_role('button',name='Salvar configuração').is_disabled()
+    assert editor(page).locator('[name=enabled]').is_disabled()
     page.clock.run_for(30001)
     page.wait_for_function("!document.querySelector('#executive-report-form button[type=submit]').disabled")
     assert 'Tempo limite de comunicação' in editor(page).inner_text() and 'formulário foi preservado' in editor(page).inner_text()
-    assert editor(page).locator('[name=name]').input_value()=='Não perder' and editor(page).locator('ul li').count()==1
+    assert editor(page).locator('[name=name]').input_value()=='Não perder' and editor(page).locator('.report-export-projects li').count()==1
 
 
 def seed_report(page,**values):
@@ -181,3 +182,72 @@ def test_latest_execution_distinguishes_local_success_pending_retry_and_never_ru
         expect(cell).to_contain_text(expected)
         if job['state']=='SUCCEEDED' and not job.get('http_status'):
             assert 'enviado à OCI' not in cell.inner_text()
+
+
+def test_editor_reference_layout_named_months_simple_options_and_responsive_led(page,tmp_path):
+    from playwright.sync_api import expect
+    from test_copy_retry_browser import production_styles
+    page.add_style_tag(content=production_styles(Path('app/static/index.html').read_text()))
+    page.set_viewport_size(dict(width=1065,height=900))
+    errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
+    page.evaluate('''()=>{const original=window.api;window.api=(path,options={})=>path.endsWith('/projects')?
+      Promise.resolve({items:['HIAE-Biobanco','HIAE-Bioinfo','HIAE-Multiomics','HIAE-Varstation'].map((name,i)=>({id:i+1,name}))}):original(path,options)}''')
+    seed_report(page,cron='0 1 * * 1',project_ids=[1,2,3,4],prefix='report')
+    open(page);root(page).locator('summary').click();root(page).get_by_role('button',name='Editar',exact=True).click()
+    modal=editor(page);page.clock.run_for(301)
+    expect(modal.locator('.report-editor-preview li')).to_have_count(5)
+    assert '14/12/2026, 01:00:00' in modal.locator('.report-editor-preview').inner_text()
+    assert modal.locator('[name=month] option').all_text_contents()==['Todos os meses','01 - Janeiro','02 - Fevereiro','03 - Março','04 - Abril','05 - Maio','06 - Junho','07 - Julho','08 - Agosto','09 - Setembro','10 - Outubro','11 - Novembro','12 - Dezembro']
+    assert modal.locator('[name=minute] option').count()==60
+    assert modal.locator('[name=hour] option').count()==25
+    assert modal.locator('[name=weekday] option').count()==8
+    assert modal.locator('select[name] option').evaluate_all("nodes=>nodes.every(n=>n.value==='*'||/^\\d+$/.test(n.value))")
+    assert modal.locator('.report-export-projects li').count()==4
+    assert modal.locator('.report-editor-heading [name=enabled]').is_checked()
+    assert modal.locator('[aria-label=Ativado]').count()==1
+    page.screenshot(path=str(tmp_path/'executive-report-editor-desktop.png'))
+    layout=modal.evaluate('''node=>{const box=node.querySelector('.modal-panel').getBoundingClientRect(),
+      title=node.querySelector('h2').getBoundingClientRect(),led=node.querySelector('.report-editor-status').getBoundingClientRect(),
+      general=[...node.querySelectorAll('.report-editor-general input')].map(n=>n.getBoundingClientRect()),
+      projects=node.querySelector('.report-editor-project-section').getBoundingClientRect(),
+      cron=node.querySelector('.report-editor-schedule').getBoundingClientRect(),
+      preview=node.querySelector('.report-editor-preview').getBoundingClientRect(),
+      secret=node.querySelector('[name=par_url]').getBoundingClientRect(),revoke=node.querySelector('[data-revoke]').getBoundingClientRect();
+      return {centeredTitle:Math.abs((title.left+title.right)/2-(box.left+box.right)/2)<2,
+        sameGeneralRow:Math.max(...general.map(n=>n.top))-Math.min(...general.map(n=>n.top))<1,
+        topRightLed:led.right>box.right-55&&led.top<general[0].top,
+        columns:projects.right<cron.left&&cron.right<preview.left,
+        parRow:Math.abs(secret.top-revoke.top)<1&&secret.right<revoke.left};}''')
+    assert all(layout.values()),layout
+    modal.locator('[name=enabled]').uncheck();assert modal.locator('[aria-label=Desativado]').count()==1
+    modal.locator('[name=enabled]').check();assert modal.locator('[aria-label=Ativado]').count()==1
+    page.set_viewport_size(dict(width=390,height=850))
+    assert modal.locator('.modal-panel').evaluate('n=>n.getBoundingClientRect().right')<=391
+    assert modal.locator('form').evaluate('n=>n.scrollWidth<=n.clientWidth+1')
+    page.screenshot(path=str(tmp_path/'executive-report-editor-mobile.png'))
+    assert not errors,errors
+
+
+def test_edit_preserves_existing_custom_cron_without_offering_presets_on_new_drafts(page):
+    from playwright.sync_api import expect
+    original='*/15 */2 * 1,7 1-5'
+    seed_report(page,cron=original,project_ids=[7],enabled=False)
+    open(page);root(page).locator('summary').click();root(page).get_by_role('button',name='Editar',exact=True).click()
+    assert editor(page).locator('[data-current-only]').count()==4
+    assert editor(page).locator('[data-current-only]').evaluate_all('nodes=>nodes.every(n=>n.disabled&&n.selected)')
+    editor(page).get_by_role('button',name='Salvar configuração').click()
+    expect(editor(page)).to_be_hidden()
+    writes=[c for c in page.evaluate('calls') if c['method']=='POST']
+    assert writes[-1]['body']['cron']==original
+    root(page).get_by_role('button',name='Adicionar configuração').click()
+    assert editor(page).get_by_role('heading',name='Nova configuração').is_visible()
+    assert editor(page).locator('[data-current-only]').count()==0
+    assert editor(page).locator('select[name] option').evaluate_all("nodes=>nodes.every(n=>n.value==='*'||/^\\d+$/.test(n.value))")
+    assert editor(page).locator('[name=hour]').input_value()=='*'
+    editor(page).locator('[name=name]').fill('Agenda em dezembro')
+    editor(page).get_by_role('button',name='Adicionar projeto').click()
+    for name,value in [('minute','30'),('hour','0'),('day','15'),('month','12')]:
+        editor(page).locator('[name='+name+']').select_option(value)
+    editor(page).get_by_role('button',name='Salvar configuração').click()
+    expect(editor(page)).to_be_hidden()
+    assert [c for c in page.evaluate('calls') if c['method']=='POST'][-1]['body']['cron']=='30 0 15 12 *'
