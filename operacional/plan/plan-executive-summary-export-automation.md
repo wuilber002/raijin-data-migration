@@ -2,6 +2,14 @@
 
 **Criado em:** 02/12/2026, America/Sao_Paulo.
 
+**Recorte de desempenho em 09/12/2026:** a separação do produtor Raikō::Kei,
+o trabalho sobre contenção/carga inicial e a continuidade diferencial estão no
+[plano KEI-01](plan-raikou-kei-statistics-performance.md). Preservam CSV v2,
+isolamento por source e reutilização configurável de 10 minutos. A extração
+local `ff111ea` separa estatísticas dos consumidores CSV/PAR; não é publicação,
+instalação ou aceite operacional da automação. A vinculação a uma nova tarefa
+executável aguarda a resolução da tarefa anterior pausada desta conversa.
+
 **Status:** ENTREGA TÉCNICA VALIDADA — marco manual/fundação e preparação automática já publicados. Agenda/PAR/Automation publicadas na main `4409f76`, schema121; rodada R06 de isolamento por source validada localmente, com publicação autorizada. Aceite operacional continua pendente; VM não atualizada.
 
 **Rodada atual:** R09 — operador aprovou rodízio igual entre sources pendentes,

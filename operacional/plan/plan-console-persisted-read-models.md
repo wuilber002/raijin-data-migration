@@ -2,6 +2,14 @@
 
 **Criado em:** 01/12/2026.
 
+**Recorte de desempenho em 09/12/2026:** o desenvolvimento do produtor dedicado
+Raikō::Kei e das melhorias de preparação/diferencial passa a ser acompanhado no
+[plano KEI-01](plan-raikou-kei-statistics-performance.md). A primeira extração
+está validada localmente em `ff111ea`; não encerra este plano, não promove outros
+leitores e não autoriza publicação/deploy. A nova tarefa executável não pôde
+ser criada enquanto a tarefa anterior desta conversa permanecer pausada e não
+concluída; o plano registra esse impedimento e a próxima ação técnica local.
+
 **Status:** EM IMPLEMENTAÇÃO — fundação, reconstrução integral/CLI, executivo, navegação, filas, atividade e observabilidade testados localmente; leitores restantes, custos/séries/artefatos e promoção/aceite na VM ainda pendentes.
 
 **Limite de publicação confirmado em 03/12/2026:** desenvolver e publicar este

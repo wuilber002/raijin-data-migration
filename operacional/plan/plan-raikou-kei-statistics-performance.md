@@ -1,0 +1,306 @@
+# Plano de implementação e desempenho das estatísticas com Raikō::Kei
+
+Criado em 09/12/2026, fuso America/Sao_Paulo.
+
+**Situação:** primeira entrega implementada e validada localmente no commit
+`ff111ea`, branch `feature/raikou-kei`. Otimização adicional e aceite operacional
+permanecem abertos. Publicação na main e instalação na VM ainda não autorizadas
+para esta entrega.
+
+## Objetivo e relação com os planos existentes
+
+Entregar um processo dedicado que consolide as estatísticas com maior vazão
+efetiva, sem perder correção, checkpoints ou isolamento entre sources. A carga
+inicial deve aproveitar lotes eficientes no banco; depois da primeira publicação,
+as alterações devem seguir o caminho diferencial existente. Interface e CSV
+consomem os mesmos pontos persistidos, sem recalcular inventários por requisição.
+
+Este é um recorte prioritário do
+[plano de modelos persistidos](plan-console-persisted-read-models.md), com efeitos
+no [plano de CSV e automação executiva](plan-executive-summary-export-automation.md).
+Não substitui o restante desses planos nem declara seu aceite global. O detalhe
+da primeira implementação está em [Raikō::Kei](../../docs/raikou-kei.md).
+
+Os incidentes anteriores de manutenção, importação, diagnóstico e exportação
+entram como requisitos de regressão e de segurança. Não reabrem automaticamente
+frentes independentes já entregues, como limpeza do backlog de imagens ou
+alteração da regra de formação das waves.
+
+## Tarefa de acompanhamento e continuidade
+
+**Referência de trabalho:** KEI-01 — produtor dedicado e desempenho das estatísticas.
+
+O operador pediu continuidade autônoma até concluir o desenvolvimento ou precisar
+de uma decisão material. Isso permite inspeção, implementação, testes locais,
+medição, documentação e commits na branch isolada, preservando os contratos abaixo.
+Não exige nova confirmação para cada lote de testes ou ajuste técnico reversível.
+
+**Vinculação ao executor automático pendente:** a tentativa de criar uma nova
+tarefa interna foi recusada porque a conversa já contém uma tarefa não concluída,
+em estado `paused`. Trata-se da implementação ampla dos modelos persistidos,
+com sequenciamento histórico para a automação executiva. A ferramenta disponível
+não permite ao agente retomar ou substituir essa tarefa. Não foi criada uma
+segunda tarefa executável e a anterior não foi marcada como concluída.
+
+Para habilitar continuação automática, o operador precisa retomar a tarefa
+existente na aplicação, caso queira continuar usando essa tarefa. Criar outra
+depende de resolver primeiro a tarefa não concluída; não a encerrar artificialmente.
+KEI-01 é a referência deste recorte no repositório, não uma confirmação de que
+existe um segundo executor automático ativo.
+
+Ao retomar, executar a primeira ação técnica pendente deste plano. O histórico
+antigo sobre aguardar o aceite global antes do CSV deve ser interpretado com a
+exceção E-CSV aprovada em 07/12, já registrada nos dois planos relacionados.
+
+## Decisões consolidadas
+
+### Processo e propriedade das estatísticas
+
+- Nome na interface: **Raikō::Kei**.
+- Identificador: `raikou-kei`.
+- Container de produção: `raijin-raikou-kei`.
+- Entrada implementada: `python3 -m app.statistics_worker`.
+- Kei substitui o produtor antes hospedado no Shin; não acrescenta outro
+  consolidador concorrente. Mantém a trava de escritor único no PostgreSQL.
+- Shin continua com planejamento e consumidores de CSV/PAR. Falha ou lentidão
+  de entrega não ocupa o processo de estatísticas.
+- Não introduzir outro banco, Redis ou uma segunda contagem paralela.
+- A extração não autoriza promover os demais leitores privados da console.
+
+### Atualização e justiça entre sources
+
+- Ativação automática dos projetos elegíveis, sem liberação administrativa
+  individual para gerar o primeiro executivo.
+- Construção inicial em lotes limitados e retomáveis, sem segurar uma source
+  inteira até o fim antes de dar oportunidade às demais.
+- Rodízio persistente igual entre sources elegíveis. Concluídas deixam a fila
+  inicial; sources maiores aproveitam a capacidade liberada.
+- Ajustar adaptativamente o trabalho por turno conforme recursos e latência,
+  sem apagar o progresso anterior ou tornar memória/tempo ilimitados.
+- Depois da publicação inicial, aplicar somente mudanças capturadas dos objetos
+  e metadados pertinentes; não recontar a source inteira a cada transferência.
+- A indicação operacional de que somente `varstation-static` e
+  `varstation-netskope-bucket` transferiam arquivos não é uma regra fixa do código.
+  As demais não devem ser relidas sem mudança relevante; mudanças reais de
+  discovery, associação, evidência ou configuração continuam sendo tratadas.
+- Uma source com erro ou informação ausente fica bloqueada individualmente,
+  com motivo específico. As demais continuam progredindo e sendo publicadas.
+- Inventário desconhecido nunca significa inventário vazio. Só mostrar zero
+  com evidência suficiente; preservar a última versão válida quando aplicável.
+
+### Executivo e CSV
+
+- CSV executivo v2 com 14 colunas: as 12 originais, situação e motivo. Números
+  desconhecidos permanecem vazios. Não alterar novamente o contrato sem decisão.
+- Resumos parciais listam todas as sources e identificam os totais disponíveis
+  como parciais, sem apresentá-los como totais completos do projeto.
+- Reutilização do CSV configurável, com padrão aprovado de **10 minutos**, sem
+  sobrescrever configurações personalizadas. Não voltar para duas horas.
+- O prazo do CSV não determina a frequência de consolidação das estatísticas.
+- Geração manual independente da agenda e da PAR; erro no upload não invalida
+  um arquivo local pronto. Rotinas de envio têm tentativas limitadas.
+- Preservar as configurações independentes de Automation: projetos selecionados,
+  um CSV combinado por configuração, nome de arquivo estável, agenda e PAR própria.
+- Agenda exige PAR configurada. Não ativar agendas ao melhorar as estatísticas.
+- Preservar mínimo de 15 minutos entre execuções da agenda, fuso inicial
+  America/Sao_Paulo e recuperação coalescida dos horários perdidos.
+- Nome estável no OCI, substituindo o relatório anterior, sem criar histórico
+  de corpos por timestamp. Não remover objetos antigos nem alterar versionamento
+  do bucket como consequência implícita desta tarefa.
+- Descrições amigáveis devem respeitar a semântica real do cron: `0 1 * * *`
+  significa diariamente à 01h; execução horária é `0 * * * *`.
+
+### Interface e diagnóstico
+
+Durante a preparação, preservar a posição de rolagem da lista e usar as três
+linhas de progresso solicitadas, com valores reais e formatação pt-BR:
+
+```text
+Leitura processada: ≥ 10,38% (34.351/330.640 objs)
+Último avanço registrado: 09/12/2026, 02:11:02.
+Vazão em trabalho: 800,986 objetos/s
+```
+
+Os números acima são exemplos de apresentação, não metas nem valores fixos.
+Não usar o ID do checkpoint como quantidade processada ou percentual. Sem
+denominador confiável, indicar progresso desconhecido, sem inventar precisão.
+
+Os bundles devem distinguir trabalho, espera, contenção, admissão, publicação,
+reinícios reais da preparação, revisão instalada e identidade do processo.
+Vazão em trabalho não substitui a vazão efetiva por tempo de relógio. Preservar
+o canal de diagnóstico disponível durante manutenção, sem desligar autenticação,
+expor PAR/segredos ou remover a proteção de outras operações.
+
+## Ponto de partida e evidências
+
+### Diagnóstico operacional anterior à instalação do Kei
+
+Referência: bundle `raijin-diagnostic-20261209T182225Z-62ae07026d7b.zip`, da revisão
+`8cc70ab`, anterior ao commit do Kei. O recorte analisado indicava:
+
+- 56 sources publicadas, 7 bloqueadas por discovery e 2 em enumeração.
+- `varstation-netskope-bucket`: 312.474 de 20.162.408 objetos; vazão em trabalho
+  aproximadamente 521 objetos/s e efetiva aproximadamente 6,38 objetos/s.
+- `varstation-static`: 2.433.955 de 7.654.322 objetos; vazão em trabalho
+  aproximadamente 600 objetos/s e efetiva aproximadamente 50,11 objetos/s.
+- Muitas admissões puladas por linha ocupada e tempo de espera muito maior
+  que o de processamento. Isso não prova que toda espera era lock: rodízio,
+  outras fases, manutenção e polling também participavam.
+- A captura ocorreu logo após manutenção/reinício; não constitui uma janela
+  estável de comparação de desempenho do Kei.
+- Geração de CSV concluía enquanto a entrega por PAR apresentava HTTP 404.
+  Tratar entrega e produção de estatísticas separadamente.
+
+Esses números orientam a investigação, mas não são um benchmark controlado
+antes/depois nem uma medição recente da VM após a nova implementação.
+
+### Primeira entrega local
+
+Commit `ff111ea`, sobre a base `8cc70ab`, schema 123, sem nova migração:
+
+- Processo dedicado, pool PostgreSQL de duas conexões sem overflow, identificação
+  `raikou-kei`, conexão/consultas com prazo padrão de 5 s e lock de 1 s. Unidades
+  mantêm os limites locais mais restritivos.
+- Consumidores separados do produtor; erro de um consumidor também não fixa
+  eternamente o ponteiro que dá oportunidade aos demais consumidores.
+- Turnos produtivos com intervalo de 50 ms e até duas passagens rápidas por
+  fases intermediárias vazias; sem progresso, volta à espera ociosa configurada.
+- Checkpoints, geração, ledger, recibos, deltas e publicação existentes mantidos.
+- Integração com manutenção, heartbeat, update completo, bootstrap, restore,
+  diagnóstico, interface e retenção de imagens.
+- Limites redistribuídos mantendo soma máxima de 90% e os tetos de banco e
+  transferência. Perfil inicial descrito no documento técnico do Kei.
+- 578 casos distintos aprovados nos recortes selecionados, com 77 ignorados
+  por configuração. Inclui PostgreSQL local, SQLite, processo real e 14 casos
+  Chromium. Não é suíte integral nem aceite operacional na VM.
+
+Referências temporárias de teste em `/tmp/`: `raijin-kei-acceptance.xml`,
+`raijin-kei-classification-final.xml`, `raijin-kei-platform-final.xml`,
+`raijin-kei-regression-final.xml`, `raijin-kei-retention-final.xml`,
+`raijin-kei-chromium.xml`, `raijin-kei-postgres.xml` e
+`raijin-kei-postgres-final.xml`. Para o mesmo caso, considerar o resultado final:
+expectativas antigas de cinco executores foram corrigidas e revalidadas com Kei.
+Esses arquivos são evidência local temporária, não artefatos permanentes de CI.
+
+## Etapas de desenvolvimento e aceite
+
+| Etapa | Estado | Entrega e condição de conclusão |
+| --- | --- | --- |
+| K0 Decisões e referência | Registrada | Escopo, limites, evidências e tarefa de acompanhamento identificados. Vinculação ao executor automático ainda depende de resolver a tarefa pausada. |
+| K1 Extração do Kei | Validada localmente | Commit `ff111ea`; produtor único, consumidores separados, manutenção, runtime e diagnóstico integrados. Não equivale a publicação ou ganho de escala comprovado. |
+| K2 Medição reproduzível | Pendente | Comparar base e candidato com mesma carga, recursos e dados; separar trabalho, polling, locks, admissão e publicação. |
+| K3 Contenção e carga inicial | Pendente | Reduzir duração/conflitos de transações e custo por objeto, com lotes eficientes no SQL, memória limitada e a mesma prova de cobertura. |
+| K4 Diferencial e rodízio | Pendente de regressão ampliada | Demonstrar que mudanças locais não revarrem fontes estáveis; validar justiça, pausa/retomada, concorrência e novas alterações durante o bootstrap. |
+| K5 Recuperação e diagnóstico | Parcial | Integração básica entregue; ampliar cenários de falha/reinício e correlacionar sinais suficientes sem coletar ruído ou segredos. |
+| K6 Regressão e documentação | Em acompanhamento | Reexecutar recortes afetados por cada mudança e registrar resultados distintos e limites de escala. |
+| K7 Publicação na main | Aguarda autorização | Revisão final, árvore isolada limpa, testes aprovados e autorização específica para esta entrega. |
+| K8 Instalação e medição na VM | Aguarda janela e dados | Operador instala versão autorizada e fornece bundle de uma janela representativa; comparar sem interferir na operação. |
+| K9 Aceite do recorte | Pendente | Correção, desempenho e regressões comprovados; registrar pendências fora do recorte sem declarar os planos globais concluídos. |
+
+### K2 Medição reproduzível
+
+- [ ] Criar ensaio repetível de enumeração, aplicação e publicação, incluindo
+  sources pequenas, grandes, bloqueadas e já cobertas com deltas.
+- [ ] Registrar revisão, configuração, cardinalidade, índices, recursos, janela
+  de medição e critérios de comparação. Usar dados sintéticos locais.
+- [ ] Medir objetos confirmados/s de relógio e em trabalho, SQLs/objeto,
+  tempo por fase, espera, memória e impacto no fluxo de transferência simulado.
+- [ ] Comparar com a base sem usar manutenção/reinício como parte da janela útil.
+- [ ] Preservar resultados reproduzíveis fora de arquivos temporários quando
+  forem necessários para aceitar uma otimização futura.
+
+### K3 Contenção e carga inicial
+
+- [ ] Identificar locks e consultas dominantes com PostgreSQL real, EXPLAIN e
+  número de consultas, sem inferir causa somente do uso baixo de CPU.
+- [ ] Reduzir tempo segurando linhas de source e metadados. Qualquer alteração
+  de trava precisa manter validação de geração/discovery, atomicidade e captura
+  das mudanças concorrentes; não apenas remover `FOR SHARE`.
+- [ ] Evitar hidratação por objeto quando um lote SQL puder produzir o mesmo
+  resultado. Reutilizar a publicação derivada em lote que já existe.
+- [ ] Preservar ledger/contribuições/recibos e compensação para retries,
+  exclusões, mudanças de associação e alterações durante a enumeração.
+- [ ] Confirmar plano indexado de paginação e limites de memória, linhas e tempo.
+- [ ] Não sacrificar correção ou reiniciar preparações para demonstrar ganho.
+
+### K4 Diferencial e rodízio
+
+- [ ] Validar que só sources e projetos afetados são republicados.
+- [ ] Cobrir duplicação, ordem de eventos, alteração/exclusão de objeto e
+  confirmação OCI sem dupla contagem de arquivos ou bytes.
+- [ ] Cobrir re-discovery/invalidação real sem confundir restart do processo
+  com reinício da preparação, nem publicar mistura de gerações.
+- [ ] Confirmar que sources concluídas liberam turnos e deltas reais continuam
+  recebendo oportunidades durante a construção inicial das demais.
+- [ ] Validar aumento/redução adaptativos sem estourar recursos, bloquear as
+  menores ou entrar em polling acelerado permanente por lock/ausência de trabalho.
+
+### K5 Recuperação e diagnóstico
+
+- [ ] Ampliar testes de queda antes/depois do commit, falha de confirmação,
+  perda de conexão, timeout, contenção e reinício da aplicação/Kei.
+- [ ] Retomar automaticamente somente quando a propriedade e o estado durável
+  permitirem comprovar segurança. Heartbeat vencido não prova morte do executor.
+- [ ] Nunca apagar operações desconhecidas nem liberar manutenção só por idade.
+  Quando não houver prova segura, manter pausa e indicar causa e procedimento.
+- [ ] Confirmar que o bundle identifica o dono da espera, revisão, fase,
+  checkpoint, último avanço, taxa efetiva e reinícios relevantes.
+- [ ] Validar disponibilidade do diagnóstico em manutenção/falha, respeitando
+  dependências reais de banco, espaço, rede e validade da PAR.
+- [ ] Garantir os textos de progresso e preservação de rolagem ao atualizar a tela.
+
+## Critérios de conclusão técnica
+
+Uma otimização só fica concluída quando produzir o mesmo resultado de uma
+referência independente, sem consultas de inventário nos GETs, sem reset de
+checkpoints e sem regressão nas barreiras de manutenção. Também deve demonstrar
+ganho reproduzível no gargalo a que se destina, com limites explícitos e sem
+transferir a demora para outra fase ou prejudicar a transferência de arquivos.
+
+Não há SLA numérico de produção aprovado neste recorte. Não prometer conclusão
+de milhões de objetos em segundos com base em testes pequenos. Se o ganho
+necessário exigir mudar contrato, precisão, orçamento global ou arquitetura,
+apresentar medições, alternativas e impacto ao operador antes da mudança.
+
+Para o aceite operacional, usar pelo menos dez minutos úteis fora de manutenção
+e preferir janelas comparáveis. Conferir progresso confirmado, espera, locks,
+reinícios, CPU, RAM, I/O e saúde das transferências. O operador fornece a
+instalação e o bundle; este plano não autoriza intervenção direta na VM.
+
+## Limites de autonomia e decisões que interrompem o trabalho
+
+Pode prosseguir sem nova confirmação: análise, reprodução local, implementação
+reversível na branch isolada, testes, ajustes de consultas que preservem semântica,
+diagnóstico sem dados sensíveis, documentação e commits locais. Ajustar o perfil
+experimental somente no ensaio, registrando-o, sem alterar limites da VM.
+
+Pedir decisão antes de:
+
+1. Publicar/mesclar esta entrega na main, instalar na VM ou usar uma janela real.
+2. Alterar precisão, colunas/contrato CSV, semântica de completude, fontes
+   incluídas, política de reutilização ou exigência de PAR da agenda.
+3. Mudar substancialmente recursos de banco/transferência, arquitetura,
+   persistência ou cobertura de leitores além do recorte executivo aprovado.
+4. Executar DDL destrutivo, descartar checkpoints/históricos, limpar dados ou
+   remover imagens fora da retenção já aprovada.
+5. Fazer chamadas reais AWS/OCI, usar/substituir/revogar PAR, ativar cron,
+   criar restores/discoveries ou alterar permissões/versionamento do bucket.
+6. Resolver sobreposição com alterações do operador na árvore original.
+
+Se faltar dado externo indispensável ou uma capacidade do executor, registrar
+o impedimento e esgotar alternativas locais úteis. Não inventar aceite nem
+trabalho em segundo plano para contornar uma tarefa interna pausada.
+
+## Diário e próxima ação
+
+| Data | Registro | Próxima ação |
+| --- | --- | --- |
+| 09/12/2026 | Nome aprovado; primeira extração implementada em `ff111ea`, com validação local e sem publicação/deploy. | Preservar a base e preparar comparação de desempenho. |
+| 09/12/2026 | Operador solicitou plano e tarefa interna para continuidade autônoma. Referência KEI-01 registrada; criação de novo executor recusada por tarefa anterior pausada e não concluída. | Retomar a tarefa existente na aplicação para habilitar continuação automática. |
+
+**Primeira ação técnica após a retomada:** K2, construir e registrar o ensaio
+comparativo reproduzível. A publicação pendente pode ser decidida em paralelo;
+não impede continuar as melhorias e os testes locais de K2 a K6.
+
+Atualizar estado, evidência, commit e próxima ação ao concluir cada marco.
+Não marcar K3 a K9 concluídas por ter entregue apenas o novo container.
