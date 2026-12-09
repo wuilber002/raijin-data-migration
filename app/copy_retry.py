@@ -115,7 +115,7 @@ def retry(session, wave_id, payload, *, actor):
     if len(selected) != len(payload.items):
         raise HTTPException(422, "Seleção contém itens duplicados.")
     m.bound_operational_read(session)
-    control = maintenance.locked_control(session.connection())
+    control = maintenance.locked_control(session.connection(), shared=True)
     if control["active"] or control["state"] != "NORMAL":
         raise HTTPException(423, "Encerre a manutenção antes de desbloquear cópias.")
     initial = m.wave_or_404(session, wave_id)

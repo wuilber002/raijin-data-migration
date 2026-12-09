@@ -9,6 +9,71 @@ Os limites da API aplicados pelo launcher e a verificação obrigatória de cgro
 estão descritos em [proteção de memória da console](console-memory-protection.md).
 Eles exigem controladores disponíveis no host e não substituem a drenagem segura.
 
+## Coordenação sem fila global entre trabalhos normais
+
+A admissão/finalização de operações e as cercas de reserva dos workers usam
+`SELECT ... FOR SHARE` no singleton de manutenção. Trabalhos normais podem
+coexistir, inclusive enquanto outra reserva consulta o domínio. Entrar, marcar
+ou encerrar manutenção continua usando `FOR UPDATE`, incompatível com essas
+cercas: a ativação aguarda o commit/rollback das admissões anteriores, e as
+seguintes releem `active`/geração antes de admitir trabalho. Não trocar por
+`FOR KEY SHARE`, que permitiria alterações não chave de `active`/geração.
+
+O helper mantém exclusividade por padrão para chamadores administrativos;
+somente cercas que não alteram o controle solicitam compartilhamento explícito.
+A inicialização concorrente dos participantes usa upsert atômico. A guarda
+existente da tabela de histórico é preservada; se faltar evidência durável ou
+o singleton sumir após uma manutenção, continua sendo erro, nunca recriação
+silenciosa em NORMAL.
+
+Consultar status em NORMAL apenas lê o controle, sem travá-lo durante as
+inspeções de backlog. Uma resposta iniciada antes de outra sessão entrar em
+manutenção pode estar desatualizada; com `active=false` ela nunca atesta repouso
+nem autoriza processamento. A admissão efetiva consulta sua própria cerca. Em
+manutenção ativa, a inspeção/reconciliação e a transição para QUIESCENT continuam
+serializadas e exigem as mesmas evidências de operações, executores e leases.
+
+Motivação observada no bundle `20261209T065241Z-542322a7a3e6`: revisão `741b94d`,
+seis janelas depois da liberação, 445,69 s de parede, 334,50 s em admissão/finalização,
+79,85 s em processamento e 30,80 s entre ciclos. A espera de coordenação consumia
+75% da janela, sem OOM ou saturação global de CPU nas amostras. Esses números descrevem a
+versão ANTERIOR a esta correção, não um ganho medido depois dela. As métricas
+`console preparation telemetry` permanecem sem mudança para comparar após
+atualização controlada e liberação manual da manutenção.
+
+Na comparação, usar janelas posteriores à liberação e deduplicar a mesma linha
+coletada do contêiner e do journal do host. `processed` conta entidades do Root,
+não exclusivamente arquivos. Os contadores de vazão por source atravessam
+atualizações/checkpoints e podem conter esperas anteriores; comparar deltas de
+capturas com a mesma origem da medição, não atribuir toda a média acumulada à
+revisão nova. Turnos pulados por lock de source continuam evidenciados à parte.
+
+Nenhum timeout foi removido/aumentado, nem limite de entidades, CPU ou memória.
+Operações órfãs de workers não expiram automaticamente, e o protocolo comprovado
+de recuperação dos snapshots de inventário permanece inalterado. A barreira
+ainda pode aguardar trabalho realmente ativo: a correção remove a serialização
+desnecessária entre operações normais, não ignora evidências de execução.
+
+Validação local final: **170 casos distintos aprovados, sem skips/falhas**,
+em quatro recortes: 47 de barreira/concorrência/retomada, 17 de snapshots e HTTP,
+58 de turnos executivos/telemetria/claims/drenagens, 48 de Chromium. Não é suíte
+integral, teste cloud ou aceite operacional. Os relatórios são, respectivamente,
+`/tmp/raijin-maintenance-shared-fences-final.xml`,
+`/tmp/raijin-maintenance-shared-final-fences-http.xml`,
+`/tmp/raijin-maintenance-shared-final-neighbors.xml` e
+`/tmp/raijin-maintenance-shared-browser.xml`.
+
+A prova PostgreSQL inclui entrada aguardando commit compartilhado, admissão
+aguardando uma ativação exclusiva, recusa de snapshot antigo, bloqueio até para
+UPDATE não chave, quatro inicializações simultâneas, histórico ausente, status
+lento concorrendo com a entrada e o Root real concluindo/confirmando trabalho
+com outra reserva aberta. Depois de `active=true`, o Root não altera o ledger.
+Operações estrangeiras/sem comprovação continuam bloqueando repouso. A primeira
+fixture Root assumia incorretamente que o primeiro turno já alcançaria objetos;
+foi corrigida para percorrer os catálogos iniciais e substituída pela confirmação.
+As instruções de teste exigem `RAIJIN_TEST_POSTGRES_URL` apontando apenas para
+`maintenance_test` em loopback; os testes recusam outro destino.
+
 ## Operação pela console (após a primeira instalação)
 
 1. Em **Configurações → Atualizações**, verificar a revisão aprovada e clicar em

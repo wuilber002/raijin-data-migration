@@ -1,6 +1,6 @@
 """Durable host maintenance barrier, independent of domain pause/drain state.
 
-Admission and entering maintenance serialize on one short database row lock.
+Admissions share a row lock; entering maintenance takes its exclusive form.
 Operations remain registered across their own commits and external calls. An
 unacknowledged/crashed operation is deliberately NOT expired by a heartbeat.
 """
@@ -73,15 +73,22 @@ def now():
     return datetime.now(timezone.utc)
 
 
-def locked_control(connection):
+def locked_control(connection, *, shared=False):
+    # Ordinary work never changes this row. FOR SHARE allows those fences to
+    # coexist while still conflicting with EVERY control update and the
+    # exclusive enter/mark/resume barrier. Never use FOR KEY SHARE here: it
+    # would permit an active/generation update without changing the key.
+    query = select(control).where(control.c.id == 1).with_for_update(read=shared)
     # Seed only a brand-new schema/test adapter. Losing the singleton after a
     # maintenance run is missing evidence, never permission to resume work.
+    # Keep the existing history-table guard even for an initialized singleton:
+    # missing durable maintenance evidence must not silently permit admission.
     connection.execute(text(
         "INSERT INTO maintenance_control (id, active, generation, state, updated_at) "
         "SELECT 1, false, 0, 'NORMAL', CURRENT_TIMESTAMP "
         "WHERE NOT EXISTS (SELECT 1 FROM maintenance_runs) ON CONFLICT (id) DO NOTHING"
     ))
-    return dict(connection.execute(select(control).where(control.c.id == 1).with_for_update()).mappings().one())
+    return dict(connection.execute(query).mappings().one())
 
 
 def is_active(engine) -> bool:
@@ -100,14 +107,21 @@ def _participant(connection, component, current, *, held=False):
     for name in COMPONENTS if component == "all" else (component,):
         if name not in COMPONENTS:
             continue
-        changed = connection.execute(update(participants).where(participants.c.component == name).values(**values))
-        if not changed.rowcount:
-            connection.execute(insert(participants).values(component=name, **values))
+        # Shared admissions can initialize the same participant concurrently.
+        # One atomic upsert avoids the former UPDATE/INSERT uniqueness race.
+        connection.execute(text(
+            "INSERT INTO maintenance_participants "
+            "(component, protocol, revision, process_id, generation, state, last_seen_at) "
+            "VALUES (:component, :protocol, :revision, :process_id, :generation, :state, :last_seen_at) "
+            "ON CONFLICT (component) DO UPDATE SET protocol=excluded.protocol, "
+            "revision=excluded.revision, process_id=excluded.process_id, generation=excluded.generation, "
+            "state=excluded.state, last_seen_at=excluded.last_seen_at"
+        ), dict(component=name, **values))
 
 
 def admit(engine, component: str, *, worker=False) -> str | None:
     with engine.begin() as connection:
-        current = locked_control(connection)
+        current = locked_control(connection, shared=True)
         if current["active"]:
             if worker:
                 _participant(connection, component, current, held=True)
@@ -122,7 +136,7 @@ def admit(engine, component: str, *, worker=False) -> str | None:
 
 def finish(engine, token: str, component: str, *, worker=False):
     with engine.begin() as connection:
-        current = locked_control(connection)
+        current = locked_control(connection, shared=True)
         connection.execute(delete(operations).where(operations.c.id == token, operations.c.process_id == PROCESS_ID))
         if worker:
             _participant(connection, component, current, held=bool(current["active"]))
@@ -184,7 +198,13 @@ def _samples(connection, sql):
 
 def status(engine, *, inspect_work=True) -> dict:
     with engine.begin() as connection:
-        current = locked_control(connection)
+        # NORMAL status is observational. Its backlog/lease inspection must
+        # not hold the global barrier while potentially slow domain reads run.
+        # Active maintenance still serializes reconciliation and QUIESCENT
+        # transitions exactly as before. A concurrent enter can make a NORMAL
+        # response stale, never authorize work or report quiescence.
+        current = connection.execute(select(control).where(control.c.id == 1)).mappings().first()
+        current = locked_control(connection) if current is None or current['active'] else dict(current)
         # Only the fenced read-only inventory protocol can be reconciled from
         # database evidence. Legacy HTTP calls and workers never expire here.
         from app.inventory_csv import reconcile

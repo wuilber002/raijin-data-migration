@@ -20335,7 +20335,7 @@ def export_events(session: Session = Depends(get_session)) -> StreamingResponse:
 
 @app.post("/api/tasks/claim")
 def claim_task(payload: ClaimRequest, session: Session = Depends(get_session)) -> dict | None:
-    if maintenance.locked_control(session.connection())["active"]:
+    if maintenance.locked_control(session.connection(), shared=True)["active"]:
         session.rollback()
         return None
     now = utcnow()

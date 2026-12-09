@@ -1066,7 +1066,7 @@ def task_lease_heartbeat(task_id: int, lease_seconds: int):
 
 
 def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None = None) -> Task | None:
-    if maintenance.locked_control(session.connection())["active"]:
+    if maintenance.locked_control(session.connection(), shared=True)["active"]:
         session.rollback()
         return None
     now = utcnow()
@@ -1158,7 +1158,7 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
 
 def claim_discovery_job(session, lease_seconds: int) -> DiscoveryJob | None:
     """Claim one source discovery from its own durable queue."""
-    if maintenance.locked_control(session.connection())["active"]:
+    if maintenance.locked_control(session.connection(), shared=True)["active"]:
         session.rollback()
         return None
     now = utcnow()
@@ -3913,7 +3913,7 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     in the lane it is a valid one-object batch; waiting to fill a 100-object
     or 1-GiB batch could let a temporary restored copy expire.
     """
-    if maintenance.locked_control(session.connection())["active"] or continuous_transfer_drain_requested(session, source.id):
+    if maintenance.locked_control(session.connection(), shared=True)["active"] or continuous_transfer_drain_requested(session, source.id):
         return []
     if aws_auth_blocker.is_blocked(session, source):
         return []

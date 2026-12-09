@@ -49,13 +49,14 @@ def acknowledge(engine):
         assert m.admit(engine, component, worker=True) is None
 
 
-def test_enter_waits_for_admission_commit_and_tracks_the_already_admitted_unit(postgres):
+@pytest.mark.parametrize('shared', [False, True])
+def test_enter_waits_for_admission_commit_and_tracks_the_already_admitted_unit(postgres, shared):
     locked, allow_commit, entered = Event(), Event(), Event()
     token = uuid.uuid4().hex
 
     def in_progress_admission():
         with postgres.begin() as connection:
-            current = m.locked_control(connection)
+            current = m.locked_control(connection, shared=shared)
             connection.execute(insert(m.operations).values(id=token, component="raikou-sei", process_id=m.PROCESS_ID,
                 generation=current["generation"], started_at=datetime.now(timezone.utc)))
             locked.set()

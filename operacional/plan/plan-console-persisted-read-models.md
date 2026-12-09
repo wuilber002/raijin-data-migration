@@ -20,6 +20,17 @@ ou chamadas cloud. O plano consumidor registra a execução deste marco.
 
 **Rodada atual:** R01/D01 aprovada — último inventário completo e parcial separado; piloto em projeto pequeno concluído. F1–F4 em implementação e validação local; F5/aceite operacional pendente, sem janela de produção autorizada.
 
+**Correção de contenção aprovada em09/12, validada localmente:** o bundle065241
+da main741b94d mostrou75% do tempo das janelas em admissão/finalização da
+manutenção, não em cálculo. Cercas normais compartilham a trava do controle;
+entrada/marcação/saída permanecem exclusivas, sem ignorar operações ou leases.
+Status em NORMAL não segura a barreira durante inspeções do domínio. Tokens,
+gerações, recuperação comprovada de snapshots e limites Root permanecem iguais.
+Sem novo schema, replay, ativação de leitores, VM/cloud ou aceite F4/F5.
+170 casos distintos selecionados aprovados, sem skips/falhas finais, com
+concorrência/Root/PostgreSQL/HTTP/exportação e Chromium. Evidências no runbook
+de manutenção; não é suíte global nem ganho sustentado já medido na VM.
+
 **Rodízio executivo R09 aprovado em08/12:** turnos iguais por source na carga
 inicial, alternância persistida para deltas e publicação rotativa, preservando
 checkpoints e orçamento. Último turno separado do avanço na tela/bundle. Sem

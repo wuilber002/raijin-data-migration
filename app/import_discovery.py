@@ -142,7 +142,7 @@ def start(session,source_id,payload,actor,request_id):
     source=m.wave_configurations.lock_source(session,source_id,nowait=True)
     m.active_source_or_409(session,source_id);m.require_non_overlapping_source_scope(session,source)
     from app import maintenance
-    if maintenance.locked_control(session.connection())['active']:
+    if maintenance.locked_control(session.connection(), shared=True)['active']:
         raise HTTPException(409,'Discovery is unavailable during maintenance')
     if m.aws_auth_blocker.is_blocked(session,source):
         raise HTTPException(409,'Correct and unlock the source AWS authentication before discovery')

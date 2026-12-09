@@ -78,7 +78,7 @@ def _finish(engine, token):
         if connection.dialect.name == "postgresql":
             connection.exec_driver_sql("SET LOCAL statement_timeout='2000ms'")
             connection.exec_driver_sql("SET LOCAL lock_timeout='250ms'")
-        m.locked_control(connection)
+        m.locked_control(connection, shared=True)
         connection.execute(m.operations.delete().where(m.operations.c.id == token,
             m.operations.c.process_id == m.PROCESS_ID))
 
@@ -103,7 +103,7 @@ def snapshot(engine, *, source_id=None):
             if postgres:
                 control.exec_driver_sql("SET LOCAL statement_timeout='2000ms'")
                 control.exec_driver_sql("SET LOCAL lock_timeout='250ms'")
-            current = m.locked_control(control)
+            current = m.locked_control(control, shared=True)
             if current["active"]:
                 raise HTTPException(423, detail="Raijin em manutenção; novas exportações estão bloqueadas.")
             if postgres and not connection.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"),

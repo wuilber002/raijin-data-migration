@@ -1513,6 +1513,17 @@ ao terminar. Os resultados de tick dedicado omitem flags de pendências não
 sondadas e informam `pending_checks_deferred=true`, nunca falso ocioso. Ver
 `tests/test_executive_preparation_quantum.py` e `docs/executive-csv-automatic.md`.
 
+A análise do bundle `20261209T065241Z-542322a7a3e6` encontrou 75% do tempo das
+janelas pós-liberação na admissão/finalização da manutenção. A correção aprovada
+permite cercas compartilhadas entre trabalhos normais e retira o lock da leitura
+de status em NORMAL; entrar/marcar/sair da manutenção continua exclusivo. O
+Root conserva o mesmo token, escritor, orçamento e checkpoints, e operações sem
+desfecho continuam bloqueantes. Não é aumento de limites nem ativação de leitor.
+Contrato, testes de concorrência e cuidados na comparação de janelas estão em
+[coordenação da manutenção](maintenance-and-safe-update-runbook.md#coordenação-sem-fila-global-entre-trabalhos-normais).
+O ganho sustentado deve ser medido em novo bundle após instalar e liberar a
+atualização; as taxas acumuladas desde antes do deploy não isolam essa revisão.
+
 Verificação reproduzível: `tests/test_executive_adaptive_batches.py` compara
 o fold Python de referência com o lote nativo, inclui compensação adiantada,
 rollback, paginação, rodízio variável e starvation por flush lento (inclusive
