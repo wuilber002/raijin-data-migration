@@ -155,6 +155,8 @@ def test_bundle_has_safe_readonly_per_source_checkpoints_and_explicit_missing_pr
     assert result['available'],result
     rows={row['source_id']:row for row in result['sources']}
     assert rows[17]['phase']=='INVENTORY_PUBLISHED'
+    assert rows[17]['performance']['scope']=='LOCAL_PREPARATION_LANE'
+    assert rows[17]['performance']['current_wait_seconds'] is None
     assert rows[100]['phase']=='BLOCKED' and rows[101]['phase']=='WAITING_PUBLICATION'
     assert rows[101]['last_progress_at'] is None
     assert rows[17]['last_source_publication_at']

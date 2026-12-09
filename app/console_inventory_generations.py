@@ -268,6 +268,61 @@ def _pending(connection, tenant, source_id):
     return console_capture_namespace.pending(connection, tenant, source_id=source_id, unknown_objects=True)
 
 
+def _copy_page_postgres(connection, tenant, source_id, gen, row, limit):
+    """Copy/fold one indexed page inside PostgreSQL, not one Python packet/row.
+
+    Existing BUILDING members may already contain differential updates ahead
+    of the cursor. Compensate those exact members in the SAME statement; never
+    assume the page is new or rebuild/aggregate the whole source. The only
+    returned payload is one aggregate per storage class (bounded by limit).
+    """
+    stats = list(connection.execute(text("""
+        WITH page AS MATERIALIZED (
+            SELECT object_id,payload_json FROM console_inventory_live
+            WHERE tenant_id=:tenant AND source_id=:source AND object_id>:cursor
+            ORDER BY object_id LIMIT :limit
+        ), previous AS MATERIALIZED (
+            SELECT prior.payload_json FROM page p CROSS JOIN LATERAL (
+                SELECT m.payload_json FROM console_inventory_members m
+                WHERE m.tenant_id=:tenant AND m.generation=:gen AND m.object_id=p.object_id
+                LIMIT 1
+            ) prior
+        ), written AS (
+            INSERT INTO console_inventory_members (tenant_id,generation,object_id,payload_json)
+            SELECT :tenant,:gen,object_id,payload_json FROM page
+            ON CONFLICT (tenant_id,generation,object_id) DO UPDATE SET payload_json=excluded.payload_json
+            RETURNING object_id
+        ), deltas AS (
+            SELECT -1 AS sign,payload_json::jsonb AS p FROM previous
+            UNION ALL SELECT 1,payload_json::jsonb FROM page
+        )
+        SELECT coalesce(nullif(p->>'k',''),'UNKNOWN') AS tier,
+            sum(sign) AS objects,sum(sign*coalesce((p->>'b')::bigint,0)) AS bytes,
+            sum(CASE WHEN p->>'t' IN ('TRANSFERRED','VERIFIED','PRESENT_IN_DESTINATION') THEN sign ELSE 0 END) AS confirmed_objects,
+            sum(CASE WHEN p->>'t' IN ('TRANSFERRED','VERIFIED','PRESENT_IN_DESTINATION') THEN sign*coalesce((p->>'b')::bigint,0) ELSE 0 END) AS confirmed_bytes,
+            (SELECT count(*) FROM written) AS page_count,
+            (SELECT max(object_id) FROM written) AS last_id
+        FROM deltas GROUP BY coalesce(nullif(p->>'k',''),'UNKNOWN')
+        """), dict(tenant=tenant, source=source_id, gen=gen, cursor=row['cursor_id'], limit=limit)).mappings())
+    summary = json.loads(row['summary_json'])
+    for delta in stats:
+        for name in ('objects', 'bytes', 'confirmed_objects', 'confirmed_bytes'):
+            summary['totals'][name] += int(delta[name])
+        classes = summary['storage_classes']
+        tier = classes.setdefault(delta['tier'], dict(objects=0, bytes=0))
+        for name in ('objects', 'bytes'):
+            tier[name] += int(delta[name])
+        if not tier['objects']:
+            del classes[delta['tier']]
+    if any(value < 0 for value in summary['totals'].values()):
+        raise RuntimeError('Inventory generation contribution invariant violated')
+    count = int(stats[0]['page_count']) if stats else 0
+    if count:
+        connection.execute(update(generations).where(_key(generations, tenant, generation=gen)).values(
+            summary_json=_json(summary), cursor_id=stats[0]['last_id']))
+    return count
+
+
 def advance(connection, tenant, limit, *, source_id=None, covered_bootstrap=False):
     """One source and at most ``limit`` indexed members per admitted unit.
 
@@ -332,19 +387,23 @@ def advance(connection, tenant, limit, *, source_id=None, covered_bootstrap=Fals
             building_generation=gen, requested_token=token, complete=True))
     else:
         row = building
-    page = list(connection.execute(select(live.c.object_id, live.c.payload_json).where(
-        live.c.tenant_id == tenant, live.c.source_id == source_id, live.c.object_id > row["cursor_id"])
-        .order_by(live.c.object_id).limit(limit)))
-    _replace_members(connection, tenant, {gen: row}, {(gen, identity): json.loads(raw) for identity, raw in page})
-    if page:
-        connection.execute(update(generations).where(_key(generations, tenant, generation=gen)).values(cursor_id=page[-1][0]))
-    if len(page) < limit:
+    if connection.dialect.name == 'postgresql':
+        count = _copy_page_postgres(connection, tenant, source_id, gen, row, limit)
+    else:
+        page = list(connection.execute(select(live.c.object_id, live.c.payload_json).where(
+            live.c.tenant_id == tenant, live.c.source_id == source_id, live.c.object_id > row["cursor_id"])
+            .order_by(live.c.object_id).limit(limit)))
+        _replace_members(connection, tenant, {gen: row}, {(gen, identity): json.loads(raw) for identity, raw in page})
+        if page:
+            connection.execute(update(generations).where(_key(generations, tenant, generation=gen)).values(cursor_id=page[-1][0]))
+        count = len(page)
+    if count < limit:
         # Pointer and all source/project publication occur in this transaction.
         _retire(connection, tenant, head["active_generation"])
         connection.execute(update(generations).where(_key(generations, tenant, generation=gen)).values(state="ACTIVE"))
         connection.execute(update(heads).where(_key(heads, tenant, source_id=source_id)).values(
             active_generation=gen, active_token=token, building_generation=None, rebuild_requested=False))
-    return {"processed": max(1, len(page)), "touched": {source_id}}
+    return {"processed": max(1, count), "copied_objects": count, "touched": {source_id}}
 
 
 def collect(connection, tenant, limit):

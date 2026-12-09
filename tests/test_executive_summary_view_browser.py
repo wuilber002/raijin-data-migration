@@ -146,6 +146,25 @@ def test_source_checkpoint_progress_repaints_without_new_root_version_and_is_esc
     assert 'Último avanço registrado: ainda não registrado' in progress.inner_text() and content(page).locator('img').count()==0
 
 
+def test_preparation_performance_is_displayed_and_refreshed_without_new_summary_version(page):
+    page.evaluate("""() => {
+      response=point();response.sources[0].source_id=17;
+      response.sources[0].summary={state:'PREPARING',message:'Preparando.',preparation:{
+        phase:'ENUMERATING',progress_scope:'ENUMERATION',performance:{preparation_restarts:0,
+          phases:{ENUMERATION:{objects_per_second:123.5,wait_seconds:42}}}}};
+      openProjectExecutiveSummaryModal();
+    }""")
+    line=content(page).locator('[data-source-preparation-performance]')
+    assert '123,5 objetos/s' in line.inner_text() and 'espera acumulada: 42 s' in line.inner_text()
+    assert 'reinícios da preparação: 0' in line.inner_text()
+    page.evaluate('response.sources[0].summary.preparation.performance.phases.ENUMERATION.objects_per_second=250')
+    page.clock.run_for(30_001)
+    assert '250 objetos/s' in line.inner_text()
+    page.evaluate('response.sources[0].summary.preparation.performance={phases:{}}')
+    page.clock.run_for(30_001)
+    assert line.count()==0
+
+
 def test_last_turn_age_refreshes_on_unchanged_point_without_replacing_dom(page):
     page.evaluate("""() => {
       response=point();response.sources[0].source_id=17;

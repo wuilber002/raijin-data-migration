@@ -94,7 +94,7 @@ def test_deployment_forwards_budget_only_to_the_controller():
     compose = Path("docker-compose.yml").read_text()
     controller = launcher[launcher.index('if [[ "$worker_role" == raikou-shin ]]; then'):
                           launcher.index('elif [[ "$worker_role" == raikou-sei ]]; then')]
-    for suffix, default in (("BATCH_SIZE", "200"), ("BUDGET_SECONDS", "2"), ("IDLE_SECONDS", "5")):
+    for suffix, default in (("BATCH_SIZE", "200"), ("MAX_BATCH_SIZE", "1000"), ("BUDGET_SECONDS", "2"), ("IDLE_SECONDS", "5")):
         assert f'-e "RAIJIN_CONSOLE_READ_{suffix}=${{RAIJIN_CONSOLE_READ_{suffix}-{default}}}"' in controller
         assert f'RAIJIN_CONSOLE_READ_{suffix}: ${{RAIJIN_CONSOLE_READ_{suffix}-{default}}}' in compose
 
@@ -107,3 +107,64 @@ def test_deployment_forwards_budget_only_to_the_controller():
 ])
 def test_paid_metadata_only_scans_use_idle_delay(result,expected):
     assert worker._poll_delay(result,worker.Budget())==expected
+
+
+def resource_sample(**values):
+    return worker.host_resources.Snapshot(**dict(dict(total_bytes=8*1024**3,available_bytes=4*1024**3,
+        own_limit_bytes=1024**3,own_used_bytes=100*1024**2,load_ratio=.1,io_wait_ratio=.01),**values))
+
+
+def test_adaptive_turn_grows_with_committed_work_and_stays_inside_hard_cap():
+    adaptive=worker.AdaptiveBatch(worker.Budget())
+    sample=resource_sample()
+    sizes=[]
+    for _ in range(20):
+        size=adaptive.choose(sample);sizes.append(size)
+        adaptive.observe(dict(processed=size//2,inventory_processed=size//4),.2,sample)
+    assert sizes[:3]==[200,200,300]
+    assert max(sizes)==1000
+    adaptive.observe(dict(processed=1000),2.1,sample)
+    assert adaptive.choose(sample)==500
+    adaptive.reduce()  # rollback path
+    assert adaptive.choose(sample)==250
+
+
+@pytest.mark.parametrize('sample',[
+    resource_sample(load_ratio=.7),resource_sample(io_wait_ratio=.2),
+    resource_sample(own_used_bytes=900*1024**2),
+])
+def test_pressure_and_low_memory_reduce_instead_of_growing(sample):
+    adaptive=worker.AdaptiveBatch(worker.Budget())
+    assert adaptive.choose(sample)<=100
+    for _ in range(4):
+        adaptive.observe(dict(processed=200),.1,sample)
+    assert adaptive.size<=100
+
+
+def test_idle_probes_missing_telemetry_and_small_admin_cap_do_not_grow():
+    adaptive=worker.AdaptiveBatch(worker.Budget(max_batch_size=200))
+    for _ in range(8):
+        adaptive.observe(dict(processed=200),.1,resource_sample())
+    assert adaptive.size==200
+
+    adaptive=worker.AdaptiveBatch(worker.Budget())
+    for _ in range(8):
+        adaptive.observe(dict(processed=0,inventory_processed=200,scan_only=True),.1,resource_sample())
+    assert adaptive.size==200
+    adaptive.size=800
+    assert adaptive.choose(None)==200
+    for _ in range(8):adaptive.observe(dict(processed=200),.1,None)
+    assert adaptive.size==200
+
+
+def test_fixed_database_overhead_does_not_collapse_to_one_object_per_turn():
+    adaptive=worker.AdaptiveBatch(worker.Budget())
+    for _ in range(12):
+        adaptive.observe(dict(processed=10),2.1,resource_sample())
+    assert adaptive.size==200
+
+
+@pytest.mark.parametrize('value',['0','199','1001','NaN'])
+def test_invalid_adaptive_cap_is_rejected(value):
+    with pytest.raises(ValueError,match='resource budget'):
+        worker.Budget.from_environment({'RAIJIN_CONSOLE_READ_MAX_BATCH_SIZE':value})

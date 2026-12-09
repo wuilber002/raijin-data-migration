@@ -1585,6 +1585,15 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 bootstrap.c.tenant_id == current["tenant_id"], bootstrap.c.enumerated.is_(False))))
             retain_metadata_baseline = kinds <= (set(auth_statistics.KINDS) | set(transfer_evidence.KINDS) | set(cost_inputs.KINDS)
                 | set(flight_capacity_inputs.INDEPENDENT)) and (bool(kinds) or current["state"] == "BUILDING")
+        local_bootstrap = executive_readiness.enabled(connection, current)
+        early_inventory = dict(processed=0,touched=set())
+        local_turn = executive_readiness.preparation_turn(connection,current) if local_bootstrap else None
+        early_publication = local_bootstrap and local_turn % 2 == 0
+        if early_publication and time.monotonic()-started < budget_seconds:
+            # A reserved entity share AFTER flush is not a reserved time share:
+            # expensive inputs could otherwise starve every already-read small
+            # source. Alternate a publication opportunity BEFORE that work.
+            early_inventory = executive_readiness.advance_inventory(connection,current,max(1,batch_size//2))
         _enumerate(connection, current, batch_size)
         # Reserve a share for a pending generation even under continuous
         # object traffic. Both lanes still share the same per-unit entity cap.
@@ -1654,15 +1663,22 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             # Other units keep the usual fair shares; this one has no applied
             # domain batch before its export phase.
             reserve = batch_size
-        local_bootstrap = executive_readiness.enabled(connection, current)
         if local_bootstrap:
             # Same unit, same deadline and entity cap. Reserve inventory member
             # publication as well as live input/ordinary global progress.
-            reserve = max(reserve, max(1, batch_size//4) if batch_size > 1 else int(int(current['version']) % 4 == 2))
-        priority_limit = min(max(1, batch_size//4), batch_size-reserve) if (
-            local_bootstrap and (batch_size > 1 or int(current['version']) % 4 == 1)) else 0
+            if batch_size > 1:
+                reserve = max(reserve,max(1,batch_size//4))
+            elif local_turn % 2 == 1:
+                # Unit budgets need durable INPUT opportunities too. A slow
+                # reserved no-op cannot pin version%4 and block a real delta
+                # that publication is correctly waiting to acknowledge.
+                reserve = 0
+        available = batch_size-early_inventory['processed']
+        reserve = min(reserve,available)
+        priority_limit = min(max(1, batch_size//2), available-reserve) if (
+            local_bootstrap and (batch_size > 1 or local_turn == 1)) else 0
         priority = executive_readiness.page(connection, current, priority_limit)
-        source_raw_inputs=source_raw_replay.fetch(connection,current,batch_size-reserve-len(priority['work'])-priority['overhead'])
+        source_raw_inputs=source_raw_replay.fetch(connection,current,available-reserve-len(priority['work'])-priority['overhead'])
         selected=priority['selected']+source_raw_inputs['selected']
         work=capture_namespace.compact(priority['work']+source_raw_inputs['work'])
         priority_objects = {row['id'] for row in priority['rows']}
@@ -1673,7 +1689,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         ).where(ledger.c.tenant_id == current["tenant_id"],
                 entity_predicate(ledger, identities)))} if identities else {}
         batch = {"previous": previous, "deltas": {}, "ledger": {}, "history": {}, "panel_scopes": {}, "inventory_changes": {}}
-        touched, processed = set(), 0
+        touched, processed = {('source',identity) for identity in early_inventory['touched']}, 0
         consumed = []
         for item in work:
             if processed and time.monotonic() - started >= budget_seconds:
@@ -1703,6 +1719,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         membership.acknowledge(connection, current["tenant_id"], consumed)
         event_recovery.acknowledge(connection, current["tenant_id"], consumed)
         general_touched = set(batch["panel_scopes"].get(None, ()))
+        general_touched.update(('source',identity) for identity in early_inventory['touched'])
         general_touched.update(head_touched)
         inventory_touched = {("source", identity) for identity in inventory.sync_objects(
             connection, current["tenant_id"], batch["inventory_changes"])}
@@ -1728,7 +1745,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         # Auxiliary membership shares the unit's object budget. It advances
         # only after the outbox's initial ledger is complete; no HTTP initiates
         # or assists this work, and no original inventory is scanned here.
-        inventory_processed, cost_processed, cost_publication_processed = source_raw_inputs['overhead']+priority['overhead'], 0, 0
+        inventory_processed, cost_processed, cost_publication_processed = source_raw_inputs['overhead']+priority['overhead']+early_inventory['processed'], 0, 0
         cost_parent_processed = 0
         report_vector_processed = 0
         batch_processed = 0
@@ -1744,9 +1761,9 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         export_processed = 0
         export_attempted = False
         cost_attempted = False
-        remaining = batch_size - processed - source_raw_inputs['overhead'] - priority['overhead']
-        if local_bootstrap and remaining > 0 and time.monotonic()-started < budget_seconds:
-            advanced = executive_readiness.advance_inventory(connection, current, min(remaining, max(1, batch_size//4)))
+        remaining = available - processed - source_raw_inputs['overhead'] - priority['overhead']
+        if local_bootstrap and not early_publication and remaining > 0 and time.monotonic()-started < budget_seconds:
+            advanced = executive_readiness.advance_inventory(connection, current, min(remaining, max(1, batch_size//2)))
             inventory_processed += advanced['processed']
             remaining -= advanced['processed']
             touched.update(('source', identity) for identity in advanced['touched'])

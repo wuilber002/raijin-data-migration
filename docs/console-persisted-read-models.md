@@ -1430,7 +1430,7 @@ não o utiliza. OFF ainda agrega a referência original. Não houve promoção
 global, ensaio de interferência representativo nem aceite F4/F5. O segundo
 plano de automação executiva permanece não iniciado.
 
-Os limites locais do piloto são 200 entidades/unidade, compartilhadas entre
+O quantum inicial é 200 entidades/unidade, compartilhadas entre
 outbox e pertencimento de inventário, teto administrativo
 1000, orçamento de preparação 2s (máximo 30s), uma transação consolidadora via
 advisory lock, `statement_timeout=3s` e `lock_timeout=500ms`. O orçamento de 2s
@@ -1442,9 +1442,66 @@ Orçamentos configuráveis no ambiente do controller, lidos no início da thread
 
 | Variável | Padrão | Limite aceito |
 | --- | --- | --- |
-| `RAIJIN_CONSOLE_READ_BATCH_SIZE` | 200 entidades | Inteiro de 1 a 1000 |
+| `RAIJIN_CONSOLE_READ_BATCH_SIZE` | 200 entidades | Quantum inicial, inteiro de 1 a 1000 |
+| `RAIJIN_CONSOLE_READ_MAX_BATCH_SIZE` | 1000 entidades | Teto adaptativo, entre o quantum inicial e 1000; igual ao inicial impede crescimento |
 | `RAIJIN_CONSOLE_READ_BUDGET_SECONDS` | 2 segundos | Finito, de 0,01 a 30 |
 | `RAIJIN_CONSOLE_READ_IDLE_SECONDS` | 5 segundos | Finito, de 0,25 a 60 |
+
+O único consolidador aumenta o quantum em 50% após dois turnos ocupados com
+latência abaixo de 60% do prazo e folga de RAM/cgroup, carga e I/O. Latência
+acima de 90% ou rollback reduzem o próximo quantum pela metade até o quantum
+inicial; pressão medida de recursos pode reduzi-lo até uma entidade. Isso evita
+que latência fixa de metadados/commit estrangule um inventário saudável.
+Telemetria indisponível continua impedindo admissão. O teto efetivo também
+reserva 256 KiB por entidade dentro da folga de memória observada. Os limites
+dos containers, deadline de 2 s (cooperativo) e timeouts SQL/locks continuam
+inalterados. O commit e a publicação podem ultrapassar o deadline cooperativo;
+isso reduz o próximo turno, não autoriza mais concorrência.
+
+Na preparação local, a leitura inicial pode usar metade do quantum (antes,
+um quarto), normalmente deixando um quarto para a entrada global e outro para
+publicação/consumidores auxiliares. Reservas excepcionais continuam prevalecendo.
+A publicação pode aproveitar até metade do quantum, limitada também pelo
+saldo restante no teto compartilhado. O rodízio circular por
+source e a alternância com alterações diferenciais continuam obrigatórios.
+Em turnos alternados há uma oportunidade de publicação **antes** do flush
+das entradas. O trabalho antecipado é descontado do mesmo teto de entidades;
+reservar apenas entidades depois do flush poderia deixar sources pequenas já
+lidas esperando indefinidamente por tempo que as grandes consumiram.
+Com teto unitário, os turnos de entrada local e global também usam esse cursor
+durável, não `version % 4`: um turno sem progresso não pode prender a agenda
+e impedir a aplicação da própria entrada que bloqueia a publicação.
+No PostgreSQL, a publicação copia um lote indexado com `INSERT ... SELECT`
+e agrega apenas esse lote no banco, compensando membros já adiantados por
+alterações diferenciais. Não faz `COUNT`/agregação do inventário completo.
+
+`executive-preparation.json` e o DTO `preparation.performance` expõem, por
+source e fase (`ENUMERATION`, `PUBLICATION`, `CHANGES`), objetos aplicados,
+turnos, tempo de trabalho, espera acumulada entre turnos, limite do último
+lote, objetos/s em trabalho e objetos/s incluindo espera entre turnos.
+A espera atual aparece separadamente no bundle, não invalida a identidade
+do resumo em tela só pela passagem do tempo.
+O tempo de leitura inclui o trabalho compartilhado até seu acknowledgement;
+não é CPU exclusiva nem ETA. As métricas são transacionais: rollback não
+contabiliza objetos; erros continuam registrados no estado do consolidador.
+O escopo `LOCAL_PREPARATION_LANE` identifica os turnos da preparação local;
+`CHANGES` mede os deltas atendidos nessa faixa durante a construção global,
+não todo o tráfego diferencial depois do baseline global concluído.
+`measured_since` delimita a janela; fontes antigas não ganham contagens
+retroativas. `preparation_restarts` conta invalidações de geração/token desde
+essa instrumentação, não reinícios do processo. As métricas são metadados
+limitados no catálogo já existente, sem varrer objetos na consulta do bundle.
+Após a primeira publicação, objetos alterados seguem a compensação diferencial
+existente, sem reiniciar o inventário. A reutilização do CSV não foi alterada.
+
+Verificação reproduzível: `tests/test_executive_adaptive_batches.py` compara
+o fold Python de referência com o lote nativo, inclui compensação adiantada,
+rollback, paginação, rodízio variável e starvation por flush lento (inclusive
+teto unitário). `EXPLAIN` comprova buscas de membros por chave indexada. No
+ensaio local de 1.000 objetos, o fold/copy caiu de aproximadamente 0,56 s para
+0,063 s (~9× nesta etapa); isso não mede o tempo ponta a ponta nem constitui
+promessa de vazão de produção. O teste de inventário de 10.000 objetos continua
+verificando a troca atômica e o orçamento compartilhado de cada transação.
 
 O launcher do host repassa essas variáveis apenas ao `raikou-shin`; Compose
 também as oferece no controller. Persistência de configuração no ambiente da

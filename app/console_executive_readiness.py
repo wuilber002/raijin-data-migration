@@ -5,6 +5,8 @@ pages go through Root's normal payload/apply/compensation and inventory member
 publication. No second worker, aggregate, reader promotion or HTTP writes.
 """
 import json
+import math
+import time
 
 from sqlalchemy import and_, exists, func, inspect, or_, select, text, update
 
@@ -18,6 +20,7 @@ ROTATION = 'executive-inputs-v1'
 SCAN_ROTATION = 'executive-scans-v1'
 PUBLICATION_ROTATION = 'executive-publications-v1'
 LANE_ROTATION = 'executive-lanes-v1'
+PHASE_ROTATION = 'executive-phases-v1'
 TURN = 'executive-turn-v1'
 MAX_SOURCES = 5000
 
@@ -101,6 +104,14 @@ def _rotation(connection, current, kind, identity):
     from app import console_read_models as rm
     rm._upsert(connection, scopes.cursors, dict(tenant_id=current['tenant_id'], entity_type=kind, owner_id=0,
         cursor_key='{}', cursor_id=identity, done=False), ('tenant_id', 'entity_type', 'owner_id'), ('cursor_id',))
+
+
+def preparation_turn(connection,current):
+    """A time opportunity, not just an entity reservation after a costly flush."""
+    previous = connection.scalar(select(scopes.cursors.c.cursor_id).where(*_key(current,0,PHASE_ROTATION))) or 0
+    phase = previous % 4
+    _rotation(connection,current,PHASE_ROTATION,(phase+1) % 4)
+    return phase
 
 
 def _completed_turn(connection, current, excluded=()):
@@ -209,10 +220,11 @@ def page(connection, current, limit):
             ('tenant_id', 'entity_type', 'owner_id'), ('cursor_key', 'cursor_id', 'done'))
         cursor = dict(cursor_key=json.dumps(data), cursor_id=0, done=False)
     if cursor['done']:
-        _turn(connection,current,source,'CHANGES')
+        started = _turn(connection,current,source,'CHANGES')
         selected, overhead = _inputs(connection, current, source, limit)
-        return dict(empty, work=selected, selected=selected, overhead=overhead)
-    _turn(connection,current,source,'ENUMERATION')
+        return dict(empty, work=selected, selected=selected, overhead=overhead,
+            metric_source=source, started=started, limit=limit)
+    started = _turn(connection,current,source,'ENUMERATION')
     data = _decode(cursor)
     after = '' if data['key'] is None else ' AND (object_key,id)>(:key,:id)'
     rows = list(connection.execute(text('SELECT id,object_key,is_current_revision FROM objects WHERE source_id=:source'+after+
@@ -220,10 +232,20 @@ def page(connection, current, limit):
     # EOF itself is a paid Root entity (also publishes a genuinely empty source).
     work = [dict(entity_type='objects', entity_id=row['id']) for row in rows] or [dict(entity_type='sources', entity_id=source_id)]
     return dict(empty, work=work, source=source, rows=rows, eof=len(rows) < limit,
-        start=(data['key'],cursor['cursor_id']))
+        start=(data['key'],cursor['cursor_id']), started=started, limit=limit)
 
 
 def acknowledge(connection, current, page, consumed):
+    counted = _acknowledge(connection, current, page, consumed)
+    source = page.get('source') or page.get('metric_source')
+    if source and page.get('started') is not None:
+        if page.get('metric_source'):
+            selected = {(r['entity_type'], r['entity_id']) for r in page['selected']}
+            counted = sum(kind == 'objects' for kind, identity in consumed if (kind, identity) in selected)
+        _finish_turn(connection, current, source, page['started'], counted or 0, page['limit'])
+
+
+def _acknowledge(connection, current, page, consumed):
     if page['source'] is None:
         return
     applied = set(consumed)
@@ -257,13 +279,14 @@ def acknowledge(connection, current, page, consumed):
     if not rows:
         connection.execute(update(scopes.cursors).where(*_key(current, page['source']['id'])).values(done=page['eof']))
         _progress(connection, current, page['source']['id'], enumeration=telemetry)
-        return  # EOF preserves the last applied key, including across restarts.
+        return counted  # EOF preserves the last applied key, including across restarts.
     values = dict(generation=current['generation'], token=inventory.completion(page['source']),
         key=prefix[-1]['object_key'] if prefix else None)
     connection.execute(update(scopes.cursors).where(*_key(current, page['source']['id'])).values(
         cursor_key=json.dumps(values), cursor_id=prefix[-1]['id'] if prefix else 0,
         done=page['eof'] and len(prefix) == len(rows)))
     _progress(connection, current, page['source']['id'], enumeration=telemetry)
+    return counted
 
 
 def _clock():
@@ -274,10 +297,73 @@ def _clock():
 def _turn(connection,current,source,phase):
     """Admission clock, separate from proof that applied work made progress."""
     from app import console_read_models as rm
+    previous = connection.execute(select(scopes.cursors).where(*_key(current,source['id'],TURN))).mappings().first()
+    token = inventory.completion(source)
+    prior = _progress_data(current,previous,token)
+    metrics = prior.get('performance', {})
+    if not metrics:
+        try:
+            old = json.loads(previous['cursor_key']) if previous else {}
+            if not isinstance(old,dict):
+                old = {}
+        except (ValueError,TypeError,RecursionError):
+            old = {}
+        old_metrics = old.get('performance') or {}
+        # Count real checkpoint invalidations, not controller/container restarts.
+        restarted = bool(previous and (old.get('generation') != current['generation'] or old.get('token') != token))
+        metrics = dict(measured_since=_clock(), restarts=int(old_metrics.get('restarts',0))+int(restarted), phases={})
+    stamp = _clock()
+    from datetime import datetime
+    finished = prior.get('finished_at')
+    wait = max(0., (datetime.fromisoformat(stamp)-datetime.fromisoformat(finished)).total_seconds()) if finished else 0.
     rm._upsert(connection,scopes.cursors,dict(tenant_id=current['tenant_id'],entity_type=TURN,
         owner_id=source['id'],cursor_id=0,done=False,cursor_key=json.dumps(dict(
-            generation=current['generation'],token=inventory.completion(source),turn_at=_clock(),phase=phase))),
+            generation=current['generation'],token=token,turn_at=stamp,phase=phase,
+            finished_at=finished, wait_seconds=wait, performance=metrics, open=True))),
         ('tenant_id','entity_type','owner_id'),('cursor_key',))
+    return time.monotonic()
+
+
+def _finish_turn(connection,current,source,started,objects,limit):
+    """Metrics commit/rollback with the exact checkpoint; no attempted work counts."""
+    row = connection.execute(select(scopes.cursors).where(*_key(current,source['id'],TURN))).mappings().one()
+    data = _progress_data(current,row,inventory.completion(source))
+    if not data.get('open'):
+        return  # Repeated acknowledgement is not another turn or more work.
+    data['open'] = False
+    metrics = data['performance']
+    phase = metrics['phases'].setdefault(data['phase'],dict(objects=0,work_seconds=0.,wait_seconds=0.,turns=0))
+    elapsed = max(0.,time.monotonic()-started)
+    phase.update(objects=phase['objects']+objects,work_seconds=phase['work_seconds']+elapsed,
+        wait_seconds=phase['wait_seconds']+data['wait_seconds'],turns=phase['turns']+1,
+        last_objects=objects,last_work_seconds=elapsed,last_batch_limit=limit)
+    data['finished_at'] = _clock()
+    connection.execute(update(scopes.cursors).where(*_key(current,source['id'],TURN)).values(cursor_key=json.dumps(data)))
+
+
+def performance(current,turn,token):
+    """Allowlisted small metadata only. Rates exclude time waiting for a turn."""
+    data = _progress_data(current,turn,token)
+    metrics = data.get('performance')
+    metrics = metrics if isinstance(metrics,dict) else {}
+    phases = metrics.get('phases')
+    phases = phases if isinstance(phases,dict) else {}
+    result = {}
+    fields = ('objects','work_seconds','wait_seconds','turns','last_objects','last_work_seconds','last_batch_limit')
+    for name in ('ENUMERATION','PUBLICATION','CHANGES'):
+        item = phases.get(name)
+        if (not isinstance(item,dict) or any(type(item.get(k)) not in (int,float)
+                or not math.isfinite(item[k]) or item[k]<0 for k in fields)):
+            continue
+        result[name] = {k:round(item[k],6) for k in fields}
+        result[name]['objects_per_second'] = round(item['objects']/item['work_seconds'],3) if item['work_seconds']>0 else None
+        elapsed=item['work_seconds']+item['wait_seconds']
+        result[name]['objects_per_wall_second'] = round(item['objects']/elapsed,3) if elapsed>0 else None
+    finished = _progress_clock(current,turn,token,field='finished_at')
+    restarts = metrics.get('restarts')
+    return dict(scope='LOCAL_PREPARATION_LANE',phases=result,measured_since=metrics.get('measured_since') if result else None,
+        preparation_restarts=restarts if type(restarts) is int and restarts>=0 else None,
+        last_finished_at=finished)
 
 
 def _progress(connection, current, source_id, *, enumeration=None):
@@ -404,6 +490,7 @@ def preparation(current, source, head, cursor, progress=None, turn=None, publica
         processed_objects=count,total_objects=total,processed_percentage=percentage,
         percentage_lower_bound=lower,progress_scope=scope,
         enumerated=bool(matched and cursor['done']), last_progress_at=_progress_clock(current,progress,inventory.completion(source)),
+        performance=performance(current,turn,inventory.completion(source)),
         last_turn_at=_progress_clock(current,turn,inventory.completion(source),field='turn_at'))
 
 
@@ -445,9 +532,10 @@ def advance_inventory(connection, current, limit):
         if not covered(connection, current, source):
             connection.execute(update(scopes.cursors).where(*_key(current, candidate)).values(done=False))
             return dict(processed=1, touched={candidate})
-        _turn(connection,current,source,'PUBLICATION')
+        started = _turn(connection,current,source,'PUBLICATION')
         advanced = inventory.advance(connection, current['tenant_id'], limit, source_id=candidate,
             covered_bootstrap=True)
+        _finish_turn(connection,current,source,started,advanced.get('copied_objects',0),limit)
         if advanced['processed']:
             _progress(connection, current, candidate)
             return advanced
@@ -674,6 +762,13 @@ def source_diagnostics(connection, current, *, limit=1000):
         elif (current['state'] != 'SUSPENDED' and head and head['active_token'] == inventory.completion(source)
                 and not head['building_generation'] and not head['rebuild_requested'] and not head['paused']):
             progress.update(phase='INVENTORY_PUBLISHED', message='Geração de inventário publicada; alterações são diferenciais.')
+        from datetime import datetime
+        finished = progress['performance']['last_finished_at']
+        # Live wait belongs in diagnostics, not the stable UI snapshot identity.
+        # A completed/idle source is not waiting for initial preparation.
+        waiting = progress['phase'] in {'ENUMERATING','WAITING_ENUMERATION','BUILDING_INVENTORY','WAITING_PUBLICATION'}
+        progress['performance']['current_wait_seconds'] = max(0.,(
+            datetime.fromisoformat(_clock())-datetime.fromisoformat(finished)).total_seconds()) if finished and waiting else None
         rows.append(dict(source_id=identity, source_name=source['name'], project_id=source['migration_project_id'],
             **progress, active_generation=head['active_generation'] if head else None,
             building_generation=head['building_generation'] if head else None,

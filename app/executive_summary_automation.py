@@ -12,11 +12,14 @@ class Admission:
     def __init__(self):
         self.probe = host_resources.Probe()
         self.paused = False
+        self.sample = None
 
     def allowed(self):
         try:
-            self.paused = bool(host_resources.pressure(self.probe.sample(), resuming=self.paused))
+            self.sample = self.probe.sample()
+            self.paused = bool(host_resources.pressure(self.sample, resuming=self.paused))
         except host_resources.Unavailable:
+            self.sample = None
             self.paused = True
         return not self.paused
 
