@@ -268,6 +268,29 @@ def test_actual_root_publishes_multiple_pages_without_shared_catalogs_or_false_e
             assert source['managerial']['inventory_observed'] is False
 
 
+def test_default_two_second_root_budget_resumes_publication_without_restart(quantum_db,monkeypatch):
+    db,_client=quantum_db;prepare_full(db,monkeypatch)
+    with rm.projection_transaction(db) as c:
+        assert rm._lock(c)
+        first=inv.advance(c,rm.state(c)['tenant_id'],25,source_id=1,covered_bootstrap=True)
+        assert first['copied_objects']==25
+        generation=c.scalar(select(inv.heads.c.building_generation).where(inv.heads.c.source_id==1))
+        assert generation
+    copied=0
+    for _ in range(12):
+        result=rm.consume(db,batch_size=100)  # Production's default two-second budget.
+        assert result['preparation_lane']=='PUBLICATION'
+        copied+=result['publication_copied_objects']
+        with db.connect() as c:
+            head=c.execute(select(inv.heads).where(inv.heads.c.source_id==1)).mappings().one()
+            assert (head['active_generation'] or head['building_generation'])==generation
+            if head['active_generation']:
+                assert inv.published(c,rm.state(c)['tenant_id'],1)['totals']['objects']==1000
+                break
+    else:pytest.fail('Default-budget publication did not complete its existing checkpoint')
+    assert 975<=copied<=977  # Source one remainder plus the other two members.
+
+
 def test_actual_root_publication_snapshot_failure_preserves_last_generation(quantum_db,monkeypatch):
     db,_client=quantum_db;prepare_full(db,monkeypatch)
     with db.connect() as c:
