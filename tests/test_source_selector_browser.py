@@ -21,7 +21,9 @@ def page():
         page.route('**/*', lambda route: route.abort())
         page.set_content('<style>'+styles+'</style><section class="card"><div class="row source-actions">'+markup+
             '</div></section><div style="margin-top:400px"><button id="outside">Fora do seletor</button>'
-            '<button id="other-help" title="Ajuda preservada">Outra ação</button></div>')
+            '<button id="other-help" title="Ajuda preservada">Outra ação</button></div>'
+            '<header class="app-banner" style="height:78px;min-height:0;padding:0"></header>'
+            '<footer id="operational-statusbar" class="operational-statusbar" style="height:64px;padding:0"></footer>')
         page.evaluate('''() => {
           window.$=s=>document.querySelector(s);window.raijinSelectedProjectId='2';window.raijinLocale=()=> 'pt-BR';
           window.sourceListState='ready';window.selectedSource='34';window.selections=[];
@@ -34,11 +36,17 @@ def page():
           $('#source-select').value='34';
           window.selectSource=()=>{selectedSource=$('#source-select').value;selections.push(selectedSource);renderSourceCombobox()};
         }''')
+        page.add_script_tag(content=shell[shell.index('function positionSourceCombobox()'):
+                                          shell.index('function closeSourceCombobox()')])
         for name in ('sourceOperationalInfo', 'sourceStatusTag', 'sourceTransferModeTag', 'sourceSelectorTags',
             'sourceInventorySize', 'sourceDisplayName', 'closeSourceCombobox', 'projectScopedSources',
             'renderSourceCombobox', 'toggleSourceCombobox', 'chooseSource'):
             page.add_script_tag(content=next(line for line in shell.splitlines() if line.startswith('function '+name+'(')))
         page.add_script_tag(content=next(line for line in shell.splitlines() if "const combobox=$('#source-combobox')" in line))
+        for line in shell.splitlines():
+            if ('addEventListener' in line and 'scheduleSourceComboboxPosition' in line
+                    or line.startswith('if(window.ResizeObserver){const sourceComboboxResizeObserver=')):
+                page.add_script_tag(content=line)
         page.evaluate('renderSourceCombobox()')
         page.add_style_tag(content=(ROOT/'app/static/button-tooltips.css').read_text())
         page.add_script_tag(content=(ROOT/'app/static/button-tooltips.js').read_text())
@@ -130,3 +138,88 @@ def test_no_active_project_keeps_all_sources_selectable_without_popup(page):
     assert page.locator('#source-select-options').is_visible()
     assert page.locator('#source-select-options [role="option"]').count() == 3
     assert not page.locator('#raijin-button-tooltip').is_visible()
+
+
+def long_list(page,top):
+    page.evaluate('''top=>{
+      sources=Array.from({length:40},(_,i)=>({id:100+i,migration_project_id:2,name:'source-'+i,
+        operational_status:'CONFIGURED',s3_transfer_endpoint_mode:'PRIVATE'}));
+      $('#source-select').innerHTML=sources.map(s=>`<option value="${s.id}">${s.name}</option>`).join('');
+      const card=document.querySelector('section.card');
+      card.style.cssText=`position:fixed;left:12px;top:${top};width:min(560px,calc(100vw - 24px));margin:0`;
+      renderSourceCombobox();
+    }''',top)
+
+
+def assert_inside_visible_area(page):
+    rect=page.locator('#source-select-options').bounding_box()
+    header=page.locator('.app-banner').bounding_box()
+    footer=page.locator('#operational-statusbar').bounding_box()
+    assert rect and rect['height']<=300
+    assert rect['y']>=header['y']+header['height']+7
+    assert rect['y']+rect['height']<=footer['y']-7
+    assert rect['x']>=0 and rect['x']+rect['width']<=page.viewport_size['width']
+    return rect
+
+
+@pytest.mark.parametrize('top,up',[('100px',False),('600px',True)])
+def test_long_list_opens_on_available_side_and_last_item_is_clickable(page,top,up):
+    long_list(page,top)
+    page.locator('#source-select-trigger').click()
+    options=page.locator('#source-select-options')
+    assert options.evaluate("el=>el.classList.contains('opens-up')")==up
+    assert options.evaluate('el=>el.scrollHeight>el.clientHeight')
+    assert_inside_visible_area(page)
+    last=options.get_by_role('option').last
+    last.scroll_into_view_if_needed()
+    last.locator('.source-select-option-title').click()
+    assert page.locator('#source-select').input_value()=='139'
+    assert page.evaluate('selections')==['139']
+    assert not options.is_visible()
+
+
+@pytest.mark.parametrize('width',[1440,360])
+def test_short_viewport_clamps_height_without_hiding_last_option_behind_footer(page,width):
+    page.set_viewport_size({'width':width,'height':420})
+    long_list(page,'140px')
+    page.locator('#source-select-trigger').click()
+    assert assert_inside_visible_area(page)['height']<200
+    last=page.locator('#source-select-options').get_by_role('option').last
+    last.scroll_into_view_if_needed()
+    last.click()
+    assert page.locator('#source-select').input_value()=='139'
+
+
+def test_open_list_repositions_on_resize_and_footer_growth_preserving_scroll(page):
+    long_list(page,'calc(50vh - 22px)')
+    page.locator('#source-select-trigger').click()
+    options=page.locator('#source-select-options')
+    assert not options.evaluate("el=>el.classList.contains('opens-up')")
+    options.get_by_role('option').last.scroll_into_view_if_needed()
+    page.set_viewport_size({'width':760,'height':500})
+    page.wait_for_function("document.querySelector('#source-select-options').classList.contains('opens-up')")
+    assert_inside_visible_area(page)
+    page.locator('#operational-statusbar').evaluate("el=>el.style.height='180px'")
+    page.wait_for_timeout(50)
+    assert_inside_visible_area(page)
+    # Periodic data renders must not send a user scrolling the list back to the beginning.
+    options.get_by_role('option').last.scroll_into_view_if_needed()
+    before=options.evaluate('el=>el.scrollTop')
+    page.evaluate('renderSourceCombobox()')
+    assert options.evaluate('el=>el.scrollTop')==pytest.approx(before,abs=1)
+    options.get_by_role('option').last.click()
+    assert page.locator('#source-select').input_value()=='139'
+
+
+def test_scrolling_reanchors_list_and_closes_it_if_trigger_goes_behind_header(page):
+    long_list(page,'300px')
+    page.locator('section.card').evaluate("el=>{el.style.position='absolute';document.body.style.minHeight='2000px'}")
+    page.locator('#source-select-trigger').click()
+    before=page.locator('#source-select-options').bounding_box()
+    page.evaluate('window.scrollBy(0,100)')
+    page.wait_for_timeout(50)
+    after=assert_inside_visible_area(page)
+    assert after['y']<before['y']
+    page.evaluate('window.scrollTo(0,500)')
+    page.wait_for_function("document.querySelector('#source-select-options').classList.contains('hidden')")
+    assert page.locator('#source-select-trigger').get_attribute('aria-expanded')=='false'
