@@ -20,9 +20,9 @@ REVISION_LABEL = 'io.raijin.revision'
 SHA = re.compile(r'[0-9a-f]{40}')
 IMAGE_ID = re.compile(r'[0-9a-f]{64}')
 COMPONENTS = ('raijin-app', 'raijin-raikou-shin', 'raijin-raikou-sei',
-              'raijin-raikou-ko', 'raijin-raikou-kai', 'raijin-transfer-worker',
+              'raijin-raikou-ko', 'raijin-raikou-kai', 'raijin-transfer-worker', 'raijin-raikou-kei',
               'raijin-console-detailed-export')
-STRATEGIES = dict(FULL_CONTROLLED_RESTART=COMPONENTS[:6], WEB_ONLY_ROLLING=COMPONENTS[:1],
+STRATEGIES = dict(FULL_CONTROLLED_RESTART=COMPONENTS[:7], WEB_ONLY_ROLLING=COMPONENTS[:1],
     CONTROLLER_ONLY_ROLLING=COMPONENTS[1:2], RESTORE_WORKER_ROLLING=COMPONENTS[2:3],
     DISCOVERY_WORKER_ROLLING=COMPONENTS[3:4], AUDIT_WORKER_ROLLING=COMPONENTS[4:5],
     TRANSFER_WORKER_ROLLING=COMPONENTS[5:6])
@@ -216,6 +216,10 @@ def prepare(root, podman, revision, request_id, strategy):
     images = podman.images()
     containers = podman.containers()
     selected = STRATEGIES[strategy]
+    if strategy == 'FULL_CONTROLLED_RESTART' and 'raijin-raikou-kei' not in containers:
+        # Additive first installation: old releases have no Kei baseline.
+        # Completion STILL requires the new container at the validated revision.
+        selected = tuple(name for name in selected if name != 'raijin-raikou-kei')
     if not all(name in containers and containers[name]['running'] for name in selected):
         raise Unsafe('RUNTIME_BASELINE_MISSING')
     if value is None:

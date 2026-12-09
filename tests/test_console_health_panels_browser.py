@@ -266,6 +266,23 @@ def test_unavailable_host_with_null_resources_displays_unknown_workers(health):
     assert "indisponível" in health.locator("#services").inner_text()
 
 
+def test_kei_is_named_and_ordered_without_inventing_busy_statistics(health):
+    shell=Path('app/static/index.html').read_text()
+    functions='\n'.join(next(line for line in shell.splitlines() if line.startswith('function '+name+'('))
+        for name in ('serviceLabel','serviceHelp','raikouServiceTag'))
+    health.add_script_tag(content=functions)
+    health.evaluate("host.services.raikou_kei_worker='running';RaijinHealthPanels.refreshCore()")
+    assert health.locator('#services .service').count()==10
+    service=health.locator('#services .service').filter(has_text='Raikō::Kei')
+    assert service.count()==1 and 'Estatísticas' in service.inner_text()
+    assert service.locator('.raikou-kei').count()==1
+    row=health.evaluate("workerState(ops,host).find(row=>row.service==='raikou_kei_worker')")
+    assert row['name']=='Raikō::Kei'
+    assert row['active']==1 and row['busy'] is None and row['idle'] is None
+    health.evaluate("host.services.raikou_kei_worker='stopped';RaijinHealthPanels.refreshHost()")
+    assert health.evaluate("workerState(ops,host).find(row=>row.service==='raikou_kei_worker').active")==0
+
+
 def test_malformed_host_snapshot_keeps_last_complete_services_and_backup_inventory(health):
     health.evaluate("RaijinHealthPanels.refreshCore()")
     health.evaluate("host={available:true,services:[],resources:{cpu_percent:0}};RaijinHealthPanels.refreshHost()")

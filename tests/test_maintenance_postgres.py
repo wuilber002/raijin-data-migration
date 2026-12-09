@@ -158,6 +158,10 @@ def test_real_schema_upgrade_and_worker_restart_preserve_external_restore_and_ba
     real_worker.run_once("raikou-shin")
     for module in (restore_execution,discovery_execution,audit_execution,transfer_execution):
         module.run_once()
+    from app import console_read_worker
+    stopped = Event()
+    console_read_worker.start(postgres,mode='producer',stop=stopped,
+        boundary=lambda _state:stopped.set(),blocking=True)
     assert m.status(postgres)["quiescent"]
     m.mark(postgres,"UPDATING",execution_id=entered["execution_id"])
     postgres.dispose()  # All following evidence is reread from new connections.

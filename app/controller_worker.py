@@ -47,7 +47,9 @@ def main() -> None:
     signal.signal(signal.SIGINT, request_worker_shutdown)
     failure_delay = 5
     write_heartbeat(state="STARTING")
-    close_consolidator = console_read_worker.start(engine)
+    # Kei is the only production statistics producer. CSV generation/delivery
+    # stays independent, so a slow PAR cannot consume a statistics turn.
+    close_consolidator = console_read_worker.start(engine, mode='consumers')
     try:
         while not worker_shutdown_requested():
             try:

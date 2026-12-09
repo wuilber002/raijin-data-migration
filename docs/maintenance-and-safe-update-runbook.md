@@ -513,7 +513,8 @@ a janela supervisionada e comprovar os limites no host de destino.
 
 O perfil padrão exige pelo menos 8 GiB e calcula tetos por capacidade física.
 Percentuais de RAM/CPU: PostgreSQL 28/20; transferência 20/25; API 8/7,5;
-controlador 8/7,5; restore, discovery, audit e exportador 4/5 cada; build 10/10.
+controlador 6/5; estatísticas (Raikō::Kei) 4/7,5;
+restore, discovery, audit e exportador 4/5 cada; build 8/5.
 Mesmo com exportador e build simultâneos, a soma é 90% ou menos. Os 10%
 externos aos tetos preservam espaço para OS/SSH; tetos não são reservas de RAM
 nem garantia contra pressão de outros programas. Não há fallback ilimitado.

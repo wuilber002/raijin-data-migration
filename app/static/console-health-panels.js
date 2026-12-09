@@ -100,7 +100,7 @@
         node.innerHTML = `<p class="warning">${text('Estado dos serviços indisponível', 'Service status unavailable')}: ${escape(data.message || text('aguardando primeira atualização', 'awaiting first update'))}</p>`;
         return;
       }
-      const order = ['raikou_shin_worker', 'raikou_sei_worker', 'raikou_ko_worker', 'raikou_kai_worker', 'transfer_worker', 'postgres_container', 'app_container', 'postgres_backup_timer', 'platform_status_timer'];
+      const order = ['raikou_shin_worker', 'raikou_sei_worker', 'raikou_ko_worker', 'raikou_kai_worker', 'raikou_kei_worker', 'transfer_worker', 'postgres_container', 'app_container', 'postgres_backup_timer', 'platform_status_timer'];
       const cards = Object.entries(data.services || {}).sort(([left], [right]) => (order.indexOf(left) < 0 ? 999 : order.indexOf(left))-(order.indexOf(right) < 0 ? 999 : order.indexOf(right)))
         .map(([name, state]) => `<div class="service ${serviceClass(state)}"><div class="service-status-heading"><span class="with-help">${escape(serviceLabel(name))}<span class="help" tabindex="0" data-help="${escape(serviceHelp(name))}">i</span></span>${raikouServiceTag(name)}</div><b>${escape(state)}</b></div>`).join('');
       const backup = data.last_postgres_backup;

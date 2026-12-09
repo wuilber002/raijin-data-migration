@@ -37,7 +37,7 @@ try:
     print(f"@{start.timestamp():.6f}")
     print(f"@{end.timestamp():.6f}")
     component=str(value.get("component", "all")).strip().lower()
-    if component not in {"all", "app", "controller", "restore", "discovery", "audit", "transfer", "runtime"}: raise ValueError()
+    if component not in {"all", "app", "controller", "restore", "discovery", "audit", "transfer", "statistics", "runtime"}: raise ValueError()
     print(component)
     level=str(value.get("level", "all")).strip().lower()
     if level not in {"all", "debug", "info", "warning", "error", "critical"}: raise ValueError()
@@ -68,7 +68,7 @@ filter_by_level() {
 }
 {
   printf 'RAIJIN %s %s logs: %s to %s\n\n' "$component" "$level" "$from" "$until"
-  declare -A containers=([app]=raijin-app [controller]=raijin-raikou-shin [restore]=raijin-raikou-sei [discovery]=raijin-raikou-ko [audit]=raijin-raikou-kai [transfer]=raijin-transfer-worker)
+  declare -A containers=([app]=raijin-app [controller]=raijin-raikou-shin [restore]=raijin-raikou-sei [discovery]=raijin-raikou-ko [audit]=raijin-raikou-kai [transfer]=raijin-transfer-worker [statistics]=raijin-raikou-kei)
   selected=()
   if [[ "$component" == all ]]; then selected=("${containers[@]}"); elif [[ "$component" != runtime ]]; then selected=("${containers[$component]}"); fi
   for container in "${selected[@]}"; do

@@ -1,4 +1,4 @@
-"""One bounded consolidator lane hosted by the existing controller process."""
+"""Bounded statistics producer and independent executive export consumer lane."""
 
 from dataclasses import dataclass
 import json
@@ -11,7 +11,7 @@ from app import console_read_models, executive_exports
 from app import executive_summary_automation as automation
 from app import executive_automation as scheduled
 from app import executive_report_worker as reports
-from app import host_resources
+from app import host_resources, maintenance
 
 
 @dataclass(frozen=True)
@@ -102,8 +102,9 @@ class Telemetry:
     admission and acknowledgements; phase sums are subsets, not additive totals.
     Windows survive container recreation in the host's existing service log.
     """
-    def __init__(self):
+    def __init__(self, mode='combined'):
         self.started = time.monotonic()
+        self.mode = mode
         self.counters, self.seconds = {}, {}
 
     def record(self, result, elapsed, *, consumer=False):
@@ -113,7 +114,7 @@ class Telemetry:
         self.counters[lane] = self.counters.get(lane,0)+1
         for key,value in [('unit_seconds',elapsed)]+[(key,result.get(key,0)) for key in (
                 'maintenance_admission_seconds','maintenance_finish_seconds','processing_seconds',
-                'input_seconds','publication_seconds')]:
+                'input_seconds','publication_seconds','participant_admission_seconds','participant_finish_seconds')]:
             if type(value) in (int,float) and math.isfinite(value) and value>=0:
                 self.seconds[key] = self.seconds.get(key,0.)+value
         for key in ('processed','inventory_processed','publication_pages','publication_copied_objects'):
@@ -130,7 +131,7 @@ class Telemetry:
         elapsed = time.monotonic()-self.started
         if (force or elapsed>=60) and self.counters:
             try:
-                print('console preparation telemetry: '+json.dumps(dict(protocol=1,window_seconds=round(elapsed,6),
+                print('console preparation telemetry: '+json.dumps(dict(protocol=1,worker_mode=self.mode,window_seconds=round(elapsed,6),
                     counters=self.counters,seconds={k:round(v,6) for k,v in self.seconds.items()}),sort_keys=True),flush=True)
             except (OSError,ValueError):
                 pass  # Optional diagnostics must never stop the only writer.
@@ -138,66 +139,102 @@ class Telemetry:
             self.counters, self.seconds = {}, {}
 
 
-def start(engine, *, budget=None):
+def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blocking=False):
+    """Run one lane. Production selects producer (Kei) or consumers (Shin).
+
+    Combined mode is retained for embedded/test callers, never the production
+    controller. The database advisory lock remains the final single-writer fence.
+    A producer acknowledgement is emitted only after its durable unit finishes.
+    """
+    if mode not in {'combined', 'producer', 'consumers'}:
+        raise ValueError('Invalid console worker mode')
     budget = Budget.from_environment() if budget is None else budget
     if not isinstance(budget, Budget):
         raise ValueError("Invalid console read-model resource budget")
-    stop = Event()
+    stop = Event() if stop is None else stop
     admission = automation.Admission()
     adaptive = AdaptiveBatch(budget)
 
     def loop():
-        telemetry = Telemetry()
+        telemetry = Telemetry(mode)
+        cadence = ProducerCadence(budget)
         delay = 1.0
         executive_turn = False
         consumer_turn = 0
         next_preparation = 0.0
         while not stop.is_set():
             unit_started = time.monotonic()
+            token = None
+            healthy = True
+            consumed = False
+            result = {'processed':0}
+            participant_admission = participant_finish = 0.
             try:
-                if not admission.allowed():
+                if mode == 'producer':
+                    admission_started = time.monotonic()
+                    token = maintenance.admit(engine, 'raikou-kei', worker=True)
+                    participant_admission = time.monotonic()-admission_started
+                if mode == 'producer' and token is None:
+                    result = {'state':'PAUSED','processed':0}
+                elif not admission.allowed():
                     adaptive.reduce(resource=True)
-                    telemetry.record({'state':'RESOURCE_PAUSED'},time.monotonic()-unit_started)
-                    waiting=time.monotonic()
-                    stop.wait(budget.idle_seconds)
-                    telemetry.waited(time.monotonic()-waiting)
-                    telemetry.emit()
-                    continue
-                if time.monotonic() >= next_preparation:
-                    next_preparation = time.monotonic()+60
-                    automation.prepare(engine)
-                # Alternate paid consumer opportunities with producer turns.
-                # One CSV cannot start another consolidator or starve the Root.
-                consumers=(executive_exports.advance,scheduled.advance,scheduled.publish,reports.advance,reports.publish)
-                consumed=False
-                if executive_turn:
-                    consumed=consumers[consumer_turn % len(consumers)](engine)
-                    consumer_turn+=1
-                if consumed:
-                    result = {'processed':1}
+                    result = {'state':'RESOURCE_PAUSED','processed':0}
                 else:
-                    sample = admission.sample
-                    size = adaptive.choose(sample)
-                    started = time.monotonic()
-                    result = console_read_models.consume_if_enabled(
-                        engine, batch_size=size, budget_seconds=budget.budget_seconds)
-                    adaptive.observe(result, time.monotonic()-started, sample)
-                executive_turn = not executive_turn
+                    if mode != 'consumers' and time.monotonic() >= next_preparation:
+                        next_preparation = time.monotonic()+60
+                        automation.prepare(engine)
+                    # Combined is embedded compatibility only. Production has
+                    # independent producer and consumer process opportunities.
+                    consumers=(executive_exports.advance,scheduled.advance,scheduled.publish,reports.advance,reports.publish)
+                    if mode == 'consumers' or mode == 'combined' and executive_turn:
+                        consumer=consumers[consumer_turn % len(consumers)]
+                        consumer_turn+=1
+                        consumed=consumer(engine)
+                    if consumed:
+                        result = {'processed':1}
+                    elif mode != 'consumers':
+                        sample = admission.sample
+                        size = adaptive.choose(sample)
+                        started = time.monotonic()
+                        result = console_read_models.consume_if_enabled(
+                            engine, batch_size=size, budget_seconds=budget.budget_seconds)
+                        adaptive.observe(result, time.monotonic()-started, sample)
+                    executive_turn = not executive_turn
                 delay = _poll_delay(result,budget)
-                telemetry.record(result,time.monotonic()-unit_started,consumer=consumed)
+                if mode == 'producer':
+                    delay = cadence.delay(result)
             except Exception as error:
+                healthy = False
                 adaptive.reduce()
-                telemetry.record({'state':'ERROR'},time.monotonic()-unit_started)
+                cadence.empty_credit = 0
+                result = {'state':'ERROR','processed':0}
                 # SQL/URL/credentials must not appear in controller logs.
-                print(f"console consolidator transaction failed: {console_read_models.safe_error_code(error)}", flush=True)
+                label = 'console export consumer' if mode == 'consumers' else 'console consolidator'
+                print(f"{label} transaction failed: {console_read_models.safe_error_code(error)}", flush=True)
                 delay = min(60.0, max(5.0, delay * 2))
+            finally:
+                if token is not None:
+                    # Failure here is deliberately fatal: never issue READY or
+                    # accept another unit with an unacknowledged operation.
+                    finishing_started = time.monotonic()
+                    maintenance.finish(engine, token, 'raikou-kei', worker=True)
+                    participant_finish = time.monotonic()-finishing_started
+                if boundary:
+                    boundary('READY' if healthy else 'RETRYING')
+            if mode == 'producer':
+                result.update(participant_admission_seconds=participant_admission,
+                    participant_finish_seconds=participant_finish)
+            telemetry.record(result,time.monotonic()-unit_started,consumer=consumed)
             waiting=time.monotonic()
             stop.wait(delay)
             telemetry.waited(time.monotonic()-waiting)
             telemetry.emit()
         telemetry.emit(force=True)
 
-    thread = Thread(target=loop, name="console-consolidator", daemon=False)
+    if blocking:
+        loop()
+        return
+    thread = Thread(target=loop, name="console-"+mode, daemon=False)
     thread.start()
 
     def close():
@@ -214,3 +251,29 @@ def _poll_delay(result,budget):
     # otherwise idle controller into continuous .25-second polling/writes.
     active=result.get('processed') or result.get('inventory_processed')
     return .25 if active and not result.get('scan_only') else budget.idle_seconds
+
+
+class ProducerCadence:
+    """Work-conserving phase handoff, without hot polling an idle/locked source.
+
+    A productive unit buys at most two immediate metadata-only follow-ups. This
+    lets the shared/publication phase hand over to the next source quantum,
+    instead of charging five seconds to every phase. No progress means the
+    credits run out; maintenance and pressure remain gates on every attempt.
+    """
+    def __init__(self, budget):
+        self.budget, self.empty_credit = budget, 0
+
+    def delay(self, result):
+        if result.get('state') in {'BUSY', 'PAUSED', 'RESOURCE_PAUSED', 'SUSPENDED', 'OFF', 'ERROR'}:
+            self.empty_credit = 0
+            return self.budget.idle_seconds
+        if _poll_delay(result, self.budget) == .25:
+            self.empty_credit = 2
+            return .05
+        if (self.empty_credit and result.get('state') == 'BUILDING'
+                and result.get('preparation_lane') in {'SHARED', 'PUBLICATION', 'SOURCE_INPUT'}):
+            self.empty_credit -= 1
+            return .05
+        self.empty_credit = 0
+        return self.budget.idle_seconds

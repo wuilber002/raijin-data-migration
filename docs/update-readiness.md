@@ -46,7 +46,7 @@ acompanhar uma solicitação conhecida sem a sessão revogada no reinício e exi
 2. Resultado SUCCEEDED e revisão da API igual ao SHA completo esperado.
 3. PostgreSQL acessível, schema igual ao exigido pelo código instalado e a mesma
    manutenção ainda ativa.
-4. Os cinco executores em READY, com revisão exata e heartbeat de até 30 segundos.
+4. Os seis executores (incluindo Raikō::Kei) em READY, com revisão exata e heartbeat de até 30 segundos.
    Seus reconhecimentos HELD também devem corresponder ao protocolo, à geração
    de manutenção e à revisão instalada; arquivos READY sozinhos não bastam.
 5. Resultado do host ainda igual após os probes.

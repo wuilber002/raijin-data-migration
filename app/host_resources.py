@@ -15,10 +15,12 @@ GIB = 1024**3
 # Sum includes the optional exporter and maintenance-only image construction.
 # Keep at least10% entirely outside these service ceilings; no shared unlimited
 # API/discovery pool may consume the database/OS/SSH reserve.
-MEMORY_PERCENT = dict(postgres=28, transfer=20, web=8, controller=8,
-                      restore=4, discovery=4, audit=4, export=4, build=10)
-CPU_PERCENT = dict(postgres=20, transfer=25, web=7.5, controller=7.5,
-                   restore=5, discovery=5, audit=5, export=5, build=10)
+# Extraction redistributes controller/build ceilings; it does not consume the
+# OS reserve or reduce PostgreSQL/transfer budgets.
+MEMORY_PERCENT = dict(postgres=28, transfer=20, web=8, controller=6, statistics=4,
+                      restore=4, discovery=4, audit=4, export=4, build=8)
+CPU_PERCENT = dict(postgres=20, transfer=25, web=7.5, controller=5, statistics=7.5,
+                   restore=5, discovery=5, audit=5, export=5, build=5)
 
 
 class Unavailable(RuntimeError):

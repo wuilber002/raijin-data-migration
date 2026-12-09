@@ -1,0 +1,76 @@
+# Raikō::Kei — estatísticas persistidas
+
+Nome na interface: **Raikō::Kei**. Identificador: `raikou-kei`.
+Container: `raijin-raikou-kei`. Entrada: `python3 -m app.statistics_worker`.
+
+## Responsabilidade e isolamento
+
+Kei é o único produtor de estatísticas do runtime. Shin continua responsável
+pelo planejamento e hospeda somente os consumidores de CSV/agendamento/PAR;
+seu processo não chama a consolidação nem a ativação de resumos. Uma entrega
+lenta ou uma PAR inválida não ocupa um turno do Kei.
+
+O produtor usa um pool próprio de duas conexões PostgreSQL, sem overflow, e
+não recebe o arquivo de configuração OCI. O lock transacional advisory do
+consolidador continua obrigatório. Não há um segundo banco, fila externa ou
+segundo algoritmo de contagem. O modo Python `combined` existe apenas para
+compatibilidade de chamadas embutidas/testes, não para o launcher de produção.
+As conexões se identificam como `raikou-kei` no PostgreSQL. Conexão e consultas
+têm prazo padrão de cinco segundos; espera de lock, um segundo. As unidades
+de consolidação preservam seus limites locais mais restritivos.
+
+## Continuidade e segurança
+
+- Reutiliza geração, recibos, contribuições, rodízio e checkpoints existentes.
+  Instalar/reiniciar o Kei não dispara rebuild nem zera progresso.
+- A construção inicial continua limitada por lote, memória e prazo; após a
+  publicação, mantém o caminho diferencial já existente.
+- O ledger e os fences de discovery continuam transacionais; a extração não
+  elimina locks de source para aparentar ganho de desempenho.
+- Cada unidade tem admissão de manutenção como `raikou-kei`. Durante a trava,
+  publica `HELD`, sem preparar ou consumir. A unidade admitida termina antes
+  de confirmar repouso; falha na confirmação encerra o processo, sem READY.
+- SIGTERM/SIGINT pedem parada entre unidades. O supervisor pode reiniciar o
+  container usando os checkpoints duráveis. Operação sem confirmação não é
+  apagada automaticamente por idade ou por heartbeat.
+- A primeira instalação exige atualização completa; alterações no produtor
+  também não são elegíveis para o rollout exclusivo do controller.
+- Readiness exige heartbeat recente do Kei, na revisão esperada, e os mesmos
+  comprovantes de banco/manutenção dos demais participantes.
+- Parada, restore, bootstrap, diagnóstico e retenção de imagens incluem o
+  container. A preparação da retenção admite a ausência do Kei na versão
+  anterior; a validação da nova versão exige sua presença.
+
+## Cadência e recursos
+
+Preserva os parâmetros `RAIJIN_CONSOLE_READ_BATCH_SIZE` (200),
+`RAIJIN_CONSOLE_READ_MAX_BATCH_SIZE` (1000),
+`RAIJIN_CONSOLE_READ_BUDGET_SECONDS` (2) e
+`RAIJIN_CONSOLE_READ_IDLE_SECONDS` (5), agora encaminhados ao Kei.
+O aumento adaptativo existente mantém os mesmos limites e critérios de pressão.
+
+Uma unidade produtiva aguarda 50 ms para o próximo turno. Pode doar até duas
+passagens rápidas para fases intermediárias sem progresso, evitando cobrar
+cinco segundos em cada troca entre leitura/publicação/catálogos. Esgotado esse
+crédito, volta à espera ociosa. Não há giro rápido ilimitado numa source travada.
+Admissão e pressão de recursos são verificadas a cada unidade.
+
+O perfil padrão reserva 4% da memória e 7,5% da CPU para estatísticas. Redistribui
+os tetos de controller (6% memória/5% CPU) e build (8%/5%), preservando a soma
+máxima de 90%, os tetos de PostgreSQL/transferência e a reserva de 10% do host.
+Compose tem limite independente de 1 GiB/1 CPU para desenvolvimento.
+
+## Evidência e aceite operacional
+
+Os bundles incluem os logs e limites/reinícios/OOM do container. As janelas
+`console preparation telemetry` identificam `worker_mode=producer` no Kei e
+`consumers` no Shin. Conservam contagens e segundos de trabalho, admissão,
+publicação e espera; as métricas duráveis por source continuam incluindo
+vazão efetiva, espera, último avanço e reinícios reais da preparação.
+
+Após instalar, comparar janelas de pelo menos dez minutos fora da manutenção:
+objetos confirmados por segundo de relógio, tempo ocioso, skips de lock,
+progresso por source e saúde/vazão das transferências. Não usar só a vazão
+em trabalho nem o número do checkpoint como prova de aceleração. A extração
+e a cadência não prometem eliminar contenção no domínio ou o custo por objeto;
+esses gargalos precisam de medição posterior antes de novos caminhos SQL.

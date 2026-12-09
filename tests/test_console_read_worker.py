@@ -89,13 +89,16 @@ def test_invalid_budget_does_not_start_a_thread(monkeypatch):
         worker.start(object())
 
 
-def test_deployment_forwards_budget_only_to_the_controller():
+def test_deployment_forwards_statistics_budget_only_to_kei():
     launcher = Path("scripts/start-runtime.sh").read_text()
     compose = Path("docker-compose.yml").read_text()
     controller = launcher[launcher.index('if [[ "$worker_role" == raikou-shin ]]; then'):
-                          launcher.index('elif [[ "$worker_role" == raikou-sei ]]; then')]
+                          launcher.index('elif [[ "$worker_role" == raikou-kei ]]; then')]
+    kei = launcher[launcher.index('elif [[ "$worker_role" == raikou-kei ]]; then'):
+                   launcher.index('elif [[ "$worker_role" == raikou-sei ]]; then')]
     for suffix, default in (("BATCH_SIZE", "200"), ("MAX_BATCH_SIZE", "1000"), ("BUDGET_SECONDS", "2"), ("IDLE_SECONDS", "5")):
-        assert f'-e "RAIJIN_CONSOLE_READ_{suffix}=${{RAIJIN_CONSOLE_READ_{suffix}-{default}}}"' in controller
+        assert f'-e "RAIJIN_CONSOLE_READ_{suffix}=${{RAIJIN_CONSOLE_READ_{suffix}-{default}}}"' in kei
+        assert f'RAIJIN_CONSOLE_READ_{suffix}' not in controller
         assert f'RAIJIN_CONSOLE_READ_{suffix}: ${{RAIJIN_CONSOLE_READ_{suffix}-{default}}}' in compose
 
 

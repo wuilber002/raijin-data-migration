@@ -18,7 +18,7 @@ from sqlalchemy import BigInteger, Boolean, Column, DateTime, Integer, MetaData,
 
 
 PROTOCOL_VERSION = 1
-COMPONENTS = ("raikou-shin", "raikou-sei", "raikou-ko", "raikou-kai", "raiju")
+COMPONENTS = ("raikou-shin", "raikou-sei", "raikou-ko", "raikou-kai", "raiju", "raikou-kei")
 metadata = MetaData()
 control = Table("maintenance_control", metadata,
     Column("id", Integer, primary_key=True),

@@ -3,12 +3,12 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 
-COMPONENTS = ('raikou-shin', 'raikou-sei', 'raikou-ko', 'raikou-kai', 'raiju')
+COMPONENTS = ('raikou-shin', 'raikou-sei', 'raikou-ko', 'raikou-kai', 'raiju', 'raikou-kei')
 NATIVE_EXPORT_COMPONENT = 'console-detailed-export'
 
 
 def heartbeat_components(native_required='0'):
-    """Host opt-in adds a liveness gate, NOT a sixth maintenance executor."""
+    """Host opt-in adds a liveness gate, not another maintenance executor."""
     if native_required not in ('0','1'):
         raise ValueError('Invalid optional exporter requirement')
     return COMPONENTS + ((NATIVE_EXPORT_COMPONENT,) if native_required=='1' else ())

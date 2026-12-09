@@ -43,6 +43,7 @@ cleanup_failed_bootstrap() {
       raijin-raikou-sei
       raijin-raikou-ko
       raijin-raikou-kai
+      raijin-raikou-kei
       raijin-transfer-worker
       raijin-app
       raijin-postgres
@@ -120,7 +121,7 @@ source "$install_root/scripts/web-auth.sh"
 source "$install_root/scripts/console-auth-lifecycle.sh"
 raijin_load_web_auth
 runtime_complete=true
-runtime_images=(raijin-app raijin-raikou-shin raijin-raikou-sei raijin-raikou-ko raijin-raikou-kai raijin-transfer-worker)
+runtime_images=(raijin-app raijin-raikou-shin raijin-raikou-sei raijin-raikou-ko raijin-raikou-kai raijin-transfer-worker raijin-raikou-kei)
 native_export_expected=0
 if [[ -e /etc/raijin-data-migration/console-export-native.enabled || -L /etc/raijin-data-migration/console-export-native.enabled ]]; then
   native_export_expected=1
@@ -212,7 +213,7 @@ if [[ "$postgres_secret_source" == local ]]; then
   install -o root -g root -m 0600 /dev/null "$temporary_local_secrets_marker"
 fi
 podman network exists raijin-data-migration 2>/dev/null || podman network create raijin-data-migration
-podman rm -f raijin-console-detailed-export raijin-app raijin-postgres raijin-governance-worker raijin-raikou-shin raijin-raikou-sei raijin-raikou-ko raijin-raikou-kai raijin-transfer-worker 2>/dev/null || true
+podman rm -f raijin-console-detailed-export raijin-app raijin-postgres raijin-governance-worker raijin-raikou-shin raijin-raikou-sei raijin-raikou-ko raijin-raikou-kai raijin-transfer-worker raijin-raikou-kei 2>/dev/null || true
 
 podman run -d --name raijin-postgres --replace --restart unless-stopped \
   "${postgres_resource_arguments[@]}" \

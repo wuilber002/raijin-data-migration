@@ -6313,7 +6313,7 @@ def request_console_update(action: str, *, revision: str | None = None, maintena
     return {"accepted": True, **console_update_control_state(), "request_id": request_id}
 
 
-APPLICATION_LOG_COMPONENTS = {"all", "app", "controller", "restore", "discovery", "audit", "transfer", "runtime"}
+APPLICATION_LOG_COMPONENTS = {"all", "app", "controller", "restore", "discovery", "audit", "transfer", "statistics", "runtime"}
 APPLICATION_LOG_LEVELS = {"all", "debug", "info", "warning", "error", "critical"}
 
 
@@ -7610,6 +7610,7 @@ def platform_status() -> dict:
             "raikou_sei_worker",
             "raikou_ko_worker",
             "raikou_kai_worker",
+            "raikou_kei_worker",
             "transfer_worker",
             "postgres_backup_timer",
             "platform_status_timer",

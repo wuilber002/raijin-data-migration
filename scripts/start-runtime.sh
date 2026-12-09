@@ -203,7 +203,7 @@ fi
     # health-checked web/API container. The durable worker containers retain
     # their existing image and continue their in-flight work.
     [[ "$runtime_component" == web ]] && exit 0
-    worker_roles=(raikou-shin raikou-sei raikou-ko raikou-kai raiju)
+    worker_roles=(raikou-shin raikou-sei raikou-ko raikou-kai raiju raikou-kei)
     case "$runtime_component" in
       controller) worker_roles=(raikou-shin) ;;
       restore) worker_roles=(raikou-sei) ;;
@@ -219,8 +219,10 @@ fi
       worker_runtime=(-e "RAIJIN_COMPONENT_HEARTBEAT_FILE=/run/platform-status/${worker_role}.json" -v "$runtime_root:/run/platform-status:rw,z")
       if [[ "$worker_role" == raikou-shin ]]; then
         worker_command=(python3 -m app.controller_worker)
+        worker_runtime+=("${console_export_controller[@]}")
+      elif [[ "$worker_role" == raikou-kei ]]; then
+        worker_command=(python3 -m app.statistics_worker)
         worker_runtime+=(
-          "${console_export_controller[@]}"
           -e "RAIJIN_CONSOLE_READ_BATCH_SIZE=${RAIJIN_CONSOLE_READ_BATCH_SIZE-200}"
           -e "RAIJIN_CONSOLE_READ_MAX_BATCH_SIZE=${RAIJIN_CONSOLE_READ_MAX_BATCH_SIZE-1000}"
           -e "RAIJIN_CONSOLE_READ_BUDGET_SECONDS=${RAIJIN_CONSOLE_READ_BUDGET_SECONDS-2}"
@@ -237,11 +239,18 @@ fi
       fi
       case "$worker_role" in
         raikou-shin) resource_role=controller ;;
+        raikou-kei) resource_role=statistics ;;
         raikou-sei) resource_role=restore ;;
         raikou-ko) resource_role=discovery ;;
         raikou-kai) resource_role=audit ;;
         raiju) resource_role=transfer ;;
       esac
+      if [[ "$worker_role" != raikou-kei ]]; then
+        worker_runtime+=(
+          -e OCI_RUNTIME_CONFIG_FILE=/run/oci-runtime/oci-runtime.json
+          -v "$oci_runtime_config:/run/oci-runtime/oci-runtime.json:ro,z"
+        )
+      fi
       raijin_resource_limits "$resource_role"
       podman run -d --name "$container" --replace --restart unless-stopped \
         "${raijin_resource_arguments[@]}" \
@@ -251,9 +260,7 @@ fi
  \
         -e DATABASE_URL=postgresql+psycopg://migration@postgres:5432/migration \
         -e POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password \
-        -e OCI_RUNTIME_CONFIG_FILE=/run/oci-runtime/oci-runtime.json \
         -v "$secret_root/postgres_password:/run/secrets/postgres_password:ro,z" \
-        -v "$oci_runtime_config:/run/oci-runtime/oci-runtime.json:ro,z" \
         "${worker_runtime[@]}" \
         "$image" "${worker_command[@]}"
       raijin_verify_resource_limits "$container" "$resource_role"

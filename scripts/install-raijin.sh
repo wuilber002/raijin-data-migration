@@ -231,7 +231,7 @@ units=(
 containers=(
   raijin-console-detailed-export
   raijin-app raijin-postgres raijin-raikou-shin raijin-raikou-sei
-  raijin-raikou-ko raijin-raikou-kai raijin-transfer-worker
+  raijin-raikou-ko raijin-raikou-kai raijin-transfer-worker raijin-raikou-kei
 )
 
 if [[ -e "$install_root" || -e "$config_root" || -e "$data_root" ]]; then

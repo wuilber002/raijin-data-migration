@@ -168,9 +168,9 @@ def test_ready_files_cannot_replace_current_generation_held_acknowledgements(rea
 
 
 @pytest.mark.parametrize('proof',['missing','stale','revision','RETRYING','valid'])
-def test_native_export_is_required_only_when_explicitly_deployed_without_sixth_participant(ready,monkeypatch,proof):
+def test_native_export_is_required_only_when_explicitly_deployed_without_extra_participant(ready,monkeypatch,proof):
     engine,root,_=ready
-    # OFF is the same five-component installation, even without exporter files.
+    # OFF is the same mandatory runtime, even without optional exporter files.
     assert probe().json()['ready'] is True
     monkeypatch.setenv('RAIJIN_CONSOLE_EXPORT_NATIVE_REQUIRED','1')
     role='console-detailed-export'
@@ -183,7 +183,8 @@ def test_native_export_is_required_only_when_explicitly_deployed_without_sixth_p
     assert response['ready']==(proof=='valid')
     assert (role in response['blockers'])==(proof!='valid')
     with engine.connect() as connection:
-        assert connection.scalar(text('SELECT count(*) FROM maintenance_participants'))==5
+        assert connection.scalar(text('SELECT count(*) FROM maintenance_participants'))==len(maintenance.COMPONENTS)
+        assert connection.scalar(text("SELECT count(*) FROM maintenance_participants WHERE component='raikou-kei'"))==1
     assert maintenance.status(engine)['active']
 
 

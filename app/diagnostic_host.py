@@ -13,7 +13,7 @@ import re
 
 CONTAINERS = ('raijin-postgres', 'raijin-app', 'raijin-raikou-shin',
               'raijin-raikou-sei', 'raijin-raikou-ko', 'raijin-raikou-kai',
-              'raijin-transfer-worker')
+              'raijin-transfer-worker', 'raijin-raikou-kei')
 FIELDS = {'name': '.Name', 'state': '.State.Status', 'started_at': '.State.StartedAt',
           'finished_at': '.State.FinishedAt', 'oom_killed': '.State.OOMKilled',
           'exit_code': '.State.ExitCode', 'pid': '.State.Pid',

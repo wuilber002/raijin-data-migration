@@ -1501,7 +1501,7 @@ def safe_error_code(error):
 
 
 def consume(engine, *, batch_size=200, budget_seconds=2.0):
-    """One admitted, bounded unit in the existing controller process."""
+    """One admitted, bounded statistics unit; production is owned by Kei."""
     from app import maintenance
     admission_started = time.monotonic()
     token = maintenance.admit(engine, "console-consolidator")

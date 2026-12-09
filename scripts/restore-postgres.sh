@@ -53,7 +53,7 @@ if [[ "$(podman inspect --format '{{.State.Running}}' raijin-postgres 2>/dev/nul
   exit 1
 fi
 
-writers=(raijin-console-detailed-export raijin-app raijin-governance-worker raijin-raikou-shin raijin-raikou-sei raijin-raikou-ko raijin-raikou-kai raijin-transfer-worker)
+writers=(raijin-console-detailed-export raijin-app raijin-governance-worker raijin-raikou-shin raijin-raikou-sei raijin-raikou-ko raijin-raikou-kai raijin-transfer-worker raijin-raikou-kei)
 
 # Quiesce only processes that can write to the selected database. Stopping the
 # platform unit would invoke ExecStop, remove PostgreSQL itself and make the

@@ -2,7 +2,8 @@
 
 The existing scope cursor catalog stores coverage, NOT totals. Indexed source
 pages go through Root's normal payload/apply/compensation and inventory member
-publication. No second worker, aggregate, reader promotion or HTTP writes.
+publication. Kei owns this single producer; no competing aggregate, reader
+promotion or HTTP preparation writes are introduced.
 """
 import json
 import math
