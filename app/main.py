@@ -9915,7 +9915,12 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
             request_at = board_timestamp(latest_restore_attempt.created_at)
             first_available_at = available_at = None
             transfer_started_at = transfer_completed_at = None
-        if (is_restore_retry or wave.status == "RESTORE_SCHEDULED") and wave_progress and transferred_objects > 0:
+        # Multiple historical submission attempts do not imply a current retry.
+        # Once the wave finishes, retain its evidence-based completion label;
+        # the UI deliberately hides preserved-delivery labels on restore bars.
+        if (wave.status not in {"COMPLETED", "TRANSFERRED", "VERIFIED"}
+                and (is_restore_retry or wave.status == "RESTORE_SCHEDULED")
+                and wave_progress and transferred_objects > 0):
             wave_progress = {**wave_progress, "phase": "Entrega preservada",
                              "label": f"{wave_progress['percent']}% Entrega preservada"}
         effective_now = board_timestamp(now)
