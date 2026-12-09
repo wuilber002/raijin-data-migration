@@ -1483,6 +1483,36 @@ No PostgreSQL, a publicação copia um lote indexado com `INSERT ... SELECT`
 e agrega apenas esse lote no banco, compensando membros já adiantados por
 alterações diferenciais. Não faz `COUNT`/agregação do inventário completo.
 
+Na preparação inicial local, uma das quatro oportunidades do cursor durável
+passa a ser dedicada à publicação. As demais continuam alternando duas entradas
+locais e um turno compartilhado; sem publicação elegível, a oportunidade é
+doada ao trabalho compartilhado. Essa faixa copia somente membros derivados já
+aplicados, com rodízio por source após **cada página**: até16 páginas,16.000
+linhas físicas e8 sources por turno, cada página limitada ao quantum atual
+(máximo1000). O teto de entidades de entrada não aumenta; a cópia derivada tem
+esse orçamento físico separado e explícito. Não há outro escritor, varredura
+do inventário original ou retenção de todas as páginas em memória.
+
+A janela de0,75s decide se outra página pode começar, reservando metade do
+tempo Root restante para snapshots/acknowledgement. Não é um SLA de duração da
+transação. SQL respeita o tempo restante do orçamento Root e seu teto de3s;
+exceder o prazo antes do acknowledgement desfaz integralmente páginas,
+checkpoints e snapshots. Commit e finalização da manutenção são medidos à parte.
+Cobertura, token de discovery, inbox pendente e proteção contra source ocupada
+continuam obrigatórios. O caminho não se aplica a rebuild administrativo pago
+nem muda o comportamento após o baseline global completo.
+
+A telemetria distingue `PUBLICATION`, `publication_pages` e
+`publication_copied_objects`. A cópia rápida não infla o quantum de entrada;
+latência dos snapshots também não desfaz o crescimento obtido pelas entradas.
+Admissão por recursos continua em todas as iterações; falhas reduzem o quantum.
+O bundle de09/12 às12:00UTC ainda executava741b94d: todos os sete checkpoints
+pendentes tinham avanço recente, mas cinco publicações acumulavam mais de99,6%
+de espera entre turnos. Nas269 janelas deduplicadas, admissão/finalização da
+manutenção consumiam41,3% do tempo. Esta mudança deve ser combinada com a cerca
+compartilhada da manutenção; não se aumentam concorrência ou limites de RAM.
+O ganho sustentado precisa ser confirmado após a instalação com novo bundle.
+
 `executive-preparation.json` e o DTO `preparation.performance` expõem, por
 source e fase (`ENUMERATION`, `PUBLICATION`, `CHANGES`), objetos aplicados,
 turnos, tempo de trabalho, espera acumulada entre turnos, limite do último

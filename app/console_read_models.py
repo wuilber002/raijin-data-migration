@@ -1596,6 +1596,10 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         local_bootstrap = executive_readiness.enabled(connection, current)
         early_inventory = dict(processed=0,touched=set())
         local_turn = executive_readiness.preparation_turn(connection,current) if local_bootstrap else None
+        if local_bootstrap and not _scheduled and local_turn%4==0:
+            from app import console_executive_publication
+            publication=console_executive_publication.advance(connection,current,batch_size)
+            if publication is not None:return publication
         # Alternate a complete source-local input quantum with an ordinary
         # shared turn. Do not make every small inventory page pay all pending
         # catalogs, global enumeration and auxiliary scheduling. Both use the

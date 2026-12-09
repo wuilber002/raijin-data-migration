@@ -176,6 +176,28 @@ def test_preparation_feedback_excludes_admission_wait_and_unrelated_shared_catal
     assert adaptive.size==100  # Independent resource admission still wins.
 
 
+def test_bulk_publication_neither_inflates_nor_reduces_the_input_packet_budget():
+    adaptive=worker.AdaptiveBatch(worker.Budget())
+    adaptive.size=600
+    for elapsed in (.01,5.,.1):
+        adaptive.observe(dict(preparation_lane='PUBLICATION',inventory_processed=16000),elapsed,resource_sample())
+        assert adaptive.size==600
+    adaptive.choose(resource_sample(load_ratio=.7))
+    assert adaptive.size==300
+
+
+def test_telemetry_identifies_bulk_copy_without_confusing_it_with_domain_input(capsys):
+    telemetry=worker.Telemetry()
+    telemetry.record(dict(preparation_lane='PUBLICATION',processed=0,inventory_processed=8000,
+        publication_pages=16,publication_copied_objects=8000,publication_seconds=.6),.8)
+    telemetry.emit(force=True)
+    import json
+    value=json.loads(capsys.readouterr().out.split('console preparation telemetry: ',1)[1])
+    assert value['counters']==dict(PUBLICATION=1,processed=0,inventory_processed=8000,
+        publication_pages=16,publication_copied_objects=8000)
+    assert value['seconds']['publication_seconds']==.6
+
+
 def test_telemetry_is_bounded_allowlisted_and_separates_wait_from_processing(monkeypatch,capsys):
     import json
     clock=[10.]

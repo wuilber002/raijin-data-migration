@@ -72,8 +72,8 @@ class AdaptiveBatch:
         if result.get('state') in {'BUSY','PAUSED'}:
             self.reduce()
             return
-        if result.get('preparation_lane') == 'SHARED':
-            # Catalog/other-family latency must not undo growth earned by
+        if result.get('preparation_lane') in {'SHARED','PUBLICATION'}:
+            # Catalog/bulk-copy latency must not undo growth earned by
             # productive source turns. Resource pressure is still checked on
             # EVERY loop by Admission/choose; rollback still reduces the size.
             return
@@ -108,7 +108,7 @@ class Telemetry:
 
     def record(self, result, elapsed, *, consumer=False):
         lane = 'CONSUMER' if consumer else result.get('preparation_lane')
-        if lane not in {'CONSUMER','SOURCE_INPUT','SHARED'}:
+        if lane not in {'CONSUMER','SOURCE_INPUT','SHARED','PUBLICATION'}:
             lane = result.get('state') if result.get('state') in {'PAUSED','BUSY','RESOURCE_PAUSED','ERROR'} else 'GENERAL'
         self.counters[lane] = self.counters.get(lane,0)+1
         for key,value in [('unit_seconds',elapsed)]+[(key,result.get(key,0)) for key in (
@@ -116,7 +116,9 @@ class Telemetry:
                 'input_seconds','publication_seconds')]:
             if type(value) in (int,float) and math.isfinite(value) and value>=0:
                 self.seconds[key] = self.seconds.get(key,0.)+value
-        for key in ('processed','inventory_processed'):
+        for key in ('processed','inventory_processed','publication_pages','publication_copied_objects'):
+            if key.startswith('publication_') and key not in result:
+                continue  # Do not add meaningless zero fields to other lanes.
             value=result.get(key,0)
             if type(value) is int and value>=0:
                 self.counters[key]=self.counters.get(key,0)+value

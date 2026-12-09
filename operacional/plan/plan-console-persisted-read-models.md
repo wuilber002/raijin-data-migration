@@ -31,6 +31,19 @@ Sem novo schema, replay, ativação de leitores, VM/cloud ou aceite F4/F5.
 concorrência/Root/PostgreSQL/HTTP/exportação e Chromium. Evidências no runbook
 de manutenção; não é suíte global nem ganho sustentado já medido na VM.
 
+**Publicação executiva aprovada em09/12, em validação:** o bundle120041 ainda
+executava741b94d, sem a cerca compartilhada. Sete sources avançavam, sem reinício
+de preparação; cinco esperavam mais de99,6% do tempo na fase de publicação.
+Adicionada faixa paga de cópia derivada no mesmo Root/lock/transação: até16
+páginas/16.000 linhas/8 sources, rodízio após cada página, janela cooperativa
+de0,75s dentro do prazo Root e rollback integral. Entrada de domínio mantém seu
+teto; snapshots, cobertura, token e deltas permanecem os existentes. Métricas
+separam páginas/objetos copiados de entradas e de espera da manutenção. Sem
+novo schema, outro produtor, reset de checkpoint, VM/cloud ou liberação global
+de leitores. A autorização atual permite publicar estas correções isoladas na
+main; não inclui a fundação privada posterior ao schema123 nem encerra F4/F5.
+Contrato e limites na documentação dos modelos persistidos.
+
 **Rodízio executivo R09 aprovado em08/12:** turnos iguais por source na carga
 inicial, alternância persistida para deltas e publicação rotativa, preservando
 checkpoints e orçamento. Último turno separado do avanço na tela/bundle. Sem
