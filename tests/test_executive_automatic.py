@@ -175,7 +175,16 @@ def test_real_automatic_checkpoint_resume_incremental_update_and_new_project(ses
                 c.execute(exports.jobs.update().where(exports.jobs.c.id == row['id']).values(available_at=exports.now()))
             exports.advance(engine)
             if state(engine, row)['state'] == 'READY':
-                return
+                # CSV v2 can be ready with explicitly PREPARING source rows.
+                # This checkpoint test also asserts complete inventory totals;
+                # wait for that separate producer contract, not just the file.
+                with engine.connect() as c:
+                    try:
+                        complete=producer.published_payload(c,'executive',row['project_id'])
+                    except producer.ProjectionUnavailable:
+                        continue
+                    if complete['inventory_available']:
+                        return
         pytest.fail(str(state(engine, row)))
 
     finish(request)
