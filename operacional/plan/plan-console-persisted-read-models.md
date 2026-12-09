@@ -31,7 +31,7 @@ Sem novo schema, replay, ativação de leitores, VM/cloud ou aceite F4/F5.
 concorrência/Root/PostgreSQL/HTTP/exportação e Chromium. Evidências no runbook
 de manutenção; não é suíte global nem ganho sustentado já medido na VM.
 
-**Publicação executiva aprovada em09/12, em validação:** o bundle120041 ainda
+**Publicação executiva aprovada em09/12, validada em recorte local:** o bundle120041 ainda
 executava741b94d, sem a cerca compartilhada. Sete sources avançavam, sem reinício
 de preparação; cinco esperavam mais de99,6% do tempo na fase de publicação.
 Adicionada faixa paga de cópia derivada no mesmo Root/lock/transação: até16
@@ -42,7 +42,11 @@ separam páginas/objetos copiados de entradas e de espera da manutenção. Sem
 novo schema, outro produtor, reset de checkpoint, VM/cloud ou liberação global
 de leitores. A autorização atual permite publicar estas correções isoladas na
 main; não inclui a fundação privada posterior ao schema123 nem encerra F4/F5.
-Contrato e limites na documentação dos modelos persistidos.
+Na main candidata/schema123,281 casos distintos aprovados,1 skip esperado no
+SQLite (contrato de trava aprovado em PostgreSQL), sem falhas nos cinco recortes
+finais. A correção privada a02a871 foi reaplicada isoladamente como4ec4da6;
+publicação paga em778aa68/e4281f1. Sem aceite de escala/VM/F4/F5. Contrato,
+limites, medições e evidências na documentação dos modelos persistidos.
 
 **Rodízio executivo R09 aprovado em08/12:** turnos iguais por source na carga
 inicial, alternância persistida para deltas e publicação rotativa, preservando

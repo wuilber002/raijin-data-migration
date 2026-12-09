@@ -1513,6 +1513,29 @@ manutenção consumiam41,3% do tempo. Esta mudança deve ser combinada com a cer
 compartilhada da manutenção; não se aumentam concorrência ou limites de RAM.
 O ganho sustentado precisa ser confirmado após a instalação com novo bundle.
 
+Na base main/schema123, a comparação transacional no mesmo ponto, quantum100,
+orçamento Root10s e a mesma janela de cópia0,75s mediu: PostgreSQL,50→302 membros,
+180→187 instruções e1,301→1,202s; SQLite,50→502 membros,202→241 instruções e
+0,418→0,898s. São aproximadamente6,5×/4,7× mais membros por segundo nesse caso
+pequeno, não medição de escala/VM; a comparação exclui admissão/finalização da
+manutenção. Em teste separado, o Root real com o orçamento **padrão de2s**
+retomou uma geração com25 membros, publicou os975 restantes e preservou sua
+identidade, nos dois bancos. Evidências locais em
+`.worktrees/test-env/executive-publication-20261209/main-focused.xml` e
+`main-default-budget.xml`; a regressão de manutenção e vizinhança é registrada
+separadamente. Não são aceite F4/F5 ou suíte integral.
+
+Entrega isolada na main/schema123: correção de contenção privada `a02a871`
+reaplicada como `4ec4da6`, e publicação paga em `778aa68`/`e4281f1`, sem os
+schemas privados124–129. Validação final:281 casos distintos aprovados e1 skip
+esperado (`test_two_operators_do_not_unlock_twice[sqlite]`, contrato exclusivo
+de PostgreSQL, aprovado no banco correspondente), sem falhas. Recortes locais:
+`main-focused.xml`(71), `main-default-budget.xml`(2), `main-regression.xml`(82),
+`main-fences-final.xml`(35) e `main-claims.xml`(91+1 skip), no diretório acima.
+A execução ampla `main-maintenance.xml` foi interrompida e não integra esse
+aceite; o recorte de cercas/snapshots/claim terminou separadamente com exit0.
+Não houve nova execução Chromium, migração, atualização da VM ou chamada cloud.
+
 `executive-preparation.json` e o DTO `preparation.performance` expõem, por
 source e fase (`ENUMERATION`, `PUBLICATION`, `CHANGES`), objetos aplicados,
 turnos, tempo de trabalho, espera acumulada entre turnos, limite do último
