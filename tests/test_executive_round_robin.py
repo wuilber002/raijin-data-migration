@@ -19,7 +19,7 @@ def rotation_db(request,monkeypatch):
         c.execute(text('CREATE TABLE sources (id INTEGER PRIMARY KEY,name TEXT,migration_project_id INTEGER,'
             'status TEXT,discovery_generation BIGINT,discovery_requested_at TEXT,discovery_completed_at TEXT,'
             'discovery_objects_inserted BIGINT)'))
-        c.execute(text('CREATE TABLE objects (id BIGINT PRIMARY KEY,source_id BIGINT,object_key TEXT)'))
+        c.execute(text('CREATE TABLE objects (id BIGINT PRIMARY KEY,source_id BIGINT,object_key TEXT,is_current_revision BOOLEAN DEFAULT TRUE)'))
         c.execute(text('CREATE INDEX rr_source_objects ON objects(source_id,object_key,id)'))
     monkeypatch.setattr(ready,'enabled',lambda *_a:True)
     monkeypatch.setattr(rm.capture_namespace,'input_tenants',lambda _current:['rr'])
@@ -42,7 +42,7 @@ def seed(c,current,identity,*,count=4,hint=0,done=None,status='DISCOVERED',pause
             cursor_id=0,done=done,cursor_key=json.dumps(dict(generation=current['generation'],
                 token=inv.completion(source),key=None))))
     for i in range(count):
-        c.execute(text('INSERT INTO objects VALUES(:id,:s,:key)'),dict(id=identity*1000+i, s=identity,key=f'{i:04}'))
+        c.execute(text('INSERT INTO objects (id,source_id,object_key) VALUES(:id,:s,:key)'),dict(id=identity*1000+i, s=identity,key=f'{i:04}'))
     return source
 
 

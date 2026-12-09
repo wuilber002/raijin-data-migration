@@ -70,6 +70,7 @@ generation proof. No missing member suppresses another member's publication.
     from app import console_read_models as rm
     sources = list(connection.execute(text('SELECT id,name,aws_region,s3_bucket,destination_bucket,status,'
         'discovery_generation,discovery_completed_at,discovery_requested_at,'
+        'discovery_inventory_objects,discovery_objects_inserted,discovery_size_bytes,'
         'substr(discovery_error,1,512) AS safe_error_candidate FROM sources '
         'WHERE migration_project_id=:id ORDER BY id LIMIT 5001'), {'id': project_id}).mappings())
     if len(sources) > MAX_SOURCES:
@@ -84,6 +85,7 @@ generation proof. No missing member suppresses another member's publication.
     ids = [source['id'] for source in sources]
     heads = {row['source_id']: row for row in connection.execute(select(inventory.heads).where(
         inventory.heads.c.tenant_id == current['tenant_id'], inventory.heads.c.source_id.in_(ids))).mappings()} if ids else {}
+    building_counts=rm.executive_readiness.publication_counts(connection,current,heads)
     cursors = {}
     clocks = {}
     turns = {}
@@ -136,7 +138,7 @@ generation proof. No missing member suppresses another member's publication.
                 message=PROVIDER_ERRORS[provider] if provider else REASONS[reason], provider_code=provider)
             if reason in {'SUMMARY_PREPARING', 'CONSOLIDATION_PAUSED'}:
                 row['summary']['preparation'] = rm.executive_readiness.preparation(current,source,head,cursor,
-                    clocks.get(identity),turns.get(identity))
+                    clocks.get(identity),turns.get(identity),building_counts.get(head['building_generation']) if head else None)
         else:
             row['summary'] = dict(state='AVAILABLE', reason_code=None, message=None, provider_code=None)
             available.append(row)

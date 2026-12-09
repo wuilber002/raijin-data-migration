@@ -138,11 +138,12 @@ def test_source_checkpoint_progress_repaints_without_new_root_version_and_is_esc
     }""")
     progress=content(page).locator('[data-source-preparation]')
     assert 'checkpoint ID 900' in progress.inner_text()
-    assert 'não é contagem nem percentual' in progress.inner_text() and 'último avanço registrado' in progress.inner_text()
+    assert 'não é contagem nem percentual' in progress.inner_text() and 'Último avanço registrado' in progress.inner_text()
+    assert 'Percentual processado: ainda indisponível' in progress.inner_text()
     page.evaluate("response.sources[0].summary.preparation={phase:'WAITING_PUBLICATION',message:'<img src=x onerror=alert(1)>',checkpoint_id:999}")
     page.clock.run_for(30_001)
     assert 'checkpoint ID 999' in progress.inner_text() and '<img' in progress.inner_text()
-    assert 'último avanço registrado' not in progress.inner_text() and content(page).locator('img').count()==0
+    assert 'Último avanço registrado: ainda não registrado' in progress.inner_text() and content(page).locator('img').count()==0
 
 
 def test_last_turn_age_refreshes_on_unchanged_point_without_replacing_dom(page):
@@ -161,7 +162,30 @@ def test_last_turn_age_refreshes_on_unchanged_point_without_replacing_dom(page):
     page.clock.run_for(30_001)
     page.wait_for_function('calls.length>=3')
     assert 'há 2min' in turn.inner_text() and turn.get_attribute('data-kept')=='yes'
-    assert '12:00' in content(page).locator('[data-source-preparation]').inner_text() or 'último avanço registrado' in content(page).inner_text()
+    assert '12:00' in content(page).locator('[data-source-preparation]').inner_text() or 'Último avanço registrado' in content(page).inner_text()
+
+
+def test_processing_percentage_and_last_advance_are_separate_from_delivery_and_repaint(page):
+    page.evaluate("""() => {
+      response=point();response.sources[0].source_id=17;
+      response.sources[0].summary={state:'PREPARING',message:'Inventário em consolidação.',preparation:{
+        phase:'ENUMERATING',message:'Lendo inventário em lotes.',checkpoint_id:9000000,
+        processed_percentage:37.5,processed_objects:3,total_objects:8,percentage_lower_bound:false,
+        progress_scope:'ENUMERATION',last_progress_at:'2026-12-08T12:00:00Z'}};
+      openProjectExecutiveSummaryModal();
+    }""")
+    progress=content(page).locator('[data-source-preparation-percent]')
+    assert progress.inner_text()=='Leitura processada: 37,50% (3 de 8 objetos).'
+    stamp=content(page).locator('[data-source-last-progress]')
+    assert 'Último avanço registrado:' in stamp.inner_text() and '08/12/2026' in stamp.inner_text()
+    assert 'checkpoint ID' not in content(page).locator('[data-source-preparation]').inner_text()
+    page.evaluate("Object.assign(response.sources[0].summary.preparation,{processed_percentage:40.1234,processed_objects:4,total_objects:10,percentage_lower_bound:true})")
+    page.clock.run_for(30_001)
+    assert '≥ 40,12%' in progress.inner_text() and 'contagem anterior indisponível' in progress.inner_text()
+    page.evaluate("Object.assign(response.sources[0].summary.preparation,{processed_percentage:50,processed_objects:5,percentage_lower_bound:false,progress_scope:'PUBLICATION',phase:'BUILDING_INVENTORY',last_progress_at:'2026-12-08T12:10:00Z'})")
+    page.clock.run_for(30_001)
+    assert progress.inner_text()=='Publicação processada: 50,00% (5 de 10 objetos).'
+    assert page.evaluate("new Date('2026-12-08T12:10:00Z').toLocaleString(raijinLocale())") in stamp.inner_text()
 
 
 def test_cached_point_is_preserved_and_blockers_removed_after_recovery(page):

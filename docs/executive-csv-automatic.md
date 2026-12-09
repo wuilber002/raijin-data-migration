@@ -481,3 +481,31 @@ cenário de corte e revelaram a necessidade de preservar adaptadores mínimos
 sem vínculo de conta AWS; os recortes corrigidos passaram. Não é suíte integral
 nem benchmark físico de milhões de objetos. Sem migração adicional, deploy na
 VM, ativação de agenda ou chamadas AWS/OCI reais.
+
+### Progresso de preparação por source
+
+O texto da source em preparação exibe **Leitura processada** ou **Publicação
+processada**, com percentual e objetos processados/total conhecido, e **Último
+avanço registrado** em linha própria. Não é o percentual de transferência AWS →
+OCI, nem uma previsão do tempo restante. Cada etapa tem seu próprio percentual;
+concluir a leitura não significa que a publicação já terminou.
+
+A leitura contabiliza somente o prefixo contíguo do lote efetivamente aplicado,
+considerando revisões atuais, na mesma transação do checkpoint. Rollback e
+repetição não aumentam o contador. A publicação utiliza os totais já persistidos
+da geração em construção, validando source e token. O denominador vem do cache
+exato do discovery concluído (ou checkpoint inserido apenas no primeiro discovery).
+Não há `COUNT(*)`, varredura de inventário ou escrita ao abrir/atualizar o report.
+
+Checkpoints que já existiam sem contagem continuam de onde estavam, sem reinício
+nem recálculo para descobrir sua posição anterior. Depois do próximo lote,
+exibem `≥ X%` como **mínimo confirmado; contagem anterior indisponível**. Antes
+disso, ou quando não existe total confiável, o percentual fica explicitamente
+indisponível. Uma etapa ainda em execução não arredonda para 100%; o fim da
+leitura é comprovado pelo EOF. Atualizar a tela/heartbeat não altera a data do
+último avanço; ausência de data é exibida como **ainda não registrado**.
+
+As contagens ficam nos metadados de telemetria já existentes, separados do
+protocolo do cursor, sem migração de banco, reset de fontes, novo worker ou
+mudança no contrato de 14 colunas do CSV. O bundle também inclui esses campos
+nos diagnósticos de preparação das sources.

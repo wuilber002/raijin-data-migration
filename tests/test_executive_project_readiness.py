@@ -84,12 +84,16 @@ def test_partial_source_cannot_be_published_and_resume_preserves_cursor(mixed):
     with main.SessionLocal.begin() as s:
         s.execute(main.ObjectRecord.__table__.insert(), [dict(id=100100+i, source_id=17, object_key=f'extra-{i:05}',
             size_bytes=1, storage_class='STANDARD', state='DISCOVERED') for i in range(35)])
+        s.execute(update(main.Source).where(main.Source.id==17).values(discovery_inventory_objects=37))
     automation.prepare(engine)
     wait_for_initial_turn(engine,17)
     partial = read_without_inventory(engine, client).json()
     assert partial['coverage']['preparing_sources']==1 and partial['total_files'] is None
     progress=partial['sources'][0]['summary']['preparation']
     assert progress['phase']=='ENUMERATING' and progress['last_progress_at']
+    assert progress['progress_scope']=='ENUMERATION' and progress['total_objects']==37
+    assert 0<progress['processed_percentage']<100 and progress['processed_objects']>0
+    assert progress['percentage_lower_bound'] is False
     assert progress['checkpoint_id'] and 'key' not in progress
     with engine.connect() as c:
         before = c.execute(select(scope.cursors).where(scope.cursors.c.entity_type == ready.KIND,

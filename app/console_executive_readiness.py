@@ -6,7 +6,7 @@ publication. No second worker, aggregate, reader promotion or HTTP writes.
 """
 import json
 
-from sqlalchemy import and_, exists, inspect, or_, select, text, update
+from sqlalchemy import and_, exists, func, inspect, or_, select, text, update
 
 from app import console_generation_context as context
 from app import console_inventory_generations as inventory
@@ -215,11 +215,12 @@ def page(connection, current, limit):
     _turn(connection,current,source,'ENUMERATION')
     data = _decode(cursor)
     after = '' if data['key'] is None else ' AND (object_key,id)>(:key,:id)'
-    rows = list(connection.execute(text('SELECT id,object_key FROM objects WHERE source_id=:source'+after+
+    rows = list(connection.execute(text('SELECT id,object_key,is_current_revision FROM objects WHERE source_id=:source'+after+
         ' ORDER BY object_key,id LIMIT :limit'), dict(source=source_id, key=data['key'], id=cursor['cursor_id'], limit=limit)).mappings())
     # EOF itself is a paid Root entity (also publishes a genuinely empty source).
     work = [dict(entity_type='objects', entity_id=row['id']) for row in rows] or [dict(entity_type='sources', entity_id=source_id)]
-    return dict(empty, work=work, source=source, rows=rows, eof=len(rows) < limit)
+    return dict(empty, work=work, source=source, rows=rows, eof=len(rows) < limit,
+        start=(data['key'],cursor['cursor_id']))
 
 
 def acknowledge(connection, current, page, consumed):
@@ -234,16 +235,35 @@ def acknowledge(connection, current, page, consumed):
         prefix.append(row)
     if not prefix and (rows or ('sources', page['source']['id']) not in applied):
         return
+    previous = connection.execute(select(scopes.cursors).where(*_key(current,page['source']['id']))).mappings().first()
+    previous_data = _decode(previous) if previous else None
+    if 'start' in page and (not previous_data or page['start']!=(previous_data['key'],previous['cursor_id'])):
+        return  # A retried/stale page cannot advance or regress the checkpoint.
+    if not rows and previous and previous['done'] and page['eof']:
+        return  # Repeated EOF is not new progress/heartbeat evidence.
+    start = (previous_data['key'],previous['cursor_id']) if previous_data and previous_data['key'] is not None else None
+    # Count the committed contiguous prefix, not the object IDs, queued work or
+    # merely attempted page size. Repeated acknowledgement cannot double count.
+    fresh=prefix
+    for index,row in enumerate(prefix):
+        if (row['object_key'],row['id'])==start:
+            fresh=prefix[index+1:]
+            break
+    if prefix and not fresh:
+        return
+    counted = sum(int(bool(row.get('is_current_revision',True))) for row in fresh)
+    telemetry = dict(delta=counted,previous=previous['cursor_id'] if previous else 0,
+        from_start=bool(previous_data and previous_data['key'] is None and previous['cursor_id']==0))
     if not rows:
         connection.execute(update(scopes.cursors).where(*_key(current, page['source']['id'])).values(done=page['eof']))
-        _progress(connection, current, page['source']['id'])
+        _progress(connection, current, page['source']['id'], enumeration=telemetry)
         return  # EOF preserves the last applied key, including across restarts.
     values = dict(generation=current['generation'], token=inventory.completion(page['source']),
         key=prefix[-1]['object_key'] if prefix else None)
     connection.execute(update(scopes.cursors).where(*_key(current, page['source']['id'])).values(
         cursor_key=json.dumps(values), cursor_id=prefix[-1]['id'] if prefix else 0,
         done=page['eof'] and len(prefix) == len(rows)))
-    _progress(connection, current, page['source']['id'])
+    _progress(connection, current, page['source']['id'], enumeration=telemetry)
 
 
 def _clock():
@@ -260,17 +280,28 @@ def _turn(connection,current,source,phase):
         ('tenant_id','entity_type','owner_id'),('cursor_key',))
 
 
-def _progress(connection, current, source_id):
+def _progress(connection, current, source_id, *, enumeration=None):
     """Only admitted, committed work advances this timestamp, never a read/probe."""
     row = connection.execute(select(scopes.cursors).where(*_key(current, source_id))).mappings().first()
     data = _decode(row) if row else None
     if data and data['generation'] == current['generation']:
         from app import console_read_models as rm
+        previous=connection.execute(select(scopes.cursors).where(*_key(current,source_id,PROGRESS))).mappings().first()
+        prior=_progress_data(current,previous,data['token'])
+        counter=prior.get('enumeration')
+        valid=(isinstance(counter,dict) and type(counter.get('objects')) is int and counter['objects']>=0
+            and type(counter.get('from_start')) is bool)
+        if enumeration is not None:
+            continuous=bool(valid and previous['cursor_id']==enumeration['previous'])
+            counter=dict(objects=(counter['objects'] if continuous else 0)+enumeration['delta'],
+                from_start=counter['from_start'] if continuous else enumeration['from_start'])
+        elif not valid:
+            counter=None
         # Separate telemetry from the coverage cursor protocol: a rollback to
         # the previous release still reads/resumes exactly the same checkpoint.
         rm._upsert(connection, scopes.cursors, dict(tenant_id=current['tenant_id'], entity_type=PROGRESS,
             owner_id=source_id, cursor_key=json.dumps(dict(generation=data['generation'],token=data['token'],
-                progress_at=_clock())),cursor_id=row['cursor_id'],done=row['done']),
+                progress_at=_clock(),enumeration=counter)),cursor_id=row['cursor_id'],done=row['done']),
             ('tenant_id','entity_type','owner_id'),('cursor_key','cursor_id','done'))
 
 
@@ -288,7 +319,52 @@ def _progress_clock(current, row, token=None, *, field='progress_at'):
         return None
 
 
-def preparation(current, source, head, cursor, progress=None, turn=None):
+def _progress_data(current,row,token):
+    try:
+        data=json.loads(row['cursor_key'])
+        return data if data['generation']==current['generation'] and data['token']==token else {}
+    except (KeyError,ValueError,TypeError,RecursionError):
+        return {}
+
+
+def cached_total(source):
+    if not inventory.completion(source):
+        return None
+    total=source.get('discovery_inventory_objects')
+    if type(total) is int and total>=0:
+        return total
+    # Only the first discovery's inserted checkpoint is an inventory total.
+    if int(source.get('discovery_generation') or 0)<=1 and inventory.completion(source):
+        count=source.get('discovery_objects_inserted')
+        if type(count) is int and count>0:
+            return count
+        if source.get('discovery_size_bytes')==0:
+            return 0
+    return None
+
+
+def publication_counts(connection,current,heads):
+    """Frozen aggregate metadata only; never count members/live/original rows."""
+    ids=[head['building_generation'] for head in heads.values() if head['building_generation']]
+    if not ids:
+        return {}
+    g=inventory.generations.c
+    result={}
+    for row in connection.execute(select(g.generation,g.source_id,g.token,
+            func.substr(g.summary_json,1,8193).label('summary')).where(
+            g.tenant_id==current['tenant_id'],g.generation.in_(ids),g.state=='BUILDING').limit(MAX_SOURCES)).mappings():
+        try:
+            if len(row['summary'])>8192:
+                continue
+            count=json.loads(row['summary'])['totals']['objects']
+            if type(count) is int and count>=0:
+                result[row['generation']]=dict(objects=count,token=row['token'],source_id=row['source_id'])
+        except (ValueError,KeyError,TypeError,RecursionError):
+            pass
+    return result
+
+
+def preparation(current, source, head, cursor, progress=None, turn=None, publication=None):
     """Safe, stable checkpoint metadata; IDs are not counts or percentages."""
     matched = cursor and _matches(current, cursor, source)
     if current['state'] == 'SUSPENDED' or head and head['paused']:
@@ -300,7 +376,33 @@ def preparation(current, source, head, cursor, progress=None, turn=None):
         phase, message = 'BUILDING_INVENTORY', 'Publicando inventário em lotes.'
     else:
         phase, message = 'WAITING_PUBLICATION', 'Aguardando aplicação das alterações e publicação.'
+    total=cached_total(source)
+    data=_progress_data(current,progress,inventory.completion(source))
+    counter=data.get('enumeration')
+    count=None; lower=False; scope=None; percentage=None
+    done=bool(matched and cursor['done'])
+    if (matched and progress and progress['cursor_id']==cursor['cursor_id'] and isinstance(counter,dict)
+            and type(counter.get('objects')) is int and counter['objects']>=0):
+        count=counter['objects'];lower=counter.get('from_start') is not True;scope='ENUMERATION'
+    if not matched and phase=='WAITING_ENUMERATION':
+        count=0;scope='ENUMERATION'
+    if done:
+        scope='ENUMERATION';percentage=100.;lower=False
+        if total is not None:
+            count=total
+        elif not isinstance(counter,dict) or counter.get('from_start') is not True:
+            count=None
+    if head and head.get('building_generation') and (done or current['baseline_complete']):
+        scope='PUBLICATION';count=None;percentage=None;lower=False
+        if (publication and publication.get('token')==inventory.completion(source)
+                and publication.get('source_id')==source['id']
+                and type(publication.get('objects')) is int and publication['objects']>=0):
+            count=publication['objects']
+    if percentage is None and count is not None and total is not None and total>0 and count<=total:
+        percentage=min(99.99,(count*10000//total)/100 if lower else round(count*100/total,4))
     return dict(phase=phase, message=message, checkpoint_id=cursor['cursor_id'] if matched else None,
+        processed_objects=count,total_objects=total,processed_percentage=percentage,
+        percentage_lower_bound=lower,progress_scope=scope,
         enumerated=bool(matched and cursor['done']), last_progress_at=_progress_clock(current,progress,inventory.completion(source)),
         last_turn_at=_progress_clock(current,turn,inventory.completion(source),field='turn_at'))
 
@@ -538,6 +640,7 @@ def source_diagnostics(connection, current, *, limit=1000):
     if type(limit) is not int or not 1 <= limit <= MAX_SOURCES:
         raise ValueError('Invalid executive diagnostics limit')
     sources = list(connection.execute(text('SELECT id,substr(name,1,200) AS name,migration_project_id,status,'
+        'discovery_inventory_objects,discovery_objects_inserted,discovery_size_bytes,'
         'discovery_generation,discovery_requested_at,discovery_completed_at FROM sources ORDER BY id LIMIT :cap'),
         dict(cap=limit+1)).mappings())
     ids = [s['id'] for s in sources[:limit]]
@@ -557,11 +660,13 @@ def source_diagnostics(connection, current, *, limit=1000):
     publications = dict(connection.execute(select(s.scope_id, s.computed_at).where(
         s.tenant_id == current['tenant_id'], s.scope_type == 'source', s.generation == current['generation'],
         s.scope_id.in_(ids))).all()) if ids else {}
+    building_counts=publication_counts(connection,current,heads)
     rows = []
     for source in sources[:limit]:
         identity = source['id']
         head, cursor = heads.get(identity), cursors.get(identity)
-        progress = preparation(current, source, head, cursor,clocks.get(identity),turns.get(identity))
+        progress = preparation(current, source, head, cursor,clocks.get(identity),turns.get(identity),
+            building_counts.get(head['building_generation']) if head else None)
         if source['status'] == 'DISCOVERY_FAILED':
             progress.update(phase='BLOCKED', message='Falha no discovery.')
         elif inventory.completion(source) is None:
