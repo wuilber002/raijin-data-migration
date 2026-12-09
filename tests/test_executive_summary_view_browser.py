@@ -1,6 +1,7 @@
 """Real modal lifecycle with controlled clock/network; no external requests."""
 import os
 from pathlib import Path
+import re
 
 import pytest
 
@@ -15,7 +16,7 @@ def page():
                       shell.index('  function closeProjectClosureModal()')]
     with pw.sync_playwright() as runner:
         browser = runner.chromium.launch(headless=True, args=['--no-sandbox'])
-        page = browser.new_page()
+        page = browser.new_page(timezone_id='America/Sao_Paulo')
         page.clock.install()
         page.set_content("""
           <style>.hidden{display:none}</style>
@@ -102,7 +103,7 @@ def test_partial_summary_shows_good_sources_and_specific_blocker_without_fabrica
     # A source-only state change must repaint even before Root changes version.
     page.evaluate("response.sources[1].summary={state:'PREPARING',reason_code:'SUMMARY_PREPARING',message:'Inventário em consolidação.'}")
     page.clock.run_for(30_001)
-    assert 'Preparando' in bad.inner_text() and 'Inventário em consolidação' in bad.inner_text()
+    assert 'Preparando' in bad.inner_text() and 'Leitura processada: indisponível' in bad.inner_text()
     page.evaluate('response=point(1,2)')
     page.clock.run_for(30_001)
     assert content(page).locator('[data-executive-partial]').count()==0
@@ -128,7 +129,7 @@ def test_blocked_preparation_shows_safe_sources_and_recovers_automatically(page)
     assert content(page).locator('[data-executive-blockers]').count()==0
 
 
-def test_source_checkpoint_progress_repaints_without_new_root_version_and_is_escaped(page):
+def test_missing_telemetry_does_not_fabricate_values_or_expose_internal_preparation_details(page):
     page.evaluate("""() => {
       response=point();response.sources[0].source_id=17;
       response.sources[0].summary={state:'PREPARING',message:'Inventário em consolidação.',preparation:{
@@ -137,12 +138,13 @@ def test_source_checkpoint_progress_repaints_without_new_root_version_and_is_esc
       openProjectExecutiveSummaryModal();
     }""")
     progress=content(page).locator('[data-source-preparation]')
-    assert 'checkpoint ID 900' in progress.inner_text()
-    assert 'não é contagem nem percentual' in progress.inner_text() and 'Último avanço registrado' in progress.inner_text()
-    assert 'Percentual processado: ainda indisponível' in progress.inner_text()
+    assert progress.inner_text().splitlines()==[
+        'Leitura processada: indisponível','Último avanço registrado: 08/12/2026, 09:00:00.',
+        'Vazão em trabalho: indisponível']
+    assert 'checkpoint' not in progress.inner_text()
     page.evaluate("response.sources[0].summary.preparation={phase:'WAITING_PUBLICATION',message:'<img src=x onerror=alert(1)>',checkpoint_id:999}")
     page.clock.run_for(30_001)
-    assert 'checkpoint ID 999' in progress.inner_text() and '<img' in progress.inner_text()
+    assert 'checkpoint' not in progress.inner_text() and '<img' not in progress.inner_text()
     assert 'Último avanço registrado: ainda não registrado' in progress.inner_text() and content(page).locator('img').count()==0
 
 
@@ -155,33 +157,37 @@ def test_preparation_performance_is_displayed_and_refreshed_without_new_summary_
       openProjectExecutiveSummaryModal();
     }""")
     line=content(page).locator('[data-source-preparation-performance]')
-    assert '123,5 objetos/s' in line.inner_text() and 'espera acumulada: 42 s' in line.inner_text()
-    assert 'reinícios da preparação: 0' in line.inner_text()
+    assert line.inner_text()=='Vazão em trabalho: 123,500 objetos/s'
+    assert 'espera' not in content(page).inner_text() and 'reinícios' not in content(page).inner_text()
     page.evaluate('response.sources[0].summary.preparation.performance.phases.ENUMERATION.objects_per_second=250')
     page.clock.run_for(30_001)
-    assert '250 objetos/s' in line.inner_text()
+    assert line.inner_text()=='Vazão em trabalho: 250,000 objetos/s'
     page.evaluate('response.sources[0].summary.preparation.performance={phases:{}}')
     page.clock.run_for(30_001)
-    assert line.count()==0
+    assert line.inner_text()=='Vazão em trabalho: indisponível'
 
 
-def test_last_turn_age_refreshes_on_unchanged_point_without_replacing_dom(page):
+def test_preparing_source_has_exactly_requested_three_lines_without_auxiliary_messages(page):
     page.evaluate("""() => {
       response=point();response.sources[0].source_id=17;
-      response.sources[0].summary={state:'PREPARING',message:'Preparando.',preparation:{
+      response.sources[0].last_complete_inventory={aws_files:77,aws_bytes:5000,completed_at:'2026-12-01T12:00:00Z'};
+      response.sources[0].summary={state:'PREPARING',message:'Inventário em consolidação.',preparation:{
         phase:'ENUMERATING',message:'Lendo inventário em lotes.',checkpoint_id:900,
-        last_progress_at:'2026-12-08T12:00:00Z',last_turn_at:new Date(Date.now()-60_000).toISOString()}};
+        processed_percentage:10.3899,processed_objects:34351,total_objects:330640,percentage_lower_bound:true,
+        progress_scope:'ENUMERATION',last_progress_at:'2026-12-09T05:11:02Z',last_turn_at:new Date().toISOString(),
+        performance:{preparation_restarts:2,phases:{ENUMERATION:{objects_per_second:800.9864,wait_seconds:42}}}}};
       openProjectExecutiveSummaryModal();
     }""")
-    turn=content(page).locator('[data-source-last-turn]')
-    assert 'há 1min' in turn.inner_text() and 'Rodízio por source' in turn.inner_text()
-    page.evaluate("document.querySelector('[data-source-last-turn]').dataset.kept='yes'")
-    page.clock.run_for(30_001)
-    page.wait_for_function('calls.length>=2')
-    page.clock.run_for(30_001)
-    page.wait_for_function('calls.length>=3')
-    assert 'há 2min' in turn.inner_text() and turn.get_attribute('data-kept')=='yes'
-    assert '12:00' in content(page).locator('[data-source-preparation]').inner_text() or 'Último avanço registrado' in content(page).inner_text()
+    row=content(page).locator('tbody tr')
+    assert row.locator('[data-source-preparation]').inner_text().splitlines()==[
+        'Leitura processada: ≥ 10,38% (34.351/330.640 objs)',
+        'Último avanço registrado: 09/12/2026, 02:11:02.',
+        'Vazão em trabalho: 800,986 objetos/s']
+    assert row.locator('td').first.inner_text().splitlines()==['source 1',
+        'Leitura processada: ≥ 10,38% (34.351/330.640 objs)',
+        'Último avanço registrado: 09/12/2026, 02:11:02.',
+        'Vazão em trabalho: 800,986 objetos/s']
+    assert row.locator('[data-source-last-turn],[data-source-summary-reason],[data-last-complete-inventory]').count()==0
 
 
 def test_processing_percentage_and_last_advance_are_separate_from_delivery_and_repaint(page):
@@ -194,16 +200,16 @@ def test_processing_percentage_and_last_advance_are_separate_from_delivery_and_r
       openProjectExecutiveSummaryModal();
     }""")
     progress=content(page).locator('[data-source-preparation-percent]')
-    assert progress.inner_text()=='Leitura processada: 37,50% (3 de 8 objetos).'
+    assert progress.inner_text()=='Leitura processada: 37,50% (3/8 objs)'
     stamp=content(page).locator('[data-source-last-progress]')
     assert 'Último avanço registrado:' in stamp.inner_text() and '08/12/2026' in stamp.inner_text()
     assert 'checkpoint ID' not in content(page).locator('[data-source-preparation]').inner_text()
     page.evaluate("Object.assign(response.sources[0].summary.preparation,{processed_percentage:40.1234,processed_objects:4,total_objects:10,percentage_lower_bound:true})")
     page.clock.run_for(30_001)
-    assert '≥ 40,12%' in progress.inner_text() and 'contagem anterior indisponível' in progress.inner_text()
+    assert progress.inner_text()=='Leitura processada: ≥ 40,12% (4/10 objs)'
     page.evaluate("Object.assign(response.sources[0].summary.preparation,{processed_percentage:50,processed_objects:5,percentage_lower_bound:false,progress_scope:'PUBLICATION',phase:'BUILDING_INVENTORY',last_progress_at:'2026-12-08T12:10:00Z'})")
     page.clock.run_for(30_001)
-    assert progress.inner_text()=='Publicação processada: 50,00% (5 de 10 objetos).'
+    assert progress.inner_text()=='Leitura processada: 50,00% (5/10 objs)'
     assert page.evaluate("new Date('2026-12-08T12:10:00Z').toLocaleString(raijinLocale())") in stamp.inner_text()
 
 
@@ -251,6 +257,104 @@ def test_unchanged_poll_preserves_dom_and_has_single_timer(page):
     page.evaluate('closeProjectExecutiveSummaryModal()')
     page.clock.run_for(90_000)
     assert page.evaluate('calls.length') == 2
+
+
+def scrollable_summary(page):
+    shell=Path('app/static/index.html').read_text()
+    page.add_style_tag(content='\n'.join(style for style in re.findall(r'<style[^>]*>(.*?)</style>',shell,re.S)
+        if '.project-executive-summary-table-wrap{' in style))
+    page.add_style_tag(content='''
+      .project-executive-summary-table-wrap{width:520px;height:240px;max-height:240px;flex:none}
+      .project-executive-summary-table{width:1300px;table-layout:fixed}
+      .project-executive-summary-table td{height:48px;padding:4px;font-size:12px}
+    ''')
+    page.evaluate('''() => {
+      response=point();response.source_count=60;
+      response.sources=Array.from({length:60},(_,i)=>({source_id:i+1,source_name:'source '+(i+1),
+        summary:{state:'AVAILABLE'},aws:{region:'sa-east-1',bucket_name:'bucket-'+i,bucket_files:100,bucket_size_bytes:1000},
+        oci:{bucket_name:'dest-'+i,bucket_files:10,bucket_size_bytes:100},percentage:{size:10}}));
+      for(const index of [2,16])response.sources[index].summary={state:'PREPARING',message:'Mensagem não exibida',preparation:{
+        processed_percentage:10.3899,processed_objects:34351,total_objects:330640,percentage_lower_bound:true,
+        progress_scope:'ENUMERATION',last_progress_at:'2026-12-09T05:11:02Z',
+        performance:{phases:{ENUMERATION:{objects_per_second:800.986}}}}};
+      return openProjectExecutiveSummaryModal();
+    }''')
+    return page.evaluate('''() => {
+      const wrap=document.querySelector('.project-executive-summary-table-wrap');
+      const row=wrap.querySelector('tr[data-source-id="25"]');
+      wrap.scrollTop+=row.getBoundingClientRect().top-wrap.getBoundingClientRect().top-wrap.querySelector('thead').getBoundingClientRect().height+9;
+      wrap.scrollLeft=150;
+      return {top:wrap.scrollTop,left:wrap.scrollLeft,offset:row.getBoundingClientRect().top-wrap.getBoundingClientRect().top};
+    }''')
+
+
+def assert_reading_position(page,before):
+    current=page.evaluate('''() => {
+      const wrap=document.querySelector('.project-executive-summary-table-wrap');
+      return {top:wrap.scrollTop,left:wrap.scrollLeft,
+        offset:wrap.querySelector('tr[data-source-id="25"]').getBoundingClientRect().top-wrap.getBoundingClientRect().top};
+    }''')
+    assert current['top']>0
+    assert current['left']==pytest.approx(before['left'],abs=1)
+    assert current['offset']==pytest.approx(before['offset'],abs=1)
+    return current
+
+
+def test_progress_polls_keep_vertical_and_horizontal_reading_position(page):
+    before=scrollable_summary(page)
+    for step in range(1,4):
+        page.evaluate('''step=>{
+          response.sources[16].summary.preparation.processed_percentage=10+step;
+          response.sources[16].summary.preparation.processed_objects+=100;
+          response.sources[16].summary.preparation.performance.phases.ENUMERATION.objects_per_second+=1;
+        }''',step)
+        page.clock.run_for(30_001)
+        assert_reading_position(page,before)
+        assert f'{10+step},00%' in content(page).locator('tr[data-source-id="17"] [data-source-preparation-percent]').inner_text()
+    assert page.evaluate('calls.length')==4
+
+
+def test_publication_row_height_changes_and_membership_changes_keep_visible_source(page):
+    before=scrollable_summary(page)
+    page.evaluate('''() => {
+      response.read_model.version=2;
+      response.sources[2].summary={state:'AVAILABLE'};
+    }''')
+    page.clock.run_for(30_001)
+    after=assert_reading_position(page,before)
+    assert after['top']<before['top'],'The numeric offset must compensate shrinking rows above the visible source'
+    page.evaluate('''() => {
+      response.read_model.version=3;
+      response.sources.splice(1,0,{...response.sources[0],source_id:101,source_name:'Nova source'});
+    }''')
+    page.clock.run_for(30_001)
+    assert_reading_position(page,before)
+    page.evaluate('response.sources=response.sources.filter(s=>s.source_id!==3);response.read_model.version=4')
+    page.clock.run_for(30_001)
+    assert_reading_position(page,before)
+
+
+def test_refresh_error_and_recovery_do_not_reset_table_scroll(page):
+    before=scrollable_summary(page)
+    page.evaluate('fail=true')
+    page.clock.run_for(30_001)
+    assert_reading_position(page,before)
+    assert 'Não foi possível atualizar' in content(page).inner_text()
+    page.evaluate('fail=false;response.read_model.version=2')
+    page.clock.run_for(30_001)
+    assert_reading_position(page,before)
+
+
+def test_switching_projects_does_not_inherit_other_project_scroll(page):
+    scrollable_summary(page)
+    page.evaluate('''() => {
+      raijinSelectedProjectId=2;response.project_id=2;response.project_name='Projeto 2';
+      return openProjectExecutiveSummaryModal();
+    }''')
+    wrap=content(page).locator('.project-executive-summary-table-wrap')
+    assert wrap.evaluate('el=>el.scrollTop')==0
+    assert wrap.evaluate('el=>el.scrollLeft')==0
+    assert 'Projeto 2' in page.locator('#project-executive-summary-title').inner_text()
 
 
 def test_project_switch_fences_late_response_and_bounds_cache(page):

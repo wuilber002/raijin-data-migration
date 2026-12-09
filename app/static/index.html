@@ -2824,7 +2824,7 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
   .project-executive-summary-table td.executive-cell-center{text-align:center;vertical-align:middle}
   .project-executive-summary-table td.executive-cell-right{text-align:right}
   .project-executive-summary-table td.executive-tier-cell{line-height:1.45}
-  .project-executive-summary-table-wrap{--executive-header-row:38px;overscroll-behavior:contain;scrollbar-gutter:stable}
+  .project-executive-summary-table-wrap{--executive-header-row:38px;overscroll-behavior:contain;scrollbar-gutter:stable;overflow-anchor:none}
   .project-executive-summary-table th{height:var(--executive-header-row)}
   .project-executive-summary-table thead tr:first-child th{position:sticky;top:0;z-index:3}
   .project-executive-summary-table thead tr:nth-child(2) th{position:sticky;top:var(--executive-header-row);z-index:3}
@@ -2909,21 +2909,39 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
     openModal('#project-executive-summary-modal');
     await refreshProjectExecutiveSummary(projectId,token);
   }
-  function updateExecutiveTurnAges(content){
-    content.querySelectorAll('[data-source-last-turn]').forEach(node=>{
-      const at=Date.parse(node.dataset.sourceLastTurn);if(!Number.isFinite(at)){node.textContent='Último turno indisponível.';return}
-      const seconds=Math.floor(Math.max(0,Date.now()-at)/1000);
-      const ago=seconds<60?`${seconds}s`:seconds<3600?`${Math.floor(seconds/60)}min`:`${Math.floor(seconds/3600)}h ${Math.floor(seconds%3600/60)}min`;
-      node.textContent=`Último turno: ${new Date(at).toLocaleString(raijinLocale())} (há ${ago}). Rodízio por source.`;
-    });
+  function captureExecutiveSummaryScroll(content,projectId){
+    if(content.raijinExecutiveProjectId!==projectId)return null;
+    const wrap=content.querySelector('.project-executive-summary-table-wrap');if(!wrap)return null;
+    const bounds=wrap.getBoundingClientRect(),header=wrap.querySelector('thead')?.getBoundingClientRect().height||0;
+    let anchor=null;
+    for(const row of wrap.querySelectorAll('tbody tr[data-source-id]')){
+      const rect=row.getBoundingClientRect();
+      if(rect.bottom>bounds.top+header&&rect.top<bounds.bottom){anchor={id:row.dataset.sourceId,offset:rect.top-bounds.top};break}
+    }
+    return {top:wrap.scrollTop,left:wrap.scrollLeft,contentTop:content.scrollTop,contentLeft:content.scrollLeft,anchor};
+  }
+  function restoreExecutiveSummaryScroll(content,saved){
+    if(!saved)return;
+    content.scrollTop=saved.contentTop;content.scrollLeft=saved.contentLeft;
+    const wrap=content.querySelector('.project-executive-summary-table-wrap');if(!wrap)return;
+    wrap.scrollTop=saved.top;wrap.scrollLeft=saved.left;
+    // Preserve the visible source, not only a pixel offset: preparation rows
+    // above it can shrink when published, grow, or be inserted/removed.
+    if(saved.anchor){
+      for(const row of wrap.querySelectorAll('tbody tr[data-source-id]')){
+        if(row.dataset.sourceId===saved.anchor.id){wrap.scrollTop+=row.getBoundingClientRect().top-wrap.getBoundingClientRect().top-saved.anchor.offset;break}
+      }
+    }
   }
   function renderProjectExecutiveSummary(data,projectId){
     const content=$('#project-executive-summary-content'),exportButton=$('#project-executive-summary-export');
     const model=data.read_model,key=model?JSON.stringify([projectId,raijinLocale(),model.generation,model.version,model.availability,model.reason_codes,data.coverage,data.sources?.map(s=>[s.source_id,s.source_name,s.summary,s.aws?.region,s.aws?.bucket_name,s.oci?.bucket_name])]):null;
     if(key&&content.raijinExecutiveKey===key&&content.querySelector('.project-executive-summary-metrics')){
-      content.querySelector('[data-executive-read-status]')?.remove();updateExecutiveTurnAges(content);return;
+      content.querySelector('[data-executive-read-status]')?.remove();return;
     }
+    const savedScroll=captureExecutiveSummaryScroll(content,projectId);
     content.raijinExecutiveKey=key;
+    content.raijinExecutiveProjectId=projectId;
     const partialCoverage=data.coverage?.state==='PARTIAL';
     const number=value=>value==null?'—':fmt(value);
     const size=value=>{if(value==null)return '—';const bytes=Math.max(0,Number(value)||0),units=['B','KB','MB','GB','TB','PB'],index=bytes?Math.min(Math.floor(Math.log(bytes)/Math.log(1000)),units.length-1):0;return `${(bytes/1000**index).toLocaleString(raijinLocale(),{minimumFractionDigits:index?2:0,maximumFractionDigits:2})} ${units[index]}`};
@@ -2940,22 +2958,20 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
       if(source.summary?.state&&source.summary.state!=='AVAILABLE'){
         const last=source.last_complete_inventory;
         const progress=source.summary.preparation;
+        if(source.summary.state!=='PREPARING')return `<br><small class="warning" data-source-summary-reason>${escape(source.summary.message||source.summary.reason_code||'Informações indisponíveis.')}</small>${last?`<br><small class="hint" data-last-complete-inventory>Último inventário completo: ${number(last.aws_files)} arquivo(s), ${size(last.aws_bytes)} · ${escape(new Date(last.completed_at).toLocaleString(raijinLocale()))}. Referência anterior, não incluída nos totais atuais.</small>`:''}`;
         const progressAt=Date.parse(progress?.last_progress_at||'');
-        const advance=`Último avanço registrado: ${Number.isFinite(progressAt)?new Date(progressAt).toLocaleString(raijinLocale()):'ainda não registrado'}.`;
+        const advance=`Último avanço registrado: ${Number.isFinite(progressAt)?new Date(progressAt).toLocaleString(raijinLocale(),{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'}):'ainda não registrado'}.`;
         const value=progress?.processed_percentage;
         const known=typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=100;
-        const label=progress?.progress_scope==='PUBLICATION'?'Publicação processada':'Leitura processada';
         const fraction=known?percent(progress.percentage_lower_bound?Math.floor(value*100)/100:value):null;
         const counts=Number.isSafeInteger(progress?.processed_objects)&&progress.processed_objects>=0&&Number.isSafeInteger(progress?.total_objects)&&progress.total_objects>=0
-          ?` (${number(progress.processed_objects)} de ${number(progress.total_objects)} objetos)`:'';
-        const processing=known?`${label}: ${progress.percentage_lower_bound?'≥ ':''}${fraction}${counts}${progress.percentage_lower_bound?' · mínimo confirmado; contagem anterior indisponível':''}.`
-          :'Percentual processado: ainda indisponível; aguardando contagem confirmada.';
-        const checkpoint=!known&&progress?.checkpoint_id!=null?` · checkpoint ID ${progress.checkpoint_id} (não é contagem nem percentual)`:'';
-        const turn=progress?.last_turn_at?`<br><small class="hint" data-source-last-turn="${escape(progress.last_turn_at)}"></small>`:'';
+          ?` (${number(progress.processed_objects)}/${number(progress.total_objects)} objs)`:'';
+        const processing=known?`Leitura processada: ${progress.percentage_lower_bound?'≥ ':''}${fraction}${counts}`
+          :`Leitura processada: indisponível${counts}`;
         const performance=progress?.performance,phase=performance?.phases?.[progress?.progress_scope]||performance?.phases?.ENUMERATION;
-        const speed=typeof phase?.objects_per_second==='number'&&Number.isFinite(phase.objects_per_second)?phase.objects_per_second:null;
-        const measurement=speed!==null?`<br><small class="hint" data-source-preparation-performance>${escape(`Vazão em trabalho: ${number(speed)} objetos/s · espera acumulada: ${number(Math.round(phase.wait_seconds||0))} s · reinícios da preparação: ${number(performance.preparation_restarts)}.`)}</small>`:'';
-        return `<br><small class="warning" data-source-summary-reason>${escape(source.summary.message||source.summary.reason_code||'Informações indisponíveis.')}</small>${progress?`<br><small class="hint" data-source-preparation>${escape(progress.message||progress.phase||'Aguardando turno.')}${escape(checkpoint)}<br><span data-source-preparation-percent>${escape(processing)}</span><br><span data-source-last-progress>${escape(advance)}</span></small>`:''}${turn}${measurement}${last?`<br><small class="hint" data-last-complete-inventory>Último inventário completo: ${number(last.aws_files)} arquivo(s), ${size(last.aws_bytes)} · ${escape(new Date(last.completed_at).toLocaleString(raijinLocale()))}. Referência anterior, não incluída nos totais atuais.</small>`:''}`;
+        const speed=typeof phase?.objects_per_second==='number'&&Number.isFinite(phase.objects_per_second)&&phase.objects_per_second>=0?phase.objects_per_second:null;
+        const measurement=speed===null?'Vazão em trabalho: indisponível':`Vazão em trabalho: ${speed.toLocaleString(raijinLocale(),{minimumFractionDigits:3,maximumFractionDigits:3})} objetos/s`;
+        return `<br><small class="hint" data-source-preparation><span data-source-preparation-percent>${escape(processing)}</span><br><span data-source-last-progress>${escape(advance)}</span><br><span data-source-preparation-performance>${escape(measurement)}</span></small>`;
       }
       const p=source.partial_inventory;if(!p||(!p.is_rediscovery&&!p.awaiting_publication&&!p.consolidation_paused))return '';
       const label=p.consolidation_paused?'Consolidação pausada':p.awaiting_publication?'Novo inventário em consolidação':p.source_status==='DISCOVERY_FAILED'?'Rediscovery interrompido':'Rediscovery em andamento';
@@ -2975,7 +2991,7 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
         metrics[4].querySelector('small').textContent=`${number(values.total_oci_files)} arquivo(s) confirmado(s) nas sources disponíveis`;
       }else if(data.inventory_available===false)content.insertAdjacentHTML('afterbegin','<p class="warning">Há sources sem inventário completo; valores desconhecidos não representam zero.</p>');
       if(data.read_model){const model=data.read_model;content.insertAdjacentHTML('afterbegin',`<p class="${model.availability==='STALE'?'warning':'hint'}" data-read-model-state="${escape(model.availability)}">${model.availability==='STALE'?'Dados desatualizados — última versão preservada.':'Resumo persistido.'} Versão ${escape(model.version)} · calculado em ${escape(new Date(model.computed_at).toLocaleString(raijinLocale()))}.</p>`)}
-    updateExecutiveTurnAges(content);
+    restoreExecutiveSummaryScroll(content,savedScroll);
   }
   function closeProjectClosureModal(){closeModal('#project-closure-modal')}
   async function openProjectClosureModal(){
