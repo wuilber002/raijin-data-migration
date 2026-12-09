@@ -1291,7 +1291,8 @@
     const uploadDiagnosticBundle = async interval => {
       diagnosticStatus.textContent = "Logs coletados. Validando PAR e enviando o bundle de diagnóstico…";
       try {
-        const result = await apiCall("/api/admin/diagnostic-bundle", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify(interval)});
+        const result = await apiCall("/api/admin/diagnostic-bundle", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({
+          ...interval,client_context:window.raijinDiagnosticContext?.snapshot()||[]})});
         diagnosticStatus.textContent = `Bundle enviado: ${result.object_name} · ${result.size_bytes} bytes · logs completos: ${result.application_log_bytes} bytes · SHA-256 ${result.sha256}`;
         if(result.partial)diagnosticStatus.textContent+=` · Bundle parcial: dados indisponíveis em ${(result.unavailable_datasets||[]).join(', ')}. Os logs coletados foram incluídos.`;
         pendingDiagnosticInterval = null;

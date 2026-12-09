@@ -1,0 +1,124 @@
+"""Bounded operational metadata. No provider calls, inventory scans or repairs."""
+import json
+from pathlib import Path
+import re
+
+from sqlalchemy import String, Text, func, select
+
+CELL_LIMIT = 8192
+SECRET_KEYS = {'password', 'authorization', 'cookie', 'set-cookie', 'par_url',
+    'access_key_id', 'secret_access_key', 'session_token', 'token', 'credential',
+    'signature', 'aws_secret_access_key', 'aws_session_token'}
+SECRET_KEYS.update({'secret','private_key','client_secret','refresh_token','id_token',
+    'access_token','security_token','aws_access_key_id','x-amz-security-token','x-amz-signature'})
+
+
+def clean(value):
+    if isinstance(value, dict):
+        return {key: '[REDACTED]' if str(key).lower() in SECRET_KEYS or str(key).endswith('_encrypted')
+                else clean(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [clean(item) for item in value]
+    if not isinstance(value, str):
+        return value
+    value = value[:CELL_LIMIT]
+    # Preserve structured stored JSON rather than relying on regex to redact
+    # a nested bearer credential. Never decode an unbounded blob.
+    if value.startswith('{') or re.match(r'^\[\s*(?:[\[{"0-9-]|true\b|false\b|null\b|\])',value):
+        try:
+            decoded = json.loads(value)
+            return json.dumps(clean(decoded), ensure_ascii=False, separators=(',', ':'))
+        except (ValueError, RecursionError):
+            # Truncated JSON cannot be safely scrubbed by a text regex: an
+            # incomplete quoted secret can contain whitespace/escaped quotes.
+            return '[UNPARSEABLE_OR_TRUNCATED_JSON]'
+    value = re.sub(r'(?i)https?://[^\s"\'<>]+', '[REDACTED_URL]', value)
+    value = re.sub(r'(?i)\bBearer\s+[^\s"\',;]+', 'Bearer [REDACTED]', value)
+    value = re.sub(r'\b(?:AKIA|ASIA)[A-Z0-9]{16}\b', '[REDACTED_ACCESS_KEY]', value)
+    value = re.sub(r'(?i)(password|authorization|x-amz-security-token|x-amz-signature|'
+        r'credential|signature|token|secret[_-]?access[_-]?key|access[_-]?key[_-]?id|'
+        r'session[_-]?token)\s*["\']?\s*[:=]\s*["\']?[^\s&;,"\']+', r'\1=[REDACTED]', value)
+    return value
+
+
+def rows(session, table, fields, *, order=None, predicate=None, limit=100):
+    """SQL projection and cell cap BEFORE fetching; never load artifact bodies.
+
+    LIMIT+1 proves truncation without COUNT(*). Missing fields are explicit;
+    database schema failures are handled independently by the bundle collector.
+    """
+    columns = [table.c[name] for name in fields if name in table.c]
+    projected = [func.substr(column, 1, CELL_LIMIT+1).label(column.name)
+        if isinstance(column.type, (String, Text)) else column for column in columns]
+    query = select(*projected)
+    if predicate is not None:
+        query = query.where(predicate)
+    data = session.execute(query.order_by(*(order or [table.c.id.desc()])).limit(limit+1)).mappings().all()
+    truncated = sorted({key for row in data[:limit] for key, value in row.items()
+                        if isinstance(value, str) and len(value) > CELL_LIMIT})
+    return dict(available=True, rows=[clean(dict(row)) for row in data[:limit]],
+        coverage=dict(returned=min(len(data), limit), limit=limit, more=len(data)>limit,
+            order='explicit' if order else 'id_desc', cell_limit_chars=CELL_LIMIT,
+            truncated_fields=truncated, missing_fields=sorted(set(fields)-set(table.c.keys()))))
+
+
+def file_snapshot(path, fields=None, *, cap=131072):
+    """Retain stale evidence with its timestamp; stale is not absent or healthy."""
+    try:
+        with Path(path).open(encoding='utf-8') as stream:
+            body = stream.read(cap+1)
+        if len(body)>cap:
+            return dict(available=False, reason='EVIDENCE_FILE_TOO_LARGE')
+        value = json.loads(body)
+        if not isinstance(value, dict):
+            raise ValueError('Unexpected evidence shape')
+        if fields is not None:
+            value = {key: value[key] for key in fields if key in value}
+        return dict(available=True, evidence=clean(value))
+    except FileNotFoundError:
+        return dict(available=False, reason='HOST_EVIDENCE_NOT_YET_COLLECTED')
+    except (OSError, ValueError):
+        return dict(available=False, reason='EVIDENCE_FILE_UNREADABLE')
+
+
+def operational_snapshots(session, capture):
+    from app import main, executive_exports, executive_export_policy, import_missing_reports, import_discovery
+    entries = {}
+    def add(name, table, fields, **options):
+        entries[name] = capture.get(name, lambda: rows(session, table, fields, **options))
+    add('executive-csv-policy.json', executive_export_policy.settings,
+        ('id','minimum_age_minutes','automatic_summaries','updated_at'), limit=1)
+    add('restore-attempts.json', main.RestoreAttempt.__table__, (
+        'id','wave_id','aws_region','job_id','job_status','expected_objects','succeeded_objects',
+        'failed_objects','failure_summary','batch_describe_requests','completion_report_list_requests',
+        'completion_report_get_requests','created_at','completed_at'))
+    add('wave-configurations.json', main.WaveCreationConfiguration.__table__, (
+        'id','source_id','mode','pipeline_run_id','size_unit','revision','legacy','activated_at','created_at','updated_at'))
+    add('pipeline-runs.json', main.DynamicPipelineRun.__table__, (
+        'id','source_id','status','planner_version','target_max_bytes','max_objects',
+        'restore_days','restore_tier','transfer_strategy','selection_storage_class','discovery_generation','next_sequence',
+        'queue_position','restore_validation_wave_id','created_at','completed_at','generation_completed_at'))
+    add('import-missing-receipts.json', import_missing_reports.reports, (
+        'id','source_id','mode','storage_class','csv_size_bytes','missing_count','accepted_count',
+        'accepted_bytes','created_at','expires_at','delivered_at','confirmed_at','cancelled_at',
+        'consumed_at','configuration_id'),
+        order=[import_missing_reports.reports.c.created_at.desc(),import_missing_reports.reports.c.id.desc()])
+    add('import-discovery-drafts.json', import_discovery.drafts, (
+        'id','source_id','job_id','state','total','completed','found','created_at','expires_at'),
+        order=[import_discovery.drafts.c.created_at.desc(),import_discovery.drafts.c.id.desc()])
+    job_fields = ('id','project_id','state','requested_at','updated_at','available_at',
+                  'expires_at','attempts','error_code','artifact_id')
+    add('executive-csv-jobs.json', executive_exports.jobs, job_fields,
+        order=[executive_exports.jobs.c.requested_at.desc(), executive_exports.jobs.c.id.desc()])
+    add('executive-csv-pending.json', executive_exports.jobs, job_fields,
+        predicate=executive_exports.jobs.c.state.in_(executive_exports.ACTIVE),
+        order=[executive_exports.jobs.c.available_at, executive_exports.jobs.c.id])
+    add('executive-csv-artifacts.json', executive_exports.artifacts, (
+        'id','project_id','generation','data_version','computed_at','created_at','expires_at','rows','size_bytes','sha256'),
+        order=[executive_exports.artifacts.c.created_at.desc(), executive_exports.artifacts.c.id.desc()])
+    # Old running work must not disappear behind the latest 1,000 successes.
+    task = main.Task.__table__
+    add('tasks-pending.json', task, ('id','wave_id','kind','state','attempts','failure_count',
+        'worker_id','error','available_at','lease_expires_at','created_at'),
+        predicate=task.c.state.in_(('READY','RUNNING')), order=[task.c.available_at, task.c.id])
+    return entries

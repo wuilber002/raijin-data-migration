@@ -211,6 +211,9 @@
       action.setAttribute('aria-disabled', String(action.disabled));
     }
     action.dataset.disabledReason=state.code;
+    if(visible()&&!el('wave-creation-card').classList.contains('hidden'))window.raijinDiagnosticContext?.capture({
+      source_id:Number(selectedSource),reason:state.code,blocked:state.blocked,
+      method:method.value,storage_class:storageClassValue()});
     const message=el('wave-creation-readiness'),revalidate=el('wave-creation-revalidate');
     if(message){message.textContent=state.message;message.dataset.reason=state.code;message.classList.toggle('hidden',!state.blocked);}
     if(revalidate){const imported=['import-pipeline','priority-import'].includes(method.value);revalidate.classList.toggle('hidden',!imported);revalidate.disabled=!canWrite()||Boolean(saving||creationRequests||window.raijinImportSubmissionBusy)||['FILE_REQUIRED','PREVIEW_PENDING','DISCOVERY_PENDING','IMPORT_VALIDATOR_UNAVAILABLE'].includes(state.code);}

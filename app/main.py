@@ -2442,9 +2442,32 @@ class DiagnosticParUpdate(BaseModel):
     prefix: str = Field(min_length=1, max_length=1024)
 
 
+class DiagnosticGateEvidence(BaseModel):
+    at: datetime
+    source_id: int = Field(gt=0, lt=2**63)
+    reason: str = Field(pattern=r'^(SOURCE_REQUIRED|SOURCE_DEACTIVATED|ROLE_READ_ONLY|SUBMISSION_PENDING|DISCOVERY_PENDING|IMPORT_VALIDATOR_UNAVAILABLE|INVALID_PARAMETERS|FILE_REQUIRED|PREVIEW_REQUIRED|PREVIEW_PENDING|PREVIEW_FAILED|OBJECTS_UNAVAILABLE|STORAGE_CLASS_MISMATCH|NO_ELIGIBLE_OBJECTS|EXCLUSION_PENDING|MISSING_CSV_REQUIRED|EXCLUSION_CONSENT_REQUIRED|READY)$')
+    blocked: bool
+    method: str = Field(pattern=r'^(manual|automatic|prefix|priority-import|import-pipeline|dynamic)$')
+    storage_class: str = Field(pattern=r'^(|STANDARD|STANDARD_IA|ONEZONE_IA|INTELLIGENT_TIERING|GLACIER|DEEP_ARCHIVE|GLACIER_IR|REDUCED_REDUNDANCY|EXPRESS_ONEZONE|FSX_OPENZFS)$')
+    build_revision: str | None = Field(default=None, pattern=r'^[a-f0-9]{40}$')
+
+
 class DiagnosticBundleRequest(BaseModel):
     start_at: datetime
     end_at: datetime
+    client_context: list[dict] = Field(default_factory=list, max_length=40)
+
+    @field_validator('client_context', mode='before')
+    @classmethod
+    def safe_diagnostic_context(cls, value):
+        # A stale/corrupt browser record must not prevent emergency log upload.
+        safe = []
+        for item in value[-40:] if isinstance(value,list) else []:
+            try:
+                safe.append(DiagnosticGateEvidence.model_validate(item).model_dump(mode='json'))
+            except ValueError:
+                pass
+        return safe
 
 
 class ConsoleAuthSettingsUpdate(BaseModel):
@@ -2490,6 +2513,11 @@ class IntegrityEvidence(BaseModel):
 
 
 app = FastAPI(title="S3 to OCI Migration", version=RAIJIN_SERVICE_VERSION)
+from app import diagnostic_http
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
+app.add_exception_handler(StarletteHTTPException, diagnostic_http.http_exception)
+app.add_exception_handler(RequestValidationError, diagnostic_http.validation_exception)
 app.router.route_class = MaintenanceRoute
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 
@@ -2547,19 +2575,29 @@ def api_latency_overview() -> dict:
 async def api_timing_capture(request: FastAPIRequest, call_next):
     started = time.perf_counter()
     status_code = 500
+    failure = None
+    request_id = uuid.uuid4().hex
     try:
         response = await call_next(request)
         status_code = int(response.status_code)
+        if request.url.path.startswith('/api/'):
+            response.headers['X-Raijin-Request-ID'] = request_id
         return response
+    except Exception as error:
+        failure = error
+        raise
     finally:
         if request.url.path.startswith("/api/"):
             sample = {
                 "at": utcnow().isoformat(), "method": request.method.upper(),
-                "path": diagnostic_api_path(request.url.path), "status_code": status_code,
+                "path": re.sub(r'\{[^}]+\}', ':id', getattr(request.scope.get('route'),'path','/api/[unmatched]')),
+                "status_code": status_code,
                 "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
             }
             with API_TIMING_LOCK:
                 API_TIMING_SAMPLES.append(sample)
+            if status_code >= 400:
+                diagnostic_http.record(request, status_code, sample['elapsed_ms'], request_id, failure)
 
 
 @app.middleware("http")
@@ -6429,48 +6467,55 @@ def diagnostic_par_preflight(par_url: str, prefix: str) -> None:
 
 
 def redact_diagnostic_text(value: str) -> str:
-    """Remove bearer PAR URLs while retaining actionable failure context."""
-    return re.sub(r"https://[^\s\"']*/p/[^\s\"']+", "[OCI PAR REDACTED]", value)
+    from app.diagnostic_evidence import clean
+    return clean(value)
 
 
-def diagnostic_rows(session: Session, model, fields: tuple[str, ...], limit: int = 1000) -> list[dict]:
+def diagnostic_rows(session: Session, model, fields: tuple[str, ...], limit: int = 1000,
+                    coverage: dict | None = None) -> list[dict]:
     # A diagnostic export must remain available even when a later model change
     # removes a non-essential observability field.  Keep only mapped fields;
     # the bundle is evidence collection, not a reason to turn an operational
     # incident into a 500 response.
-    mapped_fields = set(model.__mapper__.attrs.keys())
-    fields = tuple(field for field in fields if field in mapped_fields)
-    rows = session.execute(select(*(getattr(model, field) for field in fields))
-                           .order_by(model.id.desc()).limit(limit)).mappings().all()
-    return [
-        {field: redact_diagnostic_text(value) if isinstance(value := row[field], str) else value
-         for field in fields}
-        for row in rows
-    ]
+    from app.diagnostic_evidence import rows
+    evidence = rows(session, model.__table__, fields, limit=limit)
+    if coverage is not None:
+        coverage[model.__tablename__] = evidence['coverage']
+    return evidence['rows']
 
 
-def diagnostic_transfer_failures(session: Session, limit: int = 1000) -> list[dict]:
+def diagnostic_transfer_failures(session: Session, limit: int = 1000,
+                                 coverage: dict | None = None) -> list[dict]:
     """Export durable, sanitized provider evidence for failed copy items."""
+    from app.diagnostic_evidence import clean, CELL_LIMIT
     rows = session.execute(
-        select(TransferQueueItem, Source, Wave)
+        select(TransferQueueItem.id, TransferQueueItem.source_id, Source.name.label('source_name'),
+            Source.s3_bucket, TransferQueueItem.wave_id, Wave.name.label('wave_name'),
+            TransferQueueItem.state, TransferQueueItem.attempts,
+            func.substr(TransferQueueItem.decision_reason, 1, CELL_LIMIT).label('decision_reason'),
+            func.substr(TransferQueueItem.priority_details_json, 1, CELL_LIMIT+1).label('details'))
         .join(Source, Source.id == TransferQueueItem.source_id)
         .join(Wave, Wave.id == TransferQueueItem.wave_id)
         .where(TransferQueueItem.state == TransferQueueState.FAILED)
-        .order_by(TransferQueueItem.id.desc()).limit(limit)
-    ).all()
+        .order_by(TransferQueueItem.id.desc()).limit(limit+1)
+    ).mappings().all()
+    if coverage is not None:
+        coverage['transfer_failures'] = dict(limit=limit,returned=min(len(rows),limit),
+            more=len(rows)>limit,order='id_desc',cell_limit_chars=CELL_LIMIT)
     evidence_rows = []
-    for item, source, wave in rows:
+    for row in rows[:limit]:
         try:
-            details = json.loads(item.priority_details_json or "{}")
+            details = json.loads(row['details'] or "{}")
         except (TypeError, ValueError):
             details = {}
         last_error = details.get("last_transfer_error") if isinstance(details, dict) else None
         evidence_rows.append({
-            "queue_item_id": item.id, "source_id": source.id, "source_name": source.name,
-            "source_bucket": source.s3_bucket, "wave_id": wave.id, "wave_name": wave.name,
-            "state": item.state, "attempts": int(item.attempts or 0),
-            "decision_reason": redact_diagnostic_text(item.decision_reason or ""),
-            "last_transfer_error": last_error,
+            "queue_item_id": row['id'], "source_id": row['source_id'], "source_name": row['source_name'],
+            "source_bucket": row['s3_bucket'], "wave_id": row['wave_id'], "wave_name": row['wave_name'],
+            "state": row['state'], "attempts": int(row['attempts'] or 0),
+            "decision_reason": redact_diagnostic_text(row['decision_reason'] or ""),
+            "last_transfer_error": clean(last_error),
+            "details_truncated": len(row['details'] or '') > CELL_LIMIT,
         })
     return evidence_rows
 
@@ -6541,6 +6586,33 @@ def postgres_diagnostic_snapshot(session: Session) -> dict:
         FROM pg_locks WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
         GROUP BY mode, granted ORDER BY granted, locks DESC, mode
     """)
+    # Keep PID identity AND transaction start: a later sample of the same PID
+    # can already describe another transaction. Never retain raw SQL/values.
+    collect("blocking_sessions", """
+        WITH activity AS MATERIALIZED (
+            SELECT pid, backend_start, xact_start, query_start, state_change,
+                   backend_type, state, wait_event_type, wait_event,
+                   pg_blocking_pids(pid) AS blocked_by,
+                   octet_length(query) AS captured_query_bytes,
+                   CASE WHEN query ~* '^[[:space:]]*select' THEN 'SELECT'
+                        WHEN query ~* '^[[:space:]]*insert' THEN 'INSERT'
+                        WHEN query ~* '^[[:space:]]*update' THEN 'UPDATE'
+                        WHEN query ~* '^[[:space:]]*delete' THEN 'DELETE'
+                        ELSE 'OTHER' END AS statement_kind
+            FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()
+        )
+        SELECT *, EXTRACT(EPOCH FROM (clock_timestamp()-xact_start)) AS transaction_age_seconds,
+                  EXTRACT(EPOCH FROM (clock_timestamp()-query_start)) AS query_age_seconds
+        FROM activity
+        WHERE state IS DISTINCT FROM 'idle' OR cardinality(blocked_by)>0
+           OR pid IN (SELECT unnest(blocked_by) FROM activity)
+        ORDER BY cardinality(blocked_by) DESC, xact_start NULLS LAST, pid LIMIT 101
+    """)
+    graph = snapshot['queries'].get('blocking_sessions')
+    if graph is not None:
+        snapshot['blocking_sessions_coverage'] = dict(limit=100, more=len(graph)>100,
+            note='Live non-atomic view. PID identity includes backend_start; SQL and parameters excluded.')
+        snapshot['queries']['blocking_sessions'] = graph[:100]
     collect("largest_tables", """
         SELECT relname AS table_name, n_live_tup, n_dead_tup,
                seq_scan, idx_scan, n_mod_since_analyze,
@@ -6556,7 +6628,16 @@ def postgres_diagnostic_snapshot(session: Session) -> dict:
                current_setting('work_mem') AS work_mem,
                current_setting('effective_cache_size') AS effective_cache_size,
                current_setting('track_io_timing', true) AS track_io_timing
+               ,current_setting('track_activity_query_size') AS track_activity_query_size
+               ,current_setting('TimeZone') AS database_timezone
+               ,pg_postmaster_start_time() AS database_started_at
     """)
+    from app.production_migrations import PRODUCTION_SCHEMA_VERSION
+    snapshot['expected_schema_revision'] = PRODUCTION_SCHEMA_VERSION
+    collect('schema_receipts', '''
+        SELECT version, applied_at, substr(checksum,1,65) AS checksum
+        FROM raijin_schema_revisions ORDER BY version DESC LIMIT 20
+    ''')
     # Optional extension: discover its schema and supported timing columns
     # instead of issuing a failing query on every bundle. No extension install,
     # preload change, database grant or service restart is performed here.
@@ -6614,6 +6695,7 @@ def platform_status_history(limit: int = 120) -> dict:
             "available": bool(value.get("available")),
             "resources": value.get("resources") or {},
             "services": value.get("services") or {},
+            "container_evidence": value.get("container_evidence"),
         } for value in values[-limit:] if isinstance(value, dict)]
         return {"available": True, "samples": samples}
     except (OSError, ValueError, json.JSONDecodeError):
@@ -6633,11 +6715,13 @@ def executive_diagnostic_snapshot(session: Session) -> dict:
 
 
 def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
-                            archive_path: Path) -> tuple[str, dict]:
+                            archive_path: Path, client_context: list[dict] | None = None) -> tuple[str, dict]:
     """Write a complete-log ZIP without loading the log or archive into memory."""
     generated_at = utcnow()
     from app.diagnostic_collection import Collector, maintenance_snapshot
+    from app.diagnostic_evidence import file_snapshot, operational_snapshots
     capture = Collector(session)
+    row_coverage = {}
     entries = {
         "runtime.json": capture.get("runtime.json", lambda: {
             "generated_at": generated_at,
@@ -6648,34 +6732,54 @@ def build_diagnostic_bundle(session: Session, *, app_logs: dict, log_path: Path,
         }),
         "host-status.json": capture.get("host-status.json", platform_status, database=False),
         "host-resource-history.json": capture.get("host-resource-history.json", platform_status_history, database=False),
+        "container-resources.json": capture.get("container-resources.json", lambda: file_snapshot(
+            Path(platform_status_file).with_name('runtime-diagnostics.json')), database=False),
+        "update-control.json": capture.get("update-control.json", lambda: file_snapshot(
+            os.environ.get('RAIJIN_UPDATE_RESULT_FILE', '/run/update-control/result.json'),
+            ('state','message','progress','current_revision','available_revision','previous_revision',
+             'database_schema_revision','request_id','maintenance_id','updated_at')), database=False),
         "maintenance.json": capture.get("maintenance.json", lambda: maintenance_snapshot(session)),
         "postgres-diagnostics.json": capture.get("postgres-diagnostics.json", lambda: postgres_diagnostic_snapshot(session)),
         "executive-preparation.json": capture.get("executive-preparation.json", lambda: executive_diagnostic_snapshot(session)),
         "api-latency.json": capture.get("api-latency.json", api_latency_snapshot, database=False),
+        "http-errors.json": capture.get("http-errors.json", diagnostic_http.snapshot, database=False),
+        "browser-gates.json": dict(available=bool(client_context), samples=client_context or [],
+            note='Optional, untrusted client observations from this browser, capped at 40 transitions/24h. Not current server state.'),
         # Never make a diagnostic collection aggregate every inventory row.
         # The compact source view carries the persisted discovery-size cache.
         "sources.json": capture.get("sources.json", lambda: list_sources(session, compact=True)),
         "projects.json": capture.get("projects.json", lambda: diagnostic_rows(session, MigrationProject,
-            ("id", "name", "status", "continuous_transfer_drain_requested", "created_at", "updated_at"))),
+            ("id", "name", "status", "continuous_transfer_drain_requested", "created_at", "updated_at"), coverage=row_coverage)),
         "waves.json": capture.get("waves.json", lambda: diagnostic_rows(session, Wave,
-            ("id", "source_id", "name", "status", "restore_tier", "restore_days", "created_at", "last_poll_at"))),
+            ("id", "source_id", "name", "status", "restore_tier", "restore_days", "created_at", "last_poll_at",
+             "batch_job_id","batch_job_status","pipeline_run_id","creation_configuration_id","poll_count",
+             "restore_observed_at","first_restore_available_at","last_restore_available_at",
+             "restore_reapproval_required","restore_reapproval_reason","availability_head_requests",
+             "last_availability_poll_objects","last_availability_poll_seconds"), coverage=row_coverage)),
         "tasks.json": capture.get("tasks.json", lambda: diagnostic_rows(session, Task,
-            ("id", "wave_id", "kind", "state", "attempts", "error", "available_at", "lease_expires_at", "created_at"))),
+            ("id", "wave_id", "kind", "state", "attempts", "failure_count", "worker_id", "error", "available_at", "lease_expires_at", "created_at"), coverage=row_coverage)),
         "discovery-jobs.json": capture.get("discovery-jobs.json", lambda: diagnostic_rows(session, DiscoveryJob,
-            ("id", "source_id", "mode", "state", "attempts", "checkpoint_pages_completed", "checkpoint_objects_observed", "checkpoint_bytes_observed", "checkpoint_prefix", "error", "created_at", "completed_at"))),
+            ("id", "source_id", "mode", "state", "attempts", "checkpoint_pages_completed", "checkpoint_objects_observed", "checkpoint_bytes_observed", "checkpoint_prefix", "error", "created_at", "completed_at"), coverage=row_coverage)),
         "transfer-queue.json": capture.get("transfer-queue.json", lambda: diagnostic_rows(session, TransferQueueItem,
-            ("id", "project_id", "source_id", "wave_id", "object_id", "size_bytes", "state", "attempts", "priority_score", "priority_band", "retry_at", "lease_expires_at", "decision_reason", "priority_details_json", "created_at", "updated_at"))),
-        "transfer-failures.json": capture.get("transfer-failures.json", lambda: diagnostic_transfer_failures(session)),
+            ("id", "project_id", "source_id", "wave_id", "object_id", "size_bytes", "state", "attempts", "priority_score", "priority_band", "retry_at", "lease_owner", "lease_expires_at", "decision_reason", "priority_details_json", "created_at", "updated_at"), coverage=row_coverage)),
+        "transfer-failures.json": capture.get("transfer-failures.json", lambda: diagnostic_transfer_failures(session, coverage=row_coverage)),
         "events.json": capture.get("events.json", lambda: diagnostic_rows(session, Event,
-            ("id", "source_id", "wave_id", "migration_project_id", "kind", "message", "created_at"))),
+            ("id", "source_id", "wave_id", "migration_project_id", "kind", "message", "created_at"), coverage=row_coverage)),
         "application-log-collection.json": {key: app_logs.get(key) for key in ("status", "from", "until", "component", "level", "collected_at", "truncated", "full_export")},
     }
+    entries.update(operational_snapshots(session, capture))
+    entries['dataset-coverage.json'] = dict(captures=capture.coverage, tables=row_coverage,
+        note='Independent captures, not an atomic system snapshot. more=true means sampled, not complete. No inventory scans.')
     entries["collection-errors.json"] = capture.errors
     manifest = {
         "format": "raijin-diagnostic-bundle/v1",
+        "evidence_revision": 2,
+        "capture_started_at": generated_at,
+        "capture_finished_at": utcnow(),
         "generated_at": generated_at,
         "contains": sorted([*entries, "application-log.txt"]),
-        "limits": {"operational_rows_per_dataset": 1000},
+        "limits": {"operational_rows_per_dataset": 1000, "new_metadata_rows_per_dataset": 100,
+                   "text_cell_chars": 8192, "host_history_samples": 120},
         "application_log_bytes": log_path.stat().st_size,
         "secrets_included": False,
         "par_included": False,
@@ -6804,7 +6908,8 @@ def _upload_diagnostic_bundle_once(payload: DiagnosticBundleRequest, request: Fa
                 os.link(log_file, snapshot)
                 snapshot_inode = snapshot.stat().st_ino
                 filename, metadata = build_diagnostic_bundle(
-                    session, app_logs=app_logs, log_path=snapshot, archive_path=archive_path)
+                    session, app_logs=app_logs, log_path=snapshot, archive_path=archive_path,
+                    client_context=payload.client_context)
             except OSError as error:
                 raise HTTPException(status_code=507, detail=(
                     "Não foi possível montar o bundle completo. Verifique o espaço livre da VM."

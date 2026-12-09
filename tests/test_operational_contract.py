@@ -2190,10 +2190,12 @@ def test_diagnostic_queue_export_uses_current_queue_evidence_fields_and_tolerate
                                  priority_details_json=json.dumps({"last_transfer_error": {"message": "AWS denied", "aws": {"operation": "GetObject", "error_code": "AccessDenied"}}}))
         session.add(item); session.commit()
 
+        item_id = item.id  # Evidence collection deliberately does not hydrate ORM instances.
+
         rows = main.diagnostic_rows(session, TransferQueueItem, ("id", "decision_reason", "entry_reason"))
         failures = main.diagnostic_transfer_failures(session)
 
-    assert rows == [{"id": item.id, "decision_reason": "eligible after restore"}]
+    assert rows == [{"id": item_id, "decision_reason": "eligible after restore"}]
     assert failures[0]["last_transfer_error"]["aws"]["operation"] == "GetObject"
 
 
@@ -2322,8 +2324,8 @@ def test_diagnostic_bundle_preserves_complete_log_beyond_preview_limit(tmp_path,
         'available':True,'sources':[{'source_id':17,'checkpoint_id':987,'last_progress_at':None}]})
     monkeypatch.setattr(main, "api_latency_snapshot", lambda: {})
     monkeypatch.setattr(main, "list_sources", lambda _session, compact: [])
-    monkeypatch.setattr(main, "diagnostic_rows", lambda _session, _model, _fields: [])
-    monkeypatch.setattr(main, "diagnostic_transfer_failures", lambda _session: [])
+    monkeypatch.setattr(main, "diagnostic_rows", lambda _session, _model, _fields, **_kw: [])
+    monkeypatch.setattr(main, "diagnostic_transfer_failures", lambda _session, **_kw: [])
     name, metadata = main.build_diagnostic_bundle(
         None, app_logs={"status": "SUCCEEDED", "full_export": True},
         log_path=log_path, archive_path=archive_path)
@@ -2361,7 +2363,7 @@ def test_diagnostic_bundle_streams_upload_and_removes_local_files(tmp_path, monk
     monkeypatch.setattr(main, "auth_audit", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(main, "console_principal", lambda _request: {"id": 1})
 
-    def fake_bundle(_session, *, app_logs, log_path, archive_path):
+    def fake_bundle(_session, *, app_logs, log_path, archive_path, client_context=None):
         assert log_path.read_bytes() == b"complete collected log"
         assert app_logs["full_export"] is True
         archive_path.write_bytes(b"streamed zip")

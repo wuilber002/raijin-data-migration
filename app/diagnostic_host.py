@@ -1,0 +1,190 @@
+"""Small host-side evidence; stdlib only, compatible with host Python 3.6.
+
+Never inspect environment, mounts, command lines, credentials or inventory.
+The API consumes only the resulting read-only file; it gets no Podman access.
+"""
+import datetime
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import re
+
+CONTAINERS = ('raijin-postgres', 'raijin-app', 'raijin-raikou-shin',
+              'raijin-raikou-sei', 'raijin-raikou-ko', 'raijin-raikou-kai',
+              'raijin-transfer-worker')
+FIELDS = {'name': '.Name', 'state': '.State.Status', 'started_at': '.State.StartedAt',
+          'finished_at': '.State.FinishedAt', 'oom_killed': '.State.OOMKilled',
+          'exit_code': '.State.ExitCode', 'pid': '.State.Pid',
+          'restart_count': '.RestartCount', 'memory_limit_bytes': '.HostConfig.Memory',
+          'memory_swap_limit_bytes': '.HostConfig.MemorySwap'}
+
+
+def kernel_memory_events(run):
+    """Retain OOM + restart evidence even between timer samples.
+
+    Never copy kernel messages: cpuset paths/arguments can carry user data.
+    Keep only category, timestamp, PID, comm and memory counters.
+    """
+    try:
+        result=run(['journalctl','--no-pager','--output=json','--since=-24h',
+            '_TRANSPORT=kernel','--grep=Out of memory|oom-kill|Killed process','--lines=40'],
+            stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=2,check=False)
+        if result.returncode or len(result.stdout)>131072:
+            raise ValueError('Kernel evidence unavailable')
+        rows=[]
+        for line in result.stdout.decode('utf-8').splitlines()[-40:]:
+            value=json.loads(line)
+            if not isinstance(value,dict):
+                continue
+            message=value.get('MESSAGE','')
+            if not isinstance(message,str):
+                continue
+            match=re.search(r'Killed process ([0-9]{1,10}) \(([A-Za-z0-9_.-]{1,32})\)',message)
+            if not match:
+                continue
+            row=dict(event='OOM_KILL',pid=int(match[1]),process_name=match[2])
+            stamp=value.get('__REALTIME_TIMESTAMP','')
+            if isinstance(stamp,str) and re.fullmatch('[0-9]{1,18}',stamp):
+                row['at']=datetime.datetime.fromtimestamp(int(stamp)/1000000,datetime.timezone.utc).isoformat()
+            boot=value.get('_BOOT_ID','')
+            if isinstance(boot,str) and re.fullmatch('[a-f0-9]{32}',boot):
+                row['boot_id']=boot
+            for key,number in re.findall(r'(total-vm|anon-rss|file-rss|shmem-rss):([0-9]{1,15})kB',message):
+                row[key.replace('-','_')+'_bytes']=int(number)*1024
+            rows.append(row)
+        return dict(available=True,lookback_hours=24,limit=40,capped=len(result.stdout.splitlines())>=40,events=rows)
+    except (OSError,ValueError,OverflowError,subprocess.TimeoutExpired):
+        return dict(available=False,reason='KERNEL_OOM_EVIDENCE_UNAVAILABLE')
+
+
+def read(path, cap=8192):
+    with open(str(path), encoding='utf-8') as stream:
+        value = stream.read(cap + 1)
+    if len(value) > cap:
+        raise ValueError('Evidence exceeds limit')
+    return value.strip()
+
+
+def process_memory(pid, proc=Path('/proc')):
+    result = {}
+    for line in read(proc / str(pid) / 'status').splitlines():
+        key, _, value = line.partition(':')
+        if key in ('VmRSS', 'VmSwap', 'VmHWM'):
+            result[{'VmRSS':'rss_bytes', 'VmSwap':'swap_bytes', 'VmHWM':'peak_rss_bytes'}[key]] = int(value.split()[0]) * 1024
+        elif key == 'Threads':
+            result['threads'] = int(value)
+    # A PID alone can be reused. Retain boot ID + start ticks to identify it.
+    stat = read(proc / str(pid) / 'stat').rsplit(')', 1)[1].split()
+    result['start_ticks'] = int(stat[19])
+    return result
+
+
+def cgroup_memory(pid, proc=Path('/proc'), root=Path('/sys/fs/cgroup')):
+    path = next((line[3:] for line in read(proc / str(pid) / 'cgroup').splitlines()
+                 if line.startswith('0::')), None)
+    if path is None:
+        return {'available': False, 'reason': 'CGROUP_V2_UNAVAILABLE'}
+    target = (root / path.lstrip('/')).resolve()
+    if root.resolve() not in target.parents and target != root.resolve():
+        raise ValueError('Invalid cgroup path')
+    result = {'available': True}
+    for filename in ('memory.current', 'memory.peak', 'memory.max', 'memory.swap.current', 'memory.swap.max'):
+        try:
+            value = read(target / filename, 128)
+            result[filename] = value if value == 'max' else int(value)
+        except (OSError, ValueError):
+            result[filename] = None
+    try:
+        result['memory.events'] = {key: int(value) for key, value in
+            (line.split() for line in read(target / 'memory.events').splitlines())
+            if key in ('low', 'high', 'max', 'oom', 'oom_kill', 'oom_group_kill')}
+    except (OSError, ValueError):
+        result['memory.events'] = None
+    return result
+
+
+def snapshot(run=subprocess.run, proc=Path('/proc'), cgroups=Path('/sys/fs/cgroup')):
+    now = datetime.datetime.now(datetime.timezone.utc)
+    evidence = {'available': True, 'generated_at': now.isoformat(),
+                'local_time': now.astimezone().isoformat(), 'containers': [], 'errors': {}}
+    evidence['kernel_memory_events']=kernel_memory_events(run)
+    try:
+        clock = run(['timedatectl', 'show', '--property=Timezone', '--property=NTPSynchronized',
+                     '--property=NTP'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                     timeout=1, check=False)
+        if clock.returncode or len(clock.stdout)>1024:
+            raise ValueError('Clock probe unavailable')
+        evidence['clock'] = {key: value for key,value in
+            (line.split('=',1) for line in clock.stdout.decode('utf-8').splitlines() if '=' in line)
+            if key in ('Timezone','NTPSynchronized','NTP')}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        evidence['errors']['clock'] = 'CLOCK_PROBE_UNAVAILABLE'
+    for field, path in (('boot_id', proc/'sys/kernel/random/boot_id'), ('uptime_seconds', proc/'uptime')):
+        try:
+            value = read(path, 256)
+            evidence[field] = float(value.split()[0]) if field == 'uptime_seconds' else value
+        except (OSError, ValueError):
+            evidence['errors'][field] = 'UNAVAILABLE'
+    try:
+        evidence['swap'] = {line.split(':')[0]: int(line.split()[1])*1024
+            for line in read(proc/'meminfo').splitlines() if line.startswith(('SwapTotal:', 'SwapFree:'))}
+    except (OSError, ValueError):
+        evidence['errors']['swap'] = 'UNAVAILABLE'
+    evidence['pressure'] = {}
+    for kind in ('cpu', 'memory', 'io'):
+        try:
+            evidence['pressure'][kind] = read(proc/'pressure'/kind, 1024)
+        except OSError:
+            evidence['pressure'][kind] = None
+    # One invocation, one fixed list, no shell; only the named scalar fields.
+    template = '{' + ','.join('"%s":{{json %s}}' % pair for pair in FIELDS.items()) + '}'
+    try:
+        result = run(['podman', 'inspect', '--format', template, *CONTAINERS],
+                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=4, check=False)
+        if len(result.stdout) > 32768:
+            raise ValueError('Container evidence exceeds limit')
+        for line in result.stdout.decode('utf-8').splitlines():
+            row = json.loads(line)
+            row['name'] = row['name'].lstrip('/')
+            if row['name'] not in CONTAINERS:
+                continue
+            pid = row.get('pid')
+            if type(pid) is int and pid > 0:
+                for key, collect in (('process', lambda: process_memory(pid, proc)),
+                                     ('cgroup', lambda: cgroup_memory(pid, proc, cgroups))):
+                    try:
+                        row[key] = collect()
+                    except (OSError, ValueError, IndexError):
+                        row[key] = {'available': False, 'reason': 'PROCESS_ENDED_OR_UNREADABLE'}
+            evidence['containers'].append(row)
+        if result.returncode:
+            evidence['errors']['containers'] = 'SOME_CONTAINERS_UNAVAILABLE'
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        evidence['errors']['containers'] = 'CONTAINER_PROBE_UNAVAILABLE'
+    evidence['partial'] = bool(evidence['errors'])
+    return evidence
+
+
+def main():
+    import sys
+    output = Path(sys.argv[1])
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', prefix='runtime-diagnostics.',
+                dir=str(output.parent), delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(snapshot(), stream, separators=(',', ':'))
+        os.chmod(str(temporary), 0o644)
+        os.replace(str(temporary), str(output))
+    finally:
+        try:
+            if temporary is not None:
+                temporary.unlink()
+        except FileNotFoundError:
+            pass
+
+
+if __name__ == '__main__':
+    main()

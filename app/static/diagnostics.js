@@ -40,7 +40,8 @@
   }
   async function upload(interval) {
     status.textContent = 'Validando a PAR, preparando o ZIP e enviando os logs…';
-    const result = await api('/api/admin/diagnostic-bundle', {method:'POST', body:JSON.stringify(interval)}, 180000);
+    const result = await api('/api/admin/diagnostic-bundle', {method:'POST', body:JSON.stringify({
+      ...interval,client_context:window.raijinDiagnosticContext?.snapshot()||[]})}, 180000);
     const partial = result.partial ? `\nBundle parcial: dados indisponíveis em ${(result.unavailable_datasets || []).join(', ')}. Os logs coletados foram incluídos.` : '';
     status.textContent = `Bundle enviado: ${result.object_name}\n${result.size_bytes} bytes · SHA-256 ${result.sha256}${partial}`;
   }

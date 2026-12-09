@@ -24,6 +24,8 @@ def emergency(browser, *, fail_upload=False):
             route.fulfill(body=Path('app/static/diagnostics.html').read_text(), content_type='text/html')
         elif path == '/static/diagnostics.js':
             route.fulfill(body=Path('app/static/diagnostics.js').read_text(), content_type='text/javascript')
+        elif path == '/static/diagnostic-context.js':
+            route.fulfill(body=Path('app/static/diagnostic-context.js').read_text(), content_type='text/javascript')
         elif path.startswith('/api/'):
             calls.append(dict(path=path, method=request.method, body=request.post_data_json if request.post_data else None,
                               csrf=request.headers.get('x-raijin-csrf-token')))

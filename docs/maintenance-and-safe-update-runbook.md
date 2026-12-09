@@ -331,6 +331,9 @@ válidos. Durante o reinício efetivo da API, aguarde sua volta e autentique-se
 novamente se necessário. Não se deve desligar autenticação, retirar a manutenção
 nem liberar workers para obter diagnóstico.
 
+A cobertura das evidências, limites e uso para OOM, locks, restore, importação
+e CSV estão em [Evidências do bundle de diagnóstico](diagnostic-bundle.md).
+
 Validação local desta recuperação: 58 testes passaram em SQLite/PostgreSQL,
 incluindo prévia e confirmação pelo CLI, preservação de políticas/backlog,
 rollback após falha, recusa de dono vivo e mudança concorrente para `UPDATING`.

@@ -1,0 +1,84 @@
+"""Correlatable failures without request bodies, SQL, URLs or exception text."""
+from collections import deque
+from datetime import datetime, timezone
+import json
+import os
+import re
+from threading import Lock
+
+_errors = deque(maxlen=200)
+_lock = Lock()
+
+
+def record(request, status_code, elapsed_ms, request_id, error=None):
+    route = request.scope.get('route')
+    path = getattr(route, 'path', '/api/[unmatched]')
+    sample = dict(at=datetime.now(timezone.utc).isoformat(), request_id=request_id,
+        method=request.method, path=path, status_code=status_code, elapsed_ms=elapsed_ms,
+        resource_ids={key:int(value) for key,value in request.path_params.items()
+            if key in ('source_id','wave_id','task_id','configuration_id','project_id')
+            and str(value).isascii() and str(value).isdigit() and 0<int(value)<2**63})
+    sample.update(getattr(request.state, 'diagnostic_error', {}))
+    if error is not None:
+        sample['exception_type'] = type(error).__name__[:80]
+        original = getattr(error, 'orig', None)
+        code = getattr(original, 'sqlstate', None) or getattr(original, 'pgcode', None)
+        if isinstance(code,str) and re.fullmatch('[0-9A-Z]{5}',code):
+            sample['sqlstate'] = code
+    with _lock:
+        _errors.append(sample)
+    # Durable via the existing bounded host journal/collector, unlike the
+    # in-memory ring. Never print the exception, detail, bind values or input.
+    try:
+        os.write(1, ('HTTP_DIAGNOSTIC '+json.dumps(sample, separators=(',',':'))+'\n').encode())
+    except OSError:
+        pass
+
+
+def snapshot():
+    with _lock:
+        values = list(_errors)
+    return dict(available=True, capacity=200, samples=values,
+        persistence='Process-local ring; HTTP_DIAGNOSTIC journal entries survive API restarts.',
+        note='Handled errors expose only code/type/location, never raw input or provider detail.')
+
+
+async def http_exception(request, error):
+    from fastapi.exception_handlers import http_exception_handler
+    evidence = dict(exception_type=type(error).__name__)
+    detail = error.detail
+    if isinstance(detail,dict) and isinstance(detail.get('code'), str) and re.fullmatch('[A-Z][A-Z0-9_]{0,79}', detail['code']):
+        evidence['error_code'] = detail['code']
+    elif isinstance(detail,str):
+        # Historical import endpoints return human text, sometimes interpolated
+        # with bucket/key values. Classify known templates; never copy detail.
+        templates = (
+            (r'Line ([0-9]+) must use the s3://bucket/key format', 'IMPORT_URI_FORMAT'),
+            (r'Line ([0-9]+) must identify one S3 object', 'IMPORT_OBJECT_REQUIRED'),
+            (r"Line ([0-9]+) belongs to bucket .*", 'IMPORT_BUCKET_MISMATCH'),
+            (r'The import exceeds the safety limit of .*', 'IMPORT_TOO_MANY_OBJECTS'),
+            (r'The import contains no S3 object URIs', 'IMPORT_EMPTY'),
+            (r'Storage class .* is not available in the current source discovery', 'STORAGE_CLASS_UNAVAILABLE'))
+        for pattern,code in templates:
+            match = re.fullmatch(pattern,detail)
+            if match:
+                evidence['error_code'] = code
+                if match.lastindex and len(match[1])<=9:
+                    evidence['input_line'] = int(match[1])
+                break
+    request.state.diagnostic_error = evidence
+    return await http_exception_handler(request,error)
+
+
+async def validation_exception(request, error):
+    from fastapi.exception_handlers import request_validation_exception_handler
+    # A Pydantic loc can contain attacker-controlled map keys. Retain only
+    # known input field names, never arbitrary labels, msg, ctx or input.
+    fields = {'body','query','path','source_id','wave_id','project_id','configuration_id',
+        'content','max_bytes','restore_days','storage_class','accept_missing',
+        'missing_report_id','discovery_draft_id','revision','start_at','end_at'}
+    request.state.diagnostic_error = dict(exception_type='RequestValidationError',
+        validation=[dict(type=item['type'] if re.fullmatch('[a-z0-9_.]{1,80}',item['type']) else 'other',
+            location=[part if part in fields else '[field]' for part in item.get('loc',()) if isinstance(part,str)])
+            for item in error.errors()[:12]])
+    return await request_validation_exception_handler(request,error)

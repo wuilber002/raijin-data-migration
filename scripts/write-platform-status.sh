@@ -85,6 +85,11 @@ printf '{"available":true,"generated_at":"%s","resources":{"cpu_percent":%s,"cpu
 chmod 644 "$temporary_file"
 mv "$temporary_file" "$status_file"
 
+# Independent, bounded forensic snapshot. An unavailable container/probe must
+# not prevent basic host status, log collection or maintenance recovery.
+python3 /opt/raijin-data-migration/release/app/diagnostic_host.py \
+  "$runtime_root/runtime-diagnostics.json" 2>/dev/null || true
+
 # Keep a small host-pressure timeline for diagnostic bundles.  The web/API
 # container has this directory mounted read-only, so this is both safer and
 # more representative than asking the browser to infer VM pressure.  It is
@@ -102,6 +107,16 @@ try:
 except Exception:
     history = []
 current = json.load(open(status_path, encoding="utf-8"))
+try:
+    from pathlib import Path
+    evidence = json.load(open(str(Path(status_path).with_name('runtime-diagnostics.json')), encoding='utf-8'))
+    if evidence.get('generated_at'):
+        # Kernel events/clock are in the current snapshot; do not duplicate
+        # those same 24h events in all 120 history samples.
+        current['container_evidence'] = {key:evidence.get(key) for key in (
+            'generated_at','boot_id','uptime_seconds','containers','swap','pressure')}
+except Exception:
+    pass
 history.append(current)
 json.dump(history[-120:], open(output_path, "w", encoding="utf-8"), separators=(",", ":"))
 PY
