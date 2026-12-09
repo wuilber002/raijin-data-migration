@@ -41,6 +41,7 @@ from app import discovery_statistics
 from app import copy_retry
 from app import aws_auth_blocker
 from app import wave_configurations
+from app import import_pipeline_pool
 from app import host_resources
 from sqlalchemy import and_, case, delete, func, or_, select, text, update
 from sqlalchemy.exc import DBAPIError
@@ -1088,6 +1089,13 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
     blocked_sources = aws_auth_blocker.blocked_source_ids(session)
     if blocked_sources:
         query = query.where(or_(Task.kind == 'VERIFY_WAVE', Source.id.not_in(blocked_sources), Task.state == TaskState.RUNNING))
+    # Recheck a cross-configuration pause/failure even after submission was
+    # queued. Filter before LIMIT: held work must not starve accepted-job polls.
+    # Running operations retain their normal durable recovery path.
+    if allowed_kinds is None or 'SUBMIT_BATCH_RESTORE' in allowed_kinds:
+        query = query.where(or_(Task.kind != 'SUBMIT_BATCH_RESTORE',Task.state != TaskState.READY,
+            Wave.pipeline_run_id.is_(None),
+            Wave.pipeline_run_id.not_in(import_pipeline_pool.blocked_submission_runs())))
     if allowed_kinds is not None:
         query = query.where(Task.kind.in_(allowed_kinds))
     candidates = list(session.scalars(
@@ -5258,7 +5266,8 @@ def run_once(role: str = WORKER_ROLE) -> None:
                 DynamicPipelineRun.scheduled_restores.is_(True),
                 DynamicPipelineRun.status.not_in(["COMPLETED", "HISTORICAL", "NEEDS_ATTENTION"]),
                 or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
-            ).order_by(DynamicPipelineRun.source_id, DynamicPipelineRun.id))):
+            ).order_by(DynamicPipelineRun.source_id,
+                wave_configurations.ordering.rank(DynamicPipelineRun.__table__),DynamicPipelineRun.id))):
                 if not wave_configurations.admit_run(session, run):
                     continue
                 if import_pipeline_run(run):

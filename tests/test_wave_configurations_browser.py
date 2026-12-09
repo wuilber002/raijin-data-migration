@@ -81,6 +81,15 @@ def test_history_edit_delete_and_stale_source_use_real_modal_and_json(tmp_path):
         assert page.locator('[data-config-edit]').count()==2
         assert page.locator('[data-config-delete]').count()==1
         assert page.locator('#wave-configurations-list img').count()==0
+        # Shared slots do not pretend the previous transfer is a FIFO gate.
+        page.evaluate('''async()=>{const item=items.find(item=>item.id===2);
+          item.queued_behind_run_id=null;item.scheduling_policy='SOURCE_IMPORT_POOL';
+          await loadWaveConfigurations();}''')
+        assert 'Aguarda vaga/agendador da source' in page.locator('#wave-configurations-list').inner_text()
+        page.evaluate('''async()=>{items.find(item=>item.id===2).source_blocked_by_run_id=49;
+          await loadWaveConfigurations();}''')
+        assert 'Bloqueio/validação no pipeline #49' in page.locator('#wave-configurations-list').inner_text()
+        assert 'Aguarda vaga/agendador da source' not in page.locator('#wave-configurations-list').inner_text()
         page.locator('[data-config-edit="1"]').click()
         assert page.locator('#wave-configuration-size').input_value()=='5'
         assert page.locator('#wave-configuration-unit').input_value()=='TB'

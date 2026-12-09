@@ -60,16 +60,58 @@ Sem alteração da VM nem chamadas AWS/OCI reais.
 ## Pipelines contínuos
 
 É possível cadastrar vários pipelines (normais e por import de arquivo) para
-o mesmo discovery. Eles executam sequencialmente por source. Por exemplo:
+o mesmo discovery. A ordem das listas é preservada por source. Por exemplo:
 
 1. Import de 16.008 arquivos.
 2. Import de 1.288 outros arquivos.
 3. Pipeline normal para os arquivos elegíveis restantes.
 
-A primeira configuração elegível inicia pelo processo normal do controlador;
-as seguintes aguardam a conclusão das transferências da anterior. Cadastro não
-é um modo de rascunho: pode resultar em restore AWS conforme a programação e
-as políticas já configuradas. Falhas ou pausas não autorizam ultrapassagem.
+A primeira configuração elegível inicia pelo processo normal do controlador.
+Entre **imports contínuos**, quando a anterior já atribuiu todos os seus arquivos
+a waves e possui validação inicial de restore, a próxima pode ocupar as vagas
+livres da source, mesmo que a anterior ainda esteja restaurando ou transferindo.
+A primeira aceitação AWS (ou disponibilidade comprovada, para fluxos sem restore)
+continua necessária: um erro inicial de controle/IAM não deve gerar uma cascata
+de novas tentativas pagas entre listas. O isolamento de validação manual continua
+impedindo a passagem até a liberação explícita do operador.
+
+O horizonte é compartilhado por todas as configurações de import da source:
+duas waves não concluídas no início, até três após o restore completo da primeira,
+sempre com no máximo duas futuras/pendentes de disponibilidade. Até dois slots de
+restore são compartilhados, incluindo tarefas de submissão já enfileiradas. Os
+limites globais/projeto, os buffers e a proteção de expiração continuam vigentes;
+a projeção do estoque também é compartilhada durante a passagem do controlador.
+Cadastrar mais configurações não multiplica esses limites.
+
+**Uma wave nunca mistura arquivos de configurações diferentes.** O último grupo
+pequeno de uma lista permanece separado do primeiro grupo da seguinte, mesmo
+que coubessem juntos no tamanho-alvo. Lista, ordem dos arquivos, configuração de
+origem, retenção, tier e estratégia pertencem à wave correspondente. Waves e jobs
+AWS existentes não são repacotados nem reenviados por esta mudança.
+
+Pipelines **normais** mantêm a fila por conclusão das transferências; eles não
+aderem ao pool de listas importadas. Pausas, falhas e reaprovação de restore de
+uma configuração anterior impedem novas admissões à frente. Recuperações mantêm
+suas validações conservadoras existentes; não são disparadas automaticamente.
+Uma submissão da próxima configuração já enfileirada, mas ainda não iniciada,
+também aguarda se surgir esse bloqueio: permanece pronta, sem gastar tentativas.
+Polling de jobs aceitos e operações já em execução não são cancelados por isso.
+Uma configuração sem waves aguardando vaga continua em fila e pode ser removida;
+ativação e primeira wave são gravadas juntas. O modal distingue espera de vaga do
+bloqueio/validação em um pipeline. A política usa metadados já existentes, sem
+migração de banco, alteração de listas ou varredura do inventário para admitir
+uma configuração.
+
+Cadastro não é um modo de rascunho: pode resultar em restore AWS conforme a
+programação e as políticas já configuradas.
+
+Validação local desta política em SQLite/PostgreSQL: listas e parâmetros
+separados, cauda pequena sem mistura, horizonte compartilhado após reinício,
+dois materializadores concorrentes, estoque projetado entre configurações,
+limites globais/projeto, pausas, falhas, validação isolada, retenção de submissões
+enfileiradas e continuidade do polling. Chromium cobre os novos motivos de espera
+no modal, junto às regressões de cadastro, edição e remoção. Nenhuma chamada AWS/OCI
+real nem atualização da VM faz parte dessa validação.
 
 Os arquivos de uma lista importada ficam reservados mesmo quando o pipeline
 está em fila. Outro import não pode reservar os mesmos objetos; um pipeline

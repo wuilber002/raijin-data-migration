@@ -343,6 +343,7 @@ maintenance.register_tables(Base.metadata)
 console_read_models.register_tables(Base.metadata)
 from app import aws_auth_blocker
 from app import wave_configurations
+from app import import_pipeline_pool
 from app import import_discovery
 from app import discovery_statistics
 from app import import_missing_reports
@@ -3404,6 +3405,9 @@ def continuous_pipeline_wave_horizon(session: Session, run: DynamicPipelineRun,
     partial first restore nor a later wave completing first opens this gate.
     Existing metadata/evidence makes this restart-safe without a new schema.
     """
+    if import_pipeline_run(run):
+        first=import_pipeline_pool.first_wave(session,run)
+        waves=[first] if first else []
     waves = waves if waves is not None else list(session.scalars(select(Wave).where(
         Wave.pipeline_run_id == run.id).order_by(Wave.id)))
     live_history = [wave for wave in waves if wave.status != "SUPERSEDED"]
@@ -16210,6 +16214,8 @@ def next_import_pipeline_wave_objects(session: Session, run: DynamicPipelineRun,
     ).where(
         ImportPipelineItem.pipeline_run_id == run.id,
         ImportPipelineItem.wave_id.is_(None),
+        ObjectRecord.source_id==run.source_id,
+        ObjectRecord.wave_id.is_(None),
         ObjectRecord.state == ObjectState.DISCOVERED,
     ).order_by(ImportPipelineItem.sequence).with_for_update(skip_locked=True)).yield_per(5000)
     for item, obj in rows:
@@ -16256,18 +16262,22 @@ def materialize_import_pipeline_horizon(session: Session, settings: RuntimeSetti
     )))
     if any(wave.status in {"PAUSED", "RESTORE_REAPPROVAL_REQUIRED"} for wave in existing):
         return []
+    if run.restore_validation_wave_id is not None and existing:
+        return []
     horizon = continuous_pipeline_wave_horizon(session, run, existing)
     run.restore_horizon_waves = horizon
     # The horizon limits outstanding work, not just AWS restore requests.
     # STANDARD objects can reach TRANSFER_DRAINING immediately; excluding
     # those waves used to materialize the entire inventory in one controller
     # pass while the transfer lane was still busy.
-    terminal_statuses = {"COMPLETED", "VERIFIED", "TRANSFERRED", "SUPERSEDED"}
-    active = [wave for wave in existing if wave.status not in terminal_statuses]
+    active = import_pipeline_pool.active_waves(session,run)
+    # Forecast the common source lane without borrowing any file membership.
+    prior=sorted(active,key=lambda wave:(utc_timestamp(wave.planned_transfer_start_at or scheduler_now)
+        +timedelta(seconds=max(1,int(wave.predicted_transfer_seconds or 1))),wave.id))
     future = sum(wave.status not in CONTINUOUS_PIPELINE_AVAILABLE_STATES for wave in active)
     # Once warmed, preserve two *planned/restoring* waves independently of
     # today's ready-byte stock. AWS submission still obeys its buffer/slots.
-    if horizon == CONTINUOUS_PIPELINE_WAVE_HORIZON and existing and active and len(active) < horizon and not continuous_pipeline_needs_next_wave(
+    if horizon == CONTINUOUS_PIPELINE_WAVE_HORIZON and active and len(active) < horizon and not continuous_pipeline_needs_next_wave(
         session, source.id, settings
     ):
         return []
@@ -16280,7 +16290,7 @@ def materialize_import_pipeline_horizon(session: Session, settings: RuntimeSetti
             session, source.id, run.restore_tier
         )
         restore_at, transfer_at = dynamic_wave_schedule(
-            run, existing, scheduler_now, settings, restore_complete_seconds=restore_complete,
+            run, prior, scheduler_now, settings, restore_complete_seconds=restore_complete,
         )
         name = automatic_wave_name(session, source, "import-pipeline", run.next_sequence)
         run.next_sequence += 1
@@ -16299,6 +16309,7 @@ def materialize_import_pipeline_horizon(session: Session, settings: RuntimeSetti
         session.add(wave); session.flush()
         config = wave_configurations.configuration_for_run(session, run)
         wave.creation_configuration_id = config.id if config else None
+        if config is not None and config.activated_at is None:config.activated_at=utcnow()
         for item, obj, predicted in selected:
             item.wave_id = wave.id
             obj.wave_id = wave.id
@@ -16310,6 +16321,7 @@ def materialize_import_pipeline_horizon(session: Session, settings: RuntimeSetti
             source_id=source.id, wave_id=wave.id,
         )
         existing.append(wave); active.append(wave); created.append(wave)
+        prior.append(wave)
         future += 1
     session.flush()
     wave_configurations.seal_generation(session, run)
@@ -17524,7 +17536,7 @@ def source_completion_statistics(session: Session, source: Source,
 
 
 def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings, now: datetime | None = None) -> int:
-    """Release only due restores inside each dynamic run's durable horizon.
+    """Release due restores inside source-shared import / ordinary run horizons.
 
     Only the adaptive horizon is materialized. Charged S3 Batch jobs are then
     emitted gradually within that horizon. A restore slot is occupied from
@@ -17560,10 +17572,12 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
     project_slots_available = {
         project_id: int(item["grant"]) for project_id, item in project_admissions.items()
     }
+    source_projections={}
     runs = list(session.scalars(select(DynamicPipelineRun).where(
         DynamicPipelineRun.scheduled_restores.is_(True),
         DynamicPipelineRun.status.not_in(["COMPLETED", "HISTORICAL"]),
-    ).order_by(DynamicPipelineRun.source_id, DynamicPipelineRun.id)))
+    ).order_by(DynamicPipelineRun.source_id,
+        wave_configurations.ordering.rank(DynamicPipelineRun.__table__),DynamicPipelineRun.id)))
     for run in runs:
         if run.source.migration_project and run.source.migration_project.status == "PAUSED":
             continue
@@ -17591,10 +17605,10 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
         # from being submitted so far ahead that temporary copies expire.
         replenish_lane = available_backlog_seconds < target_buffer
         within_minimum = available_backlog_seconds < minimum_buffer
-        projected_backlog_seconds = available_backlog_seconds
-        projected_at_seconds = 0.0
-        # At most two restore slots may belong to this run, even if adaptive
-        # capacity across all sources is higher.
+        projected_backlog_seconds,projected_at_seconds=source_projections.get(
+            run.source_id,(available_backlog_seconds,0.0))
+        # At most two restore slots may belong to the source import pool,
+        # regardless of the number of independently configured file lists.
         waves = list(session.scalars(select(Wave).where(Wave.pipeline_run_id == run.id).order_by(
             Wave.planned_restore_at, Wave.id
         )))
@@ -17612,12 +17626,17 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
             }
             for wave in waves
         ))
-        occupied = sum(1 for wave in waves if wave.status in active_statuses or (
+        capacity_waves=import_pipeline_pool.active_waves(session,run) if import_pipeline_run(run) else waves
+        def occupies_slot(wave):
+            return wave.status in active_statuses or (
             wave.status == "RESTORE_SCHEDULED" and session.scalar(select(Task.id).where(
                 Task.wave_id == wave.id, Task.kind == "SUBMIT_BATCH_RESTORE",
                 Task.state.in_([TaskState.READY, TaskState.RUNNING]),
             ).limit(1)) is not None
-        ))
+            )
+        reserved={wave.id for wave in capacity_waves if occupies_slot(wave)}
+        occupied=len(reserved)
+        own_occupied=sum(wave.id in reserved for wave in waves)
         # The source forecast determines how many concurrent restores are
         # useful; the runtime ceiling determines how many may exist across all
         # projects. Both constraints are required for one physical host.
@@ -17625,7 +17644,7 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
         project_grant = project_slots_available.get(project_id, global_slots_available)
         release_capacity = min(source_release_capacity, horizon, occupied + project_grant)
         if not import_bootstrap_accepted:
-            release_capacity = min(release_capacity, 1)
+            release_capacity = min(release_capacity, occupied+max(0,1-own_occupied))
         blocked_older_waves: list[Wave] = []
 
         def record_restore_deferral(wave: Wave, reason: str) -> None:
@@ -17869,6 +17888,7 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
                 project_slots_available[project_id] = max(0, project_slots_available[project_id] - 1)
             projected_backlog_seconds = post_release_backlog_seconds
             projected_at_seconds = max(projected_at_seconds, restore_lead_seconds)
+            source_projections[run.source_id]=(projected_backlog_seconds,projected_at_seconds)
             released += 1
         refresh_dynamic_pipeline_run(session, run)
     return released

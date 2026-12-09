@@ -1,4 +1,4 @@
-"""Source-scoped configuration history and serial continuous-pipeline admission.
+"""Source-scoped configuration history and ordered pipeline admission.
 
 All writers lock the source before reading run/configuration state. No cloud
 calls, restore resubmission, or existing wave parameter updates happen here.
@@ -10,10 +10,11 @@ import json
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_,delete,func,or_,select
 from sqlalchemy.exc import DBAPIError
 
 from app import wave_configuration_totals as data_totals
+from app import import_pipeline_pool,console_pipeline_order as ordering
 
 TERMINAL = ("COMPLETED", "HISTORICAL")
 UNITS = {"MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
@@ -47,12 +48,15 @@ def lock_source(session, source_id, *, nowait=False):
 
 def predecessor(session, run):
     from app import main as m
-    return session.scalar(select(m.DynamicPipelineRun.id).where(
+    position=ordering.rank(m.DynamicPipelineRun.__table__)
+    query=select(m.DynamicPipelineRun.id).where(
         m.DynamicPipelineRun.source_id == run.source_id,
-        func.coalesce(func.nullif(m.DynamicPipelineRun.queue_position, 0), m.DynamicPipelineRun.id) < (run.queue_position or run.id),
+        or_(position<(run.queue_position or run.id),and_(position==(run.queue_position or run.id),m.DynamicPipelineRun.id<run.id)),
         m.DynamicPipelineRun.scheduled_restores.is_(True),
         m.DynamicPipelineRun.status.not_in(TERMINAL),
-    ).order_by(m.DynamicPipelineRun.id).limit(1))
+    )
+    if m.import_pipeline_run(run):query=query.where(~import_pipeline_pool.can_yield(m.DynamicPipelineRun))
+    return session.scalar(query.order_by(position,m.DynamicPipelineRun.id).limit(1))
 
 
 def configuration_for_run(session, run):
@@ -69,13 +73,19 @@ def admit_run(session, run):
     if session.scalar(select(m.DynamicPipelineRun.id).where(m.DynamicPipelineRun.id == run.id)) is None:
         return False
     session.refresh(run)
-    if source.archived_at or run.status in TERMINAL:
+    if source.archived_at or run.status in TERMINAL or (source.migration_project and source.migration_project.status=='PAUSED'):
         return False
     if predecessor(session, run) is not None:
-        run.status = "QUEUED"
+        if run.status!='NEEDS_ATTENTION' and not session.scalar(select(m.Wave.id).where(m.Wave.pipeline_run_id==run.id).limit(1)):
+            run.status = "QUEUED"
+        return False
+    if import_pipeline_pool.blocker(session,run) is not None:
+        if run.status!='NEEDS_ATTENTION':m.refresh_dynamic_pipeline_run(session,run)
         return False
     config = configuration_for_run(session, run)
-    if config is not None and config.activated_at is None:
+    # An import waiting for shared slots has not started. Activation occurs
+    # atomically with its first wave, not during a harmless admission probe.
+    if config is not None and config.activated_at is None and not m.import_pipeline_run(run):
         config.activated_at = m.utcnow()
     return True
 
@@ -166,6 +176,7 @@ def describe(session, config, source, *, totals=None):
     continuous = bool(run and run.scheduled_restores and config.mode in {"dynamic", "import-pipeline"})
     editable = bool(continuous and not closed and not source.archived_at and remaining(session, run))
     queued_behind = predecessor(session, run) if run and run.status not in TERMINAL else None
+    pool_blocker=import_pipeline_pool.blocker(session,run) if run and run.status not in TERMINAL else None
     # Also includes the head awaiting its first controller admission. A GET
     # or a completed predecessor is not evidence that processing has begun.
     queued = bool(continuous and run.status not in TERMINAL and not config.activated_at and not wave_count)
@@ -178,6 +189,8 @@ def describe(session, config, source, *, totals=None):
             "wave_count": wave_count, "data_totals": data,
             "status": "QUEUED" if queued else run.status if run else "GENERATED",
             "queued_behind_run_id": queued_behind, "can_edit": editable,
+            "source_blocked_by_run_id":pool_blocker,
+            "scheduling_policy":"SOURCE_IMPORT_POOL" if run and m.import_pipeline_run(run) else "SOURCE_FIFO",
             "can_delete": queued and not source.archived_at,
             "generation_completed_at": run.generation_completed_at if run else config.created_at,
             "read_only_reason": ("Only continuous pipelines can be edited" if not continuous else

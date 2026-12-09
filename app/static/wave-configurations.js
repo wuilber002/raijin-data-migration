@@ -248,7 +248,7 @@
     el('wave-configurations-list').innerHTML = rows.length ? `<table><thead><tr><th scope="col">Configuração</th><th scope="col">Dados</th><th scope="col">Estado</th><th scope="col">Parâmetros</th><th scope="col">Ações</th></tr></thead><tbody>${rows.map(item => `<tr>
       <td><b>#${item.id} · ${escape(modes[item.mode]||item.mode)}</b><br>Cadastro: ${escape(date(item.created_at))}<br>${item.pipeline_run_id?`Pipeline #${item.pipeline_run_id} · `:''}${fmt(item.wave_count)} wave(s)</td>
       <td class="configuration-data" data-config-data="${item.id}">${dataMarkup(item)}</td>
-      <td>${escape(states[item.status]||item.status)}${item.queued_behind_run_id?`<br>Aguarda pipeline #${item.queued_behind_run_id}`:''}${item.generation_completed_at?'<br>Última wave já criada':''}</td>
+      <td>${escape(states[item.status]||item.status)}${item.source_blocked_by_run_id?`<br>Bloqueio/validação no pipeline #${escape(item.source_blocked_by_run_id)}`:item.queued_behind_run_id?`<br>Aguarda pipeline #${escape(item.queued_behind_run_id)}`:item.status==='QUEUED'&&item.scheduling_policy==='SOURCE_IMPORT_POOL'?'<br>Aguarda vaga/agendador da source':''}${item.generation_completed_at?'<br>Última wave já criada':''}</td>
       <td><a href="#wave-configuration-parameters-modal" data-config-parameters="${item.id}" aria-haspopup="dialog">Visualizar parâmetros</a></td>
       <td>${item.can_edit&&canWrite()?`<button type="button" class="secondary" data-config-edit="${item.id}">Editar</button>`:'Somente consulta'} ${item.can_delete&&canWrite()?`<button type="button" class="secondary" data-config-delete="${item.id}">Remover da fila</button>`:''}</td>
     </tr>`).join('')}</tbody></table>` : '<p>Nenhuma configuração cadastrada para esta source.</p>';
