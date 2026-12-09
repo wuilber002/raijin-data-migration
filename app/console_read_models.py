@@ -1503,11 +1503,15 @@ def safe_error_code(error):
 def consume(engine, *, batch_size=200, budget_seconds=2.0):
     """One admitted, bounded unit in the existing controller process."""
     from app import maintenance
+    admission_started = time.monotonic()
     token = maintenance.admit(engine, "console-consolidator")
+    admission_seconds = time.monotonic()-admission_started
     if token is None:
-        return {"state": "PAUSED", "processed": 0}
+        return {"state": "PAUSED", "processed": 0, "maintenance_admission_seconds": admission_seconds}
     try:
-        return _consume(engine, batch_size=batch_size, budget_seconds=budget_seconds)
+        processing_started = time.monotonic()
+        result = _consume(engine, batch_size=batch_size, budget_seconds=budget_seconds)
+        result['processing_seconds'] = time.monotonic()-processing_started
     except Exception as error:
         # This diagnostic write is covered by the same maintenance token.
         # Never persist SQL, bind parameters, credentials or provider details.
@@ -1523,7 +1527,11 @@ def consume(engine, *, batch_size=200, budget_seconds=2.0):
             pass  # A failed diagnostic must not replace the original error.
         raise
     finally:
+        finishing_started = time.monotonic()
         maintenance.finish(engine, token, "console-consolidator")
+    result.update(maintenance_admission_seconds=admission_seconds,
+        maintenance_finish_seconds=time.monotonic()-finishing_started)
+    return result
 
 
 @contextmanager
@@ -1588,26 +1596,39 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         local_bootstrap = executive_readiness.enabled(connection, current)
         early_inventory = dict(processed=0,touched=set())
         local_turn = executive_readiness.preparation_turn(connection,current) if local_bootstrap else None
+        # Alternate a complete source-local input quantum with an ordinary
+        # shared turn. Do not make every small inventory page pay all pending
+        # catalogs, global enumeration and auxiliary scheduling. Both use the
+        # SAME writer, deadline, apply/flush, capture receipts and entity cap.
+        preparation_input = local_bootstrap and local_turn % 2 == 1
+        preparation_started = time.monotonic()
+        priority = executive_readiness.page(connection,current,batch_size) if preparation_input else None
+        if preparation_input and not (priority['work'] or priority['overhead']):
+            # Completed/temporarily busy source lanes donate the opportunity
+            # immediately; never add a five-second idle poll to real backlog.
+            preparation_input = False
+        shared_turn = not preparation_input
         early_publication = local_bootstrap and local_turn % 2 == 0
         if early_publication and time.monotonic()-started < budget_seconds:
             # A reserved entity share AFTER flush is not a reserved time share:
             # expensive inputs could otherwise starve every already-read small
             # source. Alternate a publication opportunity BEFORE that work.
             early_inventory = executive_readiness.advance_inventory(connection,current,max(1,batch_size//2))
-        _enumerate(connection, current, batch_size)
+        if shared_turn:
+            _enumerate(connection, current, batch_size)
         # Reserve a share for a pending generation even under continuous
         # object traffic. Both lanes still share the same per-unit entity cap.
-        batch_pending = (batch_driver.work_pending(connection, current)
+        batch_pending = shared_turn and (batch_driver.work_pending(connection, current)
             or batch_diagnostics.work_pending(connection, current, now()))
-        archive_pending = archive_index.work_pending(connection, current, now())
-        export_pending = export_runtime.work_pending(connection, current, now())
-        failure_pending = failure_groups.work_pending(connection, current, now())
-        geometry_pending = completion_geometry.work_pending(connection, current)
-        completion_membership_pending = completion_membership.work_pending(connection, current)
-        completion_queue_pending = completion_queue_links.work_pending(connection, current)
-        completion_event_pending = completion_events.work_pending(connection, current)
-        source_series_pending=source_series_driver.work_pending(connection,current)
-        source_completion_pending = source_completion_driver.work_pending(connection,current) or source_series_pending
+        archive_pending = shared_turn and archive_index.work_pending(connection, current, now())
+        export_pending = shared_turn and export_runtime.work_pending(connection, current, now())
+        failure_pending = shared_turn and failure_groups.work_pending(connection, current, now())
+        geometry_pending = shared_turn and completion_geometry.work_pending(connection, current)
+        completion_membership_pending = shared_turn and completion_membership.work_pending(connection, current)
+        completion_queue_pending = shared_turn and completion_queue_links.work_pending(connection, current)
+        completion_event_pending = shared_turn and completion_events.work_pending(connection, current)
+        source_series_pending=shared_turn and source_series_driver.work_pending(connection,current)
+        source_completion_pending = shared_turn and (source_completion_driver.work_pending(connection,current) or source_series_pending)
         source_series_reserved=(source_series_pending and int(current['version'])%8==0
             and source_series_driver.reserve_source_turn(connection,current))
         reserve = min(max(1, batch_size // 4), batch_size - 1) if (
@@ -1655,7 +1676,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         if batch_size == 1 and source_completion_pending and int(current['version']) % 1024 == 512:
             reserve = 1
         if batch_size==1 and source_series_reserved:reserve=1
-        if batch_size == 1 and source_raw_replay.one_entity_turn(connection,current):
+        if shared_turn and batch_size == 1 and source_raw_replay.one_entity_turn(connection,current):
             reserve = 0
         if (export_pending and int(current['version']) % 32 == 24
                 and export_runtime.quiet_turn_pending(connection, current, now())):
@@ -1663,7 +1684,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             # Other units keep the usual fair shares; this one has no applied
             # domain batch before its export phase.
             reserve = batch_size
-        if local_bootstrap:
+        if local_bootstrap and shared_turn:
             # Same unit, same deadline and entity cap. Reserve inventory member
             # publication as well as live input/ordinary global progress.
             if batch_size > 1:
@@ -1677,8 +1698,12 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         reserve = min(reserve,available)
         priority_limit = min(max(1, batch_size//2), available-reserve) if (
             local_bootstrap and (batch_size > 1 or local_turn == 1)) else 0
-        priority = executive_readiness.page(connection, current, priority_limit)
-        source_raw_inputs=source_raw_replay.fetch(connection,current,available-reserve-len(priority['work'])-priority['overhead'])
+        if preparation_input:
+            reserve, priority_limit = 0, batch_size
+        if priority is None:
+            priority = executive_readiness.page(connection, current, priority_limit)
+        source_raw_inputs=source_raw_replay.fetch(connection,current,
+            0 if preparation_input else available-reserve-len(priority['work'])-priority['overhead'])
         selected=priority['selected']+source_raw_inputs['selected']
         work=capture_namespace.compact(priority['work']+source_raw_inputs['work'])
         priority_objects = {row['id'] for row in priority['rows']}
@@ -1731,6 +1756,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             capture_namespace.acknowledge(connection, current, selected, consumed)
         source_raw_processed=source_raw_replay.acknowledge(connection,current,source_raw_inputs,consumed)
         executive_readiness.acknowledge(connection, current, priority, consumed)
+        input_seconds = time.monotonic()-preparation_started
         enumeration_query=select(bootstrap.c.entity_type).where(
             bootstrap.c.tenant_id==current["tenant_id"],bootstrap.c.enumerated.is_(False))
         baseline_query=select(changes.c.entity_id).where(changes.c.tenant_id==current["tenant_id"],changes.c.bootstrap.is_(True))
@@ -1826,14 +1852,14 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             used = batch_processed + batch_diagnostic_processed
             inventory_processed += used
             remaining -= used
-        if (remaining > 0 and int(current['version']) % 4 == 2
+        if (shared_turn and remaining > 0 and int(current['version']) % 4 == 2
                 and report_vectors.work_pending(connection, current, now())
                 and time.monotonic()-started < budget_seconds):
             report_vector_processed = report_vectors.guarded_advance(connection, current, now(),
                 max(1, remaining//4), deadline=started+budget_seconds)
             inventory_processed += report_vector_processed
             remaining -= report_vector_processed
-        if remaining > 0 and time.monotonic() - started < budget_seconds:
+        if shared_turn and remaining > 0 and time.monotonic() - started < budget_seconds:
             history_sources = set()
             imported = transfer_evidence.advance(connection, current, max(1, remaining//4), touched=history_sources) if remaining > 0 else 0
             touched.update(('source', identity) for identity in history_sources)
@@ -1996,13 +2022,13 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             remaining -= export_processed
             if export_processed:
                 version = int(current['version'])+1
-        if remaining > 0 and next_state == "SHADOW" and time.monotonic() - started < budget_seconds:
+        if shared_turn and remaining > 0 and next_state == "SHADOW" and time.monotonic() - started < budget_seconds:
             seeded = panels.seed(connection, current, int(current["version"]) + 1, remaining)
             inventory_processed += seeded
             remaining -= seeded
             if seeded:
                 version = int(current["version"]) + 1
-        if remaining > 0 and next_state == "SHADOW" and time.monotonic() - started < budget_seconds:
+        if shared_turn and remaining > 0 and next_state == "SHADOW" and time.monotonic() - started < budget_seconds:
             panel_processed = (panels.tick(connection, current, int(current['version'])+1, preferred_family='wave-cost', max_units=remaining)
                 if int(current['version']) % 4 == 3 and cost_publications.panel_due(connection, current, now())
                 else panels.tick(connection, current, int(current["version"]) + 1, max_units=remaining))
@@ -2012,7 +2038,16 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         connection.execute(update(control).where(control.c.id == generation_context.slot()).values(
             state=next_state, baseline_complete=retain_metadata_baseline or not (enumerating or baseline_pending),
             version=version, updated_at=now(), consecutive_failures=0))
+        if preparation_input and next_state != 'SHADOW':
+            # Unvisited families are unknown, not falsely reported as idle.
+            # The baseline-closing turn still returns the complete pending
+            # contract: legacy tick clients must not mistake omission for EOF.
+            return dict(state=next_state, processed=processed, inventory_processed=inventory_processed,
+                published=len(touched), version=version, preparation_lane='SOURCE_INPUT',
+                pending_checks_deferred=True, input_seconds=input_seconds,
+                publication_seconds=max(0.,time.monotonic()-preparation_started-input_seconds))
         return {"state": next_state, "processed": processed, "inventory_processed": inventory_processed,
+                'preparation_lane':'SOURCE_INPUT' if preparation_input else 'SHARED' if local_bootstrap else None,
                 'scan_only':not processed and inventory_processed==source_raw_inputs['overhead']
                     and not source_raw_inputs['held'] and source_raw_inputs['state'] not in {'PREPARING','CLOSING'},
                 "inventory_pending": inventory.pending(connection, current["tenant_id"]),

@@ -22,6 +22,7 @@ PUBLICATION_ROTATION = 'executive-publications-v1'
 LANE_ROTATION = 'executive-lanes-v1'
 PHASE_ROTATION = 'executive-phases-v1'
 TURN = 'executive-turn-v1'
+ADMISSION = 'executive-admission-v1'
 MAX_SOURCES = 5000
 
 
@@ -209,6 +210,8 @@ def page(connection, current, limit):
         if candidate and inventory.completion(candidate) and not paused:
             source = candidate
             break
+        _skipped(connection, current, source_id,
+            'SOURCE_LOCKED_OR_REMOVED' if candidate is None else 'SOURCE_PAUSED' if paused else 'DISCOVERY_CHANGED')
     if source is None:
         return empty
     cursor = connection.execute(select(scopes.cursors).where(*_key(current, source_id))).mappings().first()
@@ -233,6 +236,40 @@ def page(connection, current, limit):
     work = [dict(entity_type='objects', entity_id=row['id']) for row in rows] or [dict(entity_type='sources', entity_id=source_id)]
     return dict(empty, work=work, source=source, rows=rows, eof=len(rows) < limit,
         start=(data['key'],cursor['cursor_id']), started=started, limit=limit)
+
+
+def _skipped(connection, current, source_id, reason):
+    """Bounded admission evidence, never a progress/coverage heartbeat."""
+    from app import console_read_models as rm
+    row = connection.execute(select(scopes.cursors).where(*_key(current,source_id,ADMISSION))).mappings().first()
+    try:
+        data = json.loads(row['cursor_key']) if row else {}
+        if not isinstance(data,dict) or data.get('generation') != current['generation']:
+            data = {}
+    except (ValueError,TypeError,RecursionError):
+        data = {}
+    skips=data.get('skips',{})
+    counts = {key:value for key,value in (skips.items() if isinstance(skips,dict) else ())
+        if key in {'SOURCE_LOCKED_OR_REMOVED','SOURCE_PAUSED','DISCOVERY_CHANGED'} and type(value) is int and value>=0}
+    counts[reason] = counts.get(reason,0)+1
+    rm._upsert(connection,scopes.cursors,dict(tenant_id=current['tenant_id'],entity_type=ADMISSION,
+        owner_id=source_id,cursor_id=0,done=False,cursor_key=json.dumps(dict(
+            generation=current['generation'],skips=counts,last_reason=reason,last_skipped_at=_clock()))),
+        ('tenant_id','entity_type','owner_id'),('cursor_key',))
+
+
+def admission_diagnostics(current, row):
+    try:
+        data=json.loads(row['cursor_key'])
+        if data['generation'] != current['generation']:
+            return None
+        allowed={'SOURCE_LOCKED_OR_REMOVED','SOURCE_PAUSED','DISCOVERY_CHANGED'}
+        counts={k:v for k,v in data['skips'].items() if k in allowed and type(v) is int and v>=0}
+        stamp=_progress_clock(current,row,field='last_skipped_at')
+        return dict(skips=counts,last_reason=data['last_reason'] if data['last_reason'] in allowed else None,
+            last_skipped_at=stamp)
+    except (KeyError,ValueError,TypeError,AttributeError,RecursionError):
+        return None
 
 
 def acknowledge(connection, current, page, consumed):
@@ -736,10 +773,11 @@ def source_diagnostics(connection, current, *, limit=1000):
     heads = {r['source_id']:r for r in connection.execute(select(inventory.heads).where(
         h.tenant_id == current['tenant_id'], h.source_id.in_(ids))).mappings()} if ids else {}
     cursor_rows = list(connection.execute(select(scopes.cursors).where(
-        c.tenant_id == current['tenant_id'], c.entity_type.in_((KIND,PROGRESS,TURN)), c.owner_id.in_(ids))).mappings()) if ids else []
+        c.tenant_id == current['tenant_id'], c.entity_type.in_((KIND,PROGRESS,TURN,ADMISSION)), c.owner_id.in_(ids))).mappings()) if ids else []
     cursors = {r['owner_id']:r for r in cursor_rows if r['entity_type']==KIND}
     clocks = {r['owner_id']:r for r in cursor_rows if r['entity_type']==PROGRESS}
     turns = {r['owner_id']:r for r in cursor_rows if r['entity_type']==TURN}
+    admissions = {r['owner_id']:r for r in cursor_rows if r['entity_type']==ADMISSION}
     g = inventory.generations.c
     builds = [row['building_generation'] for row in heads.values() if row['building_generation']]
     checkpoints = dict(connection.execute(select(g.generation, g.cursor_id).where(
@@ -770,6 +808,7 @@ def source_diagnostics(connection, current, *, limit=1000):
         progress['performance']['current_wait_seconds'] = max(0.,(
             datetime.fromisoformat(_clock())-datetime.fromisoformat(finished)).total_seconds()) if finished and waiting else None
         rows.append(dict(source_id=identity, source_name=source['name'], project_id=source['migration_project_id'],
+            admission=admission_diagnostics(current,admissions.get(identity)),
             **progress, active_generation=head['active_generation'] if head else None,
             building_generation=head['building_generation'] if head else None,
             inventory_checkpoint_id=checkpoints.get(head['building_generation']) if head else None,

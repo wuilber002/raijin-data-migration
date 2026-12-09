@@ -509,3 +509,66 @@ As contagens ficam nos metadados de telemetria já existentes, separados do
 protocolo do cursor, sem migração de banco, reset de fontes, novo worker ou
 mudança no contrato de 14 colunas do CSV. O bundle também inclui esses campos
 nos diagnósticos de preparação das sources.
+
+### Turnos dedicados e diagnóstico de espera — 09/12/2026
+
+Durante a baseline global, o produtor alterna um turno compartilhado com um
+turno de entrada por source. O turno dedicado usa o lote inteiro disponível
+(até o teto adaptativo já configurado), sem pagar novamente a enumeração
+global e os catálogos de pendências de todas as famílias auxiliares. Não há
+novo worker: ambos mantêm o mesmo lock de escritor, deadline, limites de SQL,
+apply/flush, compensação, recibos, revisão e commit. Sem trabalho local, o
+turno é imediatamente doado à fila compartilhada. Os consumidores de CSV
+mantêm suas oportunidades alternadas, e a publicação continua tendo uma
+oportunidade anterior ao flush nos turnos compartilhados.
+
+O feedback do lote dedicado usa o tempo de processamento da transação, não
+a espera anterior pela admissão de manutenção. A lentidão dos catálogos em
+um turno compartilhado não desfaz o crescimento conquistado pelos turnos
+dedicados. Pressão de recursos é verificada a cada iteração; erro/rollback e
+turno dedicado lento continuam reduzindo o lote. Nenhum limite de memória,
+CPU, tamanho máximo ou timeout de SQL foi aumentado.
+
+O bundle preserva dois tipos novos de evidência:
+
+- `executive-preparation.json`, campo `sources[].admission`: contagem de pulos
+  por source ocupada/removida, pausada ou discovery alterado, com motivo e
+  horário. Esses registros são transacionais e nunca avançam checkpoint,
+  contagem de objetos ou data do último progresso. Um pulo por lock não é
+  prova de erro, nem permite tratar inventário desconhecido como zero.
+- `application-log.txt`, linhas `console preparation telemetry:`: janelas
+  agregadas aproximadamente a cada minuto e no encerramento normal. Contam
+  turnos dedicados, compartilhados e de consumidores, manutenção, escritor
+  ocupado, pressão de recursos e erros. Separam admissão, processamento,
+  finalização, entrada, pós-entrada e espera entre polls. As durações de fases
+  são subconjuntos do tempo total, não parcelas para somar novamente. Pausas
+  longas só aparecem quando a chamada termina; a janela é por processo e não
+  é um contador de uptime entre reinícios. Não há SQL, URLs ou logs por objeto.
+
+Os diagnósticos antigos de objetos/segundo continuam medindo trabalho por
+source; `objects_per_wall_second` também inclui os intervalos entre turnos,
+inclusive manutenção. A geração de checkpoints existente não é reiniciada.
+Em turnos dedicados, a resposta administrativa do tick informa
+`pending_checks_deferred=true`: famílias não consultadas não são declaradas
+ociosas. Não há alteração do CSV, prazo de reutilização ou migração de banco.
+
+O ensaio local de turno completo (`test_executive_preparation_quantum`) usa
+o mesmo teto de 200 entidades: no PostgreSQL, o turno compartilhado processou
+100 objetos com 210 instruções SQL em 0,676 s, e o dedicado processou 200 com
+128 instruções em 0,449 s. São aproximadamente 70% menos instruções por objeto
+e 3 vezes a vazão **nesse ensaio**, incluindo admissão e publicação. A asserção
+é sobre custo SQL por objeto, não tempo, que varia com cache/carga. Não mede
+rodízio completo de milhões de objetos, períodos de manutenção nem vazão da VM.
+
+Aceite local: 483 casos distintos aprovados nos recortes de produtor,
+preparação/CSV/HTTP SQLite e PostgreSQL, diagnósticos, recursos, controlador e
+contratos operacionais. Incluem rollback de fase/checkpoint/versão, distribuição
+do quantum, retomada de source bloqueada, menor custo SQL por objeto, doação
+de turno vazio e preservação do contrato completo de pendências ao concluir a
+baseline. A telemetria é testada contra vazamento e falha da saída de logs.
+Os XMLs finais estão em `/tmp/raijin-effective-preparation-{focused,regression,
+worker-contract,worker-final,closing}.xml`; repetições não são somadas.
+Duas execuções no sandbox ficaram presas no portal assíncrono do TestClient,
+foram interrompidas e substituídas pelas regressões locais fora dessa restrição,
+sem falhas ou skips finais nesses recortes. Não é suíte integral nem aceite de
+carga/interferência na VM. Nenhum deploy, reset ou chamada AWS/OCI foi realizado.

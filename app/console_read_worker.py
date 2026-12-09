@@ -1,6 +1,7 @@
 """One bounded consolidator lane hosted by the existing controller process."""
 
 from dataclasses import dataclass
+import json
 import math
 import os
 import time
@@ -68,7 +69,17 @@ class AdaptiveBatch:
         return self.size
 
     def observe(self, result, elapsed, sample):
-        if elapsed >= self.budget.budget_seconds * .9 or result.get('state') in {'BUSY', 'PAUSED'}:
+        if result.get('state') in {'BUSY','PAUSED'}:
+            self.reduce()
+            return
+        if result.get('preparation_lane') == 'SHARED':
+            # Catalog/other-family latency must not undo growth earned by
+            # productive source turns. Resource pressure is still checked on
+            # EVERY loop by Admission/choose; rollback still reduces the size.
+            return
+        if result.get('preparation_lane') == 'SOURCE_INPUT':
+            elapsed = result['processing_seconds']
+        if elapsed >= self.budget.budget_seconds * .9:
             self.reduce()
             return
         paid = int(result.get('processed', 0)) + int(result.get('inventory_processed', 0))
@@ -84,6 +95,47 @@ class AdaptiveBatch:
             self.fast = 0
 
 
+class Telemetry:
+    """One bounded, allowlisted log window, included in diagnostic bundles.
+
+    No per-object logs/SQL/bucket names or credentials. Wall time includes
+    admission and acknowledgements; phase sums are subsets, not additive totals.
+    Windows survive container recreation in the host's existing service log.
+    """
+    def __init__(self):
+        self.started = time.monotonic()
+        self.counters, self.seconds = {}, {}
+
+    def record(self, result, elapsed, *, consumer=False):
+        lane = 'CONSUMER' if consumer else result.get('preparation_lane')
+        if lane not in {'CONSUMER','SOURCE_INPUT','SHARED'}:
+            lane = result.get('state') if result.get('state') in {'PAUSED','BUSY','RESOURCE_PAUSED','ERROR'} else 'GENERAL'
+        self.counters[lane] = self.counters.get(lane,0)+1
+        for key,value in [('unit_seconds',elapsed)]+[(key,result.get(key,0)) for key in (
+                'maintenance_admission_seconds','maintenance_finish_seconds','processing_seconds',
+                'input_seconds','publication_seconds')]:
+            if type(value) in (int,float) and math.isfinite(value) and value>=0:
+                self.seconds[key] = self.seconds.get(key,0.)+value
+        for key in ('processed','inventory_processed'):
+            value=result.get(key,0)
+            if type(value) is int and value>=0:
+                self.counters[key]=self.counters.get(key,0)+value
+
+    def waited(self, elapsed):
+        self.seconds['poll_wait_seconds']=self.seconds.get('poll_wait_seconds',0.)+max(0.,elapsed)
+
+    def emit(self, *, force=False):
+        elapsed = time.monotonic()-self.started
+        if (force or elapsed>=60) and self.counters:
+            try:
+                print('console preparation telemetry: '+json.dumps(dict(protocol=1,window_seconds=round(elapsed,6),
+                    counters=self.counters,seconds={k:round(v,6) for k,v in self.seconds.items()}),sort_keys=True),flush=True)
+            except (OSError,ValueError):
+                pass  # Optional diagnostics must never stop the only writer.
+            self.started=time.monotonic()
+            self.counters, self.seconds = {}, {}
+
+
 def start(engine, *, budget=None):
     budget = Budget.from_environment() if budget is None else budget
     if not isinstance(budget, Budget):
@@ -93,15 +145,21 @@ def start(engine, *, budget=None):
     adaptive = AdaptiveBatch(budget)
 
     def loop():
+        telemetry = Telemetry()
         delay = 1.0
         executive_turn = False
         consumer_turn = 0
         next_preparation = 0.0
         while not stop.is_set():
+            unit_started = time.monotonic()
             try:
                 if not admission.allowed():
                     adaptive.reduce(resource=True)
+                    telemetry.record({'state':'RESOURCE_PAUSED'},time.monotonic()-unit_started)
+                    waiting=time.monotonic()
                     stop.wait(budget.idle_seconds)
+                    telemetry.waited(time.monotonic()-waiting)
+                    telemetry.emit()
                     continue
                 if time.monotonic() >= next_preparation:
                     next_preparation = time.monotonic()+60
@@ -124,12 +182,18 @@ def start(engine, *, budget=None):
                     adaptive.observe(result, time.monotonic()-started, sample)
                 executive_turn = not executive_turn
                 delay = _poll_delay(result,budget)
+                telemetry.record(result,time.monotonic()-unit_started,consumer=consumed)
             except Exception as error:
                 adaptive.reduce()
+                telemetry.record({'state':'ERROR'},time.monotonic()-unit_started)
                 # SQL/URL/credentials must not appear in controller logs.
                 print(f"console consolidator transaction failed: {console_read_models.safe_error_code(error)}", flush=True)
                 delay = min(60.0, max(5.0, delay * 2))
+            waiting=time.monotonic()
             stop.wait(delay)
+            telemetry.waited(time.monotonic()-waiting)
+            telemetry.emit()
+        telemetry.emit(force=True)
 
     thread = Thread(target=loop, name="console-consolidator", daemon=False)
     thread.start()

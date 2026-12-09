@@ -164,6 +164,53 @@ def test_fixed_database_overhead_does_not_collapse_to_one_object_per_turn():
     assert adaptive.size==200
 
 
+def test_preparation_feedback_excludes_admission_wait_and_unrelated_shared_catalogs():
+    adaptive=worker.AdaptiveBatch(worker.Budget())
+    for _ in range(2):
+        adaptive.observe(dict(processed=200,preparation_lane='SOURCE_INPUT',processing_seconds=.3),12.,resource_sample())
+        adaptive.observe(dict(processed=1,preparation_lane='SHARED'),3.,resource_sample())
+    assert adaptive.size==300
+    adaptive.observe(dict(processed=300,preparation_lane='SOURCE_INPUT',processing_seconds=2.),2.,resource_sample())
+    assert adaptive.size==200
+    adaptive.choose(resource_sample(load_ratio=.7))
+    assert adaptive.size==100  # Independent resource admission still wins.
+
+
+def test_telemetry_is_bounded_allowlisted_and_separates_wait_from_processing(monkeypatch,capsys):
+    import json
+    clock=[10.]
+    monkeypatch.setattr(worker.time,'monotonic',lambda:clock[0])
+    telemetry=worker.Telemetry()
+    telemetry.record(dict(processed=100,inventory_processed=0,preparation_lane='SOURCE_INPUT',
+        input_seconds=.2,publication_seconds=.1,processing_seconds=.4,
+        maintenance_admission_seconds=2.,maintenance_finish_seconds=.3,
+        sql='SELECT secret',par='https://oci.test/p/SECRET'),2.7)
+    telemetry.record(dict(state='PAUSED'),.1)
+    telemetry.record(dict(state='RESOURCE_PAUSED'),.1)
+    telemetry.waited(5.)
+    clock[0]+=61
+    telemetry.emit()
+    output=capsys.readouterr().out
+    assert 'secret' not in output and 'SECRET' not in output and 'SELECT' not in output
+    data=json.loads(output.removeprefix('console preparation telemetry: '))
+    assert data['counters']==dict(SOURCE_INPUT=1,PAUSED=1,RESOURCE_PAUSED=1,processed=100,inventory_processed=0)
+    assert data['seconds']['maintenance_admission_seconds']==2.
+    assert data['seconds']['processing_seconds']==.4
+    assert data['seconds']['poll_wait_seconds']==5.
+    assert telemetry.counters=={} and telemetry.seconds=={}
+    telemetry.emit(force=True)
+    assert capsys.readouterr().out==''
+
+
+def test_telemetry_output_failure_cannot_stop_the_writer(monkeypatch):
+    def unavailable(*_a,**_kw):raise BrokenPipeError()
+    telemetry=worker.Telemetry()
+    telemetry.record(dict(processed=1),.1)
+    monkeypatch.setattr('builtins.print',unavailable)
+    telemetry.emit(force=True)
+    assert not telemetry.counters and not telemetry.seconds
+
+
 @pytest.mark.parametrize('value',['0','199','1001','NaN'])
 def test_invalid_adaptive_cap_is_rejected(value):
     with pytest.raises(ValueError,match='resource budget'):

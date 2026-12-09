@@ -1450,17 +1450,25 @@ Orçamentos configuráveis no ambiente do controller, lidos no início da thread
 O único consolidador aumenta o quantum em 50% após dois turnos ocupados com
 latência abaixo de 60% do prazo e folga de RAM/cgroup, carga e I/O. Latência
 acima de 90% ou rollback reduzem o próximo quantum pela metade até o quantum
-inicial; pressão medida de recursos pode reduzi-lo até uma entidade. Isso evita
+inicial; pressão medida de recursos pode reduzi-lo até uma entidade. Na preparação
+local, o feedback usa a transação do turno dedicado, excluindo admissão/finalização
+da manutenção; latência dos catálogos de um turno compartilhado não desfaz seu
+crescimento. Pressão continua verificada em todas as iterações. Isso evita
 que latência fixa de metadados/commit estrangule um inventário saudável.
 Telemetria indisponível continua impedindo admissão. O teto efetivo também
 reserva 256 KiB por entidade dentro da folga de memória observada. Os limites
 dos containers, deadline de 2 s (cooperativo) e timeouts SQL/locks continuam
 inalterados. O commit e a publicação podem ultrapassar o deadline cooperativo;
-isso reduz o próximo turno, não autoriza mais concorrência.
+isso pode reduzir o próximo turno dedicado, não autoriza mais concorrência.
 
-Na preparação local, a leitura inicial pode usar metade do quantum (antes,
-um quarto), normalmente deixando um quarto para a entrada global e outro para
-publicação/consumidores auxiliares. Reservas excepcionais continuam prevalecendo.
+Na preparação local, turnos dedicados de entrada usam o quantum inteiro sem
+enumeração global nem sondagem dos catálogos de famílias auxiliares. Alternam
+com turnos compartilhados, nos quais a leitura local pode usar metade do quantum,
+normalmente deixando um quarto para a entrada global e outro para publicação/
+consumidores auxiliares. Sem trabalho local, o turno é imediatamente doado à
+fila compartilhada. Não há segundo escritor nem alterações em apply, flush,
+compensação ou barreiras de publicação. Reservas excepcionais dos turnos
+compartilhados continuam prevalecendo.
 A publicação pode aproveitar até metade do quantum, limitada também pelo
 saldo restante no teto compartilhado. O rodízio circular por
 source e a alternância com alterações diferenciais continuam obrigatórios.
@@ -1493,6 +1501,17 @@ essa instrumentação, não reinícios do processo. As métricas são metadados
 limitados no catálogo já existente, sem varrer objetos na consulta do bundle.
 Após a primeira publicação, objetos alterados seguem a compensação diferencial
 existente, sem reiniciar o inventário. A reutilização do CSV não foi alterada.
+
+O bundle também registra `sources[].admission`: pulos transacionais por source
+ocupada/removida, pausada ou discovery alterado; eles nunca constituem progresso.
+As linhas `console preparation telemetry:` agregam janelas por processo no log
+existente, com contadores de turnos dedicados/compartilhados/consumidores,
+manutenção, escritor ocupado, pressão e erros; tempos de admissão, processamento,
+finalização, entrada, pós-entrada e polls. Fases são subconjuntos do tempo total,
+não parcelas para somar novamente. Um bloqueio em andamento só é contabilizado
+ao terminar. Os resultados de tick dedicado omitem flags de pendências não
+sondadas e informam `pending_checks_deferred=true`, nunca falso ocioso. Ver
+`tests/test_executive_preparation_quantum.py` e `docs/executive-csv-automatic.md`.
 
 Verificação reproduzível: `tests/test_executive_adaptive_batches.py` compara
 o fold Python de referência com o lote nativo, inclui compensação adiantada,
