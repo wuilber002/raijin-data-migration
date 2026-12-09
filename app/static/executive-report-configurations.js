@@ -1,0 +1,171 @@
+(() => {
+  'use strict';
+  const root='/api/admin/executive-report-configurations';
+  const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=String(text);if(cls)n.className=cls;return n};
+  let modal,panel,list,notice,editor,form,editNotice,fields,projectCombo,projectList,preview,editorStatus;
+  let items=[],catalog=[],selected=new Set(),editing=null,busy=false,timer,reader,epoch=0,editEpoch=0,previewTimer,previewReader;
+  const intents=new Map(),downloads=new Map();
+  const shown=()=>modal&&!modal.classList.contains('hidden');
+  const editorShown=()=>editor&&!editor.classList.contains('hidden');
+  const call=(path='',options={})=>window.api(root+path,options);
+  async function command(path,body,method='POST'){
+    const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),30000);
+    try{return await call(path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:controller.signal})}
+    finally{clearTimeout(timeout)}
+  }
+  const stamp=(v,zone)=>{if(!v)return '—';try{return new Date(v).toLocaleString('pt-BR',zone?{timeZone:zone}:{})}catch(_){return new Date(v).toISOString()}};
+  const led=enabled=>{const n=el('span',undefined,'report-export-led');n.style.background=enabled?'#22c55e':'#000';n.setAttribute('aria-label',enabled?'Ativado':'Desativado');n.title=enabled?'Ativado':'Desativado';return n};
+  const button=(text,fn)=>{const n=el('button',text);n.type='button';n.addEventListener('click',fn);return n};
+  function show(node){if(window.openModal)window.openModal('#'+node.id);else node.classList.remove('hidden')}
+  function hide(node){if(window.closeModal)window.closeModal('#'+node.id);else node.classList.add('hidden')}
+  function errorText(error){return error.name==='AbortError'?'Tempo limite de comunicação. Confira o estado na lista antes de repetir.':(error.code?error.code+': ':'')+error.message}
+  async function confirm(text){return window.ask?Boolean(await window.ask(text)):window.confirm(text)}
+  function controls(){
+    if(panel)for(const n of panel.querySelectorAll('button'))n.disabled=busy;
+    if(form)for(const n of form.querySelectorAll('input,select,button'))n.disabled=busy;
+    if(editor&&!busy)editor.querySelector('[data-revoke]').disabled=!editing?.par_configured;
+    if(projectCombo&&!busy)projectCombo.disabled=!projectCombo.options.length;
+  }
+  function close(){if(busy)return;epoch++;reader?.abort();clearTimeout(timer);if(editorShown())closeEditor();hide(modal)}
+  function closeEditor(){if(busy)return;editEpoch++;previewReader?.abort();clearTimeout(previewTimer);fields.par_url.value='';hide(editor)}
+  function ensure(){
+    if(modal)return;
+    const style=el('style');style.textContent='.report-export-led{display:inline-block;width:12px;height:12px;border:1px solid #8c9baa;border-radius:50%;margin-right:.5rem;vertical-align:middle}.report-export-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:.8rem}.report-export-grid label{display:flex;flex-direction:column;gap:.3rem}.report-export-projects li{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.3rem 0}.report-export-actions{position:relative}.report-export-actions[open]{min-width:145px}.report-export-actions button{display:block;margin:.25rem 0;width:100%}.report-export-scroll{overflow:auto;max-height:45vh}.report-export-scroll table{width:100%}';document.head.append(style);
+    modal=el('section',undefined,'modal hidden');modal.id='executive-reports-modal';modal.setAttribute('role','dialog');modal.setAttribute('aria-modal','true');modal.setAttribute('aria-labelledby','executive-reports-title');
+    panel=el('div',undefined,'modal-panel wide');panel.style.maxHeight='calc(100vh - 2rem)';panel.style.overflow='auto';
+    const heading=el('div',undefined,'row'),title=el('h2','Automation');title.id='executive-reports-title';heading.append(title,button('Fechar',close));panel.append(heading,el('h3','Report Executivo - Export'));
+    panel.append(el('p','Crie configurações independentes para reunir os projetos selecionados em um único CSV. Cada configuração tem agenda, nome de arquivo e PAR próprios. A agenda exige PAR; o export manual também disponibiliza o download local.','hint'));
+    panel.append(el('p','Até 16 configurações, com até 500 projetos e 8 MiB por CSV.','hint'));
+    const actions=el('div',undefined,'row');actions.append(button('Adicionar configuração',()=>openEditor(null)),button('Atualizar lista',()=>load()));panel.append(actions);
+    notice=el('p');notice.setAttribute('role','status');notice.id='executive-reports-notice';panel.append(notice);
+    list=el('div',undefined,'report-export-scroll');panel.append(list);
+    const legacy=el('p',undefined,'hint');legacy.id='executive-reports-legacy';panel.append(legacy,button('Revisar automação anterior',()=>{close();window.RaijinExecutiveAutomation?.open()}));
+    modal.append(panel);document.body.append(modal);
+    editor=el('section',undefined,'modal hidden');editor.id='executive-report-editor';editor.setAttribute('role','dialog');editor.setAttribute('aria-modal','true');editor.setAttribute('aria-labelledby','executive-report-editor-title');
+    const box=el('div',undefined,'modal-panel wide');box.style.maxHeight='calc(100vh - 2rem)';box.style.overflow='auto';
+    editorStatus=el('div',undefined,'row');box.append(editorStatus);
+    form=el('form');form.id='executive-report-form';fields={};const grid=el('div',undefined,'report-export-grid');
+    for(const [name,label,max] of [['name','Nome da configuração',120],['export_filename','Nome do arquivo exportado (.csv)',184],['timezone','Fuso do agendamento',80],['prefix','Prefixo no bucket OCI',512]]){
+      const wrap=el('label'),input=el('input');input.name=name;input.type='text';input.required=true;input.maxLength=max;wrap.append(el('span',label),input);grid.append(wrap);fields[name]=input;
+    }
+    form.append(grid,el('h3','Selecionar projetos para exportar'));
+    const projectRow=el('div',undefined,'row');projectCombo=el('select');projectCombo.id='executive-report-project';projectCombo.setAttribute('aria-label','Projeto para adicionar');projectRow.append(projectCombo,button('Adicionar projeto',()=>{if(projectCombo.value){selected.add(Number(projectCombo.value));renderProjects()}}));form.append(projectRow);
+    projectList=el('ul',undefined,'report-export-projects');form.append(projectList,el('h3','Agendamento'));
+    const cronGrid=el('div',undefined,'report-export-grid');
+    const sequence=(n,start=0)=>Array.from({length:n},(_,i)=>[String(i+start),String(i+start).padStart(2,'0')]);
+    const options=[['minute','Minutos',[['0','00'],['*/15','A cada 15 minutos'],['*/20','A cada 20 minutos'],['*/30','A cada 30 minutos'],['*/45','Minutos 00 e 45'],...sequence(59,1)]],
+      ['hour','Horas',[['*','Todas as horas'],['*/2','A cada 2 horas'],['*/3','A cada 3 horas'],['*/4','A cada 4 horas'],['*/6','A cada 6 horas'],['*/8','A cada 8 horas'],['*/12','A cada 12 horas'],...sequence(24)]],
+      ['day','Dia do mês',[['*','Todos os dias'],...sequence(31,1)]],['month','Mês',[['*','Todos os meses'],...sequence(12,1)]],
+      ['weekday','Dia da semana',[['*','Todos os dias'],['1-5','Segunda a sexta'],['0,6','Fim de semana'],...['Domingo','Segunda','Terça','Quarta','Quinta','Sexta','Sábado'].map((s,i)=>[String(i),s])]]];
+    for(const [name,label,values] of options){const wrap=el('label'),select=el('select');select.name=name;for(const [value,text] of values){const opt=el('option',text);opt.value=value;select.append(opt)}wrap.append(el('span',label),select);cronGrid.append(wrap);fields[name]=select;select.addEventListener('change',queuePreview)}
+    form.append(cronGrid);preview=el('p',undefined,'hint');preview.setAttribute('role','status');form.append(preview);fields.timezone.addEventListener('input',queuePreview);
+    const enabled=el('label'),check=el('input');check.type='checkbox';check.name='enabled';fields.enabled=check;enabled.append(check,document.createTextNode(' Ativar agendamento (intervalo mínimo de 15 minutos)'));check.addEventListener('change',renderEditorStatus);form.append(enabled);
+    form.append(el('p','Cron: dia do mês e dia da semana seguem a semântica OR quando ambos forem definidos. Horários perdidos geram no máximo uma execução de recuperação.','hint'),el('h3','PAR de exportação'));
+    const secretLabel=el('label',undefined,'field'),secret=el('input');secret.type='password';secret.name='par_url';secret.autocomplete='new-password';secret.maxLength=3500;fields.par_url=secret;
+    secretLabel.append(el('span','PAR OCI com leitura e escrita — informe apenas para configurar ou substituir'),secret);form.append(secretLabel);
+    const revoke=button('Revogar/remover PAR do Raijin',revokePar);revoke.dataset.revoke='';form.append(revoke);
+    form.append(el('p','A PAR fica criptografada e nunca é exibida novamente. Removê-la aqui desativa a agenda, mas não revoga a credencial na OCI. Para revogação efetiva, use o console da OCI. O destino é <prefixo>/report/<arquivo>. Envios substituem esse mesmo objeto; renomear ou excluir a configuração não apaga objetos antigos.','hint'));
+    editNotice=el('p');editNotice.id='executive-report-editor-notice';editNotice.setAttribute('role','status');form.append(editNotice);
+    const footer=el('div',undefined,'row'),save=el('button','Salvar configuração');save.type='submit';footer.append(save,button('Cancelar',closeEditor));form.append(footer);box.append(form);editor.append(box);document.body.append(editor);form.addEventListener('submit',saveEditor);
+    document.addEventListener('keydown',event=>{if(event.key!=='Escape'||!shown()||document.querySelector('#confirm-modal:not(.hidden)'))return;event.preventDefault();event.stopImmediatePropagation();if(editorShown())closeEditor();else close()},true);
+  }
+  function renderEditorStatus(){editorStatus.replaceChildren(led(fields.enabled.checked));const title=el('h2',editing?'Editar configuração':'Nova configuração');title.id='executive-report-editor-title';editorStatus.append(title,el('span',fields.enabled.checked?'Ativado':'Desativado'))}
+  function renderProjects(){
+    const previous=projectCombo.value;projectCombo.replaceChildren();projectList.replaceChildren();
+    for(const project of catalog){
+      if(selected.has(project.id)){const row=el('li');row.append(el('span',project.name+(project.archived_at?' (arquivado)':'')),button('Remover',()=>{selected.delete(project.id);renderProjects()}));projectList.append(row)}
+      else {const opt=el('option',project.name+(project.archived_at?' (arquivado)':''));opt.value=project.id;projectCombo.append(opt)}
+    }
+    for(const id of selected)if(!catalog.some(p=>p.id===id)){const row=el('li');row.append(el('span','Projeto indisponível #'+id),button('Remover',()=>{selected.delete(id);renderProjects()}));projectList.append(row)}
+    if([...projectCombo.options].some(o=>o.value===previous))projectCombo.value=previous;controls();
+  }
+  function cron(){return ['minute','hour','day','month','weekday'].map(n=>fields[n].value).join(' ')}
+  function queuePreview(){clearTimeout(previewTimer);previewReader?.abort();preview.textContent='Validando agenda…';previewTimer=setTimeout(previewSchedule,300)}
+  async function previewSchedule(){
+    const token=editEpoch,expression=cron(),zone=fields.timezone.value;previewReader=new AbortController();
+    try{const data=await window.api('/api/admin/executive-automation/preview?'+new URLSearchParams({cron:expression,timezone:zone}),{signal:previewReader.signal});
+      if(token===editEpoch&&editorShown()&&expression===cron()&&zone===fields.timezone.value)preview.textContent='Cron: '+data.cron+' · Próximas execuções ('+zone+'): '+data.next_occurrences.map(v=>stamp(v,zone)).join(' · ');
+    }catch(error){if(error.name!=='AbortError'&&token===editEpoch&&editorShown())preview.textContent='Agenda inválida: '+errorText(error)}
+  }
+  function openEditor(row){
+    if(busy)return;editEpoch++;editing=row;selected=new Set(row?.project_ids||[]);
+    fields.name.value=row?.name||'';fields.export_filename.value=row?.filename||'resumo-executivo.csv';fields.timezone.value=row?.timezone||'America/Sao_Paulo';fields.prefix.value=row?.prefix||'raijin';fields.enabled.checked=Boolean(row?.enabled);fields.par_url.value='';
+    (row?.cron||'0 * * * *').split(/\s+/).forEach((value,i)=>{const select=fields[['minute','hour','day','month','weekday'][i]];if(![...select.options].some(o=>o.value===value)){const opt=el('option',value+' (atual)');opt.value=value;select.append(opt)}select.value=value});
+    editNotice.textContent=row?.par_configured?'PAR configurada. Deixe o campo em branco para mantê-la.':'PAR não configurada. A agenda permanece indisponível até configurá-la.';
+    renderEditorStatus();renderProjects();show(editor);queuePreview();
+  }
+  async function saveEditor(event){
+    event.preventDefault();if(busy||!form.reportValidity())return;
+    if(!selected.size){editNotice.textContent='Adicione ao menos um projeto.';return}
+    if(fields.enabled.checked&&!editing?.par_configured&&!fields.par_url.value){editNotice.textContent='Configure uma PAR para ativar a agenda, ou salve desativada para export manual.';return}
+    const token=editEpoch;
+    if(editing?.par_configured&&fields.par_url.value&&!await confirm('Substituir a PAR armazenada? Isso não revoga a PAR anterior na OCI.'))return;
+    if(token!==editEpoch)return;
+    const body={name:fields.name.value,export_filename:fields.export_filename.value,project_ids:[...selected],cron:cron(),timezone:fields.timezone.value,prefix:fields.prefix.value,enabled:fields.enabled.checked};
+    if(editing)body.revision=editing.revision;if(fields.par_url.value){body.par_url=fields.par_url.value;body.confirm_replace=Boolean(editing?.par_configured)}
+    busy=true;controls();editNotice.textContent='Salvando configuração…';
+    try{const result=await command(editing?'/'+editing.id:'',body);fields.par_url.value='';busy=false;closeEditor();notice.textContent='Configuração salva. Arquivo: '+result.filename;await load()}
+    catch(error){editNotice.textContent='Salvamento não confirmado: '+errorText(error)+' O formulário foi preservado.'}finally{busy=false;controls()}
+  }
+  async function revokePar(){
+    if(busy||!editing?.par_configured)return;const token=editEpoch;
+    if(!await confirm('Remover a PAR armazenada e desativar a agenda? As demais edições deste formulário não serão salvas. Para revogação efetiva, use a OCI.'))return;
+    if(token!==editEpoch)return;busy=true;controls();
+    try{editing=await command('/'+editing.id+'/par/remove',{revision:editing.revision,confirm:true});fields.enabled.checked=false;fields.par_url.value='';renderEditorStatus();editNotice.textContent='PAR removida do Raijin; agenda desativada. Você pode configurar uma nova PAR e salvar.';await load()}
+    catch(error){editNotice.textContent=errorText(error)}finally{busy=false;controls()}
+  }
+  function render(){
+    const openMenu=list.querySelector('details[open]')?.dataset.configuration,scroll=list.scrollTop;list.replaceChildren();
+    if(!items.length){list.append(el('p','Nenhuma configuração criada.'));return}
+    const table=el('table'),head=el('thead'),hr=el('tr');for(const text of ['Status','Nome da configuração','Agendamento','Ações'])hr.append(el('th',text));head.append(hr);table.append(head);const body=el('tbody');
+    for(const row of items){const tr=el('tr'),state=el('td');state.append(led(row.enabled),document.createTextNode(row.enabled?'Ativado':'Desativado'));const name=el('td');name.append(el('strong',row.name),el('div',row.filename,'hint'));
+      if(row.job){const j=row.job,states={BUILDING:'Gerando CSV',READY:row.par_configured?'Aguardando envio':'CSV pronto',UPLOADING:'Enviando à OCI',SUCCEEDED:'Concluído',FAILED:'Falha',SUPERSEDED:'Substituído'};
+        name.append(el('div','Export: '+(states[j.state]||j.state)+' · '+j.projects_done+'/'+j.projects_total+' projeto(s)'+(j.error_code?' · '+j.error_code:''),'hint'));
+        if(j.http_status||j.request_id)name.append(el('div',(j.http_status?'HTTP '+j.http_status:'')+(j.request_id?' · Request ID: '+j.request_id:''),'hint'));
+        if(j.state==='READY'&&j.attempts)name.append(el('div','Tentativas: '+j.attempts+'/3 · Próxima verificação: '+stamp(j.available_at),'hint'));
+      }
+      if(row.file_available){const link=el('a','Baixar CSV atual');link.href=root+'/'+row.id+'/download?sequence='+row.file_sequence;link.download=row.filename;name.append(link,el('div','Gerado: '+stamp(row.file_generated_at),'hint'),el('div','Referência mais antiga dos dados: '+stamp(row.file_data_as_of),'hint'))}
+      const schedule=el('td');schedule.append(el('code',row.cron),el('div',row.timezone,'hint'),el('div','Próxima: '+stamp(row.next_due_at,row.timezone),'hint'));
+      const actions=el('td'),menu=el('details',undefined,'report-export-actions'),summary=el('summary','…');summary.setAttribute('aria-label','Ações de '+row.name);menu.dataset.configuration=row.id;menu.open=row.id===openMenu;menu.append(summary);
+      for(const [label,action] of [['Editar',()=>openEditor(row)],['Deletar',()=>mutate(row,'delete')],['Export',()=>mutate(row,'export')],[row.enabled?'Desativar':'Ativar',()=>mutate(row,'enabled')]])menu.append(button(label,()=>{menu.open=false;action()}));actions.append(menu);tr.append(state,name,schedule,actions);body.append(tr);
+    }table.append(body);list.append(table);list.scrollTop=scroll;controls();
+  }
+  async function mutate(row,action){
+    if(busy)return;const token=epoch;
+    if(action==='delete'&&!await confirm('Deletar a configuração “'+row.name+'”? O objeto já enviado à OCI não será apagado.'))return;
+    if(token!==epoch||busy||!shown())return;
+    const body={revision:row.revision};let path='/'+row.id+'/'+action,method='POST';
+    if(action==='delete'){path='/'+row.id;method='DELETE';body.confirm=true}if(action==='enabled')body.enabled=!row.enabled;
+    const intentId=row.id+':'+row.revision;
+    if(action==='export'){if(!intents.has(intentId))intents.set(intentId,crypto.randomUUID().replaceAll('-',''));body.request_key=intents.get(intentId)}
+    busy=true;controls();notice.textContent='Registrando solicitação…';
+    try{const result=await command(path,body,method);
+      if(action==='export'){intents.delete(intentId);downloads.set(row.id,result.sequence);notice.textContent='Export solicitado. Acompanhe o processamento abaixo; o download será iniciado quando o arquivo estiver pronto.'}
+      else notice.textContent=action==='delete'?'Configuração deletada.':'Estado da configuração atualizado.';await load();
+    }catch(error){notice.textContent='Não confirmado: '+errorText(error)}finally{busy=false;controls()}
+  }
+  async function download(row){
+    const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),30000);
+    try{const response=await fetch(root+'/'+row.id+'/download?sequence='+row.file_sequence,{credentials:'same-origin',cache:'no-store',signal:controller.signal});
+      if(!response.ok)throw Error('HTTP '+response.status+'. Use o link Baixar CSV atual.');
+      const blob=await response.blob(),url=URL.createObjectURL(blob),link=el('a');link.href=url;link.download=row.filename;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+    }finally{clearTimeout(timeout)}
+  }
+  async function load(){
+    if(!shown())return;const token=epoch;reader?.abort();reader=new AbortController();
+    try{const data=await call('',{signal:reader.signal});if(token!==epoch||!shown())return;const changed=JSON.stringify(items)!==JSON.stringify(data.items);items=data.items;if(changed||!list.childElementCount)render();
+      panel.querySelector('#executive-reports-legacy').textContent=data.legacy_enabled?'Atenção: a automação anterior continua ativada, com sua agenda própria. Revise-a para evitar envios adicionais.':'A automação anterior foi preservada e continua acessível abaixo.';
+      for(const row of items)if(downloads.has(row.id)){
+        if(row.file_available&&row.file_sequence===downloads.get(row.id)){downloads.delete(row.id);download(row).catch(error=>{if(shown())notice.textContent=errorText(error)})}
+        else if(row.job&&['FAILED','SUPERSEDED'].includes(row.job.state)){downloads.delete(row.id);notice.textContent='Export não concluído: '+(row.job.error_code||row.job.state)}
+      }
+    }catch(error){if(error.name!=='AbortError'&&token===epoch)notice.textContent='Erro ao atualizar: '+errorText(error)}
+    finally{clearTimeout(timer);if(shown()&&token===epoch)timer=setTimeout(()=>{if(busy||document.hidden){clearTimeout(timer);timer=setTimeout(load,10000)}else load()},5000)}
+  }
+  async function open(){
+    if(window.raijinConsoleRole!=='ADMIN')return;ensure();const token=++epoch;show(modal);notice.textContent='Carregando configurações…';
+    try{const data=await call('/projects',{signal:new AbortController().signal});if(token!==epoch||!shown())return;catalog=data.items;if(editorShown())renderProjects();notice.textContent='';await load()}
+    catch(error){if(token===epoch)notice.textContent=errorText(error)}
+  }
+  window.RaijinExecutiveReports={open,close};
+})();

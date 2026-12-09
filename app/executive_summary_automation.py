@@ -41,7 +41,9 @@ def prepare(engine):
                 scheduled.config.c.revision==scheduled.work.c.config_revision).where(
                 scheduled.config.c.id==1,scheduled.config.c.par_encrypted.is_not(None),
                 scheduled.work.c.state=='WAITING').limit(1)).first()
-            if not manual and not work:
+            from app import executive_report_store as reports
+            combined=connection.execute(select(reports.jobs.c.id).where(reports.jobs.c.state=='BUILDING').limit(1)).first()
+            if not manual and not work and not combined:
                 return False
     token = maintenance.admit(engine, 'console-consolidator')
     if token is None:

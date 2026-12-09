@@ -58,7 +58,7 @@ def test_real_revision122_is_once_only_bounded_and_preserves_existing_work(servi
         receipts=c.execute(text('SELECT * FROM raijin_schema_revisions WHERE version<122 ORDER BY version')).all()
     for age,actor,automatic,expected in ((120,0,True,10),(120,99,True,120),(17,0,True,17),(120,0,False,120)):
         with service.begin() as c:
-            c.execute(text('DELETE FROM raijin_schema_revisions WHERE version=122'))
+            c.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=122'))
             policy.configure(c,minimum_age_minutes=age,automatic_summaries=automatic,actor=actor)
             before=policy.get(c)
         statements=[]
@@ -69,8 +69,8 @@ def test_real_revision122_is_once_only_bounded_and_preserves_existing_work(servi
             assert not normalized.startswith(('update console_','delete from console_','insert into console_'))
         event.listen(service,'before_cursor_execute',guard)
         try:
-            assert migrate(service,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION==122
-            assert migrate(service,main.Base.metadata)==122
+            assert migrate(service,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
+            assert migrate(service,main.Base.metadata)==PRODUCTION_SCHEMA_VERSION
         finally:
             event.remove(service,'before_cursor_execute',guard)
         with service.begin() as c:

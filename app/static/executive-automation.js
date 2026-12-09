@@ -130,6 +130,6 @@
   const menu=document.querySelector('#settings-menu-options');
   if(menu){const button=el('button',undefined);button.type='button';button.setAttribute('role','menuitem');button.dataset.requiredRole='ADMIN';button.dataset.executiveAutomation='';
     button.dataset.hideWhenDenied='';const role=()=>{const admin=window.raijinConsoleRole==='ADMIN';button.classList.toggle('hidden',!admin);button.disabled=!admin};role();document.addEventListener('raijin:auth-ready',role);
-    button.append(el('span','◷','settings-menu-icon'),el('strong','Automation'),el('small','CSV executivo · agenda e PAR'));button.addEventListener('click',()=>{window.closeSettingsMenu?.();open()});menu.append(button)}
+    button.append(el('span','◷','settings-menu-icon'),el('strong','Automation'),el('small','CSV executivo · agenda e PAR'));button.addEventListener('click',()=>{window.closeSettingsMenu?.();if(window.RaijinExecutiveReports)window.RaijinExecutiveReports.open();else open()});menu.append(button)}
   window.RaijinExecutiveAutomation={open,close};
 })();

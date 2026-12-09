@@ -251,8 +251,14 @@ def _fence(engine, claim):
     return None
 
 
-def _send(engine, claim, request, cipher, held):
+def _send(engine, claim, request, cipher, held, *, fence=None):
     row,cfg=claim['row'],claim['config']
+    if fence is None:
+        from app import executive_report_store as reports
+        key=reports.target_key(cipher.decrypt(cfg['par_encrypted']),cfg['prefix'],claim['target']['filename'])
+        with exports.transaction(engine,readonly=True) as c:
+            if c.execute(select(reports.configs.c.id).where(reports.configs.c.target_key==key).limit(1)).first():
+                return {'status':0,'code':'PAR_TARGET_CONFLICT'}
     url=par.object_url(cipher.decrypt(cfg['par_encrypted']),cfg['prefix'],claim['target']['filename'])
     head=request('HEAD',url,timeout=6)
     if head['status'] not in (200,404):
@@ -261,9 +267,9 @@ def _send(engine, claim, request, cipher, held):
     if remote_sequence>row['sequence']:
         return dict(head,code='PAR_REMOTE_NEWER')
     # Even an idempotent HEAD success must pass configuration/maintenance gates.
-    fence=_fence(engine,claim)
-    if fence or not held():
-        return {'status':0,'code':fence or 'AUTOMATION_LOCK_LOST'}
+    reason=(fence or _fence)(engine,claim)
+    if reason or not held():
+        return {'status':0,'code':reason or 'AUTOMATION_LOCK_LOST'}
     if remote_sequence==row['sequence'] and head.get('sha256')==claim['sha256']:
         return dict(head,confirmed=True)
     if row.get('reconcile_only'):

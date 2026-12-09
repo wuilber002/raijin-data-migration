@@ -9,6 +9,7 @@ from threading import Event, Thread
 from app import console_read_models, executive_exports
 from app import executive_summary_automation as automation
 from app import executive_automation as scheduled
+from app import executive_report_worker as reports
 
 
 @dataclass(frozen=True)
@@ -57,7 +58,7 @@ def start(engine, *, budget=None):
                     automation.prepare(engine)
                 # Alternate paid consumer opportunities with producer turns.
                 # One CSV cannot start another consolidator or starve the Root.
-                consumers=(executive_exports.advance,scheduled.advance,scheduled.publish)
+                consumers=(executive_exports.advance,scheduled.advance,scheduled.publish,reports.advance,reports.publish)
                 consumed=False
                 if executive_turn:
                     consumed=consumers[consumer_turn % len(consumers)](engine)

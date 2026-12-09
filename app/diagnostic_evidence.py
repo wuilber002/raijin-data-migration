@@ -83,11 +83,22 @@ def file_snapshot(path, fields=None, *, cap=131072):
 
 def operational_snapshots(session, capture):
     from app import main, executive_exports, executive_export_policy, import_missing_reports, import_discovery
+    from app import executive_report_store as reports
     entries = {}
     def add(name, table, fields, **options):
         entries[name] = capture.get(name, lambda: rows(session, table, fields, **options))
     add('executive-csv-policy.json', executive_export_policy.settings,
         ('id','minimum_age_minutes','automatic_summaries','updated_at'), limit=1)
+    add('executive-report-configurations.json',reports.configs,(
+        'id','revision','enabled','cron','timezone','current_job_id','next_due_at','last_scheduled_at',
+        'updated_at','file_size','file_rows','file_sequence','file_revision','file_generated_at','file_data_as_of','last_success_at'),limit=16)
+    add('executive-report-jobs.json',reports.jobs,(
+        'id','configuration_id','revision','sequence','cause','state','project_cursor','projects_done','projects_total',
+        'size_bytes','rows','data_as_of','attempts','available_at','created_at','updated_at','deadline_at',
+        'operation_id','process_id','error_code','http_status','request_id'),
+        order=[reports.jobs.c.created_at.desc(),reports.jobs.c.id.desc()],limit=512)
+    add('executive-report-projects.json',reports.projects,('configuration_id','project_id'),
+        order=[reports.projects.c.configuration_id,reports.projects.c.project_id],limit=8000)
     add('restore-attempts.json', main.RestoreAttempt.__table__, (
         'id','wave_id','aws_region','job_id','job_status','expected_objects','succeeded_objects',
         'failed_objects','failure_summary','batch_describe_requests','completion_report_list_requests',

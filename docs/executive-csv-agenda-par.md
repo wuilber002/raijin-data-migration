@@ -1,5 +1,67 @@
 # Automation — agenda e publicação do CSV executivo
 
+## Report Executivo - Export (schema 123)
+
+O botão **Automation** abre a seção de configurações independentes. Cada linha
+mostra LED e texto de ativação, nome, cron, fuso, próxima execução e menu **…**
+com **Editar**, **Deletar**, **Export** e **Ativar/Desativar**. O botão acima da
+lista abre o mesmo formulário utilizado na edição.
+
+No formulário, defina nome da configuração e do CSV, adicione os projetos pelo
+combobox e configure os cinco campos do cron. Remover um projeto da lista o
+devolve ao seletor. Projetos arquivados podem ser escolhidos explicitamente.
+Os padrões são agenda desativada, `0 * * * *` e `America/Sao_Paulo`; o intervalo
+mínimo continua sendo 15 minutos. Horários perdidos são condensados em uma única
+execução, sem reproduzir todos os horários anteriores.
+
+Cada configuração gera **um único CSV**, com `PROJECT_ID` e `PROJECT_NAME`
+seguidos das 14 colunas v2 existentes. O formato manual por projeto e a agenda
+anterior continuam inalterados. Impedimentos por source continuam isolados,
+com situação/motivo e números desconhecidos em branco. Projetos cujo primeiro
+resumo ainda não foi publicado aguardam a preparação; outras configurações
+continuam progredindo. O arquivo anterior só é substituído após gerar a nova
+versão completa. A validade mínima global (padrão 10 minutos, configurável) é
+respeitada também para o arquivo combinado. Edições do formulário invalidam a
+cópia anterior; apenas ativar/desativar ou remover a PAR preserva o CSV local.
+
+**Export** funciona com a agenda desativada e disponibiliza download local.
+Se houver PAR configurada, também envia o mesmo arquivo para a OCI. A agenda
+não pode ser ativada sem PAR. A PAR é criptografada, nunca retorna na API e não
+fica no armazenamento do navegador. Removê-la exige confirmação e desativa a
+agenda, preservando cron e projetos. A remoção local **não revoga** a credencial
+remota: para isso use a OCI. É possível cadastrar uma nova PAR no mesmo modal.
+
+O destino é `<prefixo>/report/<arquivo-normalizado>.csv`, sem sufixo de versão.
+Nome, bucket e prefixo identificam o destino; duas configurações não podem
+disputar esse mesmo objeto, mesmo usando tokens PAR diferentes. Renomear ou
+deletar a configuração não apaga objetos antigos. Versionamento/retenção do
+bucket permanecem sob controle da OCI.
+
+Limites explícitos: 16 configurações, 500 projetos por configuração, 5.000 no
+catálogo do seletor, 8 MiB/100.000 linhas por arquivo e 32 recibos por configuração.
+Há no máximo um pedido ativo por configuração. Os corpos persistidos atuais e
+os fragmentos em construção consomem, juntos, no máximo 256 MiB lógicos; não há
+histórico de corpos CSV. Apenas o consumidor do controlador lê os resumos já
+publicados, um projeto por turno; não cria outro consolidador nem varre objetos.
+Listar configurações não carrega os corpos CSV.
+O bundle inclui recibos de execução, checkpoints, agenda e IDs dos projetos
+selecionados, sem corpos CSV, prefixos de destino nem PAR, mesmo criptografada.
+
+O publicador compartilha a exclusão mútua e as barreiras de manutenção existentes.
+Nenhuma transação fica aberta durante HTTP. São até três tentativas com espera
+crescente (60 e 300 segundos); após resultado ambíguo na terceira, há somente
+reconciliação HEAD, nunca um quarto PUT. O envio usa condições ETag e sequência
+para evitar sobrescrever versões mais novas. Edição/exclusão/remoção de PAR são
+recusadas enquanto há envio ativo. Um recibo órfão sem operação ativa pode ser
+reconciliado automaticamente; uma operação ainda registrada exige a recuperação
+protegida `recover-csv-publication`, com comprovação de reinício do controlador.
+
+A migração 123 é aditiva: cria tabelas vazias, não agenda exports nem altera a
+agenda anterior. Esta permanece acessível por **Revisar automação anterior**;
+se estiver ativada, a nova tela avisa explicitamente para evitar envios duplos.
+
+## Automação anterior preservada
+
 Entrega técnica de 08/12/2026, schema 121. Complementa o
 [CSV manual e validade mínima](executive-csv-automatic.md). A revisão de08/12
 adota o CSV v2 de14 colunas no mesmo pipeline, com impedimentos isolados por
