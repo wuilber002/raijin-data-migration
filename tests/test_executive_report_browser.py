@@ -28,7 +28,7 @@ def page():
               if(path.endsWith('/par/remove')){items[0]={...items[0],enabled:false,par_configured:false,revision:items[0].revision+1};return items[0]}
               const row={...body,id:'a'.repeat(32),filename:body.export_filename,revision:(body.revision||0)+1,par_configured:!!body.par_url};delete row.par_url;items=[row];return row;
             }
-            return {items,legacy_enabled:false};
+            return {items:structuredClone(items),legacy_enabled:false};
           };
         }""")
         for name in ('executive-automation.js','executive-report-configurations.js'):page.add_script_tag(content=Path('app/static/'+name).read_text())
@@ -122,3 +122,62 @@ def test_command_timeout_unblocks_controls_and_preserves_form(page):
     page.wait_for_function("!document.querySelector('#executive-report-form button[type=submit]').disabled")
     assert 'Tempo limite de comunicação' in editor(page).inner_text() and 'formulário foi preservado' in editor(page).inner_text()
     assert editor(page).locator('[name=name]').input_value()=='Não perder' and editor(page).locator('ul li').count()==1
+
+
+def seed_report(page,**values):
+    row=dict(id='a'*32,name='HIAE-Report',filename='hiae-resumo-executivo.csv',revision=1,
+        enabled=True,cron='0 1 * * *',schedule_description='Executar todos os dias à 01:00',
+        timezone='America/Sao_Paulo',next_due_at='2026-12-10T04:00:00Z',par_configured=True)
+    page.evaluate('(row)=>items=[row]',row|values)
+
+
+def test_execution_column_friendly_schedule_alignment_and_refresh(page,tmp_path):
+    from playwright.sync_api import expect
+    from test_copy_retry_browser import production_styles
+    page.add_style_tag(content=production_styles(Path('app/static/index.html').read_text()))
+    page.set_viewport_size(dict(width=1100,height=850))
+    seed_report(page,job=dict(state='FAILED',revision=1,projects_done=2,projects_total=2,
+        updated_at='2026-12-09T12:00:00Z',created_at='2026-12-09T11:59:00Z',
+        error_code='REPORT_PUBLICATION_TIMEOUT',http_status=403,request_id='oci-test-request'))
+    open(page)
+    assert root(page).locator('th').all_text_contents()==['Status','Nome da configuração','Agendamento','Última execução','Ações']
+    cells=root(page).locator('tbody tr').first.locator('td')
+    assert 'Export:' not in cells.nth(1).inner_text()
+    assert cells.nth(2).inner_text().startswith('Executar todos os dias à 01:00')
+    assert '0 1 * * *' not in root(page).inner_text()
+    assert 'Não foi possível concluir a exportação.' in cells.nth(3).inner_text()
+    assert 'O prazo para enviar o CSV foi excedido.' in cells.nth(3).inner_text()
+    assert 'HTTP 403 · Request ID: oci-test-request' in cells.nth(3).inner_text()
+    assert '09/12/2026, 09:00:00' in cells.nth(3).inner_text()
+    assert root(page).locator('th,td').evaluate_all("nodes=>nodes.every(n=>getComputedStyle(n).textAlign==='left'&&getComputedStyle(n).verticalAlign==='middle')")
+    page.screenshot(path=str(tmp_path/'automation-last-execution.png'))
+    page.evaluate("items[0].job={...items[0].job,state:'SUCCEEDED',http_status:200,error_code:null}")
+    root(page).get_by_role('button',name='Atualizar lista').click()
+    expect(cells.nth(3)).to_contain_text('CSV enviado à OCI com sucesso.')
+    root(page).locator('summary').click()
+    assert root(page).get_by_role('button',name='Editar',exact=True).is_visible()
+    page.set_viewport_size(dict(width=390,height=850))
+    assert root(page).locator('.report-export-scroll').evaluate('n=>n.scrollWidth>n.clientWidth')
+    assert root(page).locator('.modal-panel').evaluate('n=>n.getBoundingClientRect().right')<=391
+
+
+def test_latest_execution_distinguishes_local_success_pending_retry_and_never_run(page):
+    from playwright.sync_api import expect
+    seed_report(page);open(page)
+    cell=root(page).locator('.report-export-last-run')
+    assert cell.inner_text()=='Nenhuma execução realizada.'
+    cases=[
+        (dict(state='BUILDING',projects_done=1,projects_total=2,error_code='REPORT_SUMMARY_PENDING'),'Aguardando a atualização dos resumos dos projetos.'),
+        (dict(state='READY',attempts=2,available_at='2026-12-09T12:00:00Z'),'Tentativas: 2/3'),
+        (dict(state='UPLOADING'),'Enviando o CSV à OCI…'),
+        (dict(state='SUCCEEDED',http_status=None),'CSV gerado com sucesso.'),
+        (dict(state='SUCCEEDED',http_status=200),'CSV enviado à OCI com sucesso.'),
+        (dict(state='FAILED',error_code='REPORT_PREPARATION_TIMEOUT'),'O prazo para preparar o CSV foi excedido.'),
+        (dict(state='SUPERSEDED',revision=0),'A configuração foi alterada desde esta execução.'),
+    ]
+    for job,expected in cases:
+        page.evaluate('(job)=>items[0].job=job',job)
+        root(page).get_by_role('button',name='Atualizar lista').click()
+        expect(cell).to_contain_text(expected)
+        if job['state']=='SUCCEEDED' and not job.get('http_status'):
+            assert 'enviado à OCI' not in cell.inner_text()

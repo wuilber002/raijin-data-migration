@@ -3,9 +3,24 @@
 ## Report Executivo - Export (schema 123)
 
 O botão **Automation** abre a seção de configurações independentes. Cada linha
-mostra LED e texto de ativação, nome, cron, fuso, próxima execução e menu **…**
+mostra LED e texto de ativação, nome, agendamento amigável, fuso, próxima execução,
+**Última execução** e menu **…**
 com **Editar**, **Deletar**, **Export** e **Ativar/Desativar**. O botão acima da
 lista abre o mesmo formulário utilizado na edição.
+
+As células ficam alinhadas à esquerda e centralizadas na vertical. A agenda é
+descrita pelo mesmo parser que a executa: `0 * * * *` significa **Executar a cada
+1 hora**, enquanto `0 1 * * *` significa **Executar todos os dias à 01:00**.
+Listas, intervalos, meses e a semântica OR entre dia do mês/dia da semana são
+preservados no texto. `*/45` nos minutos é descrito como minutos 00 e 45 de cada
+hora, nunca como um intervalo constante de 45 minutos. O cron salvo não muda.
+
+A última execução distingue preparação, espera de envio, envio em andamento,
+sucesso, falha e substituição por edição. Mostra horários no fuso da configuração,
+progresso por projeto e, quando presentes, código, HTTP, request ID e próxima
+tentativa. Sucesso na geração local não é apresentado como envio confirmado à OCI.
+Uma configuração ainda não executada informa isso explicitamente. A lista mantém
+a atualização automática e o download do último CSV disponível.
 
 No formulário, defina nome da configuração e do CSV, adicione os projetos pelo
 combobox e configure os cinco campos do cron. Remover um projeto da lista o

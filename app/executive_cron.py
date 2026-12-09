@@ -12,6 +12,24 @@ class Invalid(ValueError):
     pass
 
 
+def _listed(values):
+    values=list(values)
+    return values[0] if len(values)==1 else ', '.join(values[:-1])+' e '+values[-1]
+
+
+def _numbers(values):
+    """Compact consecutive runs without changing the expanded cron values."""
+    groups=[]
+    for value in sorted(values):
+        if groups and value==groups[-1][-1]+1:groups[-1].append(value)
+        else:groups.append([value])
+    labels=[]
+    for group in groups:
+        if len(group)>2:labels.append(str(group[0])+' a '+str(group[-1]))
+        else:labels.extend(map(str,group))
+    return _listed(labels)
+
+
 def _field(raw, lower, upper):
     values = set()
     for part in raw.split(','):
@@ -62,6 +80,47 @@ class Schedule:
         if self.raw[4] == '*':
             return dom
         return dom or dow
+
+    def description(self):
+        """Describe the parsed schedule, including cron's day-of-month OR rule.
+
+        Only presentation: no occurrence search, network/DB I/O or mutation.
+        Irregular steps (e.g. minutes 00/45) must not claim a fixed interval.
+        """
+        minutes=sorted(self.minute);hours=sorted(self.hour)
+        if len(self.slots)==1:
+            clock='à '+f'{hours[0]:02d}:{minutes[0]:02d}'
+        else:
+            gaps=[b-a for a,b in zip(self.slots,self.slots[1:])]
+            gaps.append(1440+self.slots[0]-self.slots[-1])
+            interval=gaps[0] if len(set(gaps))==1 else None
+            if interval and interval>=60 and interval%60==0:
+                count=interval//60
+                clock=f'a cada {count} '+('hora' if count==1 else 'horas')
+                if count==1 and minutes[0]:clock+=f', no minuto {minutes[0]:02d}'
+                elif self.slots[0]:clock+=f', começando à {hours[0]:02d}:{minutes[0]:02d}'
+            elif interval and self.slots[0]==0:
+                clock=f'a cada {interval} minutos'
+            elif len(minutes)==1:
+                clock='às '+_listed(f'{hour:02d}:{minutes[0]:02d}' for hour in hours)
+            else:
+                clock='nos minutos '+_listed(f'{minute:02d}' for minute in minutes)
+                clock+=(' de todas as horas' if len(hours)==24 else ', nas horas '+_numbers(hours))
+        weekdays=('domingo','segunda-feira','terça-feira','quarta-feira','quinta-feira','sexta-feira','sábado')
+        dom='todos os dias' if len(self.day)==31 else ('dia ' if len(self.day)==1 else 'dias ')+_numbers(self.day)+' do mês'
+        dow=('todos os dias' if len(self.weekday)==7 else 'de segunda a sexta-feira' if self.weekday=={1,2,3,4,5}
+            else 'aos sábados e domingos' if self.weekday=={0,6} else
+            'dias da semana: '+_listed(weekdays[value] for value in sorted(self.weekday)))
+        if self.raw[2]=='*':days=dow
+        elif self.raw[4]=='*':days=dom
+        elif dom=='todos os dias' or dow=='todos os dias':days='todos os dias'
+        else:days='('+dom+' OU '+dow+')'
+        result='Executar '+(('todos os dias '+clock) if len(self.slots)==1 and days=='todos os dias' else clock)
+        if days!='todos os dias':result+='; '+days
+        if len(self.month)!=12:
+            months=('janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro')
+            result+='; meses: '+_listed(months[value-1] for value in sorted(self.month))
+        return result
 
     def upcoming(self, after, count=5):
         if not isinstance(after, datetime) or after.tzinfo is None or type(count) is not int or not 1 <= count <= 16:

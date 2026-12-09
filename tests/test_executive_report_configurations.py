@@ -55,6 +55,7 @@ def due(engine,identity):
 
 def test_two_projects_one_header_file_and_cached_reuse_without_inventory(reports):
     row=create(reports);assert row['filename']=='relatorio-geral.csv' and row['project_ids']==[7,8]
+    assert row['schedule_description']=='Executar a cada 1 hora'
     queued=queue(reports,row);assert queue(reports,row,queued['request_key'])['id']==queued['id']
     def guard(_c,_cursor,sql,*_a):
         sql=' '.join(sql.lower().split())

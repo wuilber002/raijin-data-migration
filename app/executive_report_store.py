@@ -107,6 +107,7 @@ def current(c,identity,*,locked=False):
 
 def public(c,row):
     result={key:exports.utc(row[key]) if isinstance(row[key],datetime) else row[key] for key in PUBLIC_FIELDS}
+    result['schedule_description']=Schedule(row['cron'],row['timezone']).description()
     result.update(par_configured=bool(row['par_encrypted']),file_available=bool(row['file_revision']==row['revision'] and row['file_sha256']))
     result['project_ids']=list(c.scalars(select(projects.c.project_id).where(projects.c.configuration_id==row['id']).order_by(projects.c.project_id)))
     result['job']=dict(c.execute(select(jobs).where(jobs.c.id==row['current_job_id'])).mappings().one()) if row['current_job_id'] else None

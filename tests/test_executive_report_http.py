@@ -23,6 +23,7 @@ def test_rbac_csrf_crud_and_download(runtime,monkeypatch):
     admin=client_for('ADMIN');assert admin.post(ROOT,json=draft(),headers={'x-raijin-csrf-token':'wrong'}).status_code==403
     result=admin.post(ROOT,json=draft());assert result.status_code==201,result.text
     row=result.json();identity=row['id'];assert admin.get(ROOT).json()['items'][0]['id']==identity
+    assert row['schedule_description']=='Executar a cada 1 hora'
     assert row['created_at'].endswith('+00:00')
     assert admin.get(ROOT+'/projects').json()['items'][0]['name']=='Clínico' and admin.post(ROOT,json=draft()).status_code==409
     assert admin.post(ROOT+'/'+identity+'/enabled',json={'revision':1,'enabled':True}).status_code==409
@@ -35,6 +36,8 @@ def test_rbac_csrf_crud_and_download(runtime,monkeypatch):
     assert admin.request('DELETE',ROOT+'/'+identity,json={'revision':1,'confirm':False}).status_code==422
     result=admin.request('DELETE',ROOT+'/'+identity,json={'revision':1,'confirm':True});assert result.status_code==200,result.text
     assert admin.get(ROOT).json()['items']==[]
+    daily=admin.post(ROOT,json=draft(cron='0 1 * * *')).json()
+    assert daily['cron']=='0 1 * * *' and daily['schedule_description']=='Executar todos os dias à 01:00'
 
 
 def test_par_validation_never_echoes_secret_and_revoke_disables(runtime):

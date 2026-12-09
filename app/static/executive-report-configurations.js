@@ -30,8 +30,9 @@
   function closeEditor(){if(busy)return;editEpoch++;previewReader?.abort();clearTimeout(previewTimer);fields.par_url.value='';hide(editor)}
   function ensure(){
     if(modal)return;
-    const style=el('style');style.textContent='.report-export-led{display:inline-block;width:12px;height:12px;border:1px solid #8c9baa;border-radius:50%;margin-right:.5rem;vertical-align:middle}.report-export-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:.8rem}.report-export-grid label{display:flex;flex-direction:column;gap:.3rem}.report-export-projects li{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.3rem 0}.report-export-actions{position:relative}.report-export-actions[open]{min-width:145px}.report-export-actions button{display:block;margin:.25rem 0;width:100%}.report-export-scroll{overflow:auto;max-height:45vh}.report-export-scroll table{width:100%}';document.head.append(style);
+    const style=el('style');style.textContent='.report-export-led{display:inline-block;width:12px;height:12px;border:1px solid #8c9baa;border-radius:50%;margin-right:.5rem;vertical-align:middle}.report-export-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:.8rem}.report-export-grid label{display:flex;flex-direction:column;gap:.3rem}.report-export-projects li{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.3rem 0}.report-export-actions{position:relative}.report-export-actions[open]{min-width:145px}.report-export-actions button{display:block;margin:.25rem 0;width:100%}.report-export-scroll{overflow:auto;max-height:45vh}.report-export-scroll table{width:100%;min-width:850px}.report-export-scroll th,.report-export-scroll td{text-align:left;vertical-align:middle}.report-export-scroll th:first-child,.report-export-scroll td:first-child{min-width:130px;white-space:nowrap}.report-export-scroll th:nth-child(2){width:20%}.report-export-scroll th:nth-child(3){width:24%}.report-export-scroll th:nth-child(4){width:30%}.report-export-scroll td{overflow-wrap:anywhere}.report-export-schedule{font-weight:700}.report-export-last-run strong{display:block}.report-export-last-run .hint{margin-top:.25rem}';document.head.append(style);
     modal=el('section',undefined,'modal hidden');modal.id='executive-reports-modal';modal.setAttribute('role','dialog');modal.setAttribute('aria-modal','true');modal.setAttribute('aria-labelledby','executive-reports-title');
+    style.textContent+='.report-export-scroll .hint{font-size:.82rem;line-height:1.35}.report-export-actions>summary{list-style:none;display:inline-block;cursor:pointer;font-size:1.3rem;padding:.25rem .4rem}.report-export-actions>summary::-webkit-details-marker{display:none}';
     panel=el('div',undefined,'modal-panel wide');panel.style.maxHeight='calc(100vh - 2rem)';panel.style.overflow='auto';
     const heading=el('div',undefined,'row'),title=el('h2','Automation');title.id='executive-reports-title';heading.append(title,button('Fechar',close));panel.append(heading,el('h3','Report Executivo - Export'));
     panel.append(el('p','Crie configurações independentes para reunir os projetos selecionados em um único CSV. Cada configuração tem agenda, nome de arquivo e PAR próprios. A agenda exige PAR; o export manual também disponibiliza o download local.','hint'));
@@ -117,18 +118,31 @@
   function render(){
     const openMenu=list.querySelector('details[open]')?.dataset.configuration,scroll=list.scrollTop;list.replaceChildren();
     if(!items.length){list.append(el('p','Nenhuma configuração criada.'));return}
-    const table=el('table'),head=el('thead'),hr=el('tr');for(const text of ['Status','Nome da configuração','Agendamento','Ações'])hr.append(el('th',text));head.append(hr);table.append(head);const body=el('tbody');
+    const table=el('table'),head=el('thead'),hr=el('tr');for(const text of ['Status','Nome da configuração','Agendamento','Última execução','Ações']){const th=el('th',text);th.scope='col';hr.append(th)}head.append(hr);table.append(head);const body=el('tbody');
     for(const row of items){const tr=el('tr'),state=el('td');state.append(led(row.enabled),document.createTextNode(row.enabled?'Ativado':'Desativado'));const name=el('td');name.append(el('strong',row.name),el('div',row.filename,'hint'));
-      if(row.job){const j=row.job,states={BUILDING:'Gerando CSV',READY:row.par_configured?'Aguardando envio':'CSV pronto',UPLOADING:'Enviando à OCI',SUCCEEDED:'Concluído',FAILED:'Falha',SUPERSEDED:'Substituído'};
-        name.append(el('div','Export: '+(states[j.state]||j.state)+' · '+j.projects_done+'/'+j.projects_total+' projeto(s)'+(j.error_code?' · '+j.error_code:''),'hint'));
-        if(j.http_status||j.request_id)name.append(el('div',(j.http_status?'HTTP '+j.http_status:'')+(j.request_id?' · Request ID: '+j.request_id:''),'hint'));
-        if(j.state==='READY'&&j.attempts)name.append(el('div','Tentativas: '+j.attempts+'/3 · Próxima verificação: '+stamp(j.available_at),'hint'));
-      }
       if(row.file_available){const link=el('a','Baixar CSV atual');link.href=root+'/'+row.id+'/download?sequence='+row.file_sequence;link.download=row.filename;name.append(link,el('div','Gerado: '+stamp(row.file_generated_at),'hint'),el('div','Referência mais antiga dos dados: '+stamp(row.file_data_as_of),'hint'))}
-      const schedule=el('td');schedule.append(el('code',row.cron),el('div',row.timezone,'hint'),el('div','Próxima: '+stamp(row.next_due_at,row.timezone),'hint'));
+      const schedule=el('td');schedule.append(el('div',row.schedule_description||'Agendamento personalizado (consulte Editar)','report-export-schedule'),el('div',row.timezone,'hint'),el('div','Próxima: '+stamp(row.next_due_at,row.timezone),'hint'));
+      const execution=el('td',undefined,'report-export-last-run');renderExecution(execution,row);
       const actions=el('td'),menu=el('details',undefined,'report-export-actions'),summary=el('summary','…');summary.setAttribute('aria-label','Ações de '+row.name);menu.dataset.configuration=row.id;menu.open=row.id===openMenu;menu.append(summary);
-      for(const [label,action] of [['Editar',()=>openEditor(row)],['Deletar',()=>mutate(row,'delete')],['Export',()=>mutate(row,'export')],[row.enabled?'Desativar':'Ativar',()=>mutate(row,'enabled')]])menu.append(button(label,()=>{menu.open=false;action()}));actions.append(menu);tr.append(state,name,schedule,actions);body.append(tr);
+      for(const [label,action] of [['Editar',()=>openEditor(row)],['Deletar',()=>mutate(row,'delete')],['Export',()=>mutate(row,'export')],[row.enabled?'Desativar':'Ativar',()=>mutate(row,'enabled')]])menu.append(button(label,()=>{menu.open=false;action()}));actions.append(menu);tr.append(state,name,schedule,execution,actions);body.append(tr);
     }table.append(body);list.append(table);list.scrollTop=scroll;controls();
+  }
+  function renderExecution(cell,row){
+    const j=row.job;
+    if(!j){cell.append(el('span','Nenhuma execução realizada.','hint'));return}
+    const delivered=j.http_status>=200&&j.http_status<300;
+    const states={BUILDING:'Preparando o CSV…',READY:row.par_configured?'CSV pronto; aguardando envio à OCI.':'CSV pronto para download.',UPLOADING:'Enviando o CSV à OCI…',SUCCEEDED:delivered?'CSV enviado à OCI com sucesso.':'CSV gerado com sucesso.',FAILED:'Não foi possível concluir a exportação.',SUPERSEDED:'Execução substituída após alteração da configuração.'};
+    cell.append(el('strong',states[j.state]||'Estado da execução indisponível.'));
+    if(j.state==='BUILDING')cell.append(el('div',`${j.projects_done}/${j.projects_total} projeto(s) processado(s).`,'hint'));
+    if(j.created_at)cell.append(el('div','Início: '+stamp(j.created_at,row.timezone),'hint'));
+    if(j.updated_at)cell.append(el('div',(['SUCCEEDED','FAILED','SUPERSEDED'].includes(j.state)?'Finalizada: ':'Atualizada: ')+stamp(j.updated_at,row.timezone),'hint'));
+    if(j.error_code){
+      const messages={REPORT_SUMMARY_PENDING:'Aguardando a atualização dos resumos dos projetos.',REPORT_PREPARATION_TIMEOUT:'O prazo para preparar o CSV foi excedido.',REPORT_PUBLICATION_TIMEOUT:'O prazo para enviar o CSV foi excedido.',REPORT_SIZE_LIMIT:'O relatório excedeu o limite de tamanho ou de linhas.',REPORT_SOURCE_LIMIT:'Um projeto excedeu o limite de sources.',REPORT_CONFIG_CHANGED:'A configuração foi alterada.',PAR_RECONCILE_REQUIRED:'Verificando na OCI o resultado do envio anterior.',MAINTENANCE_ACTIVE:'Aguardando o término da manutenção.'};
+      cell.append(el('div',messages[j.error_code]||(j.state==='BUILDING'&&j.error_code.startsWith('EXECUTIVE_')?'Aguardando um resumo válido dos projetos.':'Consulte o detalhe técnico da execução.'),'hint'),el('div','Código: '+j.error_code,'hint'));
+    }
+    if(j.http_status||j.request_id)cell.append(el('div',(j.http_status?'HTTP '+j.http_status:'')+(j.request_id?' · Request ID: '+j.request_id:''),'hint'));
+    if(j.state==='READY'&&j.attempts)cell.append(el('div','Tentativas: '+j.attempts+'/3 · Próxima verificação: '+stamp(j.available_at,row.timezone),'hint'));
+    if(j.revision!==undefined&&row.revision!==undefined&&j.revision!==row.revision)cell.append(el('div','A configuração foi alterada desde esta execução.','hint'));
   }
   async function mutate(row,action){
     if(busy)return;const token=epoch;
