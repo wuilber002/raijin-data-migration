@@ -149,12 +149,14 @@ nos bundles: estado, timestamp, motivo seguro e contadores de candidatos,
 removidos e adiados, sem credenciais ou inventário completo. Relatório privado:
 `image-retention/report.json`; pins/baseline/ownership em `state.json`.
 
-Validação local:155 casos selecionados aprovados, sem skips/falhas finais,
+Validação local:188 casos selecionados aprovados, sem skips/falhas finais,
 incluindo baseline de2306 imagens, rollback por componente, pais intermediários,
 retomada limitada de pais órfãos novos, aliases/filhos externos, mudança de
 container entre leituras, limites/erros do Podman, fd9 herdado, corrupção/symlink,
-gates do atualizador e limites de recursos. JUnit local:
-`/tmp/raijin-image-retention-complete.xml`. Não são suíte integral ou aceite na
+gates do atualizador e limites de recursos. O recorte principal tem155 casos;
+outros33 confirmam a prontidão HTTP da atualização, inclusive prova PostgreSQL
+em transação read-only. JUnit local: `/tmp/raijin-image-retention-complete.xml`
+e `/tmp/raijin-image-retention-readiness.xml`. Não são suíte integral ou aceite na
 VM. Todos os testes de exclusão usam adaptador inerte; a integração local com
 Podman real foi somente leitura de metadados, sem remover imagens/containers.
 
