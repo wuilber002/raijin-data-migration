@@ -1776,6 +1776,10 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         # only after the outbox's initial ledger is complete; no HTTP initiates
         # or assists this work, and no original inventory is scanned here.
         inventory_processed, cost_processed, cost_publication_processed = source_raw_inputs['overhead']+priority['overhead']+early_inventory['processed'], 0, 0
+        publication_metrics = (dict(publication_metrics_scope='ALL_EXECUTIVE_PATHS_V1',
+            publication_copied_objects=early_inventory.get('copied_objects',0),
+            publication_pages=int(early_inventory['processed']>0))
+            if local_bootstrap and not _scheduled else {})
         cost_parent_processed = 0
         report_vector_processed = 0
         batch_processed = 0
@@ -1794,6 +1798,9 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         remaining = available - processed - source_raw_inputs['overhead'] - priority['overhead']
         if local_bootstrap and not early_publication and remaining > 0 and time.monotonic()-started < budget_seconds:
             advanced = executive_readiness.advance_inventory(connection, current, min(remaining, max(1, batch_size//2)))
+            if publication_metrics:
+                publication_metrics['publication_copied_objects']+=advanced.get('copied_objects',0)
+                publication_metrics['publication_pages']+=int(advanced['processed']>0)
             inventory_processed += advanced['processed']
             remaining -= advanced['processed']
             touched.update(('source', identity) for identity in advanced['touched'])
@@ -2049,7 +2056,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             return dict(state=next_state, processed=processed, inventory_processed=inventory_processed,
                 published=len(touched), version=version, preparation_lane='SOURCE_INPUT',
                 pending_checks_deferred=True, input_seconds=input_seconds,
-                publication_seconds=max(0.,time.monotonic()-preparation_started-input_seconds))
+                publication_seconds=max(0.,time.monotonic()-preparation_started-input_seconds),**publication_metrics)
         return {"state": next_state, "processed": processed, "inventory_processed": inventory_processed,
                 'preparation_lane':'SOURCE_INPUT' if preparation_input else 'SHARED' if local_bootstrap else None,
                 'scan_only':not processed and inventory_processed==source_raw_inputs['overhead']
@@ -2095,7 +2102,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 'source_completion_pending':source_completion_driver.work_pending(connection,current),
                 'source_series_pending':source_series_driver.work_pending(connection,current),
                 'completion_event_pending': completion_events.work_pending(connection,current),
-                "published": len(touched), "version": version}
+                "published": len(touched), "version": version, **publication_metrics}
 
 
 def read_snapshot(connection, scope, identity, *, allow_building=False, max_bytes=None, executive_cutoff=None,

@@ -32,13 +32,63 @@ esta entrega; cache CSV continua configurável, com o padrão aprovado de 10 min
 
 ## Evidência local reproduzível
 
+### Publicação inicial com alterações e liberação por source
+
+O bundle `172246Z-2b05dc361b36` confirmou `ce18aef` instalada, sem reinícios
+ou OOM do Kei: 56 sources publicadas, sete bloqueadas por discovery, netskope
+em enumeração (1.218.856 de 20.162.408 objetos) e static em publicação derivada
+(4.979.252 de 7.654.322). O checkpoint da static foi preservado. As 18 janelas
+completas registraram 68.385 cópias em 1.098,69 s, mas somente no caminho
+exclusivo de publicação. Os turnos compartilhados e de entradas também copiavam
+linhas sem somá-las nesses contadores. **62/s contra 179/s não demonstra
+regressão da vazão total**; ambos os recortes antigos têm cobertura incompleta.
+
+Esta correção permite avançar a cópia privada sob alterações capturadas, mas
+mantém a barreira de conciliação antes de ativar a publicação. A compensação
+diferencial e as cercas de geração/discovery permanecem. Contadores unificados
+recebem `publication_metrics_scope=ALL_EXECUTIVE_PATHS_V1`; versões antigas não
+devem ser comparadas diretamente com esse novo escopo. Linhas copiadas não
+equivalem a objetos únicos, e passos pagos podem incluir finalização sem cópia.
+
+A liberação de restores no Shin passa a encerrar a transação por source,
+revalidando estado, ocupação e concessões em cada unidade. As configurações da
+mesma source conservam projeção e slots compartilhados, sem misturar listas
+nas waves. O teto por projeto não se renova a cada source e o saldo global
+limita toda liberação. Controladores concorrentes serializam a admissão sem
+espera bloqueante: se a trava estiver ocupada, a tentativa cede a oportunidade.
+Falha desfaz a unidade corrente; as tarefas anteriores já confirmadas continuam
+duráveis. Não há commit em `finally` nem commit de alterações alheias ao controller.
+
+A amostra do banco mostrou o Shin em `restore-release`, mas nenhuma aresta de
+bloqueio. Isso não identifica o dono dos skips observados no Kei. Os testes
+locais reproduzem a retenção da cerca e sua liberação entre unidades; não
+atribuem toda a lentidão da VM a esse caminho. O custo das novas revalidações
+deve ser acompanhado após instalar.
+
+A [evidência desta rodada](evidence/raikou-kei-live-publication.json) registra
+**366 casos distintos aprovados**, zero falhas e 13 skips de provas exclusivas
+de PostgreSQL no SQLite, executadas no PostgreSQL local. Casos sobrepostos não
+são somados. Inclui captura real, ledger e recibos: alteração, exclusão,
+inclusão e mudança de source preservam a geração e chegam aos totais
+independentes esperados. A liberação inclui concorrência, rollback, recarga de
+capacidade, concessão por projeto e alocador real. Os tempos locais de regressão
+concorrente não são benchmark de vazão na VM.
+
+Schema continua 123, sem reset de checkpoints, mudança de orçamento ou retirada
+de proteções. Instalar pelo fluxo completo,
+pois produtor e controller mudaram. Comparar dois bundles separados por pelo
+menos 15 minutos úteis fora da manutenção: progresso por source, contadores
+no novo escopo, esperas, custo da admissão e saúde das transferências.
+O HTTP 404 da PAR e as consultas lentas da API continuam frentes separadas.
+
 ### Estabilidade de I/O e identificação de bloqueadores
 
 O bundle `150455Z-b7ef92db31df` confirmou `28892cb` instalada e a recuperação
 dos lotes, mas também oscilações repetidas para um registro e contenção na
 netskope. Nove janelas completas copiaram 97.280 registros derivados em
 543,55 s: 179/s e 21,79 registros/página, contra 56/s e 5,38 na janela anterior.
-Essa comparação operacional não controlada não mede transferências S3/OCI.
+Essa comparação operacional não controlada não mede transferências S3/OCI
+e conta apenas o caminho exclusivo de publicação, não a vazão total do Kei.
 
 A rodada seguinte estabiliza somente a redução por I/O moderado: exige três
 segundos sustentados e espaça cortes por cinco segundos. Memória, carga alta,

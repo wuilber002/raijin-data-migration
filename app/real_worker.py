@@ -55,7 +55,7 @@ from app.main import prefer_restored_transfer_query
 from app.main import CONTINUOUS_PIPELINE_MAX_WAVE_HORIZON
 from app.main import (
     AwsConnection, DiscoveryJob, Event, MigrationProject, MultipartCheckpointPart, ObjectRecord, ObjectState, RestoreAttempt, RestoreObjectResult, SessionLocal, Source, Task, TaskState, TransferAutoscaleState, TransferDispatchBatch, TransferLaneMeasurement, TransferLaneSegment, RuntimeLaneControlState, RuntimeLaneMeasurement, TransferQueueItem, TransferQueueState, merge_discovery_rows, refresh_source_inventory_size_cache, source_key_in_scope, source_prefix_values,
-    CONTINUOUS_PIPELINE_WAVE_HORIZON, DynamicPipelineRun, RAIJU_MIN_WORKERS, TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE, Wave, capture_source_completion_estimate, cloud_backend, complete_project_transfer_drain_if_idle, connection_role_arn, continuous_transfer_drain_requested, enqueue_available_transfer_objects, import_pipeline_run, mark_restore_reapproval_required, materialize_dynamic_pipeline_horizon, normalized_archive_status, object_destination_key, object_requires_restore, parse_aws_connection_payload, publish_console_change_hint, read_oci_runtime_config, reconcile_archived_source_work, record_event, refresh_dynamic_pipeline_run, refresh_due_global_aws_pricing, refresh_transfer_queue_priorities, release_dynamic_restore_horizon, replan_dynamic_pipeline, resolve_destination_object_key, restore_availability_poll_delay_seconds, restore_result_diagnostics, runtime_context, runtime_settings, select_global_transfer_lane_candidate, source_endpoint_configuration, transfer_priority, utcnow,
+    CONTINUOUS_PIPELINE_WAVE_HORIZON, DynamicPipelineRun, RAIJU_MIN_WORKERS, TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE, Wave, capture_source_completion_estimate, cloud_backend, complete_project_transfer_drain_if_idle, connection_role_arn, continuous_transfer_drain_requested, enqueue_available_transfer_objects, import_pipeline_run, mark_restore_reapproval_required, materialize_dynamic_pipeline_horizon, normalized_archive_status, object_destination_key, object_requires_restore, parse_aws_connection_payload, publish_console_change_hint, read_oci_runtime_config, reconcile_archived_source_work, record_event, refresh_dynamic_pipeline_run, refresh_due_global_aws_pricing, refresh_transfer_queue_priorities, release_dynamic_restore_horizon as _release_dynamic_restore_horizon, replan_dynamic_pipeline, resolve_destination_object_key, restore_availability_poll_delay_seconds, restore_result_diagnostics, runtime_context, runtime_settings, select_global_transfer_lane_candidate, source_endpoint_configuration, transfer_priority, utcnow,
 )
 
 # Raiju is the operational worker identity.  Raikou is the separate governance
@@ -5211,6 +5211,52 @@ def task_kinds_for_role(role: str) -> frozenset[str] | None:
         "RAIJIN_WORKER_ROLE must be raikou-shin, raikou-sei, "
         "raikou-ko, raikou-kai, raiju/transfer, or all"
     )
+
+
+def release_dynamic_restore_horizon(session,settings):
+    """Controller-only commits per source, never inside a caller's mutation.
+
+    Global capacity is revalidated in every source transaction. The original
+    project grants remain a ceiling for this pass; same-source configurations
+    still share their projection and slots. No provider call is made here.
+    """
+    from app import main as domain
+    if session.new or session.dirty or session.deleted:
+        raise RuntimeError('Restore release requires a clean controller boundary')
+    def serialize():
+        if session.get_bind().dialect.name=='postgresql':
+            # Distinct two-int advisory namespace, unrelated to Root/source
+            # fences. A competing pass donates this opportunity, never waits
+            # indefinitely while retaining its maintenance operation.
+            return bool(session.scalar(text('SELECT pg_try_advisory_xact_lock(824119, 1)')))
+        return True
+    try:
+        if not serialize():
+            session.rollback()
+            return 0
+        identities=list(session.scalars(select(DynamicPipelineRun.source_id).where(
+            DynamicPipelineRun.scheduled_restores.is_(True),
+            DynamicPipelineRun.status.not_in(('COMPLETED','HISTORICAL')))
+            .distinct().order_by(DynamicPipelineRun.source_id)))
+        limits={identity:int(item['grant']) for identity,item in
+            domain.project_restore_admission_allocations(session,settings).items()}
+        session.commit()
+        released=0
+        for identity in identities:
+            # Re-read settings, source/run status and global occupancy after
+            # the previous source is durable. No source fence crosses units.
+            session.expire_all()
+            if not serialize():
+                session.rollback()
+                return released
+            settings=domain.runtime_settings(session)
+            released+=_release_dynamic_restore_horizon(session,settings,
+                _source_id=identity,_project_limits=limits)
+            session.commit()
+        return released
+    except Exception:
+        session.rollback()
+        raise
 
 
 def worker_loop_sleep_seconds(role: str = WORKER_ROLE) -> float:

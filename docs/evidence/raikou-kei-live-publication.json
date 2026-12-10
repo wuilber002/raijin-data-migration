@@ -1,0 +1,344 @@
+{
+  "format": 1,
+  "date": "2026-12-10",
+  "scope": "KEI-01 private initial publication under captured changes, unified counters and controller source transaction boundaries",
+  "base_revision": "ce18aef392225446d1138a7d057bf8ae9dce63c9",
+  "schema_revision": 123,
+  "operational_baseline": {
+    "bundle": "raijin-diagnostic-20261210T172246Z-2b05dc361b36.zip",
+    "sha256": "2b05dc361b363aab6b5b4bae2f7be5e068b969b64cf54876051f2cb14cdca11f",
+    "revision": "ce18aef392225446d1138a7d057bf8ae9dce63c9",
+    "captured_at": "2026-12-10T17:22:47.020476+00:00",
+    "maintenance_released_at": "2026-12-10T17:03:27.909537+00:00",
+    "phases": {
+      "INVENTORY_PUBLISHED": 56,
+      "BLOCKED": 7,
+      "ENUMERATING": 1,
+      "BUILDING_INVENTORY": 1
+    },
+    "sources": [
+      {
+        "source_id": 29,
+        "source_name": "varstation-netskope-bucket",
+        "phase": "ENUMERATING",
+        "processed_objects": 1218856,
+        "total_objects": 20162408,
+        "processed_percentage": 6.04,
+        "last_progress_at": "2026-12-10T17:22:42.415688+00:00",
+        "building_generation": null,
+        "progress_scope": "ENUMERATION"
+      },
+      {
+        "source_id": 34,
+        "source_name": "varstation-static",
+        "phase": "BUILDING_INVENTORY",
+        "processed_objects": 4979252,
+        "total_objects": 7654322,
+        "processed_percentage": 65.0515,
+        "last_progress_at": "2026-12-10T17:22:43.195220+00:00",
+        "building_generation": "a0081f20a9a14c4a9f15e086e76e8017",
+        "progress_scope": "PUBLICATION"
+      }
+    ],
+    "telemetry": {
+      "complete_windows": 18,
+      "seconds": 1098.687532,
+      "counters": {
+        "PUBLICATION": 20,
+        "RESOURCE_PAUSED": 11,
+        "SHARED": 1321,
+        "SOURCE_INPUT": 580,
+        "inventory_processed": 167509,
+        "processed": 378591,
+        "publication_copied_objects": 68385,
+        "publication_pages": 88
+      },
+      "scope": "LEGACY_DEDICATED_ONLY",
+      "deduplication": "Kei container section only; windows beginning before maintenance release excluded"
+    },
+    "interpretation": "Historical copied rows omit SOURCE_INPUT/SHARED copies. 62 versus 179 rows/s does not establish a total-throughput regression. The database snapshot has no blocking edges; Shin restore-release is a candidate path, not proof of the skipped source lock owner."
+  },
+  "changes": {
+    "private_copy": "Proven covered_bootstrap may copy bounded private members with captured input pending; pending is rechecked after EOF copy before activation. Empty CAPTURE_PENDING is not paid progress. Generic inventory path still blocks on pending.",
+    "compensation": "Existing differential writer compensates insert/delete/reassociation/revision/state changes on either side of the private cursor. Last valid active pointer remains until the replacement is safe.",
+    "telemetry": "ALL_EXECUTIVE_PATHS_V1 includes private copies on PUBLICATION, SOURCE_INPUT and SHARED initial executive turns. Legacy and MIXED scopes are explicit. Copied rows are not unique objects; paid pages may include metadata finalization/invalidation.",
+    "restore_release": "Controller commits once per source and rolls back only the failed current unit. Same-source configurations retain their shared projection and separate file membership. Runtime/source state and global occupancy are re-read; original project grants cap the entire pass and global remaining slots cap every grant. Nonblocking transaction advisory admission donates busy opportunities. Domain helper has no internal commits."
+  },
+  "validation": {
+    "suites": [
+      {
+        "artifact": "raijin-kei-live-publication-regression-20261210.xml",
+        "selection": "publication, quotas, readiness, rotation, controller boundaries, import pool and wave horizon",
+        "sha256": "568090d5ec0c5865d43d4746566f1d61845bba4dbe11cf9b1365947daac34362",
+        "counts": {
+          "passed": 259,
+          "skipped": 12
+        },
+        "skip_reasons": {
+          "Real concurrent advisory/source fences require PostgreSQL": 1,
+          "Concurrent row-lock proof requires PostgreSQL": 10,
+          "Real row locks require PostgreSQL": 1
+        },
+        "seconds": 1158.311,
+        "measurements": [
+          {
+            "name": "publication_amortization_sqlite",
+            "value": {
+              "previous": {
+                "copied": 50,
+                "lane": "SHARED",
+                "seconds": 0.22463572400738485,
+                "statements": 198
+              },
+              "publication": {
+                "copied": 1002,
+                "lane": "PUBLICATION",
+                "seconds": 0.7725539160019252,
+                "statements": 379
+              }
+            }
+          },
+          {
+            "name": "publication_amortization_postgresql",
+            "value": {
+              "previous": {
+                "copied": 50,
+                "lane": "SHARED",
+                "seconds": 0.6449027009948622,
+                "statements": 170
+              },
+              "publication": {
+                "copied": 902,
+                "lane": "PUBLICATION",
+                "seconds": 0.9894531500031007,
+                "statements": 295
+              }
+            }
+          }
+        ]
+      },
+      {
+        "artifact": "raijin-kei-live-safety-20261210.xml",
+        "selection": "inventory generations, process, runtime, I/O policy, batch recovery and maintenance diagnostics",
+        "sha256": "83538ea9ea6c4552b32abec721d10d95f7c8810b797f3de4025624c572e60495",
+        "counts": {
+          "passed": 83
+        },
+        "skip_reasons": {},
+        "seconds": 913.981,
+        "measurements": [
+          {
+            "name": "kei_publication_recovery",
+            "value": {
+              "backend": "sqlite",
+              "policy": "sticky_reference",
+              "objects": 200,
+              "sources": 2,
+              "totals": [
+                100,
+                100
+              ],
+              "committed_units": 13,
+              "sql_statements": 4943,
+              "max_page_size": 1,
+              "seconds": 3.677639,
+              "limitations": [
+                "small synthetic derived-publication scenario",
+                "same SQL and hard deadlines",
+                "fixed healthy admission sample after transient pressure",
+                "not initial enumeration or VM throughput"
+              ]
+            }
+          },
+          {
+            "name": "kei_publication_recovery",
+            "value": {
+              "backend": "sqlite",
+              "policy": "recovered",
+              "objects": 200,
+              "sources": 2,
+              "totals": [
+                100,
+                100
+              ],
+              "committed_units": 7,
+              "sql_statements": 2459,
+              "max_page_size": 4,
+              "seconds": 1.924507,
+              "limitations": [
+                "small synthetic derived-publication scenario",
+                "same SQL and hard deadlines",
+                "fixed healthy admission sample after transient pressure",
+                "not initial enumeration or VM throughput"
+              ]
+            }
+          },
+          {
+            "name": "kei_publication_recovery",
+            "value": {
+              "backend": "postgresql",
+              "policy": "sticky_reference",
+              "objects": 200,
+              "sources": 2,
+              "totals": [
+                100,
+                100
+              ],
+              "committed_units": 14,
+              "sql_statements": 4572,
+              "max_page_size": 1,
+              "seconds": 10.916639,
+              "limitations": [
+                "small synthetic derived-publication scenario",
+                "same SQL and hard deadlines",
+                "fixed healthy admission sample after transient pressure",
+                "not initial enumeration or VM throughput"
+              ]
+            }
+          },
+          {
+            "name": "kei_publication_recovery",
+            "value": {
+              "backend": "postgresql",
+              "policy": "recovered",
+              "objects": 200,
+              "sources": 2,
+              "totals": [
+                100,
+                100
+              ],
+              "committed_units": 7,
+              "sql_statements": 1995,
+              "max_page_size": 4,
+              "seconds": 5.535705,
+              "limitations": [
+                "small synthetic derived-publication scenario",
+                "same SQL and hard deadlines",
+                "fixed healthy admission sample after transient pressure",
+                "not initial enumeration or VM throughput"
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "artifact": "raijin-kei-live-fences-20261210.xml",
+        "selection": "new replacement/discovery/concurrent-capture fences",
+        "sha256": "827cd32ffe2a388eb564b67a1e781ae160eeb9be8c0a33d6c932d21f2d66840e",
+        "counts": {
+          "passed": 5
+        },
+        "skip_reasons": {},
+        "seconds": 18.234,
+        "measurements": []
+      },
+      {
+        "artifact": "raijin-kei-live-capture-root-20261210.xml",
+        "selection": "real_capture_apply",
+        "sha256": "21f8e6796a40632aca43a92b967beae054127e7f8b966cf9033b9dc55680ba1b",
+        "counts": {
+          "passed": 2
+        },
+        "skip_reasons": {},
+        "seconds": 35.89,
+        "measurements": []
+      },
+      {
+        "artifact": "raijin-kei-restore-domain-regression-20261210.xml",
+        "selection": "restore_release or restore_deadline or small_restore_overtakes or failed_dynamic_wave or import_pipeline_releases_only_one or cold_restore_slot_budget or durable_restore_horizon",
+        "sha256": "4cc09554a2c3f8b5b69756773b8adc848e611b7bb0abf96353ab5ac142c64fcf",
+        "counts": {
+          "passed": 10
+        },
+        "skip_reasons": {},
+        "seconds": 31.998,
+        "measurements": []
+      },
+      {
+        "artifact": "raijin-kei-restore-units-final-20261210.xml",
+        "selection": "complete restore unit suite before the additional real allocator case",
+        "sha256": "68d44ac7174041cc9eac7713acf8fa0054b9bd54667fc2952584949c6db918da",
+        "counts": {
+          "passed": 14,
+          "skipped": 2
+        },
+        "skip_reasons": {
+          "Real concurrent advisory/source fences require PostgreSQL": 2
+        },
+        "seconds": 40.941,
+        "measurements": []
+      },
+      {
+        "artifact": "raijin-kei-restore-real-admission-20261210.xml",
+        "selection": "real_project_admission",
+        "sha256": "e8f4c88baf95ba8e7d270d9c5b0654b72a2bbc21110479d8dc179bc3e15c8c74",
+        "counts": {
+          "passed": 2
+        },
+        "skip_reasons": {},
+        "seconds": 30.663,
+        "measurements": []
+      }
+    ],
+    "unique_counts": {
+      "passed": 366,
+      "skipped": 13
+    },
+    "deduplication": "Distinct (JUnit classname, testcase name), including backend parameters; successful follow-up suites replace no failures and overlapping cases are counted once.",
+    "unique_case_ids_sha256": "a3637b128c1523eaf85027d7aa064fcb101c0445095d0d3f777f93f66f33ca04",
+    "source_sha256": {
+      "app/console_executive_publication.py": "d274d04fce1aab27f1966e2a8c0f2c02b83bf0937f27e1016b766b4394b3f3f3",
+      "app/console_inventory_generations.py": "e8610309b4b5e5de64b326cf09bf465a2ad85974cea95621e448c85f064cdd69",
+      "app/console_read_models.py": "99f77ed0bc73ac1d3543c0c541e9b0ea6157f1c19086ee47e31370fe61e0abab",
+      "app/console_read_worker.py": "98d3ee8e84db3afdbeae62c41bd667a891ee3775aad0061419ecf65d5052d316",
+      "app/main.py": "a0de5d549f76ce2dd42d6221d43286ec465e13e1e6d114454a131a0e36872d38",
+      "app/real_worker.py": "7ffa3be365aa86721db8b61000d76fa1570f3def031e7a9ea92af6547b16a0f3",
+      "tests/test_executive_live_publication.py": "8ada781a30d6fc46559bfbe0e417e918f10cec01938f7eefcaa30d5a45cafda0",
+      "tests/test_restore_release_units.py": "580bfbea569ff7c1b949f32ecc932daf63441f124d483a4cbccf95834dcf0ed7"
+    },
+    "new_root_end_to_end": {
+      "backends": [
+        "sqlite",
+        "postgresql"
+      ],
+      "initial_source_objects": 1000,
+      "mutations": [
+        "size/state change",
+        "delete",
+        "move to another source",
+        "insert"
+      ],
+      "final_totals": {
+        "objects": 999,
+        "bytes": 9997,
+        "confirmed_objects": 2,
+        "confirmed_bytes": 27
+      },
+      "same_generation": true,
+      "real_capture_ledger_receipts_and_apply": true,
+      "packet_size": 100,
+      "unit_budget_seconds": 10
+    },
+    "checks": [
+      "Python compilation of all changed modules/tests",
+      "git diff --check",
+      "local documentation links and JSON/source-hash consistency"
+    ]
+  },
+  "preserved": [
+    "single Root writer, ledger, capture and differential receipts",
+    "source/discovery locks and token fences",
+    "round-robin, checkpoints and last valid publication",
+    "resource ceilings, strong-pressure admission, production two-second Root budget and bounded pages",
+    "separate wave file membership, restore preflight/approval/buffer and slot limits",
+    "maintenance, CSV contract/cache, PAR and schedules"
+  ],
+  "limitations": [
+    "Local concurrent regression execution is not an isolated throughput benchmark; small historical recovery measurements are preserved, not acceptance for this change.",
+    "No production image build/boot, VM update, checkpoint reset or cloud calls.",
+    "Per-source release revalidates global/project admission more often; its cost must be measured on the VM. Other domain transactions can still contend.",
+    "No total-throughput comparison is valid between legacy dedicated-only and unified publication counters. Per-source lifetime accumulators span revisions.",
+    "API query latency and PAR HTTP 404 remain separate work."
+  ],
+  "next_step": "Publish the tested correction to main as authorized. Operator performs a full controlled update, preserving checkpoints/pauses. Collect two bundles at least 15 useful minutes apart outside maintenance and compare per-source progress, unified counters, source/admission waits, DB resources and transfer health. K3 and VM performance acceptance remain open."
+}

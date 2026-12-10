@@ -2,6 +2,31 @@
 
 Criado em 09/12/2026, fuso America/Sao_Paulo.
 
+**Correções após o bundle 172246Z em 10/12/2026:** `ce18aef` instalada,
+56 sources publicadas, sete bloqueadas por discovery e duas em preparação,
+sem reinícios/OOM do Kei. Netskope chegou a 1.218.856 objetos enumerados;
+static a 4.979.252 membros derivados copiados, preservando sua geração.
+Os antigos contadores de cópia cobriam apenas o turno exclusivo de publicação,
+não os turnos de entrada/compartilhados. A comparação de 62/s com 179/s não
+prova regressão de vazão total. O novo escopo unificado é identificado nas
+janelas, sem reinterpretar os resultados históricos como medição completa.
+
+O operador autorizou corrigir e publicar na main após os testes. A cópia
+inicial privada avança sob alterações capturadas, mantendo conciliação e
+cercas antes da ativação. O Shin confirma a liberação por source, revalida
+admissão e preserva limites globais e concessões da passagem. Configurações
+da mesma source continuam na mesma unidade, sem misturar listas de arquivos.
+As provas e limitações ficam na
+[evidência da rodada](../../docs/evidence/raikou-kei-live-publication.json).
+Não há mudança de schema, recursos, precisão, PAR/cron ou intervenção na VM.
+Regressão consolidada: **366 casos distintos aprovados**, zero falhas e 13
+skips de provas PostgreSQL-exclusivas no SQLite, executadas no PostgreSQL local.
+Inclui captura e compensação reais, cerca de ativação, última publicação,
+rollback, concorrência e revalidação das concessões. Não somar às rodadas
+históricas nem usar o tempo de regressão concorrente como benchmark da VM.
+K3 e o aceite operacional permanecem abertos; a próxima ação é instalar pelo
+fluxo completo e medir dois bundles separados por 15 minutos úteis.
+
 **Continuação após o bundle 150455Z em 10/12/2026:** `28892cb` instalada,
 56 sources publicadas, sete bloqueadas por discovery e duas em preparação.
 A cópia de registros derivados passou de 56/s para 179/s nas janelas observadas,
@@ -411,6 +436,7 @@ trabalho em segundo plano para contornar uma tarefa interna pausada.
 | 10/12/2026 | Operador autorizou enviar a candidata à main para teste controlado. Rechecagem de publicação: 77 casos aprovados e cinco skips esperados, sobrepostos à rodada anterior. Publicação inclui a implementação e suas evidências, preservando os limites de desempenho. | Operador instala pelo fluxo completo e fornece bundle de janela útil; K3, K8 e K9 permanecem abertos. |
 | 10/12/2026 | Bundle 140611 após instalação confirmou 56 sources publicadas, sete bloqueadas e duas em preparação. Quinze janelas completas mostraram aproximadamente 56 cópias derivadas/s; acumuladores por source incluem revisões anteriores. | Reproduzir e corrigir o lote que não se recupera, sem aumentar tetos ou ignorar locks. |
 | 10/12/2026 | Operador autorizou corrigir e publicar. Recuperação gradual e encerramento de transações vazias do controller implementados, com provas locais e telemetria adicional. | Publicar após regressão; operador atualiza e envia nova janela útil, sem reset de checkpoints. |
+| 10/12/2026 | Bundle 172246Z confirmou avanço sem reinícios, mas expôs contagem incompleta das cópias na telemetria. Operador autorizou corrigir e publicar: métricas unificadas, cópia privada sob alterações e liberação de restores por source. Regressão concluída com 366 casos distintos aprovados e limites preservados. | Publicação autorizada nesta rodada; operador instala pelo fluxo completo e fornece dois bundles separados por 15 minutos úteis. K3 permanece aberto. |
 
 **Próxima etapa operacional:** após a publicação autorizada, o operador pode
 instalar pelo fluxo completo e seguir o roteiro de validação, sem reset dos

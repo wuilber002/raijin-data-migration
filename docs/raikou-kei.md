@@ -98,6 +98,23 @@ O mapa limitado `adaptive_batch.decisions` distingue observação de I/O,
 redução, intervalo entre cortes, pressão alta e telemetria ausente. Não inclui
 motivos livres nem uma entrada por objeto.
 
+`publication_metrics_scope=ALL_EXECUTIVE_PATHS_V1` identifica as janelas que
+contabilizam cópias derivadas também nos turnos `SOURCE_INPUT` e `SHARED`, além
+do turno `PUBLICATION`. Nas versões anteriores, esses contadores cobriam apenas
+o último caminho. Não comparar suas taxas como se fossem vazão total.
+`publication_copied_objects` conta linhas copiadas, não objetos únicos nem
+arquivos transferidos. `publication_pages` conta passos produtivos, incluindo
+finalização e invalidação de metadados; não é uma contagem de páginas físicas
+do PostgreSQL. Janelas `MIXED` não têm cobertura uniforme.
+
+A cópia limitada da geração inicial privada pode avançar enquanto há alterações
+capturadas, desde que a enumeração daquela geração/discovery esteja comprovada.
+O escritor diferencial existente compensa inclusões, exclusões, mudanças de
+source e alterações dos dois lados do cursor. A ativação continua exigindo a
+fila capturada conciliada e a cerca da source; a última publicação válida não
+é substituída por uma versão incompleta. Espera vazia nessa barreira não conta
+como progresso nem dá crédito de recuperação do lote.
+
 O grafo PostgreSQL de bloqueadores inclui `component` e `stage`, obtidos por
 lista exata de rótulos internos. Não serializa nomes livres de aplicação:
 conexões desconhecidas recebem campos nulos. As etapas do controller distinguem
@@ -116,9 +133,21 @@ de horários.
 O controller encerra a transação de materialização mesmo quando a admissão é
 recusada ou nenhuma wave é criada. Assim, sua trava da source não acompanha
 essa tentativa até outra source ou a próxima etapa global. Os validadores,
-travas durante o planejamento e rollback em falha permanecem iguais. Outras
-transações de replanejamento/liberação ainda podem causar contenção; esta
-correção não autoriza retirar a cerca de discovery do Kei.
+travas durante o planejamento e rollback em falha permanecem iguais.
+
+A liberação de restores no controller também confirma cada source antes de
+admitir a próxima. Configurações da mesma source continuam na mesma unidade,
+com listas separadas e projeção compartilhada. Cada unidade relê os estados,
+as configurações e a ocupação global; a concessão inicial de cada projeto é
+um teto para a passagem inteira. O saldo global limita cada concessão, e uma
+trava transacional de admissão serializa controladores concorrentes. Falha
+na aquisição cede a oportunidade, sem espera bloqueante. Falha de processamento
+desfaz somente a unidade corrente; tarefas já confirmadas das sources anteriores
+permanecem duráveis e não são duplicadas na tentativa seguinte. A função de
+domínio continua sem commits internos para seus demais chamadores.
+Replanejamento e outras transações ainda podem causar contenção; não remover
+a cerca de discovery do Kei. O custo de recalcular admissão por source deve
+ser acompanhado na VM, junto com os benefícios das travas mais curtas.
 
 Após instalar, comparar janelas de pelo menos dez minutos fora da manutenção:
 objetos confirmados por segundo de relógio, tempo ocioso, skips de lock,

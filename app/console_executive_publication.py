@@ -68,5 +68,6 @@ def advance(connection,current,page_size):
         check()
         return dict(state=current['state'],processed=0,inventory_processed=processed,published=len(touched),version=version,
             preparation_lane='PUBLICATION',pending_checks_deferred=True,input_seconds=0.,
+            publication_metrics_scope='ALL_EXECUTIVE_PATHS_V1',
             publication_seconds=max(0.,_clock()-started),publication_pages=pages,
             publication_copied_objects=copied,publication_row_limit=min(MAX_ROWS,MAX_PAGES*page_size))

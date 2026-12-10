@@ -326,8 +326,9 @@ def _copy_page_postgres(connection, tenant, source_id, gen, row, limit):
 def advance(connection, tenant, limit, *, source_id=None, covered_bootstrap=False):
     """One source and at most ``limit`` indexed members per admitted unit.
 
-    Must run after bootstrap enumeration and outbox acknowledgement. Source
-    metadata is share-locked on PostgreSQL so a new discovery cannot cross the
+    Proven executive bootstrap coverage permits a private copy while later
+    captured inputs await acknowledgement, never activation. Source metadata
+    is share-locked on PostgreSQL so a new discovery cannot cross the
     publication boundary in the same transaction. Delivery deltas remain live.
     """
     if limit <= 0:
@@ -369,7 +370,7 @@ def advance(connection, tenant, limit, *, source_id=None, covered_bootstrap=Fals
     if covered_bootstrap:
         from app import console_read_models as rm, console_executive_readiness as readiness
         current = rm.state(connection)
-        blocked = not readiness.covered(connection, current, source) or readiness.pending(connection, current, source_id)
+        blocked = not readiness.covered(connection, current, source)
     else:
         blocked = _pending(connection, tenant, source_id)
     if blocked:
@@ -397,12 +398,20 @@ def advance(connection, tenant, limit, *, source_id=None, covered_bootstrap=Fals
         if page:
             connection.execute(update(generations).where(_key(generations, tenant, generation=gen)).values(cursor_id=page[-1][0]))
         count = len(page)
-    if count < limit:
+    # A BUILDING generation is private and sync_objects compensates late
+    # changes on either side of its cursor. Captured work must not starve its
+    # bounded copy, but MUST still fence activation of the complete inventory.
+    waiting = bool(covered_bootstrap and count < limit
+        and readiness.pending(connection, current, source_id))
+    if count < limit and not waiting:
         # Pointer and all source/project publication occur in this transaction.
         _retire(connection, tenant, head["active_generation"])
         connection.execute(update(generations).where(_key(generations, tenant, generation=gen)).values(state="ACTIVE"))
         connection.execute(update(heads).where(_key(heads, tenant, source_id=source_id)).values(
             active_generation=gen, active_token=token, building_generation=None, rebuild_requested=False))
+    if waiting and not count:
+        return {"processed": 0, "copied_objects": 0, "touched": set(),
+                "publication_wait": "CAPTURE_PENDING"}
     return {"processed": max(1, count), "copied_objects": count, "touched": {source_id}}
 
 

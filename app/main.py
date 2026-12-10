@@ -17545,7 +17545,8 @@ def source_completion_statistics(session: Session, source: Source,
     }
 
 
-def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings, now: datetime | None = None) -> int:
+def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings, now: datetime | None = None,
+                                    *, _source_id: int | None = None, _project_limits: dict | None = None) -> int:
     """Release due restores inside source-shared import / ordinary run horizons.
 
     Only the adaptive horizon is materialized. Charged S3 Batch jobs are then
@@ -17580,12 +17581,15 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
     # Mutable grants prevent the first source encountered in a project from
     # consuming every project slot in this scheduler pass.
     project_slots_available = {
-        project_id: int(item["grant"]) for project_id, item in project_admissions.items()
+        project_id: min(int(item["grant"]),_project_limits.get(project_id,0))
+            if _project_limits is not None else int(item["grant"])
+        for project_id, item in project_admissions.items()
     }
     source_projections={}
     runs = list(session.scalars(select(DynamicPipelineRun).where(
         DynamicPipelineRun.scheduled_restores.is_(True),
         DynamicPipelineRun.status.not_in(["COMPLETED", "HISTORICAL"]),
+        *([DynamicPipelineRun.source_id==_source_id] if _source_id is not None else []),
     ).order_by(DynamicPipelineRun.source_id,
         wave_configurations.ordering.rank(DynamicPipelineRun.__table__),DynamicPipelineRun.id)))
     for run in runs:
@@ -17651,7 +17655,8 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
         # useful; the runtime ceiling determines how many may exist across all
         # projects. Both constraints are required for one physical host.
         project_id = run.source.migration_project_id
-        project_grant = project_slots_available.get(project_id, global_slots_available)
+        project_grant = min(global_slots_available,
+            project_slots_available.get(project_id, global_slots_available))
         release_capacity = min(source_release_capacity, horizon, occupied + project_grant)
         if not import_bootstrap_accepted:
             release_capacity = min(release_capacity, occupied+max(0,1-own_occupied))
@@ -17896,6 +17901,8 @@ def release_dynamic_restore_horizon(session: Session, settings: RuntimeSettings,
             global_slots_available = max(0, global_slots_available - 1)
             if project_id in project_slots_available:
                 project_slots_available[project_id] = max(0, project_slots_available[project_id] - 1)
+                if _project_limits is not None:
+                    _project_limits[project_id]=max(0,_project_limits.get(project_id,0)-1)
             projected_backlog_seconds = post_release_backlog_seconds
             projected_at_seconds = max(projected_at_seconds, restore_lead_seconds)
             source_projections[run.source_id]=(projected_backlog_seconds,projected_at_seconds)

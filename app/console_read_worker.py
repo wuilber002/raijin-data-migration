@@ -145,6 +145,7 @@ class Telemetry:
         self.mode = mode
         self.counters, self.seconds = {}, {}
         self.adaptive_batch = {}
+        self.publication_scopes = set()
 
     def record(self, result, elapsed, *, consumer=False, batch_size=None,next_batch_size=None,sample=None,
             batch_decision=None):
@@ -152,6 +153,9 @@ class Telemetry:
         if lane not in {'CONSUMER','SOURCE_INPUT','SHARED','PUBLICATION'}:
             lane = result.get('state') if result.get('state') in {'PAUSED','BUSY','RESOURCE_PAUSED','ERROR'} else 'GENERAL'
         self.counters[lane] = self.counters.get(lane,0)+1
+        if 'publication_copied_objects' in result:
+            self.publication_scopes.add('ALL_EXECUTIVE_PATHS_V1' if result.get('publication_metrics_scope')
+                == 'ALL_EXECUTIVE_PATHS_V1' else 'LEGACY_DEDICATED_ONLY')
         for key,value in [('unit_seconds',elapsed)]+[(key,result.get(key,0)) for key in (
                 'maintenance_admission_seconds','maintenance_finish_seconds','processing_seconds',
                 'input_seconds','publication_seconds','participant_admission_seconds','participant_finish_seconds')]:
@@ -194,12 +198,16 @@ class Telemetry:
                     counters=self.counters,seconds={k:round(v,6) for k,v in self.seconds.items()})
                 if self.adaptive_batch:
                     value['adaptive_batch']=self.adaptive_batch
+                if self.publication_scopes:
+                    value['publication_metrics_scope']=(next(iter(self.publication_scopes))
+                        if len(self.publication_scopes)==1 else 'MIXED')
                 print('console preparation telemetry: '+json.dumps(value,sort_keys=True),flush=True)
             except (OSError,ValueError):
                 pass  # Optional diagnostics must never stop the only writer.
             self.started=time.monotonic()
             self.counters, self.seconds = {}, {}
             self.adaptive_batch = {}
+            self.publication_scopes = set()
 
 
 def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blocking=False):
