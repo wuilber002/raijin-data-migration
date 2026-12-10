@@ -150,6 +150,25 @@ def _completed_turn(connection, current, excluded=()):
     return identity
 
 
+def _input_lock_query(connection, owner, identities):
+    """Exact, bounded point locks in one round trip; never a replenished scan."""
+    from app import console_read_models as rm
+    table = rm.changes
+    if connection.dialect.name == 'postgresql':
+        from sqlalchemy import BigInteger, String, column, true, values
+        keys = values(column('kind', String), column('identity', BigInteger),
+            name='input_candidates').data(sorted(identities))
+        # A plain IN list can become a sequential scan of a busy inbox. The
+        # correlated locking subquery retains a PK point seek per admitted key
+        # inside ONE database round trip, including under generic plans.
+        locked = select(table).where(table.c.tenant_id == owner,
+            table.c.entity_type == keys.c.kind, table.c.entity_id == keys.c.identity)
+        locked = locked.with_for_update(skip_locked=True).correlate(keys).lateral('locked_input')
+        return select(*locked.c).select_from(keys.join(locked, true()))
+    return select(table).where(table.c.tenant_id == owner,
+        rm.entity_predicate(table, identities)).order_by(table.c.entity_type, table.c.entity_id)
+
+
 def _inputs(connection, current, source, limit):
     """Fixed index-prefix pages, including metadata with no source_id in old bootstrap rows."""
     from app import console_read_models as rm
@@ -169,17 +188,23 @@ def _inputs(connection, current, source, limit):
             # a source's entire backlog would defeat LIMIT. Bound candidates
             # FIRST, then lock exact PKs, never walk an unbounded locked prefix.
             query = select(table).where(table.c.tenant_id == owner, predicate).limit(limit-spent)
+            candidates = []
             for row in connection.execute(query).mappings():
                 key = row['tenant_id'], row['entity_type'], row['entity_id']
                 if key not in seen:
                     seen.add(key); spent += 1
-                    locked = select(table).where(table.c.tenant_id == key[0],
-                        table.c.entity_type == key[1], table.c.entity_id == key[2])
-                    if connection.dialect.name == 'postgresql':
-                        locked = locked.with_for_update(skip_locked=True)
-                    actual = connection.execute(locked).mappings().first()
-                    if actual is not None:
-                        rows.append(actual)
+                    candidates.append(key)
+            if candidates:
+                # Lock only the already bounded candidate keys in one query,
+                # not one round trip per changed object. SKIP LOCKED must not
+                # replenish this page by walking the source's remaining inbox.
+                locked = _input_lock_query(connection, owner,
+                    [(kind, identity) for _, kind, identity in candidates])
+                actual = {(row['tenant_id'], row['entity_type'], row['entity_id']):row
+                    for row in connection.execute(locked).mappings()}
+                # Preserve the admitted candidate order and charge missing or
+                # locked rows as overhead, exactly as the per-key path did.
+                rows.extend(actual[key] for key in candidates if key in actual)
     return rows, spent-len(rows)
 
 

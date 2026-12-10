@@ -81,7 +81,7 @@ transfer = lambda path: path == "app/transfer_execution.py"
 validation = lambda path: path.startswith("tests/")
 docs = lambda path: path.startswith("docs/") or (path.startswith("operacional/plan/") and path.endswith(".md")) or path in {"README.md", "LICENSE"}
 host = lambda path: path.startswith(("scripts/", "docker/", "terraform/")) or path in {"Dockerfile", "docker-compose.yml", "requirements.txt", "requirements-dev.txt"}
-worker = lambda path: path in {"app/real_worker.py", "app/cloud_backends.py", "app/aws_restore_semantics.py", "app/statistics_worker.py", "app/console_read_worker.py"}
+worker = lambda path: path in {"app/real_worker.py", "app/cloud_backends.py", "app/aws_restore_semantics.py", "app/statistics_worker.py", "app/console_read_worker.py", "app/console_executive_readiness.py"}
 database = lambda path: path.startswith("app/") and any(token in path for token in ("migration", "schema", "main.py"))
 
 # Test files provide release evidence but are not copied into the runtime

@@ -61,6 +61,7 @@ unit_state() { printf '%s' "$1"; }
 
 @pytest.mark.parametrize('paths',[
     ['app/statistics_worker.py'], ['app/console_read_worker.py'],
+    ['app/console_executive_readiness.py'],
     ['app/controller_worker.py','app/statistics_worker.py'],
 ])
 def test_statistics_changes_require_full_update_not_controller_only(monkeypatch,capsys,paths):
