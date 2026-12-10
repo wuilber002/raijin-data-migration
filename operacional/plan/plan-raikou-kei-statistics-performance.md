@@ -2,10 +2,13 @@
 
 Criado em 09/12/2026, fuso America/Sao_Paulo.
 
-**Situação:** primeira entrega implementada e validada localmente no commit
-`ff111ea`, branch `feature/raikou-kei`. Otimização adicional e aceite operacional
-permanecem abertos. Publicação na main e instalação na VM ainda não autorizadas
-para esta entrega.
+**Situação em 10/12/2026:** primeira candidata **funcional para validação
+controlada**, na branch `feature/raikou-kei`, commits de implementação
+`ff111ea` e `f90c729`. Leitura em lote das mudanças capturadas e regressões
+validadas; 482 casos distintos aprovados nesta rodada, cinco skips esperados.
+As duas séries PostgreSQL não demonstraram menor mediana de publicação total.
+Não é aceite de desempenho nem promessa de resolver a demora de horas.
+Publicação na main e instalação na VM continuam dependentes de autorização.
 
 ## Objetivo e relação com os planos existentes
 
@@ -20,6 +23,8 @@ Este é um recorte prioritário do
 no [plano de CSV e automação executiva](plan-executive-summary-export-automation.md).
 Não substitui o restante desses planos nem declara seu aceite global. O detalhe
 da primeira implementação está em [Raikō::Kei](../../docs/raikou-kei.md).
+O [roteiro da candidata](../../docs/raikou-kei-validation.md) reúne instalação,
+medição, riscos e [evidência permanente](../../docs/evidence/raikou-kei-rc1.json).
 
 Os incidentes anteriores de manutenção, importação, diagnóstico e exportação
 entram como requisitos de regressão e de segurança. Não reabrem automaticamente
@@ -35,20 +40,17 @@ de uma decisão material. Isso permite inspeção, implementação, testes locai
 medição, documentação e commits na branch isolada, preservando os contratos abaixo.
 Não exige nova confirmação para cada lote de testes ou ajuste técnico reversível.
 
-**Vinculação ao executor automático pendente:** a tentativa de criar uma nova
-tarefa interna foi recusada porque a conversa já contém uma tarefa não concluída,
-em estado `paused`. Trata-se da implementação ampla dos modelos persistidos,
-com sequenciamento histórico para a automação executiva. A ferramenta disponível
-não permite ao agente retomar ou substituir essa tarefa. Não foi criada uma
-segunda tarefa executável e a anterior não foi marcada como concluída.
+**Tarefa interna da candidata criada em 10/12/2026:** após a autorização para
+preparar a primeira versão, a criação foi aceita pelo executor. O marco local
+foi finalizado com medição, correção comprovada, regressão e documentação; a
+tarefa será encerrada na entrega desta candidata, não como aceite de K3–K9.
+A tentativa de 09/12 havia sido recusada por uma tarefa anterior pausada;
+esse impedimento não persiste.
 
-Para habilitar continuação automática, o operador precisa retomar a tarefa
-existente na aplicação, caso queira continuar usando essa tarefa. Criar outra
-depende de resolver primeiro a tarefa não concluída; não a encerrar artificialmente.
-KEI-01 é a referência deste recorte no repositório, não uma confirmação de que
-existe um segundo executor automático ativo.
-
-Ao retomar, executar a primeira ação técnica pendente deste plano. O histórico
+O marco atual é a candidata técnica, não o aceite de toda a escala/VM nem o
+encerramento dos planos globais. Publicar na main ou operar a VM continua sendo
+uma decisão separada. Novos trabalhos locais de K3 podem prosseguir sem essas
+autorizações, mas não fazem parte da conclusão da candidata funcional. O histórico
 antigo sobre aguardar o aceite global antes do CSV deve ser interpretado com a
 exceção E-CSV aprovada em 07/12, já registrada nos dois planos relacionados.
 
@@ -154,7 +156,7 @@ Referência: bundle `raijin-diagnostic-20261209T182225Z-62ae07026d7b.zip`, da re
 Esses números orientam a investigação, mas não são um benchmark controlado
 antes/depois nem uma medição recente da VM após a nova implementação.
 
-### Primeira entrega local
+### Extração inicial
 
 Commit `ff111ea`, sobre a base `8cc70ab`, schema 123, sem nova migração:
 
@@ -182,31 +184,74 @@ Referências temporárias de teste em `/tmp/`: `raijin-kei-acceptance.xml`,
 expectativas antigas de cinco executores foram corrigidas e revalidadas com Kei.
 Esses arquivos são evidência local temporária, não artefatos permanentes de CI.
 
+### Candidata funcional KEI-01-RC1
+
+Implementação adicional em `f90c729`, sobre a mesma base, sem nova migração:
+
+- Aquisição em lote das mudanças capturadas: referência independente com 201
+  consultas versus duas para as mesmas 200 chaves. Mantém revalidação, limite,
+  namespaces, compensação e tratamento de linhas ocupadas/excluídas.
+- Um protótipo com `IN` usou Seq Scan. A versão final usa `VALUES`/`LATERAL`
+  com buscas na chave primária; EXPLAIN literal e genérico preparado confirmados
+  sobre inbox sintético de 10 mil linhas, sem desligar Seq Scan globalmente.
+- Testes de diferenciais confirmam que cópia não republica projeto inativo e
+  reassociação não exige nova leitura de todos os objetos. Rollback e mudanças
+  durante enumeração continuam cobertos; restart do Kei não zera checkpoint.
+- Nesta rodada, 482 casos distintos aprovados, cinco skips esperados em SQLite,
+  zero falhas finais. Inclui 31 casos Chromium, PostgreSQL local, processo real,
+  shell com comandos inertes, recursos, retenção, manutenção, parcial e CSV.
+  Não somar aos 578 da extração: há sobreposição, não uma suíte global de 1.060.
+- Compilação Python, sintaxe dos scripts shell e `git diff --check` verificados.
+  Não houve build/boot da imagem de produção, publicação na main, VM ou cloud.
+
+As medições usam o mesmo Root atual nas duas variantes, sem consumidores cloud,
+não uma execução da imagem antiga. Medianas em segundos:
+
+| Série | `combined` | `producer` | Conclusão local |
+| --- | ---: | ---: | --- |
+| SQLite, um processo pytest | 15,30 | 11,22 | Menor tempo nesta série pequena. |
+| PostgreSQL, um processo pytest | 18,90 | 23,45 | Kei mais lento; série preservada. |
+| PostgreSQL, processo novo por caso | 12,86 | 13,43 | Não confirmou aceleração total. |
+
+A repetição não alterou código, orçamento ou barreiras. No PostgreSQL isolado,
+a espera caiu de 3,02 s para 0,60 s, mas isso não bastou para menor tempo total.
+O Root e as confirmações de manutenção continuam tendo custo. A causa da
+variação por caso não foi comprovada; não atribuir tudo a GC, lock ou host.
+As duas séries e seus limites estão no JSON permanente, sem selecionar só os
+melhores casos ou agregar silenciosamente métodos distintos.
+
+**Condição de publicação:** somente candidata funcional para validação
+controlada, com ciência de que ganho global PostgreSQL permanece não demonstrado.
+Não recomendar promoção por desempenho com base no microbenchmark. A contenção
+da linha de source e otimizações adicionais da enumeração continuam em K3;
+esta entrega não é uma reescrita set-based de toda a construção inicial.
+
 ## Etapas de desenvolvimento e aceite
 
 | Etapa | Estado | Entrega e condição de conclusão |
 | --- | --- | --- |
-| K0 Decisões e referência | Registrada | Escopo, limites, evidências e tarefa de acompanhamento identificados. Vinculação ao executor automático ainda depende de resolver a tarefa pausada. |
+| K0 Decisões e referência | Registrada | Plano e tarefa interna da candidata; conclusão do marco local não encerra o plano integral. |
 | K1 Extração do Kei | Validada localmente | Commit `ff111ea`; produtor único, consumidores separados, manutenção, runtime e diagnóstico integrados. Não equivale a publicação ou ganho de escala comprovado. |
-| K2 Medição reproduzível | Pendente | Comparar base e candidato com mesma carga, recursos e dados; separar trabalho, polling, locks, admissão e publicação. |
-| K3 Contenção e carga inicial | Pendente | Reduzir duração/conflitos de transações e custo por objeto, com lotes eficientes no SQL, memória limitada e a mesma prova de cobertura. |
-| K4 Diferencial e rodízio | Pendente de regressão ampliada | Demonstrar que mudanças locais não revarrem fontes estáveis; validar justiça, pausa/retomada, concorrência e novas alterações durante o bootstrap. |
+| K2 Medição reproduzível | Recorte local entregue | Séries AB/BA com esperas reais e totais iguais, repetição PG por processo e comparação de captura. Evidência permanente inclui resultados desfavoráveis. Escala representativa e ganho global permanecem abertos. |
+| K3 Contenção e carga inicial | Parcial | Leitura das mudanças capturadas passa a adquirir as travas em lote, sem consultas por objeto. Acesso PG por chaves admitidas com LATERAL, mantendo revalidação/limite e SKIP LOCKED. Contenção da linha de source e otimizações adicionais da enumeração permanecem abertas. |
+| K4 Diferencial e rodízio | Validado no recorte local | Justiça, deltas sem republicar projeto inativo, reassociação sem rescan, checkpoints, rollback e mudanças durante bootstrap cobertos. Carga concorrente representativa da VM ainda não validada. |
 | K5 Recuperação e diagnóstico | Parcial | Integração básica entregue; ampliar cenários de falha/reinício e correlacionar sinais suficientes sem coletar ruído ou segredos. |
-| K6 Regressão e documentação | Em acompanhamento | Reexecutar recortes afetados por cada mudança e registrar resultados distintos e limites de escala. |
-| K7 Publicação na main | Aguarda autorização | Revisão final, árvore isolada limpa, testes aprovados e autorização específica para esta entrega. |
+| K6 Regressão e documentação | Candidata funcional validada localmente | 482 casos distintos aprovados, cinco skips esperados; roteiro e duas séries permanentes. Não houve build/boot de imagem nem aceite de desempenho. |
+| K7 Publicação na main | Aguarda decisão | Autorizar especificamente candidata para validação controlada, ciente da ausência de ganho global PG demonstrado, ou continuar K3 antes de publicar. |
 | K8 Instalação e medição na VM | Aguarda janela e dados | Operador instala versão autorizada e fornece bundle de uma janela representativa; comparar sem interferir na operação. |
 | K9 Aceite do recorte | Pendente | Correção, desempenho e regressões comprovados; registrar pendências fora do recorte sem declarar os planos globais concluídos. |
 
 ### K2 Medição reproduzível
 
 - [ ] Criar ensaio repetível de enumeração, aplicação e publicação, incluindo
-  sources pequenas, grandes, bloqueadas e já cobertas com deltas.
-- [ ] Registrar revisão, configuração, cardinalidade, índices, recursos, janela
+  sources de escala representativa, bloqueadas e já cobertas com deltas no mesmo
+  cenário de carga. O ensaio local de 1.000 + 2 objetos já foi entregue.
+- [x] Registrar revisão, configuração, cardinalidade, índices, recursos, janela
   de medição e critérios de comparação. Usar dados sintéticos locais.
 - [ ] Medir objetos confirmados/s de relógio e em trabalho, SQLs/objeto,
   tempo por fase, espera, memória e impacto no fluxo de transferência simulado.
 - [ ] Comparar com a base sem usar manutenção/reinício como parte da janela útil.
-- [ ] Preservar resultados reproduzíveis fora de arquivos temporários quando
+- [x] Preservar resultados reproduzíveis fora de arquivos temporários quando
   forem necessários para aceitar uma otimização futura.
 
 ### K3 Contenção e carga inicial
@@ -297,10 +342,14 @@ trabalho em segundo plano para contornar uma tarefa interna pausada.
 | --- | --- | --- |
 | 09/12/2026 | Nome aprovado; primeira extração implementada em `ff111ea`, com validação local e sem publicação/deploy. | Preservar a base e preparar comparação de desempenho. |
 | 09/12/2026 | Operador solicitou plano e tarefa interna para continuidade autônoma. Referência KEI-01 registrada; criação de novo executor recusada por tarefa anterior pausada e não concluída. | Retomar a tarefa existente na aplicação para habilitar continuação automática. |
+| 10/12/2026 | Operador autorizou preparar a primeira versão para implantação e validação; nova tarefa interna criada com sucesso. | Concluir ensaio comparativo, regressão e roteiro operacional da candidata. |
+| 10/12/2026 | Identificada leitura com uma consulta de lock por mudança capturada. Implementada aquisição em lote; um protótipo IN revelou Seq Scan e foi substituído por buscas correlacionadas nas chaves primárias. | Confirmar planos normal/genérico, concorrência, rollback e resultados executivos antes do aceite técnico. |
+| 10/12/2026 | Planos, concorrência e regressões confirmados. Candidata funcional com 482 casos distintos aprovados; duas séries PG não confirmaram aceleração total, apesar de menor espera. | Preservar resultados desfavoráveis e pedir decisão sobre publicação para validação controlada ou continuidade prévia de K3. |
 
-**Primeira ação técnica após a retomada:** K2, construir e registrar o ensaio
-comparativo reproduzível. A publicação pendente pode ser decidida em paralelo;
-não impede continuar as melhorias e os testes locais de K2 a K6.
+**Próxima decisão:** publicar a candidata funcional para validação controlada,
+ciente dos limites acima, ou avançar K3 antes de publicar. Sem essa decisão,
+não instalar nem anunciar ganho operacional. O roteiro e a evidência local
+estão entregues; o trabalho de escala não está concluído.
 
 Atualizar estado, evidência, commit e próxima ação ao concluir cada marco.
 Não marcar K3 a K9 concluídas por ter entregue apenas o novo container.

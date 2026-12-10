@@ -7,8 +7,15 @@ o trabalho sobre contenção/carga inicial e a continuidade diferencial estão n
 [plano KEI-01](plan-raikou-kei-statistics-performance.md). Preservam CSV v2,
 isolamento por source e reutilização configurável de 10 minutos. A extração
 local `ff111ea` separa estatísticas dos consumidores CSV/PAR; não é publicação,
-instalação ou aceite operacional da automação. A vinculação a uma nova tarefa
-executável aguarda a resolução da tarefa anterior pausada desta conversa.
+instalação ou aceite operacional da automação. Em 10/12 foi criada a tarefa
+interna para preparar a primeira candidata técnica do Kei, após nova autorização
+do operador; medição na VM e publicação continuam com gates próprios.
+
+**Candidata KEI-01-RC1 em 10/12:** funcional, com regressão local e aquisição
+das mudanças em lote em `f90c729`. Espera e consultas reduziram, mas as duas
+séries PostgreSQL não confirmaram menor mediana total. A evidência e o roteiro
+estão no KEI-01; publicação para validação controlada depende de decisão ciente
+desse limite. Não altera CSV, cron/PAR nem significa aceite operacional.
 
 **Status:** ENTREGA TÉCNICA VALIDADA — marco manual/fundação e preparação automática já publicados. Agenda/PAR/Automation publicadas na main `4409f76`, schema121; rodada R06 de isolamento por source validada localmente, com publicação autorizada. Aceite operacional continua pendente; VM não atualizada.
 

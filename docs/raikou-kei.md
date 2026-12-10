@@ -62,6 +62,9 @@ Compose tem limite independente de 1 GiB/1 CPU para desenvolvimento.
 
 ## Evidência e aceite operacional
 
+O [roteiro da candidata inicial](raikou-kei-validation.md) reúne evidência
+reproduzível, limites conhecidos e conferências para a instalação controlada.
+
 Os bundles incluem os logs e limites/reinícios/OOM do container. As janelas
 `console preparation telemetry` identificam `worker_mode=producer` no Kei e
 `consumers` no Shin. Conservam contagens e segundos de trabalho, admissão,

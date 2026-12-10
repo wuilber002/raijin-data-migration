@@ -1,0 +1,1210 @@
+{
+  "protocol": 1,
+  "prepared_on": "2026-12-10",
+  "candidate": "KEI-01-RC1",
+  "scope": "LOCAL_FUNCTIONAL_CANDIDATE_PERFORMANCE_ACCEPTANCE_OPEN",
+  "base_main_revision": "8cc70ab18c6f5a2344b51b583e697bfd5aa06551",
+  "implementation_commits": [
+    "ff111ea",
+    "f90c729"
+  ],
+  "database_schema_revision": 123,
+  "environment": {
+    "python": "3.10.12",
+    "sqlalchemy": "2.0.36",
+    "psycopg": "3.2.3",
+    "sqlite": "3.37.2",
+    "postgresql": "16.16 (Debian 16.16-1.pgdg13+1)",
+    "logical_cpu_count": 8,
+    "production_image_build_and_boot_performed": false,
+    "production_vm_accessed": false
+  },
+  "interpretation": [
+    "Both PostgreSQL series failed to demonstrate lower median end-to-end publication time for producer mode.",
+    "Reduced polling waits and 201-to-2 captured-input SQL statements per 200-key page are demonstrated; they are not a global throughput guarantee.",
+    "First series PostgreSQL median: combined 18.897858 seconds, producer 23.452324 seconds.",
+    "Fresh-process PostgreSQL median: combined 12.863470 seconds, producer 13.430153 seconds.",
+    "Fresh-process repetition changed no application code or maintenance/resource protections. The cause of per-case runtime variation remains unproven.",
+    "Both series are retained separately; no pooled result or selective removal of slower cases.",
+    "Only controlled validation may follow specific publication/installation authorization. K3 and production performance acceptance remain open."
+  ],
+  "validation": {
+    "distinct_cases": {
+      "failed": 0,
+      "passed": 482,
+      "skipped": 5
+    },
+    "reports": [
+      {
+        "artifact": "raijin-kei-rc1-runtime.xml",
+        "failed": 0,
+        "passed": 334,
+        "sha256": "6a9b06c081eb80834ea785bfac903dda82acc275510de38bfcea068e149dedea",
+        "skipped": 0
+      },
+      {
+        "artifact": "raijin-kei-rc1-browser.xml",
+        "failed": 0,
+        "passed": 31,
+        "sha256": "7a2cdf41d980f85e5315ccc5770c3b590f398327b1720578eed846343ca9819b",
+        "skipped": 0
+      },
+      {
+        "artifact": "raijin-kei-rc1-tools.xml",
+        "failed": 0,
+        "passed": 12,
+        "sha256": "83b1f22e186360214789d257ec063bbe3cc216d2b5e17905ed5b78b4ebaf2f4a",
+        "skipped": 0
+      },
+      {
+        "artifact": "raijin-kei-rc1-differential.xml",
+        "failed": 0,
+        "passed": 27,
+        "sha256": "7e6e4975ea18976727e4c6cf2d3a6516a93b52067c064b61b2898f2d2896755d",
+        "skipped": 0
+      },
+      {
+        "artifact": "raijin-kei-rc1-deltas.xml",
+        "failed": 0,
+        "passed": 7,
+        "sha256": "6b98a120f00d5c19837b8777d497b764f3ebf1275da85be68378f9338f2bc061",
+        "skipped": 0
+      },
+      {
+        "artifact": "raijin-kei-rc1-core-final.xml",
+        "failed": 0,
+        "passed": 56,
+        "sha256": "a75ffe87733152a855eb794c4531b8f923cdf4120e540296cd9f9fcdd3138d00",
+        "skipped": 0
+      },
+      {
+        "artifact": "raijin-kei-rc1-measurements-final.xml",
+        "failed": 0,
+        "passed": 23,
+        "sha256": "3b5644da556046efa9c5d4025a325e789bcb0316e57f6a2142f8e06fa7b69fa7",
+        "skipped": 5
+      },
+      {
+        "artifact": "raijin-kei-rc1-isolated-AB1-combined.xml",
+        "failed": 0,
+        "passed": 1,
+        "sha256": "750d20cc078e7b6271250cb2b536bf7c55bc45f6b903920d4512a073ac8fcae2",
+        "skipped": 0
+      },
+      {
+        "artifact": "raijin-kei-rc1-isolated-AB2-producer.xml",
+        "failed": 0,
+        "passed": 1,
+        "sha256": "b0bea920c1ad3791aebe5e12f43de0f92e1d7fd969835c25268b87222d608ef5",
+        "skipped": 0
+      },
+      {
+        "artifact": "raijin-kei-rc1-isolated-BA1-producer.xml",
+        "failed": 0,
+        "passed": 1,
+        "sha256": "678fef2aa6744de3f5948df4f211f4001caf8b5dd8aa34c636281bc3bf2329b4",
+        "skipped": 0
+      },
+      {
+        "artifact": "raijin-kei-rc1-isolated-BA2-combined.xml",
+        "failed": 0,
+        "passed": 1,
+        "sha256": "d674a2385f0edd8bfb54d74853076fb6dd6cc0f2311cb7804cdba0959623b729",
+        "skipped": 0
+      },
+      {
+        "artifact": "raijin-kei-rc1-inputs.xml",
+        "sha256": "9e1daadb25bc606875635754e191464fbabd5805d26df2854cef3dc7819199c2",
+        "passed": 15,
+        "skipped": 5,
+        "failed": 0
+      }
+    ]
+  },
+  "series": [
+    {
+      "name": "sequential_single_pytest_process",
+      "report": {
+        "captured_inputs": {
+          "measurements": [
+            {
+              "backend": "sqlite",
+              "results": {
+                "batch": {
+                  "objects": 200,
+                  "seconds": 0.015561,
+                  "sql": 2
+                },
+                "per_key": {
+                  "objects": 200,
+                  "seconds": 0.127884,
+                  "sql": 201
+                }
+              }
+            },
+            {
+              "backend": "postgresql",
+              "results": {
+                "batch": {
+                  "objects": 200,
+                  "seconds": 0.056177,
+                  "sql": 2
+                },
+                "per_key": {
+                  "objects": 200,
+                  "seconds": 0.614519,
+                  "sql": 201
+                }
+              }
+            }
+          ],
+          "postgres_plans": [
+            {
+              "candidates": 200,
+              "inbox_rows": 10000,
+              "indexes": [
+                "console_read_changes_pkey"
+              ],
+              "mode": "literal",
+              "nodes": [
+                "Nested Loop",
+                "Values Scan",
+                "Subquery Scan",
+                "LockRows",
+                "Index Scan"
+              ]
+            },
+            {
+              "candidates": 200,
+              "inbox_rows": 10000,
+              "indexes": [
+                "console_read_changes_pkey"
+              ],
+              "mode": "generic",
+              "nodes": [
+                "Nested Loop",
+                "Values Scan",
+                "Subquery Scan",
+                "LockRows",
+                "Index Scan"
+              ]
+            }
+          ]
+        },
+        "code_sha256": {
+          "app/console_executive_readiness.py": "a0c27b3fbab66cd619b099b3def8ab00acb36666ddf673d24a721f2c8eebc45f",
+          "app/console_read_models.py": "e583619b6d5e26dbaf597d7df5cd1c49ed2e12f6be7890ea40311d1e19d60e19",
+          "app/console_read_worker.py": "da2d0834a24d0fdcba1d6acc17e98095b7818636217c9e24a48d1248b3893f2c",
+          "tests/test_statistics_benchmark.py": "8fd3894fd6bf4c96b2e3ab6602ac653e5d5a9009b573a01cf8f37ed819465463"
+        },
+        "initial_publication": {
+          "measurements": [
+            {
+              "admission": "fixed_test_sample_not_container_limits",
+              "backend": "sqlite",
+              "baseline": "retained_combined_scheduler_not_old_binary",
+              "batch_size": 200,
+              "code_sha256": {
+                "app/console_executive_readiness.py": "a0c27b3fbab66cd619b099b3def8ab00acb36666ddf673d24a721f2c8eebc45f",
+                "app/console_read_models.py": "e583619b6d5e26dbaf597d7df5cd1c49ed2e12f6be7890ea40311d1e19d60e19",
+                "app/console_read_worker.py": "da2d0834a24d0fdcba1d6acc17e98095b7818636217c9e24a48d1248b3893f2c",
+                "tests/test_statistics_benchmark.py": "8fd3894fd6bf4c96b2e3ab6602ac653e5d5a9009b573a01cf8f37ed819465463"
+              },
+              "consumer_work": "absent",
+              "limitations": [
+                "small synthetic inventory",
+                "same Root in both variants",
+                "no cloud traffic or transfer contention",
+                "RSS is process-wide high-water mark including setup",
+                "completion observations included in measured wall time and SQL count"
+              ],
+              "logical_cpu_count": 8,
+              "metrics": {
+                "actual_poll_wait_seconds": 3.04057,
+                "consumer_probes": 6,
+                "cpu_seconds": 7.215625,
+                "objects_per_wall_second": 69.274,
+                "objects_published": 1002,
+                "process_peak_rss_bytes": 758824960,
+                "root_lanes": {
+                  "PUBLICATION": 2,
+                  "SHARED": 6,
+                  "SOURCE_INPUT": 5
+                },
+                "root_units": 13,
+                "sql_statements": 2928,
+                "sql_verbs": {
+                  "BEGIN": 14,
+                  "DELETE": 43,
+                  "INSERT": 276,
+                  "PRAGMA": 714,
+                  "RELEASE": 35,
+                  "SAVEPOINT": 35,
+                  "SELECT": 1730,
+                  "UPDATE": 81
+                },
+                "wall_seconds": 14.464204
+              },
+              "position": "AB1",
+              "protocol": 1,
+              "python": "3.10.12",
+              "scenario": "initial_1000_and_2_objects",
+              "semantic": {
+                "1": {
+                  "source_count": 1,
+                  "total_files": 1000,
+                  "total_oci_files": 0,
+                  "total_oci_size_bytes": 0,
+                  "total_size_bytes": 10000
+                },
+                "7": {
+                  "source_count": 1,
+                  "total_files": 2,
+                  "total_oci_files": 1,
+                  "total_oci_size_bytes": 100,
+                  "total_size_bytes": 400
+                }
+              },
+              "unit_budget_seconds": 2,
+              "variant": "combined"
+            },
+            {
+              "admission": "fixed_test_sample_not_container_limits",
+              "backend": "sqlite",
+              "baseline": "retained_combined_scheduler_not_old_binary",
+              "batch_size": 200,
+              "code_sha256": {
+                "app/console_executive_readiness.py": "a0c27b3fbab66cd619b099b3def8ab00acb36666ddf673d24a721f2c8eebc45f",
+                "app/console_read_models.py": "e583619b6d5e26dbaf597d7df5cd1c49ed2e12f6be7890ea40311d1e19d60e19",
+                "app/console_read_worker.py": "da2d0834a24d0fdcba1d6acc17e98095b7818636217c9e24a48d1248b3893f2c",
+                "tests/test_statistics_benchmark.py": "8fd3894fd6bf4c96b2e3ab6602ac653e5d5a9009b573a01cf8f37ed819465463"
+              },
+              "consumer_work": "absent",
+              "limitations": [
+                "small synthetic inventory",
+                "same Root in both variants",
+                "no cloud traffic or transfer contention",
+                "RSS is process-wide high-water mark including setup",
+                "completion observations included in measured wall time and SQL count"
+              ],
+              "logical_cpu_count": 8,
+              "metrics": {
+                "actual_poll_wait_seconds": 0.602503,
+                "consumer_probes": 0,
+                "cpu_seconds": 7.895676,
+                "objects_per_wall_second": 75.143,
+                "objects_published": 1002,
+                "process_peak_rss_bytes": 758824960,
+                "root_lanes": {
+                  "PUBLICATION": 2,
+                  "SHARED": 6,
+                  "SOURCE_INPUT": 5
+                },
+                "root_units": 13,
+                "sql_statements": 3045,
+                "sql_verbs": {
+                  "BEGIN": 14,
+                  "DELETE": 56,
+                  "INSERT": 341,
+                  "PRAGMA": 714,
+                  "RELEASE": 35,
+                  "SAVEPOINT": 35,
+                  "SELECT": 1756,
+                  "UPDATE": 94
+                },
+                "wall_seconds": 13.334574
+              },
+              "position": "AB2",
+              "protocol": 1,
+              "python": "3.10.12",
+              "scenario": "initial_1000_and_2_objects",
+              "semantic": {
+                "1": {
+                  "source_count": 1,
+                  "total_files": 1000,
+                  "total_oci_files": 0,
+                  "total_oci_size_bytes": 0,
+                  "total_size_bytes": 10000
+                },
+                "7": {
+                  "source_count": 1,
+                  "total_files": 2,
+                  "total_oci_files": 1,
+                  "total_oci_size_bytes": 100,
+                  "total_size_bytes": 400
+                }
+              },
+              "unit_budget_seconds": 2,
+              "variant": "producer"
+            },
+            {
+              "admission": "fixed_test_sample_not_container_limits",
+              "backend": "sqlite",
+              "baseline": "retained_combined_scheduler_not_old_binary",
+              "batch_size": 200,
+              "code_sha256": {
+                "app/console_executive_readiness.py": "a0c27b3fbab66cd619b099b3def8ab00acb36666ddf673d24a721f2c8eebc45f",
+                "app/console_read_models.py": "e583619b6d5e26dbaf597d7df5cd1c49ed2e12f6be7890ea40311d1e19d60e19",
+                "app/console_read_worker.py": "da2d0834a24d0fdcba1d6acc17e98095b7818636217c9e24a48d1248b3893f2c",
+                "tests/test_statistics_benchmark.py": "8fd3894fd6bf4c96b2e3ab6602ac653e5d5a9009b573a01cf8f37ed819465463"
+              },
+              "consumer_work": "absent",
+              "limitations": [
+                "small synthetic inventory",
+                "same Root in both variants",
+                "no cloud traffic or transfer contention",
+                "RSS is process-wide high-water mark including setup",
+                "completion observations included in measured wall time and SQL count"
+              ],
+              "logical_cpu_count": 8,
+              "metrics": {
+                "actual_poll_wait_seconds": 0.603229,
+                "consumer_probes": 0,
+                "cpu_seconds": 5.197623,
+                "objects_per_wall_second": 110.119,
+                "objects_published": 1002,
+                "process_peak_rss_bytes": 758824960,
+                "root_lanes": {
+                  "PUBLICATION": 2,
+                  "SHARED": 6,
+                  "SOURCE_INPUT": 5
+                },
+                "root_units": 13,
+                "sql_statements": 3045,
+                "sql_verbs": {
+                  "BEGIN": 14,
+                  "DELETE": 56,
+                  "INSERT": 341,
+                  "PRAGMA": 714,
+                  "RELEASE": 35,
+                  "SAVEPOINT": 35,
+                  "SELECT": 1756,
+                  "UPDATE": 94
+                },
+                "wall_seconds": 9.099286
+              },
+              "position": "BA1",
+              "protocol": 1,
+              "python": "3.10.12",
+              "scenario": "initial_1000_and_2_objects",
+              "semantic": {
+                "1": {
+                  "source_count": 1,
+                  "total_files": 1000,
+                  "total_oci_files": 0,
+                  "total_oci_size_bytes": 0,
+                  "total_size_bytes": 10000
+                },
+                "7": {
+                  "source_count": 1,
+                  "total_files": 2,
+                  "total_oci_files": 1,
+                  "total_oci_size_bytes": 100,
+                  "total_size_bytes": 400
+                }
+              },
+              "unit_budget_seconds": 2,
+              "variant": "producer"
+            },
+            {
+              "admission": "fixed_test_sample_not_container_limits",
+              "backend": "sqlite",
+              "baseline": "retained_combined_scheduler_not_old_binary",
+              "batch_size": 200,
+              "code_sha256": {
+                "app/console_executive_readiness.py": "a0c27b3fbab66cd619b099b3def8ab00acb36666ddf673d24a721f2c8eebc45f",
+                "app/console_read_models.py": "e583619b6d5e26dbaf597d7df5cd1c49ed2e12f6be7890ea40311d1e19d60e19",
+                "app/console_read_worker.py": "da2d0834a24d0fdcba1d6acc17e98095b7818636217c9e24a48d1248b3893f2c",
+                "tests/test_statistics_benchmark.py": "8fd3894fd6bf4c96b2e3ab6602ac653e5d5a9009b573a01cf8f37ed819465463"
+              },
+              "consumer_work": "absent",
+              "limitations": [
+                "small synthetic inventory",
+                "same Root in both variants",
+                "no cloud traffic or transfer contention",
+                "RSS is process-wide high-water mark including setup",
+                "completion observations included in measured wall time and SQL count"
+              ],
+              "logical_cpu_count": 8,
+              "metrics": {
+                "actual_poll_wait_seconds": 3.002624,
+                "consumer_probes": 6,
+                "cpu_seconds": 6.32274,
+                "objects_per_wall_second": 62.094,
+                "objects_published": 1002,
+                "process_peak_rss_bytes": 758824960,
+                "root_lanes": {
+                  "PUBLICATION": 2,
+                  "SHARED": 6,
+                  "SOURCE_INPUT": 5
+                },
+                "root_units": 13,
+                "sql_statements": 2928,
+                "sql_verbs": {
+                  "BEGIN": 14,
+                  "DELETE": 43,
+                  "INSERT": 276,
+                  "PRAGMA": 714,
+                  "RELEASE": 35,
+                  "SAVEPOINT": 35,
+                  "SELECT": 1730,
+                  "UPDATE": 81
+                },
+                "wall_seconds": 16.13685
+              },
+              "position": "BA2",
+              "protocol": 1,
+              "python": "3.10.12",
+              "scenario": "initial_1000_and_2_objects",
+              "semantic": {
+                "1": {
+                  "source_count": 1,
+                  "total_files": 1000,
+                  "total_oci_files": 0,
+                  "total_oci_size_bytes": 0,
+                  "total_size_bytes": 10000
+                },
+                "7": {
+                  "source_count": 1,
+                  "total_files": 2,
+                  "total_oci_files": 1,
+                  "total_oci_size_bytes": 100,
+                  "total_size_bytes": 400
+                }
+              },
+              "unit_budget_seconds": 2,
+              "variant": "combined"
+            },
+            {
+              "admission": "fixed_test_sample_not_container_limits",
+              "backend": "postgresql",
+              "baseline": "retained_combined_scheduler_not_old_binary",
+              "batch_size": 200,
+              "code_sha256": {
+                "app/console_executive_readiness.py": "a0c27b3fbab66cd619b099b3def8ab00acb36666ddf673d24a721f2c8eebc45f",
+                "app/console_read_models.py": "e583619b6d5e26dbaf597d7df5cd1c49ed2e12f6be7890ea40311d1e19d60e19",
+                "app/console_read_worker.py": "da2d0834a24d0fdcba1d6acc17e98095b7818636217c9e24a48d1248b3893f2c",
+                "tests/test_statistics_benchmark.py": "8fd3894fd6bf4c96b2e3ab6602ac653e5d5a9009b573a01cf8f37ed819465463"
+              },
+              "consumer_work": "absent",
+              "limitations": [
+                "small synthetic inventory",
+                "same Root in both variants",
+                "no cloud traffic or transfer contention",
+                "RSS is process-wide high-water mark including setup",
+                "completion observations included in measured wall time and SQL count"
+              ],
+              "logical_cpu_count": 8,
+              "metrics": {
+                "actual_poll_wait_seconds": 3.502647,
+                "consumer_probes": 7,
+                "cpu_seconds": 6.665748,
+                "objects_per_wall_second": 50.161,
+                "objects_published": 1002,
+                "process_peak_rss_bytes": 758824960,
+                "root_lanes": {
+                  "PUBLICATION": 2,
+                  "SHARED": 7,
+                  "SOURCE_INPUT": 6
+                },
+                "root_units": 15,
+                "sql_statements": 3264,
+                "sql_verbs": {
+                  "ALTER": 33,
+                  "DELETE": 49,
+                  "INSERT": 295,
+                  "LOCK": 1,
+                  "RELEASE": 85,
+                  "SAVEPOINT": 85,
+                  "SELECT": 2582,
+                  "SET": 46,
+                  "UPDATE": 79,
+                  "WITH": 9
+                },
+                "wall_seconds": 19.975519
+              },
+              "position": "AB1",
+              "protocol": 1,
+              "python": "3.10.12",
+              "scenario": "initial_1000_and_2_objects",
+              "semantic": {
+                "1": {
+                  "source_count": 1,
+                  "total_files": 1000,
+                  "total_oci_files": 0,
+                  "total_oci_size_bytes": 0,
+                  "total_size_bytes": 10000
+                },
+                "7": {
+                  "source_count": 1,
+                  "total_files": 2,
+                  "total_oci_files": 1,
+                  "total_oci_size_bytes": 100,
+                  "total_size_bytes": 400
+                }
+              },
+              "unit_budget_seconds": 2,
+              "variant": "combined"
+            },
+            {
+              "admission": "fixed_test_sample_not_container_limits",
+              "backend": "postgresql",
+              "baseline": "retained_combined_scheduler_not_old_binary",
+              "batch_size": 200,
+              "code_sha256": {
+                "app/console_executive_readiness.py": "a0c27b3fbab66cd619b099b3def8ab00acb36666ddf673d24a721f2c8eebc45f",
+                "app/console_read_models.py": "e583619b6d5e26dbaf597d7df5cd1c49ed2e12f6be7890ea40311d1e19d60e19",
+                "app/console_read_worker.py": "da2d0834a24d0fdcba1d6acc17e98095b7818636217c9e24a48d1248b3893f2c",
+                "tests/test_statistics_benchmark.py": "8fd3894fd6bf4c96b2e3ab6602ac653e5d5a9009b573a01cf8f37ed819465463"
+              },
+              "consumer_work": "absent",
+              "limitations": [
+                "small synthetic inventory",
+                "same Root in both variants",
+                "no cloud traffic or transfer contention",
+                "RSS is process-wide high-water mark including setup",
+                "completion observations included in measured wall time and SQL count"
+              ],
+              "logical_cpu_count": 8,
+              "metrics": {
+                "actual_poll_wait_seconds": 0.703082,
+                "consumer_probes": 0,
+                "cpu_seconds": 10.769143,
+                "objects_per_wall_second": 32.962,
+                "objects_published": 1002,
+                "process_peak_rss_bytes": 758824960,
+                "root_lanes": {
+                  "PUBLICATION": 2,
+                  "SHARED": 7,
+                  "SOURCE_INPUT": 6
+                },
+                "root_units": 15,
+                "sql_statements": 3380,
+                "sql_verbs": {
+                  "ALTER": 33,
+                  "DELETE": 64,
+                  "INSERT": 371,
+                  "LOCK": 1,
+                  "RELEASE": 84,
+                  "SAVEPOINT": 84,
+                  "SELECT": 2595,
+                  "SET": 47,
+                  "UPDATE": 93,
+                  "WITH": 8
+                },
+                "wall_seconds": 30.398718
+              },
+              "position": "AB2",
+              "protocol": 1,
+              "python": "3.10.12",
+              "scenario": "initial_1000_and_2_objects",
+              "semantic": {
+                "1": {
+                  "source_count": 1,
+                  "total_files": 1000,
+                  "total_oci_files": 0,
+                  "total_oci_size_bytes": 0,
+                  "total_size_bytes": 10000
+                },
+                "7": {
+                  "source_count": 1,
+                  "total_files": 2,
+                  "total_oci_files": 1,
+                  "total_oci_size_bytes": 100,
+                  "total_size_bytes": 400
+                }
+              },
+              "unit_budget_seconds": 2,
+              "variant": "producer"
+            },
+            {
+              "admission": "fixed_test_sample_not_container_limits",
+              "backend": "postgresql",
+              "baseline": "retained_combined_scheduler_not_old_binary",
+              "batch_size": 200,
+              "code_sha256": {
+                "app/console_executive_readiness.py": "a0c27b3fbab66cd619b099b3def8ab00acb36666ddf673d24a721f2c8eebc45f",
+                "app/console_read_models.py": "e583619b6d5e26dbaf597d7df5cd1c49ed2e12f6be7890ea40311d1e19d60e19",
+                "app/console_read_worker.py": "da2d0834a24d0fdcba1d6acc17e98095b7818636217c9e24a48d1248b3893f2c",
+                "tests/test_statistics_benchmark.py": "8fd3894fd6bf4c96b2e3ab6602ac653e5d5a9009b573a01cf8f37ed819465463"
+              },
+              "consumer_work": "absent",
+              "limitations": [
+                "small synthetic inventory",
+                "same Root in both variants",
+                "no cloud traffic or transfer contention",
+                "RSS is process-wide high-water mark including setup",
+                "completion observations included in measured wall time and SQL count"
+              ],
+              "logical_cpu_count": 8,
+              "metrics": {
+                "actual_poll_wait_seconds": 0.60245,
+                "consumer_probes": 0,
+                "cpu_seconds": 7.021566,
+                "objects_per_wall_second": 60.705,
+                "objects_published": 1002,
+                "process_peak_rss_bytes": 758824960,
+                "root_lanes": {
+                  "PUBLICATION": 2,
+                  "SHARED": 6,
+                  "SOURCE_INPUT": 5
+                },
+                "root_units": 13,
+                "sql_statements": 2969,
+                "sql_verbs": {
+                  "ALTER": 33,
+                  "DELETE": 56,
+                  "INSERT": 337,
+                  "LOCK": 1,
+                  "RELEASE": 73,
+                  "SAVEPOINT": 73,
+                  "SELECT": 2259,
+                  "SET": 43,
+                  "UPDATE": 86,
+                  "WITH": 8
+                },
+                "wall_seconds": 16.50593
+              },
+              "position": "BA1",
+              "protocol": 1,
+              "python": "3.10.12",
+              "scenario": "initial_1000_and_2_objects",
+              "semantic": {
+                "1": {
+                  "source_count": 1,
+                  "total_files": 1000,
+                  "total_oci_files": 0,
+                  "total_oci_size_bytes": 0,
+                  "total_size_bytes": 10000
+                },
+                "7": {
+                  "source_count": 1,
+                  "total_files": 2,
+                  "total_oci_files": 1,
+                  "total_oci_size_bytes": 100,
+                  "total_size_bytes": 400
+                }
+              },
+              "unit_budget_seconds": 2,
+              "variant": "producer"
+            },
+            {
+              "admission": "fixed_test_sample_not_container_limits",
+              "backend": "postgresql",
+              "baseline": "retained_combined_scheduler_not_old_binary",
+              "batch_size": 200,
+              "code_sha256": {
+                "app/console_executive_readiness.py": "a0c27b3fbab66cd619b099b3def8ab00acb36666ddf673d24a721f2c8eebc45f",
+                "app/console_read_models.py": "e583619b6d5e26dbaf597d7df5cd1c49ed2e12f6be7890ea40311d1e19d60e19",
+                "app/console_read_worker.py": "da2d0834a24d0fdcba1d6acc17e98095b7818636217c9e24a48d1248b3893f2c",
+                "tests/test_statistics_benchmark.py": "8fd3894fd6bf4c96b2e3ab6602ac653e5d5a9009b573a01cf8f37ed819465463"
+              },
+              "consumer_work": "absent",
+              "limitations": [
+                "small synthetic inventory",
+                "same Root in both variants",
+                "no cloud traffic or transfer contention",
+                "RSS is process-wide high-water mark including setup",
+                "completion observations included in measured wall time and SQL count"
+              ],
+              "logical_cpu_count": 8,
+              "metrics": {
+                "actual_poll_wait_seconds": 3.011085,
+                "consumer_probes": 6,
+                "cpu_seconds": 6.436632,
+                "objects_per_wall_second": 56.228,
+                "objects_published": 1002,
+                "process_peak_rss_bytes": 758824960,
+                "root_lanes": {
+                  "PUBLICATION": 2,
+                  "SHARED": 5,
+                  "SOURCE_INPUT": 6
+                },
+                "root_units": 13,
+                "sql_statements": 2845,
+                "sql_verbs": {
+                  "ALTER": 33,
+                  "DELETE": 46,
+                  "INSERT": 274,
+                  "LOCK": 1,
+                  "RELEASE": 74,
+                  "SAVEPOINT": 74,
+                  "SELECT": 2219,
+                  "SET": 43,
+                  "UPDATE": 73,
+                  "WITH": 8
+                },
+                "wall_seconds": 17.820197
+              },
+              "position": "BA2",
+              "protocol": 1,
+              "python": "3.10.12",
+              "scenario": "initial_1000_and_2_objects",
+              "semantic": {
+                "1": {
+                  "source_count": 1,
+                  "total_files": 1000,
+                  "total_oci_files": 0,
+                  "total_oci_size_bytes": 0,
+                  "total_size_bytes": 10000
+                },
+                "7": {
+                  "source_count": 1,
+                  "total_files": 2,
+                  "total_oci_files": 1,
+                  "total_oci_size_bytes": 100,
+                  "total_size_bytes": 400
+                }
+              },
+              "unit_budget_seconds": 2,
+              "variant": "combined"
+            }
+          ],
+          "summary": [
+            {
+              "backend": "postgresql",
+              "measured_wall_speedup": 0.806,
+              "median": {
+                "combined": {
+                  "actual_poll_wait_seconds": 3.256866,
+                  "objects_per_wall_second": 53.1945,
+                  "sql_statements": 3054.5,
+                  "wall_seconds": 18.897858
+                },
+                "producer": {
+                  "actual_poll_wait_seconds": 0.652766,
+                  "objects_per_wall_second": 46.8335,
+                  "sql_statements": 3174.5,
+                  "wall_seconds": 23.452324
+                }
+              }
+            },
+            {
+              "backend": "sqlite",
+              "measured_wall_speedup": 1.364,
+              "median": {
+                "combined": {
+                  "actual_poll_wait_seconds": 3.021597,
+                  "objects_per_wall_second": 65.684,
+                  "sql_statements": 2928,
+                  "wall_seconds": 15.300527
+                },
+                "producer": {
+                  "actual_poll_wait_seconds": 0.602866,
+                  "objects_per_wall_second": 92.631,
+                  "sql_statements": 3045,
+                  "wall_seconds": 11.21693
+                }
+              }
+            }
+          ]
+        },
+        "limitations": [
+          "The baseline is the retained combined scheduler, not an old release binary.",
+          "Same current Root and captured-input optimization in both scheduling variants.",
+          "Two measurements per variant/backend; not a statistical production guarantee.",
+          "Fixed resource admission sample; no cloud consumers, transfer load or enforced container CPU quota.",
+          "RSS includes setup and other cases in the same process; not per-worker peak memory.",
+          "Input timing compares one per-key pass followed by one batch pass; query counts are the stable invariant."
+        ],
+        "protocol": 1,
+        "scope": "LOCAL_SYNTHETIC_CANDIDATE_NOT_PRODUCTION_ACCEPTANCE"
+      }
+    },
+    {
+      "name": "postgresql_fresh_process_per_case",
+      "report": {
+        "captured_inputs": {
+          "measurements": [
+            {
+              "backend": "sqlite",
+              "results": {
+                "batch": {
+                  "objects": 200,
+                  "seconds": 0.015097,
+                  "sql": 2
+                },
+                "per_key": {
+                  "objects": 200,
+                  "seconds": 0.193615,
+                  "sql": 201
+                }
+              }
+            },
+            {
+              "backend": "postgresql",
+              "results": {
+                "batch": {
+                  "objects": 200,
+                  "seconds": 0.130326,
+                  "sql": 2
+                },
+                "per_key": {
+                  "objects": 200,
+                  "seconds": 1.013869,
+                  "sql": 201
+                }
+              }
+            }
+          ],
+          "postgres_plans": [
+            {
+              "candidates": 200,
+              "inbox_rows": 10000,
+              "indexes": [
+                "console_read_changes_pkey"
+              ],
+              "mode": "literal",
+              "nodes": [
+                "Nested Loop",
+                "Values Scan",
+                "Subquery Scan",
+                "LockRows",
+                "Index Scan"
+              ]
+            },
+            {
+              "candidates": 200,
+              "inbox_rows": 10000,
+              "indexes": [
+                "console_read_changes_pkey"
+              ],
+              "mode": "generic",
+              "nodes": [
+                "Nested Loop",
+                "Values Scan",
+                "Subquery Scan",
+                "LockRows",
+                "Index Scan"
+              ]
+            }
+          ]
+        },
+        "code_sha256": {
+          "app/console_executive_readiness.py": "a0c27b3fbab66cd619b099b3def8ab00acb36666ddf673d24a721f2c8eebc45f",
+          "app/console_read_models.py": "e583619b6d5e26dbaf597d7df5cd1c49ed2e12f6be7890ea40311d1e19d60e19",
+          "app/console_read_worker.py": "da2d0834a24d0fdcba1d6acc17e98095b7818636217c9e24a48d1248b3893f2c",
+          "tests/test_statistics_benchmark.py": "8fd3894fd6bf4c96b2e3ab6602ac653e5d5a9009b573a01cf8f37ed819465463"
+        },
+        "initial_publication": {
+          "measurements": [
+            {
+              "admission": "fixed_test_sample_not_container_limits",
+              "backend": "postgresql",
+              "baseline": "retained_combined_scheduler_not_old_binary",
+              "batch_size": 200,
+              "code_sha256": {
+                "app/console_executive_readiness.py": "a0c27b3fbab66cd619b099b3def8ab00acb36666ddf673d24a721f2c8eebc45f",
+                "app/console_read_models.py": "e583619b6d5e26dbaf597d7df5cd1c49ed2e12f6be7890ea40311d1e19d60e19",
+                "app/console_read_worker.py": "da2d0834a24d0fdcba1d6acc17e98095b7818636217c9e24a48d1248b3893f2c",
+                "tests/test_statistics_benchmark.py": "8fd3894fd6bf4c96b2e3ab6602ac653e5d5a9009b573a01cf8f37ed819465463"
+              },
+              "consumer_work": "absent",
+              "limitations": [
+                "small synthetic inventory",
+                "same Root in both variants",
+                "no cloud traffic or transfer contention",
+                "RSS is process-wide high-water mark including setup",
+                "completion observations included in measured wall time and SQL count"
+              ],
+              "logical_cpu_count": 8,
+              "metrics": {
+                "actual_poll_wait_seconds": 3.002648,
+                "consumer_probes": 6,
+                "cpu_seconds": 4.55137,
+                "objects_per_wall_second": 79.202,
+                "objects_published": 1002,
+                "process_peak_rss_bytes": 154697728,
+                "root_lanes": {
+                  "PUBLICATION": 2,
+                  "SHARED": 6,
+                  "SOURCE_INPUT": 5
+                },
+                "root_units": 13,
+                "sql_statements": 2871,
+                "sql_verbs": {
+                  "ALTER": 33,
+                  "DELETE": 43,
+                  "INSERT": 269,
+                  "LOCK": 1,
+                  "RELEASE": 75,
+                  "SAVEPOINT": 75,
+                  "SELECT": 2250,
+                  "SET": 44,
+                  "UPDATE": 73,
+                  "WITH": 8
+                },
+                "wall_seconds": 12.651249
+              },
+              "position": "AB1",
+              "protocol": 1,
+              "python": "3.10.12",
+              "scenario": "initial_1000_and_2_objects",
+              "semantic": {
+                "1": {
+                  "source_count": 1,
+                  "total_files": 1000,
+                  "total_oci_files": 0,
+                  "total_oci_size_bytes": 0,
+                  "total_size_bytes": 10000
+                },
+                "7": {
+                  "source_count": 1,
+                  "total_files": 2,
+                  "total_oci_files": 1,
+                  "total_oci_size_bytes": 100,
+                  "total_size_bytes": 400
+                }
+              },
+              "unit_budget_seconds": 2,
+              "variant": "combined"
+            },
+            {
+              "admission": "fixed_test_sample_not_container_limits",
+              "backend": "postgresql",
+              "baseline": "retained_combined_scheduler_not_old_binary",
+              "batch_size": 200,
+              "code_sha256": {
+                "app/console_executive_readiness.py": "a0c27b3fbab66cd619b099b3def8ab00acb36666ddf673d24a721f2c8eebc45f",
+                "app/console_read_models.py": "e583619b6d5e26dbaf597d7df5cd1c49ed2e12f6be7890ea40311d1e19d60e19",
+                "app/console_read_worker.py": "da2d0834a24d0fdcba1d6acc17e98095b7818636217c9e24a48d1248b3893f2c",
+                "tests/test_statistics_benchmark.py": "8fd3894fd6bf4c96b2e3ab6602ac653e5d5a9009b573a01cf8f37ed819465463"
+              },
+              "consumer_work": "absent",
+              "limitations": [
+                "small synthetic inventory",
+                "same Root in both variants",
+                "no cloud traffic or transfer contention",
+                "RSS is process-wide high-water mark including setup",
+                "completion observations included in measured wall time and SQL count"
+              ],
+              "logical_cpu_count": 8,
+              "metrics": {
+                "actual_poll_wait_seconds": 0.602129,
+                "consumer_probes": 0,
+                "cpu_seconds": 5.027086,
+                "objects_per_wall_second": 90.326,
+                "objects_published": 1002,
+                "process_peak_rss_bytes": 154599424,
+                "root_lanes": {
+                  "PUBLICATION": 2,
+                  "SHARED": 6,
+                  "SOURCE_INPUT": 5
+                },
+                "root_units": 13,
+                "sql_statements": 2988,
+                "sql_verbs": {
+                  "ALTER": 33,
+                  "DELETE": 56,
+                  "INSERT": 334,
+                  "LOCK": 1,
+                  "RELEASE": 75,
+                  "SAVEPOINT": 75,
+                  "SELECT": 2276,
+                  "SET": 44,
+                  "UPDATE": 86,
+                  "WITH": 8
+                },
+                "wall_seconds": 11.093172
+              },
+              "position": "AB2",
+              "protocol": 1,
+              "python": "3.10.12",
+              "scenario": "initial_1000_and_2_objects",
+              "semantic": {
+                "1": {
+                  "source_count": 1,
+                  "total_files": 1000,
+                  "total_oci_files": 0,
+                  "total_oci_size_bytes": 0,
+                  "total_size_bytes": 10000
+                },
+                "7": {
+                  "source_count": 1,
+                  "total_files": 2,
+                  "total_oci_files": 1,
+                  "total_oci_size_bytes": 100,
+                  "total_size_bytes": 400
+                }
+              },
+              "unit_budget_seconds": 2,
+              "variant": "producer"
+            },
+            {
+              "admission": "fixed_test_sample_not_container_limits",
+              "backend": "postgresql",
+              "baseline": "retained_combined_scheduler_not_old_binary",
+              "batch_size": 200,
+              "code_sha256": {
+                "app/console_executive_readiness.py": "a0c27b3fbab66cd619b099b3def8ab00acb36666ddf673d24a721f2c8eebc45f",
+                "app/console_read_models.py": "e583619b6d5e26dbaf597d7df5cd1c49ed2e12f6be7890ea40311d1e19d60e19",
+                "app/console_read_worker.py": "da2d0834a24d0fdcba1d6acc17e98095b7818636217c9e24a48d1248b3893f2c",
+                "tests/test_statistics_benchmark.py": "8fd3894fd6bf4c96b2e3ab6602ac653e5d5a9009b573a01cf8f37ed819465463"
+              },
+              "consumer_work": "absent",
+              "limitations": [
+                "small synthetic inventory",
+                "same Root in both variants",
+                "no cloud traffic or transfer contention",
+                "RSS is process-wide high-water mark including setup",
+                "completion observations included in measured wall time and SQL count"
+              ],
+              "logical_cpu_count": 8,
+              "metrics": {
+                "actual_poll_wait_seconds": 0.60184,
+                "consumer_probes": 0,
+                "cpu_seconds": 6.603353,
+                "objects_per_wall_second": 63.55,
+                "objects_published": 1002,
+                "process_peak_rss_bytes": 154603520,
+                "root_lanes": {
+                  "PUBLICATION": 2,
+                  "SHARED": 5,
+                  "SOURCE_INPUT": 6
+                },
+                "root_units": 13,
+                "sql_statements": 2967,
+                "sql_verbs": {
+                  "ALTER": 33,
+                  "DELETE": 59,
+                  "INSERT": 339,
+                  "LOCK": 1,
+                  "RELEASE": 74,
+                  "SAVEPOINT": 74,
+                  "SELECT": 2249,
+                  "SET": 44,
+                  "UPDATE": 86,
+                  "WITH": 8
+                },
+                "wall_seconds": 15.767134
+              },
+              "position": "BA1",
+              "protocol": 1,
+              "python": "3.10.12",
+              "scenario": "initial_1000_and_2_objects",
+              "semantic": {
+                "1": {
+                  "source_count": 1,
+                  "total_files": 1000,
+                  "total_oci_files": 0,
+                  "total_oci_size_bytes": 0,
+                  "total_size_bytes": 10000
+                },
+                "7": {
+                  "source_count": 1,
+                  "total_files": 2,
+                  "total_oci_files": 1,
+                  "total_oci_size_bytes": 100,
+                  "total_size_bytes": 400
+                }
+              },
+              "unit_budget_seconds": 2,
+              "variant": "producer"
+            },
+            {
+              "admission": "fixed_test_sample_not_container_limits",
+              "backend": "postgresql",
+              "baseline": "retained_combined_scheduler_not_old_binary",
+              "batch_size": 200,
+              "code_sha256": {
+                "app/console_executive_readiness.py": "a0c27b3fbab66cd619b099b3def8ab00acb36666ddf673d24a721f2c8eebc45f",
+                "app/console_read_models.py": "e583619b6d5e26dbaf597d7df5cd1c49ed2e12f6be7890ea40311d1e19d60e19",
+                "app/console_read_worker.py": "da2d0834a24d0fdcba1d6acc17e98095b7818636217c9e24a48d1248b3893f2c",
+                "tests/test_statistics_benchmark.py": "8fd3894fd6bf4c96b2e3ab6602ac653e5d5a9009b573a01cf8f37ed819465463"
+              },
+              "consumer_work": "absent",
+              "limitations": [
+                "small synthetic inventory",
+                "same Root in both variants",
+                "no cloud traffic or transfer contention",
+                "RSS is process-wide high-water mark including setup",
+                "completion observations included in measured wall time and SQL count"
+              ],
+              "logical_cpu_count": 8,
+              "metrics": {
+                "actual_poll_wait_seconds": 3.031488,
+                "consumer_probes": 6,
+                "cpu_seconds": 4.73332,
+                "objects_per_wall_second": 76.631,
+                "objects_published": 1002,
+                "process_peak_rss_bytes": 154152960,
+                "root_lanes": {
+                  "PUBLICATION": 2,
+                  "SHARED": 6,
+                  "SOURCE_INPUT": 5
+                },
+                "root_units": 13,
+                "sql_statements": 2871,
+                "sql_verbs": {
+                  "ALTER": 33,
+                  "DELETE": 43,
+                  "INSERT": 269,
+                  "LOCK": 1,
+                  "RELEASE": 75,
+                  "SAVEPOINT": 75,
+                  "SELECT": 2250,
+                  "SET": 44,
+                  "UPDATE": 73,
+                  "WITH": 8
+                },
+                "wall_seconds": 13.07569
+              },
+              "position": "BA2",
+              "protocol": 1,
+              "python": "3.10.12",
+              "scenario": "initial_1000_and_2_objects",
+              "semantic": {
+                "1": {
+                  "source_count": 1,
+                  "total_files": 1000,
+                  "total_oci_files": 0,
+                  "total_oci_size_bytes": 0,
+                  "total_size_bytes": 10000
+                },
+                "7": {
+                  "source_count": 1,
+                  "total_files": 2,
+                  "total_oci_files": 1,
+                  "total_oci_size_bytes": 100,
+                  "total_size_bytes": 400
+                }
+              },
+              "unit_budget_seconds": 2,
+              "variant": "combined"
+            }
+          ],
+          "summary": [
+            {
+              "backend": "postgresql",
+              "measured_wall_speedup": 0.958,
+              "median": {
+                "combined": {
+                  "actual_poll_wait_seconds": 3.017068,
+                  "objects_per_wall_second": 77.9165,
+                  "sql_statements": 2871,
+                  "wall_seconds": 12.86347
+                },
+                "producer": {
+                  "actual_poll_wait_seconds": 0.601985,
+                  "objects_per_wall_second": 76.938,
+                  "sql_statements": 2977.5,
+                  "wall_seconds": 13.430153
+                }
+              }
+            }
+          ]
+        },
+        "limitations": [
+          "The baseline is the retained combined scheduler, not an old release binary.",
+          "Same current Root and captured-input optimization in both scheduling variants.",
+          "Two measurements per variant/backend; not a statistical production guarantee.",
+          "Fixed resource admission sample; no cloud consumers, transfer load or enforced container CPU quota.",
+          "RSS includes setup and other cases in the same process; not per-worker peak memory.",
+          "Input timing compares one per-key pass followed by one batch pass; query counts are the stable invariant."
+        ],
+        "protocol": 1,
+        "scope": "LOCAL_SYNTHETIC_CANDIDATE_NOT_PRODUCTION_ACCEPTANCE"
+      }
+    }
+  ]
+}

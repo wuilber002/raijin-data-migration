@@ -6,9 +6,16 @@
 Raikō::Kei e das melhorias de preparação/diferencial passa a ser acompanhado no
 [plano KEI-01](plan-raikou-kei-statistics-performance.md). A primeira extração
 está validada localmente em `ff111ea`; não encerra este plano, não promove outros
-leitores e não autoriza publicação/deploy. A nova tarefa executável não pôde
-ser criada enquanto a tarefa anterior desta conversa permanecer pausada e não
-concluída; o plano registra esse impedimento e a próxima ação técnica local.
+leitores e não autoriza publicação/deploy. Em 10/12 o operador autorizou preparar
+a primeira candidata para implantação/validação e a tarefa interna foi criada
+com sucesso. O plano KEI-01 acompanha as medições e os gates desse recorte;
+não há mais impedimento de tarefa anterior pausada para esse desenvolvimento.
+
+**Candidata KEI-01-RC1 em 10/12:** funcional e validada localmente, com aquisição
+de mudanças em lote (`f90c729`) e 482 casos distintos aprovados nesta rodada.
+Duas séries PostgreSQL não demonstraram menor mediana total; desempenho e K3
+continuam abertos. O KEI-01 registra evidências e a decisão pendente de publicar
+para validação controlada, sem promover outros leitores nem encerrar este plano.
 
 **Status:** EM IMPLEMENTAÇÃO — fundação, reconstrução integral/CLI, executivo, navegação, filas, atividade e observabilidade testados localmente; leitores restantes, custos/séries/artefatos e promoção/aceite na VM ainda pendentes.
 
