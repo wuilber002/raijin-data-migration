@@ -14,8 +14,9 @@ do operador; medição na VM e publicação continuam com gates próprios.
 **Candidata KEI-01-RC1 em 10/12:** funcional, com regressão local e aquisição
 das mudanças em lote em `f90c729`. Espera e consultas reduziram, mas as duas
 séries PostgreSQL não confirmaram menor mediana total. A evidência e o roteiro
-estão no KEI-01; publicação para validação controlada depende de decisão ciente
-desse limite. Não altera CSV, cron/PAR nem significa aceite operacional.
+estão no KEI-01. O operador autorizou publicar a candidata na main para teste
+controlado, ciente desse limite; a publicação integra esta entrega. Não altera
+CSV, cron/PAR, não instala a VM nem significa aceite operacional.
 
 **Status:** ENTREGA TÉCNICA VALIDADA — marco manual/fundação e preparação automática já publicados. Agenda/PAR/Automation publicadas na main `4409f76`, schema121; rodada R06 de isolamento por source validada localmente, com publicação autorizada. Aceite operacional continua pendente; VM não atualizada.
 

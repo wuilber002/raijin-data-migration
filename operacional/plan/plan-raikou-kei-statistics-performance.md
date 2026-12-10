@@ -3,12 +3,14 @@
 Criado em 09/12/2026, fuso America/Sao_Paulo.
 
 **Situação em 10/12/2026:** primeira candidata **funcional para validação
-controlada**, na branch `feature/raikou-kei`, commits de implementação
+controlada**, preparada na branch `feature/raikou-kei`, commits de implementação
 `ff111ea` e `f90c729`. Leitura em lote das mudanças capturadas e regressões
 validadas; 482 casos distintos aprovados nesta rodada, cinco skips esperados.
 As duas séries PostgreSQL não demonstraram menor mediana de publicação total.
 Não é aceite de desempenho nem promessa de resolver a demora de horas.
-Publicação na main e instalação na VM continuam dependentes de autorização.
+O operador autorizou publicar esta candidata na main para teste controlado,
+e a publicação integra esta entrega. Instalação e aceite na VM permanecem
+separados; nenhuma intervenção na VM foi executada.
 
 ## Objetivo e relação com os planos existentes
 
@@ -43,13 +45,14 @@ Não exige nova confirmação para cada lote de testes ou ajuste técnico revers
 **Tarefa interna da candidata criada em 10/12/2026:** após a autorização para
 preparar a primeira versão, a criação foi aceita pelo executor. O marco local
 foi finalizado com medição, correção comprovada, regressão e documentação; a
-tarefa será encerrada na entrega desta candidata, não como aceite de K3–K9.
+tarefa foi encerrada na entrega local desta candidata, não como aceite de K3–K9.
 A tentativa de 09/12 havia sido recusada por uma tarefa anterior pausada;
 esse impedimento não persiste.
 
 O marco atual é a candidata técnica, não o aceite de toda a escala/VM nem o
-encerramento dos planos globais. Publicar na main ou operar a VM continua sendo
-uma decisão separada. Novos trabalhos locais de K3 podem prosseguir sem essas
+encerramento dos planos globais. A publicação desta candidata na main foi
+autorizada em 10/12; operar a VM continua sendo uma decisão separada.
+Novos trabalhos locais de K3 podem prosseguir sem essas
 autorizações, mas não fazem parte da conclusão da candidata funcional. O histórico
 antigo sobre aguardar o aceite global antes do CSV deve ser interpretado com a
 exceção E-CSV aprovada em 07/12, já registrada nos dois planos relacionados.
@@ -220,8 +223,9 @@ variação por caso não foi comprovada; não atribuir tudo a GC, lock ou host.
 As duas séries e seus limites estão no JSON permanente, sem selecionar só os
 melhores casos ou agregar silenciosamente métodos distintos.
 
-**Condição de publicação:** somente candidata funcional para validação
-controlada, com ciência de que ganho global PostgreSQL permanece não demonstrado.
+**Escopo da publicação autorizada em 10/12:** somente candidata funcional para
+validação controlada, com ciência de que ganho global PostgreSQL permanece
+não demonstrado.
 Não recomendar promoção por desempenho com base no microbenchmark. A contenção
 da linha de source e otimizações adicionais da enumeração continuam em K3;
 esta entrega não é uma reescrita set-based de toda a construção inicial.
@@ -237,7 +241,7 @@ esta entrega não é uma reescrita set-based de toda a construção inicial.
 | K4 Diferencial e rodízio | Validado no recorte local | Justiça, deltas sem republicar projeto inativo, reassociação sem rescan, checkpoints, rollback e mudanças durante bootstrap cobertos. Carga concorrente representativa da VM ainda não validada. |
 | K5 Recuperação e diagnóstico | Parcial | Integração básica entregue; ampliar cenários de falha/reinício e correlacionar sinais suficientes sem coletar ruído ou segredos. |
 | K6 Regressão e documentação | Candidata funcional validada localmente | 482 casos distintos aprovados, cinco skips esperados; roteiro e duas séries permanentes. Não houve build/boot de imagem nem aceite de desempenho. |
-| K7 Publicação na main | Aguarda decisão | Autorizar especificamente candidata para validação controlada, ciente da ausência de ganho global PG demonstrado, ou continuar K3 antes de publicar. |
+| K7 Publicação na main | Entrega para teste controlado | Publicação desta candidata autorizada pelo operador em 10/12 e incluída nesta entrega; sem promover outros leitores, instalar a VM ou declarar ganho global PG. |
 | K8 Instalação e medição na VM | Aguarda janela e dados | Operador instala versão autorizada e fornece bundle de uma janela representativa; comparar sem interferir na operação. |
 | K9 Aceite do recorte | Pendente | Correção, desempenho e regressões comprovados; registrar pendências fora do recorte sem declarar os planos globais concluídos. |
 
@@ -319,9 +323,11 @@ reversível na branch isolada, testes, ajustes de consultas que preservem semân
 diagnóstico sem dados sensíveis, documentação e commits locais. Ajustar o perfil
 experimental somente no ensaio, registrando-o, sem alterar limites da VM.
 
-Pedir decisão antes de:
+A autorização de 10/12 cobre a publicação desta candidata na main para teste
+controlado. Não autoriza intervenção na VM, ativação de agendas/leitores ou
+operações cloud. Pedir decisão antes de:
 
-1. Publicar/mesclar esta entrega na main, instalar na VM ou usar uma janela real.
+1. Publicar alterações além desta candidata, instalar na VM ou usar uma janela real.
 2. Alterar precisão, colunas/contrato CSV, semântica de completude, fontes
    incluídas, política de reutilização ou exigência de PAR da agenda.
 3. Mudar substancialmente recursos de banco/transferência, arquitetura,
@@ -345,11 +351,13 @@ trabalho em segundo plano para contornar uma tarefa interna pausada.
 | 10/12/2026 | Operador autorizou preparar a primeira versão para implantação e validação; nova tarefa interna criada com sucesso. | Concluir ensaio comparativo, regressão e roteiro operacional da candidata. |
 | 10/12/2026 | Identificada leitura com uma consulta de lock por mudança capturada. Implementada aquisição em lote; um protótipo IN revelou Seq Scan e foi substituído por buscas correlacionadas nas chaves primárias. | Confirmar planos normal/genérico, concorrência, rollback e resultados executivos antes do aceite técnico. |
 | 10/12/2026 | Planos, concorrência e regressões confirmados. Candidata funcional com 482 casos distintos aprovados; duas séries PG não confirmaram aceleração total, apesar de menor espera. | Preservar resultados desfavoráveis e pedir decisão sobre publicação para validação controlada ou continuidade prévia de K3. |
+| 10/12/2026 | Operador autorizou enviar a candidata à main para teste controlado. Rechecagem de publicação: 77 casos aprovados e cinco skips esperados, sobrepostos à rodada anterior. Publicação inclui a implementação e suas evidências, preservando os limites de desempenho. | Operador instala pelo fluxo completo e fornece bundle de janela útil; K3, K8 e K9 permanecem abertos. |
 
-**Próxima decisão:** publicar a candidata funcional para validação controlada,
-ciente dos limites acima, ou avançar K3 antes de publicar. Sem essa decisão,
-não instalar nem anunciar ganho operacional. O roteiro e a evidência local
-estão entregues; o trabalho de escala não está concluído.
+**Próxima etapa operacional:** após a publicação autorizada, o operador pode
+instalar pelo fluxo completo e seguir o roteiro de validação, sem reset dos
+checkpoints. Coletar bundle de 10–15 minutos úteis fora da manutenção para
+avaliar progresso e saúde. Não anunciar ganho operacional antes desse aceite;
+o trabalho de escala de K3 não está concluído.
 
 Atualizar estado, evidência, commit e próxima ação ao concluir cada marco.
 Não marcar K3 a K9 concluídas por ter entregue apenas o novo container.

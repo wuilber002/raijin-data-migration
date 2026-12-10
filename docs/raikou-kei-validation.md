@@ -13,8 +13,10 @@ não constituem aceite de desempenho com milhões de objetos na VM.
 - Processo/container: `raikou-kei` / `raijin-raikou-kei`.
 - Entrada: `python3 -m app.statistics_worker`.
 
-A main remota foi consultada em 10/12/2026 e ainda apontava para `8cc70ab`.
-Isso não publica a candidata nem autoriza instalar uma revisão diferente.
+A main remota foi conferida em 10/12/2026 antes da publicação e apontava para
+`8cc70ab`, a mesma base testada. O operador autorizou o envio desta candidata
+à main para teste controlado; esta entrega inclui a publicação, não a instalação
+na VM. O ganho global PostgreSQL continua não demonstrado.
 O [plano KEI-01](../operacional/plan/plan-raikou-kei-statistics-performance.md)
 registra as decisões e etapas abertas. A [descrição técnica](raikou-kei.md)
 detalha cadência, recursos e barreiras.

@@ -14,8 +14,9 @@ não há mais impedimento de tarefa anterior pausada para esse desenvolvimento.
 **Candidata KEI-01-RC1 em 10/12:** funcional e validada localmente, com aquisição
 de mudanças em lote (`f90c729`) e 482 casos distintos aprovados nesta rodada.
 Duas séries PostgreSQL não demonstraram menor mediana total; desempenho e K3
-continuam abertos. O KEI-01 registra evidências e a decisão pendente de publicar
-para validação controlada, sem promover outros leitores nem encerrar este plano.
+continuam abertos. O operador autorizou publicar esta candidata na main para
+teste controlado, e a publicação integra esta entrega. Essa exceção KEI-01
+não promove outros leitores, não instala a VM nem encerra este plano.
 
 **Status:** EM IMPLEMENTAÇÃO — fundação, reconstrução integral/CLI, executivo, navegação, filas, atividade e observabilidade testados localmente; leitores restantes, custos/séries/artefatos e promoção/aceite na VM ainda pendentes.
 
