@@ -130,6 +130,25 @@ auxiliares, provas de completude e barreiras de publicação permanecem iguais;
 na transição para `SHADOW`, o retorno completo de pendências continua obrigatório.
 O caminho privado de rebuild não recebe esse atalho adicional.
 
+A remoção de facts esparsos no PostgreSQL usa páginas de até 1.000 IDs por
+tipo de entidade, entre 64 e 8.192 identidades já selecionadas pelo Root.
+Listas menores/maiores, formatos não suportados e SQLite mantêm a consulta
+anterior. O atalho admite até 16 tipos e exige média de ao menos 64 identidades
+por tipo, para não multiplicar consultas de metadados pequenos/mistos.
+Cada busca fixa tenant, tipo e ID na chave primária; o plano
+preserva essa busca também após a preparação genérica da consulta.
+O local físico da tupla (`ctid`) existe somente dentro da instrução SQL,
+após bloquear a linha encontrada; não é checkpoint nem dado persistido.
+Não há `SKIP LOCKED`: uma disputa respeita o timeout existente e exige
+rollback da unidade inteira, sem confirmar uma remoção esquecida.
+
+Essa mudança atua somente nas exclusões auxiliares de `console_read_facts`.
+Upserts, campos, precisão, histórico, captura e compensação continuam iguais.
+Uma limpeza antes expressa como milhares de parâmetros passa a usar poucas
+instruções com arrays limitados. O número de chamadas DBAPI pode aumentar
+mesmo com menos texto/parâmetros e menor custo de preparação; não interpretar
+esse contador isoladamente como regressão de desempenho.
+
 `publication_metrics_scope=ALL_EXECUTIVE_PATHS_V1` identifica as janelas que
 contabilizam cópias derivadas também nos turnos `SOURCE_INPUT` e `SHARED`, além
 do turno `PUBLICATION`. Nas versões anteriores, esses contadores cobriam apenas

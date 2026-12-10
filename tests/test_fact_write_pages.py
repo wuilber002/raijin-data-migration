@@ -1,0 +1,208 @@
+"""Sparse fact removals preserve aliases, ownership and Root atomicity."""
+from datetime import datetime,timezone
+import json,time
+from statistics import median
+import pytest
+from sqlalchemy import create_engine,event,select,delete,text
+from sqlalchemy.exc import OperationalError
+from app import console_read_models as rm,console_read_facts as facts
+from app import console_completion_membership as membership,console_fact_write_pages as pages
+from app import console_preparation_timing as timing,console_executive_readiness as ready
+from test_cost_pricing_reads_postgres import pricing_postgres
+from test_executive_preparation_quantum import quantum_db
+from test_executive_summary_view import summary_service
+from test_maintenance_http import http_runtime
+
+TABLES=(rm.ledger,rm.cells,facts.facts,membership.rows)
+
+
+@pytest.fixture(params=['sqlite','postgresql'])
+def write_db(request):
+    db=create_engine('sqlite://') if request.param=='sqlite' else request.getfixturevalue('pricing_postgres')
+    with db.begin() as c:facts.facts.create(c)
+    yield db
+    if request.param=='sqlite':db.dispose()
+
+
+def snapshot(c,table=facts.facts):
+    return list(c.execute(select(table).order_by(*table.primary_key)))
+
+
+def remove(c,tenant,identities,monkeypatch,reference=False):
+    with monkeypatch.context() as patch:
+        if reference:patch.setattr(pages,'delete_entities',lambda *_a:False)
+        if not pages.delete_entities(c,facts.facts,tenant,identities):
+            c.execute(delete(facts.facts).where(facts.facts.c.tenant_id==tenant,rm.entity_predicate(facts.facts,identities)))
+
+
+def test_exact_deletes_preserve_tenants_kinds_and_unselected_ids(write_db,monkeypatch):
+    rows=[dict(tenant_id=tenant,entity_type=kind,entity_id=i,source_id=i%3,wave_id=i%5,
+        state='TRANSFERRED',attempted=False,pending=False,scheduled=False,expiry_accounted=True)
+        for tenant in ('one','two') for kind in ('objects','audit_objects','tasks') for i in range(1,1201)]
+    with write_db.begin() as c:c.execute(facts.facts.insert(),rows)
+    identities=[(kind,i) for kind in ('objects','audit_objects') for i in range(101,2101)]
+    identities+=identities[:20]  # Duplicate removal requests remain idempotent.
+    results={}
+    for policy in ('reference','pages'):
+        with write_db.connect() as c:
+            tx=c.begin()
+            try:
+                remove(c,'one',identities,monkeypatch,policy=='reference')
+                results[policy]=snapshot(c)
+            finally:tx.rollback()
+    assert results['reference']==results['pages'] and len(results['pages'])==len(rows)-2200
+
+
+def test_alias_updates_moves_deletions_and_sparse_transitions_match(write_db,monkeypatch):
+    stamp='2026-12-10T10:00:00+00:00'
+    initial={('objects',i):dict(s=1,w=10,t='TRANSFERRING',b=10,
+        fact_started_at=stamp,fact_observed_at=stamp,last_progress_at=stamp) for i in range(1000)}
+    native=pages.delete_entities
+    with write_db.begin() as c:
+        with monkeypatch.context() as patch:
+            patch.setattr(pages,'delete_entities',lambda *_a:False)
+            facts.sync(c,'one',initial)
+            facts.sync(c,'other',initial)
+    changed={('objects',i):(None if i<100 else
+        dict(s=2,w=20,t='TRANSFERRED',b=20,fact_completed_at=stamp) if i<300 else
+        dict(s=1,w=None,t='DISCOVERED',b=10)) for i in range(1000)}
+    results={}
+    for policy in ('reference','pages'):
+        monkeypatch.setattr(pages,'delete_entities',native if policy=='pages' else lambda *_a:False)
+        with write_db.connect() as c:
+            tx=c.begin()
+            try:
+                facts.sync(c,'one',changed)
+                results[policy]=snapshot(c)
+                remaining=list(c.execute(select(facts.facts).where(facts.facts.c.tenant_id=='one',
+                    facts.facts.c.entity_type=='objects')).mappings())
+                assert {r['entity_id'] for r in remaining}==set(range(100,300))
+                assert all(r['source_id']==2 and r['wave_id']==20 for r in remaining)
+            finally:tx.rollback()
+    assert results['reference']==results['pages']
+
+
+def test_failure_after_second_page_rolls_back_all_removals_and_retries(write_db,monkeypatch):
+    if write_db.dialect.name!='postgresql':pytest.skip('Physical PostgreSQL array pages')
+    with write_db.begin() as c:
+        c.execute(facts.facts.insert(),[dict(tenant_id='one',entity_type='objects',entity_id=i,
+            attempted=False,pending=False,scheduled=False,expiry_accounted=True) for i in range(2400)])
+    with write_db.connect() as c:before=snapshot(c)
+    seen=[]
+    def fail(_c,_cu,sql,parameters,*_a):
+        if '_kei_ids' in parameters:
+            assert len(parameters['_kei_ids'])<=pages.PAGE_IDS
+            seen.append(True)
+            if len(seen)==2:raise RuntimeError('second sparse page failed')
+    event.listen(write_db,'after_cursor_execute',fail)
+    try:
+        with pytest.raises(RuntimeError,match='second sparse'),write_db.begin() as c:
+            remove(c,'one',[('objects',i) for i in range(2400)],monkeypatch)
+    finally:event.remove(write_db,'after_cursor_execute',fail)
+    with write_db.begin() as c:
+        assert snapshot(c)==before
+        remove(c,'one',[('objects',i) for i in range(2400)],monkeypatch)
+        assert snapshot(c)==[]
+
+
+def test_locked_fact_is_not_skipped_or_acknowledged(write_db,monkeypatch):
+    if write_db.dialect.name!='postgresql':pytest.skip('Real row lock and timeout proof')
+    with write_db.begin() as c:
+        c.execute(facts.facts.insert(),[dict(tenant_id='one',entity_type='objects',entity_id=i,
+            attempted=False,pending=False,scheduled=False,expiry_accounted=True) for i in range(64)])
+    with write_db.begin() as blocker:
+        blocker.execute(select(facts.facts.c.entity_id).where(facts.facts.c.tenant_id=='one',
+            facts.facts.c.entity_type=='objects',facts.facts.c.entity_id==32).with_for_update())
+        with pytest.raises(OperationalError) as error,write_db.begin() as c:
+            c.exec_driver_sql("SET LOCAL lock_timeout='100ms'")
+            remove(c,'one',[('objects',i) for i in range(64)],monkeypatch)
+        assert error.value.orig.sqlstate=='55P03'
+        with write_db.connect() as c:assert len(snapshot(c))==64
+    with write_db.begin() as c:
+        remove(c,'one',[('objects',i) for i in range(64)],monkeypatch)
+        assert snapshot(c)==[]
+
+
+@pytest.mark.parametrize('identities',[
+    [('objects',i) for i in range(63)],
+    [('objects',i) for i in range(8193)],
+    [('objects',i) for i in range(64)]+[('objects',True)],
+    [('objects',i) for i in range(64)]+[(None,1)],
+    [('kind-'+str(i),i) for i in range(64)],
+    [('objects',i) for i in range(32)]+[('tasks',i) for i in range(32)],
+])
+def test_ineligible_packets_fall_back_before_any_sql(write_db,identities):
+    with write_db.begin() as c:
+        def forbidden(*_a):pytest.fail('Fallback mutated the database')
+        event.listen(c,'before_cursor_execute',forbidden)
+        try:assert not pages.delete_entities(c,facts.facts,'one',identities)
+        finally:event.remove(c,'before_cursor_execute',forbidden)
+
+
+def test_custom_and_generic_plans_seek_full_primary_key_prefix(pricing_postgres,record_property):
+    db=pricing_postgres
+    with db.begin() as c:
+        facts.facts.create(c)
+        c.execute(facts.facts.insert(),[dict(tenant_id=tenant,entity_type=kind,entity_id=i,
+            attempted=False,pending=False,scheduled=False,expiry_accounted=True)
+            for tenant in ('one','two','three') for kind in ('objects','audit_objects','tasks') for i in range(3000)])
+        c.exec_driver_sql('ANALYZE console_read_facts')
+        query=pages.statement(c,facts.facts).text.replace(':_kei_tenant','$1').replace(':_kei_kind','$2').replace(':_kei_ids','$3')
+        c.exec_driver_sql('PREPARE kei_sparse_delete(text,text,bigint[]) AS '+query)
+        plans={}
+        for mode in ('force_custom_plan','force_generic_plan'):
+            c.exec_driver_sql('SET LOCAL plan_cache_mode='+mode)
+            plan=c.exec_driver_sql("EXPLAIN (FORMAT JSON) EXECUTE kei_sparse_delete('one','objects',ARRAY["+
+                ','.join(str(i) for i in range(8000,9000))+"]::bigint[])").scalar_one()[0]['Plan']
+            def nodes(node):
+                yield node
+                for child in node.get('Plans',[]):yield from nodes(child)
+            all_nodes=list(nodes(plan))
+            assert not any(n['Node Type']=='Seq Scan' for n in all_nodes)
+            assert any(n['Node Type']=='Tid Scan' for n in all_nodes)
+            assert any(all(key in n.get('Index Cond','') for key in ('tenant_id','entity_type','entity_id')) for n in all_nodes)
+            plans[mode]=plan
+        record_property('kei_sparse_delete_plans',json.dumps(plans))
+
+
+def test_real_root_matches_with_bounded_sparse_delete_parameters(quantum_db,monkeypatch,record_property):
+    from app import executive_summary_automation as automatic
+    db,_=quantum_db;automatic.prepare(db)
+    monkeypatch.setattr(ready,'preparation_turn',lambda *_a:1)
+    native=pages.delete_entities;states={};evidence={}
+    for policy in ('reference','pages','pages','reference','reference','pages')*3:
+        monkeypatch.setattr(pages,'delete_entities',native if policy=='pages' else lambda *_a:False)
+        with db.connect() as c:
+            tx=c.begin();commands=[];removals=[]
+            try:
+                def observe(_c,_cu,sql,parameters,context,many):
+                    if sql.startswith('DELETE') and 'console_read_facts' in sql:
+                        removals.append(dict(parameters=len(parameters),native='_kei_ids' in parameters))
+                        if '_kei_ids' in parameters:assert len(parameters['_kei_ids'])<=pages.PAGE_IDS
+                    if sql.startswith('INSERT') and any(t.name in sql for t in TABLES):
+                        commands.append(1 if not many else len(parameters))
+                event.listen(c,'before_cursor_execute',observe)
+                try:
+                    with timing.capture() as trace,timing.observe(c):
+                        assert rm._lock(c)
+                        started=time.perf_counter()
+                        result=rm._consume(db,batch_size=1000,budget_seconds=30,_connection=c)
+                        elapsed=time.perf_counter()-started
+                        measured=trace.snapshot()
+                finally:event.remove(c,'before_cursor_execute',observe)
+                assert result['processed']==1000
+                actual={t.name:snapshot(c,t) for t in (*TABLES,rm.inventory.live)}
+                actual['work']=(result['processed'],result['inventory_processed'],result['version'])
+                if states:assert actual==next(iter(states.values()))
+                states[policy]=actual
+                evidence.setdefault(policy,[]).append(dict(seconds=elapsed,commands=sum(commands),phases=measured,removals=removals))
+            finally:tx.rollback()
+    assert states['reference']==states['pages']
+    evidence={policy:dict(seconds=median(run['seconds'] for run in runs),commands=runs[-1]['commands'],
+        samples_seconds=[r['seconds'] for r in runs],phases=runs[-1]['phases'],
+        median_phase_seconds={name:median(run['phases']['seconds'].get(name,0) for run in runs) for name in timing.PHASES},
+        delete_parameters=sum(r['parameters'] for r in runs[-1]['removals']),
+        delete_calls=len(runs[-1]['removals'])) for policy,runs in evidence.items()}
+    if db.dialect.name=='postgresql':assert evidence['pages']['delete_parameters']<evidence['reference']['delete_parameters']/100
+    record_property('kei_sparse_root_comparison',json.dumps(dict(backend=db.dialect.name,rows=1000,
+        same_state=True,results=evidence,scope='isolated initial Root unit, not VM throughput')))

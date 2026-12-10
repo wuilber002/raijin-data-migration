@@ -32,6 +32,56 @@ esta entrega; cache CSV continua configurável, com o padrão aprovado de 10 min
 
 ## Evidência local reproduzível
 
+### Remoção indexada de facts esparsos
+
+O bundle `205954Z-6bbbccb617b2` confirmou `22a8a10` instalada, 57 sources
+publicadas, sete bloqueadas e netskope em enumeração: 3.012.949 objetos,
+14,94%. Static conservou a geração publicada. As 23 janelas completas após
+a manutenção não tiveram novos erros; duas disputas iniciais de lock foram
+recuperadas. A medição atribuiu 29,6% do tempo à fase de índices auxiliares
+e 21,1% à gravação de contribuições. Não são medidas exclusivas de CPU.
+
+A comparação das últimas janelas de 15 minutos mostrou 370→778 entradas/s
+do consolidator, não objetos únicos. Lotes e carga variaram; esse crescimento
+não isola o ganho de `22a8a10`. O PostgreSQL atingiu 99,7% do teto do contêiner,
+com eventos `memory.events.max`, mas sem OOM. Esta etapa não aumenta limites,
+concorrência ou lotes e não altera a configuração do PostgreSQL.
+
+Ensaios de upsert por páginas e JSON não demonstraram ganho total consistente
+no Root em ordem alternada. Foram descartados: o writer anterior permanece.
+A otimização selecionada atua apenas nas exclusões auxiliares de facts já
+identificados, sem varrer o inventário. Arrays limitados alimentam buscas pela
+chave completa, protegidas por lock, e a remoção usa o local da tupla somente
+dentro da mesma instrução. Uma versão simples com `ANY` também foi descartada
+por não garantir todas as partes da chave no plano indexado.
+
+No cenário de 1.000 objetos, 7.008 parâmetros da limpeza tornam-se 21,
+distribuídos em sete instruções pequenas em vez de uma consulta expandida.
+Isso não significa sete commits nem alteração do lote do Root. Os testes
+comparam o mesmo estado após rollback, aliases, mudanças de propriedade,
+exclusões, passagem para estado esparso e preservação de outros tenants.
+Planos normal/genérico exigem buscas indexadas completas e exclusão por TID,
+sem Seq Scan. Falha na segunda página ou disputa de lock desfaz toda a unidade;
+nenhuma identidade bloqueada é ignorada ou tratada como concluída.
+
+Na rodada final com nove amostras por variante em ordem alternada, a mediana
+local PostgreSQL do Root caiu de 1,617 s para 1,299 s (19,7% menos tempo) e a
+fase de índices de 0,345 s para 0,174 s. Todas as amostras, inclusive uma de
+2,830 s na candidata, foram preservadas. Rodadas anteriores com três amostras
+não confirmaram ganho total; não somá-las nem omiti-las para prometer uma taxa
+na VM. O SQLite manteve o caminho anterior.
+
+Regressão consolidada: **184 casos distintos aprovados**, zero falhas nas
+rodadas concluídas e três skips esperados de provas PostgreSQL-exclusivas
+no SQLite, exercitadas no PostgreSQL local. O teste de estresse de 100 mil
+objetos foi desmarcado nesta rodada. A
+[evidência desta etapa](evidence/raikou-kei-sparse-facts.json) registra planos,
+hashes, ensaios desfavoráveis e verificações finais da implementação exata.
+
+O ganho local não constitui aceite de desempenho da VM. K3 permanece aberto;
+a próxima janela deve comparar `input_indexes`,
+vazão útil e pressão do PostgreSQL, preservando os checkpoints existentes.
+
 ### Medição das fases e consultas finais do turno compartilhado
 
 O bundle `192913Z-e067bf9edb96` confirmou `bf592d6` instalada, static publicada

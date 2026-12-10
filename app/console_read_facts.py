@@ -183,8 +183,10 @@ def sync(connection, tenant, changes):
         _upsert(connection, facts, rows, ("tenant_id", "entity_type", "entity_id"),
                 tuple(name for name in rows[0] if name not in {"tenant_id", "entity_type", "entity_id"}), bulk_parameters=True)
     if removed:
-        connection.execute(delete(facts).where(facts.c.tenant_id == tenant,
-            entity_predicate(facts, removed)))
+        from app import console_fact_write_pages
+        if not console_fact_write_pages.delete_entities(connection,facts,tenant,removed):
+            connection.execute(delete(facts).where(facts.c.tenant_id == tenant,
+                entity_predicate(facts, removed)))
 
 
 def recent(connection, tenant, kind, scope, identity, *, states=None, exclude_states=None, pending=None, scheduled=None, limit=1):

@@ -1,0 +1,964 @@
+{
+  "format": 1,
+  "date": "2026-12-10",
+  "base_revision": "22a8a101c18781889c0cb9c5c02c263e91251a68",
+  "schema_revision": 123,
+  "scope": "KEI-01 bounded full-primary-key sparse fact removals; existing upsert writer retained",
+  "operational_baseline": {
+    "bundle": "raijin-diagnostic-20261210T205954Z-6bbbccb617b2.zip",
+    "sha256": "6bbbccb617b21b6488bb570f8aba7e6542713f942cd222daeff2a4f744d6b9f7",
+    "revision": "22a8a101c18781889c0cb9c5c02c263e91251a68",
+    "captured_at": "2026-12-10T20:59:54.581806+00:00",
+    "phases": {
+      "INVENTORY_PUBLISHED": 57,
+      "BLOCKED": 7,
+      "ENUMERATING": 1
+    },
+    "sources": [
+      {
+        "source_id": 29,
+        "phase": "ENUMERATING",
+        "processed_objects": 3012949,
+        "total_objects": 20162408,
+        "active_generation": null
+      },
+      {
+        "source_id": 34,
+        "phase": "INVENTORY_PUBLISHED",
+        "processed_objects": 7654322,
+        "total_objects": 7654322,
+        "active_generation": "a0081f20a9a14c4a9f15e086e76e8017"
+      }
+    ],
+    "postgres_memory_current": 9256849408,
+    "postgres_memory_limit": 9287237632,
+    "postgres_memory_events": {
+      "high": 0,
+      "low": 0,
+      "max": 2192,
+      "oom": 0,
+      "oom_group_kill": 0,
+      "oom_kill": 0
+    }
+  },
+  "implementation": {
+    "eligibility": "PostgreSQL console_read_facts only. 64 to 8192 admitted identities, at most 16 kinds, average at least 64 identities per kind. Other packets and SQLite use the exact legacy deletion.",
+    "pages": "At most 1000 IDs per statement, three named parameters. Constant tenant/kind and lateral LIMIT 1 keep a full-PK seek under custom/generic plans. FOR UPDATE precedes TID deletion; physical table OID plus independent target tenant/kind fences prevent cross-scope tuple targeting. Tuple location is never persisted.",
+    "atomicity": "No commit, DDL, temp tables, skipped locks, extra domain reads, changed acknowledgement or changed work quantum. Any statement failure rolls back the existing Root transaction; retry preserves exact identities and aliases.",
+    "scope": "Ledger/cell/fact/membership upserts are untouched. No new process, migration, reader promotion, reset, database settings, resource/concurrency cap, CSV contract, PAR or cron change."
+  },
+  "validation": {
+    "distinct_cases": {
+      "passed": 184,
+      "skipped": 3
+    },
+    "deduplication": "JUnit classname plus parameterized case name, not the sum of overlapping suite counts.",
+    "suites": [
+      {
+        "artifact": "raijin-kei-sparse-final-20261210.xml",
+        "sha256": "af6f34b67656043314656705a059395c3ab32abdab80ac71f23151475d8df9a5",
+        "counts": {
+          "passed": 74,
+          "skipped": 2
+        },
+        "skip_reasons": {
+          "Physical PostgreSQL array pages": 1,
+          "Real row lock and timeout proof": 1
+        },
+        "seconds": 251.084
+      },
+      {
+        "artifact": "raijin-kei-sparse-regression-20261210.xml",
+        "sha256": "172d38af4d18658c90051b63b4b59af2d1261a34eab347d9c2e3defbc31abdfc",
+        "counts": {
+          "passed": 106,
+          "skipped": 1
+        },
+        "skip_reasons": {
+          "PostgreSQL planner evidence": 1
+        },
+        "seconds": 370.313
+      },
+      {
+        "artifact": "raijin-kei-sparse-guards-final-20261210.xml",
+        "sha256": "6ea8ccb39ab0ee5c0a03eed277fccdc224c8e8dec26ff32b127f1e79ddf4e4e9",
+        "counts": {
+          "passed": 19,
+          "skipped": 2
+        },
+        "skip_reasons": {
+          "Physical PostgreSQL array pages": 1,
+          "Real row lock and timeout proof": 1
+        },
+        "seconds": 14.822
+      },
+      {
+        "artifact": "raijin-kei-sparse-benchmark-final-20261210.xml",
+        "sha256": "44b1c81ca3caee68aec7a5f26ce17b5a0e40bf5130a476048185e56950bc8049",
+        "counts": {
+          "passed": 2
+        },
+        "skip_reasons": {},
+        "seconds": 67.267
+      }
+    ],
+    "final_revision_checks": "Broader suites preceded the redundant target table/tenant fences and eligibility-density guard. Final focused guards and nine-sample Root comparisons exercise the exact final implementation, including plans, real lock timeout, second-page rollback, aliases and tenant preservation.",
+    "plans": {
+      "force_custom_plan": [
+        {
+          "Node Type": "ModifyTable",
+          "Relation Name": "console_read_facts",
+          "Plan Rows": 0
+        },
+        {
+          "Node Type": "Nested Loop",
+          "Plan Rows": 1000
+        },
+        {
+          "Node Type": "Nested Loop",
+          "Plan Rows": 1000
+        },
+        {
+          "Node Type": "Function Scan",
+          "Plan Rows": 1000
+        },
+        {
+          "Node Type": "Subquery Scan",
+          "Plan Rows": 1
+        },
+        {
+          "Node Type": "Limit",
+          "Plan Rows": 1
+        },
+        {
+          "Node Type": "LockRows",
+          "Plan Rows": 1
+        },
+        {
+          "Node Type": "Index Scan",
+          "Index Name": "console_read_facts_pkey",
+          "Relation Name": "console_read_facts",
+          "Plan Rows": 1
+        },
+        {
+          "Node Type": "Memoize",
+          "Plan Rows": 1
+        },
+        {
+          "Node Type": "Tid Scan",
+          "Relation Name": "console_read_facts",
+          "Plan Rows": 1
+        }
+      ],
+      "force_generic_plan": [
+        {
+          "Node Type": "ModifyTable",
+          "Relation Name": "console_read_facts",
+          "Plan Rows": 0
+        },
+        {
+          "Node Type": "Nested Loop",
+          "Plan Rows": 10
+        },
+        {
+          "Node Type": "Nested Loop",
+          "Plan Rows": 10
+        },
+        {
+          "Node Type": "Function Scan",
+          "Plan Rows": 10
+        },
+        {
+          "Node Type": "Subquery Scan",
+          "Plan Rows": 1
+        },
+        {
+          "Node Type": "Limit",
+          "Plan Rows": 1
+        },
+        {
+          "Node Type": "LockRows",
+          "Plan Rows": 1
+        },
+        {
+          "Node Type": "Index Scan",
+          "Index Name": "console_read_facts_pkey",
+          "Relation Name": "console_read_facts",
+          "Plan Rows": 1
+        },
+        {
+          "Node Type": "Memoize",
+          "Plan Rows": 1
+        },
+        {
+          "Node Type": "Tid Scan",
+          "Relation Name": "console_read_facts",
+          "Plan Rows": 1
+        }
+      ]
+    },
+    "root_comparisons": [
+      {
+        "backend": "sqlite",
+        "rows": 1000,
+        "same_state": true,
+        "results": {
+          "reference": {
+            "seconds": 0.7400692729861476,
+            "commands": 2003,
+            "samples_seconds": [
+              0.8581345959973987,
+              0.7224248170095962,
+              0.8860998839954846,
+              0.7464090180001222,
+              0.8830297509994125,
+              0.6087025630113203,
+              0.5645503090054262,
+              0.7400692729861476,
+              0.6581966819940135
+            ],
+            "phases": {
+              "protocol": 1,
+              "outcome": "RETURNED",
+              "seconds": {
+                "root_setup": 0.001508,
+                "scheduling": 0.001836,
+                "source_selection": 0.022778,
+                "catalog_probes": 0.000014,
+                "input_fetch": 0.157511,
+                "input_apply": 0.195094,
+                "input_flush": 0.085106,
+                "input_indexes": 0.049957,
+                "input_inventory": 0.104483,
+                "auxiliary_work": 0.000992,
+                "publication": 0.036636,
+                "panel_work": 0.000011,
+                "checkpoint": 0.002402
+              },
+              "sql_calls": {
+                "root_setup": 1,
+                "scheduling": 1,
+                "source_selection": 63,
+                "input_fetch": 5,
+                "input_flush": 28,
+                "input_indexes": 30,
+                "input_inventory": 3,
+                "auxiliary_work": 2,
+                "publication": 22,
+                "checkpoint": 1
+              }
+            },
+            "median_phase_seconds": {
+              "auxiliary_work": 0.000992,
+              "publication": 0.03322,
+              "inventory_copy": 0,
+              "pending_checks": 0,
+              "root_setup": 0.001277,
+              "input_apply": 0.167252,
+              "panel_work": 0.000011,
+              "input_indexes": 0.051206,
+              "input_fetch": 0.157511,
+              "input_inventory": 0.117815,
+              "checkpoint": 0.002201,
+              "input_flush": 0.120194,
+              "transaction_finish": 0,
+              "source_selection": 0.022778,
+              "scheduling": 0.000602,
+              "catalog_probes": 0.000015
+            },
+            "delete_parameters": 7008,
+            "delete_calls": 1
+          },
+          "pages": {
+            "seconds": 0.7306105000025127,
+            "commands": 2003,
+            "samples_seconds": [
+              0.6331397860049037,
+              0.71647538599791,
+              0.7606124070007354,
+              0.7089621420018375,
+              0.7306105000025127,
+              0.8517889710055897,
+              0.6562708159908652,
+              0.795729706005659,
+              0.7543289220047882
+            ],
+            "phases": {
+              "protocol": 1,
+              "outcome": "RETURNED",
+              "seconds": {
+                "root_setup": 0.001575,
+                "scheduling": 0.00072,
+                "source_selection": 0.031687,
+                "catalog_probes": 0.000018,
+                "input_fetch": 0.171115,
+                "input_apply": 0.308632,
+                "input_flush": 0.092003,
+                "input_indexes": 0.039119,
+                "input_inventory": 0.08767,
+                "auxiliary_work": 0.000977,
+                "publication": 0.019554,
+                "panel_work": 0.000008,
+                "checkpoint": 0.00133
+              },
+              "sql_calls": {
+                "root_setup": 1,
+                "scheduling": 1,
+                "source_selection": 63,
+                "input_fetch": 5,
+                "input_flush": 28,
+                "input_indexes": 30,
+                "input_inventory": 3,
+                "auxiliary_work": 2,
+                "publication": 22,
+                "checkpoint": 1
+              }
+            },
+            "median_phase_seconds": {
+              "auxiliary_work": 0.000831,
+              "publication": 0.024723,
+              "inventory_copy": 0,
+              "pending_checks": 0,
+              "root_setup": 0.001112,
+              "input_apply": 0.18618,
+              "panel_work": 0.000011,
+              "input_indexes": 0.053626,
+              "input_fetch": 0.147398,
+              "input_inventory": 0.122326,
+              "checkpoint": 0.002299,
+              "input_flush": 0.108771,
+              "transaction_finish": 0,
+              "source_selection": 0.021745,
+              "scheduling": 0.000689,
+              "catalog_probes": 0.000019
+            },
+            "delete_parameters": 7008,
+            "delete_calls": 1
+          }
+        },
+        "scope": "isolated initial Root unit, not VM throughput"
+      },
+      {
+        "backend": "postgresql",
+        "rows": 1000,
+        "same_state": true,
+        "results": {
+          "reference": {
+            "seconds": 1.6174583610118134,
+            "commands": 2003,
+            "samples_seconds": [
+              1.6218097359960666,
+              1.7009353790053865,
+              1.6174583610118134,
+              1.528926061000675,
+              1.309724892009399,
+              1.6926084510050714,
+              1.6637866280070739,
+              1.2722637609986123,
+              1.3280957329989178
+            ],
+            "phases": {
+              "protocol": 1,
+              "outcome": "RETURNED",
+              "seconds": {
+                "root_setup": 0.006699,
+                "scheduling": 0.003008,
+                "source_selection": 0.074145,
+                "catalog_probes": 0.000021,
+                "input_fetch": 0.129955,
+                "input_apply": 0.241462,
+                "input_flush": 0.287029,
+                "input_indexes": 0.324159,
+                "input_inventory": 0.175957,
+                "auxiliary_work": 0.005692,
+                "publication": 0.078522,
+                "panel_work": 0.000026,
+                "checkpoint": 0.003741
+              },
+              "sql_calls": {
+                "root_setup": 4,
+                "scheduling": 1,
+                "source_selection": 25,
+                "input_fetch": 6,
+                "input_flush": 27,
+                "input_indexes": 34,
+                "input_inventory": 3,
+                "auxiliary_work": 2,
+                "publication": 26,
+                "checkpoint": 1
+              }
+            },
+            "median_phase_seconds": {
+              "auxiliary_work": 0.004123,
+              "publication": 0.078522,
+              "inventory_copy": 0,
+              "pending_checks": 0,
+              "root_setup": 0.007463,
+              "input_apply": 0.202561,
+              "panel_work": 0.00001,
+              "input_indexes": 0.344807,
+              "input_fetch": 0.17915,
+              "input_inventory": 0.2509,
+              "checkpoint": 0.003731,
+              "input_flush": 0.287029,
+              "transaction_finish": 0,
+              "source_selection": 0.067509,
+              "scheduling": 0.002155,
+              "catalog_probes": 0.000015
+            },
+            "delete_parameters": 7008,
+            "delete_calls": 1
+          },
+          "pages": {
+            "seconds": 1.298697329009883,
+            "commands": 2003,
+            "samples_seconds": [
+              1.298697329009883,
+              1.4054302089934936,
+              1.2420107109937817,
+              1.24108237499604,
+              1.5833026379987132,
+              1.1720454290043563,
+              1.1616214659879915,
+              1.384352521999972,
+              2.830056335005793
+            ],
+            "phases": {
+              "protocol": 1,
+              "outcome": "RETURNED",
+              "seconds": {
+                "root_setup": 0.006441,
+                "scheduling": 0.002119,
+                "source_selection": 0.080991,
+                "catalog_probes": 0.000019,
+                "input_fetch": 0.256079,
+                "input_apply": 0.369725,
+                "input_flush": 0.757043,
+                "input_indexes": 0.2511,
+                "input_inventory": 0.994682,
+                "auxiliary_work": 0.00573,
+                "publication": 0.104479,
+                "panel_work": 0.000009,
+                "checkpoint": 0.004114
+              },
+              "sql_calls": {
+                "root_setup": 4,
+                "scheduling": 1,
+                "source_selection": 25,
+                "input_fetch": 6,
+                "input_flush": 27,
+                "input_indexes": 40,
+                "input_inventory": 3,
+                "auxiliary_work": 2,
+                "publication": 26,
+                "checkpoint": 1
+              }
+            },
+            "median_phase_seconds": {
+              "auxiliary_work": 0.004297,
+              "publication": 0.08244,
+              "inventory_copy": 0,
+              "pending_checks": 0,
+              "root_setup": 0.010539,
+              "input_apply": 0.17275,
+              "panel_work": 0.000012,
+              "input_indexes": 0.173687,
+              "input_fetch": 0.18798,
+              "input_inventory": 0.259201,
+              "checkpoint": 0.003715,
+              "input_flush": 0.3299,
+              "transaction_finish": 0,
+              "source_selection": 0.091833,
+              "scheduling": 0.002713,
+              "catalog_probes": 0.000018
+            },
+            "delete_parameters": 21,
+            "delete_calls": 7
+          }
+        },
+        "scope": "isolated initial Root unit, not VM throughput"
+      }
+    ],
+    "static_checks": [
+      "Python compilation of changed production modules/tests",
+      "git diff --check"
+    ]
+  },
+  "earlier_selected_measurements": [
+    {
+      "artifact": "raijin-kei-sparse-facts-seeks-20261210.xml",
+      "sha256": "e29fd3afe5cfa2ebfe447a2619d698688ff33f761a9b6790ee616883b71f0cfd",
+      "measurements": [
+        {
+          "backend": "sqlite",
+          "rows": 1000,
+          "same_state": true,
+          "results": {
+            "reference": {
+              "seconds": 0.8404651019955054,
+              "commands": 2003,
+              "samples_seconds": [
+                0.6072506240016082,
+                0.8404651019955054,
+                0.9361346009973204
+              ],
+              "phases": {
+                "protocol": 1,
+                "outcome": "RETURNED",
+                "seconds": {
+                  "root_setup": 0.000892,
+                  "scheduling": 0.000424,
+                  "source_selection": 0.027834,
+                  "catalog_probes": 0.000025,
+                  "input_fetch": 0.168373,
+                  "input_apply": 0.181721,
+                  "input_flush": 0.130349,
+                  "input_indexes": 0.059187,
+                  "input_inventory": 0.34027,
+                  "auxiliary_work": 0.001235,
+                  "publication": 0.023509,
+                  "panel_work": 0.00001,
+                  "checkpoint": 0.002366
+                },
+                "sql_calls": {
+                  "root_setup": 1,
+                  "scheduling": 1,
+                  "source_selection": 63,
+                  "input_fetch": 5,
+                  "input_flush": 28,
+                  "input_indexes": 30,
+                  "input_inventory": 3,
+                  "auxiliary_work": 2,
+                  "publication": 22,
+                  "checkpoint": 1
+                }
+              },
+              "median_phase_seconds": {
+                "root_setup": 0.000892,
+                "input_indexes": 0.059187,
+                "input_flush": 0.130349,
+                "input_inventory": 0.209019,
+                "input_fetch": 0.168373,
+                "input_apply": 0.181721,
+                "inventory_copy": 0,
+                "panel_work": 0.00001,
+                "transaction_finish": 0,
+                "source_selection": 0.027834,
+                "checkpoint": 0.002366,
+                "publication": 0.023509,
+                "auxiliary_work": 0.001363,
+                "catalog_probes": 0.00002,
+                "pending_checks": 0,
+                "scheduling": 0.000539
+              },
+              "delete_parameters": 7008,
+              "delete_calls": 1
+            },
+            "pages": {
+              "seconds": 0.8175200990081066,
+              "commands": 2003,
+              "samples_seconds": [
+                0.5394113560032565,
+                0.9703795030072797,
+                0.8175200990081066
+              ],
+              "phases": {
+                "protocol": 1,
+                "outcome": "RETURNED",
+                "seconds": {
+                  "root_setup": 0.000834,
+                  "scheduling": 0.000468,
+                  "source_selection": 0.020889,
+                  "catalog_probes": 0.000022,
+                  "input_fetch": 0.094096,
+                  "input_apply": 0.239062,
+                  "input_flush": 0.156002,
+                  "input_indexes": 0.081008,
+                  "input_inventory": 0.18895,
+                  "auxiliary_work": 0.001364,
+                  "publication": 0.031955,
+                  "panel_work": 0.000013,
+                  "checkpoint": 0.002915
+                },
+                "sql_calls": {
+                  "root_setup": 1,
+                  "scheduling": 1,
+                  "source_selection": 63,
+                  "input_fetch": 5,
+                  "input_flush": 28,
+                  "input_indexes": 30,
+                  "input_inventory": 3,
+                  "auxiliary_work": 2,
+                  "publication": 22,
+                  "checkpoint": 1
+                }
+              },
+              "median_phase_seconds": {
+                "root_setup": 0.000834,
+                "input_indexes": 0.071885,
+                "input_flush": 0.156002,
+                "input_inventory": 0.127387,
+                "input_fetch": 0.107762,
+                "input_apply": 0.239062,
+                "inventory_copy": 0,
+                "panel_work": 0.00001,
+                "transaction_finish": 0,
+                "source_selection": 0.020889,
+                "checkpoint": 0.001465,
+                "publication": 0.026505,
+                "auxiliary_work": 0.001364,
+                "catalog_probes": 0.000022,
+                "pending_checks": 0,
+                "scheduling": 0.000468
+              },
+              "delete_parameters": 7008,
+              "delete_calls": 1
+            }
+          },
+          "scope": "isolated initial Root unit, not VM throughput"
+        },
+        {
+          "backend": "postgresql",
+          "rows": 1000,
+          "same_state": true,
+          "results": {
+            "reference": {
+              "seconds": 1.3928185650001979,
+              "commands": 2003,
+              "samples_seconds": [
+                1.9511337889998686,
+                1.2681242479884531,
+                1.3928185650001979
+              ],
+              "phases": {
+                "protocol": 1,
+                "outcome": "RETURNED",
+                "seconds": {
+                  "root_setup": 0.00975,
+                  "scheduling": 0.003481,
+                  "source_selection": 0.080639,
+                  "catalog_probes": 0.00002,
+                  "input_fetch": 0.142362,
+                  "input_apply": 0.143983,
+                  "input_flush": 0.244979,
+                  "input_indexes": 0.41779,
+                  "input_inventory": 0.214295,
+                  "auxiliary_work": 0.005392,
+                  "publication": 0.126802,
+                  "panel_work": 0.000015,
+                  "checkpoint": 0.007069
+                },
+                "sql_calls": {
+                  "root_setup": 4,
+                  "scheduling": 1,
+                  "source_selection": 25,
+                  "input_fetch": 6,
+                  "input_flush": 27,
+                  "input_indexes": 34,
+                  "input_inventory": 3,
+                  "auxiliary_work": 2,
+                  "publication": 26,
+                  "checkpoint": 1
+                }
+              },
+              "median_phase_seconds": {
+                "root_setup": 0.0116,
+                "input_indexes": 0.41779,
+                "input_flush": 0.266755,
+                "input_inventory": 0.214295,
+                "input_fetch": 0.159545,
+                "input_apply": 0.143983,
+                "inventory_copy": 0,
+                "panel_work": 0.000016,
+                "transaction_finish": 0,
+                "source_selection": 0.080639,
+                "checkpoint": 0.006701,
+                "publication": 0.126802,
+                "auxiliary_work": 0.005392,
+                "catalog_probes": 0.000026,
+                "pending_checks": 0,
+                "scheduling": 0.003481
+              },
+              "delete_parameters": 7008,
+              "delete_calls": 1
+            },
+            "pages": {
+              "seconds": 1.4205159340053797,
+              "commands": 2003,
+              "samples_seconds": [
+                1.5291203250089893,
+                1.4205159340053797,
+                1.3715142899891362
+              ],
+              "phases": {
+                "protocol": 1,
+                "outcome": "RETURNED",
+                "seconds": {
+                  "root_setup": 0.01192,
+                  "scheduling": 0.003376,
+                  "source_selection": 0.128519,
+                  "catalog_probes": 0.000037,
+                  "input_fetch": 0.167706,
+                  "input_apply": 0.158975,
+                  "input_flush": 0.388564,
+                  "input_indexes": 0.247827,
+                  "input_inventory": 0.1883,
+                  "auxiliary_work": 0.003215,
+                  "publication": 0.070581,
+                  "panel_work": 0.000014,
+                  "checkpoint": 0.006531
+                },
+                "sql_calls": {
+                  "root_setup": 4,
+                  "scheduling": 1,
+                  "source_selection": 25,
+                  "input_fetch": 6,
+                  "input_flush": 27,
+                  "input_indexes": 40,
+                  "input_inventory": 3,
+                  "auxiliary_work": 2,
+                  "publication": 26,
+                  "checkpoint": 1
+                }
+              },
+              "median_phase_seconds": {
+                "root_setup": 0.01192,
+                "input_indexes": 0.247827,
+                "input_flush": 0.388564,
+                "input_inventory": 0.210467,
+                "input_fetch": 0.179755,
+                "input_apply": 0.205455,
+                "inventory_copy": 0,
+                "panel_work": 0.000012,
+                "transaction_finish": 0,
+                "source_selection": 0.127932,
+                "checkpoint": 0.003097,
+                "publication": 0.070581,
+                "auxiliary_work": 0.003215,
+                "catalog_probes": 0.000037,
+                "pending_checks": 0,
+                "scheduling": 0.003376
+              },
+              "delete_parameters": 21,
+              "delete_calls": 7
+            }
+          },
+          "scope": "isolated initial Root unit, not VM throughput"
+        }
+      ]
+    }
+  ],
+  "rejected_experiments": [
+    {
+      "artifact": "raijin-kei-write-pages-balanced-20261210.xml",
+      "sha256": "4fa4ff76969fd96e48263b9162d4a251b9366531476f6b3438924b50ae754891",
+      "interpretation": "Upserts using JSON recordsets with constant-field transport: no consistent total Root gain in alternating three-sample comparison; not shipped.",
+      "counts": {
+        "failure": 0,
+        "error": 0,
+        "skipped": 4
+      },
+      "measurements": [
+        {
+          "backend": "sqlite",
+          "rows": 1000,
+          "same_state": true,
+          "results": {
+            "reference": {
+              "seconds": 0.9168357640010072,
+              "commands": 2003,
+              "samples_seconds": [
+                0.9168357640010072,
+                0.7506157610041555,
+                0.9576265159994364
+              ],
+              "phases": {
+                "protocol": 1,
+                "outcome": "RETURNED",
+                "seconds": {
+                  "root_setup": 0.000805,
+                  "scheduling": 0.000556,
+                  "source_selection": 0.018365,
+                  "catalog_probes": 0.000015,
+                  "input_fetch": 0.167011,
+                  "input_apply": 0.2671,
+                  "input_flush": 0.144512,
+                  "input_indexes": 0.108621,
+                  "input_inventory": 0.203673,
+                  "auxiliary_work": 0.001624,
+                  "publication": 0.041867,
+                  "panel_work": 0.000014,
+                  "checkpoint": 0.003514
+                },
+                "sql_calls": {
+                  "root_setup": 1,
+                  "scheduling": 1,
+                  "source_selection": 63,
+                  "input_fetch": 5,
+                  "input_flush": 28,
+                  "input_indexes": 30,
+                  "input_inventory": 3,
+                  "auxiliary_work": 2,
+                  "publication": 22,
+                  "checkpoint": 1
+                }
+              }
+            },
+            "pages": {
+              "seconds": 0.5714291390031576,
+              "commands": 2003,
+              "samples_seconds": [
+                0.5714291390031576,
+                0.5364933740056586,
+                0.8543602510035271
+              ],
+              "phases": {
+                "protocol": 1,
+                "outcome": "RETURNED",
+                "seconds": {
+                  "root_setup": 0.001083,
+                  "scheduling": 0.000707,
+                  "source_selection": 0.030197,
+                  "catalog_probes": 0.000038,
+                  "input_fetch": 0.215347,
+                  "input_apply": 0.278555,
+                  "input_flush": 0.164856,
+                  "input_indexes": 0.037386,
+                  "input_inventory": 0.108854,
+                  "auxiliary_work": 0.000504,
+                  "publication": 0.015518,
+                  "panel_work": 0.000007,
+                  "checkpoint": 0.00137
+                },
+                "sql_calls": {
+                  "root_setup": 1,
+                  "scheduling": 1,
+                  "source_selection": 63,
+                  "input_fetch": 5,
+                  "input_flush": 28,
+                  "input_indexes": 30,
+                  "input_inventory": 3,
+                  "auxiliary_work": 2,
+                  "publication": 22,
+                  "checkpoint": 1
+                }
+              }
+            }
+          },
+          "scope": "isolated initial Root unit, not VM throughput"
+        },
+        {
+          "backend": "postgresql",
+          "rows": 1000,
+          "same_state": true,
+          "results": {
+            "reference": {
+              "seconds": 1.6446482409955934,
+              "commands": 2003,
+              "samples_seconds": [
+                1.7880941390030785,
+                1.6446482409955934,
+                1.3253821520047495
+              ],
+              "phases": {
+                "protocol": 1,
+                "outcome": "RETURNED",
+                "seconds": {
+                  "root_setup": 0.006924,
+                  "scheduling": 0.001911,
+                  "source_selection": 0.072599,
+                  "catalog_probes": 0.000021,
+                  "input_fetch": 0.150549,
+                  "input_apply": 0.153876,
+                  "input_flush": 0.293561,
+                  "input_indexes": 0.228071,
+                  "input_inventory": 0.33863,
+                  "auxiliary_work": 0.004915,
+                  "publication": 0.07356,
+                  "panel_work": 0.00001,
+                  "checkpoint": 0.003101
+                },
+                "sql_calls": {
+                  "root_setup": 4,
+                  "scheduling": 1,
+                  "source_selection": 25,
+                  "input_fetch": 6,
+                  "input_flush": 27,
+                  "input_indexes": 34,
+                  "input_inventory": 3,
+                  "auxiliary_work": 2,
+                  "publication": 26,
+                  "checkpoint": 1
+                }
+              }
+            },
+            "pages": {
+              "seconds": 1.6609539720084285,
+              "commands": 11,
+              "samples_seconds": [
+                1.881756717004464,
+                1.5411282929999288,
+                1.6609539720084285
+              ],
+              "phases": {
+                "protocol": 1,
+                "outcome": "RETURNED",
+                "seconds": {
+                  "root_setup": 0.006547,
+                  "scheduling": 0.001546,
+                  "source_selection": 0.084935,
+                  "catalog_probes": 0.000029,
+                  "input_fetch": 0.250113,
+                  "input_apply": 0.162862,
+                  "input_flush": 0.336424,
+                  "input_indexes": 0.329602,
+                  "input_inventory": 0.359538,
+                  "auxiliary_work": 0.006566,
+                  "publication": 0.119919,
+                  "panel_work": 0.000011,
+                  "checkpoint": 0.005183
+                },
+                "sql_calls": {
+                  "root_setup": 4,
+                  "scheduling": 1,
+                  "source_selection": 25,
+                  "input_fetch": 6,
+                  "input_flush": 33,
+                  "input_indexes": 34,
+                  "input_inventory": 3,
+                  "auxiliary_work": 2,
+                  "publication": 26,
+                  "checkpoint": 1
+                }
+              }
+            }
+          },
+          "scope": "isolated initial Root unit, not VM throughput"
+        }
+      ]
+    },
+    {
+      "artifact": "raijin-kei-sparse-facts-20261210.xml",
+      "sha256": "f304776ad12a77d416e8e456e3995f5ff18ef7a4695fff96baf99ce9a816a328",
+      "interpretation": "Simple ANY deletion did not put every primary-key component into an index condition in the custom/generic plan proof; not shipped.",
+      "counts": {
+        "failure": 1,
+        "error": 0,
+        "skipped": 1
+      }
+    }
+  ],
+  "source_sha256": {
+    "app/console_read_facts.py": "440e8a7a96f9cc041127c96c5b6264ea75b12c4c44c8b0569297c405371dd33a",
+    "app/console_fact_write_pages.py": "7db72cead9c4c30f3c88547a741cb9f4966266b4701ccf485af815ad9bfe6deb",
+    "tests/test_fact_write_pages.py": "3b6479eddadd87758df5e32cb66321718997de2487ead0656bb031aa7940868e"
+  },
+  "limits": [
+    "Synthetic 1000-object Root units, nine alternating samples per variant on local PostgreSQL and SQLite. Extra test budget avoids making host noise a correctness invariant; production budgets are unchanged.",
+    "Local phase and total times vary. Earlier three-sample Root medians did not confirm total speedup and remain recorded. Final positive local medians are not VM throughput acceptance.",
+    "Benchmark units compared ledger, cells, facts, complete membership, applied live inventory and work/version outputs after rollback to the same state.",
+    "The 100k-bootstrap stress test was deselected in the broad regression; million-object VM scale is not claimed.",
+    "K3 and operational acceptance remain open. Update VM through the full normal platform flow, preserve checkpoints, and compare useful post-maintenance windows including PostgreSQL memory pressure.",
+    "VM was not updated by this task."
+  ]
+}

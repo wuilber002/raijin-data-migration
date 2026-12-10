@@ -2,6 +2,30 @@
 
 Criado em 09/12/2026, fuso America/Sao_Paulo.
 
+**Etapa após o bundle 205954Z em 10/12/2026:** `22a8a10` instalada, 57 sources
+publicadas, sete bloqueadas e netskope com 3.012.949 objetos (14,94%). Os
+índices auxiliares ocupam 29,6% do tempo medido. O operador autorizou melhorar
+e publicar na main após validação, sem atualizar a VM.
+
+O recorte escolhido substitui milhares de parâmetros das exclusões de facts
+esparsos por páginas limitadas de buscas pela chave completa. Preserva tenant,
+tipo, identidade, aliases, rollback integral, locks e checkpoints. SQLite e
+pacotes não elegíveis continuam no caminho anterior. Upserts JSON e uma
+variante com `ANY` não atenderam aos critérios de desempenho/plano e foram
+descartados. Não elevar recursos ou concorrência: o PostgreSQL já atingiu seu
+teto de memória, sem OOM. O ganho total do Root/VM continua sujeito a medição;
+K3 e o aceite operacional permanecem abertos.
+
+Validação desta etapa concluída: **184 casos distintos aprovados**, sem falhas
+nas rodadas concluídas; três skips SQLite de provas verificadas no PostgreSQL.
+Planos normal/genérico usam a chave completa e TID; locks não são ignorados.
+A comparação final de nove amostras por variante reduziu a mediana local do
+Root de 1,617 s para 1,299 s, sem mudar os dados. Ensaios anteriores sem ganho
+total e o outlier da candidata permanecem na
+[evidência da etapa](../../docs/evidence/raikou-kei-sparse-facts.json).
+O teste de 100 mil objetos foi desmarcado; o resultado não aceita escala da VM.
+A publicação está autorizada; instalação e janela operacional são do operador.
+
 **Próxima etapa após o bundle 192913Z em 10/12/2026:** `bf592d6` instalada,
 static publicada na mesma geração e netskope em enumeração (1.697.811 objetos,
 8,42%). São 57 sources prontas e sete bloqueadas. A espera entre turnos ocupou
@@ -453,6 +477,7 @@ trabalho em segundo plano para contornar uma tarefa interna pausada.
 
 | Data | Registro | Próxima ação |
 | --- | --- | --- |
+| 10/12/2026 | Bundle 205954Z identificou maior custo em índices auxiliares. Upserts experimentais sem ganho total foram descartados; remoção de facts esparsos recebeu páginas com buscas completas, proteção de tenant/tabela e rollback integral. 184 casos distintos aprovados. Publicação na main autorizada. | Instalar pelo fluxo normal, sem reset de checkpoints; comparar 15 minutos úteis de vazão, input_indexes e pressão do PostgreSQL. K3 permanece aberto. |
 | 10/12/2026 | Bundle 192913Z confirmou static publicada e netskope em enumeração. Medição de fases, falhas e chamadas SQL implementada; consultas diagnósticas finais adiadas nos turnos iniciais compartilhados, sem alterar trabalho ou barreiras. 243 casos distintos aprovados. Operador autorizou publicar na main após os testes, sem atualizar a VM. | Instalar pelo fluxo completo, preservar checkpoints e coletar nova janela de 15 minutos úteis. Usar as fases para escolher a próxima otimização de K3. |
 | 09/12/2026 | Nome aprovado; primeira extração implementada em `ff111ea`, com validação local e sem publicação/deploy. | Preservar a base e preparar comparação de desempenho. |
 | 09/12/2026 | Operador solicitou plano e tarefa interna para continuidade autônoma. Referência KEI-01 registrada; criação de novo executor recusada por tarefa anterior pausada e não concluída. | Retomar a tarefa existente na aplicação para habilitar continuação automática. |
