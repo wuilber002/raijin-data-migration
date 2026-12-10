@@ -12,6 +12,7 @@ from app import executive_summary_automation as automation
 from app import executive_automation as scheduled
 from app import executive_report_worker as reports
 from app import host_resources, maintenance
+from app import console_preparation_timing as preparation_timing
 
 
 @dataclass(frozen=True)
@@ -146,6 +147,7 @@ class Telemetry:
         self.counters, self.seconds = {}, {}
         self.adaptive_batch = {}
         self.publication_scopes = set()
+        self.phase_timings = {}
 
     def record(self, result, elapsed, *, consumer=False, batch_size=None,next_batch_size=None,sample=None,
             batch_decision=None):
@@ -153,6 +155,18 @@ class Telemetry:
         if lane not in {'CONSUMER','SOURCE_INPUT','SHARED','PUBLICATION'}:
             lane = result.get('state') if result.get('state') in {'PAUSED','BUSY','RESOURCE_PAUSED','ERROR'} else 'GENERAL'
         self.counters[lane] = self.counters.get(lane,0)+1
+        if not consumer and self.mode!='consumers':
+            phases=self.phase_timings.setdefault(lane,dict(measured_units=0,unmeasured_units=0,
+                failed_units=0,seconds={},sql_calls={}))
+            timing=result.get('preparation_timing')
+            if preparation_timing.valid(timing):
+                phases['measured_units']+=1
+                phases['failed_units']+=int(timing.get('outcome')=='FAILED')
+                for field in ('seconds','sql_calls'):
+                    for name,value in timing[field].items():
+                        phases[field][name]=phases[field].get(name,0)+value
+            else:
+                phases['unmeasured_units']+=1
         if 'publication_copied_objects' in result:
             self.publication_scopes.add('ALL_EXECUTIVE_PATHS_V1' if result.get('publication_metrics_scope')
                 == 'ALL_EXECUTIVE_PATHS_V1' else 'LEGACY_DEDICATED_ONLY')
@@ -201,6 +215,10 @@ class Telemetry:
                 if self.publication_scopes:
                     value['publication_metrics_scope']=(next(iter(self.publication_scopes))
                         if len(self.publication_scopes)==1 else 'MIXED')
+                if any(item['measured_units'] for item in self.phase_timings.values()):
+                    value['preparation_timing']=dict(protocol=1,lanes={name:{**item,
+                        'seconds':{k:round(v,6) for k,v in item['seconds'].items()}}
+                        for name,item in self.phase_timings.items()})
                 print('console preparation telemetry: '+json.dumps(value,sort_keys=True),flush=True)
             except (OSError,ValueError):
                 pass  # Optional diagnostics must never stop the only writer.
@@ -208,6 +226,7 @@ class Telemetry:
             self.counters, self.seconds = {}, {}
             self.adaptive_batch = {}
             self.publication_scopes = set()
+            self.phase_timings = {}
 
 
 def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blocking=False):
@@ -283,6 +302,8 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
                 adaptive.reduce()
                 cadence.empty_credit = 0
                 result = {'state':'ERROR','processed':0}
+                timing=getattr(error,'console_preparation_timing',None)
+                if preparation_timing.valid(timing):result['preparation_timing']=timing
                 # SQL/URL/credentials must not appear in controller logs.
                 label = 'console export consumer' if mode == 'consumers' else 'console consolidator'
                 print(f"{label} transaction failed: {console_read_models.safe_error_code(error)}", flush=True)

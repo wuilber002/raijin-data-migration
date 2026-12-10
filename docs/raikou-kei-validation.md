@@ -32,6 +32,57 @@ esta entrega; cache CSV continua configurável, com o padrão aprovado de 10 min
 
 ## Evidência local reproduzível
 
+### Medição das fases e consultas finais do turno compartilhado
+
+O bundle `192913Z-e067bf9edb96` confirmou `bf592d6` instalada, static publicada
+com a geração preservada e netskope em enumeração, com 1.697.811 objetos
+(8,42%). São 57 sources publicadas e sete bloqueadas por discovery. Nas 26
+janelas completas após a manutenção, cerca de 92% do tempo ficou dentro da
+consolidação/SQL e 4,6% no intervalo entre turnos. Não houve pausa por recursos,
+reinício ou OOM do Kei. Esses tempos não distinguem CPU de espera de consulta.
+
+Esta etapa mede fases exclusivas e chamadas SQL por turno, sem registrar SQL
+ou dados de objetos. Corrige também a ausência dos tempos agregados de entrada
+e publicação no retorno `SHARED`. Os totais antigos têm cobertura parcial;
+subtraí-los do tempo total não identifica sozinho o custo dos auxiliares.
+
+A otimização adia somente checagens globais do retorno diagnóstico quando a
+construção inicial executiva ainda é comprovadamente `BUILDING`. O trabalho
+auxiliar, a publicação, o checkpoint, a indicação de passagem vazia e os
+contadores de trabalho são preservados. A conclusão `SHADOW` e o caminho
+privado mantêm suas checagens completas. A comparação local usa o mesmo estado
+inicial com rollback entre variantes, conta consultas e confere igualdade de
+contribuições, células e inventário aplicado. Redução de chamadas não equivale
+a ganho de vazão comprovado na VM.
+
+No cenário de 40 entradas, o mesmo turno compartilhado passou de 224 para
+202 chamadas SQL em SQLite e de 207 para 185 em PostgreSQL: 22 checagens
+diagnósticas a menos em ambos, com o mesmo estado aplicado. Os testes também
+exigem o retorno completo de pendências ao concluir a baseline, nos turnos
+compartilhados e de entrada. Falhas preservam a exceção original e registram
+somente contagens e tempos da tentativa, sem anunciar objetos confirmados.
+
+Uma regressão antiga exigia que a publicação derivada coubesse no lote de
+entradas. A falha foi reproduzida também sobre o código de `bf592d6`: a cópia
+de dois membros com lote de entrada de um já era permitida pelo orçamento
+próprio de páginas. O teste agora exige esse orçamento explícito e zero
+entradas de domínio no turno de publicação; os turnos comuns continuam
+limitados pelo lote original. Os testes de prazo e rollback permanecem iguais.
+O ensaio de justiça com flush artificialmente lento usa agora o mesmo relógio
+simulado para Root e cópia derivada; comparar o relógio congelado de um com
+o relógio real do outro podia provocar uma expiração alheia ao cenário.
+
+Regressão consolidada: **243 casos distintos aprovados**, zero falhas, erros
+ou skips nas rodadas finais. Inclui SQLite, PostgreSQL real, manutenção,
+recuperação de lotes, equidade, compensação diferencial e publicação. A
+[evidência desta etapa](evidence/raikou-kei-shared-phases.json) registra hashes,
+comparações e tentativas anteriores que falharam, sem somar rodadas sobrepostas.
+
+Schema permanece 123; não há alteração de limites, checkpoints, leitores,
+PAR, cron ou intervenção na VM. A próxima leitura operacional deve usar as
+novas fases para selecionar o trecho dominante antes de uma reescrita SQL
+maior. Consultas lentas da API e o HTTP 404 da PAR continuam separados.
+
 ### Publicação inicial com alterações e liberação por source
 
 O bundle `172246Z-2b05dc361b36` confirmou `ce18aef` instalada, sem reinícios

@@ -98,6 +98,38 @@ O mapa limitado `adaptive_batch.decisions` distingue observação de I/O,
 redução, intervalo entre cortes, pressão alta e telemetria ausente. Não inclui
 motivos livres nem uma entrada por objeto.
 
+`preparation_timing` separa tempo e número de execuções SQL por fase e tipo
+de turno. As fases são exclusivas: seleção de source, cópia, consultas de
+catálogos, leitura/aplicação do lote, gravação de contribuições, índices,
+inventário, trabalho auxiliar, publicação, painéis, checkpoint e finalização
+da transação. Os tempos incluem espera de banco e tentativas em savepoints;
+não são consumo de CPU nem contagem de linhas confirmadas. `sql_calls` conta
+execuções DBAPI, não linhas, commits ou pacotes de rede. Não guarda texto SQL,
+parâmetros, IDs, nomes de source ou credenciais.
+
+Cada tipo de turno informa `measured_units`, `unmeasured_units` e
+`failed_units`. Tentativas com exceção recebem `outcome=FAILED`: seu tempo e
+consultas continuam mensurados, sem contar objetos abortados como progresso.
+Uma falha sem amostra não é convertida em duração zero. Um retorno normal
+(`RETURNED`) não é, por si só, prova de trabalho confirmado. Unidades que
+incluem trabalho de rebuild medem o Root inteiro, incluindo as tentativas privadas; o rótulo
+do turno não atribui cada consulta exclusivamente ao executivo. Admissão e
+confirmação da manutenção e espera entre turnos continuam fora dessas fases.
+Os antigos totais `input_seconds`/`publication_seconds` não devem ser somados
+ao novo detalhamento nem usados para deduzir o custo restante de turnos de
+versões anteriores, que não cobriam integralmente `SHARED`.
+Tentativas `ERROR` podem ter fases medidas sem retornar o agregado antigo
+`processing_seconds`; comparar somente amostras com a mesma cobertura.
+
+Durante a construção executiva inicial, turnos compartilhados já conhecidos
+como `BUILDING` adiam apenas as consultas globais que montariam os indicadores
+de pendência do retorno. Indicam `pending_checks_deferred=true`, sem anunciar
+essas famílias como prontas. Contadores de trabalho efetivamente realizado e
+o indicador de passagem sem progresso são preservados. A execução das famílias
+auxiliares, provas de completude e barreiras de publicação permanecem iguais;
+na transição para `SHADOW`, o retorno completo de pendências continua obrigatório.
+O caminho privado de rebuild não recebe esse atalho adicional.
+
 `publication_metrics_scope=ALL_EXECUTIVE_PATHS_V1` identifica as janelas que
 contabilizam cópias derivadas também nos turnos `SOURCE_INPUT` e `SHARED`, além
 do turno `PUBLICATION`. Nas versões anteriores, esses contadores cobriam apenas

@@ -111,7 +111,8 @@ def test_empty_preparation_turn_donates_capacity_to_shared_backlog(quantum_db,mo
     assert result['preparation_lane']=='SHARED'
 
 
-def test_baseline_closing_source_turn_keeps_complete_pending_contract(summary_service,monkeypatch):
+@pytest.mark.parametrize('phase',[1,2])
+def test_baseline_closing_source_turn_keeps_complete_pending_contract(summary_service,monkeypatch,phase):
     db,_client=summary_service
     automation.prepare(db)
     for _ in range(80):
@@ -128,10 +129,11 @@ def test_baseline_closing_source_turn_keeps_complete_pending_contract(summary_se
         c.execute(rm.control.update().where(rm.control.c.id==1).values(state='BUILDING',baseline_complete=False))
     with main.SessionLocal.begin() as session:
         session.get(main.Source,17).name='renamed source'
-    monkeypatch.setattr(ready,'preparation_turn',lambda *_a:1)
+    monkeypatch.setattr(ready,'preparation_turn',lambda *_a:phase)
     monkeypatch.setattr(ready,'_completed_turn',lambda *_a:17)
     result=rm.consume(db,batch_size=200)
-    assert result['state']=='SHADOW' and result['preparation_lane']=='SOURCE_INPUT'
+    assert result['state']=='SHADOW'
+    assert result['preparation_lane']==('SOURCE_INPUT' if phase==1 else 'SHARED')
     assert 'inventory_pending' in result and not result.get('pending_checks_deferred')
 
 

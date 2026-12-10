@@ -7,6 +7,7 @@ caps, one page in memory, and a source rotation after EVERY page.
 import time
 
 from sqlalchemy import text,update
+from app import console_preparation_timing as timing
 
 MAX_PAGES=16
 MAX_ROWS=16000
@@ -55,6 +56,7 @@ def advance(connection,current,page_size):
             # restores it if a page failed.
             if connection.dialect.name=='postgresql':connection.execute(text("SET LOCAL statement_timeout = '3000ms'"))
             return None
+        timing.phase('publication')
         sql_budget(paid[1]);check()
         version=int(current['version'])+1
         scopes={('source',identity) for identity in touched}
@@ -63,6 +65,7 @@ def advance(connection,current,page_size):
         check();rm._publish_projects(connection,current,scopes,version,force=True)
         check();rm.panels.publish(connection,current,scopes,version)
         check()
+        timing.phase('checkpoint')
         connection.execute(update(rm.control).where(rm.control.c.id==rm.generation_context.slot()).values(
             version=version,updated_at=rm.now(),consecutive_failures=0))
         check()

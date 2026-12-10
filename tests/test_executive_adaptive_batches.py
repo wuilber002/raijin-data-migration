@@ -74,6 +74,7 @@ def test_changing_quantum_preserves_equal_source_admission(rotation_db):
 @pytest.mark.parametrize('batch_size',[1,40])
 def test_slow_input_flush_cannot_starve_a_covered_small_source_publication(mixed,monkeypatch,batch_size):
     from app import console_read_models as rm, executive_summary_automation as automatic
+    from app import console_executive_publication as bulk
     db,_client=mixed
     original=ready.advance_inventory
     monkeypatch.setattr(ready,'advance_inventory',lambda *_a,**_kw:dict(processed=0,touched=set()))
@@ -88,13 +89,27 @@ def test_slow_input_flush_cannot_starve_a_covered_small_source_publication(mixed
     monkeypatch.setattr(ready,'advance_inventory',original)
     clock=[time.monotonic()]
     monkeypatch.setattr(rm,'time',SimpleNamespace(monotonic=lambda:clock[0]))
+    # This fairness proof simulates the expensive flush. Both Root and its
+    # derived-copy deadline must use that same clock, not a frozen Root clock
+    # compared with advancing host time. Real deadline/rollback tests are in
+    # test_executive_publication_budget.py and retain their original budgets.
+    monkeypatch.setattr(bulk,'_clock',lambda:clock[0])
     flush=rm._flush
     def slow_flush(*args):
         flush(*args);clock[0]+=1  # Every input flush exhausts the soft deadline.
     monkeypatch.setattr(rm,'_flush',slow_flush)
     for _ in range(8):
         result=rm.consume(db,batch_size=batch_size,budget_seconds=.5)
-        assert result['processed']+result.get('inventory_processed',0)<=batch_size
+        if result.get('preparation_lane')=='PUBLICATION':
+            # Derived copy has its existing explicit page/physical-row budget;
+            # it must not consume a larger packet of domain inputs instead.
+            assert result['processed']==0
+            assert 0<result['publication_pages']<=bulk.MAX_PAGES
+            assert 0<=result['publication_copied_objects']<=result['inventory_processed']
+            assert result['inventory_processed']<=result['publication_row_limit'] \
+                <=min(bulk.MAX_ROWS,bulk.MAX_PAGES*batch_size)
+        else:
+            assert result['processed']+result.get('inventory_processed',0)<=batch_size
         with db.connect() as c:
             head=c.execute(select(inv.heads).where(inv.heads.c.source_id==17)).mappings().one()
             if head['active_generation']:

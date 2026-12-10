@@ -2,6 +2,31 @@
 
 Criado em 09/12/2026, fuso America/Sao_Paulo.
 
+**Próxima etapa após o bundle 192913Z em 10/12/2026:** `bf592d6` instalada,
+static publicada na mesma geração e netskope em enumeração (1.697.811 objetos,
+8,42%). São 57 sources prontas e sete bloqueadas. A espera entre turnos ocupou
+4,6% das 26 janelas completas; consolidação/SQL, cerca de 92%. Não atribuir
+esse tempo exclusivamente à CPU nem aos auxiliares: os tempos agregados antigos
+não cobriam integralmente `SHARED`.
+
+O operador autorizou seguir o desenvolvimento. Esta etapa acrescenta medição
+exclusiva de fases e chamadas SQL, com cobertura explícita por turno, e testa
+o adiamento de consultas diagnósticas finais em turnos iniciais ainda
+`BUILDING`. Preserva trabalho auxiliar, counters, passagem vazia, checkpoint e
+validação completa ao chegar a `SHADOW`; não aplica o novo atalho ao rebuild
+privado. Comparar o mesmo estado com rollback entre variantes e conferir
+resultados, não apenas tempo. Schema, limites, leitores, PAR e cron continuam
+iguais. O operador autorizou publicar esta etapa na main após os testes, sem
+atualizar a VM. A instalação continua sendo um marco separado.
+
+Implementação e regressão concluídas: **243 casos distintos aprovados**, sem
+falhas nas rodadas finais em SQLite e PostgreSQL. No cenário de 40 entradas,
+o turno compartilhado eliminou 22 consultas de retorno, com o mesmo estado
+aplicado: 224→202 no SQLite e 207→185 no PostgreSQL. Isso não comprova ganho de
+vazão na VM. A [evidência da etapa](../../docs/evidence/raikou-kei-shared-phases.json)
+preserva também as tentativas que falharam e o ajuste do teste legado ao
+orçamento de cópia já existente. K3 e o aceite operacional continuam abertos.
+
 **Correções após o bundle 172246Z em 10/12/2026:** `ce18aef` instalada,
 56 sources publicadas, sete bloqueadas por discovery e duas em preparação,
 sem reinícios/OOM do Kei. Netskope chegou a 1.218.856 objetos enumerados;
@@ -428,6 +453,7 @@ trabalho em segundo plano para contornar uma tarefa interna pausada.
 
 | Data | Registro | Próxima ação |
 | --- | --- | --- |
+| 10/12/2026 | Bundle 192913Z confirmou static publicada e netskope em enumeração. Medição de fases, falhas e chamadas SQL implementada; consultas diagnósticas finais adiadas nos turnos iniciais compartilhados, sem alterar trabalho ou barreiras. 243 casos distintos aprovados. Operador autorizou publicar na main após os testes, sem atualizar a VM. | Instalar pelo fluxo completo, preservar checkpoints e coletar nova janela de 15 minutos úteis. Usar as fases para escolher a próxima otimização de K3. |
 | 09/12/2026 | Nome aprovado; primeira extração implementada em `ff111ea`, com validação local e sem publicação/deploy. | Preservar a base e preparar comparação de desempenho. |
 | 09/12/2026 | Operador solicitou plano e tarefa interna para continuidade autônoma. Referência KEI-01 registrada; criação de novo executor recusada por tarefa anterior pausada e não concluída. | Retomar a tarefa existente na aplicação para habilitar continuação automática. |
 | 10/12/2026 | Operador autorizou preparar a primeira versão para implantação e validação; nova tarefa interna criada com sucesso. | Concluir ensaio comparativo, regressão e roteiro operacional da candidata. |

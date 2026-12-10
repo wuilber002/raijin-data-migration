@@ -1,0 +1,265 @@
+{
+  "format": 1,
+  "date": "2026-12-10",
+  "scope": "KEI-01 exclusive Root phase timings and deferral of initial SHARED return-only pending diagnostics",
+  "base_revision": "bf592d6b84b3cc6458b3b4cbfffcab441f84fa7f",
+  "schema_revision": 123,
+  "operational_baseline": {
+    "bundle": "raijin-diagnostic-20261210T192913Z-e067bf9edb96.zip",
+    "sha256": "e067bf9edb96c8521205d8b05c316c5dc0bb250dbfe53af26fa0a7a8577197b1",
+    "revision": "bf592d6b84b3cc6458b3b4cbfffcab441f84fa7f",
+    "maintenance_released_at": "2026-12-10T19:02:06.853902+00:00",
+    "phases": {
+      "INVENTORY_PUBLISHED": 57,
+      "BLOCKED": 7,
+      "ENUMERATING": 1
+    },
+    "sources": [
+      {
+        "source_id": 29,
+        "phase": "ENUMERATING",
+        "processed_objects": 1697811,
+        "total_objects": 20162408,
+        "active_generation": null,
+        "last_progress_at": "2026-12-10T19:29:13.043334+00:00"
+      },
+      {
+        "source_id": 34,
+        "phase": "INVENTORY_PUBLISHED",
+        "processed_objects": 7654322,
+        "total_objects": 7654322,
+        "active_generation": "a0081f20a9a14c4a9f15e086e76e8017",
+        "last_progress_at": "2026-12-10T19:29:04.632889+00:00"
+      }
+    ],
+    "complete_windows": 26,
+    "window_seconds": 1579.569145,
+    "counters": {
+      "ERROR": 1,
+      "PUBLICATION": 74,
+      "SHARED": 612,
+      "SOURCE_INPUT": 653,
+      "inventory_processed": 693808,
+      "processed": 552540,
+      "publication_copied_objects": 644389,
+      "publication_pages": 902
+    },
+    "seconds": {
+      "input_seconds": 514.436274,
+      "maintenance_admission_seconds": 6.78404,
+      "maintenance_finish_seconds": 7.984155,
+      "participant_admission_seconds": 19.668164,
+      "participant_finish_seconds": 7.451279,
+      "poll_wait_seconds": 72.08159,
+      "processing_seconds": 1458.63022,
+      "publication_seconds": 119.547025,
+      "unit_seconds": 1507.436503
+    },
+    "decisions": {
+      "NORMAL": 1340
+    },
+    "interpretation": "Kei container section only, without duplicate journal entries; windows beginning before maintenance release excluded. Processing includes SQL waits, not only CPU. Legacy SHARED returns omitted input/publication times: do not attribute the remainder to auxiliaries. Cross-bundle source progress spans revisions and is not a controlled speedup benchmark."
+  },
+  "changes": {
+    "phase_timing": "Fixed 16-phase time and DBAPI execution maps. Exclusive wall-time buckets include waits and nested savepoint attempts. Bounded per-lane window coverage distinguishes measured, unmeasured and failed units. No SQL, parameters, object data or credentials.",
+    "failure_handling": "Original exception survives. Bounded FAILED timing reaches ERROR telemetry without counting attempted objects as confirmed progress. Missing samples are not fabricated as zero. Maintenance acknowledgements and failure backoff remain unchanged.",
+    "shared_checks": "Only return-only global pending probes are deferred on active initial BUILDING SHARED units. Existing SOURCE_INPUT deferral remains. Work, actual counters, scan_only, checkpoints, derived publication, readiness and activation fences remain. SHADOW-closing and private rebuild paths retain their full pending contract.",
+    "legacy_coverage": "SHARED normal returns now include input_seconds/publication_seconds; these legacy aggregate values overlap exclusive phase data and cannot be used to infer historical auxiliary cost.",
+    "test_contract": "Fairness regression now distinguishes the existing dedicated derived-copy page budget from the unchanged domain packet cap, and uses a consistent simulated clock for Root and derived copy. Production caps and independent deadline/rollback tests are unchanged."
+  },
+  "validation": {
+    "suites": [
+      {
+        "artifact": "raijin-kei-phases-final-20261210.xml",
+        "sha256": "39fdc0834db63fda399977946ad4e734d269fd859ecf7a459637b8b043c61e76",
+        "counts": {
+          "passed": 22,
+          "skipped": 0,
+          "failure": 0,
+          "error": 0
+        },
+        "seconds": 187.147
+      },
+      {
+        "artifact": "raijin-kei-phase-failed-worker-20261210.xml",
+        "sha256": "6931685b8744096c063c6f66110a68e739fbadfbea7608cb1b61f6cae80e470b",
+        "counts": {
+          "passed": 1,
+          "skipped": 0,
+          "failure": 0,
+          "error": 0
+        },
+        "seconds": 6.333
+      },
+      {
+        "artifact": "raijin-kei-phase-worker-final-20261210.xml",
+        "sha256": "21feb3f1ed72e9a03bc805061765abc5601ae12f4e5c3c2f57ccfb95eacffd5f",
+        "counts": {
+          "passed": 52,
+          "skipped": 0,
+          "failure": 0,
+          "error": 0
+        },
+        "seconds": 50.323
+      },
+      {
+        "artifact": "raijin-kei-shared-sqlite-20261210.xml",
+        "sha256": "74f5b8938f5fde83a3b38532ac7411a5e5bc41721f05cc4f1bba78659383077f",
+        "counts": {
+          "passed": 61,
+          "skipped": 0,
+          "failure": 0,
+          "error": 0
+        },
+        "seconds": 706.977
+      },
+      {
+        "artifact": "raijin-kei-shared-postgres-20261210.xml",
+        "sha256": "94cfdf0d337c82a81cb4ed8b9085aae47d391edc140e25d311718094fe9e7071",
+        "counts": {
+          "passed": 10,
+          "skipped": 0,
+          "failure": 0,
+          "error": 0
+        },
+        "seconds": 726.454
+      },
+      {
+        "artifact": "raijin-kei-shared-regression-sqlite-20261210.xml",
+        "sha256": "fdf42e83a146d8242486d9b9b588493c0601555d2943d5a4ad75c9b57b288313",
+        "counts": {
+          "passed": 108,
+          "skipped": 0,
+          "failure": 0,
+          "error": 0
+        },
+        "seconds": 764.745
+      },
+      {
+        "artifact": "raijin-kei-phase-adaptive-verified-20261210.xml",
+        "sha256": "53f8bcee3d67852e8ccd050d30e2a4b652916a89f68215976d9b0b60b2314872",
+        "counts": {
+          "passed": 9,
+          "skipped": 0,
+          "failure": 0,
+          "error": 0
+        },
+        "seconds": 188.562
+      },
+      {
+        "artifact": "raijin-kei-phase-safety-passed-20261210.xml",
+        "sha256": "e762de9a34c57307947842e00c5d7f96a297ec8059f2ae516ffaa2af27283e2d",
+        "counts": {
+          "passed": 53,
+          "skipped": 0,
+          "failure": 0,
+          "error": 0
+        },
+        "seconds": 217.343
+      }
+    ],
+    "distinct_cases": {
+      "passed": 243,
+      "skipped": 0,
+      "failure": 0,
+      "error": 0
+    },
+    "deduplication": "JUnit classname and parameterized case name; not the sum of overlapping suite totals",
+    "query_comparisons": [
+      {
+        "backend": "sqlite",
+        "batch_size": 40,
+        "previous_sql_calls": 224,
+        "deferred_sql_calls": 202,
+        "previous_pending_checks": 22,
+        "deferred_pending_checks": 0,
+        "ledger_cells_and_live_inventory_equal": true,
+        "processed_inventory_processed_and_version_equal": true,
+        "isolation": "Independent outer transactions rolled back to the same initial state"
+      },
+      {
+        "backend": "postgresql",
+        "batch_size": 40,
+        "previous_sql_calls": 207,
+        "deferred_sql_calls": 185,
+        "previous_pending_checks": 22,
+        "deferred_pending_checks": 0,
+        "ledger_cells_and_live_inventory_equal": true,
+        "processed_inventory_processed_and_version_equal": true,
+        "isolation": "Independent outer transactions rolled back to the same initial state"
+      }
+    ],
+    "static_checks": [
+      "Python compilation/AST parsing of changed modules and tests",
+      "git diff --check"
+    ],
+    "scope": "Local SQLite and real loopback PostgreSQL only. Final failures=0, errors=0. Earlier failures remain recorded separately, not included in the green totals."
+  },
+  "previous_attempts": [
+    {
+      "artifact": "raijin-kei-phase-profile-20261210.xml",
+      "sha256": "c360aaec9b58489f9661bd6734a2706138f2b84f86c28d94ea5d8f4bdc22bdd8",
+      "counts": {
+        "failure": 0,
+        "error": 1,
+        "skipped": 0
+      },
+      "interpretation": "PostgreSQL connection timed out during setup; later phase/quantum suites passed on the same local server."
+    },
+    {
+      "artifact": "raijin-kei-shared-safety-20261210.xml",
+      "sha256": "d10d2ad93a3939c5c6aff17758791e7ba64d253a8b1c4e78c357be7eb6b148dc",
+      "counts": {
+        "failure": 1,
+        "error": 0,
+        "skipped": 3
+      },
+      "interpretation": "A concurrent real-deadline publication attempt exceeded the unchanged hard deadline; subsequent safety runs passed that case without changing the deadline."
+    },
+    {
+      "artifact": "raijin-kei-phase-safety-final-20261210.xml",
+      "sha256": "0e455c4e628f50d5c3a0c3704b87c6bc91259c0493971786936e1e8f82d8de5d",
+      "counts": {
+        "failure": 1,
+        "error": 0,
+        "skipped": 0
+      },
+      "interpretation": "Legacy domain-packet assertion rejected derived publication with its existing separate page budget."
+    },
+    {
+      "artifact": "raijin-kei-phase-baseline-contract-20261210.xml",
+      "sha256": "67837042b1b0d1c252175d9a11770119c2b6db5fff73d5a966828a123f241b94",
+      "counts": {
+        "failure": 1,
+        "error": 0,
+        "skipped": 0
+      },
+      "interpretation": "The same legacy assertion was reproduced with all three changed production modules overlaid in memory from bf592d6; no working-tree files were changed."
+    },
+    {
+      "artifact": "raijin-kei-phase-safety-verified-20261210.xml",
+      "sha256": "d054c885515a1676e2e5707093001c5d9738640db9e137f393a4a3a5cf37b4f2",
+      "counts": {
+        "failure": 1,
+        "error": 0,
+        "skipped": 0
+      },
+      "interpretation": "Synthetic fairness test used a frozen Root clock with advancing derived-copy host clock. The test now shares its simulated clock; production limits and the separate hard-deadline/rollback tests remain unchanged."
+    }
+  ],
+  "source_sha256": {
+    "app/console_preparation_timing.py": "7340a4fc98e943b7f91a71890528d19eea8d5ac69c1afe57bd1a0bd4396ba0b9",
+    "app/console_read_models.py": "bd29125276aed108d9160fc22673307a53ff09a99056e04bb44baa913de38e63",
+    "app/console_read_worker.py": "b6b6286962a49d4860c56a9826562737c663c5eb872694202a7f6ecfe45933e4",
+    "app/console_executive_publication.py": "80b2fc89a9c8095aca267f7808031db52c843e60bf7d8fc2285e0d2388fa6b84",
+    "tests/test_preparation_timing.py": "4cdd896a5d93fe95b210f1948bfd676f50d1c718f2c005c3a006642fa8bbc3b4",
+    "tests/test_executive_preparation_quantum.py": "79afd8b2af1b8ab19706a2c6457ca5ed9587f3bb26f48a991c5bb2e9e0b91c28",
+    "tests/test_executive_adaptive_batches.py": "f3fcd099abd27b4bf12bdc1461ef4af4f7459a43bcd0e3b6c6712caf25185209"
+  },
+  "limits": [
+    "No deployment or image boot on the VM in this stage.",
+    "No change to schema, resource caps, work quanta, checkpoints, differential writer, CSV policy, readers, PAR or cron.",
+    "Local wall times ran on a loaded host and are not a controlled throughput benchmark. Reduced SQL calls do not establish VM speedup.",
+    "K3 performance and operational acceptance remain open. Install using the full normal update flow and compare useful windows after maintenance release."
+  ]
+}

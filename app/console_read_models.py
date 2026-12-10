@@ -97,6 +97,7 @@ from app import console_source_series_reference as source_series_reference
 from app import console_source_raw_replay as source_raw_replay
 from app import console_failure_groups as failure_groups
 from app import console_wave_report_frames as wave_report_frames
+from app import console_preparation_timing as preparation_timing
 
 
 LOCK_ID = 818001605
@@ -1508,11 +1509,18 @@ def consume(engine, *, batch_size=200, budget_seconds=2.0):
     admission_seconds = time.monotonic()-admission_started
     if token is None:
         return {"state": "PAUSED", "processed": 0, "maintenance_admission_seconds": admission_seconds}
+    trace = None
     try:
         processing_started = time.monotonic()
-        result = _consume(engine, batch_size=batch_size, budget_seconds=budget_seconds)
+        with preparation_timing.capture() as trace:
+            result = _consume(engine, batch_size=batch_size, budget_seconds=budget_seconds)
+            result['preparation_timing'] = trace.snapshot()
         result['processing_seconds'] = time.monotonic()-processing_started
     except Exception as error:
+        if trace is not None:
+            # Optional bounded numeric metadata, never exception/SQL text.
+            try:error.console_preparation_timing = trace.snapshot(outcome='FAILED')
+            except (AttributeError,TypeError):pass
         # This diagnostic write is covered by the same maintenance token.
         # Never persist SQL, bind parameters, credentials or provider details.
         try:
@@ -1552,7 +1560,16 @@ def projection_transaction(engine):
                 # and SAVEPOINT. Releasing our first savepoint must not commit
                 # a private publication before the enclosing unit can roll back.
                 connection.exec_driver_sql('BEGIN')
-            yield connection
+            with preparation_timing.observe(connection):
+                try:yield connection
+                finally:preparation_timing.phase('transaction_finish')
+
+
+def _defer_initial_pending_checks(preparation_input,local_bootstrap,scheduled,next_state):
+    # These are RETURN diagnostics, never admission/publication proofs. Shared
+    # initial turns are already known BUILDING; do not probe every family again
+    # after checkpointing. The baseline-closing/private paths retain all checks.
+    return next_state!='SHADOW' and (preparation_input or local_bootstrap and not scheduled)
 
 
 def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _started=None, _scheduled=False):
@@ -1576,6 +1593,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             connection.execute(text("SET LOCAL statement_timeout = '3000ms'"))
             connection.execute(text("SET LOCAL lock_timeout = '500ms'"))
         if not _scheduled and generation_context.slot() == 1:
+            preparation_timing.phase('scheduling')
             scheduled = generation_rebuild.consume_lanes(connection, current, batch_size, budget_seconds, started,
                 lambda size: _consume(engine, batch_size=size, budget_seconds=budget_seconds,
                     _connection=connection, _started=started, _scheduled=True))
@@ -1593,12 +1611,14 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 bootstrap.c.tenant_id == current["tenant_id"], bootstrap.c.enumerated.is_(False))))
             retain_metadata_baseline = kinds <= (set(auth_statistics.KINDS) | set(transfer_evidence.KINDS) | set(cost_inputs.KINDS)
                 | set(flight_capacity_inputs.INDEPENDENT)) and (bool(kinds) or current["state"] == "BUILDING")
+        preparation_timing.phase('source_selection')
         local_bootstrap = executive_readiness.enabled(connection, current)
         early_inventory = dict(processed=0,touched=set())
         local_turn = executive_readiness.preparation_turn(connection,current) if local_bootstrap else None
         if local_bootstrap and not _scheduled and local_turn%4==0:
             from app import console_executive_publication
-            publication=console_executive_publication.advance(connection,current,batch_size)
+            publication=preparation_timing.call('inventory_copy',
+                console_executive_publication.advance,connection,current,batch_size)
             if publication is not None:return publication
         # Alternate a complete source-local input quantum with an ordinary
         # shared turn. Do not make every small inventory page pay all pending
@@ -1617,7 +1637,9 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             # A reserved entity share AFTER flush is not a reserved time share:
             # expensive inputs could otherwise starve every already-read small
             # source. Alternate a publication opportunity BEFORE that work.
-            early_inventory = executive_readiness.advance_inventory(connection,current,max(1,batch_size//2))
+            early_inventory = preparation_timing.call('inventory_copy',
+                executive_readiness.advance_inventory,connection,current,max(1,batch_size//2))
+        preparation_timing.phase('catalog_probes')
         if shared_turn:
             _enumerate(connection, current, batch_size)
         # Reserve a share for a pending generation even under continuous
@@ -1704,6 +1726,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             local_bootstrap and (batch_size > 1 or local_turn == 1)) else 0
         if preparation_input:
             reserve, priority_limit = 0, batch_size
+        preparation_timing.phase('input_fetch')
         if priority is None:
             priority = executive_readiness.page(connection, current, priority_limit)
         source_raw_inputs=source_raw_replay.fetch(connection,current,
@@ -1720,6 +1743,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         batch = {"previous": previous, "deltas": {}, "ledger": {}, "history": {}, "panel_scopes": {}, "inventory_changes": {}}
         touched, processed = {('source',identity) for identity in early_inventory['touched']}, 0
         consumed = []
+        preparation_timing.phase('input_apply')
         for item in work:
             if processed and time.monotonic() - started >= budget_seconds:
                 break
@@ -1732,7 +1756,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
                 batch['inventory_changes'][item['entity_id']] = payload
             consumed.append((item["entity_type"], item["entity_id"]))
             processed += 1
-        _flush(connection, current, batch)
+        preparation_timing.call('input_flush',_flush,connection, current, batch)
+        preparation_timing.phase('input_indexes')
         archive_index.observe(connection, current, batch['ledger'], previous, now())
         report_vectors.guarded_sync(connection, current, batch['ledger'], previous, now())
         cost_units.guarded_sync(connection, current, batch['ledger'], previous, now())
@@ -1750,8 +1775,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         general_touched = set(batch["panel_scopes"].get(None, ()))
         general_touched.update(('source',identity) for identity in early_inventory['touched'])
         general_touched.update(head_touched)
-        inventory_touched = {("source", identity) for identity in inventory.sync_objects(
-            connection, current["tenant_id"], batch["inventory_changes"])}
+        inventory_touched = {("source", identity) for identity in preparation_timing.call(
+            'input_inventory',inventory.sync_objects,connection, current["tenant_id"], batch["inventory_changes"])}
         for _, identity in inventory_touched:
             executive_readiness._progress(connection, current, identity)
         touched.update(inventory_touched)
@@ -1761,6 +1786,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         source_raw_processed=source_raw_replay.acknowledge(connection,current,source_raw_inputs,consumed)
         executive_readiness.acknowledge(connection, current, priority, consumed)
         input_seconds = time.monotonic()-preparation_started
+        preparation_timing.phase('auxiliary_work')
         enumeration_query=select(bootstrap.c.entity_type).where(
             bootstrap.c.tenant_id==current["tenant_id"],bootstrap.c.enumerated.is_(False))
         baseline_query=select(changes.c.entity_id).where(changes.c.tenant_id==current["tenant_id"],changes.c.bootstrap.is_(True))
@@ -1797,7 +1823,8 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         cost_attempted = False
         remaining = available - processed - source_raw_inputs['overhead'] - priority['overhead']
         if local_bootstrap and not early_publication and remaining > 0 and time.monotonic()-started < budget_seconds:
-            advanced = executive_readiness.advance_inventory(connection, current, min(remaining, max(1, batch_size//2)))
+            advanced = preparation_timing.call('inventory_copy',executive_readiness.advance_inventory,
+                connection, current, min(remaining, max(1, batch_size//2)))
             if publication_metrics:
                 publication_metrics['publication_copied_objects']+=advanced.get('copied_objects',0)
                 publication_metrics['publication_pages']+=int(advanced['processed']>0)
@@ -2018,6 +2045,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             inventory_processed+=source_completion_processed
             remaining-=source_completion_processed
             if source_completion_processed:version=int(current['version'])+1
+        preparation_timing.phase('publication')
         for scope, identity in sorted(touched):
             _publish(connection, current, scope, identity, version)
         _publish_projects(connection, current, general_touched, version,
@@ -2033,6 +2061,7 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             remaining -= export_processed
             if export_processed:
                 version = int(current['version'])+1
+        preparation_timing.phase('panel_work')
         if shared_turn and remaining > 0 and next_state == "SHADOW" and time.monotonic() - started < budget_seconds:
             seeded = panels.seed(connection, current, int(current["version"]) + 1, remaining)
             inventory_processed += seeded
@@ -2046,21 +2075,40 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
             inventory_processed += panel_processed
             if panel_processed:
                 version = int(current["version"]) + 1
+        preparation_timing.phase('checkpoint')
         connection.execute(update(control).where(control.c.id == generation_context.slot()).values(
             state=next_state, baseline_complete=retain_metadata_baseline or not (enumerating or baseline_pending),
             version=version, updated_at=now(), consecutive_failures=0))
-        if preparation_input and next_state != 'SHADOW':
+        scan_only=not processed and inventory_processed==source_raw_inputs['overhead'] \
+            and not source_raw_inputs['held'] and source_raw_inputs['state'] not in {'PREPARING','CLOSING'}
+        if _defer_initial_pending_checks(preparation_input,local_bootstrap,_scheduled,next_state):
             # Unvisited families are unknown, not falsely reported as idle.
             # The baseline-closing turn still returns the complete pending
             # contract: legacy tick clients must not mistake omission for EOF.
             return dict(state=next_state, processed=processed, inventory_processed=inventory_processed,
-                published=len(touched), version=version, preparation_lane='SOURCE_INPUT',
-                pending_checks_deferred=True, input_seconds=input_seconds,
+                published=len(touched), version=version,
+                preparation_lane='SOURCE_INPUT' if preparation_input else 'SHARED',
+                pending_checks_deferred=True, scan_only=scan_only, input_seconds=input_seconds,
+                cost_quantity_processed=cost_processed,cost_publication_processed=cost_publication_processed,
+                cost_parent_processed=cost_parent_processed,report_vector_processed=report_vector_processed,
+                batch_recovery_processed=batch_processed,batch_diagnostic_processed=batch_diagnostic_processed,
+                archive_processed=archive_processed,export_processed=export_processed,
+                export_cow_processed=(connection.info.get('console_export_copy_work',(None,0))[1]
+                    if generation_context.slot()==1 and connection.info.get('console_export_copy_work',(None,0))[0]
+                        is connection.get_transaction() else 0),
+                failure_group_processed=failure_processed,completion_geometry_processed=geometry_processed,
+                completion_membership_processed=completion_membership_processed,
+                completion_queue_processed=completion_queue_processed,completion_event_processed=completion_event_processed,
+                source_completion_processed=source_completion_processed-source_series_processed,
+                source_series_processed=source_series_processed,source_raw_processed=source_raw_processed,
+                source_raw_held=source_raw_inputs['held'],source_raw_state=source_raw_inputs['state'],
                 publication_seconds=max(0.,time.monotonic()-preparation_started-input_seconds),**publication_metrics)
+        preparation_timing.phase('pending_checks')
         return {"state": next_state, "processed": processed, "inventory_processed": inventory_processed,
+                'input_seconds':input_seconds,
+                'publication_seconds':max(0.,time.monotonic()-preparation_started-input_seconds),
                 'preparation_lane':'SOURCE_INPUT' if preparation_input else 'SHARED' if local_bootstrap else None,
-                'scan_only':not processed and inventory_processed==source_raw_inputs['overhead']
-                    and not source_raw_inputs['held'] and source_raw_inputs['state'] not in {'PREPARING','CLOSING'},
+                'scan_only':scan_only,
                 "inventory_pending": inventory.pending(connection, current["tenant_id"]),
                 "facts_pending": not facts.ready(connection, current["tenant_id"]),
                 "panels_pending": panels.pending(connection, current["tenant_id"]) or event_recovery.pending(connection, current["tenant_id"]),
