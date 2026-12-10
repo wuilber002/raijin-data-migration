@@ -133,7 +133,7 @@ def test_adaptive_turn_grows_with_committed_work_and_stays_inside_hard_cap():
 
 
 @pytest.mark.parametrize('sample',[
-    resource_sample(load_ratio=.7),resource_sample(io_wait_ratio=.2),
+    resource_sample(load_ratio=.7),resource_sample(io_wait_ratio=.4),
     resource_sample(own_used_bytes=900*1024**2),
 ])
 def test_pressure_and_low_memory_reduce_instead_of_growing(sample):

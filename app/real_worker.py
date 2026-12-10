@@ -43,6 +43,7 @@ from app import aws_auth_blocker
 from app import wave_configurations
 from app import import_pipeline_pool
 from app import host_resources
+from app import database_activity
 from sqlalchemy import and_, case, delete, func, or_, select, text, update
 from sqlalchemy.exc import DBAPIError
 
@@ -5220,6 +5221,7 @@ def worker_loop_sleep_seconds(role: str = WORKER_ROLE) -> float:
 @maintenance.guarded_worker
 def run_once(role: str = WORKER_ROLE) -> None:
     with SessionLocal() as session:
+        database_activity.mark(session,role,'reconcile')
         settings = runtime_settings(session)
         allowed_task_kinds = task_kinds_for_role(role)
         if settings.deep_audit_queue_paused and allowed_task_kinds is not None:
@@ -5258,8 +5260,10 @@ def run_once(role: str = WORKER_ROLE) -> None:
                 # The console only observes stored state, including manual runs.
                 refresh_pipeline_lifecycles(session,source)
             refresh_due_global_aws_pricing(session)
+            database_activity.mark(session,role,'replan')
             replan_dynamic_pipeline(session, settings)
             session.commit()
+            database_activity.mark(session,role,'materialize')
             for run in list(session.scalars(select(DynamicPipelineRun).join(Source).outerjoin(
                 MigrationProject, Source.migration_project_id == MigrationProject.id
             ).where(
@@ -5302,13 +5306,16 @@ def run_once(role: str = WORKER_ROLE) -> None:
                         session.commit()
                         break
                     session.commit()
+            database_activity.mark(session,role,'restore-release')
             release_dynamic_restore_horizon(session, settings)
             # A completed restore may have been held behind an earlier
             # transfer at the exact moment its polling task finished.
             # Revisit durable RESTORED waves on every governance cycle so
             # the next one advances as soon as the lane is free.
+            database_activity.mark(session,role,'transfer-release')
             reconcile_restored_transfer_lane(session, settings)
             session.commit()
+        database_activity.mark(session,role,'discovery')
         # Discovery has its own consumer in the split topology. If it was
         # interrupted while a page was running, its durable checkpoint is
         # already committed. Make the source eligible again instead of leaving
@@ -5414,6 +5421,7 @@ def run_once(role: str = WORKER_ROLE) -> None:
                 discovery_job.state, discovery_job.error, discovery_job.lease_expires_at, discovery_job.completed_at = TaskState.FAILED, source.discovery_error, None, finished_at
                 event(session, "DISCOVERY_FAILED", source.discovery_error, source_id=source.id); session.commit()
             return
+        database_activity.mark(session,role,'task')
         task = claim_task(session, settings.task_lease_seconds, allowed_task_kinds)
         if not task:
             return

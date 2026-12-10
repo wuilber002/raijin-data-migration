@@ -52,11 +52,13 @@ def test_noop_materialization_releases_source_before_restore_release(controller,
     session,engine=controller
     identity,run_id=seed(session,kind)
     called=[]
-    def materialize(*_args,**_kwargs):
+    def materialize(current,*_args,**_kwargs):
+        assert current.scalar(text("SELECT current_setting('application_name')"))=='raikou-shin:materialize'
         assert not readable(engine,identity),'Admission must still hold the real source fence'
         called.append('materialize')
         return []
-    def release(*_args,**_kwargs):
+    def release(current,*_args,**_kwargs):
+        assert current.scalar(text("SELECT current_setting('application_name')"))=='raikou-shin:restore-release'
         assert readable(engine,identity),'No-op materialization leaked its source lock into the next stage'
         called.append('release')
     monkeypatch.setattr(worker,'materialize_dynamic_pipeline_horizon',materialize)

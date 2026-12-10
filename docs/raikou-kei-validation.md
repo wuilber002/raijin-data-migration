@@ -32,6 +32,43 @@ esta entrega; cache CSV continua configurável, com o padrão aprovado de 10 min
 
 ## Evidência local reproduzível
 
+### Estabilidade de I/O e identificação de bloqueadores
+
+O bundle `150455Z-b7ef92db31df` confirmou `28892cb` instalada e a recuperação
+dos lotes, mas também oscilações repetidas para um registro e contenção na
+netskope. Nove janelas completas copiaram 97.280 registros derivados em
+543,55 s: 179/s e 21,79 registros/página, contra 56/s e 5,38 na janela anterior.
+Essa comparação operacional não controlada não mede transferências S3/OCI.
+
+A rodada seguinte estabiliza somente a redução por I/O moderado: exige três
+segundos sustentados e espaça cortes por cinco segundos. Memória, carga alta,
+pressão forte de I/O, quotas, prazos e manutenção mantêm proteção imediata.
+As decisões passam a aparecer na telemetria. Também acrescenta componente e
+etapa fixos ao grafo PostgreSQL, com testes reais de espera, rollback, commit,
+reutilização de conexões e rejeição de rótulos livres. Schema continua 123.
+
+Validação local consolidada: **358 casos distintos aprovados**, zero falhas e
+11 skips de provas exclusivas de PostgreSQL no SQLite, executadas no PostgreSQL.
+Inclui a interrupção da janela durante pausa/rollback/manutenção, preservação
+de totais, processo, runtime, diagnóstico em manutenção, atualização e rodízio.
+A [evidência permanente](evidence/raikou-kei-io-stability.json) registra hashes,
+recortes e resultados medidos; execuções sobrepostas não são somadas. O ambiente
+local sofreu carga concorrente de CPU/I/O; os tempos não demonstram ganho na VM.
+
+Esta rodada não altera fronteiras de commit/rollback ou travas de domínio:
+a origem da contenção na VM ainda exige correlação. Depois de instalar pelo fluxo completo,
+coletar dois bundles separados por 15 minutos úteis, fora da manutenção.
+Comparar `IO_OBSERVING`/`IO_BACKOFF`, lotes, registros/página, progresso de cada
+source, esperas identificadas e saúde das transferências. Uma queda de lote sob
+pressão sustentada é comportamento esperado, não motivo para aumentar limites.
+
+Para repetir os novos testes locais, usar as variáveis do PostgreSQL isolado
+descritas abaixo e executar `tests/test_statistics_io_stability.py`,
+`tests/test_database_activity.py` e
+`tests/test_controller_source_lock_boundaries.py`. Os ensaios de publicação
+preservam tempo real e totais independentes; quantidade fixa de transações não
+é critério de aprovação, pois o prazo real pode limitar páginas sob carga.
+
 Os resultados RC1 abaixo pertencem à candidata publicada em `b3fd97b`, antes
 da correção de recuperação dos lotes. Não são medições do código corrigido.
 A rodada seguinte está em [recuperação dos lotes](evidence/raikou-kei-batch-recovery.json).

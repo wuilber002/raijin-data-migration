@@ -2,6 +2,28 @@
 
 Criado em 09/12/2026, fuso America/Sao_Paulo.
 
+**Continuação após o bundle 150455Z em 10/12/2026:** `28892cb` instalada,
+56 sources publicadas, sete bloqueadas por discovery e duas em preparação.
+A cópia de registros derivados passou de 56/s para 179/s nas janelas observadas,
+sem comparação controlada; netskope ainda sofre contenção e lotes oscilam.
+O operador autorizou os próximos passos: estabilizar I/O moderado e identificar
+componente/etapa das esperas antes de mudar transações ou travas adicionais.
+A redução moderada exige três segundos sustentados e intervalo de cinco
+segundos entre cortes; memória, carga e admissão por pressão alta permanecem.
+O diagnóstico aceita somente rótulos fixos e transacionais, sem SQL, valores
+de parâmetros ou nomes livres de aplicação. A próxima validação requer dois
+bundles separados por 15 minutos úteis após update completo. Não há nova
+migração, reset de checkpoint, alteração de PAR/cron ou intervenção na VM.
+
+Validação local desta continuação: **358 casos distintos aprovados**, zero
+falhas e 11 skips PostgreSQL-exclusivos no SQLite, executados no PostgreSQL.
+Hashes, recortes, medições e limites estão na
+[evidência de estabilidade](../../docs/evidence/raikou-kei-io-stability.json).
+Os testes reais preservam prazo e totais; uma expectativa fixa de transações
+foi substituída por registro de medição, pois o banco local estava sob carga.
+Não há aceite de ganho na VM. A origem da retenção adicional deve ser
+identificada na nova janela antes de alterar qualquer outra transação.
+
 **Rodada pós-instalação em 10/12/2026:** o bundle `140611Z-6f896b30d050`
 confirmou a main `b3fd97b` instalada, mas revelou publicação com páginas de um
 registro. O operador autorizou corrigir e publicar novamente, sem intervenção
@@ -274,10 +296,10 @@ Os timeouts de API e o HTTP 404 histórico da PAR não integram este ajuste.
 | K2 Medição reproduzível | Recorte local entregue | Séries AB/BA com esperas reais e totais iguais, repetição PG por processo e comparação de captura. Evidência permanente inclui resultados desfavoráveis. Escala representativa e ganho global permanecem abertos. |
 | K3 Contenção e carga inicial | Parcial | Captura por chaves admitidas em lote; recuperação do lote de publicação abaixo da base; transações de materialização vazias encerradas antes da próxima source/etapa. Cerca de source, SKIP LOCKED e quotas preservados. Contenção global e escala ainda abertas. |
 | K4 Diferencial e rodízio | Validado no recorte local | Justiça, deltas sem republicar projeto inativo, reassociação sem rescan, checkpoints, rollback e mudanças durante bootstrap cobertos. Carga concorrente representativa da VM ainda não validada. |
-| K5 Recuperação e diagnóstico | Parcial | Novas janelas mostram lote mínimo/máximo/último, próximo limite, crescimento e extremos de carga/I/O/folga de memória. Não expiram operações desconhecidas nem revelam SQL/PAR. Recuperação operacional ampla ainda não aceita. |
+| K5 Recuperação e diagnóstico | Parcial | Janelas mostram lote, decisões, crescimento e extremos de recursos. O grafo identifica componente/etapa por lista fixa, sem nomes livres/SQL/PAR. Feedback não atravessa pausa/rollback/manutenção. Recuperação operacional ampla ainda não aceita. |
 | K6 Regressão e documentação | Candidata funcional validada localmente | 482 casos distintos aprovados, cinco skips esperados; roteiro e duas séries permanentes. Não houve build/boot de imagem nem aceite de desempenho. |
 | K7 Publicação na main | Entrega para teste controlado | Publicação desta candidata autorizada pelo operador em 10/12 e incluída nesta entrega; sem promover outros leitores, instalar a VM ou declarar ganho global PG. |
-| K8 Instalação e medição na VM | Primeira janela analisada | `b3fd97b` instalada pelo operador; bundle 140611 mostrou estabilidade do processo, mas lotes reduzidos e contenção. A correção exige novo update e nova janela útil. |
+| K8 Instalação e medição na VM | Duas revisões analisadas | Bundles 140611 e 150455 confirmam `b3fd97b` e `28892cb` instaladas pelo operador. Recuperação e vazão melhoraram, mas oscilação de I/O e contenção persistem. Estabilização/diagnóstico exigem nova janela útil. |
 | K9 Aceite do recorte | Pendente | Correção, desempenho e regressões comprovados; registrar pendências fora do recorte sem declarar os planos globais concluídos. |
 
 ### K2 Medição reproduzível

@@ -48,23 +48,50 @@ class AdaptiveBatch:
     Slow SQL/rollback backs off toward the base; resource pressure can go lower.
     The memory allowance includes Root's multiple transient packet copies.
     """
-    def __init__(self, budget):
+    def __init__(self, budget, *, clock=time.monotonic):
         self.budget, self.size, self.fast = budget, budget.batch_size, 0
+        self.clock = clock
+        self.io_since = self.io_reduced_at = None
+        self.decision = 'NORMAL'
 
-    def reduce(self, *, resource=False):
+    def reduce(self, *, resource=False, sustained_io=False):
         # Fixed metadata/commit latency must not collapse a healthy inventory
         # to one object/turn. Only measured resource pressure lowers the floor.
         floor = 1 if resource else min(self.size,self.budget.batch_size)
         self.size, self.fast = max(floor, self.size // 2), 0
+        if not sustained_io:
+            self.io_since = None
 
     def choose(self, sample):
+        self.decision = 'NORMAL'
         if sample is None:
             self.size, self.fast = min(self.size, self.budget.batch_size), 0
+            self.io_since = None
+            self.decision = 'TELEMETRY_UNAVAILABLE'
             return self.size
         cap = max(1, min(self.budget.max_batch_size, sample.memory_headroom_bytes // (256 * 1024)))
-        if (sample.load_ratio >= .65 or sample.io_wait_ratio is not None and sample.io_wait_ratio >= .15
-                or sample.memory_headroom_bytes < 256 * host_resources.MIB):
+        # Hard pressure remains immediate. Moderate I/O is sampled at every
+        # unit, often ~50 ms apart: do not exponentially punish a short spike.
+        hard = (sample.load_ratio >= .65 or sample.memory_headroom_bytes < 256 * host_resources.MIB
+            or sample.io_wait_ratio is not None and sample.io_wait_ratio >= .35)
+        if hard:
+            self.io_since = None
             self.reduce(resource=True)
+            self.decision = 'HARD_RESOURCE_BACKOFF'
+        elif sample.io_wait_ratio is not None and sample.io_wait_ratio >= .15:
+            instant = self.clock()
+            if self.io_since is None:
+                self.io_since = instant
+            self.fast = 0  # Moderate pressure never earns growth credit.
+            self.decision = 'IO_OBSERVING'
+            if instant-self.io_since >= 3:
+                self.decision = 'IO_COOLDOWN'
+                if self.io_reduced_at is None or instant-self.io_reduced_at >= 5:
+                    self.reduce(resource=True,sustained_io=True)
+                    self.io_reduced_at = instant
+                    self.decision = 'IO_BACKOFF'
+        else:
+            self.io_since = None
         self.size = min(self.size, cap)
         return self.size
 
@@ -119,7 +146,8 @@ class Telemetry:
         self.counters, self.seconds = {}, {}
         self.adaptive_batch = {}
 
-    def record(self, result, elapsed, *, consumer=False, batch_size=None,next_batch_size=None,sample=None):
+    def record(self, result, elapsed, *, consumer=False, batch_size=None,next_batch_size=None,sample=None,
+            batch_decision=None):
         lane = 'CONSUMER' if consumer else result.get('preparation_lane')
         if lane not in {'CONSUMER','SOURCE_INPUT','SHARED','PUBLICATION'}:
             lane = result.get('state') if result.get('state') in {'PAUSED','BUSY','RESOURCE_PAUSED','ERROR'} else 'GENERAL'
@@ -136,6 +164,10 @@ class Telemetry:
             if type(value) is int and value>=0:
                 self.counters[key]=self.counters.get(key,0)+value
         batch = self.adaptive_batch
+        if batch_decision in {'NORMAL','TELEMETRY_UNAVAILABLE','HARD_RESOURCE_BACKOFF',
+                'IO_OBSERVING','IO_COOLDOWN','IO_BACKOFF'}:
+            decisions=batch.setdefault('decisions',{})
+            decisions[batch_decision]=decisions.get(batch_decision,0)+1
         if type(batch_size) is int and 1<=batch_size<=1000:
             batch['requested_min']=min(batch.get('requested_min',batch_size),batch_size)
             batch['requested_max']=max(batch.get('requested_max',batch_size),batch_size)
@@ -201,6 +233,7 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
             result = {'processed':0}
             participant_admission = participant_finish = 0.
             chosen_size = None
+            batch_decision = None
             try:
                 if mode == 'producer':
                     admission_started = time.monotonic()
@@ -228,6 +261,7 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
                         sample = admission.sample
                         size = adaptive.choose(sample)
                         chosen_size = size
+                        batch_decision = adaptive.decision
                         started = time.monotonic()
                         result = console_read_models.consume_if_enabled(
                             engine, batch_size=size, budget_seconds=budget.budget_seconds)
@@ -254,12 +288,16 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
                     participant_finish = time.monotonic()-finishing_started
                 if boundary:
                     boundary('READY' if healthy else 'RETRYING')
+            if chosen_size is None:
+                # Maintenance/consumer-only gaps are not observations of
+                # sustained I/O and cannot retain a growth credit either.
+                adaptive.io_since, adaptive.fast = None, 0
             if mode == 'producer':
                 result.update(participant_admission_seconds=participant_admission,
                     participant_finish_seconds=participant_finish)
             telemetry.record(result,time.monotonic()-unit_started,consumer=consumed,
                 batch_size=chosen_size,next_batch_size=adaptive.size if mode!='consumers' else None,
-                sample=admission.sample if mode!='consumers' else None)
+                sample=admission.sample if mode!='consumers' else None,batch_decision=batch_decision)
             waiting=time.monotonic()
             stop.wait(delay)
             telemetry.waited(time.monotonic()-waiting)

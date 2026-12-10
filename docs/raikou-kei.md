@@ -47,7 +47,18 @@ Preserva os parâmetros `RAIJIN_CONSOLE_READ_BATCH_SIZE` (200),
 `RAIJIN_CONSOLE_READ_MAX_BATCH_SIZE` (1000),
 `RAIJIN_CONSOLE_READ_BUDGET_SECONDS` (2) e
 `RAIJIN_CONSOLE_READ_IDLE_SECONDS` (5), agora encaminhados ao Kei.
-O aumento adaptativo existente mantém os mesmos limites e critérios de pressão.
+O aumento adaptativo mantém os mesmos tetos e as barreiras de admissão.
+
+A redução por I/O moderado (15% a menos de 35%) exige três segundos de amostras
+consecutivas acima do limiar e ocorre no máximo uma vez a cada cinco segundos.
+Uma amostra abaixo de 15%, ausente ou uma condição de pressão alta interrompe
+essa sequência. Durante I/O moderado não há crédito para crescimento. Os
+intervalos usam relógio monotônico, não número de turnos ou horário civil.
+Memória baixa, carga alta e I/O a partir de 35% continuam provocando redução
+imediata; a admissão de recursos preserva seus limiares de pausa e retomada.
+Um pico curto isolado não equivale a pressão sustentada.
+Pausas de manutenção/recursos, falhas e passagens sem produção interrompem a
+duração observada e descartam o crédito anterior de crescimento.
 
 Uma unidade produtiva aguarda 50 ms para o próximo turno. Pode doar até duas
 passagens rápidas para fases intermediárias sem progresso, evitando cobrar
@@ -83,6 +94,24 @@ As janelas incluem `adaptive_batch`: menor, maior e último lote solicitado,
 próximo limite, turnos com crescimento, maior carga/I/O wait observados e menor
 folga de memória. São extremos da janela, não uma amostra atômica nem um
 histórico por objeto. Os campos não incluem SQL, credenciais ou PAR.
+O mapa limitado `adaptive_batch.decisions` distingue observação de I/O,
+redução, intervalo entre cortes, pressão alta e telemetria ausente. Não inclui
+motivos livres nem uma entrada por objeto.
+
+O grafo PostgreSQL de bloqueadores inclui `component` e `stage`, obtidos por
+lista exata de rótulos internos. Não serializa nomes livres de aplicação:
+conexões desconhecidas recebem campos nulos. As etapas do controller distinguem
+reconciliação, replanejamento, materialização, liberação de restore, liberação
+de transferência, discovery e tarefa. O rótulo da etapa é local à transação;
+commit/rollback o remove da conexão, e a próxima transação da mesma sessão
+reaplica sua intenção. Threads auxiliares sem etapa mantêm apenas o componente.
+
+PID, início do backend/transação e os relacionamentos de bloqueio continuam
+necessários: a amostra é não atômica e um rótulo não prova sozinho a posse de
+uma linha de source. A etapa é a corrente; uma trava pode ter sido adquirida
+em etapa anterior da mesma transação. `SKIP LOCKED` não cria espera no grafo.
+Não remover cercas nem encurtar outra transação com base somente na coincidência
+de horários.
 
 O controller encerra a transação de materialização mesmo quando a admissão é
 recusada ou nenhuma wave é criada. Assim, sua trava da source não acompanha

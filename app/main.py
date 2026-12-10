@@ -259,7 +259,9 @@ DYNAMIC_PLATFORM_MAX_OBJECTS = 500_000
 # SQLite does not accept the QueuePool arguments used by PostgreSQL.
 _engine_options = {"pool_pre_ping": True}
 if parsed_database_url.drivername.startswith("postgres"):
+    from app import database_activity
     _engine_options.update(
+        connect_args=dict(application_name=database_activity.startup_component(os.environ)),
         pool_size=max(5, int(os.getenv("RAIJU_DB_POOL_SIZE", "20"))),
         max_overflow=max(0, int(os.getenv("RAIJU_DB_POOL_MAX_OVERFLOW", "4"))),
         pool_timeout=max(1, int(os.getenv("RAIJU_DB_POOL_TIMEOUT_SECONDS", "30"))),
@@ -6544,7 +6546,7 @@ def postgres_diagnostic_snapshot(session: Session) -> dict:
         "errors": {},
         "error_details": {},
         "optional": {},
-        "redaction": "SQL text, client addresses, usernames and application names are excluded.",
+        "redaction": "SQL text, client addresses, usernames and raw application names are excluded; component/stage use fixed allowlists.",
     }
     if snapshot["dialect"] != "postgresql":
         snapshot["reason"] = "PostgreSQL diagnostic views are unavailable for this database dialect."
@@ -6594,10 +6596,12 @@ def postgres_diagnostic_snapshot(session: Session) -> dict:
     """)
     # Keep PID identity AND transaction start: a later sample of the same PID
     # can already describe another transaction. Never retain raw SQL/values.
+    from app import database_activity
     collect("blocking_sessions", """
         WITH activity AS MATERIALIZED (
             SELECT pid, backend_start, xact_start, query_start, state_change,
                    backend_type, state, wait_event_type, wait_event,
+                   """+database_activity.projection()+""",
                    pg_blocking_pids(pid) AS blocked_by,
                    octet_length(query) AS captured_query_bytes,
                    CASE WHEN query ~* '^[[:space:]]*select' THEN 'SELECT'

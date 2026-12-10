@@ -1,0 +1,332 @@
+{
+  "format": 1,
+  "date": "2026-12-10",
+  "scope": "KEI-01 moderate I/O stability and fixed database activity diagnostics",
+  "base_revision": "28892cb01d6b61554a155434f543079d2891a4ee",
+  "schema_revision": 123,
+  "operational_baseline": {
+    "bundle": "raijin-diagnostic-20261210T150455Z-b7ef92db31df.zip",
+    "sha256": "b7ef92db31df22cfad806be9cf02c85b31bd3f29e4cf2356ae1295a77bee610c",
+    "revision": "28892cb01d6b61554a155434f543079d2891a4ee",
+    "captured_at": "2026-12-10T15:04:56.261850+00:00",
+    "maintenance_released_at": "2026-12-10T14:54:19.628880+00:00",
+    "phases": {
+      "INVENTORY_PUBLISHED": 56,
+      "BLOCKED": 7,
+      "ENUMERATING": 1,
+      "BUILDING_INVENTORY": 1
+    },
+    "sources": [
+      {
+        "source_id": 29,
+        "source_name": "varstation-netskope-bucket",
+        "phase": "ENUMERATING",
+        "processed_objects": 1086337,
+        "processed_percentage": 5.38,
+        "total_objects": 20162408,
+        "last_progress_at": "2026-12-10T15:04:36.613024+00:00",
+        "progress_scope": "ENUMERATION"
+      },
+      {
+        "source_id": 34,
+        "source_name": "varstation-static",
+        "phase": "BUILDING_INVENTORY",
+        "processed_objects": 2827996,
+        "processed_percentage": 36.9464,
+        "total_objects": 7654322,
+        "last_progress_at": "2026-12-10T15:04:38.938866+00:00",
+        "progress_scope": "PUBLICATION"
+      }
+    ],
+    "telemetry": {
+      "complete_windows": 9,
+      "seconds": 543.549682,
+      "copied_rows": 97280,
+      "pages": 4464,
+      "rows_per_second": 178.97168045808922,
+      "rows_per_page": 21.7921146953405,
+      "growth_turns": 88,
+      "deduplication": "Kei container section only; first mixed maintenance window excluded"
+    },
+    "limitations": [
+      "Not a controlled performance benchmark",
+      "Source lifetime rates span multiple revisions",
+      "SKIP LOCKED skips do not identify the blocking process",
+      "Physical derived rows are not transferred files"
+    ]
+  },
+  "batch_policy": {
+    "moderate_io_wait_ratio": 0.15,
+    "strong_io_wait_ratio": 0.35,
+    "sustained_observation_seconds": 3,
+    "minimum_seconds_between_moderate_cuts": 5,
+    "immediate_protections": "Existing memory/load/hard I/O admission, per-turn memory cap, rollback and hard Root deadlines remain.",
+    "interrupted_feedback": "Missing samples, maintenance/resource/consumer-only gaps and failures cannot count as sustained moderate I/O or retain growth credit."
+  },
+  "database_activity": {
+    "components": 8,
+    "stages": 7,
+    "maximum_exact_labels": 64,
+    "collection": "Exact allowlist CASE projection; no raw application_name, SQL text, parameters, usernames or client addresses.",
+    "lifecycle": "Startup name identifies component. ORM stages use transaction-local set_config; after_begin reapplies session intent after commit/rollback, without changing commit boundaries.",
+    "interpretation": "Current stage is not necessarily the lock acquisition stage. Non-atomic PID/backend/xact identities and blocking edges are still required. SKIP LOCKED skips are not wait edges."
+  },
+  "validation": {
+    "suites": [
+      {
+        "artifact": "raijin-kei-io-final-20261210.xml",
+        "sha256": "7cbc92facec1f1f6cf196e0efc2450bf485ba0c161a8ad8851e815ff08377e62",
+        "counts": {
+          "passed": 65
+        },
+        "skip_reasons": {},
+        "measurements": [
+          {
+            "backend": "sqlite",
+            "policy": "sticky_reference",
+            "objects": 200,
+            "sources": 2,
+            "totals": [
+              100,
+              100
+            ],
+            "committed_units": 14,
+            "sql_statements": 5749,
+            "max_page_size": 1,
+            "seconds": 8.710685,
+            "limitations": [
+              "small synthetic derived-publication scenario",
+              "same SQL and hard deadlines",
+              "fixed healthy admission sample after transient pressure",
+              "not initial enumeration or VM throughput"
+            ]
+          },
+          {
+            "backend": "sqlite",
+            "policy": "recovered",
+            "objects": 200,
+            "sources": 2,
+            "totals": [
+              100,
+              100
+            ],
+            "committed_units": 7,
+            "sql_statements": 2851,
+            "max_page_size": 4,
+            "seconds": 3.869196,
+            "limitations": [
+              "small synthetic derived-publication scenario",
+              "same SQL and hard deadlines",
+              "fixed healthy admission sample after transient pressure",
+              "not initial enumeration or VM throughput"
+            ]
+          },
+          {
+            "backend": "postgresql",
+            "policy": "sticky_reference",
+            "objects": 200,
+            "sources": 2,
+            "totals": [
+              100,
+              100
+            ],
+            "committed_units": 44,
+            "sql_statements": 5982,
+            "max_page_size": 1,
+            "seconds": 39.016836,
+            "limitations": [
+              "small synthetic derived-publication scenario",
+              "same SQL and hard deadlines",
+              "fixed healthy admission sample after transient pressure",
+              "not initial enumeration or VM throughput"
+            ]
+          },
+          {
+            "backend": "postgresql",
+            "policy": "recovered",
+            "objects": 200,
+            "sources": 2,
+            "totals": [
+              100,
+              100
+            ],
+            "committed_units": 13,
+            "sql_statements": 1399,
+            "max_page_size": 13,
+            "seconds": 11.409955,
+            "limitations": [
+              "small synthetic derived-publication scenario",
+              "same SQL and hard deadlines",
+              "fixed healthy admission sample after transient pressure",
+              "not initial enumeration or VM throughput"
+            ]
+          }
+        ]
+      },
+      {
+        "artifact": "raijin-kei-activity-20261210.xml",
+        "sha256": "2703d3cc87ec7c3213d7c4904dd06839411a3b584d5492a5be8ddbbaad652fc5",
+        "counts": {
+          "passed": 83,
+          "skipped": 10
+        },
+        "skip_reasons": {
+          "Concurrent row-lock proof requires PostgreSQL": 10
+        },
+        "measurements": []
+      },
+      {
+        "artifact": "raijin-kei-stability-regression-20261210.xml",
+        "sha256": "6eef91cccf18f6368c08686767de79e993209017e19f506e68744400dbd2fbea",
+        "counts": {
+          "passed": 209,
+          "skipped": 1
+        },
+        "skip_reasons": {
+          "Real PostgreSQL concurrency": 1
+        },
+        "measurements": []
+      },
+      {
+        "artifact": "raijin-kei-feedback-boundaries-20261210.xml",
+        "sha256": "7d3a6cc178d527eeb3b3870e821d803b1ce9df2dd577af58328427c334100ee1",
+        "counts": {
+          "passed": 66
+        },
+        "skip_reasons": {},
+        "measurements": []
+      }
+    ],
+    "unique_counts": {
+      "passed": 358,
+      "skipped": 11
+    },
+    "source_sha256": {
+      "app/console_read_worker.py": "9a0ed1ad10ea722c4706684fdc12e4f0966c11792c89650cf505ac9d2a03e12a",
+      "app/database_activity.py": "7ccabc46b10fbe2eebb4b7e6c6b96717056ff035f417d9b36072418546047c29",
+      "app/main.py": "51c9741792c7b88a70155140f136bd04cf8ee97c8731b6ff7b7763c6e9beac7b",
+      "app/real_worker.py": "d1b7b171a466785a7608786cd75efb79f4d6dd943d88f1c79aaabb9f8e8bcd51",
+      "scripts/process-update-request.sh": "d961c4fc454ed13e39ef369e86a99a5314a245bccf20ab125babbe3b42ad29f4",
+      "tests/test_statistics_io_stability.py": "2ced201544fba7f61a7a38b1fa6008618055f0f68c0dcfc0a7a474af3fb0a8bc",
+      "tests/test_database_activity.py": "9ea9d982c83a54ece88ea68f4e6d8c42e344258fd7d7e42780a8ec673511416f",
+      "tests/test_controller_source_lock_boundaries.py": "de2a83f4d43fff7d2faecb3d9e4cb2f4d37d2be1a161167278d21b14cfabd9f9",
+      "tests/test_statistics_batch_recovery.py": "f24c84894ed4c96477bf67e169d45bf8071fa99bac03057673d63a2985974e63",
+      "tests/test_statistics_runtime.py": "2a358198c3503d81f5a519fc77d5db522f9fb6295b5f4867c90cbe2cdddcf49a",
+      "tests/test_console_read_worker.py": "82656d3931478db4a123bc678901b70f83c015d60a137e6206b3ae8d3b6b2d06"
+    },
+    "environment": "Local SQLite/PostgreSQL maintenance_test schemas only. Concurrent suites and unrelated local CPU/I/O load; observed DataFileImmediateSync. Not an isolated performance benchmark.",
+    "incremental_validation": "Diagnostic/controller code unchanged after its suite. Final moderate-I/O pause/rollback reset is covered by the final I/O suite; maintenance/consumer gap reset is covered by the later feedback-boundaries suite. Do not sum overlapping testcase identities.",
+    "test_criterion_correction": "An earlier real-publication test reached 13 units instead of <12 under local load while preserving totals. Fixed transaction-count speed expectations were removed, not production latency gates. Deterministic growth/caps and independent real totals remain required; real timing and SQL counts remain recorded.",
+    "supplementary_preliminary_measurements": {
+      "artifact": "raijin-kei-io-20261210.xml",
+      "sha256": "11913388515a24e11d175916da104f89856927020bc5816bc2e6c2a8ecf87313",
+      "counts": {
+        "passed": 63
+      },
+      "skip_reasons": {},
+      "measurements": [
+        {
+          "backend": "sqlite",
+          "policy": "sticky_reference",
+          "objects": 200,
+          "sources": 2,
+          "totals": [
+            100,
+            100
+          ],
+          "committed_units": 13,
+          "sql_statements": 5743,
+          "max_page_size": 1,
+          "seconds": 7.536183,
+          "limitations": [
+            "small synthetic derived-publication scenario",
+            "same SQL and hard deadlines",
+            "fixed healthy admission sample after transient pressure",
+            "not initial enumeration or VM throughput"
+          ]
+        },
+        {
+          "backend": "sqlite",
+          "policy": "recovered",
+          "objects": 200,
+          "sources": 2,
+          "totals": [
+            100,
+            100
+          ],
+          "committed_units": 7,
+          "sql_statements": 2827,
+          "max_page_size": 4,
+          "seconds": 4.136846,
+          "limitations": [
+            "small synthetic derived-publication scenario",
+            "same SQL and hard deadlines",
+            "fixed healthy admission sample after transient pressure",
+            "not initial enumeration or VM throughput"
+          ]
+        },
+        {
+          "backend": "postgresql",
+          "policy": "sticky_reference",
+          "objects": 200,
+          "sources": 2,
+          "totals": [
+            100,
+            100
+          ],
+          "committed_units": 80,
+          "sql_statements": 6234,
+          "max_page_size": 1,
+          "seconds": 89.496516,
+          "limitations": [
+            "small synthetic derived-publication scenario",
+            "same SQL and hard deadlines",
+            "fixed healthy admission sample after transient pressure",
+            "not initial enumeration or VM throughput"
+          ]
+        },
+        {
+          "backend": "postgresql",
+          "policy": "recovered",
+          "objects": 200,
+          "sources": 2,
+          "totals": [
+            100,
+            100
+          ],
+          "committed_units": 15,
+          "sql_statements": 1301,
+          "max_page_size": 13,
+          "seconds": 15.166159,
+          "limitations": [
+            "small synthetic derived-publication scenario",
+            "same SQL and hard deadlines",
+            "fixed healthy admission sample after transient pressure",
+            "not initial enumeration or VM throughput"
+          ]
+        }
+      ]
+    },
+    "checks": [
+      "Python compilation of changed production modules",
+      "bash -n scripts/process-update-request.sh",
+      "git diff --check",
+      "Local documentation link checks"
+    ]
+  },
+  "preserved": [
+    "Single producer and maintenance protocol",
+    "Source/discovery fences and SKIP LOCKED",
+    "Round-robin, generations, contributions, ledger and checkpoints",
+    "Resource ceilings, budgets and strong pressure pause/resume thresholds",
+    "CSV contract/cache, PAR and schedules"
+  ],
+  "limitations": [
+    "No new production image build/boot or VM operation",
+    "No controlled VM performance acceptance",
+    "No additional domain transaction shortened or source fence removed",
+    "Initial enumeration and millions-of-objects throughput are not established by the 200-row synthetic publication case",
+    "API reader timeouts and historical PAR errors remain outside this change"
+  ],
+  "next_step": "Full controlled platform update by the operator; preserve existing checkpoints and pauses. Collect two bundles 15 useful minutes apart after maintenance. Compare decisions, batch recovery, rows/page, per-source progress, activity identities and transfer health before changing any further lock boundary."
+}
