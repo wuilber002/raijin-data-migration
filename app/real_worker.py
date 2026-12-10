@@ -5269,10 +5269,15 @@ def run_once(role: str = WORKER_ROLE) -> None:
             ).order_by(DynamicPipelineRun.source_id,
                 wave_configurations.ordering.rank(DynamicPipelineRun.__table__),DynamicPipelineRun.id))):
                 if not wave_configurations.admit_run(session, run):
+                    # Admission takes the source fence even when it refuses
+                    # work. End this run's transaction before another source
+                    # or the global restore pass can inherit that row lock.
+                    session.commit()
                     continue
                 if import_pipeline_run(run):
-                    if materialize_dynamic_pipeline_horizon(session, settings, run):
-                        session.commit()
+                    materialize_dynamic_pipeline_horizon(session, settings, run)
+                    # An empty horizon is still an admitted, locked probe.
+                    session.commit()
                     continue
                 if not session.scalar(select(Wave.id).where(
                     Wave.pipeline_run_id == run.id
@@ -5294,6 +5299,7 @@ def run_once(role: str = WORKER_ROLE) -> None:
                         session, settings, run, max_new_waves=1
                     )
                     if not created:
+                        session.commit()
                         break
                     session.commit()
             release_dynamic_restore_horizon(session, settings)

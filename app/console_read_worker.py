@@ -72,24 +72,35 @@ class AdaptiveBatch:
         if result.get('state') in {'BUSY','PAUSED'}:
             self.reduce()
             return
-        if result.get('preparation_lane') in {'SHARED','PUBLICATION'}:
-            # Catalog/bulk-copy latency must not undo growth earned by
-            # productive source turns. Resource pressure is still checked on
-            # EVERY loop by Admission/choose; rollback still reduces the size.
+        publication = result.get('preparation_lane') == 'PUBLICATION'
+        if result.get('preparation_lane') == 'SHARED' or (publication and self.size >= self.budget.batch_size):
+            # Catalog/bulk-copy latency must not undo input growth or earn
+            # growth above the base. Publication MAY restore a pressure-reduced
+            # packet to the base: otherwise a source with no remaining inputs
+            # stays at one copied row/page forever after a transient pause.
+            return
+        if publication and not (result.get('publication_copied_objects',0)>0
+                and result.get('publication_pages',0)>0):
+            self.fast = 0
             return
         if result.get('preparation_lane') == 'SOURCE_INPUT':
             elapsed = result['processing_seconds']
         if elapsed >= self.budget.budget_seconds * .9:
-            self.reduce()
+            if publication:
+                self.fast = 0
+            else:
+                self.reduce()
             return
-        paid = int(result.get('processed', 0)) + int(result.get('inventory_processed', 0))
+        paid = (int(result['publication_copied_objects']) if publication else
+            int(result.get('processed', 0)) + int(result.get('inventory_processed', 0)))
         healthy = (sample is not None and sample.load_ratio < .65
             and (sample.io_wait_ratio is None or sample.io_wait_ratio < .15)
             and sample.memory_headroom_bytes >= 256 * host_resources.MIB)
         if healthy and not result.get('scan_only') and paid >= self.size // 2 and paid > 0 and elapsed < self.budget.budget_seconds * .6:
             self.fast += 1
             if self.fast >= 2:
-                self.size = min(self.budget.max_batch_size, max(self.size + 1, self.size * 3 // 2))
+                ceiling = self.budget.batch_size if publication else self.budget.max_batch_size
+                self.size = min(ceiling, max(self.size + 1, self.size * 3 // 2))
                 self.fast = 0
         else:
             self.fast = 0
@@ -106,8 +117,9 @@ class Telemetry:
         self.started = time.monotonic()
         self.mode = mode
         self.counters, self.seconds = {}, {}
+        self.adaptive_batch = {}
 
-    def record(self, result, elapsed, *, consumer=False):
+    def record(self, result, elapsed, *, consumer=False, batch_size=None,next_batch_size=None,sample=None):
         lane = 'CONSUMER' if consumer else result.get('preparation_lane')
         if lane not in {'CONSUMER','SOURCE_INPUT','SHARED','PUBLICATION'}:
             lane = result.get('state') if result.get('state') in {'PAUSED','BUSY','RESOURCE_PAUSED','ERROR'} else 'GENERAL'
@@ -123,6 +135,21 @@ class Telemetry:
             value=result.get(key,0)
             if type(value) is int and value>=0:
                 self.counters[key]=self.counters.get(key,0)+value
+        batch = self.adaptive_batch
+        if type(batch_size) is int and 1<=batch_size<=1000:
+            batch['requested_min']=min(batch.get('requested_min',batch_size),batch_size)
+            batch['requested_max']=max(batch.get('requested_max',batch_size),batch_size)
+            batch['requested_last']=batch_size
+            if type(next_batch_size) is int and batch_size<next_batch_size<=1000:
+                batch['growth_turns']=batch.get('growth_turns',0)+1
+        if type(next_batch_size) is int and 1<=next_batch_size<=1000:
+            batch['next_limit']=next_batch_size
+        if isinstance(sample,host_resources.Snapshot):
+            batch['load_ratio_max']=max(batch.get('load_ratio_max',0),sample.load_ratio)
+            if sample.io_wait_ratio is not None:
+                batch['io_wait_ratio_max']=max(batch.get('io_wait_ratio_max',0),sample.io_wait_ratio)
+            batch['memory_headroom_min_bytes']=min(batch.get('memory_headroom_min_bytes',
+                sample.memory_headroom_bytes),sample.memory_headroom_bytes)
 
     def waited(self, elapsed):
         self.seconds['poll_wait_seconds']=self.seconds.get('poll_wait_seconds',0.)+max(0.,elapsed)
@@ -131,12 +158,16 @@ class Telemetry:
         elapsed = time.monotonic()-self.started
         if (force or elapsed>=60) and self.counters:
             try:
-                print('console preparation telemetry: '+json.dumps(dict(protocol=1,worker_mode=self.mode,window_seconds=round(elapsed,6),
-                    counters=self.counters,seconds={k:round(v,6) for k,v in self.seconds.items()}),sort_keys=True),flush=True)
+                value=dict(protocol=1,worker_mode=self.mode,window_seconds=round(elapsed,6),
+                    counters=self.counters,seconds={k:round(v,6) for k,v in self.seconds.items()})
+                if self.adaptive_batch:
+                    value['adaptive_batch']=self.adaptive_batch
+                print('console preparation telemetry: '+json.dumps(value,sort_keys=True),flush=True)
             except (OSError,ValueError):
                 pass  # Optional diagnostics must never stop the only writer.
             self.started=time.monotonic()
             self.counters, self.seconds = {}, {}
+            self.adaptive_batch = {}
 
 
 def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blocking=False):
@@ -169,6 +200,7 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
             consumed = False
             result = {'processed':0}
             participant_admission = participant_finish = 0.
+            chosen_size = None
             try:
                 if mode == 'producer':
                     admission_started = time.monotonic()
@@ -195,6 +227,7 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
                     elif mode != 'consumers':
                         sample = admission.sample
                         size = adaptive.choose(sample)
+                        chosen_size = size
                         started = time.monotonic()
                         result = console_read_models.consume_if_enabled(
                             engine, batch_size=size, budget_seconds=budget.budget_seconds)
@@ -224,7 +257,9 @@ def start(engine, *, budget=None, mode='combined', stop=None, boundary=None, blo
             if mode == 'producer':
                 result.update(participant_admission_seconds=participant_admission,
                     participant_finish_seconds=participant_finish)
-            telemetry.record(result,time.monotonic()-unit_started,consumer=consumed)
+            telemetry.record(result,time.monotonic()-unit_started,consumer=consumed,
+                batch_size=chosen_size,next_batch_size=adaptive.size if mode!='consumers' else None,
+                sample=admission.sample if mode!='consumers' else None)
             waiting=time.monotonic()
             stop.wait(delay)
             telemetry.waited(time.monotonic()-waiting)

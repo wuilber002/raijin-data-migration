@@ -32,6 +32,58 @@ esta entrega; cache CSV continua configurável, com o padrão aprovado de 10 min
 
 ## Evidência local reproduzível
 
+Os resultados RC1 abaixo pertencem à candidata publicada em `b3fd97b`, antes
+da correção de recuperação dos lotes. Não são medições do código corrigido.
+A rodada seguinte está em [recuperação dos lotes](evidence/raikou-kei-batch-recovery.json).
+
+### Correção após a primeira validação na VM
+
+O bundle `raijin-diagnostic-20261210T140611Z-6f896b30d050.zip` confirmou a RC1
+instalada, sem reinícios/OOM do Kei, mas ainda com publicação em páginas de um
+registro e contenção na `varstation-netskope-bucket`. As 15 janelas completas
+pós-manutenção mediram 50.589 cópias de registros derivados em 904,71 s,
+aproximadamente 56/s; não são transferências S3/OCI nem prova de objetos únicos.
+Os acumuladores por source incluem períodos anteriores à atualização.
+
+A correção recupera gradualmente o lote até a base após pressão temporária,
+com duas publicações rápidas e produtivas por passo, sem depender de entradas
+novas. Não muda orçamento, prazos, teto de memória/CPU ou o algoritmo de contagem.
+Turnos de metadados não criam crescimento artificial. O bundle passa a mostrar
+limites dos lotes e extremos de carga, I/O wait e folga de memória.
+
+Também encerra transações de materialização vazias/recusadas no controller antes
+da próxima source ou etapa global. O teste com duas conexões PostgreSQL prova
+que a cerca permanece durante a admissão e é liberada depois da tentativa;
+falha continua sendo rollback, não commit em `finally`. Isso reduz um caminho
+de retenção comprovado, não prova que toda a contenção observada veio dele.
+Replanejamento e liberação globais ainda mantêm suas próprias transações.
+
+Regressão final desta correção: **320 casos distintos aprovados**, zero falhas,
+11 skips de provas concorrentes exclusivas de PostgreSQL no SQLite (executadas
+no PostgreSQL). Inclui manutenção, processo, runtime, publicação, rodízio,
+configurações, pool de importação e horizonte de waves. Não somar aos casos RC1,
+pois há sobreposição. Compilação Python e `git diff --check` também conferidos.
+
+No cenário pequeno de publicação, ambas as séries locais chegaram aos mesmos
+100 + 100 registros. A série dirigida PostgreSQL passou de 16 para oito unidades
+confirmadas e de 5.786 para 2.512 consultas; na regressão final, de 28 para nove
+unidades e de 5.870 para 2.267 consultas. A regressão final rodou junto da suíte
+de planejamento, em schemas isolados; seus tempos não são benchmark isolado.
+As duas séries completas estão preservadas no JSON, sem escolher a mais rápida.
+
+Não há migração nova: schema 123, checkpoints, geração e publicações existentes
+preservados. Instalar pelo fluxo completo, pois produtor e controller mudaram.
+Os timeouts dos leitores de API e o HTTP 404 histórico da PAR não fazem parte
+desse ajuste; não alterar credenciais ou limites para aceitar o teste.
+
+Após atualizar e liberar a manutenção, comparar 10–15 minutos úteis. Conferir
+se `adaptive_batch.requested_max` e `next_limit` se recuperam quando a pressão
+cessa, se aumenta a quantidade de registros por página e se a netskope recebe
+mais oportunidades. Não exigir lote 200 sob pressão real. Se persistir
+contenção, identificar o escritor/etapa antes de modificar qualquer trava.
+
+### Medições da candidata inicial
+
 A evidência permanente fica em
 [raikou-kei-rc1.json](evidence/raikou-kei-rc1.json). O ensaio compara o scheduler
 `combined` mantido no código com o `producer`, usando o mesmo Root e a mesma
@@ -86,7 +138,27 @@ fixture que isola cada teste em schema descartável. Não apontar estas variáve
 para o banco do Raijin em produção. O servidor local deve estar previamente
 disponível; os comandos abaixo não o criam nem acessam AWS/OCI.
 
-Na raiz da worktree, com as dependências de teste instaladas:
+Para reproduzir especificamente a correção pós-instalação, usar o mesmo banco
+local isolado, sem cloud:
+
+```sh
+env DATABASE_URL=sqlite+pysqlite:///:memory: \
+  POSTGRES_PASSWORD_FILE=/tmp/raijin-maintenance-test-password \
+  RAIJIN_TEST_POSTGRES_URL='postgresql+psycopg://migration:local-tests-only@127.0.0.1:55439/maintenance_test?connect_timeout=5' \
+  python3 -m pytest -q tests/test_statistics_batch_recovery.py \
+  tests/test_controller_source_lock_boundaries.py \
+  --disable-warnings --maxfail=1 \
+  --junitxml=/tmp/raijin-kei-recovery.xml
+```
+
+Os casos de publicação registram a propriedade JUnit `kei_publication_recovery`,
+com totais, transações, consultas e tempo real. O cenário tem somente 200
+registros derivados em duas sources, com a mesma amostra saudável fixa após
+pressão nas duas variantes. Não mede enumeração inicial nem vazão na VM.
+SQLite ignora a prova concorrente de locks; PostgreSQL deve executá-la.
+
+Para reproduzir as medições históricas RC1, na raiz da worktree, com as
+dependências de teste instaladas:
 
 ```sh
 env DATABASE_URL=sqlite+pysqlite:///:memory: \

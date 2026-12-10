@@ -55,6 +55,14 @@ cinco segundos em cada troca entre leitura/publicação/catálogos. Esgotado ess
 crédito, volta à espera ociosa. Não há giro rápido ilimitado numa source travada.
 Admissão e pressão de recursos são verificadas a cada unidade.
 
+Se uma pressão transitória reduzir o lote abaixo do tamanho base, duas
+publicações rápidas com cópias reais confirmadas e recursos saudáveis permitem
+recuperação gradual até essa base. Não é necessário haver nova enumeração de
+objetos. Publicação não aumenta o lote acima da base nem reduz crescimento
+anteriormente conquistado por entradas. Trabalho vazio, lento, scan-only,
+rollback ou telemetria ausente não ganha crédito de recuperação. A checagem de
+pressão e o limite de memória continuam valendo em todo turno.
+
 O perfil padrão reserva 4% da memória e 7,5% da CPU para estatísticas. Redistribui
 os tetos de controller (6% memória/5% CPU) e build (8%/5%), preservando a soma
 máxima de 90%, os tetos de PostgreSQL/transferência e a reserva de 10% do host.
@@ -70,6 +78,18 @@ Os bundles incluem os logs e limites/reinícios/OOM do container. As janelas
 `consumers` no Shin. Conservam contagens e segundos de trabalho, admissão,
 publicação e espera; as métricas duráveis por source continuam incluindo
 vazão efetiva, espera, último avanço e reinícios reais da preparação.
+
+As janelas incluem `adaptive_batch`: menor, maior e último lote solicitado,
+próximo limite, turnos com crescimento, maior carga/I/O wait observados e menor
+folga de memória. São extremos da janela, não uma amostra atômica nem um
+histórico por objeto. Os campos não incluem SQL, credenciais ou PAR.
+
+O controller encerra a transação de materialização mesmo quando a admissão é
+recusada ou nenhuma wave é criada. Assim, sua trava da source não acompanha
+essa tentativa até outra source ou a próxima etapa global. Os validadores,
+travas durante o planejamento e rollback em falha permanecem iguais. Outras
+transações de replanejamento/liberação ainda podem causar contenção; esta
+correção não autoriza retirar a cerca de discovery do Kei.
 
 Após instalar, comparar janelas de pelo menos dez minutos fora da manutenção:
 objetos confirmados por segundo de relógio, tempo ocioso, skips de lock,

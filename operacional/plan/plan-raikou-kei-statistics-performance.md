@@ -2,7 +2,23 @@
 
 Criado em 09/12/2026, fuso America/Sao_Paulo.
 
-**Situação em 10/12/2026:** primeira candidata **funcional para validação
+**Rodada pós-instalação em 10/12/2026:** o bundle `140611Z-6f896b30d050`
+confirmou a main `b3fd97b` instalada, mas revelou publicação com páginas de um
+registro. O operador autorizou corrigir e publicar novamente, sem intervenção
+na VM. Esta entrega recupera gradualmente os lotes após pressão, encurta
+transações de materialização sem novas waves no controller e amplia a
+telemetria dos lotes. A [evidência desta correção](../../docs/evidence/raikou-kei-batch-recovery.json)
+é separada da RC1; o aceite de desempenho na VM continua aberto.
+
+Regressão final desta rodada: **320 casos distintos aprovados**, zero falhas e
+11 skips exclusivos de PostgreSQL no SQLite, executados no PostgreSQL local.
+Inclui a liberação de locks entre sources, rollback, publicação com totais
+independentes, manutenção, runtime e regressões de cadastro/formação de waves.
+As duas séries pequenas de publicação estão registradas sem seleção de melhor
+tempo; a regressão final concorreu com a suíte de planejamento. Não é benchmark
+isolado nem aceite de vazão na VM. Não somar aos 482 casos históricos da RC1.
+
+**Marco da candidata inicial em 10/12/2026:** primeira candidata **funcional para validação
 controlada**, preparada na branch `feature/raikou-kei`, commits de implementação
 `ff111ea` e `f90c729`. Leitura em lote das mudanças capturadas e regressões
 validadas; 482 casos distintos aprovados nesta rodada, cinco skips esperados.
@@ -232,17 +248,36 @@ esta entrega não é uma reescrita set-based de toda a construção inicial.
 
 ## Etapas de desenvolvimento e aceite
 
+A validação do primeiro bundle após instalação não encerrou K3 ou K9. Foram
+reproduzidos dois caminhos corrigíveis sem retirar cercas de segurança:
+
+- Após redução por pressão, `PUBLICATION` ignorava feedback de recuperação.
+  O lote podia ficar em um registro mesmo com publicações rápidas e memória
+  disponível. Agora duas publicações produtivas e saudáveis permitem cada passo
+  de recuperação, somente até a base. Metadados não fazem o lote crescer.
+- O controller mantinha a trava adquirida por `admit_run` quando a admissão
+  era recusada ou a materialização não criava wave. Agora encerra a transação
+  dessa tentativa antes de outra source ou da próxima etapa global. Falha de
+  planejamento continua sendo rollback; não há commit em `finally`.
+
+Testes com duas conexões PostgreSQL verificam cerca mantida durante a admissão,
+liberação depois do no-op, isolamento da próxima source e rollback em falha,
+com expiração de ORM ligada e desligada. O ordenamento e os validadores de
+configuração permanecem iguais. Isso não prova que toda a contenção do bundle
+venha desse caminho: replanejamento e liberação globais continuam tendo locks.
+Os timeouts de API e o HTTP 404 histórico da PAR não integram este ajuste.
+
 | Etapa | Estado | Entrega e condição de conclusão |
 | --- | --- | --- |
 | K0 Decisões e referência | Registrada | Plano e tarefa interna da candidata; conclusão do marco local não encerra o plano integral. |
 | K1 Extração do Kei | Validada localmente | Commit `ff111ea`; produtor único, consumidores separados, manutenção, runtime e diagnóstico integrados. Não equivale a publicação ou ganho de escala comprovado. |
 | K2 Medição reproduzível | Recorte local entregue | Séries AB/BA com esperas reais e totais iguais, repetição PG por processo e comparação de captura. Evidência permanente inclui resultados desfavoráveis. Escala representativa e ganho global permanecem abertos. |
-| K3 Contenção e carga inicial | Parcial | Leitura das mudanças capturadas passa a adquirir as travas em lote, sem consultas por objeto. Acesso PG por chaves admitidas com LATERAL, mantendo revalidação/limite e SKIP LOCKED. Contenção da linha de source e otimizações adicionais da enumeração permanecem abertas. |
+| K3 Contenção e carga inicial | Parcial | Captura por chaves admitidas em lote; recuperação do lote de publicação abaixo da base; transações de materialização vazias encerradas antes da próxima source/etapa. Cerca de source, SKIP LOCKED e quotas preservados. Contenção global e escala ainda abertas. |
 | K4 Diferencial e rodízio | Validado no recorte local | Justiça, deltas sem republicar projeto inativo, reassociação sem rescan, checkpoints, rollback e mudanças durante bootstrap cobertos. Carga concorrente representativa da VM ainda não validada. |
-| K5 Recuperação e diagnóstico | Parcial | Integração básica entregue; ampliar cenários de falha/reinício e correlacionar sinais suficientes sem coletar ruído ou segredos. |
+| K5 Recuperação e diagnóstico | Parcial | Novas janelas mostram lote mínimo/máximo/último, próximo limite, crescimento e extremos de carga/I/O/folga de memória. Não expiram operações desconhecidas nem revelam SQL/PAR. Recuperação operacional ampla ainda não aceita. |
 | K6 Regressão e documentação | Candidata funcional validada localmente | 482 casos distintos aprovados, cinco skips esperados; roteiro e duas séries permanentes. Não houve build/boot de imagem nem aceite de desempenho. |
 | K7 Publicação na main | Entrega para teste controlado | Publicação desta candidata autorizada pelo operador em 10/12 e incluída nesta entrega; sem promover outros leitores, instalar a VM ou declarar ganho global PG. |
-| K8 Instalação e medição na VM | Aguarda janela e dados | Operador instala versão autorizada e fornece bundle de uma janela representativa; comparar sem interferir na operação. |
+| K8 Instalação e medição na VM | Primeira janela analisada | `b3fd97b` instalada pelo operador; bundle 140611 mostrou estabilidade do processo, mas lotes reduzidos e contenção. A correção exige novo update e nova janela útil. |
 | K9 Aceite do recorte | Pendente | Correção, desempenho e regressões comprovados; registrar pendências fora do recorte sem declarar os planos globais concluídos. |
 
 ### K2 Medição reproduzível
@@ -352,6 +387,8 @@ trabalho em segundo plano para contornar uma tarefa interna pausada.
 | 10/12/2026 | Identificada leitura com uma consulta de lock por mudança capturada. Implementada aquisição em lote; um protótipo IN revelou Seq Scan e foi substituído por buscas correlacionadas nas chaves primárias. | Confirmar planos normal/genérico, concorrência, rollback e resultados executivos antes do aceite técnico. |
 | 10/12/2026 | Planos, concorrência e regressões confirmados. Candidata funcional com 482 casos distintos aprovados; duas séries PG não confirmaram aceleração total, apesar de menor espera. | Preservar resultados desfavoráveis e pedir decisão sobre publicação para validação controlada ou continuidade prévia de K3. |
 | 10/12/2026 | Operador autorizou enviar a candidata à main para teste controlado. Rechecagem de publicação: 77 casos aprovados e cinco skips esperados, sobrepostos à rodada anterior. Publicação inclui a implementação e suas evidências, preservando os limites de desempenho. | Operador instala pelo fluxo completo e fornece bundle de janela útil; K3, K8 e K9 permanecem abertos. |
+| 10/12/2026 | Bundle 140611 após instalação confirmou 56 sources publicadas, sete bloqueadas e duas em preparação. Quinze janelas completas mostraram aproximadamente 56 cópias derivadas/s; acumuladores por source incluem revisões anteriores. | Reproduzir e corrigir o lote que não se recupera, sem aumentar tetos ou ignorar locks. |
+| 10/12/2026 | Operador autorizou corrigir e publicar. Recuperação gradual e encerramento de transações vazias do controller implementados, com provas locais e telemetria adicional. | Publicar após regressão; operador atualiza e envia nova janela útil, sem reset de checkpoints. |
 
 **Próxima etapa operacional:** após a publicação autorizada, o operador pode
 instalar pelo fluxo completo e seguir o roteiro de validação, sem reset dos

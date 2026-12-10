@@ -1,0 +1,289 @@
+{
+  "format": 1,
+  "date": "2026-12-10",
+  "scope": "KEI-01 post-installation batch recovery and no-op controller lock boundaries",
+  "base_revision": "b3fd97bdb9e2ded43572065eedfdf1a3a02ab297",
+  "schema_revision": 123,
+  "operational_baseline": {
+    "bundle": "raijin-diagnostic-20261210T140611Z-6f896b30d050.zip",
+    "captured_at": "2026-12-10T14:06:11.877655+00:00",
+    "limitations": [
+      "Single operational bundle, not a controlled before/after comparison",
+      "Per-source lifetime metrics include time before Kei installation",
+      "Physical publication rows are not unique transferred files",
+      "The bundle does not prove the blocking PostgreSQL process identity or all source-lock causes"
+    ],
+    "maintenance_released_at": "2026-12-10T13:49:46.546427+00:00",
+    "revision": "b3fd97bdb9e2ded43572065eedfdf1a3a02ab297",
+    "sha256": "6f896b30d05084c64bd7b857211e6c4f9a3112910c276e4fd198e898d9a3d994",
+    "source_phases": {
+      "BLOCKED": 7,
+      "BUILDING_INVENTORY": 1,
+      "ENUMERATING": 1,
+      "INVENTORY_PUBLISHED": 56
+    },
+    "sources": [
+      {
+        "last_progress_at": "2026-12-10T14:05:05.879851+00:00",
+        "phase": "ENUMERATING",
+        "processed_objects": 1078434,
+        "processed_percentage": 5.34,
+        "progress_scope": "ENUMERATION",
+        "source_id": 29,
+        "source_name": "varstation-netskope-bucket",
+        "total_objects": 20162408
+      },
+      {
+        "last_progress_at": "2026-12-10T14:06:06.002373+00:00",
+        "phase": "BUILDING_INVENTORY",
+        "processed_objects": 2622792,
+        "processed_percentage": 34.2655,
+        "progress_scope": "PUBLICATION",
+        "source_id": 34,
+        "source_name": "varstation-static",
+        "total_objects": 7654322
+      }
+    ],
+    "telemetry": {
+      "complete_post_maintenance_windows": 15,
+      "copied_rows_per_wall_second": 55.91763477086195,
+      "deduplication": "Kei container section only; repeated service journal excluded",
+      "one_row_per_page_windows": 4,
+      "publication_copied_rows": 50589,
+      "publication_pages": 9398,
+      "rows_per_page": 5.382953819961694,
+      "seconds": 904.7056480000001
+    }
+  },
+  "changes": [
+    "Recover a pressure-reduced PUBLICATION batch after two fast productive healthy committed turns per step; stop recovery at configured base.",
+    "Keep metadata feedback, hard Root deadline, admission checks, source/discovery fences and maximum resource budgets unchanged.",
+    "Commit refused/empty controller admission/materialization attempts before the next source/global restore stage; materialization failure still rolls back.",
+    "Record bounded optional adaptive batch/resource summaries without SQL, credentials or object identifiers."
+  ],
+  "validation": {
+    "suites": [
+      {
+        "artifact": "raijin-kei-recovery-verified-20261210.xml",
+        "sha256": "85ed3a6b1c54ee4583a8375a650340302dba28e73464b84ab4cb802be16b6778",
+        "counts": {
+          "skipped": 10,
+          "passed": 157
+        },
+        "skip_reasons": {
+          "Concurrent row-lock proof requires PostgreSQL": 10
+        }
+      },
+      {
+        "artifact": "raijin-kei-planning-regression-20261210.xml",
+        "sha256": "cd2a726bb2ef5f8db4ce6dcf97fcb7fb5a23e7b0ea44a6c8af7f8998fb5b0058",
+        "counts": {
+          "passed": 163,
+          "skipped": 1
+        },
+        "skip_reasons": {
+          "Real row locks require PostgreSQL": 1
+        }
+      }
+    ],
+    "measurements": [
+      {
+        "backend": "sqlite",
+        "policy": "sticky_reference",
+        "objects": 200,
+        "sources": 2,
+        "totals": [
+          100,
+          100
+        ],
+        "committed_units": 13,
+        "sql_statements": 5743,
+        "max_page_size": 1,
+        "seconds": 5.360482,
+        "limitations": [
+          "small synthetic derived-publication scenario",
+          "same SQL and hard deadlines",
+          "fixed healthy admission sample after transient pressure",
+          "not initial enumeration or VM throughput"
+        ]
+      },
+      {
+        "backend": "sqlite",
+        "policy": "recovered",
+        "objects": 200,
+        "sources": 2,
+        "totals": [
+          100,
+          100
+        ],
+        "committed_units": 7,
+        "sql_statements": 2851,
+        "max_page_size": 4,
+        "seconds": 3.837343,
+        "limitations": [
+          "small synthetic derived-publication scenario",
+          "same SQL and hard deadlines",
+          "fixed healthy admission sample after transient pressure",
+          "not initial enumeration or VM throughput"
+        ]
+      },
+      {
+        "backend": "postgresql",
+        "policy": "sticky_reference",
+        "objects": 200,
+        "sources": 2,
+        "totals": [
+          100,
+          100
+        ],
+        "committed_units": 28,
+        "sql_statements": 5870,
+        "max_page_size": 1,
+        "seconds": 25.825207,
+        "limitations": [
+          "small synthetic derived-publication scenario",
+          "same SQL and hard deadlines",
+          "fixed healthy admission sample after transient pressure",
+          "not initial enumeration or VM throughput"
+        ]
+      },
+      {
+        "backend": "postgresql",
+        "policy": "recovered",
+        "objects": 200,
+        "sources": 2,
+        "totals": [
+          100,
+          100
+        ],
+        "committed_units": 9,
+        "sql_statements": 2267,
+        "max_page_size": 6,
+        "seconds": 7.174579,
+        "limitations": [
+          "small synthetic derived-publication scenario",
+          "same SQL and hard deadlines",
+          "fixed healthy admission sample after transient pressure",
+          "not initial enumeration or VM throughput"
+        ]
+      }
+    ],
+    "source_sha256": {
+      "app/console_read_worker.py": "ca7843753315a43fb4d7b68602dee520b55553b3b0a02c24026478c54461cea2",
+      "app/real_worker.py": "e80bb9bcb83a2912e5d40c6f50f389544f2e04d20b8cf8a9730f202050e1ed2a",
+      "tests/test_controller_source_lock_boundaries.py": "398f257513e8b1a56964cd5dd792fb23decd400b48a5ec0d112504a6112ab090",
+      "tests/test_statistics_batch_recovery.py": "f065760841adc1edc72555ff195989f155379b25dbbbc88d3b76ba092766462c"
+    },
+    "unique_passed": 320,
+    "unique_skipped": 11,
+    "failures": 0,
+    "final_run_context": "Final recovery and planning suites ran concurrently against independent local test schemas; timings include local contention and are not an isolated performance benchmark.",
+    "supplementary_targeted_series": {
+      "artifact": "raijin-kei-recovery-proof-20261210.xml",
+      "sha256": "fb2975badacb1cad00372476dbf69a52b92089af84f6fc0faba887795de562c9",
+      "measurements": [
+        {
+          "backend": "sqlite",
+          "policy": "sticky_reference",
+          "objects": 200,
+          "sources": 2,
+          "totals": [
+            100,
+            100
+          ],
+          "committed_units": 13,
+          "sql_statements": 5743,
+          "max_page_size": 1,
+          "seconds": 4.158624,
+          "limitations": [
+            "small synthetic derived-publication scenario",
+            "same SQL and hard deadlines",
+            "fixed healthy admission sample after transient pressure",
+            "not initial enumeration or VM throughput"
+          ]
+        },
+        {
+          "backend": "sqlite",
+          "policy": "recovered",
+          "objects": 200,
+          "sources": 2,
+          "totals": [
+            100,
+            100
+          ],
+          "committed_units": 7,
+          "sql_statements": 2851,
+          "max_page_size": 4,
+          "seconds": 2.199911,
+          "limitations": [
+            "small synthetic derived-publication scenario",
+            "same SQL and hard deadlines",
+            "fixed healthy admission sample after transient pressure",
+            "not initial enumeration or VM throughput"
+          ]
+        },
+        {
+          "backend": "postgresql",
+          "policy": "sticky_reference",
+          "objects": 200,
+          "sources": 2,
+          "totals": [
+            100,
+            100
+          ],
+          "committed_units": 16,
+          "sql_statements": 5786,
+          "max_page_size": 1,
+          "seconds": 12.487016,
+          "limitations": [
+            "small synthetic derived-publication scenario",
+            "same SQL and hard deadlines",
+            "fixed healthy admission sample after transient pressure",
+            "not initial enumeration or VM throughput"
+          ]
+        },
+        {
+          "backend": "postgresql",
+          "policy": "recovered",
+          "objects": 200,
+          "sources": 2,
+          "totals": [
+            100,
+            100
+          ],
+          "committed_units": 8,
+          "sql_statements": 2512,
+          "max_page_size": 6,
+          "seconds": 5.828654,
+          "limitations": [
+            "small synthetic derived-publication scenario",
+            "same SQL and hard deadlines",
+            "fixed healthy admission sample after transient pressure",
+            "not initial enumeration or VM throughput"
+          ]
+        }
+      ],
+      "status": "Earlier targeted proof, before final test fixture expansion/telemetry range guard; not counted again and not evidence of the entire final code regression."
+    },
+    "checks": [
+      "Python compilation of changed production and test modules",
+      "git diff --check"
+    ],
+    "coverage": [
+      "pressure/no telemetry/slow or empty work/rollback/base cap",
+      "real derived publications and independent totals on SQLite/PostgreSQL",
+      "real controller admission with two PostgreSQL connections and expire_on_commit both ways",
+      "maintenance/readiness/runtime/producer process/round-robin/publication budgets",
+      "import pool/configuration CRUD/progressive wave horizon"
+    ]
+  },
+  "limitations": [
+    "A bounded small synthetic derived-publication case is not a benchmark of initial enumeration, millions of objects, VM resource pressure or concurrent transfers.",
+    "Both variants use the same current SQL and hard deadlines; sticky_reference emulates the old PUBLICATION feedback rule, not an old executable.",
+    "Local test durations and committed units vary with scheduling/deadlines; preserve both recorded series rather than selecting best timings.",
+    "Controller admission locks remain during planning; global replanning/release stages may still contend and the operational blocking process was not proven.",
+    "No production image build/boot, VM operation, checkpoint reset, cloud upload, credential or schedule change.",
+    "API reader timeouts and historical PAR HTTP 404 are outside this change; VM performance acceptance remains open."
+  ],
+  "next_validation": "Full controlled platform update; preserve checkpoints/backlog/pauses. Collect a new bundle after 10–15 useful minutes outside maintenance; compare batch recovery, rows/page, per-source progress, contention and transfer health."
+}
