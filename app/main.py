@@ -2589,6 +2589,7 @@ async def api_timing_capture(request: FastAPIRequest, call_next):
     status_code = 500
     failure = None
     request_id = uuid.uuid4().hex
+    request.state.raijin_request_id = request_id
     try:
         response = await call_next(request)
         status_code = int(response.status_code)
@@ -19914,9 +19915,61 @@ def single_wave_validation_blockers(session: Session, wave: Wave) -> list[str]:
 
 
 @app.post("/api/waves/{wave_id}/reprocess")
-def reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None = None, session: Session = Depends(get_session)) -> dict:
+def reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None = None, session: Session = Depends(get_session),
+                   request: FastAPIRequest = None) -> dict:
+    """Approve a bounded atomic reprocess and record safe operational evidence."""
+    started = time.monotonic()
+    progress = {'phase': 'validation', 'pages': 0, 'objects': 0}
+    def log(outcome, error=None):
+        record = dict(wave_id=wave_id, outcome=outcome, phase=progress['phase'],
+                      pages=progress['pages'], objects=progress['objects'],
+                      elapsed_ms=round((time.monotonic()-started)*1000, 1))
+        request_id = getattr(getattr(request, 'state', None), 'raijin_request_id', None)
+        if isinstance(request_id, str) and re.fullmatch('[0-9a-f]{32}', request_id):
+            record['request_id'] = request_id
+        if error is not None:
+            record['error_type'] = type(error).__name__
+            original = getattr(error, 'orig', None)
+            code = getattr(original, 'sqlstate', None)
+            if isinstance(code, str) and re.fullmatch('[0-9A-Z]{5}', code):
+                record['sqlstate'] = code
+        try:
+            os.write(1, ('WAVE_REPROCESS_DIAGNOSTIC '+json.dumps(record, separators=(',', ':'))+'\n').encode())
+        except (OSError, TypeError, ValueError):
+            pass
+    try:
+        result = _reprocess_wave(wave_id, payload, session, progress)
+        log('COMMITTED')
+        return result
+    except HTTPException as error:
+        session.rollback()
+        log('REJECTED', error)
+        raise
+    except DBAPIError as error:
+        session.rollback()
+        uncertain = progress['phase'] == 'commit'
+        log('COMMIT_UNKNOWN' if uncertain else 'ROLLED_BACK', error)
+        raise HTTPException(status_code=503, detail={
+            'code': 'WAVE_REPROCESS_DATABASE_ERROR',
+            'message': ('Não foi possível confirmar o resultado da gravação. Atualize o estado da wave antes de repetir.' if uncertain else
+                        'Não foi possível concluir o reprocessamento; nenhuma alteração foi confirmada. Consulte o diagnóstico antes de repetir.'),
+        }) from None
+    except Exception as error:
+        session.rollback()
+        uncertain = progress['phase'] == 'commit'
+        log('COMMIT_UNKNOWN' if uncertain else 'ROLLED_BACK', error)
+        raise HTTPException(status_code=500, detail={
+            'code': 'WAVE_REPROCESS_FAILED',
+            'message': ('Não foi possível confirmar o resultado da gravação. Atualize o estado da wave antes de repetir.' if uncertain else
+                        'Não foi possível concluir o reprocessamento; nenhuma alteração foi confirmada. Consulte o diagnóstico.'),
+        }) from None
+
+
+def _reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None, session: Session, progress: dict) -> dict:
     """Queue a new controlled restore submission; no external call is made here."""
-    wave = wave_or_404(session, wave_id)
+    wave = session.get(Wave, wave_id, with_for_update=True)
+    if not wave:
+        raise HTTPException(status_code=404, detail="Wave not found")
     run = session.get(DynamicPipelineRun, wave.pipeline_run_id) if wave.pipeline_run_id else None
     if run and import_pipeline_run(run) and wave.status in {"FAILED", "RESTORE_REQUEST_FAILED"}:
         if not (payload and payload.validate_single_wave):
@@ -19925,12 +19978,16 @@ def reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None = None, se
         blockers = single_wave_validation_blockers(session, wave)
         if blockers:
             raise HTTPException(status_code=409, detail={"blockers": blockers})
-    reapproval_items = list(session.scalars(select(TransferQueueItem).where(
+    reapproval_object_ids = select(TransferQueueItem.object_id).where(
         TransferQueueItem.wave_id == wave.id,
         TransferQueueItem.state == TransferQueueState.REAPPROVAL_REQUIRED,
-    )))
+    )
+    has_reapproval_items = bool(session.scalar(select(TransferQueueItem.id).where(
+        TransferQueueItem.wave_id == wave.id,
+        TransferQueueItem.state == TransferQueueState.REAPPROVAL_REQUIRED,
+    ).limit(1)))
     selective_reapproval = bool(
-        reapproval_items
+        has_reapproval_items
         or wave.restore_reapproval_required
         or wave.status == "RESTORE_REAPPROVAL_REQUIRED"
     )
@@ -19970,7 +20027,6 @@ def reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None = None, se
     # only entries whose durable queue evidence says the temporary copy is no
     # longer available.  Generic manual recovery remains limited to unfinished
     # objects and can never roll back completed or verified delivery evidence.
-    reapproval_object_ids = {item.object_id for item in reapproval_items}
     reset_states = {
         ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED,
         ObjectState.RESTORING, ObjectState.RESTORED, ObjectState.TRANSFERRING,
@@ -19978,41 +20034,54 @@ def reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None = None, se
     }
     if wave.status in {"FAILED", "RESTORE_REQUEST_FAILED"}:
         reset_states.add(ObjectState.WAVE_ASSIGNED)
-    reset_object_ids = []
-    object_query = select(ObjectRecord).where(
+    object_query = select(ObjectRecord.id, ObjectRecord.size_bytes).where(
         ObjectRecord.wave_id == wave.id,
         ObjectRecord.state.in_(reset_states),
     )
     if selective_reapproval:
-        if not reapproval_object_ids:
+        if not has_reapproval_items:
             raise HTTPException(
                 status_code=409,
                 detail="The wave requests restore reapproval but no affected object evidence is available; refresh restore evidence before approving a paid restore.",
             )
         object_query = object_query.where(ObjectRecord.id.in_(reapproval_object_ids))
-    for obj in session.scalars(object_query):
-        obj.state = ObjectState.WAVE_ASSIGNED
-        obj.restored_at = obj.restore_expires_at = None
-        reset_object_ids.append(obj.id)
-    if not reset_object_ids:
+    # One transaction keeps the wave unavailable to the scheduler until all
+    # bounded pages and their queue rows are updated. Never collect a wave's
+    # identities in memory or send an unbounded IN list to PostgreSQL.
+    progress['phase'] = 'objects_and_queue'
+    affected_objects, affected_bytes, cursor = 0, 0, 0
+    while True:
+        page = session.execute(object_query.where(ObjectRecord.id > cursor)
+            .order_by(ObjectRecord.id).limit(500).with_for_update()).all()
+        if not page:
+            break
+        ids = [row.id for row in page]
+        session.execute(update(ObjectRecord).where(ObjectRecord.id.in_(ids), or_(
+            ObjectRecord.state != ObjectState.WAVE_ASSIGNED,
+            ObjectRecord.restored_at.is_not(None), ObjectRecord.restore_expires_at.is_not(None),
+        )).values(
+            state=ObjectState.WAVE_ASSIGNED, restored_at=None, restore_expires_at=None),
+            execution_options={'synchronize_session': False})
+        session.execute(update(TransferQueueItem).where(
+            TransferQueueItem.wave_id == wave.id, TransferQueueItem.object_id.in_(ids),
+        ).values(state=TransferQueueState.CANCELLED, lease_token=None, lease_owner=None,
+            lease_expires_at=None, retry_at=None, preemption_cooldown_until=None,
+            preemption_successor_item_id=None, preemption_requested_at=None,
+            dispatch_batch_id=None,
+            decision_reason="Awaiting availability after approved selective restore reprocessing"),
+            execution_options={'synchronize_session': False})
+        affected_objects += len(page)
+        affected_bytes += sum(int(row.size_bytes or 0) for row in page)
+        progress['pages'] += 1
+        progress['objects'] = affected_objects
+        cursor = ids[-1]
+    if not affected_objects:
         raise HTTPException(status_code=409, detail="No unfinished object requires restore reprocessing")
-    if reset_object_ids:
+    if affected_objects:
         # TransferLaneSegment is immutable audit evidence and references the
         # original queue row.  Cancel the reusable lane entries instead of
         # deleting them; when restore polling observes the object again,
         # enqueue_available_transfer_objects reactivates the same identity.
-        for item in session.scalars(select(TransferQueueItem).where(
-            TransferQueueItem.wave_id == wave.id,
-            TransferQueueItem.object_id.in_(reset_object_ids),
-        )):
-            item.state = TransferQueueState.CANCELLED
-            item.lease_token = item.lease_owner = None
-            item.lease_expires_at = item.retry_at = None
-            item.preemption_cooldown_until = None
-            item.preemption_successor_item_id = None
-            item.preemption_requested_at = None
-            item.dispatch_batch_id = None
-            item.decision_reason = "Awaiting availability after approved selective restore reprocessing"
         # This dispatcher has no eligible item after the reset.  Cancelling
         # it avoids a no-op Raiju claim and lets the next admission create the
         # sole restore task for this wave.
@@ -20062,28 +20131,25 @@ def reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None = None, se
                 source_id=wave.source_id,
                 wave_id=wave.id,
             )
-    affected_bytes = session.scalar(select(func.coalesce(func.sum(ObjectRecord.size_bytes), 0)).where(
-        ObjectRecord.id.in_(reset_object_ids)
-    )) or 0
+    progress['phase'] = 'commit'
     record_event(
         session,
         "WAVE_REPROCESS_APPROVED",
         (
-            f"Selective restore approved for {len(reset_object_ids)} unfinished object(s) / "
+            f"Selective restore approved for {affected_objects} unfinished object(s) / "
             f"{int(affected_bytes)} byte(s) in wave '{wave.name}'; "
             "Raikō::Sei will admit the AWS submission only when a restore slot is available"
             if wave.pipeline_run_id is not None else
-            f"Selective restore submission queued for {len(reset_object_ids)} unfinished object(s) / "
+            f"Selective restore submission queued for {affected_objects} unfinished object(s) / "
             f"{int(affected_bytes)} byte(s) in legacy wave '{wave.name}' by explicit operator approval"
         ),
         source_id=wave.source_id,
         wave_id=wave.id,
     )
-    session.commit()
-    return {
+    result = {
         "wave_id": wave.id,
         "status": wave.status,
-        "affected_objects": len(reset_object_ids),
+        "affected_objects": affected_objects,
         "affected_bytes": int(affected_bytes),
         "validation_wave_id": run.restore_validation_wave_id if run else None,
         "message": (
@@ -20091,6 +20157,8 @@ def reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None = None, se
             if wave.pipeline_run_id is not None else "Selective restore task queued"
         ),
     }
+    session.commit()
+    return result
 
 
 @app.post("/api/waves/{wave_id}/retry-restore-evidence")

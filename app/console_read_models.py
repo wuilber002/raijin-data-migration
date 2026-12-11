@@ -1169,33 +1169,19 @@ def _apply(connection, current, entity_type, identity, payload, batch=None):
     return touched
 
 
-def _flush(connection, current, batch):
-    """Apply one delta per cell, not dozens of SQL writes per object."""
-    # This must precede cell/ledger overwrites AND the later facts.sync call.
-    # Failure to fence a damaged capture rolls back this derived transaction;
-    # original domain/outbox writes and transfer workers are independent.
-    export_runtime.observe_root(connection, current, batch)
-    export_inventory.observe_root(connection, current, batch)
-    flight_lane_builds.observe(connection,current,batch['ledger'],batch.get('previous',{}))
-    flight_idle_builds.observe(connection,current,batch['ledger'],batch.get('previous',{}))
-    from app import console_completion_contexts
-    console_completion_contexts.observe(connection, current, batch['ledger'], batch.get('previous', {}))
-    from app import console_source_series_inputs
-    console_source_series_inputs.observe(connection,current,batch['ledger'],batch.get('previous',{}))
-    from app import console_completion_membership
-    console_completion_membership.sync(connection, current, batch['ledger'])
-    tenant = current["tenant_id"]
+def _flush_cells(connection, tenant, deltas):
+    """One delta per cell, including security threshold cross-dimensions."""
     threshold_key = ("global", 0, "auth-thresholds")
-    if any(key[0] == "global" and key[1] == 0 and key[2].startswith("auth-attempt:") for key in batch["deltas"]):
-        batch["deltas"].setdefault(threshold_key, defaultdict(int))
-    dimensions = list(batch["deltas"])
+    if any(key[0] == "global" and key[1] == 0 and key[2].startswith("auth-attempt:") for key in deltas):
+        deltas.setdefault(threshold_key, defaultdict(int))
+    dimensions = list(deltas)
     existing = {(scope, identity, dimension): json.loads(raw)
                 for scope, identity, dimension, raw in connection.execute(select(
                     cells.c.scope_type, cells.c.scope_id, cells.c.dimension, cells.c.metrics_json
                 ).where(cells.c.tenant_id == tenant,
                         tuple_(cells.c.scope_type, cells.c.scope_id, cells.c.dimension).in_(dimensions)))} if dimensions else {}
     rows, empty = [], []
-    for key, delta in batch["deltas"].items():
+    for key, delta in deltas.items():
         values = existing.get(key, {})
         previous_auth = dict(values) if key[0] == "global" and key[1] == 0 and key[2].startswith("auth-attempt:") else None
         for name, increment in delta.items():
@@ -1204,19 +1190,23 @@ def _flush(connection, current, batch):
                 raise RuntimeError("Projection contribution invariant violated")
         if previous_auth is not None:
             for name, increment in auth_statistics.threshold_delta(previous_auth, values).items():
-                batch["deltas"][threshold_key][name] += increment
+                deltas[threshold_key][name] += increment
         if not values.get("objects"):
             empty.append(key)
         else:
             rows.append(dict(tenant_id=tenant, scope_type=key[0], scope_id=key[1],
                              dimension=key[2], metrics_json=dumps(values)))
     if rows:
-        _upsert(connection, cells, rows, ("tenant_id", "scope_type", "scope_id", "dimension"), ("metrics_json",), bulk_parameters=True)
+        _upsert(connection, cells, rows, ("tenant_id", "scope_type", "scope_id", "dimension"),
+                ("metrics_json",), bulk_parameters=True)
     if empty:
         connection.execute(delete(cells).where(cells.c.tenant_id == tenant,
             tuple_(cells.c.scope_type, cells.c.scope_id, cells.c.dimension).in_(empty)))
+
+
+def _flush_ledger(connection, tenant, changes):
     rows, empty = [], []
-    for (kind, identity), payload in batch["ledger"].items():
+    for (kind, identity), payload in changes.items():
         if payload:
             rows.append(dict(tenant_id=tenant, entity_type=kind, entity_id=identity,
                 payload_json=dumps(report_records.ledger_payload(payload))))
@@ -1228,6 +1218,28 @@ def _flush(connection, current, batch):
     if empty:
         connection.execute(delete(ledger).where(ledger.c.tenant_id == tenant,
             entity_predicate(ledger, empty)))
+
+
+def _flush(connection, current, batch):
+    """Observe before-images before applying one bounded atomic write packet."""
+    detail = preparation_timing.detail_call
+    # Capture must precede cells/ledger/facts even for identical packets.
+    detail('flush_capture', export_runtime.observe_root, connection, current, batch)
+    detail('flush_capture', export_inventory.observe_root, connection, current, batch)
+    detail('flush_capture', flight_lane_builds.observe, connection,current,batch['ledger'],batch.get('previous',{}))
+    detail('flush_capture', flight_idle_builds.observe, connection,current,batch['ledger'],batch.get('previous',{}))
+    from app import console_completion_contexts, console_source_series_inputs, console_completion_membership
+    detail('flush_capture', console_completion_contexts.observe, connection, current, batch['ledger'], batch.get('previous', {}))
+    detail('flush_capture', console_source_series_inputs.observe, connection,current,batch['ledger'],batch.get('previous',{}))
+    detail('flush_membership', console_completion_membership.sync, connection, current, batch['ledger'])
+    tenant = current['tenant_id']
+    detail('flush_cells', _flush_cells, connection, tenant, batch['deltas'])
+    detail('flush_ledger', _flush_ledger, connection, tenant, batch['ledger'])
+    detail('flush_auxiliary', _flush_auxiliary, connection, current, batch)
+
+
+def _flush_auxiliary(connection, current, batch):
+    tenant = current['tenant_id']
     report_records.sync(connection, tenant, batch['ledger'])
     observability_navigation.observe(connection, current, batch['ledger'])
     from app import console_completion_geometry
@@ -1769,17 +1781,18 @@ def _consume(engine, *, batch_size=200, budget_seconds=2.0, _connection=None, _s
         preparation_timing.call('input_flush',_flush,connection, current, batch)
         preparation_timing.phase('input_indexes')
         archive_index.observe(connection, current, batch['ledger'], previous, now())
-        report_vectors.guarded_sync(connection, current, batch['ledger'], previous, now())
-        cost_units.guarded_sync(connection, current, batch['ledger'], previous, now())
-        cost_wave_frames.observe(connection, current, batch['ledger'], previous)
-        cost_parents.observe(connection, current, batch['ledger'], previous, now())
-        cost_publications.observe(connection, current, batch['ledger'], previous)
-        facts.sync(connection, current["tenant_id"], batch["ledger"])
-        failure_groups.observe(connection, current, batch['ledger'], previous, now())
-        wave_report_frames.observe(connection, current, batch['ledger'], previous, now())
-        head_touched = task_statistics.sync_heads(connection, current, batch["ledger"], previous)
+        detail = preparation_timing.detail_call
+        detail('indexes_vectors', report_vectors.guarded_sync, connection, current, batch['ledger'], previous, now())
+        detail('indexes_cost_units', cost_units.guarded_sync, connection, current, batch['ledger'], previous, now())
+        detail('indexes_cost_frames', cost_wave_frames.observe, connection, current, batch['ledger'], previous)
+        detail('indexes_cost_parents', cost_parents.observe, connection, current, batch['ledger'], previous, now())
+        detail('indexes_cost_publications', cost_publications.observe, connection, current, batch['ledger'], previous)
+        detail('indexes_facts', facts.sync, connection, current["tenant_id"], batch["ledger"])
+        detail('indexes_failures', failure_groups.observe, connection, current, batch['ledger'], previous, now())
+        detail('indexes_reports', wave_report_frames.observe, connection, current, batch['ledger'], previous, now())
+        head_touched = detail('indexes_tasks', task_statistics.sync_heads, connection, current, batch["ledger"], previous)
         touched.update(head_touched)
-        queue_index.sync(connection, current["tenant_id"], batch["ledger"], now())
+        detail('indexes_queue', queue_index.sync, connection, current["tenant_id"], batch["ledger"], now())
         membership.acknowledge(connection, current["tenant_id"], consumed)
         event_recovery.acknowledge(connection, current["tenant_id"], consumed)
         general_touched = set(batch["panel_scopes"].get(None, ()))

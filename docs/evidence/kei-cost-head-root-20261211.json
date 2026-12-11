@@ -1,0 +1,14 @@
+{
+  "candidate": "reuse unchanged cost head within configure when no state changed",
+  "decision": "discarded: second isolated PostgreSQL Root series did not reproduce an end-to-end gain",
+  "test": "tests/test_kei_cost_head_benchmark.py",
+  "objects_per_sample": 300,
+  "samples_per_variant_per_series": 6,
+  "equivalence": "ledger, cells, facts, membership, inventory, cost heads/generations/cells/clocks, source checkpoints and work counts",
+  "median_seconds": {
+    "first": {"sqlite": {"reference": 0.367925, "candidate": 0.288000}, "postgresql": {"reference": 0.715733, "candidate": 0.664873}},
+    "repeat": {"sqlite": {"reference": 0.268565, "candidate": 0.252597}, "postgresql": {"reference": 0.661981, "candidate": 0.678190}}
+  },
+  "structural_difference": "one fewer SQL execution in cost_units for an already-ready generation",
+  "limitations": "Small synthetic local Root scenario, no concurrent production transfers, host scheduling variation. The improvement is not proven for the VM; the code candidate was removed."
+}

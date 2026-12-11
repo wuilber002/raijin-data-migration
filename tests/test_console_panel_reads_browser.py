@@ -275,6 +275,30 @@ def test_operations_reader_is_independent_from_host_and_skips_time_only_dom_chur
     assert page.locator("[data-panel-read-error]").count() == 1
 
 
+def test_operations_freshness_changes_without_rerender_and_is_scoped_to_project(page):
+    page.evaluate("""() => {
+      $('#test-panel').id='health';
+      window.ops={objects:5,read_model:{availability:'AVAILABLE',computed_at:null}};
+      window.api=async()=>ops;
+      window.RaijinHealthPanels={acceptOperations:data=>$('#health').innerHTML=`<button>${data.objects}</button>`,
+        recovered:()=>{},failed:()=>{}};
+    }""")
+    script(page, "console-panel-reads.js")
+    script(page, "console-operations-panel.js")
+    page.evaluate("raijinRefreshOperationsPanel()")
+    freshness = page.locator("[data-operations-freshness]")
+    assert freshness.inner_text() == "Operações consolidadas"
+    page.evaluate("$('#health button').dataset.keep='yes';ops.read_model={availability:'STALE',computed_at:'2026-12-11T07:00:00Z'};raijinRefreshOperationsPanel()")
+    assert "Dados de operações desatualizados" in freshness.inner_text()
+    assert page.locator("#health button[data-keep=yes]").count() == 1
+    page.evaluate("ops.read_model.availability='AVAILABLE';raijinRefreshOperationsPanel()")
+    assert "Operações consolidadas" in freshness.inner_text()
+    page.evaluate("raijinSelectedProjectId='3';document.dispatchEvent(new CustomEvent('raijin:project-changed'))")
+    assert freshness.count() == 0
+    page.evaluate("delete ops.read_model;raijinRefreshOperationsPanel()")
+    assert freshness.count() == 0
+
+
 def test_observability_is_global_and_publication_does_not_invalidate_health(page):
     install_routing(page)
     page.evaluate("""() => RaijinPublicationRefresh.refresh([

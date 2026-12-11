@@ -1,0 +1,24 @@
+{
+  "candidate": "replace membership future-protocol point read with guarded conflict update and guarded delete",
+  "decision": "not incorporated: initial PostgreSQL series regressed changed and deleted scenarios; complete safety and persistent-state equivalence remain unproven",
+  "test": "tests/test_kei_membership_benchmark.py",
+  "objects_per_sample": 300,
+  "samples_per_variant_per_scenario_per_series": 4,
+  "order": "ABBA ABBA, transaction rolled back after each Root",
+  "equivalence_observed": "ledger, aggregate cells, facts, membership, live inventory, source checkpoints, inbox identities and Root work counts",
+  "postgresql_median_seconds": {
+    "first": {
+      "initial": {"reference": 0.745909, "candidate": 0.602818},
+      "replay": {"reference": 0.566479, "candidate": 0.477512},
+      "changed": {"reference": 0.680224, "candidate": 0.776228},
+      "deleted": {"reference": 0.586461, "candidate": 0.632536}
+    },
+    "repeat": {
+      "initial": {"reference": 0.781794, "candidate": 0.728287},
+      "replay": {"reference": 0.655797, "candidate": 0.613850},
+      "changed": {"reference": 0.684103, "candidate": 0.623504},
+      "deleted": {"reference": 0.655763, "candidate": 0.643204}
+    }
+  },
+  "limitations": "Synthetic 300-object scenarios and four samples per variant, not production throughput. Comparisons omit some auxiliary tables. Unknown-protocol preservation, rollback and unknown-coverage protection passed in SQLite and PostgreSQL; concurrency and complete auxiliary equivalence still need dedicated tests before any use. SQLite equivalence passed separately; PostgreSQL ran on an isolated local test instance."
+}

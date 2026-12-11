@@ -1,0 +1,23 @@
+{
+  "candidate": "batch open-restore cost clock writes in the bounded Root input packet",
+  "state": "implemented and validated locally; not published",
+  "test": "tests/test_kei_archive_clock_profile.py",
+  "scenario": "synthetic archive objects with open restore clocks, no production traffic",
+  "objects_in_initial_turn": 300,
+  "samples_per_variant": 4,
+  "ordering": "ABBA ABBA, transaction rolled back after each Root turn",
+  "postgresql_median_seconds": {
+    "experimental_initial_first": {"reference": 1.964647, "batch": 0.954899},
+    "experimental_initial_repeat": {"reference": 1.712944, "batch": 0.832680},
+    "implemented_initial": {"reference": 1.722723, "batch": 0.725363},
+    "implemented_closed_partial_shared_turn": {"reference": 0.923368, "batch": 0.712636},
+    "implemented_deleted_partial_shared_turn": {"reference": 0.907033, "batch": 0.832417}
+  },
+  "measured_initial_sql_executions_in_cost_phase": {"reference": 330, "batch": 31},
+  "equivalence_observed": "ledger, aggregate cells, facts, membership, live inventory, inventory heads, checkpoints, generations and members, cost heads, generations, cells, clocks, frame heads, frames, frame quantities, broadcasts and publications for identical rolled-back Root inputs",
+  "expanded_equivalence": "6 cases passed on SQLite and local PostgreSQL for initial, closed and deleted scenarios; concurrent local tests mean their timings are not performance evidence",
+  "failure_recovery": "A failure after the batch write rolls back the auxiliary clock savepoint, preserves the main Root update and allows cost rebuilding; 2 cases passed on SQLite and local PostgreSQL",
+  "namespace_and_generation_isolation": "One packet updates the replacement generation while deleting an active-generation clock, without changing another tenant; duplicate keys fail closed and savepoint rollback restores all three namespaces. Two cases passed on SQLite and local PostgreSQL.",
+  "regression": "82 passed and 22 browser cases skipped in the combined run; those 22 passed in a separate enabled Chromium run. Expanded equivalence and failure recovery also passed separately; test counts overlap.",
+  "limitations": "Small synthetic single-worker local PostgreSQL, no VM contention; shared-turn differential samples process 225 items including only 75 mutations. Not evidence of production throughput or authorization to publish."
+}

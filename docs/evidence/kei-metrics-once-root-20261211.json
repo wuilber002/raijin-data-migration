@@ -1,0 +1,22 @@
+{
+  "candidate": "reuse per-object metrics across source/wave and current/all contribution dimensions",
+  "decision": "discarded: no consistent full Root speedup; PostgreSQL replay and deletion regressed",
+  "samples_per_variant": 4,
+  "objects_per_sample": 300,
+  "same_state": true,
+  "postgresql_median_seconds": {
+    "initial": {"reference": 1.062278, "candidate": 1.044556},
+    "replay": {"reference": 0.665074, "candidate": 0.771640},
+    "changed": {"reference": 0.577303, "candidate": 0.502324},
+    "deleted": {"reference": 0.620720, "candidate": 0.660276}
+  },
+  "sqlite_median_seconds": {
+    "initial": {"reference": 0.291012, "candidate": 0.199387},
+    "replay": {"reference": 0.324937, "candidate": 0.338921},
+    "changed": {"reference": 0.357676, "candidate": 0.347397},
+    "deleted": {"reference": 0.284923, "candidate": 0.373058}
+  },
+  "test_report": "/tmp/raijin-kei-metrics-once.xml",
+  "tests_passed": 8,
+  "limitations": "Synthetic local benchmark; another regression suite was running concurrently, so host load was not isolated. Results do not prove or disprove a production gain. Candidate and simulated reference were removed after measurement."
+}

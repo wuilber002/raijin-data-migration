@@ -2,6 +2,123 @@
 
 Criado em 09/12/2026, fuso America/Sao_Paulo.
 
+## Continuação autorizada — gravações e leitores persistidos
+
+Em 11/12 o operador autorizou implementar o que falta em M2 e M3 e pediu uma
+tarefa interna para acompanhar a continuação. Tarefa interna criada e ativa,
+com base em `7ca8780`; a worktree começa limpa. A entrega anterior já está
+publicada na main, mas seu aceite na VM continua pendente de bundle posterior
+à instalação. Não tratar a autorização anterior de publicação como autorização
+para publicar esta nova etapa ou ativar leitores na VM.
+
+| Ordem | Trabalho pendente | Estado e critério de aceite |
+| --- | --- | --- |
+| P1 | Detalhar custo das gravações do Kei | Em análise. Separar observadores, células, ledger e índices auxiliares na medição, com nomes fixos, sem SQL nem dados sensíveis; preservar a interpretação dos tempos e a distinção entre chamadas e linhas. |
+| P2 | Reduzir trabalho de gravação comprovadamente redundante | Em análise. Avaliar células agregadas regravadas com valores idênticos e outras oportunidades apontadas pela medição. Comparar processamento completo sobre o mesmo estado, incluindo carga inicial, replay, alterações e exclusões. Não incorporar hipótese apenas por ganho em uma instrução isolada; preservar locks, deltas, observadores e checkpoints. |
+| P3 | Desacoplar validação do monitor persistido | Em análise. O leitor atual depende da promoção de transfer-queue. Avaliar um gate independente com comparação completa, cobertura de geração/escopo e rollback explícito, sem ativação implícita nem cálculos de inventário nos GETs. Preservar políticas já configuradas. |
+| P4 | Integração e evidências | Pendente. Exercitar ausência/corrupção de publicação, escopo incompleto, mudança de geração, estados parciais/desatualizados e recusa sem zeros inventados; regressão SQLite/PostgreSQL, plano de rollout e resultados favoráveis ou desfavoráveis preservados. |
+
+Somente análise e desenvolvimento local estão em andamento. As oportunidades
+acima não são ganhos demonstrados nem novos leitores ativos. Não recriar waves,
+resetar preparação, aumentar recursos, executar operações cloud ou atualizar a
+VM. Publicação desta continuação exige autorização específica. A confirmação
+do ganho operacional depende de janela útil e bundle novo do operador.
+
+**Intercorrência operacional, bundle 064011Z:** o operador informou que a
+atualização parece travada e pediu diagnóstico prioritário. SHA256 do ZIP:
+`7ca9ec8835f91b5bb3b94b7ff6045c29e36a724f34dac5b4b46876ac207cce04`;
+captura 11/12 às 03:40:11 BRT. Ainda está em `68f9c24`, schema 123, alvo
+`7ca8780`, DRAINING/15% desde 03:28:55. Os seis participantes atuais estão
+HELD na geração 50; há mais de 100 operações (a amostra de 100 é toda do Sei,
+geração 49). Sei registra OOM e 573 reinícios, último start 03:28:49 BRT.
+Tarefa 3639, wave 118, continua RUNNING/573 tentativas, lease até 03:33:41;
+waves 118/119 não têm job AWS registrado. Banco sem bloqueadores na captura.
+O código exige ausência de operações e tarefas RUNNING para repouso e não
+reconcilia automaticamente operações de workers mortos. A correção de OOM
+publicada não pode executar antes da instalação e não remove esses registros
+legados. Não liberar por idade nem usar a recuperação exclusiva de HTTP para
+workers. Recuperação exige evidência atual do dono e revalidação do trabalho;
+nenhuma mutação na VM ou implementação de recuperação autorizada nesta análise.
+
+**Autorização posterior de recuperação:** o operador aprovou implementar a
+recuperação assistida específica com prévia e confirmação. A consulta atual
+confirmou exatamente 573 operações antigas do Sei e somente a tarefa 3639
+(wave 118/source 31) RUNNING. O reinício do container às 03:28:49 BRT é posterior
+ao último registro, às 03:28:41. O atualizador encerrou; uma nova tentativa
+`d071fee9a7208eaff82c1ee2e52cd6e5` voltou a DRAINING com PID 63714 e a mesma
+manutenção ERROR_PAUSED. Não considerar o resultado AVAILABLE de uma consulta
+posterior como sucesso da instalação.
+
+Ferramenta individual, mantida fora da distribuição, compatível
+com a revisão legada instalada, sem exigir implantação prévia. Ela usa o mesmo
+lock do atualizador, inspeciona o único Sei local, exige todos os participantes
+HELD/frescos e a mesma manutenção encerrada, recusa operações desconhecidas,
+dono atual, tarefas/leases/discovery ativos e evidências já registradas de
+restore. SHA256 fecha o plano; revalidação, recuperação de ownership da mesma
+tarefa, remoção apenas dos tokens selecionados e auditoria completa em Event
+ocorrem na mesma transação. A manutenção permanece ativa, waves/objetos não
+são alterados e nenhuma chamada cloud é feita. Ausência de job registrado
+continua explicitamente `UNKNOWN_NO_RECORDED_JOB`, não prova de ausência AWS.
+O cancelamento auxiliar escreve somente o pedido cooperativo do request exato
+em DRAINING; nunca envia sinais ou interrompe a migração. Instalar `7ca8780`
+pelo fluxo normal antes de sair da manutenção.
+
+Validação da ferramenta: 61 testes locais aprovados em SQLite/PostgreSQL,
+incluindo rollback após DELETE, mudança entre prévia/confirmação, recusa de
+trabalho ativo, isolamento de credenciais e 573 tokens com modelos completos.
+Tentativas anteriores incluíram duas falhas de fixtures de teste, corrigidas
+antes da rodada final. Nenhuma recuperação foi executada na VM. A entrega do
+arquivo e sua prévia são uma intercorrência operacional separada; P1–P4 e a
+tarefa interna original continuam abertos.
+
+P1/P2 têm alterações locais ainda experimentais: detalhamento subordinado aos
+tempos existentes e guarda de igualdade das células. Primeira rodada: 19 testes
+de telemetria aprovados, quatro desmarcados; não comprova Root completo nem
+ganho de desempenho e não libera publicação. Prioridade momentânea é responder
+à análise operacional solicitada; a tarefa de implementação permanece ativa.
+
+**Comparativo P2:** a guarda que evita UPDATE físico de células idênticas foi
+testada no Root completo com 300 objetos, ABBA duas vezes, inserção, replay,
+alteração e exclusão, nos dois bancos; oito cenários preservaram dados e
+checkpoints. No PostgreSQL as medianas referência → candidata foram 0,599 →
+0,593 s, 0,550 → 0,604 s, 0,563 → 0,558 s e 0,584 → 0,593 s. Não há ganho
+consistente e a candidata foi retirada do código de produção. Resultado local
+não representa throughput da VM. A evidência é
+`docs/evidence/kei-cell-guard-root-20261211.json`; P2 continua aberto para uma
+alternativa comprovada. A instrumentação detalhada P1 continua experimental.
+
+Uma segunda candidata reutilizou métricas por objeto entre dimensões. O Root
+preservou estado nos oito cenários, mas no PostgreSQL o replay passou de
+0,665 para 0,772 s e a exclusão de 0,621 para 0,660 s; carga inicial e mudança
+variaram na direção oposta. A candidata foi retirada; amostras e limites em
+`docs/evidence/kei-metrics-once-root-20261211.json`. P2 continua aberto.
+A série coincidiu com outra regressão local; a carga compartilhada impede
+atribuir as diferenças exclusivamente à candidata.
+
+**P1/P3, regressão local:** instrumentação de subfases com nomes fixos e sem
+dados privados, e gate independente `restore-monitor`, implementados na
+worktree. A aprovação compara todo o histórico e exige captura ALL, baseline,
+saúde e ausência de pendências; falha ou dados ausentes não viram zero. OFF
+específico sobrepõe ON global, sem alterar a política de transfer-queue. O GET
+promovido não consulta inventário. Uma rodada concluída aprovou 38 testes em
+SQLite e PostgreSQL, inclusive o gate independente em transação somente de
+leitura. Estas alterações não foram publicadas ou ativadas na VM. P2 permanece
+aberto.
+
+A regressão complementar terminou: 62 testes aprovados, com sobreposição à
+rodada de 38; não somar os totais. O detalhamento adicional do custo foi
+revalidado em três testes. Em uma amostra local de 40 objetos, `cost_units`
+fez 11 chamadas PostgreSQL, ante cinco de publicações de custo; a amostra
+não demonstra o perfil da VM e não justifica isoladamente uma otimização.
+As medições da VM posteriores à instalação ainda são necessárias.
+
+**Terceira candidata P2:** remoção de uma leitura repetida de metadados de
+custos com geração READY. O Root completo preservou estado, com seis amostras
+ABBA por variante. Em PostgreSQL a mediana passou de 0,716 para 0,665 s na
+primeira série, mas de 0,662 para 0,678 s na repetição isolada. Uma execução
+SQL a menos foi confirmada; o ganho final não se repetiu, então o código foi
+retirado. Evidência: `docs/evidence/kei-cost-head-root-20261211.json`.
+
 ## Tarefa ativa de três melhorias em 11 de dezembro
 
 Prioridade adicional autorizada pelo operador: corrigir os reinícios por OOM
@@ -614,3 +731,81 @@ o trabalho de escala de K3 não está concluído.
 
 Atualizar estado, evidência, commit e próxima ação ao concluir cada marco.
 Não marcar K3 a K9 concluídas por ter entregue apenas o novo container.
+
+### Continuação local — 11/12, após recuperação assistida
+
+- Operações: o indicador de atualidade acompanha mudanças de disponibilidade mesmo
+  quando os dados dos cartões não mudam; ao trocar de projeto é removido. O teste
+  real em Chromium cobre disponível, desatualizado, data ausente e troca de
+  projeto: 4 testes de operações aprovados. Nenhum leitor foi ativado.
+- Monitor: uma comparação local de 27 waves ultrapassou o limite de 25 por
+  página e recusou a promoção depois de uma divergência na última wave. O
+  teste confirma que não se aprova apenas a primeira página, sem alterar flags.
+  A regressão conjunta de monitor e métricas concluiu com 39 casos aprovados,
+  incluindo PostgreSQL temporário local.
+  Um teste adicional confirmou que uma promoção por projeto continua válida
+  quando o monitor global é desativado, sem ativar a fila de transferências.
+  Esgotar o orçamento de tempo ou de bytes na comparação também foi testado:
+  nenhum dos dois casos publica flag ou prova parcial, nem deixa operação aberta.
+- Uma nova rodada da suíte de custo e equivalência passou em 32 casos, incluindo
+  SQLite e PostgreSQL. Como houve outras cargas locais concorrentes, seus tempos
+  não são prova de ganho; permanece válida a decisão anterior de não incorporar
+  o cache de cabeça sem ganho reproduzível no Root completo.
+- A instrumentação detalhada aponta `flush_membership`, `flush_ledger`,
+  `flush_auxiliary` e `indexes_cost_units` como candidatos para investigação.
+  A alteração de relógios de custo abaixo passou em séries isoladas do Root e
+  em verificações adicionais; outras candidatas sem ganho comprovado foram
+  descartadas. Isso não encerra a investigação global de carga e contenção.
+- Um experimento de conflito protegido para membership eliminou uma leitura
+  por lote e passou nos quatro cenários sintéticos em SQLite e PostgreSQL. Duas
+  séries mostraram resultados mistos no Root completo: alteração e exclusão
+  pioraram na primeira série. A candidata permanece somente no teste e não foi
+  incorporada; faltam também testes de concorrência e protocolos desconhecidos.
+  Evidência: `docs/evidence/kei-membership-guard-root-20261211.json`.
+- Relógios de restore de custo: Root sintético de 300 objetos arquivados abertos
+  fazia 300 gravações SQL individuais. Candidata local agrupa somente o pacote
+  limitado de entrada, antes das células e publicações, mantendo a transação.
+  Em PostgreSQL, a mediana do Root inicial passou de 1,72 s para 0,73 s na
+  comparação da implementação real; alterações e exclusões também foram
+  comparadas. Casos de rollback, identidades repetidas e isolamento entre
+  tenants passaram em SQLite e PostgreSQL. Ensaio sintético não garante ganho na
+  VM; os cenários sintéticos não substituem validação operacional.
+  Evidência: `docs/evidence/kei-archive-clock-batch-root-20261211.json`.
+- Falha depois de gravar os relógios em lote: teste no Root confirmou que o
+  savepoint desfaz a gravação auxiliar, preserva a atualização principal,
+  invalida a geração afetada e reconstrói o relógio; aprovado em SQLite e
+  PostgreSQL local (2 casos).
+- Comparação ampliada das estruturas auxiliares: seis casos passaram em SQLite
+  e PostgreSQL, cobrindo construção inicial, fechamento e exclusão. Além das
+  projeções antes comparadas, foram conferidos cabeças, checkpoints, gerações e
+  membros do inventário, quadros e publicações de custo. Outros testes locais
+  rodavam simultaneamente; os tempos desta rodada não são prova de desempenho.
+- Isolamento entre gerações e tenants: o mesmo lote removeu um relógio da
+  geração ativa e atualizou a substituta, sem tocar outro tenant. O teste também
+  confirmou rollback e rejeição de identidade duplicada nos dois bancos locais.
+- O bundle 071726Z confirma atualização para `7ca8780` e manutenção encerrada;
+  a wave 118 parou no preflight por divergência de região. Isso não valida a
+  vazão do Kei nem autoriza alterar a source ou executar operações AWS.
+- Bundle 074900Z: reprocessamento da wave #118 excedeu 65.535 parâmetros;
+  a source já estava corrigida e o pipeline permaneceu `NEEDS_ATTENTION`.
+  A candidata local pagina 500 objetos por vez em uma única transação e inclui
+  diagnóstico correlacionado, sem SQL ou parâmetros. Teste PostgreSQL com
+  267.880 objetos passou; duração/pressão em produção não foram validadas.
+  Não há checkpoints intermediários: um erro antes do commit desfaz as páginas.
+  Evidência: `docs/evidence/wave-reprocess-bounded-20261211.json`.
+- Seleção de sources concluídas: no mesmo bundle houve cancelamento por prazo
+  da consulta de seleção do Kei. Um ensaio PostgreSQL sintético com 500 mil
+  alterações mostrou varreduras repetidas da fila no plano correlacionado;
+  buscas pontuais tiveram plano diferente. Isso não comprova o plano da VM.
+  Nenhuma substituição foi incorporada: ainda é necessário comprovar rodízio,
+  ausência de inanição e equivalência com grande número de sources.
+- Repetição integrada de reprocessamento, custo, monitor e interface: 31 casos
+  aprovados antes da interrupção manual aos 497 s; ela não constitui regressão
+  completa. Os resultados das suítes específicas anteriores continuam
+  registrados separadamente; a regressão subsequente é registrada abaixo.
+- Nova regressão de custo, monitor e instrumentação concluída: 82 aprovados,
+  incluindo PostgreSQL local; 22 casos de navegador ficaram desabilitados nessa
+  execução e passaram em execução separada com Chromium local (22 aprovados).
+  Os testes adicionais de isolamento e rollback passaram separadamente nos dois
+  bancos; os seis cenários de equivalência ampliada também passaram. Suítes
+  sobrepostas: não somar os números como casos únicos. Nenhum leitor foi ativado.

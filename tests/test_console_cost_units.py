@@ -293,6 +293,36 @@ def test_real_sql_failure_rolls_back_only_auxiliary_savepoint(costdb, monkeypatc
     assert quantity(costdb)['metrics']['bytes'] == 222
 
 
+def test_batched_open_clock_is_rolled_back_when_auxiliary_flush_fails(costdb, monkeypatch):
+    """The batched clock write must not escape Root's auxiliary savepoint."""
+    with costdb.begin() as connection:
+        obj(connection, size=100)
+    ready(costdb)
+    with costdb.begin() as connection:
+        assert connection.execute(select(costs.clocks)).first() is None
+        connection.execute(text("UPDATE objects SET storage_class='GLACIER', "
+            "state='RESTORED', restored_at=:at, size_bytes=222 WHERE id=1"),
+            {'at': datetime.now(timezone.utc)})
+    observed = []
+    def fail_after_clock(connection, *_):
+        observed.append(connection.execute(select(costs.clocks)).first() is not None)
+        raise RuntimeError('simulated post-clock failure')
+    with monkeypatch.context() as patch:
+        patch.setattr(costs, '_flush', fail_after_clock)
+        assert rm.consume(costdb, batch_size=10)['processed']
+    assert observed == [True]
+    with costdb.begin() as connection:
+        current = rm.state(connection)
+        assert connection.execute(select(costs.clocks)).first() is None
+        assert rm.read_snapshot(connection, 'source', 1)['payload']['totals']['bytes'] == 222
+        assert costs.head(connection, current['tenant_id'])['active_generation'] is None
+        connection.execute(update(costs.heads).values(retry_at=None))
+    ready(costdb)
+    with costdb.connect() as connection:
+        assert connection.execute(select(costs.clocks)).first() is not None
+    assert quantity(costdb)['metrics']['bytes'] == 222
+
+
 def test_invalid_configuration_never_truncates_or_hot_retries(costdb):
     with costdb.begin() as connection:
         obj(connection)

@@ -3054,6 +3054,7 @@ Famílias administrativas disponíveis:
 | `deep-audits` | 0 ou ID do projeto | Progresso, falhas e evidências de auditorias, sem reler o inventário |
 | `active-operations` | 0 ou ID do projeto | Até vinte pesquisas e vinte tarefas RUNNING com o último evento pertinente |
 | `transfer-queue` | 0 ou ID do projeto | Fila rica, controles por escopo, restores e workers; exige captura ALL, não um cohort de sources |
+| `restore-monitor` | 0 ou ID do projeto | Monitor paginado de restore; validação própria da navegação e dos totais de todas as waves, independente da promoção da fila; exige captura ALL |
 | `operations` | 0 ou ID do projeto | Cards de saúde/atividade completos; exige captura ALL |
 | `observability` | 0 | Falhas, deadlines e riscos globais; exige captura ALL |
 | `console-security` | 0 | Indicadores privados ADMIN/Prometheus; exige captura ALL, sem hints públicos |
@@ -3070,6 +3071,25 @@ Os cálculos de custo e a variante `include_costs=true` **não estão prontos**:
 sob flag `project-summary`, essa variante responde indisponibilidade explícita,
 não executa o cálculo antigo. Não promover esse painel em produção antes da
 conclusão da cobertura de variantes e da indicação visual de idade nos painéis.
+
+O monitor de restore admite validação, promoção e reversão próprias, sem
+promover `transfer-queue`. A validação compara todas as waves, inclusive as
+históricas e dispensadas, suas prioridades e seus totais de referência. É uma
+operação administrativa potencialmente pesada, limitada por tempo e bytes;
+falhas ou comparação parcial não habilitam o leitor. Captura, fatos e escopo
+completos são obrigatórios. Depois de promovido, o GET lê pontos persistidos,
+identifica dados atrasados e responde indisponibilidade se a prova ou um ponto
+necessário faltar. O comando de reversão de um projeto sobrepõe uma promoção
+global; a política da fila continua independente.
+
+```bash
+python3 scripts/console-read-models.py validate-panel --panel restore-monitor --scope-id ID_DO_PROJETO --confirm
+python3 scripts/console-read-models.py promote-panel --panel restore-monitor --scope-id ID_DO_PROJETO --confirm
+python3 scripts/console-read-models.py demote-panel --panel restore-monitor --scope-id ID_DO_PROJETO --confirm
+```
+
+Use `--scope-id 0` para o escopo global, somente após comparação global. A
+existência desses comandos não autoriza ativação em produção.
 
 Somente em janela aprovada, exemplos de administração **não executados na VM**:
 

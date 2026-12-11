@@ -31,7 +31,8 @@ PARENT_FAMILIES = frozenset({'source-cost', 'project-cost'})
 REPORT_FAMILIES = frozenset({'wave-report'})
 SOURCE_REPORT_FAMILIES = frozenset({'source-completion','source-throughput'})
 DETAIL_FAMILIES = frozenset({'observability-details','console-sessions'})
-READERS = FAMILIES | PARENT_FAMILIES | REPORT_FAMILIES | SOURCE_REPORT_FAMILIES | DETAIL_FAMILIES
+PAGED_FAMILIES = frozenset({'restore-monitor'})
+READERS = FAMILIES | PARENT_FAMILIES | REPORT_FAMILIES | SOURCE_REPORT_FAMILIES | DETAIL_FAMILIES | PAGED_FAMILIES
 INTERNAL_FAMILIES = frozenset({'source-report-wave','restore-monitor-wave','pipeline-wave','pipeline-run','flight-board-wave'})
 PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alerts", "operations", "observability", 'restore-monitor-wave'}), "audit": frozenset({"deep-audits"}),
                      "mixed": frozenset({"transfer-queue", "deep-audits", "operational-alerts", "operations", "observability", 'restore-monitor-wave'}),
@@ -41,6 +42,7 @@ PROGRESS_FAMILIES = {"transfer": frozenset({"transfer-queue", "operational-alert
 def valid_scope(family, identity):
     if family not in READERS or type(identity) is not int or identity < 0:
         return False
+    if family in PAGED_FAMILIES: return identity<2**63
     if family in SOURCE_REPORT_FAMILIES: return 0<identity<2**63
     if family in REPORT_FAMILIES:
         return identity < 2**63  # zero selects inherited global policy, not DTO #0
@@ -818,6 +820,11 @@ def configure_reader(engine, family, identity, *, promote=False, demote=False,
     models.generation_context.require_active()
     if not valid_scope(family, identity):
         raise ValueError("Invalid panel scope")
+    if family == 'restore-monitor':
+        if max_report_bytes is not None or report_budget_seconds is not None:
+            raise ValueError('Monitor comparison uses its fixed administrative budget')
+        from app import console_restore_monitor
+        return console_restore_monitor.configure_reader(engine,identity,promote=promote,demote=demote)
     if family == 'console-sessions':
         if max_report_bytes is not None or report_budget_seconds is not None:
             raise ValueError('Session comparison uses its fixed administrative budget')

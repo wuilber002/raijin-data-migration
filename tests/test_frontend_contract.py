@@ -1407,7 +1407,8 @@ def test_inline_code_uses_compact_chip_styling_instead_of_large_code_blocks():
 def test_source_region_is_derived_and_read_only_from_the_aws_connection():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert 'id="region" required readonly' in page
-    assert "applyAwsConnectionRegion(){const c=" in page
+    assert "applyAwsConnectionRegion(source){const c=" in page
+    assert "applyAwsConnectionRegion(s);" in page
     assert "aws-connection-region" in page
     assert "region.control_bucket" in page
 

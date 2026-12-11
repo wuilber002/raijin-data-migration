@@ -223,6 +223,36 @@ def _clock(connection, tenant, gen, identity, payload, item, previous):
             clocks.c.generation == gen['generation'], clocks.c.object_id == identity))
 
 
+def _clock_batch(connection, changes):
+    """Apply one bounded Root packet before its cost cells/publications.
+
+    The caller has already loaded the before-images and frozen in-progress
+    frames. One identity occurs at most once per generation in a Root packet.
+    Bootstrap and clock advancement keep their existing single-row path.
+    """
+    from app import console_read_models as rm
+    writes, removals, seen = [], [], set()
+    for tenant, gen, identity, payload, item, previous in changes:
+        key = (tenant, gen['generation'], identity)
+        if key in seen:
+            raise RuntimeError('Duplicate cost clock in bounded input packet')
+        seen.add(key)
+        values = None
+        if item and item.open_start_us is not None and item.metrics['bytes']:
+            values = dict(tenant_id=tenant, generation=gen['generation'], object_id=identity,
+                source_id=int(payload['s']), wave_id=payload.get('w'), start_us=item.open_start_us, active=item.active_open)
+        if values and (not previous or any(previous[name] != value for name, value in values.items())):
+            writes.append(values)
+        elif not values and previous:
+            removals.append(key)
+    if writes:
+        rm._upsert(connection, clocks, writes, ('tenant_id', 'generation', 'object_id'),
+            ('source_id', 'wave_id', 'start_us', 'active'), bulk_parameters=True)
+    if removals:
+        connection.execute(delete(clocks).where(tuple_(clocks.c.tenant_id, clocks.c.generation,
+            clocks.c.object_id).in_(removals)))
+
+
 def _freeze_scopes(connection, current, gen, payloads):
     from app import console_cost_frames as frames
     keys = {(scope, int(payload[key])) for payload in payloads if payload
@@ -235,7 +265,7 @@ def sync(connection, current, after, before, at):
     row = configure(connection, current, at)
     if not row or not row['enabled']:
         return set()
-    tenant, deltas = current['tenant_id'], {}
+    tenant, deltas, clock_changes = current['tenant_id'], {}, []
     objects = {identity: payload for (kind, identity), payload in after.items() if kind == 'objects'}
     previous_payloads = {identity: json.loads(before[('objects', identity)]) if isinstance(before.get(('objects', identity)), str)
         else before.get(('objects', identity)) for identity in objects}
@@ -259,7 +289,7 @@ def sync(connection, current, after, before, at):
             new = _quantities(objects[identity], gen, at)
             _delta(deltas, gen, previous, old, -1)
             _delta(deltas, gen, objects[identity], new, 1)
-            _clock(connection, tenant, gen, identity, objects[identity], new, clock)
+            clock_changes.append((tenant, gen, identity, objects[identity], new, clock))
     if row['replay_object_id'] in objects and row['building_generation']:
         try:
             _quantities(objects[row['replay_object_id']], _generation(connection, tenant, row['building_generation']), at)
@@ -268,6 +298,7 @@ def sync(connection, current, after, before, at):
         else:
             connection.execute(update(heads).where(heads.c.tenant_id == tenant).values(
                 retry_at=None, replay_object_id=None, updated_at=at))
+    _clock_batch(connection, clock_changes)
     return _flush(connection, tenant, deltas)
 
 

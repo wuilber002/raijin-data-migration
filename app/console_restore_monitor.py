@@ -16,6 +16,7 @@ from app import console_read_facts as facts
 
 PROTOCOL = 1
 FAMILY = 'restore-monitor-wave'
+READER = 'restore-monitor'
 SCOPE = 'ui/'+FAMILY
 MAX_ROW = 4096
 NAV_VERSION = 1
@@ -31,7 +32,7 @@ FIELDS = dict(total_files='objects', total_bytes='bytes',
     failed_files='failed_objects', failed_bytes='failed_bytes')
 
 
-def proof_route(current):
+def proof_route(current, *, independent=False):
     """Lossless generation binding in the existing 32-character route journal."""
     generation=current['generation']
     try:
@@ -42,7 +43,7 @@ def proof_route(current):
             _fail()
     except ValueError:
         _fail()
-    return 'rm2:'+base64.urlsafe_b64encode(value).decode().rstrip('=')
+    return ('mr2:' if independent else 'rm2:')+base64.urlsafe_b64encode(value).decode().rstrip('=')
 
 
 def encode(kind, row):
@@ -129,12 +130,27 @@ def page_rows(connection, project, tenant, page, limit):
         .where(ranked.c.position>start,ranked.c.position<=start+limit).order_by(ranked.c.position)).mappings())
 
 
-def approved(connection,current,project):
+def approved(connection,current,project, *, independent=False):
     from app import console_read_models as rm
     row=connection.execute(select(rm.routes.c.enabled,rm.routes.c.verified_version).where(
-        rm.routes.c.tenant_id==rm.route_owner(current),rm.routes.c.route==proof_route(current),
+        rm.routes.c.tenant_id==rm.route_owner(current),rm.routes.c.route==proof_route(current,independent=independent),
         rm.routes.c.scope_id.in_([project,0])).order_by(rm.routes.c.scope_id.desc()).limit(1)).first()
     return bool(row and row[0] is True and type(row[1]) is int and 0<=row[1]<=current['version'])
+
+
+def reader_policy(connection, current, project):
+    """An explicit monitor policy wins; absent policies retain the queue gate.
+
+    In particular OFF must not fall through to an inherited queue ON. No flag
+    is created here and an old queue proof cannot certify a new monitor route.
+    """
+    from app import console_read_models as rm
+    row=connection.execute(select(rm.routes.c.enabled).where(
+        rm.routes.c.tenant_id==rm.route_owner(current),rm.routes.c.route==READER,
+        rm.routes.c.scope_id.in_([project,0])).order_by(rm.routes.c.scope_id.desc()).limit(1)).first()
+    if row is not None:
+        return row[0] is True, True
+    return rm.route_enabled(connection,'transfer-queue',project,fallback_global=True), False
 
 
 def _fail():
@@ -195,13 +211,17 @@ def read(session, *, project_id=None, page=1, limit=5):
     """Never query objects/queue/ledger/cells or write from a request."""
     from app import main, console_read_models as rm, console_read_panels as panels
     connection=session.connection()
-    if not rm.route_enabled(connection,'transfer-queue',project_id or 0,fallback_global=True):
+    current=connection.execute(select(rm.control).where(
+        rm.control.c.id==rm.generation_context.slot())).mappings().first()
+    if current is None:
+        return None
+    enabled,independent=reader_policy(connection,current,project_id or 0)
+    if not enabled:
         return None
     try:
-        if not rm.scopes.covers_reader(connection,'transfer-queue',project_id or 0):
+        if not rm.scopes.covers_reader(connection,READER if independent else 'transfer-queue',project_id or 0):
             _fail()
-        current=rm.state(connection)
-        if not current['baseline_complete'] or not approved(connection,current,project_id or 0):
+        if not current['baseline_complete'] or not approved(connection,current,project_id or 0,independent=independent):
             _fail()
         rows=page_rows(connection,project_id,current['tenant_id'],page,limit)
         total=int(rows[0]['total']) if rows else 0
@@ -246,6 +266,47 @@ def read(session, *, project_id=None, page=1, limit=5):
     except (rm.ProjectionUnavailable,ValueError,TypeError,KeyError,RecursionError) as error:
         message=str(error) if isinstance(error,rm.ProjectionUnavailable) else 'Acompanhamento histórico persistido incompatível; necessária revisão administrativa.'
         raise HTTPException(503,detail=message,headers={'Retry-After':'5'}) from None
+
+
+def configure_reader(engine, project, *, promote=False, demote=False):
+    """Explicit full-history comparison, independent of transfer-queue DTOs.
+
+    Installation, HTTP and Root never invoke this writer. Admission fences the
+    comparison against maintenance; proof and flag commit together or not at
+    all. Existing queue policies/proofs are never changed, even on rollback.
+    """
+    from app import console_read_models as rm, console_read_panels as panels
+    from app.console_generation_admin import admitted
+    rm.generation_context.require_active()
+    if type(project) is not int or not 0<=project<2**63 or promote and demote:
+        raise ValueError('Invalid monitor administration')
+    with admitted(engine), panels._comparison_transaction(engine) as connection:
+        if not rm._lock(connection):
+            raise rm.ProjectionUnavailable('Aguarde o checkpoint atual do Root.')
+        current=rm.state(connection)
+        key=dict(tenant_id=rm.route_owner(current),route=READER,scope_id=project)
+        if demote:
+            rm._upsert(connection,rm.routes,dict(**key,enabled=False,verified_version=0,verified_at=rm.now()),
+                ('tenant_id','route','scope_id'),('enabled',))
+            return dict(family=READER,scope_id=project,enabled=False)
+        if (current['state']!='SHADOW' or not current['baseline_complete'] or not current['capture_enabled']
+                or not rm.facts.ready(connection,current['tenant_id'])
+                or not rm.scopes.covers_reader(connection,READER,project)):
+            raise rm.ProjectionUnavailable('Monitor aguarda cobertura completa e baseline; leitura não promovida.')
+        if rm.capture_namespace.pending(connection,current['tenant_id']):
+            raise rm.ProjectionUnavailable('Existem mudanças pendentes; aguarde a consolidação.')
+        if rm.projection_health(connection,current,None)['availability']!='AVAILABLE':
+            raise rm.ProjectionUnavailable('Monitor persistido desatualizado; leitura não promovida.')
+        result=compare(connection,current,project)
+        if promote:
+            if not result['matches']:
+                raise rm.ProjectionUnavailable('Divergência de contrato; leitura não promovida.')
+            values=dict(enabled=True,verified_version=current['version'],verified_at=rm.now())
+            for route in (proof_route(current,independent=True),READER):
+                rm._upsert(connection,rm.routes,{**key,'route':route,**values},
+                    ('tenant_id','route','scope_id'),tuple(values))
+        return dict(family=READER,scope_id=project,promoted=promote,version=current['version'],
+            monitor_waves_checked=result['waves_checked'],**result)
 
 
 def compare(connection,current,project,*,budget_seconds=30,max_bytes=16*1024**2):

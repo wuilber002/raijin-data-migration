@@ -1,0 +1,16 @@
+{
+  "scope": "Local bounded reprocessing and diagnostic evidence; no AWS calls",
+  "reference_incident": "wave 118: PostgreSQL 65535 bind parameter ceiling",
+  "page_size": 500,
+  "transaction": "one atomic transaction; pages bound memory and parameter count, not transaction duration or WAL",
+  "tests": {
+    "postgres_66000": "passed; checked page count, fewer than 600 parameters per object update and delivered-object preservation",
+    "postgres_267880": "passed with same synthetic wave cardinality; whole test including data creation took 100.34 s",
+    "forced_second_page_failure": "passed; rollback and bounded sanitized diagnostic",
+    "commit_acknowledgement_lost": "passed; response reports unknown outcome instead of claiming rollback",
+    "sqlite_capture_triggers": "passed; changed object is present in projection inbox",
+    "browser_region": "passed; saved mismatch displayed and immutable selector disabled",
+    "prior_operational_regression": "525 passed before last diagnostic correlation/test-only changes"
+  },
+  "limitations": "Local synthetic database is not production; duration and locking under real triggers, transfer load and statement timeouts are unverified. Large operation stays in one transaction and may wait or fail atomically; no durable mid-operation checkpoint is claimed."
+}

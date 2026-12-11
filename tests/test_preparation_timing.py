@@ -24,6 +24,29 @@ def test_nested_phase_times_are_exclusive_and_snapshot_is_idempotent():
     assert trace.snapshot()==result
 
 
+def test_details_are_bounded_subsets_and_propagate_to_telemetry(capsys):
+    engine=create_engine('sqlite://')
+    with engine.connect() as c, timing.capture() as trace, timing.observe(c):
+        timing.phase('input_flush')
+        timing.detail_call('flush_cells',c.execute,text('SELECT 1'))
+        timing.detail_call('flush_ledger',c.execute,text('SELECT 2'))
+        timing.phase('input_indexes')
+        timing.detail_call('indexes_facts',c.execute,text('SELECT 3'))
+        sample=trace.snapshot()
+    assert timing.valid(sample)
+    assert sample['sql_calls']==dict(input_flush=2,input_indexes=1)
+    assert sample['details']['sql_calls']==dict(flush_cells=1,flush_ledger=1,indexes_facts=1)
+    assert sum(sample['details']['seconds'].values()) <= sum(sample['seconds'].values())+.00001
+    telemetry=worker.Telemetry('producer')
+    telemetry.record(dict(preparation_lane='SHARED',preparation_timing=sample),1)
+    telemetry.emit(force=True)
+    detail=json.loads(capsys.readouterr().out.split('telemetry: ')[1])['preparation_timing']['lanes']['SHARED']['details']
+    assert detail['measured_units']==1 and detail['sql_calls']==sample['details']['sql_calls']
+    bad={**sample,'details':{'seconds':{'private-object-key':1},'sql_calls':{}}}
+    assert not timing.valid(bad)
+    engine.dispose()
+
+
 def test_sql_observer_is_bounded_nested_and_removed_after_failure():
     engine=create_engine('sqlite://')
     with engine.connect() as c:

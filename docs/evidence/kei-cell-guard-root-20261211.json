@@ -1,0 +1,26 @@
+{
+  "candidate": "skip physical update of unchanged aggregate cells",
+  "decision": "discarded: full Root PostgreSQL replay regressed and no consistent gain was demonstrated",
+  "test": "tests/test_kei_cell_write_benchmark.py",
+  "samples_per_variant": 4,
+  "order": "ABBA repeated twice; each transaction rolled back to the same state",
+  "objects_per_sample": 300,
+  "equivalence": "ledger, cells, facts, membership, inventory, source checkpoint, consumed work and inbox identity",
+  "results_seconds_median": {
+    "sqlite": {
+      "initial": {"reference": 0.237814, "guarded": 0.224112},
+      "replay": {"reference": 0.246878, "guarded": 0.202111},
+      "changed": {"reference": 0.235520, "guarded": 0.226190},
+      "deleted": {"reference": 0.259896, "guarded": 0.249819}
+    },
+    "postgresql": {
+      "initial": {"reference": 0.598654, "guarded": 0.592745},
+      "replay": {"reference": 0.549689, "guarded": 0.603669},
+      "changed": {"reference": 0.562731, "guarded": 0.558273},
+      "deleted": {"reference": 0.583560, "guarded": 0.593336}
+    }
+  },
+  "tests_passed": 8,
+  "limitations": "Local synthetic data, 300 objects; a separate regression was running concurrently, so host load was not isolated. These data do not prove the behavior at VM scale or isolate the cause of elapsed-time differences. The experimental guard is not enabled in production code.",
+  "earlier_test_issue": "The first comparison included measured wall-clock values in the executive rotation telemetry cursor; the comparison was narrowed to durable source checkpoints while preserving the other state comparisons."
+}

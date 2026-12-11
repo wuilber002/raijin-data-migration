@@ -165,6 +165,12 @@ class Telemetry:
                 for field in ('seconds','sql_calls'):
                     for name,value in timing[field].items():
                         phases[field][name]=phases[field].get(name,0)+value
+                if 'details' in timing:
+                    details=phases.setdefault('details',dict(measured_units=0,seconds={},sql_calls={}))
+                    details['measured_units']+=1
+                    for field in ('seconds','sql_calls'):
+                        for name,value in timing['details'][field].items():
+                            details[field][name]=details[field].get(name,0)+value
             else:
                 phases['unmeasured_units']+=1
         if 'publication_copied_objects' in result:
