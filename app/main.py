@@ -182,8 +182,8 @@ def restore_availability_poll_delay_seconds(accepted_at: datetime | None, now: d
     Batch execution is polled closely only until its per-object acceptance
     report exists.  Availability then starts at two hours and becomes more
     frequent only near the service window. Once some objects are available,
-    an early-transfer source checks every five minutes so it can release the
-    next objects promptly. The conservative strategy still waits thirty
+    an early-transfer source checks every five minutes for small pending sets
+    and every ten minutes for 1,000–50,000 objects. The conservative strategy waits thirty
     minutes because it cannot transfer before the whole wave is ready.
     """
     if partial_availability:
@@ -192,7 +192,7 @@ def restore_availability_poll_delay_seconds(accepted_at: datetime | None, now: d
         # Early release should be responsive without turning a large wave into
         # an expensive HEAD storm. The next interval grows with the remaining
         # set, and falls naturally as objects become available.
-        if pending_objects <= 5_000:
+        if pending_objects < 1_000:
             return 5 * 60
         if pending_objects <= 50_000:
             return 10 * 60

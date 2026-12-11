@@ -799,6 +799,30 @@ Não marcar K3 a K9 concluídas por ter entregue apenas o novo container.
   buscas pontuais tiveram plano diferente. Isso não comprova o plano da VM.
   Nenhuma substituição foi incorporada: ainda é necessário comprovar rodízio,
   ausência de inanição e equivalência com grande número de sources.
+- Continuação após bundle 173409Z: seleção candidata lê até 16 sources por
+  oportunidade, verifica alterações por chaves diretas e avança o cursor mesmo
+  em páginas ociosas, na transação do Root. Reparentamento, bootstrap coalescido,
+  retorno circular e rollback foram testados. Em PostgreSQL local, fila sintética
+  de 500 mil chaves: consulta correlacionada 592,639 ms; seleção limitada
+  70,615 ms em um ensaio, com timeout de instrução de 3 s. As consultas não
+  fazem exatamente o mesmo percurso: a candidata inclui retorno circular até
+  uma source com trabalho. Não é benchmark da VM;
+  a validação sob tráfego real continua necessária. A suíte focada aprovou
+  21 testes (um skip SQLite específico de plano PostgreSQL); o ensaio denso
+  final e isolamento de namespaces aprovaram mais três (um skip). A regressão
+  integrada ampla foi interrompida por lentidão de disco após 27 aprovados;
+  a repetição em banco descartável também foi interrompida. Nenhuma dessas duas
+  rodadas incompletas deve ser apresentada como regressão ampla concluída.
+  Uma terceira rodada foi concluída: 93 testes integrados aprovados em SQLite
+  e PostgreSQL temporário em memória, com fsync desativado somente no banco
+  descartável. Os testes anteriores de fila densa e rollback usaram PostgreSQL
+  local com gravação normal; nenhuma rodada mede desempenho ou durabilidade da VM.
+- Poll de restore com liberação parcial: conjuntos de 1.000 a 50.000 objetos
+  pendentes usam intervalo de 10 minutos; abaixo de 1.000 mantêm 5 minutos.
+  Sem disponibilidade parcial e demais políticas preservam a regra anterior.
+  A mudança reduz a frequência nessa faixa, com até 5 minutos adicionais para
+  observar novos objetos; não altera jobs ou cópias já em andamento.
+  Oito testes direcionados de polling passaram.
 - Repetição integrada de reprocessamento, custo, monitor e interface: 31 casos
   aprovados antes da interrupção manual aos 497 s; ela não constitui regressão
   completa. Os resultados das suítes específicas anteriores continuam

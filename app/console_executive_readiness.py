@@ -25,6 +25,10 @@ PHASE_ROTATION = 'executive-phases-v1'
 TURN = 'executive-turn-v1'
 ADMISSION = 'executive-admission-v1'
 MAX_SOURCES = 5000
+# Bound catalog scans and inbox probes in each opportunity. The rotation cursor
+# advances even when this page has no work, so a large idle prefix cannot starve
+# a later source. It is committed or rolled back with the Root transaction.
+COMPLETED_SOURCE_PROBES = 16
 
 
 def _key(current, source_id, kind=KIND):
@@ -129,25 +133,32 @@ def _completed_turn(connection, current, excluded=()):
         inventory.heads.c.tenant_id == current['tenant_id'], inventory.heads.c.source_id == c.c.owner_id,
         inventory.heads.c.paused.is_(True)))
     base = base.where(~paused)
-    # Separate index-prefix probes avoid sorting/scanning a source's backlog.
-    # A captured bootstrap key may have coalesced a later real transfer; never
-    # discard it based on that flag. Initial scans retain their separate share.
-    # No hardcoded source names or new worker/budget.
+    # Enumerate a small catalog page first. Correlating inbox EXISTS probes to
+    # the catalog causes PostgreSQL to repeatedly scan the giant capture inbox
+    # for idle sources; on production this hits statement_timeout before Root
+    # can advance even an unrelated initial scan. Direct point probes keep the
+    # source identity constant in each query and use the existing indexes.
     change = rm.changes.c
     owners = rm.capture_namespace.input_tenants(current)
-    base = base.where(or_(*(exists(select(change.entity_id).where(
-        change.tenant_id == owner, predicate).limit(1).offset(0))
-        for owner in owners for predicate in (
-            change.source_id == c.c.owner_id, change.previous_source_id == c.c.owner_id,
-            and_(change.entity_type == 'sources', change.entity_id == c.c.owner_id)))))
     if excluded:
         base = base.where(c.c.owner_id.not_in(excluded))
-    identity = connection.scalar(base.where(c.c.owner_id > after).order_by(c.c.owner_id).limit(1))
-    if identity is None:
-        identity = connection.scalar(base.order_by(c.c.owner_id).limit(1))
-    if identity is not None:
-        _rotation(connection, current, ROTATION, identity)
-    return identity
+    candidates = list(connection.scalars(base.where(c.c.owner_id > after)
+        .order_by(c.c.owner_id).limit(COMPLETED_SOURCE_PROBES)))
+    if len(candidates) < COMPLETED_SOURCE_PROBES and after:
+        candidates.extend(connection.scalars(base.where(c.c.owner_id <= after)
+            .order_by(c.c.owner_id).limit(COMPLETED_SOURCE_PROBES-len(candidates))))
+    for identity in candidates:
+        for owner in owners:
+            for predicate in (change.source_id == identity, change.previous_source_id == identity,
+                    and_(change.entity_type == 'sources', change.entity_id == identity)):
+                if connection.scalar(select(change.entity_id).where(
+                        change.tenant_id == owner, predicate).limit(1)) is not None:
+                    # Bootstrap keys can coalesce later real changes; include them.
+                    _rotation(connection, current, ROTATION, identity)
+                    return identity
+    if candidates:
+        _rotation(connection, current, ROTATION, candidates[-1])
+    return None
 
 
 def _input_lock_query(connection, owner, identities):

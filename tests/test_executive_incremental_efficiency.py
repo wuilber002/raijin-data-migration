@@ -90,6 +90,48 @@ def test_ready_source_rotation_skips_idle_but_keeps_changes_coalesced_into_boots
         assert ready._completed_turn(c,current,excluded=(18,19,20)) is None
 
 
+def test_completed_rotation_progresses_through_bounded_idle_pages_and_rolls_back(catalog, monkeypatch):
+    engine, current = catalog
+    monkeypatch.setattr(rm.capture_namespace, 'input_tenants', lambda _c: ['test'])
+    monkeypatch.setattr(ready, 'COMPLETED_SOURCE_PROBES', 3)
+    with engine.begin() as c:
+        c.execute(text('INSERT INTO sources (id,migration_project_id) VALUES (21,8),(22,8),(23,8)'))
+        for identity in range(17, 24):
+            c.execute(scope.cursors.insert().values(tenant_id='test',entity_type=ready.KIND,
+                owner_id=identity,cursor_key='{}',cursor_id=0,done=True))
+        # A reparented object must still wake the old source.
+        c.execute(rm.changes.insert().values(tenant_id='test',entity_type='objects',entity_id=9,
+            source_id=99,previous_source_id=23,bootstrap=True,queued_at=rm.now(),changed_at=rm.now()))
+    with engine.connect() as c:
+        transaction = c.begin()
+        assert ready._completed_turn(c,current) is None
+        assert c.scalar(select(scope.cursors.c.cursor_id).where(*ready._key(current,0,ready.ROTATION))) == 19
+        transaction.rollback()
+    # Each opportunity commits independently, as in Root worker turns.
+    # Wrap through idle pages and eventually select 23 on both passes.
+    for expected in (None, None, 23, None, None, 23):
+        with engine.begin() as c:
+            assert ready._completed_turn(c,current) == expected
+
+
+def test_completed_rotation_checks_both_capture_namespaces_and_source_metadata(catalog, monkeypatch):
+    engine, current = catalog
+    monkeypatch.setattr(rm.capture_namespace, 'input_tenants', lambda _c: ['canonical', 'test'])
+    with engine.begin() as c:
+        for identity in (17, 18, 19, 20):
+            c.execute(scope.cursors.insert().values(tenant_id='test',entity_type=ready.KIND,
+                owner_id=identity,cursor_key='{}',cursor_id=0,done=True))
+        c.execute(rm.changes.insert(), [
+            dict(tenant_id='canonical',entity_type='sources',entity_id=18,source_id=None,
+                 bootstrap=True,queued_at=rm.now(),changed_at=rm.now()),
+            dict(tenant_id='test',entity_type='objects',entity_id=200,source_id=20,
+                 bootstrap=False,queued_at=rm.now(),changed_at=rm.now()),
+            dict(tenant_id='unrelated',entity_type='objects',entity_id=100,source_id=17,
+                 bootstrap=False,queued_at=rm.now(),changed_at=rm.now()),
+        ])
+        assert [ready._completed_turn(c,current) for _ in range(3)] == [18, 20, 18]
+
+
 def test_progress_does_not_break_legacy_coverage_or_advance_on_empty_unapplied_page(catalog):
     engine,current=catalog
     source=dict(id=17,status='DISCOVERED',discovery_generation=1,discovery_requested_at=None,
