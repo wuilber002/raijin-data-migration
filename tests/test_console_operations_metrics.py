@@ -313,7 +313,10 @@ def test_source_cell_preload_uses_one_bounded_query_instead_of_n_metadata_round_
             aws_region="sa-east-1", destination_bucket="metrics-"+str(index), migration_project_id=project)
             for index in range(10))
         session.commit()
-    settle(engine)
+    # Ten new sources also bootstrap their independent panel families. The
+    # reference writer exceeds 100 turns with an empty inbox and SHADOW;
+    # allow finite completion without changing any production work budget.
+    settle(engine, max_turns=300)
     statements = []
     def capture(_c, _cur, statement, *_args):
         statements.append(" ".join(statement.lower().split()))

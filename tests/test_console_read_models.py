@@ -43,8 +43,8 @@ def obj(connection, identity=1, source=1, size=1024, state="DISCOVERED", current
       dict(id=identity,source=source,size=size,state=state,current=current,transferred=transferred))
 
 
-def settle(db):
-    for _ in range(100):
+def settle(db, *, max_turns=100):
+    for _ in range(max_turns):
         result = rm.consume(db, batch_size=10)
         with db.connect() as connection:
             queued = connection.execute(select(rm.changes.c.entity_id).limit(1)).first()

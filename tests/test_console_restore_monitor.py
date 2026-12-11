@@ -307,7 +307,11 @@ def test_queue_gate_compares_every_historical_page_and_cannot_promote_a_matching
         session.add_all(waves);session.flush();ids=[wave.id for wave in waves]
         session.get(main.Wave,ids[-1]).restore_monitor_dismissed_at=rm.now()
         session.commit()
-    settle(engine)
+    # 29 historical waves enqueue several independent publication families.
+    # The old 100-turn helper also fails with the reference writer, after the
+    # inbox drains, while valid wave publications are still queued. Preserve
+    # every pending check and the real ten-entity quantum; allow finite drain.
+    settle(engine, max_turns=300)
     gate=panels.configure_reader(engine,'transfer-queue',project)
     assert gate['matches'] and gate['monitor_waves_checked']==29
     with engine.begin() as connection:

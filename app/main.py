@@ -8241,8 +8241,14 @@ def operations_overview(session: Session = Depends(get_session),
     wave_scope = Wave.source_id.in_(source_ids)
     object_scope = ObjectRecord.source_id.in_(source_ids)
     source_count = session.scalar(select(func.count(Source.id)).where(source_scope)) or 0
-    object_count, bytes_total = session.execute(
-        select(func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0))
+    # These historical counters share the same object scope and snapshot.
+    # While the persisted reader is not eligible, avoid reading that entire
+    # inventory again just to count requested/available restores.
+    object_count, bytes_total, restore_requested_total, restore_available_total = session.execute(
+        select(func.count(ObjectRecord.id), func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
+            func.count(ObjectRecord.id).filter(ObjectRecord.restore_requested_at.is_not(None)),
+            func.count(ObjectRecord.id).filter(ObjectRecord.restore_requested_at.is_not(None),
+                                               ObjectRecord.restored_at.is_not(None)))
         .where(object_scope)
     ).one()
     task_counts = dict(session.execute(
@@ -8285,12 +8291,6 @@ def operations_overview(session: Session = Depends(get_session),
             archive_object_filter(),
             object_scope,
         )
-    ).one()
-    restore_requested_total, restore_available_total = session.execute(
-        select(
-            func.count(ObjectRecord.id).filter(ObjectRecord.restore_requested_at.is_not(None)),
-            func.count(ObjectRecord.id).filter(ObjectRecord.restore_requested_at.is_not(None), ObjectRecord.restored_at.is_not(None)),
-        ).where(object_scope)
     ).one()
     transferred_bytes, transferred_files, restored_files = int(transferred_bytes or 0), int(transferred_files or 0), int(restored_files or 0)
     # These are fixed-window rates. Dividing by the age of the first event in
@@ -8813,21 +8813,8 @@ def restore_monitor(session: Session = Depends(get_session), project_id: int | N
     current_page = (int(selected[0][3]) - 1) // limit + 1 if selected else 1
     rows = [(wave, source) for wave, source, _total, _position in selected]
     ids = [wave.id for wave, _source in rows]
-    restored = ObjectRecord.state.in_([ObjectState.RESTORED, ObjectState.TRANSFERRING,
-        ObjectState.TRANSFERRED, ObjectState.VERIFIED])
-    transferred = ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED])
-    failed = ObjectRecord.state == ObjectState.FAILED
-    totals = {}
-    if ids:
-        for row in session.execute(select(ObjectRecord.wave_id,
-                func.count(ObjectRecord.id).label("total_files"),
-                func.coalesce(func.sum(ObjectRecord.size_bytes), 0).label("total_bytes"),
-                *[expression.label(name) for condition, prefix in ((restored, "restored"),
-                    (transferred, "transferred"), (failed, "failed"))
-                    for expression, name in ((func.coalesce(func.sum(case((condition, 1), else_=0)), 0), prefix+"_files"),
-                        (func.coalesce(func.sum(case((condition, ObjectRecord.size_bytes), else_=0)), 0), prefix+"_bytes"))],
-            ).where(ObjectRecord.wave_id.in_(ids)).group_by(ObjectRecord.wave_id)).mappings():
-            totals[row["wave_id"]] = {key: int(value) for key, value in row.items() if key != "wave_id"}
+    from app import restore_monitor_totals
+    totals = restore_monitor_totals.read(session, ObjectRecord.__table__, ids)
     return {"project_id": project.id if project else None,
         "items": [{"wave_id": wave.id, "wave_name": wave.name,
             "source_id": source.id, "source_name": source.name, "status": wave.status,

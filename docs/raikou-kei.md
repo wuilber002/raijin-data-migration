@@ -143,7 +143,7 @@ Não há `SKIP LOCKED`: uma disputa respeita o timeout existente e exige
 rollback da unidade inteira, sem confirmar uma remoção esquecida.
 
 Essa mudança atua somente nas exclusões auxiliares de `console_read_facts`.
-Upserts, campos, precisão, histórico, captura e compensação continuam iguais.
+Campos, precisão, histórico, captura e compensação continuam iguais.
 Uma limpeza antes expressa como milhares de parâmetros passa a usar poucas
 instruções com arrays limitados. O número de chamadas DBAPI pode aumentar
 mesmo com menos texto/parâmetros e menor custo de preparação; não interpretar
@@ -206,3 +206,26 @@ progresso por source e saúde/vazão das transferências. Não usar só a vazão
 em trabalho nem o número do checkpoint como prova de aceleração. A extração
 e a cadência não prometem eliminar contenção no domínio ou o custo por objeto;
 esses gargalos precisam de medição posterior antes de novos caminhos SQL.
+
+## Regravações e leituras operacionais
+
+O ledger, os facts, o pertencimento de conclusão e o inventário vivo evitam
+substituir uma linha quando todos os valores de atualização são idênticos.
+A comparação do conflito é segura para NULL e preserva o lock normal da linha:
+um conflito bloqueado continua exigindo rollback, sem ignorar identidades.
+O Root ainda executa observadores, aliases, remoções, notificações, checkpoints
+e confirmação na mesma transação. Outros upserts mantêm a semântica anterior.
+O objetivo é reduzir atualizações físicas redundantes, índices e WAL, não
+eliminar WAL de locks nem reduzir automaticamente arquivos já alocados.
+A inserção inicial de dados novos continua consumindo espaço.
+
+Enquanto o leitor persistido não está elegível, `/api/operations` reúne totais
+históricos de inventário e de restores na mesma agregação e no mesmo escopo,
+evitando uma segunda leitura integral apenas para esses contadores.
+Os demais cálculos e a elegibilidade do leitor não mudam; isso não garante que
+o fallback inteiro seja rápido em inventários grandes.
+O monitor legado PostgreSQL agrega cada uma das no máximo cinco waves
+selecionadas com uma consulta correlacionada em uma única ida ao banco.
+Os testes conferem buscas pelo índice de wave em planos normal e genérico,
+totais inteiros exatos e preservação da paginação. SQLite mantém o IN/GROUP BY
+anterior. Leituras já promovidas continuam usando somente dados persistidos.

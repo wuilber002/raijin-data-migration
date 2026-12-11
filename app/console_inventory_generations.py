@@ -73,7 +73,7 @@ def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
 
 
-def _upsert(connection, table, rows, keys, values):
+def _upsert(connection, table, rows, keys, values, *, skip_unchanged=False):
     if not rows:
         return
     if connection.dialect.name == "postgresql":
@@ -82,7 +82,9 @@ def _upsert(connection, table, rows, keys, values):
         from sqlalchemy.dialects.sqlite import insert
     statement = insert(table).values(rows)
     connection.execute(statement.on_conflict_do_update(index_elements=keys,
-        set_={name: getattr(statement.excluded, name) for name in values}))
+        set_={name: getattr(statement.excluded, name) for name in values},
+        where=(or_(*(table.c[name].is_distinct_from(statement.excluded[name])
+                     for name in values)) if skip_unchanged else None)))
 
 
 def _key(table, tenant, **keys):
@@ -224,7 +226,8 @@ def sync_objects(connection, tenant, payloads):
                                   payload_json=_json(_compact(payload))))
         else:
             removed.append(identity)
-    _upsert(connection, live, live_rows, ("tenant_id", "object_id"), ("source_id", "payload_json"))
+    _upsert(connection, live, live_rows, ("tenant_id", "object_id"),
+            ("source_id", "payload_json"), skip_unchanged=True)
     if removed:
         connection.execute(delete(live).where(live.c.tenant_id == tenant, live.c.object_id.in_(removed)))
     # The object index bounds lookup even when a source contains millions of members.

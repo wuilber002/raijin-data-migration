@@ -254,7 +254,8 @@ def register_tables(target):
             table.to_metadata(target)
 
 
-def _upsert(connection, table, values, keys, updates, *, bulk_parameters=False):
+def _upsert(connection, table, values, keys, updates, *, bulk_parameters=False,
+            skip_unchanged=False):
     if connection.dialect.name == "postgresql":
         from sqlalchemy.dialects.postgresql import insert as dialect_insert
     elif connection.dialect.name == "sqlite":
@@ -264,8 +265,16 @@ def _upsert(connection, table, values, keys, updates, *, bulk_parameters=False):
     statement = dialect_insert(table)
     if not bulk_parameters:
         statement = statement.values(values)
+    # Opt-in only for derived rows with no update-trigger side effects. Keep
+    # conflict locking and NULL-safe equality, without generating a replacement
+    # heap tuple and its update/index work for exactly the same values. Conflict
+    # locks themselves may still dirty pages and generate WAL.
+    from sqlalchemy import or_
+    changed = (or_(*(table.c[name].is_distinct_from(statement.excluded[name])
+                    for name in updates)) if skip_unchanged else None)
     statement = statement.on_conflict_do_update(
-        index_elements=keys, set_={name: statement.excluded[name] for name in updates})
+        index_elements=keys, set_={name: statement.excluded[name] for name in updates},
+        where=changed)
     if bulk_parameters:
         connection.execute(statement, values)
     else:
@@ -1214,7 +1223,8 @@ def _flush(connection, current, batch):
         else:
             empty.append((kind, identity))
     if rows:
-        _upsert(connection, ledger, rows, ("tenant_id", "entity_type", "entity_id"), ("payload_json",), bulk_parameters=True)
+        _upsert(connection, ledger, rows, ("tenant_id", "entity_type", "entity_id"),
+                ("payload_json",), bulk_parameters=True, skip_unchanged=True)
     if empty:
         connection.execute(delete(ledger).where(ledger.c.tenant_id == tenant,
             entity_predicate(ledger, empty)))

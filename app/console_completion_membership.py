@@ -92,7 +92,8 @@ def sync(connection, current, changes):
             source_id=source if valid_source else None, wave_id=wave if valid_wave else None))
     if output:
         rm._upsert(connection, rows, output, ('tenant_id', 'entity_type', 'entity_id'),
-            ('protocol', 'valid', 'source_id', 'wave_id'), bulk_parameters=True)
+            ('protocol', 'valid', 'source_id', 'wave_id'), bulk_parameters=True,
+            skip_unchanged=True)
     if removed:
         connection.execute(delete(rows).where(rows.c.tenant_id == current['tenant_id'], rm.entity_predicate(rows, removed)))
 

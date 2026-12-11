@@ -2,6 +2,40 @@
 
 Criado em 09/12/2026, fuso America/Sao_Paulo.
 
+**Etapa após o bundle 010827Z em 10/12/2026:** `236f79f` instalada,
+57 sources publicadas, sete bloqueadas por discovery e netskope com 7.333.996
+objetos (36,37%). As últimas 15 janelas registraram 794 entradas/s contra
+778 na coleta anterior, sem comparação controlada de carga. O Kei retomou
+sozinho após um timeout inicial de lock e não reiniciou a preparação.
+O PostgreSQL chegou a 155,1 GiB e permaneceu próximo do limite de memória.
+O operador concluiu a limpeza separada de 49 backups legados, com 240 GiB
+livres no volume; a coleta anterior à limpeza não representa essa folga.
+
+Desenvolvimento autorizado para reduzir regravações idênticas em quatro
+estruturas derivadas e leituras pesadas. O conflito continua bloqueando a
+linha, mas só executa UPDATE quando algum valor realmente difere, inclusive
+NULL. Ledger, facts, pertencimento e inventário vivo continuam recebendo
+o mesmo pacote na mesma transação; notificações, aliases, deletes, versões,
+checkpoints e publicações não são omitidos. O caminho de operações reúne
+contadores históricos de mesmo escopo em uma leitura; o monitor legado
+PostgreSQL correlaciona a agregação a cada uma das cinco waves paginadas.
+Não há nova migração, remoção de dados/índices, promoção de leitores, aumento
+de recursos, mudança de PAR/cron ou intervenção na VM. O operador autorizou
+publicar esta etapa na main após os testes, sem atualizar a VM.
+
+Validação local concluída: **279 casos distintos aprovados**, sem falhas
+pendentes após as correções documentadas; 11 skips SQLite de provas exercitadas
+no PostgreSQL e 24 testes Chromium não executados por falta de Playwright.
+A repetição de 300 facts idênticos reduziu WAL de 272.552 para 16.431 bytes.
+No monitor com waves intercaladas, o plano genérico passou de Seq Scan e
+221 blocos para bitmap/index e 15 blocos, com os mesmos totais. Os cenários
+agrupados não demonstram esse ganho. Os seis cenários do Root preservaram
+dados/checkpoints, mas seus tempos foram mistos sob carga local; não há
+comprovação de maior vazão inicial na VM. A
+[evidência da etapa](../../docs/evidence/raikou-kei-auxiliary-writes.json)
+preserva amostras, planos, falhas de infraestrutura e ajustes de testes.
+K3 e o aceite operacional continuam abertos; instalação é um marco separado.
+
 **Etapa após o bundle 205954Z em 10/12/2026:** `22a8a10` instalada, 57 sources
 publicadas, sete bloqueadas e netskope com 3.012.949 objetos (14,94%). Os
 índices auxiliares ocupam 29,6% do tempo medido. O operador autorizou melhorar

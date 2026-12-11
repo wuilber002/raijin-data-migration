@@ -181,7 +181,8 @@ def sync(connection, tenant, changes):
         rows.append(row)
     if rows:
         _upsert(connection, facts, rows, ("tenant_id", "entity_type", "entity_id"),
-                tuple(name for name in rows[0] if name not in {"tenant_id", "entity_type", "entity_id"}), bulk_parameters=True)
+                tuple(name for name in rows[0] if name not in {"tenant_id", "entity_type", "entity_id"}),
+                bulk_parameters=True, skip_unchanged=True)
     if removed:
         from app import console_fact_write_pages
         if not console_fact_write_pages.delete_entities(connection,facts,tenant,removed):

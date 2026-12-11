@@ -32,6 +32,78 @@ esta entrega; cache CSV continua configurável, com o padrão aprovado de 10 min
 
 ## Evidência local reproduzível
 
+### Regravações auxiliares e consultas operacionais
+
+O bundle `010827Z-5073a6510a19` confirmou `236f79f` instalada, 57 sources
+publicadas, sete bloqueadas por discovery e netskope com 7.333.996 objetos
+enumerados (36,37%). Static manteve sua geração publicada. Um timeout inicial
+de lock foi recuperado; as 139 janelas completas seguintes não tiveram erros
+de transação, reinícios do contêiner ou da preparação. As últimas 15 janelas
+registraram 794 entradas/s contra 778 anteriormente, sem controle de carga
+que permita atribuir essa diferença à atualização.
+
+O PostgreSQL ocupava 155,1 GiB, próximo do teto de memória. Ledger, facts,
+pertencimento e inventário vivo respondiam por parte importante das relações
+auxiliares. As estimativas globais de linhas não equivalem ao progresso de
+uma source. Esta etapa evita substituir tuplas quando todos os valores
+derivados são idênticos, inclusive NULL; não pula a captura, os observadores,
+aliases, checkpoints ou publicações. Conflitos ainda aguardam o lock normal
+e podem produzir WAL. Novos objetos continuam exigindo armazenamento e os
+arquivos existentes do PostgreSQL não diminuem automaticamente.
+
+Operações reúne os contadores históricos de inventário e restore em uma
+consulta de mesmo escopo, eliminando uma segunda passagem. O fallback ainda
+pode ser pesado numa base grande. O monitor legado PostgreSQL agrega cada
+uma das até cinco waves selecionadas numa única ida ao banco, sem agrupar
+todo o inventário. SQLite e leitores persistidos promovidos mantêm seus
+caminhos. Nenhuma promoção, migração ou remoção de índice foi introduzida.
+
+Na prova de 30 mil objetos com waves intercaladas, o plano genérico antigo
+fez Seq Scan e acessou 221 blocos; a candidata usou bitmap/index e acessou
+15, agregando as mesmas cinco waves. O plano customizado antigo e ambos os
+planos do cenário agrupado já usavam índice; ali a candidata acessou alguns
+blocos a mais (18/15 contra 14/11). O teste não força índices nem muda custos
+do planejador. Comprova a proteção para a distribuição ensaiada, não um ganho
+universal de latência ou a eliminação de toda consulta pesada do monitor.
+
+Na prova PostgreSQL de 300 facts idênticos, `EXPLAIN ANALYZE` com WAL mediu
+272.552→16.431 bytes: 300 conflitos em ambas as variantes e 300 atualizações
+filtradas na candidata. Os locks continuam sendo adquiridos. A redução de
+cerca de 94% pertence apenas a essa repetição controlada, não ao WAL total
+do banco ou à primeira inserção de milhões de objetos. Os ensaios de tempo do
+Root têm resultados mistos e não comprovam aceleração global.
+
+Dois testes de coortes maiores (29 waves e dez sources) excediam o limite de
+100 turnos de preparação também com o writer de referência, ainda com
+publicações legítimas pendentes. Somente esses testes admitem até 300 turnos;
+mantêm todas as verificações de pendência, paginação, divergência e orçamento.
+O padrão dos demais testes e os limites de produção não mudam. Referência e
+candidata concluíram esses cenários com o novo teto finito de teste.
+
+O host local apresentou pressão de CPU/memória e espera de disco
+`jbd2_log_wait_commit`. Duas tentativas da regressão pararam na infraestrutura:
+timeout de conexão e timeout de instalação de trigger, antes das verificações.
+As rodadas finais usam arquivos SQLite temporários e um PostgreSQL 16 efêmero
+em memória, sem mudar limites ou timeouts de produção. A comparação de tempos
+nesse ambiente não é um ensaio de capacidade da VM. Os 24 testes Chromium
+foram pulados porque Playwright não está instalado; esta etapa não altera UI.
+
+Consolidado sem somar rodadas sobrepostas: **279 casos distintos aprovados**,
+zero falhas pendentes. Onze skips SQLite correspondem a provas de plano,
+concorrência e WAL executadas no PostgreSQL; os 24 Chromium permanecem fora
+da cobertura. Os seis cenários do Root compararam o mesmo estado aplicado,
+checkpoints e identidades ainda na fila, com rollback entre variantes.
+O estresse de 100 mil objetos foi desmarcado; a regressão de inventário de
+dez mil objetos foi exercitada. A
+[evidência desta etapa](evidence/raikou-kei-auxiliary-writes.json) inclui todas
+as amostras, planos customizados/genéricos, hashes e investigações anteriores,
+inclusive as rodadas interrompidas por espera no disco local.
+
+A limpeza de 49 backups foi executada separadamente pelo operador depois da
+coleta, deixando 240 GiB livres e 56 GiB em backups. A indicação de pouca
+folga para backup no bundle antecede essa limpeza e não descreve o estado
+atual. Esta entrega não executa outra limpeza nem atualiza a VM.
+
 ### Remoção indexada de facts esparsos
 
 O bundle `205954Z-6bbbccb617b2` confirmou `22a8a10` instalada, 57 sources
