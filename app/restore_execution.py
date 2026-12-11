@@ -8,6 +8,8 @@ compatible; changes to those shared primitives still require a full rollout.
 from __future__ import annotations
 
 from app import maintenance
+from app import real_worker as shared_worker
+from app.restore_submission import SubmissionHeld, release_held
 from app.real_worker import (
     DeepAuditQueuePaused,
     GracefulWorkerShutdown,
@@ -49,11 +51,15 @@ def run_once(role: str = ROLE) -> None:
                 poll_restore(session, task, settings)
             else:
                 raise RuntimeError(f"Unsupported restore worker task {task.kind}")
+        except SubmissionHeld:
+            release_held(session, task, shared_worker)
         except DeepAuditQueuePaused:
             session.rollback()
         except GracefulWorkerShutdown as error:
+            session.rollback()
             release_task_for_graceful_shutdown(session, task, str(error))
         except Exception as error:
+            session.rollback()
             disposition, summary = classify_task_error(error)
             if disposition == "retry":
                 retry(

@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 123
+PRODUCTION_SCHEMA_VERSION = 124
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -134,6 +134,7 @@ MIGRATION_DESCRIPTIONS = {
     121: "Add disabled executive cron and encrypted PAR publication metadata with bounded project work and stable object names",
     122: "Adopt ten-minute executive CSV lifetime only for the original system policy while preserving administrator settings",
     123: "Add bounded named multi-project executive CSV configurations, cron schedules and encrypted PAR destinations",
+    124: "Install empty resumable Sei restore preparation receipts without scanning inventories or submitting AWS jobs",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -310,6 +311,11 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             executive_report_store.preflight(connection, mandatory=revision>=123)
         except ValueError:
             raise ProductionMigrationError('Executive export schema is absent or incompatible; no repair was attempted') from None
+        from app import restore_submission_state
+        try:
+            restore_submission_state.preflight(connection, mandatory=revision>=124)
+        except ValueError:
+            raise ProductionMigrationError('Restore preparation schema is absent or incompatible; no repair was attempted') from None
         main24_receipt=connection.scalar(text(f'SELECT description FROM {REVISION_TABLE} WHERE version=24'))==MAIN_24_DESCRIPTION
         try:
             import_missing_reports.preflight_schema(connection,mandatory=main24_receipt or revision>=118)
@@ -1708,6 +1714,13 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (123, :description, :checksum)"
             ), {'description':MIGRATION_DESCRIPTIONS[123], 'checksum':migration_checksum(123,MIGRATION_DESCRIPTIONS[123])})
             revision = 123
+        if revision < 124:
+            from app import restore_submission_state
+            restore_submission_state.install(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (124, :description, :checksum)"
+            ), {'description':MIGRATION_DESCRIPTIONS[124], 'checksum':migration_checksum(124,MIGRATION_DESCRIPTIONS[124])})
+            revision = 124
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

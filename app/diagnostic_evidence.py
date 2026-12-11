@@ -84,6 +84,7 @@ def file_snapshot(path, fields=None, *, cap=131072):
 def operational_snapshots(session, capture):
     from app import main, executive_exports, executive_export_policy, import_missing_reports, import_discovery
     from app import executive_report_store as reports
+    from app import restore_submission_state as restore_preparation
     entries = {}
     def add(name, table, fields, **options):
         entries[name] = capture.get(name, lambda: rows(session, table, fields, **options))
@@ -99,6 +100,11 @@ def operational_snapshots(session, capture):
         order=[reports.jobs.c.created_at.desc(),reports.jobs.c.id.desc()],limit=512)
     add('executive-report-projects.json',reports.projects,('configuration_id','project_id'),
         order=[reports.projects.c.configuration_id,reports.projects.c.project_id],limit=8000)
+    # Deliberately omit context_json: it freezes AWS request configuration and
+    # idempotency identities, not useful public diagnostic payload.
+    add('restore-preparations.json', restore_preparation.preparations,
+        ('task_id','wave_id','protocol','progress_json','updated_at'),
+        order=[restore_preparation.preparations.c.task_id.desc()], limit=100)
     add('restore-attempts.json', main.RestoreAttempt.__table__, (
         'id','wave_id','aws_region','job_id','job_status','expected_objects','succeeded_objects',
         'failed_objects','failure_summary','batch_describe_requests','completion_report_list_requests',

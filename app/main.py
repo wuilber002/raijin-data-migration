@@ -361,6 +361,8 @@ executive_exports.register_tables(Base.metadata)
 executive_export_policy.register_tables(Base.metadata)
 executive_automation_store.register_tables(Base.metadata)
 executive_report_store.register_tables(Base.metadata)
+from app import restore_submission_state
+restore_submission_state.register_tables(Base.metadata)
 
 
 class ObjectState(StrEnum):
@@ -1128,15 +1130,20 @@ def restore_result_diagnostics(session: Session, attempt_id: int) -> dict:
         from app.console_batch_report import page
         return page(projection,attempt_id)['diagnosis']
     rows = session.execute(
-        select(RestoreObjectResult, ObjectRecord.object_key)
+        select(RestoreObjectResult.task_status, RestoreObjectResult.error_code,
+               RestoreObjectResult.http_status, RestoreObjectResult.error_message, ObjectRecord.object_key)
         .join(ObjectRecord, ObjectRecord.id == RestoreObjectResult.object_id)
         .where(RestoreObjectResult.attempt_id == attempt_id)
         .order_by(RestoreObjectResult.id)
-    ).all()
-    return fold_restore_diagnostics(({
-        'task_status': result.task_status, 'error_code': result.error_code,
-        'http_status': result.http_status, 'error_message': result.error_message,
-    }, object_key) for result, object_key in rows)
+        .execution_options(yield_per=500)
+    )
+    try:
+        return fold_restore_diagnostics(({
+            'task_status': status, 'error_code': code,
+            'http_status': http, 'error_message': message,
+        }, key) for status, code, http, message, key in rows)
+    finally:
+        rows.close()
 
 
 class Task(Base):
@@ -8298,13 +8305,22 @@ def operations_overview(session: Session = Depends(get_session),
     # burst and makes the value jump on every refresh.
     transfer_seconds = window_seconds
     restore_seconds = window_seconds
-    live_transfer_mbps = float(session.scalar(select(func.coalesce(func.sum(ObjectRecord.transfer_rate_mbps), 0)).where(
-        ObjectRecord.state == ObjectState.TRANSFERRING,
-        ObjectRecord.wave_id.in_(select(TransferQueueItem.wave_id).where(TransferQueueItem.state == TransferQueueState.LEASED)),
-        ObjectRecord.transfer_progress_at.is_not(None),
-        ObjectRecord.transfer_progress_at >= utcnow() - timedelta(minutes=2),
-        object_scope,
-    )) or 0)
+    from app import operations_transfer_totals
+    active_transfer_rows = operations_transfer_totals.read(session, ObjectRecord.__table__, Wave.__table__,
+        Source.__table__, TransferQueueItem.__table__, project_id=project_id,
+        since=utcnow() - timedelta(minutes=2))
+    if project_id is None:
+        live_transfer_mbps = sum(float(row['recent_live_mbps']) for row in active_transfer_rows)
+    else:
+        # Scoped rate ownership follows the object, not its wave. Keep this
+        # indexed recent read separate instead of aggregating foreign waves'
+        # entire inventories just to handle inconsistent legacy ownership.
+        live_transfer_mbps = float(session.scalar(select(func.coalesce(func.sum(ObjectRecord.transfer_rate_mbps), 0)).where(
+            ObjectRecord.state == ObjectState.TRANSFERRING,
+            ObjectRecord.wave_id.in_(select(TransferQueueItem.wave_id).where(TransferQueueItem.state == TransferQueueState.LEASED)),
+            ObjectRecord.transfer_progress_at.is_not(None),
+            ObjectRecord.transfer_progress_at >= utcnow() - timedelta(minutes=2), object_scope,
+        )) or 0)
     control_logical_recent = False
     control_logical_active = False
     # Tiny objects can finish before a two-second in-flight sample exists. Add
@@ -8322,29 +8338,11 @@ def operations_overview(session: Session = Depends(get_session),
     # The configured source link is a physical contract for both REAL and
     # CONTROL. Sampling and object-boundary accounting may never report more.
     live_transfer_mbps = capped_mbps(live_transfer_mbps, settings.max_throughput_mbps)
-    active_transfer_rows = session.execute(
-        select(
-            Wave.id, Wave.name, Source.name,
-            func.count(ObjectRecord.id),
-            func.coalesce(func.sum(ObjectRecord.size_bytes), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), 1), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state.in_([ObjectState.TRANSFERRED, ObjectState.VERIFIED]), ObjectRecord.size_bytes), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.TRANSFERRING, 1), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.TRANSFERRING, ObjectRecord.transfer_progress_bytes), else_=0)), 0),
-            func.coalesce(func.sum(case((ObjectRecord.state == ObjectState.TRANSFERRING, ObjectRecord.transfer_rate_mbps), else_=0)), 0),
-        ).join(Source, Source.id == Wave.source_id).join(ObjectRecord, ObjectRecord.wave_id == Wave.id)
-        .where(Wave.id.in_(select(TransferQueueItem.wave_id).where(TransferQueueItem.state == TransferQueueState.LEASED)),
-               source_scope)
-        # PostgreSQL does not infer Wave.name from the grouped primary key once
-        # the query joins aggregate rows; keep every selected label explicit.
-        .group_by(Wave.id, Wave.name, Source.name).order_by(Wave.id)
-    ).all()
     active_transfers = [
-        {"wave_id": wave_id, "wave_name": wave_name, "source_name": source_name,
-         "total_files": int(total_files), "total_bytes": int(total_bytes),
-         "transferred_files": int(done_files), "transferred_bytes": int(done_bytes),
-         "in_flight_files": int(in_flight_files), "in_flight_bytes": int(in_flight_bytes), "live_mbps": round(float(live_mbps), 2)}
-        for wave_id, wave_name, source_name, total_files, total_bytes, done_files, done_bytes, in_flight_files, in_flight_bytes, live_mbps in active_transfer_rows
+        {**{key: row[key] for key in ('wave_id', 'wave_name', 'source_name')},
+         **{key: int(row[key]) for key in ('total_files', 'total_bytes', 'transferred_files',
+             'transferred_bytes', 'in_flight_files', 'in_flight_bytes')},
+         'live_mbps': round(float(row['live_mbps']), 2)} for row in active_transfer_rows
     ]
     # Raiju concurrency is selected dynamically by the transfer worker and
     # persisted on the running wave. Raikou roles are intentionally separate:
@@ -18054,7 +18052,8 @@ def observed_transfer_lane_window(session: Session, wave: Wave) -> tuple[datetim
     return min(starts), max(ends)
 
 
-def replan_dynamic_pipeline(session: Session, settings: RuntimeSettings, now: datetime | None = None) -> int:
+def replan_dynamic_pipeline(session: Session, settings: RuntimeSettings, now: datetime | None = None,
+                            *, _source_id: int | None = None) -> int:
     """Adapt only unsubmitted dynamic waves to durable observed timings.
 
     Restore requests, active waves and their audit record are immutable. The
@@ -18062,12 +18061,15 @@ def replan_dynamic_pipeline(session: Session, settings: RuntimeSettings, now: da
     and is required to keep the serial transfer lane truthful after an
     observed delay.  test execution planning uses source-owned observed milestones,
     never wall-clock timestamps produced by a fast CONTROL transfer.
+    The controller may restrict one source per transaction; this domain helper
+    never commits and retains its all-source behavior for existing callers.
     """
     changed = 0
     changed_by_source: dict[int, int] = {}
     runs = list(session.scalars(select(DynamicPipelineRun).where(
         DynamicPipelineRun.scheduled_restores.is_(True),
         DynamicPipelineRun.status.not_in(["COMPLETED", "HISTORICAL"]),
+        DynamicPipelineRun.source_id == _source_id if _source_id is not None else True,
     ).order_by(DynamicPipelineRun.source_id, DynamicPipelineRun.id)))
     for run in runs:
         if import_pipeline_run(run):

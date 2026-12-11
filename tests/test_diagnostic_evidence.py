@@ -173,12 +173,13 @@ def test_operational_metadata_does_not_read_inventory_or_artifact_bodies(http_ru
     with Session(engine) as session:
         capture=Collector(session)
         result=evidence.operational_snapshots(session,capture)
-    assert {'restore-attempts.json','import-missing-receipts.json','executive-csv-pending.json',
+    assert {'restore-attempts.json','restore-preparations.json','import-missing-receipts.json','executive-csv-pending.json',
         'executive-report-configurations.json','executive-report-jobs.json','executive-report-projects.json'} <= result.keys()
     sql='\n'.join(s for s in statements if s.lstrip().upper().startswith('SELECT')).lower()
     assert 'from objects' not in sql and '.body' not in sql and '.csv_body' not in sql
     assert '.par_encrypted' not in sql and '.file_body' not in sql
     assert 'parameters_json' not in sql and 'owner_label' not in sql and 'request_key' not in sql
+    assert 'restore_submission_preparations.context_json' not in sql
     assert all(item['available'] for item in result.values()),capture.errors
 
 

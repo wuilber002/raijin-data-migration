@@ -1,0 +1,53 @@
+/* Source configuration dialog: compact desktop layout, without changing forms
+   or the event/validation ownership of any control. */
+#wave-configurations-modal{padding:10px;font-family:Arial,sans-serif}
+#wave-configurations-modal .modal-panel.wide{
+  width:min(1040px,100%);max-height:calc(100dvh - 20px);padding:19px;overflow:auto
+}
+#wave-configurations-modal .modal-header{align-items:center}
+#wave-configurations-modal #wave-configurations-list{margin:1.8rem 0}
+#wave-configurations-modal .wave-creation-header{
+  display:flex;align-items:center;gap:1rem;flex-wrap:wrap;margin:0 0 1rem
+}
+#wave-configurations-modal .wave-creation-header>h2{flex:0 0 auto;width:auto;margin:0}
+#wave-configurations-modal .wave-creation-header>select{
+  flex:0 1 360px;width:360px;max-width:360px;min-width:0;height:42px
+}
+#wave-configurations-modal .wave-creation-header>button{
+  flex:0 0 auto;width:auto;max-width:100%;min-height:42px;white-space:nowrap
+}
+#wave-configurations-modal #dynamic-wave-form{
+  grid-template-columns:minmax(0,1.18fr) minmax(0,1.15fr) minmax(0,.58fr) minmax(0,1.07fr) minmax(0,1.09fr);
+  gap:12px;align-items:end
+}
+#wave-configurations-modal #dynamic-wave-form>.field{align-self:end;gap:.4rem}
+#wave-configurations-modal #dynamic-wave-form>.field>span:first-child{
+  min-height:20px;white-space:nowrap;font-size:13px;line-height:20px
+}
+#wave-configurations-modal #dynamic-wave-form input,
+#wave-configurations-modal #dynamic-wave-form select{height:42px;min-width:0}
+#wave-configurations-modal #dynamic-wave-form .wave-size-controls{
+  display:grid;grid-template-columns:minmax(0,85px) minmax(0,90px);gap:12px;
+  width:187px;max-width:100%;align-items:center
+}
+#wave-configurations-modal #dynamic-wave-form .wave-size-controls>*{min-width:0;width:100%}
+#wave-configurations-modal #dynamic-restore-days,
+#wave-configurations-modal #dynamic-storage-class{width:min(190px,100%)}
+#wave-configurations-modal #dynamic-restore-tier{width:min(104px,100%)}
+#wave-configurations-modal #dynamic-wave-preview{margin-top:1rem;line-height:1.4}
+#wave-configurations-modal #dynamic-wave-preview p{margin:1rem 0 0}
+@media(max-width:1020px){
+  #wave-configurations-modal #dynamic-wave-form{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:1rem}
+  #wave-configurations-modal #dynamic-wave-form>.field>span:first-child{white-space:normal}
+}
+@media(max-width:720px){
+  #wave-configurations-modal #dynamic-wave-form{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #wave-configurations-modal .wave-creation-header>h2{flex-basis:100%}
+  #wave-configurations-modal .wave-creation-header>select{flex:1 1 100%;width:100%;max-width:none}
+}
+@media(max-width:480px){
+  #wave-configurations-modal #dynamic-wave-form{grid-template-columns:minmax(0,1fr)}
+  #wave-configurations-modal #dynamic-restore-days,
+  #wave-configurations-modal #dynamic-storage-class,
+  #wave-configurations-modal #dynamic-restore-tier{width:100%}
+}

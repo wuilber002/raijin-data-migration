@@ -122,6 +122,32 @@ def test_cold_empty_certificate_never_certifies_an_existing_namespace(model):
         assert not membership.prepare_empty(connection, current)
 
 
+def test_batched_protection_is_tenant_scoped_and_reread_after_savepoint_rollback(model):
+    with root(model) as (connection, current):
+        for tenant in (current['tenant_id'], 'foreign'):
+            connection.execute(membership.replays.insert(), [dict(tenant_id=tenant,
+                entity_type=kind, protocol=membership.VERSION, root_generation=current['generation'],
+                cursor_id=0, ceiling_id=0, done=True) for kind in membership.KINDS])
+        connection.execute(update(membership.replays).where(
+            membership.replays.c.tenant_id == 'foreign').values(protocol=9))
+        connection.execute(update(membership.replays).where(
+            *membership._key(membership.replays, current, 'objects')).values(protocol=9))
+        statements = []
+        def capture(_c, _cur, sql, *_a): statements.append(sql)
+        event.listen(connection, 'before_cursor_execute', capture)
+        try:
+            assert membership._protected(connection, current) == {'objects'}
+        finally:
+            event.remove(connection, 'before_cursor_execute', capture)
+        assert len(statements) == 1 and statements[0].lstrip().startswith('SELECT')
+        savepoint = connection.begin_nested()
+        connection.execute(update(membership.replays).where(
+            *membership._key(membership.replays, current, 'waves')).values(root_generation='b'*32))
+        assert membership._protected(connection, current) == {'objects', 'waves'}
+        savepoint.rollback()
+        assert membership._protected(connection, current) == {'objects'}
+
+
 def test_source_enumeration_uses_natural_owner_index_not_foreign_history(model):
     if model.dialect.name != 'postgresql': pytest.skip('PostgreSQL planner evidence')
     with root(model) as (connection, current):

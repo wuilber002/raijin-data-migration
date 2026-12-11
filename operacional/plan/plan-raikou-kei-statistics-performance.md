@@ -2,6 +2,88 @@
 
 Criado em 09/12/2026, fuso America/Sao_Paulo.
 
+## Tarefa ativa de três melhorias em 11 de dezembro
+
+Prioridade adicional autorizada pelo operador: corrigir os reinícios por OOM
+do Sei antes da publicação conjunta. O bundle `20261211T045450Z-966ea2e768e7`
+(SHA256 `966ea2e768e7ca3a862e57bff58737a1e034ee4795b7a0540f112cf26c027b40`)
+registra 32 reinícios e `oom_killed=true`, limite de 1.326.448.640 bytes.
+A wave 118 tem 267.880 objetos e a 119, 62.760; tarefa 3639 reclamada
+37 vezes, sem job AWS registrado. Os dois slots ficam reservados pelas tarefas;
+não são dois restores externos comprovados. O carregamento integral de ORM,
+manifesto e resultados é o principal suspeito de alocação; o bundle não mede
+a alocação exata. A correção S1 está implementada nesta entrega e validada
+localmente para a publicação autorizada. A VM não foi alterada.
+
+Escopo adicional: preparação paginada com checkpoints duráveis, manifesto e
+relatórios em streaming, retomada com o mesmo pedido/token AWS após resposta
+ambígua, revalidação de pausa/ownership, heartbeat e evidência limitada no
+bundle. Não ampliar memória/concorrência nem resetar tarefas/checkpoints na VM.
+O operador também aprovou incluir o ajuste visual do modal “Configurar onda”
+na mesma publicação, após testes de comportamento e layout no navegador.
+
+O operador autorizou implementar as três entregas abaixo e publicá-las na main
+depois dos testes. Tarefa interna ativa associada a este plano; a base é
+`68f9c24`. Instalação na VM continua a cargo do operador. Não publicar somente
+o planejamento como se as implementações estivessem concluídas.
+
+Referência operacional: bundle `20261211T035419Z-a483872c0ec6`, revisão
+`68f9c24`, coletado em 11/12 às 00:54 BRT. Em 15 janelas antes/depois, o
+consolidador passou de 926 para 1.141 entradas/s e os índices auxiliares de
+288 para 191 ms por mil entradas. Carga e lotes variaram: não é comparação
+controlada nem taxa de objetos únicos. Netskope: 10.852.508/20.162.408,
+53,82%, sem reinício da preparação. Static conserva a geração publicada.
+Sem falhas de transação do Kei na janela pós-liberação; memória do PostgreSQL
+chega ao teto sem OOM. Operações e monitor tiveram amostras de 36,8 s e 10,5 s.
+Na captura, Shin em replanejamento bloqueava um INSERT do Raijū; isso não
+identifica sozinho a linha das sources puladas pelo Kei.
+
+| Entrega | Estado | Implementação e condição de conclusão |
+| --- | --- | --- |
+| M1 Transações do Shin | Implementado; provas locais aprovadas | Reconciliação e replanejamento por source, incluindo commit no no-op, releitura de configurações e preservação do prefixo confirmado se a unidade seguinte falhar. Testes com conexões PostgreSQL concorrentes comprovaram liberação das cercas entre unidades. |
+| M2 Gravações do Kei | Medido e validado localmente | Experimentos VALUES/UNNEST não foram incorporados por regressão no Root completo. A alteração adotada agrupa seis leituras de cobertura em uma, sem memoização nem alteração dos upserts. Comparação ABBA sobre os mesmos 300 objetos, incluindo replay e timestamps, confere dados, inbox e checkpoints. Tempos mistos estão preservados abaixo; não há alegação de aceleração geral. |
+| M3 Consultas operacionais | Implementado e validado localmente | Operações usa agregados correlacionados por wave ativa no PostgreSQL, preservando a taxa por propriedade do objeto nos projetos e gates dos leitores persistidos. O monitor já tinha sua consulta de cinco waves otimizada na base; não há nova mudança nesse algoritmo, apenas regressão de totais, paginação e provas de leitura. |
+| S1 Sei / OOM | Implementado e validado localmente | Páginas de até 500, manifesto em spool de 1 MiB, relatório em streaming e recibo compacto por tarefa (migração 124, aditiva). Pedido e token ficam estáveis após publicação do manifesto. Testes de reinício, timeout ambíguo, pausa durante CreateJob, resultados incompletos e entrypoint dedicado aprovados. Ensaio de 267.880 linhas: pico Python de 1.312.721 bytes no caminho do manifesto, não RSS completo do worker/SDK. |
+| U1 Configurar onda | Implementado e validado | Layout compacto conforme referência, cinco grupos no desktop e quebra responsiva. 41 testes Chromium aprovados para layout, criação, edição, rascunhos, erros, remoção e proteção do botão salvar. |
+| M4 Integração e publicação | Validação concluída nesta revisão | 839 casos distintos aprovados e 12 omissões justificadas de provas específicas por backend; revalidações não são somadas duas vezes. Código, evidências e plano integram esta entrega autorizada para a main. Instalação e aceite operacional continuam a cargo do operador. |
+
+Evidências: [relatório consolidado](evidencias-kei-01-sei-20261211.json).
+Os relatórios preservam tentativas anteriores que falharam, a correção de dois
+testes dependentes da carga real do host e a revalidação por caso. O ensaio
+histórico completo de migrações foi interrompido; o upgrade 123→124, baseline,
+idempotência, histórico/checksums e recusa de schema incompatível foram
+validados de forma direcionada. Não se declara execução da suíte inteira do
+repositório nem teste integral de restauração do banco.
+
+No PostgreSQL local, medianas do Root completo (referência → alteração,
+segundos): inserção inicial 5,386 → 4,508; replay idêntico 6,302 → 5,695;
+replay com timestamps 5,020 → 5,128. No SQLite os resultados também variaram,
+incluindo piora na inserção inicial. O ganho estrutural comprovado é de cinco
+chamadas SQL a menos nesse trecho; não se extrapola uma taxa geral para a VM.
+Planos sintéticos de Operações leram 17 blocos contra 290 na agregação anterior,
+com buscas por wave em planos customizados e genéricos; não é benchmark de
+latência do endpoint em produção.
+
+Próximo aceite: atualização completa pelo fluxo normal, seguida de bundle após
+10–15 minutos úteis. Verificar reinícios/OOM e avanço dos checkpoints do Sei,
+IDs dos jobs AWS, pausas preservadas, progresso do Kei, contenção do banco e
+saúde das transferências. Não recriar waves nem resetar preparação. K3 continua
+aberto para o aceite de desempenho em produção. A inclusão de um recibo por
+tarefa é aditiva e não faz backfill nem varredura de objetos na migração.
+
+Trabalhar na worktree isolada, preservando os conflitos/alterações da árvore
+original. Não aumentar workers, memória, lotes máximos ou concorrência da VM;
+não executar rediscovery/reset, operações cloud, alterações de PAR ou limpeza.
+As falhas anteriores de envio PAR são uma tarefa separada.
+
+Cada entrega deve comparar dados e trabalho confirmado, não só duração.
+Mudanças de semântica/cobertura, recursos ou persistência além das três entregas
+exigem nova decisão. A validação operacional posterior deve acompanhar avanço
+da Netskope, contenção, latência, WAL/pressão do banco e saúde das transferências,
+sem confundir contadores cumulativos ou entradas reaplicadas com arquivos novos.
+
+## Histórico das entregas anteriores
+
 **Etapa após o bundle 010827Z em 10/12/2026:** `236f79f` instalada,
 57 sources publicadas, sete bloqueadas por discovery e netskope com 7.333.996
 objetos (36,37%). As últimas 15 janelas registraram 794 entradas/s contra
@@ -488,9 +570,10 @@ reversível na branch isolada, testes, ajustes de consultas que preservem semân
 diagnóstico sem dados sensíveis, documentação e commits locais. Ajustar o perfil
 experimental somente no ensaio, registrando-o, sem alterar limites da VM.
 
-A autorização de 10/12 cobre a publicação desta candidata na main para teste
-controlado. Não autoriza intervenção na VM, ativação de agendas/leitores ou
-operações cloud. Pedir decisão antes de:
+A autorização de 10/12 cobria a candidata anterior. Em 11/12 o operador
+autorizou publicar M1–M4, incluir o ajuste visual U1 após os testes e priorizar
+a correção S1 do Sei antes da publicação. Não autoriza intervenção na VM,
+ativação de agendas/leitores ou operações cloud. Pedir decisão antes de:
 
 1. Publicar alterações além desta candidata, instalar na VM ou usar uma janela real.
 2. Alterar precisão, colunas/contrato CSV, semântica de completude, fontes

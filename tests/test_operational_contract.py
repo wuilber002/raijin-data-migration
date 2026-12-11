@@ -1787,8 +1787,13 @@ def test_raikou_resumes_from_a_conservative_productive_cohort_not_per_object_rat
         assert decision["observed_lane_mbps"] == 0
 
 
-def test_raikou_does_not_recreate_an_inflated_historic_target_after_restart():
+def test_raikou_does_not_recreate_an_inflated_historic_target_after_restart(monkeypatch):
     from app.real_worker import _continuous_raiju_worker_count
+    # This tests historical cohort recovery, not the test host's live load.
+    # Resource-admission guards have their own explicit pressure scenarios.
+    monkeypatch.setattr(real_worker, '_raiju_host_capacity', lambda *_a: real_worker.RaijuHostCapacity(
+        effective_cap=16, factor=1.0, reason='fixed test capacity',
+        memory_available_bytes=16*1024**3, memory_total_bytes=32*1024**3))
 
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
@@ -3982,7 +3987,7 @@ def test_dashboard_keeps_superseded_region_tasks_in_audit_but_not_as_active_aler
 
 
 def test_restore_submission_reports_the_failed_aws_stage_without_exposing_details():
-    worker = Path("app/real_worker.py").read_text(encoding="utf-8")
+    worker = Path("app/restore_submission.py").read_text(encoding="utf-8").replace("'", '"')
     assert 'restore_submission_error("preflight", error)' in worker
     assert 'restore_submission_error("manifest upload", error)' in worker
     assert 'restore_submission_error("S3 Batch job creation", error)' in worker
@@ -5709,7 +5714,8 @@ def test_dynamic_replan_preserves_submitted_waves_and_exposes_forecast():
     assert 'Task.kind == "SUBMIT_BATCH_RESTORE"' in source
     assert 'and not has_batch_task\n                        and wave.status == "RESTORE_SCHEDULED"):' in source
     assert '"pipeline_completion_at"' in source
-    assert "replan_dynamic_pipeline(session, settings)" in worker
+    assert "replan_dynamic_pipeline(session, settings, _source_id=identity)" in worker
+    assert "replan_controller_sources(session)" in worker
 
 
 def test_dynamic_restore_slot_correction_is_persisted_independently_of_lane_forecast():
@@ -6639,7 +6645,8 @@ def test_long_restore_polling_heartbeats_its_lease_and_checkpoints_progress():
     worker = Path("app/real_worker.py").read_text(encoding="utf-8")
     assert "def task_lease_heartbeat" in worker
     assert "Task.worker_id == WORKER_ID" in worker
-    assert "progress_callback=persist_poll_progress" in worker
+    assert "progress_callback=progress" in worker
+    assert "persist_poll_progress({key:base[key]+metrics.get(key,0) for key in base}, ready)" in worker
     assert "RESTORE_POLL_HEAD_BATCH_SIZE = 1_000" in worker
     assert "wave.last_availability_poll_objects" in worker
 

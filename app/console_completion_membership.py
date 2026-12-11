@@ -40,6 +40,18 @@ def _control(connection, current, kind):
     return connection.execute(select(replays).where(*_key(replays, current, kind))).mappings().first()
 
 
+def _protected(connection, current):
+    """Read the same six coverage witnesses once, within the Root transaction.
+
+    This is not coverage memoization: a later batch/rollback always rereads.
+    Missing witnesses retain the previous write semantics; malformed/future
+    witnesses still protect their entire kind, including removals.
+    """
+    return {row['entity_type'] for row in connection.execute(select(replays).where(
+        replays.c.tenant_id == current['tenant_id'], replays.c.entity_type.in_(KINDS))).mappings()
+        if not _known(row, current)}
+
+
 def _known(row, current):
     return bool(row and row['protocol'] == VERSION and row['root_generation'] == current['generation']
         and type(row['cursor_id']) is int and type(row['ceiling_id']) is int
@@ -75,8 +87,7 @@ def sync(connection, current, changes):
     future = {(row.entity_type, row.entity_id) for row in connection.execute(
         select(rows.c.entity_type, rows.c.entity_id).where(rows.c.tenant_id == current['tenant_id'],
             rm.entity_predicate(rows, selected), rows.c.protocol != VERSION))}
-    protected = {kind for kind in KINDS if (control := _control(connection, current, kind))
-        and not _known(control, current)}
+    protected = _protected(connection, current)
     output, removed = [], []
     for (kind, identity), value in selected.items():
         if (kind, identity) in future or kind in protected: continue

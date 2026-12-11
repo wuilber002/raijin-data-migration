@@ -133,6 +133,38 @@ def test_release_manifest_declares_current_production_schema_revision():
     }
 
 
+@pytest.mark.parametrize('backend',['sqlite','postgres'])
+def test_v124_installs_only_empty_sei_receipts_and_fails_closed_on_missing_schema(backend, request):
+    from app import restore_submission_state as receipts
+    engine=create_engine('sqlite://') if backend=='sqlite' else request.getfixturevalue('pricing_postgres')
+    assert migrate(engine,Base.metadata)==PRODUCTION_SCHEMA_VERSION
+    with engine.begin() as connection:
+        receipts.preflight(connection,mandatory=True)
+        receipts.preparations.drop(connection)
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=124'))
+        history=list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions ORDER BY version')))
+        connection.execute(Base.metadata.tables['migration_projects'].insert().values(id=710,name='kept',status='RUNNING'))
+    statements=[]
+    def capture(_c,_cu,sql,*_a):statements.append(' '.join(sql.lower().split()))
+    event.listen(engine,'before_cursor_execute',capture)
+    try:
+        assert migrate(engine,Base.metadata)==PRODUCTION_SCHEMA_VERSION
+        assert migrate(engine,Base.metadata)==PRODUCTION_SCHEMA_VERSION
+    finally:event.remove(engine,'before_cursor_execute',capture)
+    assert not any(re.search(r'\b(?:from|join|update|into)\s+(?:objects|tasks|waves|sources)\b', sql)
+                   for sql in statements)
+    with engine.begin() as connection:
+        assert connection.execute(select(receipts.preparations)).first() is None
+        assert connection.execute(text('SELECT name FROM migration_projects WHERE id=710')).scalar_one()=='kept'
+        assert list(connection.execute(text('SELECT version,description,checksum FROM raijin_schema_revisions WHERE version<124 ORDER BY version')))==history
+        receipts.preparations.drop(connection)
+    with pytest.raises(ProductionMigrationError,match='Restore preparation schema'):
+        migrate(engine,Base.metadata)
+    with engine.connect() as connection:
+        assert not inspect(connection).has_table(receipts.preparations.name)
+    if backend=='sqlite':engine.dispose()
+
+
 @pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
 def test_v78_adds_empty_retirement_and_only_translates_known_active_namespace_cleanup(backend,request):
     from app import console_source_completion_retention as retention,console_generation_cleanup as cleanup,console_read_models as models

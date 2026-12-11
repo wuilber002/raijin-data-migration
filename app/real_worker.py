@@ -37,6 +37,7 @@ from botocore.exceptions import ClientError, ParamValidationError
 from botocore.session import get_session as get_botocore_session
 from app.aws_call_audit import audited_session, redact_aws_message
 from app import maintenance
+from app.restore_submission import SubmissionHeld, release_held as release_held_restore
 from app import discovery_statistics
 from app import copy_retry
 from app import aws_auth_blocker
@@ -862,6 +863,12 @@ def classify_task_error(error: Exception) -> tuple[str, str]:
     Returns ``(retry|failed, safe_summary)``.  The SDK already retries bounded
     request attempts; this decision controls only the durable queue retry.
     """
+    summary = safe_worker_error_summary(error)
+    # Controlled phase wrappers retain their safe summary, while disposition
+    # follows the original SDK failure (e.g. CreateJob timed out after acceptance).
+    if (isinstance(error, RestoreSubmissionError) or
+            isinstance(error, RuntimeError) and str(error).startswith('S3 Batch completion-report processing failed:')) and error.__cause__ is not None:
+        error = error.__cause__
     response = getattr(error, "response", None) or {}
     if not isinstance(response, dict):
         response = {}
@@ -869,7 +876,9 @@ def classify_task_error(error: Exception) -> tuple[str, str]:
     status = metadata.get("HTTPStatusCode") or getattr(error, "status", None)
     code = details.get("Code") or getattr(error, "code", None)
     name = type(error).__name__
-    summary = safe_worker_error_summary(error)
+    sqlstate = getattr(getattr(error, 'orig', None), 'sqlstate', None)
+    if sqlstate in {'57014', '55P03', '40001', '40P01', '25P03'}:
+        return "retry", summary
     if code in TRANSIENT_AWS_CODES or status in {429, 500, 502, 503, 504}:
         return "retry", summary
     if code in PERMANENT_AWS_CODES or (isinstance(status, int) and 400 <= status < 500):
@@ -2366,49 +2375,10 @@ def restore_attempt_for_job(session, wave: Wave, source: Source) -> RestoreAttem
     return attempt
 
 
-def import_completion_report(session, s3, operation: dict[str, str], attempt: RestoreAttempt, objects: list[ObjectRecord]) -> tuple[bool, dict[str, int]]:
-    """Import per-object S3 Batch evidence. False means AWS has not published it yet."""
-    prefix = f"{operation['control_prefix'].rstrip('/')}/reports/wave-{attempt.wave_id}/attempt-{attempt.id}/"
-    metrics = {"list_requests": 0, "get_requests": 0}
-    keys: list[str] = []
-    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=operation["control_bucket"], Prefix=prefix):
-        metrics["list_requests"] += 1
-        keys.extend(entry["Key"] for entry in page.get("Contents", []))
-    manifest_key = next((key for key in keys if key.endswith("manifest.json")), None)
-    if not manifest_key:
-        return False, metrics
-    metrics["get_requests"] += 1
-    manifest_response = s3.get_object(Bucket=operation["control_bucket"], Key=manifest_key)
-    manifest_body = manifest_response["Body"].read().decode("utf-8")
-    manifest = json.loads(manifest_body)
-    attempt.report_manifest_key = manifest_key
-    attempt.report_manifest_etag = manifest_response.get("ETag", "").strip('"') or None
-    objects_by_key = {(obj.object_key, obj.version_id or ""): obj for obj in objects}
-    for result in manifest.get("Results", []):
-        report_key = result.get("Key")
-        if not report_key:
-            continue
-        metrics["get_requests"] += 1
-        report = s3.get_object(Bucket=result.get("Bucket", operation["control_bucket"]), Key=report_key)
-        report_etag = report.get("ETag", "").strip('"') or None
-        for row in csv.reader(io.StringIO(report["Body"].read().decode("utf-8", "replace"))):
-            if len(row) < 7:
-                continue
-            # AWS currently emits the actionable values after TaskStatus as
-            # HTTP status then service error code (for example
-            # ``failed,409,RestoreAlreadyInProgress``). Preserve the observed
-            # wire format: it is the evidence operators need in the report.
-            _, key, version_id, task_status, http_status, error_code, error_message = (row + [""] * 7)[:7]
-            obj = objects_by_key.get((unquote(key), version_id or "")) or objects_by_key.get((key, version_id or ""))
-            if not obj:
-                continue
-            outcome = session.scalar(select(RestoreObjectResult).where(RestoreObjectResult.attempt_id == attempt.id, RestoreObjectResult.object_id == obj.id))
-            if not outcome:
-                outcome = RestoreObjectResult(attempt_id=attempt.id, object_id=obj.id)
-                session.add(outcome)
-            outcome.task_status, outcome.http_status = task_status.upper(), int(http_status) if http_status.isdigit() else None
-            outcome.error_code, outcome.error_message, outcome.report_key, outcome.report_etag = error_code or None, error_message or None, report_key, report_etag
-    return True, metrics
+def import_completion_report(session, s3, operation: dict[str, str], attempt: RestoreAttempt, objects=None, *, checkpoint=None) -> tuple[bool, dict[str, int]]:
+    """Compatibility entry point; evidence is matched in bounded database pages."""
+    from app.restore_completion_import import import_report
+    return import_report(session, s3, operation, attempt, checkpoint=checkpoint)
 
 
 def fail_restore_attempt(session, task: Task, wave: Wave, attempt: RestoreAttempt, message: str) -> None:
@@ -2430,102 +2400,17 @@ def submit_restore(session, task: Task, settings) -> None:
               source_id=wave.source_id, wave_id=wave.id)
         session.commit()
         return
-    source = wave.source
-    capture_source_completion_estimate(session, source, settings)
-    assigned = list(session.scalars(select(ObjectRecord).where(
-        ObjectRecord.wave_id == wave.id,
-        ObjectRecord.state == ObjectState.WAVE_ASSIGNED,
-    ).order_by(ObjectRecord.object_key)))
-    intelligent_tiering = [obj for obj in assigned if str(obj.storage_class or "").upper() == "INTELLIGENT_TIERING"]
-    clients = None
-    if intelligent_tiering:
+    # Durable, bounded preparation owns the paid request identity across restarts.
+    from app import restore_submission
+    import sys
+    with task_lease_heartbeat(task.id, settings.task_lease_seconds):
         try:
-            clients = aws_clients(settings, source.aws_region, source)
-            observed, metrics = classify_intelligent_tiering_access(clients[0], source, intelligent_tiering)
-        except Exception as error:
-            raise restore_submission_error("Intelligent-Tiering classification", error) from error
-        for obj in intelligent_tiering:
-            obj.archive_status = observed.get(obj.id)
-        event(
-            session,
-            "INTELLIGENT_TIERING_ACCESS_TIER_CLASSIFIED",
-            f"HeadObject classified {metrics['requests']} Intelligent-Tiering object(s): "
-            f"{metrics['archive_access']} Archive Access, {metrics['deep_archive_access']} Deep Archive Access, "
-            f"{metrics['direct_access']} direct-access.",
-            source_id=source.id,
-            wave_id=wave.id,
-        )
-        session.flush()
-    archives = archive_objects(session, wave.id)
-    if not archives:
-        for obj in assigned:
-            obj.state, obj.restored_at = ObjectState.RESTORED, utcnow()
-        wave.status = "RESTORED"
-        enqueue_available_transfer_objects(session, wave)
-        ensure_transfer_task(session, wave, settings)
-        succeed(session, task)
-        return
-    operation = aws_operation_config(source, settings)
-    if not operation["control_bucket"] or not operation["batch_role_arn"]:
-        raise RestoreSubmissionError("configuration", "control bucket or Batch Operations role ARN is missing")
-    try:
-        s3, s3control, account_id = clients or aws_clients(settings, source.aws_region, source)
-        validate_restore_preflight(session, source, s3, operation)
-    except Exception as error:
-        raise restore_submission_error("preflight", error) from error
-    # AWS does not permit one Batch restore job to mix Glacier storage classes
-    # with Intelligent-Tiering archive tiers, and IT jobs must omit Days.
-    groups = [
-        ("GLACIER", [obj for obj in archives if not intelligent_tiering_archive_object(obj)]),
-        ("INTELLIGENT_TIERING", [obj for obj in archives if intelligent_tiering_archive_object(obj)]),
-    ]
-    submitted: list[RestoreAttempt] = []
-    for family, objects in groups:
-        if not objects:
-            continue
-        attempt = RestoreAttempt(wave_id=wave.id, aws_region=source.aws_region, expected_objects=len(objects))
-        session.add(attempt)
-        session.flush()
-        has_versions = any(obj.version_id for obj in objects)
-        output = io.StringIO()
-        writer = csv.writer(output, lineterminator="\n")
-        for obj in objects:
-            row = [source.s3_bucket, quote(obj.object_key, safe="/")]
-            if has_versions:
-                row.append(obj.version_id or "")
-            writer.writerow(row)
-        manifest_key = f"{operation['control_prefix'].rstrip('/')}/manifests/wave-{wave.id}/attempt-{attempt.id}.csv"
-        try:
-            response = s3.put_object(Bucket=operation["control_bucket"], Key=manifest_key, Body=output.getvalue().encode("utf-8"), ContentType="text/csv")
-        except Exception as error:
-            raise restore_submission_error("manifest upload", error) from error
-        restore_operation = {"GlacierJobTier": wave.restore_tier}
-        if family == "GLACIER":
-            restore_operation["ExpirationInDays"] = wave.restore_days
-        fields = batch_manifest_fields(has_versions)
-        try:
-            job = s3control.create_job(
-                AccountId=account_id, ConfirmationRequired=False, Priority=10, RoleArn=operation["batch_role_arn"],
-                Operation={"S3InitiateRestoreObject": restore_operation},
-                Manifest={"Spec": {"Format": "S3BatchOperations_CSV_20180820", "Fields": fields}, "Location": {"ObjectArn": f"arn:aws:s3:::{operation['control_bucket']}/{manifest_key}", "ETag": response["ETag"].strip('"')}},
-                Report={"Bucket": f"arn:aws:s3:::{operation['control_bucket']}", "Prefix": f"{operation['control_prefix'].rstrip('/')}/reports/wave-{wave.id}/attempt-{attempt.id}/", "Format": "Report_CSV_20180820", "Enabled": True, "ReportScope": "AllTasks"},
-                Description=f"S3 to OCI restore wave {wave.id} ({family})",
-                ClientRequestToken=f"odmt-wave-{wave.id}-task-{task.id}-{family.lower()}",
-            )
-        except Exception as error:
-            raise restore_submission_error("S3 Batch job creation", error) from error
-        attempt.job_id, attempt.job_status = job["JobId"], "Preparing"
-        attempt.manifest_key, attempt.manifest_etag = manifest_key, response["ETag"].strip('"')
-        for obj in objects:
-            obj.state, obj.restore_requested_at, obj.restore_attempt_id = ObjectState.RESTORE_REQUESTED, utcnow(), attempt.id
-            session.add(RestoreObjectResult(attempt_id=attempt.id, object_id=obj.id))
-        submitted.append(attempt)
-        event(session, "BATCH_RESTORE_SUBMITTED", f"Batch job {attempt.job_id} submitted for {len(objects)} {family} archive object(s); awaiting per-object acceptance evidence", source_id=source.id, wave_id=wave.id)
-    primary = submitted[0]
-    wave.batch_job_id, wave.batch_job_status = primary.job_id, primary.job_status
-    wave.manifest_key, wave.manifest_etag, wave.status = primary.manifest_key, primary.manifest_etag, "RESTORE_REQUESTED"
-    succeed(session, task, "POLL_RESTORE")
-
+            restore_submission.submit(session, task, settings, sys.modules[__name__])
+        except BaseException:
+            # Release locks before joining an outstanding heartbeat, which may
+            # itself be waiting for this transaction's final task-row fence.
+            session.rollback()
+            raise
 
 def checkpoint_batch_describe_progress(attempt: RestoreAttempt, job: dict) -> None:
     """Persist monotonic AWS task counts even before its Batch job completes."""
@@ -2541,7 +2426,32 @@ def checkpoint_batch_describe_progress(attempt: RestoreAttempt, job: dict) -> No
     )
 
 
+def restore_object_packets(session, wave_id, *, attempt_id=None, pending_only=False):
+    """Finite keyset walk of only the scalar columns needed by Sei (max 500)."""
+    from types import SimpleNamespace
+    cursor = 0
+    ceiling = session.scalar(select(func.max(ObjectRecord.id)).where(ObjectRecord.wave_id == wave_id)) or 0
+    while cursor < ceiling:
+        query = select(ObjectRecord.id, ObjectRecord.object_key, ObjectRecord.version_id,
+            ObjectRecord.storage_class, ObjectRecord.archive_status, ObjectRecord.state).where(
+                ObjectRecord.wave_id == wave_id, ObjectRecord.id > cursor, ObjectRecord.id <= ceiling)
+        if attempt_id is not None:
+            query = query.where(ObjectRecord.restore_attempt_id == attempt_id)
+        if pending_only:
+            query = query.where(ObjectRecord.state.in_([
+                ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED, ObjectState.RESTORING]))
+        rows = session.execute(query.order_by(ObjectRecord.id).limit(500)).mappings().all()
+        if not rows:
+            return
+        cursor = rows[-1]['id']
+        yield [SimpleNamespace(**row) for row in rows]
+
+
 def poll_restore(session, task: Task, settings) -> None:
+    from app import restore_submission
+    import sys
+    def checkpoint():
+        restore_submission._check(session, task, sys.modules[__name__])
     wave, source = session.get(Wave, task.wave_id), session.get(Wave, task.wave_id).source
     if restore_reapproval_is_required(wave):
         finish_superseded_restore_poll(session, task, wave)
@@ -2582,13 +2492,14 @@ def poll_restore(session, task: Task, settings) -> None:
                 return
             waiting_message = f"Batch job {current_attempt.job_id} status is {job['Status']}"
             continue
-        objects = list(session.scalars(select(ObjectRecord).where(
-            ObjectRecord.restore_attempt_id == current_attempt.id,
-        )))
         try:
-            report_available, report_metrics = import_completion_report(session, s3, operation, current_attempt, objects)
+            with task_lease_heartbeat(task.id, settings.task_lease_seconds):
+                report_available, report_metrics = import_completion_report(session, s3, operation, current_attempt, checkpoint=checkpoint)
             current_attempt.completion_report_list_requests = int(current_attempt.completion_report_list_requests or 0) + report_metrics["list_requests"]
             current_attempt.completion_report_get_requests = int(current_attempt.completion_report_get_requests or 0) + report_metrics["get_requests"]
+        except (SubmissionHeld, GracefulWorkerShutdown):
+            session.rollback()
+            raise
         except Exception as error:
             summary = actionable_aws_error_summary(error)
             raise RuntimeError(f"S3 Batch completion-report processing failed: {summary}") from error
@@ -2596,6 +2507,13 @@ def poll_restore(session, task: Task, settings) -> None:
             waiting_message = "Batch job is complete; waiting for per-object completion report evidence"
             continue
         diagnosis = restore_result_diagnostics(session, current_attempt.id)
+        observed = sum(diagnosis[key] for key in ('raw_succeeded','accepted_equivalent','unexpected_failed','pending_evidence'))
+        if observed != current_attempt.expected_objects:
+            # A readable report is not proof that its membership is complete.
+            # Keep polling the accepted job; never infer zero or resubmit it.
+            waiting_message = (f'Batch completion evidence is incomplete: {observed}/'
+                f'{current_attempt.expected_objects} object outcome(s); accepted job preserved')
+            continue
         if diagnosis["action_required"]:
             reason = diagnosis["reasons"][0] if diagnosis["reasons"] else {"code": "UNKNOWN", "count": diagnosis["unexpected_failed"]}
             message = (f"S3 Batch restore requires operator action: {reason['count']} object(s) reported "
@@ -2604,9 +2522,16 @@ def poll_restore(session, task: Task, settings) -> None:
             fail_restore_attempt(session, task, wave, current_attempt, message)
             return
         current_attempt.completed_at, current_attempt.failure_summary = utcnow(), None
-        for obj in objects:
-            if object_requires_restore(obj) and obj.state in {ObjectState.RESTORE_REQUESTED, ObjectState.RESTORING}:
-                obj.state = ObjectState.RESTORE_REQUEST_ACCEPTED
+        # Minimal bounded packets avoid materializing the complete wave in the
+        # identity map, while preserving the existing archive predicate.
+        for packet in restore_object_packets(session, wave.id, attempt_id=current_attempt.id):
+            identities = [obj.id for obj in packet if object_requires_restore(obj)
+                          and obj.state in {ObjectState.RESTORE_REQUESTED, ObjectState.RESTORING}]
+            if identities:
+                session.execute(update(ObjectRecord).where(ObjectRecord.id.in_(identities),
+                    ObjectRecord.restore_attempt_id == current_attempt.id,
+                    ObjectRecord.state.in_([ObjectState.RESTORE_REQUESTED, ObjectState.RESTORING]))
+                    .values(state=ObjectState.RESTORE_REQUEST_ACCEPTED), execution_options={'synchronize_session':False})
         event(session, "RESTORE_REQUEST_ACCEPTED",
               f"Batch job {current_attempt.job_id}: {diagnosis['raw_succeeded']} succeeded and "
               f"{diagnosis['accepted_equivalent']} already in progress; all {current_attempt.expected_objects} "
@@ -2650,10 +2575,6 @@ def poll_restore(session, task: Task, settings) -> None:
         )
         succeed(session, task)
         return
-    objects = list(session.scalars(select(ObjectRecord).where(ObjectRecord.wave_id == wave.id)))
-    pending_archives = [obj for obj in objects if object_requires_restore(obj) and obj.state in {
-        ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED, ObjectState.RESTORING,
-    }]
     # The availability/expiry values are collected from the same targeted
     # polling response needed to decide readiness. No inferred restore time is
     # stored: restored_at remains the Raijin observation timestamp only.
@@ -2688,30 +2609,47 @@ def poll_restore(session, task: Task, settings) -> None:
             restore_progress_hint(session, source, wave)
         session.commit()
 
-    try:
-        with task_lease_heartbeat(task.id, settings.task_lease_seconds):
-            ready_expiries, poll_metrics = restored_pending_archives_from_head(
-                s3, source, pending_archives, progress_callback=persist_poll_progress
-            )
-        persist_poll_progress(poll_metrics, ready_expiries)
-    except Exception as error:
-        persist_poll_progress(getattr(error, "raijin_restore_poll_metrics", {}), {})
-        wave.last_poll_at, wave.poll_count = utcnow(), wave.poll_count + 1
-        session.commit()
-        raise
-    # Progress commits expire ORM instances. Refresh the wave inventory in one
-    # query before final reconciliation instead of triggering one lazy SELECT
-    # per object on large waves.
-    objects = list(session.scalars(select(ObjectRecord).where(ObjectRecord.wave_id == wave.id)))
+    with task_lease_heartbeat(task.id, settings.task_lease_seconds):
+        for packet in restore_object_packets(session, wave.id, pending_only=True):
+            checkpoint()
+            pending_archives = [obj for obj in packet if object_requires_restore(obj)]
+            if not pending_archives:
+                continue
+            if worker_shutdown_requested():
+                raise GracefulWorkerShutdown('Sei shutdown requested after availability checkpoint')
+            base = dict(checkpointed)
+            def progress(metrics, ready):
+                persist_poll_progress({key:base[key]+metrics.get(key,0) for key in base}, ready)
+            try:
+                ready, metrics = restored_pending_archives_from_head(
+                    s3, source, pending_archives, progress_callback=progress)
+                progress(metrics, ready)
+            except Exception as error:
+                progress(getattr(error, 'raijin_restore_poll_metrics', {}), {})
+                wave.last_poll_at, wave.poll_count = utcnow(), wave.poll_count + 1
+                session.commit()
+                raise
+            # The helper paces within a packet. Keep its start-rate ceiling
+            # across packet boundaries too (do not concatenate two tail bursts).
+            time.sleep(1)
     availability_observed_at = utcnow()
-    for obj in objects:
-        if not object_requires_restore(obj) or obj.id in ready_expiries:
-            if obj.state in {ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED, ObjectState.RESTORING, ObjectState.WAVE_ASSIGNED}:
-                obj.state, obj.restored_at = ObjectState.RESTORED, obj.restored_at or availability_observed_at
-                if object_requires_restore(obj):
-                    obj.restore_expires_at = ready_expiries.get(obj.id)
-        elif obj.state in {ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED}:
-            obj.state = ObjectState.RESTORING
+    for packet in restore_object_packets(session, wave.id):
+        checkpoint()
+        direct = [obj.id for obj in packet if not object_requires_restore(obj) and obj.state in {
+            ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED, ObjectState.RESTORING, ObjectState.WAVE_ASSIGNED}]
+        pending_ids = [obj.id for obj in packet if object_requires_restore(obj) and obj.state in {
+            ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED}]
+        if direct:
+            session.execute(update(ObjectRecord).where(ObjectRecord.id.in_(direct), ObjectRecord.wave_id==wave.id,
+                ObjectRecord.state.in_([ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED,
+                                       ObjectState.RESTORING, ObjectState.WAVE_ASSIGNED]))
+                .values(state=ObjectState.RESTORED, restored_at=func.coalesce(ObjectRecord.restored_at, availability_observed_at)),
+                execution_options={'synchronize_session':False})
+        if pending_ids:
+            session.execute(update(ObjectRecord).where(ObjectRecord.id.in_(pending_ids), ObjectRecord.wave_id==wave.id,
+                ObjectRecord.state.in_([ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED]))
+                .values(state=ObjectState.RESTORING), execution_options={'synchronize_session':False})
+        session.commit()
     pending = session.scalar(select(func.count(ObjectRecord.id)).where(ObjectRecord.wave_id == wave.id, ObjectRecord.state.in_([ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED, ObjectState.RESTORING]))) or 0
     wave.last_poll_at, wave.poll_count = utcnow(), wave.poll_count + 1
     if pending:
@@ -2743,8 +2681,8 @@ def poll_restore(session, task: Task, settings) -> None:
         retry(session, task, f"{pending} object(s) still unavailable after restore; checked with {poll_method}; next availability poll in {format_duration(delay)}", delay)
         return
     wave.status = "RESTORED"
-    expiries = [obj.restore_expires_at for obj in objects if obj.restore_expires_at]
-    expiry_text = f"; earliest temporary-copy expiry {min(expiries).isoformat()}" if expiries else ""
+    earliest_expiry = session.scalar(select(func.min(ObjectRecord.restore_expires_at)).where(ObjectRecord.wave_id==wave.id))
+    expiry_text = f"; earliest temporary-copy expiry {earliest_expiry.isoformat()}" if earliest_expiry else ""
     event(session, "RESTORE_AVAILABLE", f"All wave objects are available for transfer; readiness checked with {poll_method}{expiry_text}", source_id=source.id, wave_id=wave.id)
     enqueue_available_transfer_objects(session, wave, availability_observed_at)
     ensure_transfer_task(session, wave, settings)
@@ -5259,6 +5197,66 @@ def release_dynamic_restore_horizon(session,settings):
         raise
 
 
+def _controller_source(session, identity):
+    """Revalidate an enumerated identity; no source fence is removed here."""
+    return session.scalar(select(Source).outerjoin(
+        MigrationProject, Source.migration_project_id == MigrationProject.id
+    ).where(Source.id == identity, Source.archived_at.is_(None),
+        or_(MigrationProject.id.is_(None), MigrationProject.status != 'PAUSED'))
+        .execution_options(populate_existing=True))
+
+
+def reconcile_controller_sources(session):
+    """Commit each source's lifecycle before another source can inherit locks.
+
+    This is controller orchestration only. Domain helpers retain their caller's
+    transaction; a failing source rolls back, while prior committed sources
+    remain durable. Enumeration and no-op paths also end their transactions.
+    """
+    try:
+        identities = list(session.scalars(select(Source.id).outerjoin(
+            MigrationProject, Source.migration_project_id == MigrationProject.id
+        ).where(Source.archived_at.is_(None),
+            or_(MigrationProject.id.is_(None), MigrationProject.status != 'PAUSED'))
+            .order_by(Source.id)))
+        session.commit()
+        for identity in identities:
+            session.expire_all()
+            source = _controller_source(session, identity)
+            if source is not None:
+                reconcile_continuous_source_waves(session, source)
+                refresh_pipeline_lifecycles(session, source)
+            session.commit()
+    except Exception:
+        session.rollback()
+        raise
+
+
+def replan_controller_sources(session):
+    """Source-local forecast transactions; settings/admission are reread.
+
+    Global restore admission remains in its separately serialized release
+    stage. This changes no submitted AWS work and adds no domain commits.
+    """
+    try:
+        identities = list(session.scalars(select(DynamicPipelineRun.source_id).where(
+            DynamicPipelineRun.scheduled_restores.is_(True),
+            DynamicPipelineRun.status.not_in(('COMPLETED', 'HISTORICAL')))
+            .distinct().order_by(DynamicPipelineRun.source_id)))
+        session.commit()
+        changed = 0
+        for identity in identities:
+            session.expire_all()
+            if _controller_source(session, identity) is not None:
+                settings = runtime_settings(session)
+                changed += replan_dynamic_pipeline(session, settings, _source_id=identity)
+            session.commit()
+        return changed
+    except Exception:
+        session.rollback()
+        raise
+
+
 def worker_loop_sleep_seconds(role: str = WORKER_ROLE) -> float:
     """Use a stable idle cadence for the production workers."""
     return 5.0
@@ -5299,16 +5297,11 @@ def run_once(role: str = WORKER_ROLE) -> None:
             # object truth, this backfills the durable recovered-failure
             # evidence for a completed wave whose last transfer task failed
             # before a later task delivered every object successfully.
-            for source in session.scalars(select(Source).outerjoin(
-                MigrationProject, Source.migration_project_id == MigrationProject.id
-            ).where(Source.archived_at.is_(None), or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"))):
-                reconcile_continuous_source_waves(session, source)
-                # The console only observes stored state, including manual runs.
-                refresh_pipeline_lifecycles(session,source)
+            reconcile_controller_sources(session)
             refresh_due_global_aws_pricing(session)
-            database_activity.mark(session,role,'replan')
-            replan_dynamic_pipeline(session, settings)
             session.commit()
+            database_activity.mark(session,role,'replan')
+            replan_controller_sources(session)
             database_activity.mark(session,role,'materialize')
             for run in list(session.scalars(select(DynamicPipelineRun).join(Source).outerjoin(
                 MigrationProject, Source.migration_project_id == MigrationProject.id
@@ -5483,13 +5476,22 @@ def run_once(role: str = WORKER_ROLE) -> None:
                 with task_lease_heartbeat(task.id, settings.task_lease_seconds):
                     verify_wave(session, task)
             else: raise RuntimeError(f"Unsupported real worker task {task.kind}")
+        except SubmissionHeld:
+            import sys
+            release_held_restore(session, task, sys.modules[__name__])
         except DeepAuditQueuePaused:
             # The API transaction already made this task PAUSED. Roll back the
             # worker's stale object/session state instead of retrying it.
             session.rollback()
         except GracefulWorkerShutdown as error:
+            if task.kind in RAIKOU_RESTORE_TASK_KINDS:
+                session.rollback()
             release_task_for_graceful_shutdown(session, task, str(error))
         except Exception as error:
+            # A failed SQL statement must not poison the retry transaction or
+            # roll back any previously committed restore preparation checkpoint.
+            if task.kind in RAIKOU_RESTORE_TASK_KINDS:
+                session.rollback()
             disposition, summary = classify_task_error(error)
             if task.kind != 'TRANSFER_CONTINUOUS':
                 aws_auth_blocker.record_failure(session, task.wave.source, error)
