@@ -50,6 +50,28 @@ def payload(block,identifiers):
     return dict(source_id=identifiers['source_id'],incident_id=block['incident_id'],confirmed=True)
 
 
+def test_identity_probe_does_not_clear_existing_incident(incident, monkeypatch):
+    block, ids, _ = incident
+    with main.SessionLocal() as session:
+        source = session.get(main.Source, ids['source_id'])
+        session.add(main.AwsConnectionRegion(aws_connection_id=source.aws_connection_id,
+            aws_region='us-east-1', control_bucket='control', active=True, s3_addressing_style='auto'))
+        session.commit()
+    monkeypatch.setattr(main, 'aws_secret_payload', lambda _: {'aws_account_id': '123456789012',
+        'access_key_id': 'key', 'secret_access_key': 'secret'})
+    class Sts:
+        def get_caller_identity(self): return {'Account': '123456789012'}
+    class Session:
+        def client(self, service, **kwargs):
+            assert service == 'sts'
+            return Sts()
+    monkeypatch.setattr(main, 'audited_session', lambda **kwargs: Session())
+    response = client_for('ADMIN').post(f"/api/aws-connections/{block['connection_id']}/test-identity")
+    assert response.status_code == 200 and response.json()['status'] == 'VALID'
+    with main.SessionLocal() as session:
+        assert session.execute(select(auth.blocks)).mappings().one()['state'] == 'BLOCKED'
+
+
 def test_admin_csrf_confirmation_stale_preview_and_read_only_get(incident):
     block,ids,calls=incident;path=route(block);body=payload(block,ids)
     assert TestClient(main.app).post(path,json=body).status_code==401

@@ -9,6 +9,38 @@ from test_copy_retry_browser import production_styles
 pytestmark=pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER')!='1',reason='Opt-in Chromium tests')
 
 
+def test_identity_check_available_without_incident_and_never_unlocks():
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True)
+        page=browser.new_page()
+        page.set_content('<html><body></body></html>')
+        page.evaluate('''() => {
+          window.calls=[];window.fmt=String;window.escape=String;window.say=()=>{};
+          window.openModal=id=>document.querySelector(id).classList.remove('hidden');
+          window.closeModal=id=>document.querySelector(id).classList.add('hidden');
+          window.api=async(path,options={})=>{
+            window.calls.push({path,method:options.method||'GET'});
+            return options.method==='POST' ? {status:'VALID',regions:[{region:'us-east-1',status:'VALID'}]} : {items:[],more:false};
+          };
+        }''')
+        page.add_script_tag(content=Path('app/static/aws-auth-blocks.js').read_text())
+        page.evaluate('window.openAwsAuthBlocks(3)')
+        page.get_by_text('Nenhum contexto de autenticação bloqueado nesta conexão.').wait_for()
+        page.get_by_role('button',name='Testar autenticação').click()
+        page.get_by_text('us-east-1: identidade confirmada').wait_for()
+        assert page.evaluate("window.calls.filter(x=>x.method==='POST')") == [
+            {'path':'/api/aws-connections/3/test-identity','method':'POST'}]
+        page.evaluate('''() => { window.api=async()=>({status:'FAILED',regions:[{
+          region:'us-east-1',status:'FAILED',reason:'AccessDenied',
+          aws_message:'AWS recusou <img src=x onerror=alert(1)>',aws_request_id:'request-123'}]}); }''')
+        page.get_by_role('button',name='Testar autenticação').click()
+        page.get_by_text('AWS recusou <img src=x onerror=alert(1)>', exact=False).wait_for()
+        assert page.locator('[data-auth-identity-result] img').count() == 0
+        assert 'request-123' in page.locator('[data-auth-identity-result]').inner_text()
+        browser.close()
+
+
 def test_auth_block_modal_requires_consent_uses_json_and_refresh_after_failure(tmp_path):
     playwright=pytest.importorskip('playwright.sync_api')
     shell=Path('app/static/index.html').read_text()

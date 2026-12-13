@@ -15,6 +15,11 @@
     <p class="hint">A validação usa o mesmo Secret, role, região e perfil STS efetivo do worker:
       AssumeRole e GetCallerIdentity, confirmando a conta esperada. Não testa permissões de todos os buckets.
       Não solicita novo restore, não repete arquivos entregues e não remove pausas ou drenagens.</p>
+    <section class="card"><h3>Testar identidade da conexão</h3>
+      <p class="hint">Consulta STS GetCallerIdentity nas regiões ativas e confere a conta. Não testa a role nem permissões dos buckets e não desbloqueia incidentes.</p>
+      <button type="button" data-auth-identity>Testar autenticação</button>
+      <p data-auth-identity-result role="status" aria-live="polite"></p>
+    </section>
     <p id="aws-auth-blocks-message" role="status" aria-live="polite"></p>
     <div id="aws-auth-blocks-content"></div>
     <button type="button" class="secondary" data-auth-refresh>Atualizar prévia</button>
@@ -26,10 +31,32 @@
   modal.querySelector('[data-auth-close]').onclick = close;
   modal.onclick = event => { if (event.target === modal) close(); };
   modal.querySelector('[data-auth-refresh]').onclick = () => window.openAwsAuthBlocks(connectionId);
+  const identityButton = modal.querySelector('[data-auth-identity]');
+  const identityResult = modal.querySelector('[data-auth-identity-result]');
+  identityButton.onclick = async () => {
+    const ticket = sequence, selected = connectionId;
+    identityButton.disabled = true;
+    identityResult.textContent = 'Consultando identidade AWS…';
+    try {
+      const result = await api(`/api/aws-connections/${selected}/test-identity`, {method:'POST'});
+      if (ticket !== sequence) return;
+      const entries = (result.regions || []).map(row => {
+        let text = `${row.region}: ${row.status === 'VALID' ? 'identidade confirmada' : row.status === 'ACCOUNT_MISMATCH' ? 'conta divergente' : row.status === 'NOT_TESTED' ? 'não testada (limite de tempo)' : `falhou (${row.reason || 'erro não identificado'})`}`;
+        if (row.aws_message !== undefined) text += `\nMensagem AWS: ${row.aws_message}${row.aws_message_truncated ? ' [truncada]' : ''}`;
+        if (row.aws_request_id) text += `\nRequest ID AWS: ${row.aws_request_id}`;
+        return text;
+      });
+      identityResult.style.whiteSpace = 'pre-wrap';
+      identityResult.textContent = entries.length ? entries.join('\n\n') : `Falha: ${result.reason || 'identidade não confirmada'}.`;
+    } catch (error) {
+      if (ticket === sequence) identityResult.textContent = `Não foi possível testar: ${error.message}`;
+    } finally { identityButton.disabled = false; }
+  };
 
   window.openAwsAuthBlocks = async id => {
     connectionId = Number(id);
     const ticket = ++sequence;
+    identityResult.textContent = '';
     message.textContent = 'Carregando bloqueios persistidos…'; content.replaceChildren();
     openModal('#aws-auth-blocks-modal');
     try {

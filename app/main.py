@@ -11176,6 +11176,70 @@ def preview_aws_auth_blocks(connection_id: int, session: Session = Depends(get_s
     return aws_auth_blocker.preview(session, connection_id)
 
 
+
+@app.post('/api/aws-connections/{connection_id}/test-identity')
+def test_aws_connection_identity(connection_id: int, session: Session = Depends(get_session)) -> dict:
+    """Explicit STS identity probe; never unlock incidents or operate on S3."""
+    connection = connection_or_404(session, connection_id)
+    if connection.archived_at is not None:
+        raise HTTPException(status_code=409, detail='Conexão AWS arquivada.')
+    secret_id, expected_account = connection.secret_ocid, connection.aws_account_id
+    regions = list(session.scalars(select(AwsConnectionRegion).where(
+        AwsConnectionRegion.aws_connection_id == connection_id,
+        AwsConnectionRegion.active.is_(True)).order_by(AwsConnectionRegion.aws_region, AwsConnectionRegion.id)))
+    if not regions:
+        raise HTTPException(status_code=409, detail='Cadastre uma região ativa na conexão para testar a identidade.')
+    if len(regions) > 64:
+        raise HTTPException(status_code=409, detail='Número de regiões excede o limite seguro do teste.')
+    configurations = [(region.aws_region, regional_endpoint_configuration(region)) for region in regions]
+    session.rollback()  # Never hold a database transaction during network calls.
+    try:
+        payload = aws_secret_payload(secret_id)
+        if payload.get('aws_account_id') != expected_account:
+            return {'status': 'FAILED', 'reason': 'SECRET_ACCOUNT_MISMATCH', 'regions': []}
+        access_key, secret_key = payload['access_key_id'], payload['secret_access_key']
+    except Exception:
+        return {'status': 'FAILED', 'reason': 'SECRET_UNAVAILABLE', 'regions': []}
+    from botocore.config import Config
+    from botocore.exceptions import ClientError
+    config = Config(connect_timeout=5, read_timeout=10, retries={'max_attempts': 1, 'mode': 'standard'})
+    results = []
+    deadline = time.monotonic() + 45
+    for region_name, endpoints in configurations:
+        if time.monotonic() >= deadline:
+            results.append({'region': region_name, 'status': 'NOT_TESTED', 'reason': 'TIME_LIMIT'})
+            continue
+        try:
+            client = audited_session(region_name=region_name, aws_access_key_id=access_key,
+                aws_secret_access_key=secret_key, audit_context={'connection_id': connection_id}).client(
+                    'sts', **aws_client_options_from_endpoint_configuration(endpoints, 'sts', config))
+            identity = client.get_caller_identity()
+            status = 'VALID' if identity.get('Account') == expected_account else 'ACCOUNT_MISMATCH'
+            results.append({'region': region_name, 'status': status})
+        except Exception as error:
+            result = {'region': region_name, 'status': 'FAILED', 'reason': 'IDENTITY_CHECK_FAILED'}
+            if isinstance(error, ClientError) and isinstance(error.response, dict):
+                response = error.response
+                detail = response.get('Error') if isinstance(response.get('Error'), dict) else {}
+                code, message = detail.get('Code'), detail.get('Message')
+                if isinstance(code, str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,80}', code):
+                    result['reason'] = code
+                if isinstance(message, str):
+                    for sensitive in (secret_key, access_key, secret_id):
+                        if isinstance(sensitive, str) and len(sensitive) >= 4:
+                            message = message.replace(sensitive, '[REMOVIDO]')
+                    message = ''.join(char for char in message if char in '\n\t' or ord(char) >= 32)
+                    result['aws_message'] = message[:4096]
+                    result['aws_message_truncated'] = len(message) > 4096
+                metadata = response.get('ResponseMetadata')
+                request_id = metadata.get('RequestId') if isinstance(metadata, dict) else None
+                if isinstance(request_id, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', request_id):
+                    result['aws_request_id'] = request_id
+            results.append(result)
+    return {'status': 'VALID' if all(item['status'] == 'VALID' for item in results) else 'FAILED',
+            'regions': results}
+
+
 @app.post('/api/aws-connections/{connection_id}/auth-blocks/{context_key}/validate-unlock')
 def validate_unlock_aws_auth(connection_id: int, context_key: str, payload: AwsAuthUnlock,
                              request: FastAPIRequest, session: Session = Depends(get_session)) -> dict:
@@ -11201,10 +11265,12 @@ def validate_unlock_aws_auth(connection_id: int, context_key: str, payload: AwsA
         # GetCallerIdentity and expected-account check: the worker's path.
         real_worker.aws_clients(runtime_settings(session), source.aws_region, source, _auth_probe=True)
     except Exception as error:
+        evidence = aws_permission_error_evidence(error)
+        reason = evidence['aws_code'] or evidence['exception']
         record_event(session, 'AWS_AUTH_UNLOCK_VALIDATION_FAILED',
-            'AWS authentication remains blocked: '+real_worker.safe_worker_error_summary(error), source_id=source.id)
+            'AWS authentication remains blocked: '+reason, source_id=source.id)
         session.commit()
-        raise HTTPException(status_code=422, detail='Validação falhou; bloqueio mantido: '+real_worker.safe_worker_error_summary(error)) from error
+        raise HTTPException(status_code=422, detail='Validação falhou; bloqueio mantido: '+reason) from error
     session.expire_all()
     # Lock only the small configuration rows for the final comparison/CAS,
     # never while waiting on Vault/STS. An edit cannot slip between them.
