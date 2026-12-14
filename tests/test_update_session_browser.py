@@ -25,6 +25,7 @@ def page():
           if(window.holdReadiness)return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError'))));
           return new Response(window.badReadinessJson?'{':JSON.stringify(proof),{status:window.readinessStatus||200});
         }
+        if(path==='/api/admin/updates/checkpoints')return new Response(JSON.stringify(window.checkpoints||{}),{status:window.checkpointStatus||200});
         if(path==='/api/auth/me')return new Response('{}',{status:authStatus});
         return new Response('{}',{status:200});
       };
@@ -69,6 +70,21 @@ def tick(page):
     before=page.evaluate("calls.filter(call=>call.path==='/api/update-readiness').length")
     page.clock.fast_forward(3100)
     page.wait_for_function("before=>location.pathname==='/login'||(window.calls||[]).filter(call=>call.path==='/api/update-readiness').length>before",arg=before)
+
+
+def test_checkpoint_panel_shows_confirmed_workers_and_rate_limits_advisory_requests(page):
+    page.evaluate("""() => { proof.state='DRAINING'; proof.progress=15;
+      window.checkpoints={request_id:'a'.repeat(32),observed_at:new Date().toISOString(),workers:[
+        {component:'raikou-shin',state:'HELD'},{component:'raikou-sei',state:'WORKING'}]}; }""")
+    begin(page)
+    panel=page.locator('.checkpoint-panel')
+    panel.get_by_text('Retido',exact=True).wait_for()
+    assert 'Aguardando operação' in panel.inner_text()
+    assert 'Sem confirmação' in panel.inner_text()
+    for _ in range(2): tick(page)
+    assert page.evaluate("calls.filter(c=>c.path==='/api/admin/updates/checkpoints').length") == 1
+    page.evaluate('offline=true');tick(page)
+    assert 'Sem confirmação' in panel.inner_text()
 
 
 def test_target_api_liveness_alone_never_unblocks_and_escape_cannot_close(page):

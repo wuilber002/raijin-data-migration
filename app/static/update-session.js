@@ -10,6 +10,7 @@
   const key='raijin-update-session',legacyKey='raijin-update-request-id';
   const nativeFetch=window.fetch.bind(window),streams=new Set(),requests=new Set();
   let record=null,timer=null,probing=false,epoch=0,proofs=0,proofIdentity=null,overlay=null,last=null;
+  let checkpointSnapshot=null,checkpointPending=false,checkpointLastAttempt=0,checkpointReconnecting=false;
   const read=()=>{try{return JSON.parse(sessionStorage.getItem(key)||'null')}catch(_){return null}};
   const valid=value=>value&&/^[a-f0-9]{32}$/.test(value.request_id)&&(!value.revision||/^[a-f0-9]{40}$/.test(value.revision));
   const active=()=>Boolean(record&&record.phase!=='LOGIN_READY');
@@ -50,6 +51,7 @@
   }
   function draw(message,{reconnecting=false}={}){
     if(!active()||!document.body)return;
+    checkpointReconnecting=reconnecting;
     if(!overlay){
       overlay=document.createElement('section');overlay.id='raijin-update-session';
       overlay.setAttribute('role','dialog');overlay.setAttribute('aria-modal','true');overlay.setAttribute('aria-labelledby','update-session-title');
@@ -59,6 +61,7 @@
       // The console's global button display rule overrides the browser's
       // default [hidden] styling. Keep cancellation truly hidden when unsafe.
       style.textContent+='#raijin-update-session [hidden]{display:none!important}';
+      style.textContent+='#raijin-update-session>div{width:min(980px,100%)}#raijin-update-session .checkpoint-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,280px);gap:1.3rem}#raijin-update-session .checkpoint-panel{border:1px solid #52627e;border-radius:8px;padding:.8rem;align-self:start}#raijin-update-session .checkpoint-panel h3{margin:0 0 .4rem}#raijin-update-session .checkpoint-panel ul{list-style:none;padding:0;margin:0}#raijin-update-session .checkpoint-panel li{display:flex;justify-content:space-between;gap:.5rem;padding:.35rem 0;border-bottom:1px solid #34425c}#raijin-update-session .checkpoint-panel small{color:#b7c6e0}#raijin-update-session .checkpoint-held{color:#86efac}#raijin-update-session .checkpoint-waiting{color:#fcd34d}@media(max-width:700px){#raijin-update-session .checkpoint-layout{grid-template-columns:1fr}}';
       document.head.append(style);document.body.append(overlay);
       const diagnostic=document.createElement('a');diagnostic.href='/diagnostics';
       diagnostic.target='_blank';diagnostic.rel='noopener noreferrer';diagnostic.style.color='#8ed5ff';
@@ -69,8 +72,15 @@
         const step=document.createElement('li');step.textContent=label;steps.append(step);
       }
       overlay.querySelector('progress').before(steps);
+      const layout=document.createElement('div');layout.className='checkpoint-layout';
+      const main=document.createElement('div');main.className='checkpoint-main';
+      const panel=document.createElement('aside');panel.className='checkpoint-panel';
+      panel.innerHTML='<h3>Repouso dos executores</h3><small data-checkpoint-note>Esperando confirmação dos executores.</small><ul data-checkpoint-list></ul><small>Retido significa em checkpoint seguro, não necessariamente parado. Outras operações também podem impedir o avanço.</small>';
+      const container=overlay.firstElementChild;
+      while(container.childNodes.length>1)main.append(container.childNodes[1]);
+      layout.append(main,panel);container.append(layout);
       const cancel=document.createElement('button');cancel.type='button';cancel.dataset.updateCancel='';
-      cancel.textContent='Cancelar atualização e manter manutenção';overlay.firstElementChild.append(cancel);
+      cancel.textContent='Cancelar atualização e manter manutenção';main.append(cancel);
       cancel.onclick=async()=>{
         if(!cancel.dataset.confirm){cancel.dataset.confirm='1';cancel.textContent='Confirmar cancelamento no próximo ponto seguro';return}
         cancel.disabled=true;
@@ -95,6 +105,39 @@
     overlay.querySelector('progress').value=progress;
     overlay.querySelector('[data-update-progress]').textContent=progress+'%';
     overlay.querySelector('[data-update-cancel]').hidden=reconnecting||!['VALIDATING','DRAINING','BACKING_UP'].includes(last?.state)||Boolean(last?.cancel_requested);
+    renderCheckpoints(reconnecting);
+  }
+  const workerLabels={'raikou-shin':'Raikō::Shin','raikou-sei':'Raikō::Sei','raikou-ko':'Raikō::Kō','raikou-kai':'Raikō::Kai','raikou-kei':'Raikō::Kei','raiju':'Raiju'};
+  function renderCheckpoints(reconnecting=false){
+    if(!overlay)return;
+    const list=overlay.querySelector('[data-checkpoint-list]'),note=overlay.querySelector('[data-checkpoint-note]');
+    list.replaceChildren();
+    const known=checkpointSnapshot?.workers||[];
+    for(const [name,label] of Object.entries(workerLabels)){
+      const state=reconnecting?'UNKNOWN':known.find(item=>item.component===name)?.state||'UNKNOWN';
+      const li=document.createElement('li'),title=document.createElement('span'),value=document.createElement('span');
+      title.textContent=label;
+      value.textContent={HELD:'Retido',WORKING:'Aguardando operação',WAITING:'Aguardando checkpoint',UNKNOWN:'Sem confirmação'}[state]||'Sem confirmação';
+      value.className=state==='HELD'?'checkpoint-held':'checkpoint-waiting';
+      li.append(title,value);list.append(li);
+    }
+    note.textContent=checkpointSnapshot&&!reconnecting
+      ?`${last?.state==='DRAINING'?'Consulta':'Última consulta durante a drenagem'} de ${new Date(checkpointSnapshot.observed_at).toLocaleTimeString()}. `
+      :'Estado indisponível ou ainda não consultado. ';
+  }
+  async function pollCheckpoints(){
+    if(!active()||last?.state!=='DRAINING'||checkpointPending||Date.now()-checkpointLastAttempt<10000)return;
+    checkpointPending=true;checkpointLastAttempt=Date.now();const generation=epoch,controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),2500);
+    try{
+      const response=await nativeFetch('/api/admin/updates/checkpoints?'+new URLSearchParams({request_id:record.request_id}),{cache:'no-store',signal:controller.signal});
+      if(!response.ok)throw new Error('unavailable');
+      const snapshot=await response.json();
+      if(generation!==epoch||snapshot.request_id!==record?.request_id||last?.state!=='DRAINING')return;
+      if(!Array.isArray(snapshot.workers)||!Number.isFinite(Date.parse(snapshot.observed_at)))throw new Error('invalid-snapshot');
+      checkpointSnapshot=snapshot;
+    }catch(_){if(generation===epoch)checkpointSnapshot=null}
+    finally{clearTimeout(timeout);checkpointPending=false;if(generation===epoch)renderCheckpoints(checkpointReconnecting)}
   }
   const messages={VALIDATING:'Validando a revisão e a manutenção.',DRAINING:'Aguardando checkpoints seguros dos executores.',BACKING_UP:'Criando backup do PostgreSQL.',DEPLOYING:'Instalando a revisão aprovada.',RESTARTING:'Reiniciando a plataforma. Aguarde nesta tela.',VERIFYING:'Validando API, banco de dados e executores.'};
   async function login(){
@@ -121,6 +164,7 @@
       if(data.request_id!==record.request_id||record.revision&&data.expected_revision!==record.revision)throw new Error('identity-mismatch');
       if(!record.revision&&/^[a-f0-9]{40}$/.test(data.expected_revision||'')){record.revision=data.expected_revision;persist()}
       last=data;
+      if(data.state==='DRAINING')void pollCheckpoints();
       const terminal=['SUCCEEDED','FAILED','REJECTED','ROLLED_BACK'].includes(data.state);
       let validProof=terminal&&data.safe_to_login===true&&(data.state==='SUCCEEDED'
         ?data.ready===true&&data.revision===record.revision:data.ready===false);
@@ -151,7 +195,7 @@
   }
   function begin(value){
     if(!valid(value))throw new Error('Invalid update session');
-    ++epoch;clearTimeout(timer);proofs=0;proofIdentity=null;last=null;record={...value,phase:'WAITING'};persist();
+    ++epoch;clearTimeout(timer);proofs=0;proofIdentity=null;last=null;checkpointSnapshot=null;checkpointLastAttempt=0;record={...value,phase:'WAITING'};persist();
     sessionStorage.setItem(legacyKey,record.request_id);
     for(const controller of requests)controller.abort();for(const stream of streams)stream.close();streams.clear();
     document.dispatchEvent(new CustomEvent('raijin:update-lock',{detail:{active:true}}));draw();void probe();

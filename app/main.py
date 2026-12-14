@@ -7147,6 +7147,43 @@ def console_get_update_state() -> dict:
     return console_update_control_state()
 
 
+@app.get('/api/admin/updates/checkpoints')
+def console_update_checkpoints(request_id: str, session: Session = Depends(get_session)) -> dict:
+    """Small, read-only advisory snapshot; never runs maintenance reconciliation."""
+    if not re.fullmatch(r'[0-9a-f]{32}', request_id):
+        raise HTTPException(status_code=422, detail='Invalid update identity')
+    host = console_update_control_state()
+    if host.get('request_id') != request_id or host.get('state') != 'DRAINING':
+        raise HTTPException(status_code=409, detail='Update drainage is not current')
+    connection = session.connection()
+    if connection.dialect.name == 'postgresql':
+        connection.execute(text("SET LOCAL statement_timeout = '1000ms'"))
+    current = connection.execute(select(maintenance.control).where(maintenance.control.c.id == 1)).mappings().first()
+    if not current or not current['active'] or current['execution_id'] != host.get('maintenance_id'):
+        raise HTTPException(status_code=409, detail='Maintenance identity changed')
+    workers = connection.execute(select(maintenance.participants).where(
+        maintenance.participants.c.component.in_(maintenance.COMPONENTS))).mappings().all()
+    active = set(connection.execute(select(maintenance.operations.c.component).where(
+        maintenance.operations.c.component.in_(maintenance.COMPONENTS)).distinct()).scalars())
+    by_name = {worker['component']: worker for worker in workers}
+    result = []
+    for name in maintenance.COMPONENTS:
+        worker = by_name.get(name)
+        seen = utc_timestamp(worker['last_seen_at']) if worker and worker['last_seen_at'] else None
+        fresh = bool(seen and (utcnow() - seen).total_seconds() <= 90)
+        if name in active:
+            state = 'WORKING'
+        elif not worker or not fresh:
+            state = 'UNKNOWN'
+        elif worker['generation'] == current['generation'] and worker['state'] == 'HELD':
+            state = 'HELD'
+        else:
+            state = 'WAITING'
+        result.append({'component': name, 'state': state, 'last_seen_at': seen})
+    return {'request_id': request_id, 'maintenance_id': current['execution_id'],
+            'observed_at': utcnow(), 'workers': result}
+
+
 UPDATE_READINESS_DB_LOCK = Lock()
 
 
