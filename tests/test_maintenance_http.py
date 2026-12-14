@@ -160,6 +160,13 @@ def test_running_host_lock_prevents_a_second_request(http_runtime):
 
 def test_apply_requires_explicit_confirmation_and_protocol_acknowledgements(http_runtime):
     engine, root = http_runtime
+    from app import backup_config
+    values = backup_config.validate(dict(region='sa-saopaulo-1', bucket='backups',
+        automatic_prefix='daily', update_prefix='update', restore_prefix='restore',
+        automatic_enabled=False, cron='0 2 * * *', timezone='UTC'),
+        discovered_namespace='namespace', discovered_tenancy='tenancy')
+    with engine.begin() as connection:
+        backup_config.save(connection, values, expected_revision=0, actor_id=1)
     (root / "result.json").write_text(json.dumps({"state":"AVAILABLE","available_revision":"a"*40}))
     admin=client_for("ADMIN")
     assert admin.post("/api/admin/updates/apply",json={"revision":"a"*40}).status_code == 409

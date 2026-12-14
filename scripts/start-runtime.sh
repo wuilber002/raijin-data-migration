@@ -198,6 +198,28 @@ fi
         [[ "$attempt" -lt 30 ]] || { echo "REAL API did not become healthy" >&2; exit 1; }
         sleep 2
       done
+      if [[ "$runtime_component" == full ]]; then
+        # Upgrade host-side dispatcher and schedule together with the full
+        # runtime. Dispatcher is release-aware for rollback safety.
+        # Replace the updater atomically: the previous revision may still be
+        # executing from the old inode during this controlled restart.
+        update_install_tmp="/usr/local/sbin/.raijin-process-update-request.$$"
+        install -m 0750 "$install_root/scripts/process-update-request.sh" "$update_install_tmp"
+        mv -f -- "$update_install_tmp" /usr/local/sbin/raijin-process-update-request
+        install -m 0750 "$install_root/scripts/backup-postgres-dispatch.sh" /usr/local/sbin/raijin-backup-postgres
+        install -m 0750 "$install_root/scripts/restore-postgres.sh" /usr/local/sbin/raijin-restore-postgres
+        install -m 0750 "$install_root/scripts/download-postgres-backup.sh" /usr/local/sbin/raijin-download-postgres-backup
+        install -m 0750 "$install_root/scripts/recover-backup-execution.sh" /usr/local/sbin/raijin-recover-backup-execution
+        status_install_tmp="/usr/local/sbin/.raijin-write-platform-status.$$"
+        install -m 0750 "$install_root/scripts/write-platform-status.sh" "$status_install_tmp"
+        mv -f -- "$status_install_tmp" /usr/local/sbin/raijin-write-platform-status
+        bash "$install_root/scripts/install-backup-recovery.sh"
+        install -m 0644 "$install_root/scripts/raijin-backup-postgres.service" /etc/systemd/system/raijin-backup-postgres.service
+        install -m 0644 "$install_root/scripts/raijin-backup-postgres.timer" /etc/systemd/system/raijin-backup-postgres.timer
+        systemctl daemon-reload
+        systemctl enable raijin-backup-postgres.timer
+        systemctl restart raijin-backup-postgres.timer
+      fi
     fi
     # A Phase 2 WEB_UI_ONLY update replaces precisely this independently
     # health-checked web/API container. The durable worker containers retain

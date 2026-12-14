@@ -356,6 +356,7 @@ from app import executive_automation_store
 from app import executive_report_store
 from app import aws_region_catalog_store
 from app import aws_region_catalog
+from app import backup_config
 aws_auth_blocker.register_tables(Base.metadata)
 import_discovery.register_tables(Base.metadata)
 discovery_statistics.register_tables(Base.metadata)
@@ -365,6 +366,7 @@ executive_export_policy.register_tables(Base.metadata)
 executive_automation_store.register_tables(Base.metadata)
 executive_report_store.register_tables(Base.metadata)
 aws_region_catalog_store.register_tables(Base.metadata)
+backup_config.register_tables(Base.metadata)
 from app import restore_submission_state
 restore_submission_state.register_tables(Base.metadata)
 
@@ -7281,6 +7283,8 @@ def console_apply_update(payload: ConsoleUpdateApply, request: FastAPIRequest,
         raise HTTPException(status_code=409, detail="Check for updates and select the currently available revision")
     if not payload.enter_maintenance:
         raise HTTPException(status_code=409, detail="Confirme a entrada em manutenção antes de instalar a atualização.")
+    if not backup_config.update_ready(backup_config.get(session.connection())):
+        raise HTTPException(status_code=409, detail="Configure o destino OCI e o prefixo de backup pré-atualização em Configurações → Backup antes de iniciar a atualização.")
     if not maintenance.status(session.get_bind())["capability_ready"]:
         raise HTTPException(status_code=409, detail="Nem todos os executores comprovaram suporte ao protocolo de manutenção. Verifique os componentes; a primeira instalação exige o procedimento CLI supervisionado.")
     try:
@@ -21240,3 +21244,5 @@ from app.executive_automation_http import router as executive_automation_router
 app.include_router(executive_automation_router)
 from app.executive_report_http import router as executive_report_router
 app.include_router(executive_report_router)
+from app.backup_config_http import router as backup_config_router
+app.include_router(backup_config_router)

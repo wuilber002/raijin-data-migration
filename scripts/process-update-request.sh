@@ -630,6 +630,24 @@ apply_update() {
     return 0
   fi
   image_retention prepare "$available" "$strategy"
+  # Even selective releases are updates: all strategies must have a verified
+  # backup before checkout/build. Full-platform updates retain the stronger
+  # quiescence check below; selective rollouts may dump a live PostgreSQL
+  # consistent snapshot without stopping unrelated workers.
+  if [[ "$strategy" == WEB_ONLY_ROLLING || "$strategy" == CONTROLLER_ONLY_ROLLING || \
+        "$strategy" == RESTORE_WORKER_ROLLING || "$strategy" == DISCOVERY_WORKER_ROLLING || \
+        "$strategy" == AUDIT_WORKER_ROLLING || "$strategy" == TRANSFER_WORKER_ROLLING ]]; then
+    if ! host_resources_ready; then
+      write_result REJECTED "Recursos do host insuficientes ou indisponíveis para o backup da atualização." "$current" "$available"
+      return 0
+    fi
+    write_result BACKING_UP "Creating a PostgreSQL backup before update." "$current" "$available" "" 35
+    if ! "$backup" --reason update; then
+      write_result FAILED "PostgreSQL backup failed; no update was applied." "$current" "$available"
+      return 1
+    fi
+    cancel_update_at_safe_boundary && return 0
+  fi
   if [[ "$strategy" == WEB_ONLY_ROLLING ]]; then
     apply_web_only_update "$current" "$available"
     return $?

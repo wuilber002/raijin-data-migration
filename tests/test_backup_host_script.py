@@ -1,0 +1,163 @@
+"""Exercise the host flow only inside an isolated temporary directory."""
+import os
+from pathlib import Path
+import subprocess
+import resource
+
+import pytest
+from datetime import datetime, timezone
+from sqlalchemy import create_engine, select
+from app import backup_config
+
+
+@pytest.mark.parametrize('scenario', ['success', 'catalog_failed', 'upload_failed', 'dump_failed', 'no_space',
+                                      'local_changed', 'cleanup_failed', 'finalize_failed', 'skipped', 'not_due',
+                                      'inherited_limit'])
+def test_new_backup_flow_never_touches_legacy_files(tmp_path, scenario):
+    root = tmp_path / 'raijin'
+    (root / 'backups').mkdir(parents=True)
+    legacy = root / 'backups' / 'migration-old.dump'
+    legacy.write_bytes(b'untouched')
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    podman = bin_dir / 'podman'
+    podman.write_text('''#!/usr/bin/env bash
+set -eu
+if [[ "$*" == *'inspect raijin-app'* ]]; then
+  echo localhost/raijin-data-migration:version
+elif [[ "$*" == *'scripts/backup-control.py begin'* ]]; then
+  [[ "$TEST_SCENARIO" == skipped ]] && echo SKIPPED || printf '%032d\\n' 1
+elif [[ "$*" == *'scripts/backup-control.py upload'* ]]; then
+  [[ "$TEST_SCENARIO" != upload_failed ]] || exit 1
+  if [[ "$TEST_SCENARIO" == local_changed ]]; then echo changed >> "$TEST_STAGING_FILE"; fi
+  echo VERIFIED
+elif [[ "$*" == *'scripts/backup-control.py complete'* ]]; then
+  [[ "$TEST_SCENARIO" != finalize_failed ]] || exit 1
+  echo SUCCEEDED
+elif [[ "$*" == *'scripts/backup-control.py fail'* ]]; then
+  echo FAILED
+elif [[ "$*" == *'psql'* ]]; then
+  if [[ "$*" == *'SELECT EXISTS'* ]]; then [[ "$TEST_SCENARIO" == not_due ]] && echo f || echo t; else echo 100; fi
+elif [[ "$*" == *'pg_dump'* ]]; then
+  printf 'PGDMP-test-content'
+  [[ "$TEST_SCENARIO" != dump_failed ]]
+elif [[ "$*" == *'pg_restore'* ]]; then
+  [[ "$TEST_SCENARIO" != catalog_failed ]]
+else
+  exit 2
+fi
+''')
+    podman.chmod(0o755)
+    if scenario == 'cleanup_failed':
+        remover = bin_dir / 'rm'; remover.write_text('#!/usr/bin/env bash\nexit 1\n'); remover.chmod(0o755)
+    script = Path('scripts/backup-postgres-oci.sh').read_text().replace(
+        '/var/lib/raijin-data-migration/', str(root) + '/')
+    staged_script = tmp_path / 'script.sh'
+    staged_script.write_text(script)
+    env = dict(os.environ, PATH=str(bin_dir) + ':' + os.environ['PATH'], TEST_SCENARIO=scenario,
+               TEST_STAGING_FILE=str(root / 'backup-staging' / ('0' * 31 + '1.dump')),
+               RAIJIN_LOGICAL_BACKUP_MIN_FREE_BYTES='999999999999999' if scenario == 'no_space' else '0',
+               RAIJIN_LOGICAL_BACKUP_SIZE_MULTIPLIER_PERCENT='1')
+    limit = (lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (1024 * 1024, 1024 * 1024))) if scenario == 'inherited_limit' else None
+    result = subprocess.run(['bash', str(staged_script), '--reason', 'daily'], env=env, capture_output=True, text=True, preexec_fn=limit)
+    assert legacy.read_bytes() == b'untouched'
+    staging = root / 'backup-staging'
+    dumps = list(staging.glob('*.dump'))
+    if scenario in ('success', 'skipped', 'not_due', 'inherited_limit'):
+        assert result.returncode == 0, result.stderr
+        assert dumps == []
+    elif scenario in ('no_space', 'finalize_failed'):
+        assert result.returncode != 0 and dumps == []
+    elif scenario == 'local_changed':
+        assert result.returncode != 0 and len(dumps) == 1 and dumps[0].read_bytes().endswith(b'changed\n')
+    else:
+        assert result.returncode != 0
+        assert len(dumps) == 1 and dumps[0].read_bytes() == b'PGDMP-test-content'
+
+
+@pytest.mark.parametrize('corrupt', [False, True])
+def test_host_control_and_oci_pipeline_end_to_end(tmp_path, corrupt):
+    root = tmp_path / 'raijin'
+    (root / 'backups').mkdir(parents=True)
+    legacy = root / 'backups' / 'migration-old.dump'
+    legacy.write_bytes(b'legacy untouched')
+    database = tmp_path / 'control.db'
+    engine = create_engine('sqlite:///' + str(database))
+    backup_config.metadata.create_all(engine)
+    values = backup_config.validate(dict(region='sa-saopaulo-1', bucket='bucket', automatic_prefix='daily',
+        update_prefix='update', restore_prefix='restore', automatic_enabled=False,
+        cron='0 2 * * *', timezone='UTC'), discovered_namespace='ns', discovered_tenancy='tenancy')
+    with engine.begin() as connection:
+        backup_config.save(connection, values, expected_revision=0, actor_id=1,
+                           now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    podman = bin_dir / 'podman'
+    podman.write_text('''#!/usr/bin/env python3
+import io,os,sys
+from pathlib import Path
+from types import SimpleNamespace
+from sqlalchemy import create_engine
+from app import backup_runtime
+a=sys.argv[1:]
+if a[:2]==['inspect','raijin-app']:
+    print('localhost/raijin-data-migration:version')
+elif 'psql' in a:
+    print('100')
+elif 'pg_dump' in a:
+    sys.stdout.buffer.write(b'PGDMP-fake-dump')
+elif 'pg_restore' in a:
+    assert sys.stdin.buffer.read().startswith(b'PGDMP')
+elif 'scripts/backup-control.py' in a:
+    pos=a.index('scripts/backup-control.py'); rest=a[pos+1:]
+    engine=create_engine('sqlite:///'+os.environ['TEST_DB'])
+    if rest[0]=='begin':
+        print(backup_runtime.start(engine,rest[rest.index('--kind')+1]) or 'SKIPPED')
+    elif rest[0]=='upload':
+        class Client:
+            def __init__(self,*a,**k): pass
+            def get_namespace(self): return SimpleNamespace(data='ns')
+            def get_object(self,*a,**k):
+                data=Path(os.environ['TEST_REMOTE']).read_bytes()
+                if os.environ['TEST_CORRUPT']=='1': data=b'corrupt'
+                return SimpleNamespace(data=SimpleNamespace(raw=io.BytesIO(data),close=lambda:None))
+        class Manager:
+            def __init__(self,*a,**k): pass
+            def upload_file(self,*a,**k):
+                Path(os.environ['TEST_REMOTE']).write_bytes(Path(a[3]).read_bytes())
+                return SimpleNamespace(headers={'etag':'test-etag'})
+        backup_runtime.upload(engine,rest[rest.index('--execution-id')+1],os.environ['TEST_STAGING'],
+            signer_factory=lambda:SimpleNamespace(tenancy_id='tenancy'),client_factory=Client,manager_factory=Manager)
+        print('VERIFIED')
+    elif rest[0]=='fail':
+        try: backup_runtime.mark(engine,rest[rest.index('--execution-id')+1],'FAILED',error_code=rest[rest.index('--error-code')+1])
+        except Exception: pass
+    elif rest[0]=='complete':
+        backup_runtime.mark(engine,rest[rest.index('--execution-id')+1],'SUCCEEDED')
+    else: raise RuntimeError('unexpected control action')
+else: raise RuntimeError('unexpected podman invocation')
+''')
+    podman.chmod(0o755)
+    script = Path('scripts/backup-postgres-oci.sh').read_text().replace(
+        '/var/lib/raijin-data-migration/', str(root) + '/')
+    staged_script = tmp_path / 'script.sh'
+    staged_script.write_text(script)
+    env = dict(os.environ, PATH=str(bin_dir) + ':' + os.environ['PATH'], TEST_DB=str(database),
+               TEST_STAGING=str(root / 'backup-staging'), TEST_REMOTE=str(tmp_path / 'remote'),
+               TEST_CORRUPT='1' if corrupt else '0', RAIJIN_LOGICAL_BACKUP_MIN_FREE_BYTES='0',
+               RAIJIN_LOGICAL_BACKUP_SIZE_MULTIPLIER_PERCENT='1', OCI_RUNTIME_CONFIG_FILE='')
+    result = subprocess.run(['bash', str(staged_script), '--reason', 'update'], env=env,
+                            capture_output=True, text=True)
+    with engine.connect() as connection:
+        job = connection.execute(select(backup_config.executions)).mappings().one()
+        if job['state'] != ('FAILED' if corrupt else 'SUCCEEDED'):
+            pytest.fail('Host output:\n' + result.stdout + result.stderr, pytrace=False)
+    assert legacy.read_bytes() == b'legacy untouched'
+    files = list((root / 'backup-staging').glob('*.dump'))
+    if corrupt:
+        assert result.returncode != 0 and len(files) == 1
+        assert files[0].read_bytes() == b'PGDMP-fake-dump'
+    else:
+        assert result.returncode == 0, result.stderr
+        assert files == [] and (tmp_path / 'remote').read_bytes() == b'PGDMP-fake-dump'
+    engine.dispose()

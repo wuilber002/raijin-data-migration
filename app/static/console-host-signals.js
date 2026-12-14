@@ -28,7 +28,7 @@
   const backupTracker = () => {
     let lastSample = null, consecutiveMissingBackupSnapshots = 0;
     return platform => {
-      if (!platform?.available || !platform.generated_at || !Object.hasOwn(platform, 'last_postgres_backup')) return false;
+      if (!platform?.available || !platform.generated_at || platform.postgres_remote_backup_available === false || !Object.hasOwn(platform, 'last_postgres_backup')) return false;
       if (platform.generated_at !== lastSample) {
         lastSample = platform.generated_at;
         consecutiveMissingBackupSnapshots = platform.last_postgres_backup === null ? consecutiveMissingBackupSnapshots+1 : 0;

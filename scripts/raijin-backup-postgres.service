@@ -1,0 +1,7 @@
+[Unit]
+Description=Configured PostgreSQL backup for Raijin
+After=raijin-data-migration.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/raijin-backup-postgres --reason daily

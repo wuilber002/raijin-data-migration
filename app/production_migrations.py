@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 125
+PRODUCTION_SCHEMA_VERSION = 126
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -136,6 +136,7 @@ MIGRATION_DESCRIPTIONS = {
     123: "Add bounded named multi-project executive CSV configurations, cron schedules and encrypted PAR destinations",
     124: "Install empty resumable Sei restore preparation receipts without scanning inventories or submitting AWS jobs",
     125: "Install empty versioned AWS region catalog without contacting AWS or changing sources",
+    126: "Install empty OCI PostgreSQL backup configuration",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -325,6 +326,11 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 raise ValueError('Catalog singleton missing')
         except ValueError:
             raise ProductionMigrationError('AWS region catalog schema is absent or incompatible; no repair was attempted') from None
+        from app import backup_config
+        try:
+            backup_config.preflight(connection, mandatory=revision >= 126)
+        except ValueError:
+            raise ProductionMigrationError('Backup configuration schema is absent or incompatible; no repair was attempted') from None
         main24_receipt=connection.scalar(text(f'SELECT description FROM {REVISION_TABLE} WHERE version=24'))==MAIN_24_DESCRIPTION
         try:
             import_missing_reports.preflight_schema(connection,mandatory=main24_receipt or revision>=118)
@@ -1736,6 +1742,12 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (125, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[125], 'checksum': migration_checksum(125, MIGRATION_DESCRIPTIONS[125])})
             revision = 125
+        if revision < 126:
+            backup_config.install(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (126, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[126], 'checksum': migration_checksum(126, MIGRATION_DESCRIPTIONS[126])})
+            revision = 126
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

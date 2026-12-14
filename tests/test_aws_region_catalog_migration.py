@@ -49,18 +49,18 @@ def test_startup_never_infers_profiles_or_source_associations(monkeypatch, reque
 @pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
 def test_v125_installs_empty_catalog_without_modifying_sources_and_fails_closed(backend, request):
     engine = create_engine('sqlite://') if backend == 'sqlite' else request.getfixturevalue('pricing_postgres')
-    assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION == 125
+    assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
     with engine.begin() as connection:
         connection.execute(Source.__table__.insert().values(
             id=9001, name='preserved', s3_bucket='preserved-bucket', aws_region='sa-east-1', destination_bucket='dest'))
         store.catalog.drop(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=125'))
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version>=125'))
     statements = []
     def capture(_connection, _cursor, sql, *_args):
         statements.append(' '.join(sql.lower().split()))
     event.listen(engine, 'before_cursor_execute', capture)
     try:
-        assert migrate(engine, Base.metadata) == 125
+        assert migrate(engine, Base.metadata) == PRODUCTION_SCHEMA_VERSION
     finally:
         event.remove(engine, 'before_cursor_execute', capture)
     assert not any(sql.startswith(('update sources ', 'delete from sources ', 'insert into sources '))

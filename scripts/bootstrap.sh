@@ -391,29 +391,14 @@ EOF
 systemctl daemon-reload
 systemctl enable --now raijin-update-request.timer
 
-install -m 0750 "$install_root/scripts/backup-postgres.sh" /usr/local/sbin/raijin-backup-postgres
+install -m 0750 "$install_root/scripts/backup-postgres-dispatch.sh" /usr/local/sbin/raijin-backup-postgres
 install -m 0750 "$install_root/scripts/restore-postgres.sh" /usr/local/sbin/raijin-restore-postgres
+install -m 0750 "$install_root/scripts/download-postgres-backup.sh" /usr/local/sbin/raijin-download-postgres-backup
+install -m 0750 "$install_root/scripts/recover-backup-execution.sh" /usr/local/sbin/raijin-recover-backup-execution
+bash "$install_root/scripts/install-backup-recovery.sh"
 install -m 0750 "$install_root/scripts/verify-postgres-backup.sh" /usr/local/sbin/raijin-verify-postgres-backup
-cat >/etc/systemd/system/raijin-backup-postgres.service <<'EOF'
-[Unit]
-Description=Local PostgreSQL backup for S3 to OCI migration platform
-After=raijin-data-migration.service
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/sbin/raijin-backup-postgres
-EOF
-cat >/etc/systemd/system/raijin-backup-postgres.timer <<'EOF'
-[Unit]
-Description=Daily local PostgreSQL backup for S3 to OCI migration platform
-
-[Timer]
-OnCalendar=*-*-* 02:15:00 UTC
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-EOF
+install -m 0644 "$install_root/scripts/raijin-backup-postgres.service" /etc/systemd/system/raijin-backup-postgres.service
+install -m 0644 "$install_root/scripts/raijin-backup-postgres.timer" /etc/systemd/system/raijin-backup-postgres.timer
 systemctl daemon-reload
 systemctl enable --now raijin-backup-postgres.timer
 

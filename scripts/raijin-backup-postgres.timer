@@ -1,0 +1,10 @@
+[Unit]
+Description=Evaluate configured PostgreSQL backup schedule
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

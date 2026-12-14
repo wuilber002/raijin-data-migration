@@ -53,6 +53,13 @@ if [[ "$(podman inspect --format '{{.State.Running}}' raijin-postgres 2>/dev/nul
   exit 1
 fi
 
+# Check the archive catalogue before stopping writers; this does not prove
+# that all table data can be restored successfully.
+podman exec -i raijin-postgres pg_restore --list <"$backup_file_real" >/dev/null || {
+  echo 'Backup catalogue is unreadable; no writers were stopped.' >&2; exit 1;
+}
+restore_source_identity=$(stat -c '%d:%i:%s:%Y:%Z' -- "$backup_file_real")
+
 writers=(raijin-console-detailed-export raijin-app raijin-governance-worker raijin-raikou-shin raijin-raikou-sei raijin-raikou-ko raijin-raikou-kai raijin-transfer-worker raijin-raikou-kei)
 
 # Quiesce only processes that can write to the selected database. Stopping the
@@ -64,14 +71,20 @@ for container in "${writers[@]}"; do
     running_writers+=("$container")
   fi
 done
-if ((${#running_writers[@]})); then
-  podman stop -t 30 "${running_writers[@]}" >/dev/null
-fi
-
 restore_succeeded=false
+database_replacement_started=false
 finish_restore() {
   if [[ "$restore_succeeded" != true ]]; then
-    echo "Restore failed; database writers remain stopped for operator recovery." >&2
+    if [[ "$database_replacement_started" == true ]]; then
+      echo "Restore failed after database replacement started; writers remain stopped for operator recovery." >&2
+    else
+      # No destructive database action has started. Restore the pre-existing
+      # writers even if stopping a subset or the protective backup failed.
+      if ((${#running_writers[@]})); then
+        podman start "${running_writers[@]}" >/dev/null || true
+      fi
+      echo "Restore did not replace the database; previously running writers were restarted where possible." >&2
+    fi
     return
   fi
   if ((${#running_writers[@]})); then
@@ -79,12 +92,19 @@ finish_restore() {
   fi
 }
 trap finish_restore EXIT
+if ((${#running_writers[@]})); then
+  podman stop -t 30 "${running_writers[@]}" >/dev/null
+fi
 
 # Preserve the current state before a potentially irreversible logical restore.
-/usr/local/sbin/raijin-backup-postgres
+/usr/local/sbin/raijin-backup-postgres --reason restore
+[[ "$(stat -c '%d:%i:%s:%Y:%Z' -- "$backup_file_real")" == "$restore_source_identity" ]] || {
+  echo 'Restore source changed after validation; database was not replaced.' >&2; exit 1;
+}
 # Recreate only the selected logical database. Restoring with --clean into an
 # evolved schema can fail when newly added foreign keys depend on constraints
 # that did not exist in the older dump.
+database_replacement_started=true
 podman exec raijin-postgres dropdb -U migration --force migration
 podman exec raijin-postgres createdb -U migration -O migration migration
 podman exec -i raijin-postgres pg_restore -U migration -d migration \

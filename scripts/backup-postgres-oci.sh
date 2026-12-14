@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# Host-side backup: only the newly created staging file is eligible for removal.
+set -euo pipefail
+umask 077
+
+staging_root=/var/lib/raijin-data-migration/backup-staging
+lock_root=/var/lib/raijin-data-migration/backup-control
+reason=daily
+if (($#)); then
+  [[ $# -eq 2 && $1 == --reason ]] || { echo 'Usage: backup-postgres --reason daily|update|restore' >&2; exit 2; }
+  reason=$2
+fi
+[[ "$reason" == daily || "$reason" == update || "$reason" == restore ]] || { echo 'Invalid backup reason' >&2; exit 2; }
+
+[[ ! -L "$staging_root" && ! -L "$lock_root" ]] || { echo 'Backup control directory must not be a symlink.' >&2; exit 1; }
+install -d -m 0700 "$staging_root" "$lock_root"
+exec 9>"$lock_root/lock"
+if ! flock -w 900 9; then
+  echo 'A previous PostgreSQL backup is still running.' >&2
+  exit 1
+fi
+
+if [[ "$reason" == daily ]]; then
+  # Cheap host-side read avoids spawning the Python/OCI container every
+  # minute when no backup is due. Admission in backup_execution.begin still
+  # rechecks this under the DB maintenance/configuration locks.
+  due=$(podman exec raijin-postgres psql -U migration -d migration -Atqc \
+    "SELECT EXISTS (SELECT 1 FROM postgres_backup_configuration c JOIN maintenance_control m ON m.id=1 WHERE NOT m.active AND (c.manual_request_id IS NOT NULL OR (c.automatic_enabled AND c.next_due_at <= now())))")
+  if [[ "$due" == f ]]; then echo 'Automatic backup is not due.'; exit 0; fi
+  [[ "$due" == t ]] || { echo 'Backup schedule could not be verified.' >&2; exit 1; }
+fi
+
+# A one-shot client keeps pre-restore backups usable after application writers
+# are stopped. Its image is resolved from the installed Raijin app container;
+# it shares neither the legacy backups directory nor the Podman socket.
+image=$(podman inspect raijin-app --format '{{.ImageName}}')
+[[ "$image" =~ ^localhost/raijin-data-migration:[A-Za-z0-9_.-]+$ ]] || {
+  echo 'Could not identify the installed Raijin application image.' >&2; exit 1;
+}
+backup_control() {
+  podman run --rm --network raijin-data-migration \
+    --label io.raijin.backup.control=1 \
+    --label "io.raijin.backup.execution=${execution_id:-pending}" \
+    -e DATABASE_URL=postgresql+psycopg://migration@postgres:5432/migration \
+    -e POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password \
+    -e OCI_RUNTIME_CONFIG_FILE=/run/oci-runtime/oci-runtime.json \
+    -v /etc/raijin-data-migration/secrets/postgres_password:/run/secrets/postgres_password:ro,z \
+    -v /etc/raijin-data-migration/oci-runtime.json:/run/oci-runtime/oci-runtime.json:ro,z \
+    -v "$staging_root:/run/raijin-backup-staging:rw,z" \
+    "$image" env PYTHONPATH=/app python3 scripts/backup-control.py "$@"
+}
+
+# No legacy retention command is run here. Existing backups remain untouched.
+execution_id=$(backup_control begin --kind "$reason")
+if [[ "$execution_id" == SKIPPED && "$reason" == daily ]]; then
+  echo 'Automatic backup is not configured or not due.'
+  exit 0
+fi
+[[ "$execution_id" =~ ^[0-9a-f]{32}$ ]] || { echo 'Backup admission failed.' >&2; exit 1; }
+backup_file="$staging_root/$execution_id.dump"
+failure_code=DUMP_FAILED
+success=false
+finish() {
+  if [[ "$success" != true ]]; then
+    backup_control fail \
+      --execution-id "$execution_id" --error-code "$failure_code" >/dev/null 2>&1 || true
+    if [[ -e "$backup_file" ]]; then
+      echo "Backup failed; its staging file was preserved: $backup_file" >&2
+    else
+      echo "Backup failed; no staging file remains. Inspect the recorded execution and remote object." >&2
+    fi
+  fi
+}
+trap finish EXIT
+
+database_bytes=$(podman exec raijin-postgres psql -U migration -d migration -Atqc \
+  'SELECT pg_database_size(current_database())' | tr -d '[:space:]')
+available_bytes=$(df -B1 --output=avail "$staging_root" | awk 'NR == 2 { print $1 }')
+minimum_free_bytes=${RAIJIN_LOGICAL_BACKUP_MIN_FREE_BYTES:-10737418240}
+size_multiplier_percent=${RAIJIN_LOGICAL_BACKUP_SIZE_MULTIPLIER_PERCENT:-120}
+[[ "$database_bytes" =~ ^[0-9]+$ && "$available_bytes" =~ ^[0-9]+$ && \
+   "$minimum_free_bytes" =~ ^[0-9]+$ && "$size_multiplier_percent" =~ ^[1-9][0-9]*$ ]] || {
+  echo 'Backup disk capacity could not be validated.' >&2; exit 1;
+}
+required_bytes=$((database_bytes * size_multiplier_percent / 100 + minimum_free_bytes))
+((available_bytes >= required_bytes)) || { echo 'Insufficient disk space for backup.' >&2; exit 1; }
+max_dump_blocks=$(((available_bytes - minimum_free_bytes) / 1024))
+inherited_hard_blocks=$(ulimit -Hf)
+if [[ "$inherited_hard_blocks" != unlimited ]]; then
+  [[ "$inherited_hard_blocks" =~ ^[0-9]+$ ]] || { echo 'Cannot validate inherited file-size limit.' >&2; exit 1; }
+  ((inherited_hard_blocks < max_dump_blocks)) && max_dump_blocks=$inherited_hard_blocks
+fi
+((max_dump_blocks > 0)) || { echo 'No capacity available for the backup file.' >&2; exit 1; }
+
+# Exclusive creation guarantees this execution cannot overwrite any old dump.
+(set -C; : > "$backup_file")
+# Bound the host-side dump file independently of the database's current size.
+# Other writers can still consume disk space; failures preserve the partial file.
+(ulimit -Sf "$max_dump_blocks"; podman exec raijin-postgres pg_dump -U migration -d migration --format=custom > "$backup_file")
+[[ -s "$backup_file" ]] || { echo 'PostgreSQL returned an empty backup.' >&2; exit 1; }
+failure_code=CATALOG_INVALID
+podman exec -i raijin-postgres pg_restore --list < "$backup_file" >/dev/null
+before_identity=$(stat -c '%d:%i:%s:%Y:%Z' -- "$backup_file")
+
+# The helper reads back and hashes the OCI object before recording success.
+failure_code=INTERRUPTED
+backup_control upload --execution-id "$execution_id"
+after_identity=$(stat -c '%d:%i:%s:%Y:%Z' -- "$backup_file")
+failure_code=LOCAL_CHANGED
+[[ "$before_identity" == "$after_identity" && -f "$backup_file" && ! -L "$backup_file" ]] || {
+  echo 'Verified backup staging file changed; preserving it.' >&2; exit 1;
+}
+failure_code=LOCAL_CLEANUP_FAILED
+rm -- "$backup_file"
+failure_code=FINALIZE_FAILED
+backup_control complete --execution-id "$execution_id"
+success=true
+trap - EXIT
+echo "Backup transferred and content verified: $execution_id. Restore was not tested."

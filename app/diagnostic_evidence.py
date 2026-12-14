@@ -83,11 +83,21 @@ def file_snapshot(path, fields=None, *, cap=131072):
 
 def operational_snapshots(session, capture):
     from app import main, executive_exports, executive_export_policy, import_missing_reports, import_discovery
+    from app import backup_config
     from app import executive_report_store as reports
     from app import restore_submission_state as restore_preparation
     entries = {}
     def add(name, table, fields, **options):
         entries[name] = capture.get(name, lambda: rows(session, table, fields, **options))
+    # Configuration is diagnostic metadata only; omit tenancy, bucket,
+    # namespace and object names from bundles. No payloads or credentials.
+    add('postgres-backup-configuration.json', backup_config.configuration,
+        ('id', 'revision', 'automatic_enabled', 'cron', 'timezone', 'next_due_at',
+         'manual_requested_at', 'updated_at'), limit=1)
+    add('postgres-backup-executions.json', backup_config.executions,
+        ('id', 'kind', 'state', 'configuration_revision', 'scheduled_for', 'started_at',
+         'finished_at', 'size_bytes', 'error_code', 'provider_code', 'provider_status', 'provider_request_id'),
+        order=[backup_config.executions.c.started_at.desc(), backup_config.executions.c.id.desc()], limit=100)
     add('executive-csv-policy.json', executive_export_policy.settings,
         ('id','minimum_age_minutes','automatic_summaries','updated_at'), limit=1)
     add('executive-report-configurations.json',reports.configs,(
