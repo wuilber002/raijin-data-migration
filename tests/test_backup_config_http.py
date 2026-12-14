@@ -21,7 +21,7 @@ def test_admin_csrf_discovery_and_revision(http_runtime, monkeypatch):
                 'bucket': bucket, 'read_checked': True, 'write_checked': False}
     monkeypatch.setattr(backup_oci_identity, 'discover_and_check_bucket', discover)
     with main.SessionLocal.begin() as session:
-        session.add(main.OciBucketCache(id=1, bucket_ocid='bucket-id', name='backup', lifecycle_state='ACTIVE'))
+        session.add(main.OciBucketCache(id=1, bucket_ocid='bucket-id', name='backup', lifecycle_state='active'))
     assert client_for('VIEWER').get(ROOT + '/configuration').status_code == 403
     admin = client_for('ADMIN')
     assert admin.post(ROOT + '/configuration', json=draft(),
@@ -88,7 +88,9 @@ def test_inventory_marks_all_projects_and_rejects_used_or_unknown_bucket(http_ru
     monkeypatch.setattr(backup_oci_identity, 'discover_and_check_bucket', lambda *args: calls.append(args))
     with main.SessionLocal.begin() as session:
         session.add_all([main.OciBucketCache(id=1, bucket_ocid='oci-1', name='backup', lifecycle_state='ACTIVE'),
-                         main.OciBucketCache(id=2, bucket_ocid='oci-2', name='used', lifecycle_state='ACTIVE'),
+                         main.OciBucketCache(id=2, bucket_ocid='oci-2', name='used', lifecycle_state='active'),
+                         main.OciBucketCache(id=3, bucket_ocid='oci-3', name='inactive', lifecycle_state='deleted'),
+                         main.OciBucketCache(id=4, bucket_ocid='oci-4', name='unknown', lifecycle_state=None),
                          main.MigrationProject(id=1, name='Projeto A'), main.MigrationProject(id=2, name='Projeto B')])
         session.add_all([main.Source(id=1, name='source-a', s3_bucket='a', aws_region='us-east-1', destination_bucket='used', migration_project_id=1),
                          main.Source(id=2, name='source-b', s3_bucket='b', aws_region='us-east-1', destination_bucket='used', migration_project_id=2)])
@@ -96,7 +98,7 @@ def test_inventory_marks_all_projects_and_rejects_used_or_unknown_bucket(http_ru
     result = admin.get(ROOT + '/buckets')
     assert result.status_code == 200
     assert next(item for item in result.json()['buckets'] if item['name'] == 'used')['projects'] == ['Projeto A', 'Projeto B']
-    for bucket in ('used', 'missing'):
+    for bucket in ('used', 'missing', 'inactive', 'unknown'):
         assert admin.post(ROOT + '/configuration', json=draft(bucket=bucket)).status_code == 409
     assert calls == []
 

@@ -45,14 +45,15 @@
   field('bucket').addEventListener('change', syncBucket);
   const renderBuckets = (catalog, selected = '') => {
     const select = field('bucket'); select.replaceChildren(new Option('Selecione um bucket', ''));
-    const unavailable = item => (item.projects || []).length > 0 || item.lifecycle_state !== 'ACTIVE';
+    const state = item => String(item.lifecycle_state || '').trim().toLowerCase();
+    const unavailable = item => (item.projects || []).length > 0 || state(item) !== 'active';
     const items = (catalog.buckets || []).filter(item => item.name).slice();
     if (selected && !items.some(item => item.name === selected)) items.push({name:selected, lifecycle_state:null, missing:true});
     items.sort((left, right) =>
       Number(unavailable(left)) - Number(unavailable(right)) || left.name.localeCompare(right.name, 'pt-BR'));
     for (const item of items) {
       const projects = item.projects || [];
-      const option = new Option(item.name + (projects.length ? ' — usado em: ' + projects.join(', ') : item.missing ? ' — não disponível no inventário' : item.lifecycle_state !== 'ACTIVE' ? ' — inativo' : ''), item.name);
+      const option = new Option(item.name + (projects.length ? ' — usado em: ' + projects.join(', ') : item.missing ? ' — não disponível no inventário' : !state(item) ? ' — estado desconhecido' : state(item) !== 'active' ? ' — indisponível (' + item.lifecycle_state + ')' : ''), item.name);
       option.disabled = unavailable(item); select.add(option);
     }
     select.value = selected;

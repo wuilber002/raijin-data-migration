@@ -19,7 +19,7 @@ def test_operator_can_configure_and_request_backup_without_sending_namespace():
           window.closeModal=id=>document.querySelector(id).classList.add('hidden');
           window.api=async(path,opts={})=>{
             const data=opts.body?JSON.parse(opts.body):null; requests.push({path,method:opts.method||'GET',data});
-            if(path==='/api/admin/postgres-backup/buckets')return {buckets:[{name:'z-used',lifecycle_state:'ACTIVE',projects:['Projeto A']},{name:'raijin-backups',lifecycle_state:'ACTIVE',projects:[]},{name:'in-use',lifecycle_state:'ACTIVE',projects:['Projeto A']},{name:'alpha',lifecycle_state:'ACTIVE',projects:[]}]};
+            if(path==='/api/admin/postgres-backup/buckets')return {buckets:[{name:'z-used',lifecycle_state:'ACTIVE',projects:['Projeto A']},{name:'raijin-backups',lifecycle_state:'active',projects:[]},{name:'in-use',lifecycle_state:'active',projects:['Projeto A']},{name:'alpha',lifecycle_state:'ACTIVE',projects:[]},{name:'unknown',lifecycle_state:null,projects:[]}]};
             if(path==='/api/platform/status')return {available:true,services:{postgres_backup_timer:'active'}};
             if(path.endsWith('/configuration') && !opts.method)return {configured:false,last_executions:{}};
             if(path.endsWith('/test-access'))return {namespace:'discovered-ns',read_checked:true,write_checked:false};
@@ -35,7 +35,9 @@ def test_operator_can_configure_and_request_backup_without_sending_namespace():
         assert modal.locator('[name=region]').is_disabled()
         assert modal.locator('[name=bucket] option[value="in-use"]').is_disabled()
         assert 'Projeto A' in modal.locator('[name=bucket] option[value="in-use"]').inner_text()
-        assert modal.locator('[name=bucket] option').evaluate_all('(nodes) => nodes.slice(1).map(n => n.value)') == ['alpha', 'raijin-backups', 'in-use', 'z-used']
+        assert modal.locator('[name=bucket] option').evaluate_all('(nodes) => nodes.slice(1).map(n => n.value)') == ['alpha', 'raijin-backups', 'in-use', 'unknown', 'z-used']
+        assert modal.locator('[name=bucket] option[value="unknown"]').is_disabled()
+        assert 'estado desconhecido' in modal.locator('[name=bucket] option[value="unknown"]').inner_text()
         modal.locator('[name=bucket]').select_option('raijin-backups')
         assert modal.locator('[name=region]').is_enabled()
         modal.locator('[name=region]').fill('sa-saopaulo-1')

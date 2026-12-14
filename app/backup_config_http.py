@@ -5,7 +5,7 @@ import json
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import DBAPIError
 from starlette.responses import JSONResponse
 
@@ -73,7 +73,7 @@ def _audit(connection, request, event, detail):
 def _available_bucket(connection, name):
     from app import main
     cached = connection.execute(select(main.OciBucketCache.id).where(
-        main.OciBucketCache.name == name, main.OciBucketCache.lifecycle_state == 'ACTIVE').limit(1)).first()
+        main.OciBucketCache.name == name, func.lower(func.trim(main.OciBucketCache.lifecycle_state)) == 'active').limit(1)).first()
     used = connection.execute(select(main.Source.id).where(main.Source.destination_bucket == name).limit(1)).first()
     return bool(cached and not used)
 
