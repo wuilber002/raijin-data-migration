@@ -130,6 +130,7 @@ def test_remote_synthetic_stream_never_merges_more_than_one_page(monkeypatch):
     monkeypatch.setattr(worker, 'source_prefix_values', lambda _source: ['files/'])
     monkeypatch.setattr(worker, 'resolve_destination_object_key', lambda _source, key: key)
     monkeypatch.setattr(worker, 'ensure_discovery_job_active', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(worker, 'ensure_discovery_region', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(worker, 'prepare_discovery_statistics', lambda *_args: None)
     monkeypatch.setattr(worker, 'account_discovery_inserts', lambda *_args: None)
     monkeypatch.setattr(worker, 'finish_discovery_statistics', lambda *_args: None)

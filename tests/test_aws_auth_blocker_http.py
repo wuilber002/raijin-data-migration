@@ -18,6 +18,7 @@ def incident(http_runtime,monkeypatch):
         source.aws_connection.sts_endpoint_url='https://other-profile.test'
         profile=main.source_endpoint_configuration(source)
         profile['sts_endpoint_url']='https://frozen-sts.test'
+        source.aws_connection_region.sts_endpoint_url='https://frozen-sts.test'
         source.aws_endpoint_snapshot_json=json.dumps(profile)
         auth.record_failure(session,source,invalid());session.commit()
         block=dict(session.execute(select(auth.blocks)).mappings().one())
@@ -52,11 +53,6 @@ def payload(block,identifiers):
 
 def test_identity_probe_does_not_clear_existing_incident(incident, monkeypatch):
     block, ids, _ = incident
-    with main.SessionLocal() as session:
-        source = session.get(main.Source, ids['source_id'])
-        session.add(main.AwsConnectionRegion(aws_connection_id=source.aws_connection_id,
-            aws_region='us-east-1', control_bucket='control', active=True, s3_addressing_style='auto'))
-        session.commit()
     monkeypatch.setattr(main, 'aws_secret_payload', lambda _: {'aws_account_id': '123456789012',
         'access_key_id': 'key', 'secret_access_key': 'secret'})
     class Sts:
@@ -120,6 +116,10 @@ def test_failed_validation_preserves_block_and_sanitizes_provider_error(incident
     with main.SessionLocal() as session:
         assert session.scalar(select(auth.blocks.c.state))=='BLOCKED'
         assert auth.is_blocked(session,session.get(main.Source,ids['source_id']))
+        messages = list(session.scalars(select(main.Event.message).where(
+            main.Event.kind == 'AWS_AUTH_UNLOCK_VALIDATION_FAILED')))
+        assert len(messages) == 1 and 'InvalidClientTokenId' in messages[0]
+        assert 'SECRET' not in messages[0] and 'patient' not in messages[0]
 
 
 def test_wrong_aws_account_cannot_unlock_even_when_sts_calls_succeed(incident,monkeypatch):

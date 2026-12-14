@@ -53,8 +53,14 @@ def queued(session, name, *, source=None, restored=False, expires=False, score=2
     now = datetime.now(timezone.utc)
     if source is None:
         project = main.MigrationProject(name=name)
+        account = main.AwsConnection(label='connection-' + name, secret_ocid='secret-' + name,
+            aws_account_id='123456789012', default_region='us-east-1', control_bucket='control')
+        profile = main.AwsConnectionRegion(aws_connection=account, aws_region='us-east-1',
+            control_bucket='control', active=True, s3_addressing_style='auto')
         source = main.Source(name=name, s3_bucket=name, aws_region="us-east-1",
-                             destination_bucket="destination", migration_project=project)
+                             aws_bucket_region='us-east-1', aws_connection=account,
+                             aws_connection_region=profile, destination_bucket="destination", migration_project=project)
+        main.freeze_source_endpoint_configuration(source, account)
         session.add(source)
         session.flush()
     wave = main.Wave(source=source, name=name, max_bytes=1, restore_days=4,
@@ -152,6 +158,169 @@ def test_empty_restore_probe_does_not_scan_a_large_ordinary_inventory(session):
     # There are no restore requests. Lookup should use the existing sparse
     # non-null range, not visit all ten thousand ordinary inventory records.
     assert plan["Shared Hit Blocks"] < 200
+
+
+def test_region_change_after_claim_returns_unstarted_objects(session, monkeypatch):
+    source, wave, obj, item = queued(session, 'region-change')
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING,
+                     worker_id=worker.WORKER_ID, attempts=1)
+    session.add(task)
+    settings = main.runtime_settings(session)
+    session.commit()
+    def clients(*_args):
+        source.aws_connection_region.active = False
+        session.flush()
+        return None, None, None
+    class Executor:
+        def __init__(self, **_kwargs): pass
+        def __enter__(self): return self
+        def __exit__(self, *_args): pass
+        def submit(self, *_args): pytest.fail('Desalinhamento não pode iniciar cópia')
+    allocation = {'target': 1, 'effective_worker_cap': 1, 'observed_lane_mbps': 0,
+                  'observed_per_raiju_mbps': 0, 'host_capacity_factor': 1,
+                  'host_capacity_reason': 'test', 'marginal_gain_mbps': 0, 'reason': 'test'}
+    monkeypatch.setattr(worker, 'aws_clients', clients)
+    monkeypatch.setattr(worker, 'ThreadPoolExecutor', Executor)
+    monkeypatch.setattr(worker, 'worker_pause_requested', lambda: False)
+    monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', lambda: None)
+    monkeypatch.setattr(worker, 'resolve_object_storage_namespace', lambda *_args: ('test', None))
+    monkeypatch.setattr(worker, '_continuous_raiju_worker_count', lambda *_args, **_kwargs: dict(allocation))
+    worker.transfer_continuous(session, task, settings)
+    assert task.state == main.TaskState.READY and task.attempts == 0
+    assert item.state == main.TransferQueueState.READY and item.lease_owner is None
+    assert obj.state == main.ObjectState.RESTORED
+    assert not session.scalar(select(func.count(main.TransferLaneSegment.id)))
+
+
+def test_region_change_preserves_started_copy_and_returns_next_reservation(session, monkeypatch):
+    source, wave, obj, item = queued(session, 'region-running')
+    _, _, second_obj, second_item = queued(session, 'region-waiting', source=source)
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING,
+                     worker_id=worker.WORKER_ID, attempts=1)
+    session.add(task)
+    settings = main.runtime_settings(session)
+    settings.continuous_transfer_batch_max_objects = 2
+    settings.continuous_transfer_batch_max_bytes = 2
+    session.commit()
+    started = []
+    class Executor:
+        def __init__(self, **_kwargs): pass
+        def __enter__(self): return self
+        def __exit__(self, *_args): pass
+        def submit(self, _function, _s3, _namespace, _bucket, _destination, object_id, *_args):
+            started.append(object_id)
+            assert len(started) == 1
+            if session.bind.dialect.name == 'postgresql':
+                # A different transaction changes the profile while the
+                # dispatcher still has its original ORM instance cached.
+                with sessionmaker(bind=session.bind).begin() as other:
+                    other.get(main.AwsConnectionRegion, source.aws_connection_region_id).active = False
+                assert source.aws_connection_region.active is True
+            else:
+                source.aws_connection_region.active = False
+                session.flush()
+            return Future()
+    def finish(futures, **_kwargs):
+        future = next(iter(futures))
+        completed = session.get(main.ObjectRecord, started[0])
+        completed.state = main.ObjectState.TRANSFERRED
+        completed.transferred_at = datetime.now(timezone.utc)
+        session.flush()
+        future.set_result(None)
+        return {future}, set()
+    allocation = {'target': 2, 'effective_worker_cap': 2, 'observed_lane_mbps': 0,
+                  'observed_per_raiju_mbps': 0, 'host_capacity_factor': 1,
+                  'host_capacity_reason': 'test', 'marginal_gain_mbps': 0, 'reason': 'test'}
+    monkeypatch.setattr(worker, 'aws_clients', lambda *_args: (None, None, None))
+    monkeypatch.setattr(worker, 'ThreadPoolExecutor', Executor)
+    monkeypatch.setattr(worker, 'wait', finish)
+    monkeypatch.setattr(worker, 'worker_pause_requested', lambda: False)
+    monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', lambda: None)
+    monkeypatch.setattr(worker, 'resolve_object_storage_namespace', lambda *_args: ('test', None))
+    monkeypatch.setattr(worker, '_continuous_raiju_worker_count', lambda *_args, **_kwargs: dict(allocation))
+    monkeypatch.setattr(worker, '_continuous_aggregate_rate_sample', lambda *_args, **_kwargs: (0, False))
+    monkeypatch.setattr(worker, '_continuous_operational_ceiling_mbps', lambda *_args, **_kwargs: (100, 0))
+    monkeypatch.setattr(worker, '_raiju_host_capacity', lambda *_args: SimpleNamespace(effective_cap=2, factor=1, reason='test'))
+    monkeypatch.setattr(worker.LaneConcurrencyController, 'desired_workers', lambda *_args, **_kwargs: (2, None))
+    worker.transfer_continuous(session, task, settings)
+    assert len(started) == 1
+    session.expire_all()
+    assert session.get(main.ObjectRecord, started[0]).state == main.ObjectState.TRANSFERRED
+    waiting = item if item.object_id != started[0] else second_item
+    assert waiting.state == main.TransferQueueState.READY and waiting.lease_owner is None
+    assert task.state == main.TaskState.READY and task.attempts == 0
+    assert session.scalar(select(func.count(main.TransferLaneSegment.id))) == 1
+
+
+def test_region_change_returns_reserved_multipart_handoff(session, monkeypatch):
+    source, wave, obj, item = queued(session, 'handoff-running')
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING,
+                     worker_id=worker.WORKER_ID, attempts=1)
+    session.add(task)
+    settings = main.runtime_settings(session)
+    settings.continuous_transfer_batch_max_objects = 1
+    settings.continuous_transfer_batch_max_bytes = 1
+    session.commit()
+    pending, reservation, rounds = [], [], []
+    class Executor:
+        def __init__(self, **_kwargs): pass
+        def __enter__(self): return self
+        def __exit__(self, *_args): pass
+        def submit(self, _function, _s3, _namespace, _bucket, _destination, object_id, *_args):
+            assert not pending, 'Handoff bloqueado não deve iniciar'
+            future = Future()
+            pending.append((future, object_id))
+            return future
+    def finish(futures, **_kwargs):
+        rounds.append(1)
+        if len(rounds) == 1:
+            _, _, urgent_obj, urgent = queued(session, 'handoff-urgent', source=source, score=100)
+            urgent_obj.multipart_upload_id = 'existing-upload'
+            reservation.append((urgent_obj, urgent))
+            session.flush()
+            return set(), set(futures)
+        assert session.scalar(select(func.count(main.Event.id)).where(
+            main.Event.kind == 'CONTINUOUS_TRANSFER_COOPERATIVE_PREEMPTION_RESERVED')) == 1
+        if session.bind.dialect.name == 'postgresql':
+            with sessionmaker(bind=session.bind).begin() as other:
+                other.get(main.AwsConnectionRegion, source.aws_connection_region_id).active = False
+        else:
+            source.aws_connection_region.active = False
+        future, object_id = pending.pop()
+        completed = session.get(main.ObjectRecord, object_id)
+        completed.state = main.ObjectState.TRANSFERRED
+        completed.transferred_at = datetime.now(timezone.utc)
+        session.flush()
+        future.set_result(None)
+        return {future}, set()
+    allocation = {'target': 1, 'effective_worker_cap': 1, 'observed_lane_mbps': 0,
+                  'observed_per_raiju_mbps': 0, 'host_capacity_factor': 1,
+                  'host_capacity_reason': 'test', 'marginal_gain_mbps': 0, 'reason': 'test'}
+    monkeypatch.setattr(worker, 'aws_clients', lambda *_args: (None, None, None))
+    monkeypatch.setattr(worker, 'ThreadPoolExecutor', Executor)
+    monkeypatch.setattr(worker, 'wait', finish)
+    # Keep priorities deterministic; reservation and handoff target selection
+    # themselves run the actual database-backed implementation.
+    monkeypatch.setattr(worker, 'refresh_transfer_queue_priorities', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(worker, 'worker_pause_requested', lambda: False)
+    monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', lambda: None)
+    monkeypatch.setattr(worker, 'resolve_object_storage_namespace', lambda *_args: ('test', None))
+    monkeypatch.setattr(worker, '_continuous_raiju_worker_count', lambda *_args, **_kwargs: dict(allocation))
+    monkeypatch.setattr(worker, '_continuous_aggregate_rate_sample', lambda *_args, **_kwargs: (0, False))
+    monkeypatch.setattr(worker, '_continuous_operational_ceiling_mbps', lambda *_args, **_kwargs: (100, 0))
+    monkeypatch.setattr(worker, '_raiju_host_capacity', lambda *_args: SimpleNamespace(effective_cap=1, factor=1, reason='test'))
+    monkeypatch.setattr(worker.LaneConcurrencyController, 'desired_workers', lambda *_args, **_kwargs: (1, None))
+    worker.transfer_continuous(session, task, settings)
+    urgent_obj, urgent = reservation[0]
+    assert urgent.state == main.TransferQueueState.MULTIPART_RESUME
+    assert urgent.lease_owner is None and urgent.attempts == 0
+    assert urgent_obj.multipart_upload_id == 'existing-upload'
+    assert task.state == main.TaskState.READY
+    assert not session.scalar(select(func.count(main.Event.id)).where(
+        main.Event.kind == 'CONTINUOUS_TRANSFER_COOPERATIVE_PREEMPTION_EXECUTED'))
 
 
 @pytest.mark.parametrize("initial_objects", [1, 3])

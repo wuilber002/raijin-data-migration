@@ -96,6 +96,7 @@ def test_remote_discovery_checkpoint_records_volume_and_current_prefix(monkeypat
     monkeypatch.setattr(worker, "event", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(worker, "publish_console_change_hint", lambda _session, **kwargs: hints.append(kwargs))
     monkeypatch.setattr(worker, "ensure_discovery_job_active", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(worker, "ensure_discovery_region", lambda *_args, **_kwargs: None)
 
     worker.remote_discover(Session(), source, SimpleNamespace(task_lease_seconds=300), job)
 
@@ -206,6 +207,7 @@ def test_inventory_manifest_checkpoints_signal_progress_without_per_row_notifica
     monkeypatch.setattr(worker, "publish_console_change_hint", lambda _session, **kwargs: hints.append(kwargs))
 
     monkeypatch.setattr(worker, "ensure_discovery_job_active", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(worker, "ensure_discovery_region", lambda *_args, **_kwargs: None)
     worker.import_s3_inventory_manifest(Session(), source, SimpleNamespace(task_lease_seconds=300), job)
 
     assert len(rows) == 2

@@ -1,5 +1,6 @@
 """Exact resumable numeric accounting; only fake S3 and isolated databases."""
 import json
+import io
 from types import SimpleNamespace
 import tracemalloc
 
@@ -19,8 +20,14 @@ def scan(session, monkeypatch):
         maintenance.locked_control(connection)
     monkeypatch.setattr(worker.DISCOVERY_RESOURCE_PROBE, 'sample', lambda:
         host_resources.Snapshot(30 * host_resources.GIB, 12 * host_resources.GIB, 0, 0))
+    account = main.AwsConnection(label='stats', secret_ocid='stats-secret', aws_account_id='123456789012',
+                                 default_region='us-east-1', control_bucket='control')
+    profile = main.AwsConnectionRegion(aws_connection=account, aws_region='us-east-1',
+        control_bucket='control', active=True, s3_addressing_style='auto')
     source = main.Source(name='stats', s3_bucket='dummy', destination_bucket='dummy',
-                         aws_region='us-east-1', status='DISCOVERING')
+        aws_region='us-east-1', aws_bucket_region='us-east-1', aws_connection=account,
+        aws_connection_region=profile, status='DISCOVERING')
+    main.freeze_source_endpoint_configuration(source, account)
     session.add(source); session.flush()
     job = main.DiscoveryJob(source_id=source.id, state='RUNNING', is_rediscovery=True)
     session.add(job); session.commit()
@@ -128,6 +135,101 @@ def test_remote_resource_interruption_resumes_same_s3_cursor_and_statistics(sess
     assert job.state == 'SUCCEEDED'
     assert (source.discovery_inventory_objects, source.discovery_size_bytes) == (2, 30)
     assert source.discovery_continuation_token is None
+
+
+def test_remote_region_hold_resumes_at_committed_page_without_relisting(session, scan, monkeypatch):
+    source, job = scan
+    requested = []
+    profile_id = source.aws_connection_region_id
+    class S3:
+        def list_objects_v2(self, **request):
+            token = request.get('ContinuationToken')
+            requested.append(token)
+            if token is None:
+                with Session(session.bind) as other:
+                    other.get(main.AwsConnectionRegion, profile_id).active = False
+                    other.commit()
+                return dict(Contents=[dict(Key='one', Size=10)], NextContinuationToken='page-two')
+            return dict(Contents=[dict(Key='two', Size=20)])
+    monkeypatch.setattr(worker, 'aws_clients', lambda *_a, **_kw: (S3(), None, None))
+    monkeypatch.setattr(worker, 'reported_bucket_region', lambda *_a: 'us-east-1')
+    monkeypatch.setattr(worker, 'event', lambda *_a, **_kw: None)
+    monkeypatch.setattr(worker, 'discovery_progress_hint', lambda *_a: 0)
+    with pytest.raises(worker.DiscoveryMaintenancePause):
+        worker.remote_discover(session, source, SimpleNamespace(task_lease_seconds=300), job)
+    session.refresh(source); session.refresh(job)
+    assert source.discovery_continuation_token == 'page-two'
+    assert job.state == 'READY' and job.error == 'REGION_ALIGNMENT_REQUIRED'
+    assert reference(session, source) == (1, 10) and requested == [None]
+    with Session(session.bind) as other:
+        other.get(main.AwsConnectionRegion, profile_id).active = True
+        other.commit()
+    job.state = 'RUNNING'; session.commit()
+    worker.remote_discover(session, source, SimpleNamespace(task_lease_seconds=300), job)
+    assert requested == [None, 'page-two'] and job.state == 'SUCCEEDED' and job.error is None
+    assert reference(session, source) == (2, 30)
+
+
+@pytest.mark.parametrize('change', ['worker', 'attempt', 'lease'])
+def test_region_hold_never_releases_discovery_owned_by_another_worker(session, scan, change):
+    source, job = scan
+    job.worker_id = 'first-worker'; job.attempts = 2; session.commit()
+    job_id = job.id
+    with Session(session.bind) as other:
+        current = other.get(main.DiscoveryJob, job_id)
+        if change == 'attempt':
+            current.attempts += 1
+        elif change == 'worker':
+            current.worker_id = 'replacement-worker'
+        else:
+            current.lease_expires_at = main.utcnow()
+        other.commit()
+    with pytest.raises(worker.DiscoveryJobCancelled):
+        worker.release_discovery_for_maintenance(session, job, region_reason='REGION_ALIGNMENT_REQUIRED')
+    session.expire_all()
+    current = session.get(main.DiscoveryJob, job_id)
+    assert current.state == 'RUNNING'
+    assert current.worker_id == ('replacement-worker' if change == 'worker' else 'first-worker')
+    assert current.attempts == (3 if change == 'attempt' else 2)
+    if change == 'lease': assert current.lease_expires_at is not None
+
+
+def test_inventory_region_hold_resumes_at_committed_shard(session, scan, monkeypatch):
+    source, job = scan
+    profile_id = source.aws_connection_region_id
+    job.mode = 'S3_INVENTORY_MANIFEST'
+    job.inventory_manifest_uri = 's3://control/manifest.json'
+    session.commit()
+    requested = []
+    manifest = json.dumps({'sourceBucket':'dummy', 'fileSchema':'Bucket, Key, Size',
+        'files':[{'key':'one.csv'}, {'key':'two.csv'}]}).encode()
+    class S3:
+        def get_object(self, **request):
+            key = request['Key']; requested.append(key)
+            if key == 'manifest.json':
+                return {'Body': io.BytesIO(manifest)}
+            if key == 'one.csv':
+                with Session(session.bind) as other:
+                    other.get(main.AwsConnectionRegion, profile_id).active = False
+                    other.commit()
+                return {'Body': io.BytesIO(b'dummy,one,10\n')}
+            return {'Body': io.BytesIO(b'dummy,two,20\n')}
+    monkeypatch.setattr(worker, 'aws_clients', lambda *_a, **_kw: (S3(), None, None))
+    monkeypatch.setattr(worker, 'event', lambda *_a, **_kw: None)
+    monkeypatch.setattr(worker, 'discovery_progress_hint', lambda *_a: 0)
+    with pytest.raises(worker.DiscoveryMaintenancePause):
+        worker.import_s3_inventory_manifest(session, source, SimpleNamespace(task_lease_seconds=300), job)
+    session.refresh(source); session.refresh(job)
+    assert job.inventory_file_index == 1 and job.state == 'READY'
+    assert job.error == 'REGION_ALIGNMENT_REQUIRED' and reference(session, source) == (1, 10)
+    assert requested == ['manifest.json', 'one.csv']
+    with Session(session.bind) as other:
+        other.get(main.AwsConnectionRegion, profile_id).active = True
+        other.commit()
+    job.state = 'RUNNING'; session.commit()
+    worker.import_s3_inventory_manifest(session, source, SimpleNamespace(task_lease_seconds=300), job)
+    assert requested == ['manifest.json', 'one.csv', 'manifest.json', 'two.csv']
+    assert job.state == 'SUCCEEDED' and job.error is None and reference(session, source) == (2, 30)
 
 
 def test_independent_writers_rejected_during_hold_then_invalidate_certificate(session, scan):

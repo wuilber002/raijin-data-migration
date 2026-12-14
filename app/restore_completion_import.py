@@ -58,18 +58,27 @@ def _packet(session, attempt, source_id, rows, report_key, etag):
         session.execute(insert(m.RestoreObjectResult), new)
 
 
-def import_report(session, s3, operation, attempt, *, checkpoint=None):
+def import_report(session, s3, operation, attempt, *, checkpoint=None, before_cloud=None):
     from app import main as m
     prefix = f"{operation['control_prefix'].rstrip('/')}/reports/wave-{attempt.wave_id}/attempt-{attempt.id}/"
     metrics = dict(list_requests=0, get_requests=0)
     manifest_key = None
-    for page in s3.get_paginator('list_objects_v2').paginate(Bucket=operation['control_bucket'], Prefix=prefix):
+    pages = iter(s3.get_paginator('list_objects_v2').paginate(Bucket=operation['control_bucket'], Prefix=prefix))
+    while True:
+        if before_cloud:
+            before_cloud()
+        try:
+            page = next(pages)
+        except StopIteration:
+            break
         metrics['list_requests'] += 1
         manifest_key = next((entry['Key'] for entry in page.get('Contents', []) if entry['Key'].endswith('manifest.json')), None)
         if manifest_key:
             break
     if not manifest_key:
         return False, metrics
+    if before_cloud:
+        before_cloud()
     metrics['get_requests'] += 1
     response = s3.get_object(Bucket=operation['control_bucket'], Key=manifest_key)
     body = response['Body']
@@ -87,6 +96,8 @@ def import_report(session, s3, operation, attempt, *, checkpoint=None):
         key = result.get('Key')
         if not key:
             continue
+        if before_cloud:
+            before_cloud()
         metrics['get_requests'] += 1
         report = s3.get_object(Bucket=result.get('Bucket', operation['control_bucket']), Key=key)
         etag = report.get('ETag', '').strip('"') or None

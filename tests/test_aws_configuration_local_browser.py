@@ -17,6 +17,7 @@ def install(page, locale, status, stamp='2026-12-01T10:11:12Z'):
       window.openModal=selector=>$(selector).classList.remove('hidden');
       window.data={id:7,label:'Local example',aws_account_id:'123456789012',default_region:'us-east-1',
         control_bucket:'example-control',migration_role_arn:'migration-role',batch_operations_role_arn:'batch-role',
+        regions:[{aws_region:'sa-east-1',active:true,control_bucket:'regional-control',access_mode:'PUBLIC'}],
         private_endpoint:{s3_endpoint_url:'https://s3.example.invalid',s3_addressing_style:'path',
           sts_endpoint_url:'https://sts.example.invalid',s3control_endpoint_url:'https://s3control.example.invalid',tls_ca_bundle_path:'/config/ca.pem'},
         redacted_fields:['access_key_id','secret_access_key'],configuration_origin:'LOCAL_REGISTRY',
@@ -45,6 +46,11 @@ def test_display_discloses_origin_cached_age_and_warning_without_cloud_action(pa
         'INCOMPATIBLE_AT_LAST_REFRESH', 'ACCOUNT_MISMATCH_AT_LAST_REFRESH'})
     if status=='COMPATIBLE_AT_LAST_REFRESH':
         assert ('not a current access validation' if locale=='en-US' else 'não valida o acesso atual') in metadata.inner_text()
+    content = page.locator('#aws-connection-configuration-content')
+    assert 'sa-east-1' in content.inner_text() and 'regional-control' in content.inner_text()
+    assert 'example-control' not in content.inner_text()
+    page.locator('#aws-connection-configuration-content summary').click()
+    assert 'não selecionam a região' in content.inner_text()
     for value in ('123456789012', 'us-east-1', 'example-control', 'migration-role', 'batch-role',
                   'https://s3.example.invalid', 'https://sts.example.invalid',
                   'https://s3control.example.invalid', '/config/ca.pem', 'path'):
@@ -71,3 +77,12 @@ def test_old_frozen_response_remains_displayable_and_fields_are_escaped(page):
     assert page.evaluate('window.injected===undefined')
     assert page.locator('#aws-connection-configuration-modal img,#aws-connection-configuration-modal svg,#aws-connection-configuration-modal script').count() == 0
     assert 'not been checked locally' in page.locator('[data-aws-secret-metadata]').inner_text()
+
+
+def test_archived_connection_does_not_present_active_profile_as_available(page):
+    install(page, 'pt-BR', 'UNKNOWN')
+    page.evaluate('''()=>{data.archived=true;return viewAwsConnectionConfiguration(7)}''')
+    content = page.locator('#aws-connection-configuration-content').inner_text()
+    assert 'Conexão arquivada' in content
+    assert 'indisponíveis para novos trabalhos' in content
+    assert 'sa-east-1' in content and 'regional-control' in content

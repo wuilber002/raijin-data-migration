@@ -31,7 +31,7 @@ def page():
             return {items:structuredClone(items),legacy_enabled:false};
           };
         }""")
-        for name in ('executive-automation.js','executive-report-configurations.js'):page.add_script_tag(content=Path('app/static/'+name).read_text())
+        for name in ('status-led.js','executive-automation.js','executive-report-configurations.js'):page.add_script_tag(content=Path('app/static/'+name).read_text())
         yield page
         browser.close()
 

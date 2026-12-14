@@ -141,6 +141,8 @@ def start(session,source_id,payload,actor,request_id):
     from app import main as m
     source=m.wave_configurations.lock_source(session,source_id,nowait=True)
     m.active_source_or_409(session,source_id);m.require_non_overlapping_source_scope(session,source)
+    session.expire(source,['aws_connection','aws_connection_region'])
+    m.require_source_region_alignment(source)
     from app import maintenance
     if maintenance.locked_control(session.connection(), shared=True)['active']:
         raise HTTPException(409,'Discovery is unavailable during maintenance')
@@ -208,6 +210,8 @@ def retry(session,source_id,identity,actor):
     from app import main as m
     source=m.wave_configurations.lock_source(session,source_id)
     m.active_source_or_409(session,source_id)
+    session.expire(source,['aws_connection','aws_connection_region'])
+    m.require_source_region_alignment(source)
     row=get(session,source_id,identity,actor=actor,lock=True)
     if row['state'] not in ('COMPLETED','FAILED') or stamp(row['expires_at'])<=m.utcnow() or row['source_hash']!=source_hash(source):
         raise HTTPException(409,'This draft cannot be retried; cancel and revalidate the import')
@@ -274,6 +278,27 @@ def execute(session,source,settings,job):
         if job.state!='RUNNING' or job.worker_id!=worker.WORKER_ID:
             session.rollback();return
         worker.ensure_discovery_job_active(session,job,lock=True)
+        # A job may be running across multiple HeadObject requests. The
+        # profile or observed region can change after it was admitted; never
+        # reuse the cached SDK client to start another request in that case.
+        session.refresh(source)
+        session.expire(source, ['aws_connection', 'aws_connection_region'])
+        # Expiring a relationship alone can reuse a stale related instance
+        # already present in the session identity map.
+        for related in (source.aws_connection, source.aws_connection_region):
+            if related is not None:
+                session.refresh(related)
+        if not m.source_region_alignment(source)['ready']:
+            message='Discovery aguardando alinhamento regional da source.'
+            first_hold=job.error!=message
+            job.state=m.TaskState.READY;job.worker_id=None;job.lease_expires_at=None
+            job.available_at=m.utcnow()+timedelta(minutes=5);job.attempts=max(0,int(job.attempts or 0)-1)
+            job.error=message
+            if first_hold:
+                m.record_event(session,'IMPORT_DISCOVERY_REGION_HELD',message,source_id=source_id)
+            session.commit();return
+        if job.error=='Discovery aguardando alinhamento regional da source.':
+            job.error=None
         if source_hash(source)!=draft['source_hash'] or source.archived_at is not None:
             release(session,identity,'FAILED');job.state='FAILED';job.error='Source changed during exact-key discovery'
             job.lease_expires_at=None;job.completed_at=m.utcnow();session.commit();return

@@ -15,13 +15,6 @@
   width: 19px; height: 19px; margin: 0; border-color: #b5c8d7;
   box-shadow: inset 0 0 0 2px #ffffff12, 0 0 0 3px #02061740;
 }
-#executive-report-editor .report-editor-status [data-enabled="true"] {
-  background: radial-gradient(circle at 35% 30%, #86efac, #22c55e 50%, #15803d) !important;
-  border-color: #bbf7d0; box-shadow: 0 0 9px #22c55e60, inset 0 0 0 1px #ffffff35;
-}
-#executive-report-editor .report-editor-status [data-enabled="false"] {
-  background: radial-gradient(circle at 35% 30%, #334155, #020617 65%) !important;
-}
 #executive-report-editor .report-editor-general { grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr) minmax(0, 1fr) minmax(0, 1fr); }
 #executive-report-editor .report-editor-general label { min-width: 0; font-size: .9rem; font-weight: 600; justify-content: flex-end; }
 #executive-report-editor .report-editor-general label > span { font-size: .84rem; }

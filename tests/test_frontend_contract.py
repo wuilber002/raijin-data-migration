@@ -4,6 +4,40 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_tiering_probe_confirmation_describes_connection_wide_scope():
+    page = (ROOT / 'app/static/index.html').read_text(encoding='utf-8')
+    dialog = page.split('const confirmed=await ask(`Pesquisar subtiers arquivados de Intelligent-Tiering?', 1)[1]
+    dialog = dialog.split("{confirmLabel:'Iniciar pesquisa HeadObject'}", 1)[0]
+    assert 'todas as regiões desta conexão' in dialog
+    assert 'não apenas a região exibida neste quadro' in dialog
+    assert 'rota regional válida' in dialog
+    assert 'pode gerar cobranças' in dialog
+
+
+def test_permission_retry_confirms_project_wide_aws_probes_before_post():
+    page = (ROOT / 'app/static/index.html').read_text(encoding='utf-8')
+    handler = page.split("const retry=event.target.closest?.('[data-permission-retry]')", 1)[1]
+    handler = handler.split('});', 1)[0]
+    assert 'todas as conexões e regiões elegíveis do projeto' in handler
+    assert 'não apenas desta linha' in handler
+    assert 'podem gerar cobranças' in handler
+    assert handler.index('await ask(') < handler.index('await api(')
+    assert "if(!await ask(" in handler and "{confirmLabel:'Revalidar relatório'}))return;" in handler
+
+
+def test_permission_unknown_summary_does_not_claim_a_single_cause():
+    page = (ROOT / 'app/static/index.html').read_text(encoding='utf-8')
+    summary = next(line for line in page.splitlines() if 'const openAwsPermissionReportWithValidationTimes=' in line)
+    assert 'sem confirmação' in summary
+    assert 'sem objeto seguro para teste' not in summary
+
+
+def test_permission_report_scope_change_warning_includes_connection_changes():
+    page = (ROOT / 'app/static/index.html').read_text(encoding='utf-8')
+    assert 'configuração local de conexões, sources, prefixos, regiões ou roles mudou' in page
+    assert 'Esta evidência não confirma o acesso atual' in page
+
+
 def test_wave_configuration_cancel_discards_local_draft_and_fences_late_previews():
     page = (ROOT / 'app/static/index.html').read_text()
     script = (ROOT / 'app/static/wave-configurations.js').read_text()
@@ -1195,10 +1229,10 @@ def test_new_source_uses_the_project_snapshot_taken_when_the_modal_opens():
     assert "Number(response.migration_project_id)!==creationProjectId" in page
 
 
-def test_aws_connection_sync_and_safe_configuration_controls_are_available():
+def test_aws_connection_regional_and_safe_configuration_controls_are_available():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert "viewAwsConnectionConfiguration" in page
-    assert "syncAwsConnection" in page
+    assert "syncAwsConnection" not in page
     assert "syncSourceAwsRegion" not in page
     assert "Sincronizar região AWS" not in page
     assert "Campos ocultos" in page
@@ -1210,7 +1244,7 @@ def test_aws_connection_configuration_opens_in_a_dismissible_modal():
     assert 'id="aws-connection-configuration-modal"' in page
     assert "closeAwsConnectionConfigurationModal()" in page
     assert "openModal('#aws-connection-configuration-modal')" in page
-    handler = page[page.index("async function viewAwsConnectionConfiguration"):page.index("async function syncAwsConnection")]
+    handler = page[page.index("async function viewAwsConnectionConfiguration"):page.index("async function precheckAwsConnection")]
     assert "modal-actions" not in handler
     assert "ACTIONABLE_FAILED" in page
     assert ".aws-connection-configuration-grid .metric>b{position:absolute;top:50%;left:50%" in page
@@ -1404,13 +1438,13 @@ def test_inline_code_uses_compact_chip_styling_instead_of_large_code_blocks():
     assert "pre code{display:block;max-width:none;padding:0" in page
 
 
-def test_source_region_is_derived_and_read_only_from_the_aws_connection():
+def test_source_region_is_read_only_and_uses_the_shared_status_led():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert 'id="region" required readonly' in page
-    assert "applyAwsConnectionRegion(source){const c=" in page
+    assert "function applyAwsConnectionRegion(source)" in page
     assert "applyAwsConnectionRegion(s);" in page
-    assert "aws-connection-region" in page
-    assert "region.control_bucket" in page
+    assert "s.aws_bucket_region||'Não determinada'" in page
+    assert "window.RaijinStatusLed.create" in page
 
 
 def test_source_summary_shows_discovery_duration_and_checkpoint_progress():
@@ -1524,6 +1558,28 @@ def test_source_mutation_waits_for_confirmation_without_switching_projects():
     assert "window.raijinSelectedProjectId=String(d.migration_project_id)" not in submit_handler
     assert "document.dispatchEvent(new CustomEvent('raijin:project-changed'" not in submit_handler
     assert "Abrir projeto destino" in page
+
+
+def test_blocked_source_registration_reports_reason_and_does_not_start_discovery():
+    page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
+    start = page.index("$('#source-form').addEventListener('submit'")
+    end = page.index("$('#source-form').addEventListener('reset'", start)
+    handler = page[start:end]
+    assert handler.index("response.aws_region_configuration!=='READY'") < handler.index("if(autoDiscovery){try")
+    assert 'Origem salva e bloqueada.' in handler
+    assert 'MISSING_REGION_PROFILE' in handler and 'REGION_VALIDATION_FAILED' in handler
+    assert 'use Revalidar antes de iniciar o discovery' in handler
+
+
+def test_permission_report_identifies_each_regional_group_independently():
+    page = (ROOT / 'app/static/index.html').read_text(encoding='utf-8')
+    start = page.index('function openAwsPermissionReport(report)')
+    end = page.index("document.addEventListener('raijin:operation-change'", start)
+    region_report = page[start:end]
+    assert 'data-permission-connection-index="${connectionIndex}"' in region_report
+    assert "região: ${escape(connection.region||'não identificada')}" in region_report
+    assert "item.textContent.includes(`Conexão AWS:" not in region_report
+    assert "h3[data-permission-connection-index]" in region_report
 
 
 def test_source_creation_loads_cached_aws_connections_and_oci_buckets_outside_settings():

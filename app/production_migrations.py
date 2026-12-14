@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import hashlib
 
-from sqlalchemy import MetaData, create_engine, inspect, text
+from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 124
+PRODUCTION_SCHEMA_VERSION = 125
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -135,6 +135,7 @@ MIGRATION_DESCRIPTIONS = {
     122: "Adopt ten-minute executive CSV lifetime only for the original system policy while preserving administrator settings",
     123: "Add bounded named multi-project executive CSV configurations, cron schedules and encrypted PAR destinations",
     124: "Install empty resumable Sei restore preparation receipts without scanning inventories or submitting AWS jobs",
+    125: "Install empty versioned AWS region catalog without contacting AWS or changing sources",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -316,6 +317,14 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             restore_submission_state.preflight(connection, mandatory=revision>=124)
         except ValueError:
             raise ProductionMigrationError('Restore preparation schema is absent or incompatible; no repair was attempted') from None
+        from app import aws_region_catalog_store
+        try:
+            aws_region_catalog_store.preflight(connection, mandatory=revision >= 125)
+            if revision >= 125 and connection.execute(select(aws_region_catalog_store.catalog.c.id).where(
+                    aws_region_catalog_store.catalog.c.id == 1)).first() is None:
+                raise ValueError('Catalog singleton missing')
+        except ValueError:
+            raise ProductionMigrationError('AWS region catalog schema is absent or incompatible; no repair was attempted') from None
         main24_receipt=connection.scalar(text(f'SELECT description FROM {REVISION_TABLE} WHERE version=24'))==MAIN_24_DESCRIPTION
         try:
             import_missing_reports.preflight_schema(connection,mandatory=main24_receipt or revision>=118)
@@ -1721,6 +1730,12 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (124, :description, :checksum)"
             ), {'description':MIGRATION_DESCRIPTIONS[124], 'checksum':migration_checksum(124,MIGRATION_DESCRIPTIONS[124])})
             revision = 124
+        if revision < 125:
+            aws_region_catalog_store.install(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (125, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[125], 'checksum': migration_checksum(125, MIGRATION_DESCRIPTIONS[125])})
+            revision = 125
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

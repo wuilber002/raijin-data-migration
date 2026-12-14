@@ -29,8 +29,8 @@ def page():
           window.sourceListState='ready';window.selectedSource='34';window.selections=[];
           window.escape=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
           window.sources=[
-            {id:34,migration_project_id:2,name:'varsvid-homolog-static',operational_status:'CONFIGURED',s3_transfer_endpoint_mode:'PRIVATE'},
-            {id:35,migration_project_id:2,name:'varstation-static',operational_status:'RESTORING',inventory_size_bytes:1024**4,s3_transfer_endpoint_mode:'PRIVATE'},
+            {id:34,migration_project_id:2,name:'varsvid-homolog-static',operational_status:'CONFIGURED',s3_transfer_endpoint_mode:'PRIVATE',aws_region_alignment:{ready:true}},
+            {id:35,migration_project_id:2,name:'varstation-static',operational_status:'RESTORING',inventory_size_bytes:1024**4,s3_transfer_endpoint_mode:'PRIVATE',aws_region_alignment:{ready:true}},
             {id:99,migration_project_id:3,name:'Outra source',operational_status:'COMPLETED'}];
           $('#source-select').innerHTML=sources.map(s=>`<option value="${s.id}">${s.name}</option>`).join('');
           $('#source-select').value='34';
@@ -85,6 +85,20 @@ def test_selector_hover_and_focus_do_not_show_any_popup_and_preserve_other_actio
     page.locator('#other-help').hover()
     assert page.locator('#raijin-button-tooltip').is_visible()
     assert 'Ajuda preservada' in page.locator('#raijin-button-tooltip').inner_text()
+
+
+def test_unknown_route_is_not_presented_as_public(page):
+    page.evaluate("sources[0].s3_transfer_endpoint_mode='UNCONFIGURED';renderSourceCombobox()")
+    tag = page.locator('#source-select-trigger .source-transfer-mode-tag')
+    assert tag.inner_text().casefold() == 'rota s3 indisponível'
+    assert 'source-transfer-public' not in tag.get_attribute('class')
+
+
+def test_legacy_persisted_payload_without_alignment_does_not_claim_private_route(page):
+    page.evaluate("delete sources[0].aws_region_alignment;renderSourceCombobox()")
+    tag = page.locator('#source-select-trigger .source-transfer-mode-tag')
+    assert tag.inner_text().casefold() == 'rota s3 indisponível'
+    assert 'source-transfer-private' not in tag.get_attribute('class')
 
 
 @pytest.mark.parametrize('width', [1440, 760])

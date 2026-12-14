@@ -26,7 +26,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from functools import wraps
+from functools import lru_cache, wraps
 from urllib.parse import quote, unquote, urlparse
 from uuid import UUID, NAMESPACE_URL, uuid4, uuid5
 
@@ -37,7 +37,8 @@ from botocore.exceptions import ClientError, ParamValidationError
 from botocore.session import get_session as get_botocore_session
 from app.aws_call_audit import audited_session, redact_aws_message
 from app import maintenance
-from app.restore_submission import SubmissionHeld, release_held as release_held_restore
+from app.restore_submission import (SubmissionHeld, RegionRouteHeld, release_region_held,
+                                    release_held as release_held_restore)
 from app import discovery_statistics
 from app import copy_retry
 from app import aws_auth_blocker
@@ -45,7 +46,7 @@ from app import wave_configurations
 from app import import_pipeline_pool
 from app import host_resources
 from app import database_activity
-from sqlalchemy import and_, case, delete, func, or_, select, text, update
+from sqlalchemy import and_, bindparam, case, delete, func, or_, select, text, update
 from sqlalchemy.exc import DBAPIError
 
 from app.duration_format import format_duration
@@ -934,18 +935,27 @@ def connection_values(connection: AwsConnection) -> dict[str, str]:
     return values
 
 
-def aws_operation_config(source: Source, settings) -> dict[str, str]:
+def aws_operation_config(source: Source, settings, *, _allow_unobserved_job=False) -> dict[str, str]:
     """Resolve the immutable source-specific AWS connection configuration."""
     if not source.aws_connection:
         raise RuntimeError("Source has no AWS connection; migrate or archive it before worker execution")
-    values = connection_values(source.aws_connection)
     connection = source.aws_connection
     # Schema v2 places credentials in Vault only. Roles live on the connection
     # and the control bucket on the regional profile selected by the source.
     region = source.aws_connection_region
+    from app.region_route_guard import snapshot_matches_profile
+    observed_region = getattr(source, 'aws_bucket_region', None)
+    if (getattr(connection, 'archived_at', None) is not None or not region or not getattr(region, 'active', False)
+            or not source.aws_region or not re.fullmatch(r'[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]', getattr(region, 'control_bucket', None) or '')
+            or region.aws_connection_id != connection.id or region.aws_region != source.aws_region
+            or (not observed_region and not _allow_unobserved_job)
+            or (observed_region and observed_region != source.aws_region)
+            or not snapshot_matches_profile(getattr(source, 'aws_endpoint_snapshot_json', None), region)):
+        raise RuntimeError('Source has no matching AWS regional profile; default control bucket is not allowed')
+    values = connection_values(connection)
     migration_role = connection_role_arn(connection, values, "MIGRATION")
     batch_role = connection.batch_operations_role_arn
-    control_bucket = region.control_bucket if region else connection.control_bucket
+    control_bucket = region.control_bucket
     return {
         "access_key_id": values["access_key_id"],
         "secret_access_key": values["secret_access_key"],
@@ -958,18 +968,24 @@ def aws_operation_config(source: Source, settings) -> dict[str, str]:
     }
 
 
-def aws_clients(settings, region: str, source: Source, *, _auth_probe=False, _request_config=None):
+def aws_clients(settings, region: str, source: Source, *, _auth_probe=False, _request_config=None,
+                _allow_unobserved_job=False):
+    # The SDK region is a separate argument from the source. Never let a
+    # stale checkpoint or caller route a correctly profiled source elsewhere.
+    if not source or not region or region != source.aws_region:
+        raise RuntimeError('AWS client region does not match the source region')
     if not _auth_probe:
         from sqlalchemy.orm import object_session
         owner_session = object_session(source)
         if owner_session is not None:
             aws_auth_blocker.require_available(owner_session, source)
-    values = aws_operation_config(source, settings)
+    values = (aws_operation_config(source, settings, _allow_unobserved_job=True)
+              if _allow_unobserved_job else aws_operation_config(source, settings))
     connection = source.aws_connection
     if not connection:
         raise RuntimeError("Source has no AWS connection")
-    # A frozen source snapshot remains authoritative. Older sources without a
-    # snapshot use their configured regional profile, not stale v1 columns.
+    # The frozen source snapshot must match the associated regional profile;
+    # missing or incompatible legacy snapshots were rejected above.
     endpoints = source_endpoint_configuration(source)
     addressing_style = endpoints["s3_addressing_style"]
     sts_endpoint = endpoints["sts_endpoint_url"]
@@ -1076,6 +1092,7 @@ def task_lease_heartbeat(task_id: int, lease_seconds: int):
 
 
 def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None = None) -> Task | None:
+    from app.main import source_region_aligned_condition
     if maintenance.locked_control(session.connection(), shared=True)["active"]:
         session.rollback()
         return None
@@ -1096,6 +1113,13 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
         available, Task.available_at <= now, Wave.status != "PAUSED", Source.archived_at.is_(None),
         or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
     )
+    # Poll accepted restores. A running transfer dispatcher may recover only
+    # to settle its leases; the batch gate below prevents new object claims.
+    # Never reclaim a restore submission into fresh AWS I/O while unaligned.
+    query = query.where(or_(and_(Task.state == TaskState.RUNNING,
+            Task.kind == 'TRANSFER_CONTINUOUS'),
+        Task.kind.not_in(('SUBMIT_BATCH_RESTORE', 'TRANSFER_CONTINUOUS')),
+        source_region_aligned_condition()))
     blocked_sources = aws_auth_blocker.blocked_source_ids(session)
     if blocked_sources:
         query = query.where(or_(Task.kind == 'VERIFY_WAVE', Source.id.not_in(blocked_sources), Task.state == TaskState.RUNNING))
@@ -1168,6 +1192,7 @@ def claim_task(session, lease_seconds: int, allowed_kinds: frozenset[str] | None
 
 def claim_discovery_job(session, lease_seconds: int) -> DiscoveryJob | None:
     """Claim one source discovery from its own durable queue."""
+    from app.main import source_region_aligned_condition
     if maintenance.locked_control(session.connection(), shared=True)["active"]:
         session.rollback()
         return None
@@ -1184,6 +1209,7 @@ def claim_discovery_job(session, lease_seconds: int) -> DiscoveryJob | None:
         .where(
             available, DiscoveryJob.available_at <= now,
             or_(Source.id.not_in(aws_auth_blocker.blocked_source_ids(session)), DiscoveryJob.state == TaskState.RUNNING),
+            source_region_aligned_condition(),
             or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
         )
         .order_by(DiscoveryJob.available_at, DiscoveryJob.id)
@@ -1221,15 +1247,23 @@ def discovery_resource_reason(job):
         return 'RESOURCE_TELEMETRY_UNAVAILABLE'
 
 
-def release_discovery_for_maintenance(session, job, *, resource_reason=None):
+def release_discovery_for_maintenance(session, job, *, resource_reason=None, region_reason=None):
     with session.no_autoflush:
         identity = job.id
+        expected_owner = job.worker_id
+        expected_attempt = job.attempts
+        expected_lease = job.lease_expires_at
     session.rollback()
     # Serialize the hold with cancellation; never resurrect a CANCELLED job
     # if the operator committed after the caller's non-locking status probe.
     discovery_transaction_limits(session)
-    job = session.scalar(select(DiscoveryJob).where(DiscoveryJob.id == identity).with_for_update())
-    if job is None or job.state != TaskState.RUNNING:
+    job = session.scalar(select(DiscoveryJob).where(DiscoveryJob.id == identity)
+                         .execution_options(populate_existing=True).with_for_update())
+    current_lease = _utc_timestamp(job.lease_expires_at) if job and job.lease_expires_at else None
+    expected_lease = _utc_timestamp(expected_lease) if expected_lease else None
+    if (job is None or job.state != TaskState.RUNNING
+            or (region_reason and (job.worker_id != expected_owner or job.attempts != expected_attempt
+                                   or current_lease != expected_lease))):
         session.rollback()
         raise DiscoveryJobCancelled(f"Discovery job #{identity} is no longer running")
     source = session.get(Source, job.source_id)
@@ -1242,7 +1276,14 @@ def release_discovery_for_maintenance(session, job, *, resource_reason=None):
         source.status = "DISCOVERY_QUEUED"
     job.state, job.worker_id, job.lease_expires_at = TaskState.READY, None, None
     job.attempts = max(0, int(job.attempts or 0) - 1)
-    if resource_reason:
+    if region_reason:
+        previous = job.error
+        job.error = region_reason
+        job.available_at = utcnow() + timedelta(seconds=DISCOVERY_RESOURCE_RETRY_SECONDS)
+        if previous != region_reason:
+            event(session, 'DISCOVERY_REGION_CHECKPOINT',
+                  'Discovery aguardando alinhamento regional; checkpoints confirmados preservados.', source_id=job.source_id)
+    elif resource_reason:
         previous = job.error
         job.error = resource_reason
         job.available_at = utcnow() + timedelta(seconds=DISCOVERY_RESOURCE_RETRY_SECONDS)
@@ -1252,6 +1293,15 @@ def release_discovery_for_maintenance(session, job, *, resource_reason=None):
     else:
         event(session, "DISCOVERY_MAINTENANCE_CHECKPOINT", "Discovery held at its last durable checkpoint; no progress was discarded from committed pages.", source_id=job.source_id)
     session.commit()
+
+
+def ensure_discovery_region(session, job: DiscoveryJob) -> None:
+    """Park a running discovery at its last durable cursor if its route changed."""
+    if not persisted_source_region_ready(session, job.source_id):
+        release_discovery_for_maintenance(session, job, region_reason='REGION_ALIGNMENT_REQUIRED')
+        raise DiscoveryMaintenancePause('Discovery held for regional alignment')
+    if job.error == 'REGION_ALIGNMENT_REQUIRED':
+        job.error = None
 
 
 def ensure_discovery_job_active(session, job: DiscoveryJob, *, lock: bool = False) -> None:
@@ -1755,18 +1805,21 @@ def enrich_intelligent_tiering_archive_status(session, source: Source, settings,
 
     A discovery job owns this optional enrichment so it is durable and visible
     in the normal discovery queue.  It always chooses the smallest remaining
-    object across the project/connection and records ``DIRECT_ACCESS`` when
+    object across region-aligned sources in the project/connection and records ``DIRECT_ACCESS`` when
     ArchiveStatus is absent.  Therefore each observed object disappears from
     the candidate set and a restarted worker continues safely from the next
     unobserved item.
     """
+    from app.main import source_region_aligned_condition
     if source.migration_project_id is None or source.aws_connection_id is None:
         raise RuntimeError("Intelligent-Tiering enrichment requires a project-owned AWS source")
     ensure_discovery_job_active(session, job)
+    ensure_discovery_region(session, job)
     targets = list(session.scalars(select(ObjectRecord).join(Source).where(
         Source.migration_project_id == source.migration_project_id,
         Source.aws_connection_id == source.aws_connection_id,
         Source.archived_at.is_(None),
+        source_region_aligned_condition(),
         ObjectRecord.is_current_revision.is_(True),
         ObjectRecord.state == ObjectState.DISCOVERED,
         ObjectRecord.storage_class == "INTELLIGENT_TIERING",
@@ -1780,15 +1833,19 @@ def enrich_intelligent_tiering_archive_status(session, source: Source, settings,
         event(
             session, "INTELLIGENT_TIERING_ARCHIVE_PROBE_COMPLETED",
             (f"HeadObject discovery enrichment completed after {job.checkpoint_objects_observed} object(s); "
-             "no additional Intelligent-Tiering object requires observation."),
+             "no additional region-aligned Intelligent-Tiering object is currently eligible for observation."),
             source_id=source.id,
         )
         session.commit()
         return
     clients: dict[int, object] = {}
+    processed = 0
     for target in targets:
         ensure_discovery_job_active(session, job)
+        ensure_discovery_region(session, job)
         target_source = target.source
+        if not persisted_source_region_ready(session, target_source.id):
+            continue
         s3 = clients.get(target_source.id)
         if s3 is None:
             s3, _, _ = aws_clients(settings, target_source.aws_region, target_source)
@@ -1797,6 +1854,7 @@ def enrich_intelligent_tiering_archive_status(session, source: Source, settings,
         if target.version_id:
             arguments["VersionId"] = target.version_id
         response = s3.head_object(**arguments)
+        processed += 1
         status = normalized_archive_status(response.get("ArchiveStatus"))
         target.archive_status = status or "DIRECT_ACCESS"
         job.checkpoint_objects_observed = int(job.checkpoint_objects_observed or 0) + 1
@@ -1818,7 +1876,7 @@ def enrich_intelligent_tiering_archive_status(session, source: Source, settings,
     job.available_at = utcnow()
     event(
         session, "INTELLIGENT_TIERING_ARCHIVE_PROBE_PROGRESS",
-        (f"HeadObject enriched {len(targets)} Intelligent-Tiering object(s), all DIRECT_ACCESS; "
+        (f"HeadObject enriched {processed} Intelligent-Tiering object(s), all DIRECT_ACCESS; "
          f"{job.checkpoint_objects_observed} object(s) observed in this search."),
         source_id=source.id,
     )
@@ -1876,6 +1934,7 @@ def import_s3_inventory_manifest(session, source: Source, settings, job: Discove
     source.status, source.discovery_error, source.discovery_started_at = "DISCOVERING", None, utcnow()
     session.commit()
     prepare_discovery_statistics(session, source, job)
+    ensure_discovery_region(session, job)
     s3, _, _ = aws_clients(settings, source.aws_region, source, _request_config=DISCOVERY_REQUEST_CONFIG)
     manifest_response = s3.get_object(Bucket=manifest_bucket, Key=manifest_key)
     manifest_body = manifest_response['Body']
@@ -1895,6 +1954,7 @@ def import_s3_inventory_manifest(session, source: Source, settings, job: Discove
     inserted = 0
     last_progress_hint_at = None
     for file_index in range(job.inventory_file_index, len(files)):
+        ensure_discovery_region(session, job)
         file_key = files[file_index].get("key")
         if not file_key:
             raise RuntimeError(f"S3 Inventory manifest shard {file_index} has no key")
@@ -1994,6 +2054,7 @@ def import_s3_inventory_manifest(session, source: Source, settings, job: Discove
 def remote_discover(session, source: Source, settings, job: DiscoveryJob | None = None) -> None:
     if job:
         ensure_discovery_job_active(session, job)
+        ensure_discovery_region(session, job)
     prepare_discovery_statistics(session, source, job)
     s3, _, _ = aws_clients(settings, source.aws_region, source, _request_config=DISCOVERY_REQUEST_CONFIG)
     # Discovering through a regional S3 endpoint without checking the bucket
@@ -2065,6 +2126,7 @@ def remote_discover(session, source: Source, settings, job: DiscoveryJob | None 
         while True:
             if job:
                 ensure_discovery_job_active(session, job)
+                ensure_discovery_region(session, job)
             wait = next_request_at - time.monotonic()
             if wait > 0:
                 discovery_wait(session, job, wait)
@@ -2139,7 +2201,7 @@ def should_poll_restore_with_head(wave_archive_objects: int, source_objects: int
 
 
 def restored_pending_archives_from_head(s3, source: Source, archives: list[ObjectRecord],
-                                        progress_callback=None) -> tuple[dict[int, datetime | None], dict[str, float | int]]:
+                                        progress_callback=None, before_batch=None) -> tuple[dict[int, datetime | None], dict[str, float | int]]:
     """Return only wave objects observed as restored by bounded HeadObject calls.
 
     Each request is for one still-pending archive object belonging to this
@@ -2179,6 +2241,8 @@ def restored_pending_archives_from_head(s3, source: Source, archives: list[Objec
         for start in range(0, len(targets), RESTORE_POLL_HEAD_BATCH_SIZE):
             batch = targets[start:start + RESTORE_POLL_HEAD_BATCH_SIZE]
             for second_start in range(0, len(batch), requests_per_second):
+                if before_batch:
+                    before_batch()
                 second_batch = batch[second_start:second_start + requests_per_second]
                 second_started_at = time.monotonic()
                 with ThreadPoolExecutor(max_workers=min(concurrency, len(second_batch)),
@@ -2208,6 +2272,7 @@ def restored_pending_archives_from_head(s3, source: Source, archives: list[Objec
     except Exception as error:
         metrics["elapsed_seconds"] = round(time.monotonic() - started_at, 3)
         setattr(error, "raijin_restore_poll_metrics", metrics)
+        setattr(error, "raijin_restore_poll_ready", dict(ready))
         raise
     metrics["elapsed_seconds"] = round(time.monotonic() - started_at, 3)
     return ready, metrics
@@ -2277,7 +2342,7 @@ def archive_objects(session, wave_id: int) -> list[ObjectRecord]:
     ]
 
 
-def classify_intelligent_tiering_access(s3, source: Source, objects: list[ObjectRecord]) -> tuple[dict[int, str | None], dict[str, int]]:
+def classify_intelligent_tiering_access(s3, source: Source, objects: list[ObjectRecord], *, before_batch=None) -> tuple[dict[int, str | None], dict[str, int]]:
     """Observe Intelligent-Tiering archive status for only one pending wave.
 
     ListObjectsV2 never reveals this information.  A targeted, rate-limited
@@ -2309,6 +2374,8 @@ def classify_intelligent_tiering_access(s3, source: Source, objects: list[Object
         return object_id, normalized_archive_status(response.get("ArchiveStatus")) or "DIRECT_ACCESS"
 
     for offset in range(0, len(targets), per_second):
+        if before_batch is not None:
+            before_batch()
         batch = targets[offset:offset + per_second]
         started = time.monotonic()
         with ThreadPoolExecutor(max_workers=min(concurrency, len(batch)), thread_name_prefix="raijin-it-classify") as executor:
@@ -2361,24 +2428,10 @@ def validate_restore_preflight(session, source: Source, s3, operation: dict[str,
         raise RuntimeError(f"Control bucket region mismatch: {control_region}; restore source bucket is {source_region}")
 
 
-def restore_attempt_for_job(session, wave: Wave, source: Source) -> RestoreAttempt:
-    attempt = session.scalar(select(RestoreAttempt).where(RestoreAttempt.job_id == wave.batch_job_id)) if wave.batch_job_id else None
-    if attempt:
-        return attempt
-    attempt = RestoreAttempt(wave_id=wave.id, aws_region=source.aws_region, job_id=wave.batch_job_id,
-                             job_status=wave.batch_job_status, manifest_key=wave.manifest_key,
-                             manifest_etag=wave.manifest_etag,
-                             expected_objects=session.scalar(select(func.count(ObjectRecord.id)).where(ObjectRecord.wave_id == wave.id)) or 0,
-                             failure_summary="Legacy restore attempt observed after platform upgrade")
-    session.add(attempt)
-    session.flush()
-    return attempt
-
-
-def import_completion_report(session, s3, operation: dict[str, str], attempt: RestoreAttempt, objects=None, *, checkpoint=None) -> tuple[bool, dict[str, int]]:
+def import_completion_report(session, s3, operation: dict[str, str], attempt: RestoreAttempt, objects=None, *, checkpoint=None, before_cloud=None) -> tuple[bool, dict[str, int]]:
     """Compatibility entry point; evidence is matched in bounded database pages."""
     from app.restore_completion_import import import_report
-    return import_report(session, s3, operation, attempt, checkpoint=checkpoint)
+    return import_report(session, s3, operation, attempt, checkpoint=checkpoint, before_cloud=before_cloud)
 
 
 def fail_restore_attempt(session, task: Task, wave: Wave, attempt: RestoreAttempt, message: str) -> None:
@@ -2447,20 +2500,53 @@ def restore_object_packets(session, wave_id, *, attempt_id=None, pending_only=Fa
         yield [SimpleNamespace(**row) for row in rows]
 
 
+def hold_restore_poll_for_region(session, task: Task, wave: Wave, source: Source, message: str) -> None:
+    """Preserve an existing job without issuing AWS calls or burning retries."""
+    if task.error != message:
+        event(session, 'RESTORE_POLL_REGION_HELD', message, source_id=source.id, wave_id=wave.id)
+    task.state, task.worker_id, task.lease_expires_at = TaskState.READY, None, None
+    task.available_at = utcnow() + timedelta(minutes=5)
+    task.attempts = max(0, int(task.attempts or 0) - 1)
+    task.error = message
+    session.commit()
+
+
+def restore_poll_route_unchanged(session, expected: dict) -> bool:
+    """Recheck the frozen route of an existing job without inferring region."""
+    from app.main import AwsConnectionRegion
+    from app.region_route_guard import FIELDS, route_matches
+    return session.scalar(select(Source.id).join(AwsConnection, Source.aws_connection_id == AwsConnection.id)
+        .join(AwsConnectionRegion, Source.aws_connection_region_id == AwsConnectionRegion.id).where(
+            Source.id == expected['source_id'], Source.archived_at.is_(None), Source.s3_bucket == expected['bucket'],
+            Source.aws_region == expected['region'], Source.aws_connection_id == expected['connection_id'],
+            Source.aws_connection_region_id == expected['profile_id'],
+            Source.aws_endpoint_snapshot_json == expected['snapshot'],
+            or_(Source.aws_bucket_region.is_(None), Source.aws_bucket_region == '',
+                Source.aws_bucket_region == expected['region']),
+            AwsConnection.archived_at.is_(None), AwsConnection.aws_account_id == expected['account_id'],
+            AwsConnection.secret_ocid == expected['secret_ocid'],
+            AwsConnection.migration_role_arn.is_not_distinct_from(expected['migration_role_arn']),
+            AwsConnectionRegion.aws_connection_id == expected['connection_id'],
+            AwsConnectionRegion.aws_region == expected['region'], AwsConnectionRegion.active.is_(True),
+            AwsConnectionRegion.control_bucket == expected['control_bucket'],
+            route_matches(Source.aws_endpoint_snapshot_json,
+                          *(getattr(AwsConnectionRegion, field) for field in FIELDS))).limit(1)) is not None
+
+
 def poll_restore(session, task: Task, settings) -> None:
     from app import restore_submission
     import sys
     def checkpoint():
         restore_submission._check(session, task, sys.modules[__name__])
     wave, source = session.get(Wave, task.wave_id), session.get(Wave, task.wave_id).source
+    def hold_initial_route(message):
+        locked_task = session.scalar(select(Task).where(Task.id == task.id)
+            .with_for_update().execution_options(populate_existing=True))
+        checkpoint()
+        hold_restore_poll_for_region(session, locked_task, wave, source, message)
     if restore_reapproval_is_required(wave):
         finish_superseded_restore_poll(session, task, wave)
         return
-    # Keep the control-bucket layout in sync with submission.  The completion
-    # report lives under the source-specific Raijin prefix, not the legacy
-    # raijin-control prefix.
-    operation = aws_operation_config(source, settings)
-    s3, s3control, account_id = aws_clients(settings, source.aws_region, source)
     # A reprocess keeps historic failed attempts as immutable evidence. Poll
     # only attempts currently referenced by unfinished objects, otherwise an
     # old terminal job could block a corrected submission.
@@ -2475,7 +2561,49 @@ def poll_restore(session, task: Task, settings) -> None:
         }),
     ).distinct().order_by(RestoreAttempt.id)))
     if not attempts and wave.batch_job_id:
-        attempts = [restore_attempt_for_job(session, wave, source)]
+        existing_attempt = session.scalar(select(RestoreAttempt).where(
+            RestoreAttempt.wave_id == wave.id, RestoreAttempt.job_id == wave.batch_job_id))
+        if not existing_attempt:
+            hold_initial_route(
+                'Job legado sem tentativa e região comprovadas; acompanhamento aguardando revisão assistida.')
+            return
+        attempts = [existing_attempt]
+    if any(attempt.aws_region != source.aws_region for attempt in attempts):
+        # A Batch job is regional. Never describe a known job using a
+        # different source region; retain it for a later safe revalidation.
+        message = 'A região da tentativa de restore difere da região atual da source; acompanhamento aguardando revisão.'
+        hold_initial_route(message)
+        return
+    # An accepted job may be monitored before the bucket observation is
+    # revalidated, but its report must never be read using a default control
+    # bucket or an endpoint from a different regional profile.
+    from app.region_route_guard import snapshot_matches_profile
+    connection, profile = source.aws_connection, source.aws_connection_region
+    if (not connection or connection.archived_at is not None or not profile
+            or not profile.active or profile.aws_connection_id != source.aws_connection_id
+            or profile.aws_region != source.aws_region
+            or not re.fullmatch(r'[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]', profile.control_bucket or '')
+            or not snapshot_matches_profile(source.aws_endpoint_snapshot_json, profile)):
+        hold_initial_route(
+            'Rota regional do job não está comprovada; acompanhamento aguardando revisão assistida.')
+        return
+    frozen_poll_route = dict(source_id=source.id, bucket=source.s3_bucket, region=source.aws_region,
+        connection_id=source.aws_connection_id, profile_id=source.aws_connection_region_id,
+        snapshot=source.aws_endpoint_snapshot_json, account_id=connection.aws_account_id,
+        secret_ocid=connection.secret_ocid, migration_role_arn=connection.migration_role_arn,
+        control_bucket=profile.control_bucket)
+    if not restore_poll_route_unchanged(session, frozen_poll_route):
+        hold_initial_route(
+            'Rota regional do job mudou ou diverge do bucket; acompanhamento aguardando revisão assistida.')
+        return
+    # The completion report lives under the source-specific Raijin prefix.
+    if attempts and not source.aws_bucket_region:
+        operation = aws_operation_config(source, settings, _allow_unobserved_job=True)
+        s3, s3control, account_id = aws_clients(settings, source.aws_region, source,
+                                                 _allow_unobserved_job=True)
+    else:
+        operation = aws_operation_config(source, settings)
+        s3, s3control, account_id = aws_clients(settings, source.aws_region, source)
     attempt = attempts[-1] if attempts else None
     waiting_message = None
     for current_attempt in attempts:
@@ -2492,11 +2620,38 @@ def poll_restore(session, task: Task, settings) -> None:
                 return
             waiting_message = f"Batch job {current_attempt.job_id} status is {job['Status']}"
             continue
+        if not restore_poll_route_unchanged(session, frozen_poll_route):
+            # Preserve the response already received, but do not read a
+            # completion report through a route that has since changed.
+            session.commit()
+            locked_task = session.scalar(select(Task).where(Task.id == task.id)
+                .with_for_update().execution_options(populate_existing=True))
+            checkpoint()
+            hold_restore_poll_for_region(session, locked_task, wave, source,
+                'Rota regional do job mudou durante o acompanhamento; novas consultas aguardam revisão.')
+            return
+        # The report import is atomic and can roll back. Keep the already
+        # observed DescribeJob response even when that import is interrupted.
+        session.commit()
+        def before_report_cloud():
+            checkpoint()
+            if not restore_poll_route_unchanged(session, frozen_poll_route):
+                raise RegionRouteHeld('Restore poll regional route changed')
         try:
             with task_lease_heartbeat(task.id, settings.task_lease_seconds):
-                report_available, report_metrics = import_completion_report(session, s3, operation, current_attempt, checkpoint=checkpoint)
+                before_report_cloud()
+                report_available, report_metrics = import_completion_report(session, s3, operation, current_attempt,
+                    checkpoint=checkpoint, before_cloud=before_report_cloud)
             current_attempt.completion_report_list_requests = int(current_attempt.completion_report_list_requests or 0) + report_metrics["list_requests"]
             current_attempt.completion_report_get_requests = int(current_attempt.completion_report_get_requests or 0) + report_metrics["get_requests"]
+        except RegionRouteHeld:
+            session.rollback()  # Do not publish a partial completion report.
+            locked_task = session.scalar(select(Task).where(Task.id == task.id)
+                .with_for_update().execution_options(populate_existing=True))
+            checkpoint()
+            hold_restore_poll_for_region(session, locked_task, wave, source,
+                'Rota regional do job mudou durante o acompanhamento; novas consultas aguardam revisão.')
+            return
         except (SubmissionHeld, GracefulWorkerShutdown):
             session.rollback()
             raise
@@ -2620,10 +2775,24 @@ def poll_restore(session, task: Task, settings) -> None:
             base = dict(checkpointed)
             def progress(metrics, ready):
                 persist_poll_progress({key:base[key]+metrics.get(key,0) for key in base}, ready)
+            def before_batch():
+                if not restore_poll_route_unchanged(session, frozen_poll_route):
+                    raise RegionRouteHeld('Restore poll regional route changed')
             try:
                 ready, metrics = restored_pending_archives_from_head(
-                    s3, source, pending_archives, progress_callback=progress)
+                    s3, source, pending_archives, progress_callback=progress, before_batch=before_batch)
                 progress(metrics, ready)
+            except RegionRouteHeld as error:
+                progress(getattr(error, 'raijin_restore_poll_metrics', {}),
+                         getattr(error, 'raijin_restore_poll_ready', {}))
+                # Do not overwrite a pause/cancellation or a new owner that
+                # arrived while the already-started request was completing.
+                locked_task = session.scalar(select(Task).where(Task.id == task.id)
+                    .with_for_update().execution_options(populate_existing=True))
+                checkpoint()
+                hold_restore_poll_for_region(session, locked_task, wave, source,
+                    'Rota regional do job mudou durante o acompanhamento; novas consultas aguardam revisão.')
+                return
             except Exception as error:
                 progress(getattr(error, 'raijin_restore_poll_metrics', {}), {})
                 wave.last_poll_at, wave.poll_count = utcnow(), wave.poll_count + 1
@@ -3837,6 +4006,20 @@ def recover_expired_continuous_lane_leases(session, settings) -> int:
     return recovered
 
 
+@lru_cache(maxsize=1)
+def _persisted_source_region_query():
+    """Reuse SQL structure only; every execution still reads the database."""
+    from app.main import source_region_aligned_condition
+    return select(Source.id).where(
+        Source.id == bindparam('region_guard_source_id'), source_region_aligned_condition())
+
+
+def persisted_source_region_ready(session, source_id: int) -> bool:
+    """Check the current persisted route, not an ORM object's cached profile."""
+    return session.scalar(_persisted_source_region_query(),
+                          {'region_guard_source_id': source_id}) is not None
+
+
 def claim_continuous_transfer_batch(session, source: Source, settings, task: Task,
                                     max_items: int | None = None,
                                     minimum_priority: int | None = None) -> list[TransferQueueItem]:
@@ -3852,7 +4035,17 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     in the lane it is a valid one-object batch; waiting to fill a 100-object
     or 1-GiB batch could let a temporary restored copy expire.
     """
-    if maintenance.locked_control(session.connection(), shared=True)["active"] or continuous_transfer_drain_requested(session, source.id):
+    if maintenance.locked_control(session.connection(), shared=True)["active"]:
+        return []
+    from app.main import source_region_alignment
+    if not source_region_alignment(source)["ready"]:
+        return []
+    # A dispatcher can retain an ORM source across multiple batches. Re-read
+    # the persisted route on each claim; a previously loaded profile may have
+    # been disabled or replaced by another transaction since the last batch.
+    if not persisted_source_region_ready(session, source.id):
+        return []
+    if continuous_transfer_drain_requested(session, source.id):
         return []
     if aws_auth_blocker.is_blocked(session, source):
         return []
@@ -4299,6 +4492,19 @@ def transfer_continuous(session, task: Task, settings) -> None:
         task.error = "Source is no longer eligible"
         session.commit()
         return
+    from app.main import source_region_alignment
+    if not source_region_alignment(source)['ready']:
+        # An interrupted dispatcher can be reclaimed to park its durable
+        # task, but an empty admission must not be interpreted as completion:
+        # its queued objects and any existing leases remain untouched.
+        task.state, task.worker_id, task.lease_expires_at = TaskState.READY, None, None
+        task.attempts = max(0, int(task.attempts or 0) - 1)
+        task.error = 'Região do bucket e perfil da conexão não estão alinhados.'
+        event(session, 'CONTINUOUS_TRANSFER_REGION_HELD',
+              'Transferência aguardando região validada; fila e leases preservados.',
+              source_id=source.id, wave_id=anchor.id)
+        session.commit()
+        return
     if continuous_transfer_drain_requested(session, source.id):
         task.state, task.worker_id, task.lease_expires_at = TaskState.PAUSED, None, None
         task.error = "Paused: continuous transfer drain requested by operator"
@@ -4345,6 +4551,15 @@ def transfer_continuous(session, task: Task, settings) -> None:
 
     initial = claim_continuous_transfer_batch(session, source, settings, task)
     if not initial:
+        if not persisted_source_region_ready(session, source.id):
+            task.state, task.worker_id, task.lease_expires_at = TaskState.READY, None, None
+            task.attempts = max(0, int(task.attempts or 0) - 1)
+            task.error = 'Região do bucket e perfil da conexão não estão alinhados.'
+            event(session, 'CONTINUOUS_TRANSFER_REGION_HELD',
+                  'Transferência aguardando região validada; fila e leases preservados.',
+                  source_id=source.id, wave_id=anchor.id)
+            session.commit()
+            return
         if aws_auth_blocker.is_blocked(session, source):
             hold_task_for_aws_auth(session, task)
             return
@@ -4448,9 +4663,19 @@ def transfer_continuous(session, task: Task, settings) -> None:
     # until the selected normal Raiju reaches its safe object boundary.
     pending_handoffs: dict[int, tuple[int, int]] = {}
     yielding_to_other_source = False
+    region_held = False
 
     def should_yield_cohort(worker_target: int) -> bool:
-        nonlocal yielding_to_other_source
+        nonlocal yielding_to_other_source, region_held
+        if region_held or not persisted_source_region_ready(session, source.id):
+            region_held = True
+            for successor_id, _slot in pending_handoffs.values():
+                item = session.get(TransferQueueItem, successor_id)
+                if item is not None:
+                    release_transfer_at_checkpoint(item, session.get(ObjectRecord, item.object_id))
+                    item.decision_reason = 'Regional alignment lost before reserved handoff'
+            pending_handoffs.clear()
+            return True
         if aws_auth_blocker.is_blocked(session, source):
             _return_unstarted_queue_items(session,
                 [item for successor_id, _slot in pending_handoffs.values()
@@ -4609,12 +4834,17 @@ def transfer_continuous(session, task: Task, settings) -> None:
         if wave:
             wave.active_transfer_workers = active_wave_counts[wave_id]
 
-    def submit(executor, item: TransferQueueItem, slot: int, rate: float, active_workers: int) -> None:
-        nonlocal cycle_dispatched_items
+    def submit(executor, item: TransferQueueItem, slot: int, rate: float, active_workers: int) -> bool:
+        nonlocal cycle_dispatched_items, region_held
+        if region_held or not persisted_source_region_ready(session, source.id):
+            region_held = True
+            release_transfer_at_checkpoint(item, session.get(ObjectRecord, item.object_id))
+            item.decision_reason = 'Regional alignment lost before object admission'
+            return False
         if aws_auth_blocker.is_blocked(session, source):
             release_transfer_at_checkpoint(item, session.get(ObjectRecord, item.object_id))
             item.decision_reason = 'AWS authentication context blocked before object admission'
-            return
+            return False
         item.last_dispatched_at = utcnow()
         segment_started_at = _continuous_source_now(source)
         segment = TransferLaneSegment(
@@ -4634,6 +4864,7 @@ def transfer_continuous(session, task: Task, settings) -> None:
         )
         futures[future] = (item.id, item.wave_id, slot, rate)
         cycle_dispatched_items += 1
+        return True
 
     def settle(item_id: int, error: Exception | None) -> None:
         session.expire_all()
@@ -4965,12 +5196,15 @@ def transfer_continuous(session, task: Task, settings) -> None:
             allocation = apply_critical_concurrency(allocation)
             desired_workers = allocation.get("local_target", allocation["target"])
             if should_yield_cohort(desired_workers):
-                _return_unstarted_queue_items(
-                    session,
-                    [item for successor_id, _slot in handoff_starts
-                     if (item := session.get(TransferQueueItem, successor_id)) is not None],
-                    "Unstarted reservation returned for global source handoff",
-                )
+                unstarted = [item for successor_id, _slot in handoff_starts
+                             if (item := session.get(TransferQueueItem, successor_id)) is not None]
+                if region_held:
+                    for item in unstarted:
+                        release_transfer_at_checkpoint(item, session.get(ObjectRecord, item.object_id))
+                        item.decision_reason = 'Regional alignment lost before reserved handoff'
+                else:
+                    _return_unstarted_queue_items(session, unstarted,
+                        "Unstarted reservation returned for global source handoff")
                 session.commit()
                 continue
             # A reserved critical successor owns the selected normal
@@ -4985,7 +5219,8 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 record_allocation(batch, {**allocation, "target": max(desired_workers, len(futures) + 1)})
                 occupied_rates = [entry[3] for entry in futures.values()]
                 rate = _continuous_new_stream_rate(total_rate, desired_workers, occupied_rates)
-                submit(executor, successor, slot, rate, max(desired_workers, len(futures) + 1))
+                if not submit(executor, successor, slot, rate, max(desired_workers, len(futures) + 1)):
+                    continue
                 occupied_handoff_slots.add(slot)
                 event(
                     session,
@@ -5017,6 +5252,15 @@ def transfer_continuous(session, task: Task, settings) -> None:
         wave = session.get(Wave, wave_id)
         if wave:
             wave.active_transfer_workers = 0
+    if region_held:
+        task.state, task.worker_id, task.lease_expires_at = TaskState.READY, None, None
+        task.attempts = max(0, int(task.attempts or 0) - 1)
+        task.error = 'Região do bucket e perfil da conexão não estão alinhados.'
+        event(session, 'CONTINUOUS_TRANSFER_REGION_HELD',
+              'Transferências iniciadas concluídas; reservas não iniciadas devolvidas por desalinhamento regional.',
+              source_id=source.id, wave_id=anchor.id)
+        session.commit()
+        return
     reconcile_continuous_source_waves(session, source)
     refresh_transfer_queue_priorities(session, source.id, now=_continuous_source_now(source))
     session.commit()
@@ -5476,9 +5720,12 @@ def run_once(role: str = WORKER_ROLE) -> None:
                 with task_lease_heartbeat(task.id, settings.task_lease_seconds):
                     verify_wave(session, task)
             else: raise RuntimeError(f"Unsupported real worker task {task.kind}")
-        except SubmissionHeld:
+        except SubmissionHeld as error:
             import sys
-            release_held_restore(session, task, sys.modules[__name__])
+            if isinstance(error, RegionRouteHeld):
+                release_region_held(session, task, sys.modules[__name__])
+            else:
+                release_held_restore(session, task, sys.modules[__name__])
         except DeepAuditQueuePaused:
             # The API transaction already made this task PAUSED. Roll back the
             # worker's stale object/session state instead of retrying it.

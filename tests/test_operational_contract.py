@@ -39,6 +39,19 @@ from app import real_worker
 from app import transfer_execution
 
 
+def _align_test_source(source):
+    """Give an operational fixture a real matching regional profile."""
+    from app.main import AwsConnectionRegion
+    connection = AwsConnection(label=f'connection-{source.name}', secret_ocid=f'secret-{source.name}',
+        aws_account_id='123456789012', default_region='', control_bucket='')
+    profile = AwsConnectionRegion(aws_connection=connection, aws_region=source.aws_region,
+        control_bucket='control-bucket', active=True, s3_addressing_style='auto')
+    source.aws_connection, source.aws_connection_region = connection, profile
+    source.aws_bucket_region = source.aws_region
+    from app.main import freeze_source_endpoint_configuration
+    freeze_source_endpoint_configuration(source, connection)
+
+
 def test_object_model_contains_durable_multipart_checkpoint_fields():
     columns = ObjectRecord.__table__.columns
     assert {"multipart_upload_id", "multipart_part_size", "multipart_parts_json", "multipart_updated_at"} <= set(columns.keys())
@@ -301,6 +314,7 @@ def test_failed_import_wave_validates_alone_until_explicit_pipeline_release():
     with sessionmaker(bind=engine)() as session:
         source = Source(name="isolated-import", s3_bucket="source", aws_region="us-east-1",
                         destination_bucket="destination")
+        _align_test_source(source)
         settings = RuntimeSettings(id=1, dynamic_restore_max_slots=2)
         session.add_all([source, settings]); session.flush()
         run = DynamicPipelineRun(source_id=source.id, planner_version=IMPORT_PIPELINE_PLANNER_VERSION,
@@ -429,8 +443,14 @@ def test_import_pipeline_rejects_missing_items_without_csv_and_exclusion_consent
     Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine)
     with Session() as session:
+        connection = AwsConnection(label='strict-import-connection', secret_ocid='strict-secret',
+            aws_account_id='123456789012', default_region='', control_bucket='')
+        profile = main.AwsConnectionRegion(aws_connection=connection, aws_region='us-east-1',
+            control_bucket='strict-control', active=True, s3_addressing_style='auto')
         source = Source(name="strict-import", s3_bucket="strict-bucket", aws_region="us-east-1",
+                        aws_bucket_region='us-east-1', aws_connection=connection, aws_connection_region=profile,
                         destination_bucket="destination")
+        main.freeze_source_endpoint_configuration(source, connection)
         session.add(source); session.flush()
         discovered = ObjectRecord(source_id=source.id, object_key="present", size_bytes=1,
                                   state=ObjectState.DISCOVERED)
@@ -793,7 +813,9 @@ def test_source_model_has_a_durable_discovery_page_checkpoint():
 
 
 def test_real_source_freezes_generic_private_endpoint_profile_before_execution():
+    import app.main as module
     connection = AwsConnection(
+        id=1,
         label="private-endpoints", secret_ocid="ocid1.vaultsecret.oc1..local", aws_account_id="123456789012",
         default_region="us-east-1", control_bucket="control",
         sts_endpoint_url="https://sts.us-east-1.separado.internal",
@@ -801,18 +823,23 @@ def test_real_source_freezes_generic_private_endpoint_profile_before_execution()
         s3control_endpoint_url="https://control.vpce-separado-local.s3.us-east-1.separado.internal",
         s3_addressing_style="virtual", tls_ca_bundle_path="/etc/separado-local-ca/separado-local.crt",
     )
-    source = Source(name="frozen-endpoint", s3_bucket="source", aws_region="us-east-1", destination_bucket="destination")
+    profile = module.AwsConnectionRegion(id=1, aws_connection_id=1, aws_region='us-east-1', active=True,
+        control_bucket='control', **connection_endpoint_configuration(connection))
+    source = Source(name="frozen-endpoint", s3_bucket="source", aws_region="us-east-1",
+        aws_bucket_region='us-east-1', aws_connection_id=1, destination_bucket="destination")
     source.aws_connection = connection
+    source.aws_connection_region = profile
     freeze_source_endpoint_configuration(source, connection)
     frozen = source.aws_endpoint_snapshot_json
     connection.s3_endpoint_url = "https://changed.example.invalid"
     assert "changed.example.invalid" not in frozen
     assert connection_endpoint_configuration(connection)["s3_endpoint_url"] == "https://changed.example.invalid"
     assert '"s3_addressing_style": "virtual"' in frozen
-    import app.main as module
     assert module.source_s3_transfer_endpoint_mode(source) == "PRIVATE"
     source.aws_endpoint_snapshot_json = "{}"
-    connection.s3_endpoint_url = None
+    assert module.source_s3_transfer_endpoint_mode(source) == "UNCONFIGURED"
+    profile.s3_endpoint_url = None
+    freeze_source_endpoint_configuration(source, connection)
     assert module.source_s3_transfer_endpoint_mode(source) == "PUBLIC"
 
 
@@ -827,9 +854,14 @@ def test_source_list_exposes_frozen_s3_transfer_endpoint_mode():
             s3_endpoint_url="https://bucket.vpce-example.s3.us-east-1.vpce.amazonaws.com",
         )
         source = Source(name="private-transfer-source", s3_bucket="source", aws_region="us-east-1",
-                        destination_bucket="destination", aws_connection=connection)
-        freeze_source_endpoint_configuration(source, connection)
+                        aws_bucket_region='us-east-1', destination_bucket="destination", aws_connection=connection)
+        import app.main as module
+        source.aws_connection_region = module.AwsConnectionRegion(aws_connection=connection,
+            aws_region='us-east-1', control_bucket='control', active=True,
+            **connection_endpoint_configuration(connection))
         session.add(source)
+        session.flush()
+        freeze_source_endpoint_configuration(source, connection)
         session.commit()
         assert list_sources(session=session)[0]["s3_transfer_endpoint_mode"] == "PRIVATE"
 
@@ -4045,11 +4077,13 @@ def test_restore_polling_uses_the_same_control_prefix_as_submission_and_labels_r
     assert "Raijin polling/report processing failed after AWS accepted" in worker
 
 
-def test_source_creation_and_update_require_the_connection_region():
+def test_source_region_is_discovered_and_cannot_be_manually_changed():
     source = Path("app/main.py").read_text(encoding="utf-8")
-    assert source.count("Source AWS region is defined by the selected AWS connection") == 2
-    assert source.count("payload.aws_region != region.aws_region") == 2
-    assert source.count("aws_connection_region_id") >= 3
+    creation = source[source.index('def create_source('):source.index('def update_source(')]
+    update = source[source.index('def update_source('):source.index('@app.post("/api/sources/{source_id}/aws-precheck")')]
+    assert 'detect_bucket_aws_region(connection, payload.s3_bucket, bootstrap)' in creation
+    assert 'source_data["aws_region"] = bucket_region or' in creation
+    assert 'a região da source é descoberta' in update.lower()
 
 
 def test_prometheus_contract_contains_safe_operational_metrics(monkeypatch):
@@ -4218,6 +4252,59 @@ def test_permission_report_warns_when_local_source_scope_changes_after_validatio
         assert "scope_changed_since_validation" not in historic
 
 
+def test_permission_report_invalidated_when_aws_connection_is_archived():
+    import app.main as main
+
+    engine = create_engine('sqlite+pysqlite:///:memory:')
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        project = MigrationProject(name='archived-connection-scope')
+        source = Source(name='archived-connection-source', s3_bucket='initial-bucket',
+                        aws_region='us-east-1', destination_bucket='oci-bucket',
+                        migration_project=project)
+        _align_test_source(source)
+        session.add(source)
+        session.flush()
+        fingerprint = main.project_aws_permission_scope_fingerprint(session, project)
+        report = {'project_id': project.id, 'ready': True, 'connections': [], 'sources': [],
+                  'scope_fingerprint': fingerprint, 'counts': {'PASSED': 1}}
+        main.persist_project_aws_permission_report(session, report)
+        session.commit()
+        assert main.get_migration_project_aws_permissions_report(project.id, session)['ready'] is True
+        source.aws_connection.archived_at = main.utcnow()
+        session.commit()
+        changed = main.get_migration_project_aws_permissions_report(project.id, session)
+        assert changed['scope_changed_since_validation'] is True
+        assert changed['ready'] is False
+        assert changed['counts']['PASSED'] == 1
+
+
+@pytest.mark.parametrize('field', ['active', 'control_bucket', 's3_endpoint_url', 'aws_bucket_region'])
+def test_permission_scope_fingerprint_tracks_regional_route_changes(field):
+    import app.main as main
+
+    engine = create_engine('sqlite+pysqlite:///:memory:')
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as session:
+        project = MigrationProject(name=f'regional-scope-{field}')
+        source = Source(name=f'regional-source-{field}', s3_bucket='initial-bucket',
+                        aws_region='us-east-1', destination_bucket='oci-bucket',
+                        migration_project=project)
+        _align_test_source(source)
+        session.add(source)
+        session.commit()
+        before = main.project_aws_permission_scope_fingerprint(session, project)
+        if field == 'aws_bucket_region':
+            source.aws_bucket_region = 'sa-east-1'
+        else:
+            setattr(source.aws_connection_region, field, {
+                'active': False, 'control_bucket': 'new-control-bucket',
+                's3_endpoint_url': 'https://s3.example.invalid',
+            }[field])
+        session.commit()
+        assert main.project_aws_permission_scope_fingerprint(session, project) != before
+
+
 def test_batch_certification_summary_exposes_selected_object_and_latest_attempt():
     import app.main as main
 
@@ -4280,7 +4367,9 @@ def test_permission_report_refreshes_live_batch_wave_details_on_read():
                                  size_bytes=32, storage_class="GLACIER"))
         main.persist_project_aws_permission_report(session, {
             "project_id": project.id, "connections": [{"connection_id": connection.id,
-                                                         "connection_label": connection.label, "checks": []}],
+                                                         "connection_label": connection.label,
+                                                         "source_ids": [source.id], "checks": []}],
+            "scope_fingerprint": main.project_aws_permission_scope_fingerprint(session, project),
             "sources": [], "counts": {"PASSED": 0, "FAILED": 0},
         })
         session.commit()
@@ -4551,6 +4640,7 @@ def test_dynamic_pipeline_wave_size_limit_is_previewed_and_persisted():
     with sessionmaker(bind=engine)() as session:
         source = Source(name="size-capped", s3_bucket="size-capped", aws_region="us-east-1",
                         destination_bucket="destination")
+        _align_test_source(source)
         session.add_all([source, RuntimeSettings(id=1)])
         session.flush()
         session.add_all(ObjectRecord(source_id=source.id, object_key=f"key-{index}",
@@ -4581,6 +4671,7 @@ def test_dynamic_pipeline_can_materialize_one_wave_per_transaction():
     with sessionmaker(bind=engine)() as session:
         source = Source(name="chunked-pipeline", s3_bucket="chunked-pipeline",
                         aws_region="us-east-1", destination_bucket="destination")
+        _align_test_source(source)
         settings = RuntimeSettings(id=1)
         session.add_all([source, settings])
         session.flush()
@@ -4922,6 +5013,7 @@ def test_dynamic_planner_uses_scalar_boundaries_and_assigns_every_object_once():
             destination_bucket="destination",
             status="DISCOVERED",
         )
+        _align_test_source(source)
         session.add(source)
         session.flush()
         session.add_all([
@@ -6207,6 +6299,7 @@ def test_selective_reapproval_preserves_completed_objects_and_multipart_checkpoi
     with Session() as session:
         source = Source(name="selective-reapproval", s3_bucket="source", aws_region="us-east-1",
                         destination_bucket="destination")
+        _align_test_source(source)
         settings = RuntimeSettings(id=1, max_throughput_mbps=1100,
                                    dynamic_restore_max_slots=2)
         session.add_all([source, settings]); session.flush()
@@ -7609,6 +7702,19 @@ def test_operational_queue_keeps_wave_status_without_scanning_objects():
                    if "from transfer_queue_items" in statement)
 
 
+def _align_test_lane_sources(session, *sources):
+    import app.main as main
+    for index, source in enumerate(sources):
+        connection = main.AwsConnection(label=f'lane-account-{index}', secret_ocid=f'lane-secret-{index}',
+            aws_account_id='123456789012', default_region='', control_bucket='')
+        profile = main.AwsConnectionRegion(aws_connection=connection, aws_region=source.aws_region,
+            control_bucket='control', active=True, s3_addressing_style='auto')
+        source.aws_connection, source.aws_connection_region = connection, profile
+        source.aws_bucket_region = source.aws_region
+        main.freeze_source_endpoint_configuration(source, connection)
+        session.add(source)
+
+
 def test_global_lane_selection_uses_one_priority_order_and_persists_evidence():
     import app.main as main
 
@@ -7623,6 +7729,7 @@ def test_global_lane_selection_uses_one_priority_order_and_persists_evidence():
         high_source = Source(name="source-lane-high", s3_bucket="high", aws_region="us-east-1",
                              destination_bucket="destination", migration_project=project,
                              destination_prefix="lane/high")
+        _align_test_lane_sources(session, low_source, high_source)
         session.add_all([project, low_source, high_source]); session.flush()
         low_wave = Wave(source_id=low_source.id, name="wave-low", max_bytes=1,
                         restore_days=1, restore_tier="BULK", status="RESTORED")
@@ -7658,6 +7765,8 @@ def test_raiju_claims_only_the_global_lane_winner_across_sources():
     with Session() as session:
         first = Source(name="source-global-first", s3_bucket="first", aws_region="us-east-1", destination_bucket="destination")
         urgent = Source(name="source-global-urgent", s3_bucket="urgent", aws_region="us-east-1", destination_bucket="destination")
+        _align_test_source(first)
+        _align_test_source(urgent)
         session.add_all([first, urgent]); session.flush()
         first_wave = Wave(source_id=first.id, name="first-wave", max_bytes=1, restore_days=1, restore_tier="BULK", status="RESTORED")
         urgent_wave = Wave(source_id=urgent.id, name="urgent-wave", max_bytes=1, restore_days=1, restore_tier="BULK", status="RESTORED")
@@ -7909,6 +8018,7 @@ def test_global_lane_uses_durable_project_fairness_only_after_priority_and_expir
         waiting = Source(name="source-espera", s3_bucket="waiting", aws_region="us-west-2",
                          destination_bucket="destination", migration_project=waiting_project,
                          destination_prefix="fair/waiting")
+        _align_test_lane_sources(session, recent, waiting)
         session.add_all([recent_project, waiting_project, recent, waiting]); session.flush()
         session.add(main.ProjectSchedulerState(project_id=recent_project.id, selection_count=4,
                                                last_selected_at=now))
@@ -7948,6 +8058,7 @@ def test_global_lane_considers_each_equal_weight_source_before_fair_tie_break():
         waiting = Source(name="source-waiting", s3_bucket="waiting", aws_region="us-east-1",
                          destination_bucket="destination", migration_project=project,
                          destination_prefix="weighted/waiting")
+        _align_test_lane_sources(session, recently_selected, waiting)
         session.add_all([project, recently_selected, waiting]); session.flush()
         recent_wave = Wave(source_id=recently_selected.id, name="recent", max_bytes=1,
                            restore_days=1, restore_tier="BULK", status="RESTORED")

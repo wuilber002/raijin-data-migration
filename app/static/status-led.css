@@ -1,0 +1,6 @@
+.raijin-status-led{display:inline-block;flex:none;width:.75rem;height:.75rem;border:1px solid #8c9baa;border-radius:50%;vertical-align:middle;background:var(--raijin-led-color,transparent)}
+.raijin-status-led[data-state="success"]{background:var(--raijin-led-color,#22c55e)}
+.raijin-status-led[data-state="error"]{background:var(--raijin-led-color,#ef4444)}
+.raijin-status-led[data-state="warning"]{background:var(--raijin-led-color,#fbbf24)}
+.raijin-status-led[data-state="muted"]{background:var(--raijin-led-color,#64748b)}
+.raijin-status-led[data-state="off"]{background:var(--raijin-led-color,#000)}

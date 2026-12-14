@@ -94,6 +94,9 @@ def test_archived_and_frozen_metadata_do_not_fetch_credentials(session, no_cloud
     identity = seed(session, archived=True, retired=retired)
     result = main.get_aws_connection_configuration(identity, session)
     assert result['aws_account_id'] == '123456789012'
+    assert result['archived'] is True
+    assert [(row['aws_region'], row['active']) for row in result['regions']] == [
+        ('sa-east-1', False), ('us-east-1', True)]
     if retired:
         assert result['historical_snapshot'] is True and result['secret_ocid'] is None
         assert result['schema_version'] is None

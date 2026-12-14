@@ -50,6 +50,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from urllib.request import Request, urlopen
 from urllib.parse import quote, unquote, urlparse
 from urllib.error import HTTPError, URLError
+from http.client import HTTPException as HttpProtocolError
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile, Request as FastAPIRequest
 from fastapi.encoders import jsonable_encoder
@@ -353,6 +354,8 @@ from app import executive_exports
 from app import executive_export_policy
 from app import executive_automation_store
 from app import executive_report_store
+from app import aws_region_catalog_store
+from app import aws_region_catalog
 aws_auth_blocker.register_tables(Base.metadata)
 import_discovery.register_tables(Base.metadata)
 discovery_statistics.register_tables(Base.metadata)
@@ -361,6 +364,7 @@ executive_exports.register_tables(Base.metadata)
 executive_export_policy.register_tables(Base.metadata)
 executive_automation_store.register_tables(Base.metadata)
 executive_report_store.register_tables(Base.metadata)
+aws_region_catalog_store.register_tables(Base.metadata)
 from app import restore_submission_state
 restore_submission_state.register_tables(Base.metadata)
 
@@ -701,8 +705,8 @@ class AwsConnection(Base):
 class AwsConnectionRegion(Base):
     """One operational AWS profile per connection and AWS region.
 
-    This is deliberately additive.  It holds no credentials and is seeded
-    from each legacy connection before any worker starts consuming it.
+    This holds no credentials. Profiles are configured explicitly; legacy
+    connections are not silently converted into operational source routes.
     """
     __tablename__ = "aws_connection_regions"
     __table_args__ = (UniqueConstraint("aws_connection_id", "aws_region", name="uq_aws_connection_region"),)
@@ -2103,7 +2107,9 @@ class SourceCreate(BaseModel):
     # needed for one source scope.
     s3_prefix: str = ""
     s3_prefixes: list[str] = Field(default_factory=list, max_length=1000)
-    aws_region: str
+    # On creation this is discovered from S3, never selected as a default.
+    # The legacy request field remains accepted but is not authoritative.
+    aws_region: str | None = None
     aws_connection_id: int | None = None
     aws_connection_region_id: int | None = Field(default=None, gt=0)
     destination_bucket: str
@@ -2122,7 +2128,8 @@ class SourceCreate(BaseModel):
 
 
 class SourceUpdate(SourceCreate):
-    pass
+    # Clients need not submit this read-only AWS observation on edits.
+    aws_region: str | None = None
 
 
 class MigrationProjectCreate(BaseModel):
@@ -2212,11 +2219,13 @@ class AwsConnectionRolesUpdate(BaseModel):
 class AwsConnectionRegionCreate(BaseModel):
     aws_region: str = Field(min_length=3, max_length=64)
     control_bucket: str = Field(min_length=3, max_length=255)
+    access_mode: str = Field(pattern=r'^(PUBLIC|PRIVATE)$')
     sts_endpoint_url: str | None = Field(default=None, max_length=2048)
     s3_endpoint_url: str | None = Field(default=None, max_length=2048)
     s3control_endpoint_url: str | None = Field(default=None, max_length=2048)
     s3_addressing_style: str = Field(default="auto", pattern="^(auto|virtual|path)$")
     tls_ca_bundle_path: str | None = Field(default=None, max_length=2048)
+    active: bool = True
 
 
 class AwsConnectionRegionUpdate(AwsConnectionRegionCreate):
@@ -3175,35 +3184,9 @@ def create_schema() -> None:
         }.items():
             if column not in existing_connection_columns:
                 connection.execute(text(f"ALTER TABLE aws_connections ADD COLUMN {column} {sql_type}"))
-        # Seed the new regional profiles from the configuration that has
-        # already been used in production.  The worker does not consume these
-        # rows until phase 2, so this is an additive, reversible migration.
-        connection.execute(text("""
-            INSERT INTO aws_connection_regions
-                (aws_connection_id, aws_region, control_bucket, sts_endpoint_url,
-                 s3_endpoint_url, s3control_endpoint_url, s3_addressing_style,
-                 tls_ca_bundle_path, active, created_at, updated_at)
-            SELECT id, default_region, control_bucket, sts_endpoint_url,
-                   s3_endpoint_url, s3control_endpoint_url, s3_addressing_style,
-                   tls_ca_bundle_path, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
-            FROM aws_connections
-            WHERE default_region <> ''
-              AND NOT EXISTS (
-                  SELECT 1 FROM aws_connection_regions region
-                  WHERE region.aws_connection_id = aws_connections.id
-                    AND region.aws_region = aws_connections.default_region
-              )
-        """))
-        connection.execute(text("""
-            UPDATE sources
-            SET aws_connection_region_id = (
-                SELECT region.id FROM aws_connection_regions region
-                WHERE region.aws_connection_id = sources.aws_connection_id
-                  AND region.aws_region = sources.aws_region
-            )
-            WHERE aws_connection_region_id IS NULL
-              AND aws_connection_id IS NOT NULL
-        """))
+        # Regional profiles and source associations must never be inferred
+        # here from a legacy default. Existing records need explicit evidence
+        # and a controlled repair; startup leaves them untouched.
         for column, sql_type in {
             "restore_horizon_waves": "INTEGER NOT NULL DEFAULT 2",
             "selection_prefix": "VARCHAR(1024) NOT NULL DEFAULT ''",
@@ -4112,6 +4095,13 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
     source_ids = source_ids - aws_auth_blocker.blocked_source_ids(session)
     if not source_ids:
         return None
+    # Filter the candidate sources once, rather than repeating the regional
+    # join for every restored/ordinary probe of every source. This selector is
+    # advisory; claim and per-object dispatch retain their independent gates.
+    source_ids = set(session.scalars(select(Source.id).where(
+        Source.id.in_(source_ids), source_region_aligned_condition())))
+    if not source_ids:
+        return None
     reference = now or utcnow()
     # Retrieve the leading eligible item for *each* source. A former global
     # ``LIMIT 8`` could contain eight rows from one busy source, so sources
@@ -4189,6 +4179,11 @@ def select_global_transfer_lane_candidate(session: Session, source_ids: set[int]
                 -int(item.priority_score or 0),
                 last_project, last_source, dispatched, available, item.id)
     selected = min(candidates, key=candidate_order)
+    # A profile can change while candidates are inspected. Do not persist a
+    # stale decision; the next scheduling turn will choose again.
+    if session.scalar(select(Source.id).where(
+            Source.id == selected.source_id, source_region_aligned_condition())) is None:
+        return None
     if not record_decision:
         return selected
     source = session.get(Source, selected.source_id)
@@ -4479,6 +4474,35 @@ def aws_permission_check(permission: str, resource: str, capability: str, probe)
                 "evidence": aws_permission_error_evidence(error, permission=permission, resource=resource), "validated_at": validated_at}
 
 
+def aws_bucket_region_check(s3, bucket: str, expected_region: str | None, capability: str) -> dict:
+    """A successful location request is not evidence of regional alignment."""
+    permission, resource = 's3:GetBucketLocation', f'arn:aws:s3:::{bucket}'
+    validated_at = utcnow()
+    try:
+        response = s3.get_bucket_location(Bucket=bucket)
+        if not isinstance(response, dict) or 'LocationConstraint' not in response:
+            raise ValueError('AWS não informou a região do bucket')
+        value = response['LocationConstraint']
+        actual = 'us-east-1' if value is None or value == '' else 'eu-west-1' if value == 'EU' else value
+        if not isinstance(actual, str) or not aws_region_catalog.REGION_CODE.fullmatch(actual):
+            raise ValueError('AWS informou uma região inválida')
+        if not expected_region:
+            status, message = 'UNKNOWN', 'Região esperada não está comprovada na source.'
+        elif actual != expected_region:
+            status, message = 'FAILED', 'Região do bucket diverge do perfil regional.'
+        else:
+            status, message = 'PASSED', 'Região do bucket corresponde ao perfil regional.'
+        return {'capability': capability, 'permission': permission, 'resource': resource,
+                'method': 'DIRECT_SAFE_PROBE', 'status': status,
+                'evidence': {'message': message, 'expected_region': expected_region, 'bucket_region': actual},
+                'validated_at': validated_at}
+    except Exception as error:
+        return {'capability': capability, 'permission': permission, 'resource': resource,
+                'method': 'DIRECT_SAFE_PROBE', 'status': 'FAILED',
+                'evidence': aws_permission_error_evidence(error, permission=permission, resource=resource),
+                'validated_at': validated_at}
+
+
 def permission_restore_candidate(session: Session, source: Source) -> ObjectRecord | None:
     """Return the smallest unassigned discovered object known to need restore."""
     return session.scalar(select(ObjectRecord).where(
@@ -4535,7 +4559,7 @@ def intelligent_tiering_probe_request_cost(session: Session, scope: list, connec
 
 
 def intelligent_tiering_archive_probe_summary(session: Session, project: MigrationProject,
-                                              connection_id: int | None) -> dict:
+                                              connection_id: int | None, *, eligible_only: bool = False) -> dict:
     """Describe the targeted HeadObject discovery enrichment for one connection.
 
     ``ListObjectsV2`` intentionally omits the current Intelligent-Tiering
@@ -4554,6 +4578,8 @@ def intelligent_tiering_archive_probe_summary(session: Session, project: Migrati
         ObjectRecord.storage_class == "INTELLIGENT_TIERING",
         ObjectRecord.archive_status.is_(None),
     ]
+    if eligible_only:
+        scope.append(source_region_aligned_condition())
     request_cost = intelligent_tiering_probe_request_cost(session, scope, connection_id)
     count = request_cost["requests_remaining"]
     candidate = session.execute(
@@ -4613,6 +4639,13 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
                                  "resource": "—", "method": "CONFIGURATION", "status": "FAILED",
                                  "evidence": {"message": "A source não possui conexão AWS."}})
         return report
+    try:
+        require_source_region_alignment(source)
+    except HTTPException:
+        report['checks'].append({'capability': 'Configuração regional AWS', 'permission': '—',
+            'resource': '—', 'method': 'CONFIGURATION', 'status': 'UNKNOWN',
+            'evidence': {'message': 'Região da source e perfil regional ativo não estão alinhados.'}})
+        return report
     if connection_preflight_failed:
         report["checks"].append({"capability": "Testes do bucket da source", "permission": "—",
                                  "resource": f"arn:aws:s3:::{source.s3_bucket}", "method": "DEPENDENCY",
@@ -4624,12 +4657,13 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
             payload = aws_secret_payload(connection.secret_ocid)
             from botocore.config import Config
             config = Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 2, "mode": "standard"})
+            endpoints = source_endpoint_configuration(source)
             bootstrap = audited_session(
                 region_name=source.aws_region,
                 aws_access_key_id=payload["access_key_id"],
                 aws_secret_access_key=payload["secret_access_key"],
                 audit_context={"source_id": source.id, "connection_id": connection.id},
-            ).client("sts", **aws_client_options(connection, "sts", config))
+            ).client("sts", **aws_client_options_from_endpoint_configuration(endpoints, "sts", config))
             assumed = bootstrap.assume_role(
                 RoleArn=connection_role_arn(connection, payload, "MIGRATION"), RoleSessionName="raijin-project-permission-preflight",
                 DurationSeconds=900,
@@ -4639,7 +4673,9 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
                 aws_session_token=assumed["SessionToken"], region_name=source.aws_region,
                 audit_context={"source_id": source.id, "connection_id": connection.id},
             )
-            endpoints = source_endpoint_configuration(source)
+            identity = role_session.client("sts", **aws_client_options_from_endpoint_configuration(endpoints, "sts", config)).get_caller_identity()
+            if identity.get('Account') != connection.aws_account_id or payload.get('aws_account_id') != connection.aws_account_id:
+                raise RuntimeError('Conta AWS assumida não corresponde à conexão configurada')
             s3 = role_session.client("s3", **aws_client_options_from_endpoint_configuration(endpoints, "s3", config))
         except Exception as error:
             report["checks"].append({"capability": "Sessão da conexão AWS", "permission": "sts:AssumeRole",
@@ -4649,8 +4685,8 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
 
     bucket_arn = f"arn:aws:s3:::{source.s3_bucket}"
     prefixes = source_prefix_values(source) or [""]
-    report["checks"].append(aws_permission_check("s3:GetBucketLocation", bucket_arn,
-        "Região e topologia do bucket", lambda: s3.get_bucket_location(Bucket=source.s3_bucket)))
+    report["checks"].append(aws_bucket_region_check(s3, source.s3_bucket, source.aws_region,
+        "Região e topologia do bucket"))
     for prefix in prefixes:
         scope = prefix or "/"
         report["checks"].append(aws_permission_check("s3:ListBucket", bucket_arn,
@@ -4745,6 +4781,8 @@ def project_connection_aws_permission_report(connection: AwsConnection, sources:
         s3 = role_session.client("s3", **aws_client_options_from_endpoint_configuration(endpoints, "s3", config))
         sts = role_session.client("sts", **aws_client_options_from_endpoint_configuration(endpoints, "sts", config))
         identity = sts.get_caller_identity()
+        if identity.get('Account') != connection.aws_account_id or payload.get('aws_account_id') != connection.aws_account_id:
+            raise RuntimeError('Conta AWS assumida não corresponde à conexão configurada')
         report["assumed_role_arn"] = identity.get("Arn")
         report["checks"].append({"capability": "Assumir role de migração", "permission": "sts:AssumeRole",
                                  "resource": connection_role_arn(connection, payload, "MIGRATION"), "method": "DIRECT_SAFE_PROBE",
@@ -4757,8 +4795,8 @@ def project_connection_aws_permission_report(connection: AwsConnection, sources:
         return report, None, None, None
     control_bucket = source_control_bucket(reference_source, payload)
     control_arn = f"arn:aws:s3:::{control_bucket}"
-    report["checks"].append(aws_permission_check("s3:GetBucketLocation", control_arn,
-        "Região do bucket de controle", lambda: s3.get_bucket_location(Bucket=control_bucket)))
+    report["checks"].append(aws_bucket_region_check(s3, control_bucket, reference_source.aws_region,
+        "Região do bucket de controle"))
     report["checks"].append(aws_permission_check("s3:ListBucket", control_arn,
         "Listar manifestos e relatórios do Batch", lambda: s3.list_objects_v2(Bucket=control_bucket, Prefix="raijin/", MaxKeys=1)))
     return report, s3, None, payload
@@ -5012,8 +5050,11 @@ def connection_role_arn(connection: AwsConnection, secret: dict, role: str) -> s
 
 def source_control_bucket(source: Source, secret: dict | None = None) -> str:
     """Return the regional control bucket configured on the connection."""
-    value = ((source.aws_connection_region.control_bucket if source.aws_connection_region else "") or
-             (source.aws_connection.control_bucket if source.aws_connection else ""))
+    profile, connection = source.aws_connection_region, source.aws_connection
+    if (not profile or not connection or profile.aws_connection_id != connection.id
+            or profile.aws_region != source.aws_region):
+        raise RuntimeError("AWS source has no matching regional profile")
+    value = profile.control_bucket
     if not value:
         raise RuntimeError("AWS source has no configured regional control bucket")
     return value
@@ -5028,13 +5069,25 @@ def regional_endpoint_configuration(region: AwsConnectionRegion) -> dict:
 
 def freeze_source_endpoint_configuration(source: Source, connection: AwsConnection) -> None:
     """Persist the non-secret SDK endpoint profile selected for a source."""
-    profile = (regional_endpoint_configuration(source.aws_connection_region)
-               if source.aws_connection_region else connection_endpoint_configuration(connection))
+    if not source.aws_connection_region:
+        raise RuntimeError('Source has no regional profile; legacy connection endpoints cannot be frozen')
+    regional = source.aws_connection_region
+    regional_connection_id = getattr(regional, 'aws_connection_id', None)
+    regional_connection = getattr(regional, 'aws_connection', None)
+    if ((regional_connection_id is not None and regional_connection_id != connection.id)
+            or (regional_connection_id is None and regional_connection is not connection)):
+        raise RuntimeError('Regional profile does not belong to the source AWS connection')
+    if not source.aws_region or source.aws_region != regional.aws_region:
+        raise RuntimeError('Regional profile does not match the source AWS region')
+    profile = regional_endpoint_configuration(regional)
     source.aws_endpoint_snapshot_json = json.dumps(profile, sort_keys=True)
 
 
 AWS_S3_ENDPOINT_REGION = re.compile(
-    r"(?:^|\.)s3(?:-fips)?\.(?P<region>[a-z]{2}(?:-gov)?-[a-z0-9-]+-\d)\.(?:vpce\.)?amazonaws\.com(?:\.cn)?$"
+    r"(?:^|\.)s3(?:-fips)?\.(?P<region>[a-z]{2,8}(?:-[a-z0-9]+)+-[0-9]+)\.(?:vpce\.)?amazonaws\.com(?:\.cn)?$"
+)
+AWS_REGIONAL_ENDPOINT = re.compile(
+    r"(?:^|\.)(?:s3-control|sts)(?:-fips)?\.(?P<region>[a-z]{2,8}(?:-[a-z0-9]+)+-[0-9]+)\.(?:vpce\.)?amazonaws\.com(?:\.cn)?$"
 )
 
 
@@ -5073,12 +5126,25 @@ def aws_s3_endpoint_region(endpoint_url: str | None) -> str | None:
     return match.group("region") if match else None
 
 
+def aws_regional_service_endpoint_region(endpoint_url: str | None) -> str | None:
+    """Recognize standard AWS regional S3 Control and STS hostnames only."""
+    if not endpoint_url:
+        return None
+    try:
+        hostname = urlparse(endpoint_url).hostname
+    except ValueError:
+        return None
+    match = AWS_REGIONAL_ENDPOINT.search((hostname or '').lower())
+    return match.group('region') if match else None
+
+
 def source_s3_transfer_endpoint_mode(source: Source) -> str:
     """Classify the S3 data-plane route effective for one source.
 
-    The snapshot is authoritative whenever it includes the field. Older
-    sources without a snapshot retain the connection value used by the worker.
+    A source without a matching, validated profile has no usable route.
     """
+    if not source_region_alignment(source)['ready']:
+        return 'UNCONFIGURED'
     endpoint = source_endpoint_configuration(source)["s3_endpoint_url"]
     return "PRIVATE" if isinstance(endpoint, str) and endpoint.strip() else "PUBLIC"
 
@@ -5102,23 +5168,25 @@ def aws_client_options(connection: AwsConnection | AwsConnectionRegion, service:
     )
 
 
-def reported_s3_bucket_region(client, bucket: str) -> str:
-    """Read HeadBucket's region header, including a wrong-endpoint redirect."""
+def reported_s3_bucket_observation(client, bucket: str) -> tuple[str, bool]:
+    """A region header on an error identifies location, not access permission."""
+    authorized = True
     try:
         response = client.head_bucket(Bucket=bucket)
         headers = response.get("ResponseMetadata", {}).get("HTTPHeaders", {})
     except Exception as error:
+        authorized = False
         headers = (getattr(error, "response", {}) or {}).get("ResponseMetadata", {}).get("HTTPHeaders", {})
         if not headers.get("x-amz-bucket-region"):
             raise
     region = headers.get("x-amz-bucket-region")
     if not region:
         raise RuntimeError(f"AWS did not return a region for bucket '{bucket}'")
-    return "eu-west-1" if region == "EU" else region
+    return ("eu-west-1" if region == "EU" else region), authorized
 
 
-def precheck_source_aws_topology(source: Source) -> dict:
-    """Validate one source against its role and frozen S3 endpoint profile.
+def inspect_source_aws_topology(source: Source) -> dict:
+    """Read the AWS bucket region using the supplied probe configuration.
 
     ``HeadBucket`` is deliberately used instead of listing data.  It obtains
     the authoritative bucket region and exposes a wrong regional endpoint via
@@ -5154,7 +5222,7 @@ def precheck_source_aws_topology(source: Source) -> dict:
         ).get_caller_identity()["Account"]
         if account_id != connection.aws_account_id or account_id != payload["aws_account_id"]:
             raise RuntimeError("Assumed account does not match the registered AWS connection")
-        bucket_region = reported_s3_bucket_region(role.client(
+        bucket_region, bucket_access = reported_s3_bucket_observation(role.client(
             "s3", **aws_client_options_from_endpoint_configuration(endpoints, "s3", config)
         ), source.s3_bucket)
     except RuntimeError:
@@ -5162,26 +5230,109 @@ def precheck_source_aws_topology(source: Source) -> dict:
     except Exception as error:
         raise RuntimeError(f"AWS source pre-check failed: {safe_aws_error_summary(error)}") from error
 
-    # Keep the observed AWS fact even when a following topology comparison
-    # fails.  The explicit source pre-check then leaves the operator the real
-    # bucket region needed to select the correct connection.
-    source.aws_bucket_region = bucket_region
     endpoint_region = aws_s3_endpoint_region(endpoints["s3_endpoint_url"])
-    if bucket_region != source.aws_region:
-        raise RuntimeError(
-            f"Source AWS region mismatch: connection is {source.aws_region}, bucket '{source.s3_bucket}' is {bucket_region}"
-        )
-    if endpoints["s3_endpoint_url"] and endpoint_region and endpoint_region != bucket_region:
-        raise RuntimeError(
-            f"S3 private endpoint region mismatch: endpoint is {endpoint_region}, bucket '{source.s3_bucket}' is {bucket_region}"
-        )
     return {
         "bucket_region": bucket_region,
+        "bucket_access_confirmed": bucket_access,
         "connection_region": source.aws_region,
         "s3_endpoint_url": endpoints["s3_endpoint_url"],
         "s3_endpoint_region": endpoint_region,
         "endpoint_mode": "PRIVATE" if endpoints["s3_endpoint_url"] else "PUBLIC",
     }
+
+
+def precheck_source_aws_topology(source: Source) -> dict:
+    """Validate the observed region against the source and its endpoint."""
+    topology = inspect_source_aws_topology(source)
+    bucket_region = topology["bucket_region"]
+    endpoint_region = topology["s3_endpoint_region"]
+    # Preserve the authoritative observation even on a topology mismatch.
+    source.aws_bucket_region = bucket_region
+    if bucket_region != source.aws_region:
+        raise RuntimeError(
+            f"Source AWS region mismatch: connection is {source.aws_region}, bucket '{source.s3_bucket}' is {bucket_region}"
+        )
+    if topology["s3_endpoint_url"] and endpoint_region and endpoint_region != bucket_region:
+        raise RuntimeError(
+            f"S3 private endpoint region mismatch: endpoint is {endpoint_region}, bucket '{source.s3_bucket}' is {bucket_region}"
+        )
+    if not topology.get('bucket_access_confirmed', False):
+        raise RuntimeError('A região do bucket foi identificada, mas o acesso AWS ao bucket não foi confirmado.')
+    return topology
+
+
+def detect_bucket_aws_region(connection: AwsConnection, bucket: str, bootstrap_profile: AwsConnectionRegion) -> str:
+    """Use an explicitly configured regional route to discover, never as a source default."""
+    from types import SimpleNamespace
+    if not bootstrap_profile or not bootstrap_profile.active or bootstrap_profile.aws_connection_id != connection.id:
+        raise RuntimeError('Nenhum perfil regional ativo está disponível para consultar a região do bucket')
+    probe = SimpleNamespace(id=None, s3_bucket=bucket, aws_region=bootstrap_profile.aws_region,
+        aws_connection=connection, aws_connection_region=bootstrap_profile, aws_endpoint_snapshot_json='{}')
+    region = inspect_source_aws_topology(probe)['bucket_region']
+    if not isinstance(region, str) or not aws_region_catalog.REGION_CODE.fullmatch(region.strip()):
+        raise RuntimeError('AWS did not provide the bucket region')
+    return region.strip()
+
+
+def source_region_alignment(source: Source) -> dict:
+    """Describe observed bucket/profile alignment without inferring missing facts."""
+    from app.region_route_guard import snapshot_matches_profile
+    bucket_region = source.aws_bucket_region
+    profile = source.aws_connection_region
+    profile_region = profile.aws_region if profile else None
+    connection = source.aws_connection
+    if not connection or connection.archived_at is not None:
+        status = "CONNECTION_UNAVAILABLE"
+    elif not bucket_region:
+        status = "BUCKET_REGION_UNKNOWN"
+    elif not profile:
+        status = "MISSING_REGION_PROFILE"
+    elif profile.aws_connection_id != source.aws_connection_id:
+        status = "PROFILE_CONNECTION_MISMATCH"
+    elif not profile.active:
+        status = "INACTIVE_REGION_PROFILE"
+    elif not re.fullmatch(r'[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]', profile.control_bucket or ''):
+        status = "MISSING_CONTROL_BUCKET"
+    elif profile_region != bucket_region or source.aws_region != bucket_region:
+        status = "REGION_MISMATCH"
+    elif not snapshot_matches_profile(source.aws_endpoint_snapshot_json, profile):
+        status = "ENDPOINT_SNAPSHOT_MISMATCH"
+    else:
+        status = "ALIGNED"
+    return {"bucket_region": bucket_region, "profile_region": profile_region,
+            "status": status, "ready": status == "ALIGNED"}
+
+
+def source_region_aligned_condition():
+    """SQL equivalent for admission queues; unknown is not an AWS fact."""
+    from app.region_bucket_guard import valid_control_bucket
+    from app.region_route_guard import FIELDS, route_matches
+    return and_(
+        select(AwsConnection.id).where(
+            AwsConnection.id == Source.aws_connection_id,
+            AwsConnection.archived_at.is_(None),
+        ).exists(),
+        Source.aws_bucket_region.is_not(None),
+        Source.aws_bucket_region != '',
+        Source.aws_region == Source.aws_bucket_region,
+        select(AwsConnectionRegion.id).where(
+            AwsConnectionRegion.id == Source.aws_connection_region_id,
+            AwsConnectionRegion.aws_connection_id == Source.aws_connection_id,
+            AwsConnectionRegion.aws_region == Source.aws_bucket_region,
+            AwsConnectionRegion.active.is_(True),
+            valid_control_bucket(AwsConnectionRegion.control_bucket),
+            route_matches(Source.aws_endpoint_snapshot_json,
+                          *(getattr(AwsConnectionRegion, field) for field in FIELDS)),
+        ).exists(),
+    )
+
+
+def require_source_region_alignment(source: Source) -> None:
+    if not source_region_alignment(source)["ready"]:
+        raise HTTPException(status_code=409, detail=(
+            "A região descoberta do bucket e um perfil regional ativo da conexão "
+            "devem estar alinhados para usar esta source."
+        ))
 
 
 PRICING_RATE_FIELDS = cost_estimator.RATE_FIELDS
@@ -5375,15 +5526,17 @@ def global_pricing_summary(session: Session, aws_region: str) -> dict:
 
 
 def active_pricing_regions(session: Session) -> list[str]:
-    """Include legacy source regions as well as current connection defaults.
+    """Refresh prices for configured profiles and observed source regions.
 
-    New sources inherit their connection region, but existing migration history
-    can legitimately retain an older source region. Its wave must use the same
-    public price list as the S3 operations it records.
+    Legacy defaults and source regions are retained for historical pricing;
+    none of these values selects an operational route for a source.
     """
     connection_regions = session.scalars(select(AwsConnection.default_region).where(AwsConnection.archived_at.is_(None)))
-    source_regions = session.scalars(select(Source.aws_region).where(Source.archived_at.is_(None)))
-    return sorted({region for region in [*connection_regions, *source_regions] if region})
+    profile_regions = session.scalars(select(AwsConnectionRegion.aws_region).join(AwsConnection).where(
+        AwsConnection.archived_at.is_(None), AwsConnectionRegion.active.is_(True)))
+    source_regions = session.execute(select(Source.aws_region, Source.aws_bucket_region).where(Source.archived_at.is_(None)))
+    return sorted({region for region in [*connection_regions, *profile_regions,
+        *(value for row in source_regions for value in row)] if region})
 
 
 def refresh_due_global_aws_pricing(session: Session) -> None:
@@ -5487,6 +5640,7 @@ def aws_connection_configuration(connection: AwsConnection, *, secret_metadata: 
         "expected_schema_version": AWS_CONNECTION_SCHEMA_VERSION,
         "connection_name": connection.label,
         "aws_account_id": connection.aws_account_id,
+        "archived": connection.archived_at is not None,
         "default_region": connection.default_region,
         "migration_role_arn": connection.migration_role_arn,
         "batch_operations_role_arn": connection.batch_operations_role_arn,
@@ -11128,6 +11282,57 @@ def list_aws_connections(session: Session = Depends(get_session)) -> list[dict]:
     return [connection_summary(session, item) for item in session.scalars(select(AwsConnection).order_by(AwsConnection.id))]
 
 
+@app.get('/api/aws-connections/region-catalog')
+def get_aws_region_catalog(session: Session = Depends(get_session)) -> dict:
+    """Read the last completed global catalog without triggering AWS I/O."""
+    snapshot = aws_region_catalog_store.get(session.connection())
+    return {'regions': snapshot['regions'], 'total': len(snapshot['regions']),
+            'last_success_at': snapshot['last_success_at'], 'last_attempt_at': snapshot['last_attempt_at'],
+            'last_error_code': snapshot['last_error_code'], 'revision': snapshot['revision'],
+            'source': snapshot['source']}
+
+
+@app.post('/api/aws-connections/region-catalog/refresh')
+def refresh_aws_region_catalog(session: Session = Depends(get_session)) -> dict:
+    """Explicit anonymous AWS reference refresh; no DB lock during HTTP."""
+    revision = aws_region_catalog_store.get(session.connection())['revision']
+    session.rollback()
+    try:
+        regions = aws_region_catalog.fetch_public_region_catalog()
+    except (aws_region_catalog.CatalogError, URLError, TimeoutError, OSError, HttpProtocolError) as error:
+        if isinstance(error, aws_region_catalog.CatalogError):
+            code = 'INVALID_RESPONSE'
+        elif isinstance(error, HTTPError):
+            code = 'ACCESS_DENIED' if error.code in (401, 403) else 'UNAVAILABLE'
+        elif isinstance(error, TimeoutError) or isinstance(getattr(error, 'reason', None), TimeoutError):
+            code = 'TIMEOUT'
+        else:
+            code = 'NETWORK'
+        if not aws_region_catalog_store.record_failure(session.connection(), revision=revision, error_code=code):
+            session.rollback()
+            raise HTTPException(status_code=409, detail='O catálogo foi atualizado por outra consulta. Atualize a lista.') from error
+        record_event(session, 'AWS_REGION_CATALOG_REFRESH_FAILED', f'Consulta pública de regiões falhou: {code}.')
+        session.commit()
+        raise HTTPException(status_code=502, detail=f'Não foi possível consultar as regiões AWS ({code}); a última lista válida foi preservada.') from error
+    try:
+        published = aws_region_catalog_store.publish(session.connection(), revision=revision, regions=regions,
+                                                     source='AWS_PUBLIC_REFERENCE')
+    except ValueError as error:
+        session.rollback()
+        if not aws_region_catalog_store.record_failure(session.connection(), revision=revision, error_code='INVALID_RESPONSE'):
+            session.rollback()
+            raise HTTPException(status_code=409, detail='O catálogo foi atualizado por outra consulta. Atualize a lista.') from error
+        record_event(session, 'AWS_REGION_CATALOG_REFRESH_FAILED', 'Consulta pública de regiões retornou dados incompletos.')
+        session.commit()
+        raise HTTPException(status_code=502, detail='A lista recebida está incompleta; a última lista válida foi preservada.') from error
+    if not published:
+        session.rollback()
+        raise HTTPException(status_code=409, detail='O catálogo foi atualizado por outra consulta. Atualize a lista.')
+    record_event(session, 'AWS_REGION_CATALOG_REFRESHED', f'Catálogo público AWS atualizado: {len(regions)} regiões.')
+    session.commit()
+    return get_aws_region_catalog(session)
+
+
 def aws_connection_region_dict(region: AwsConnectionRegion) -> dict:
     return {"id": region.id, "aws_connection_id": region.aws_connection_id,
             "aws_region": region.aws_region, "control_bucket": region.control_bucket,
@@ -11135,6 +11340,8 @@ def aws_connection_region_dict(region: AwsConnectionRegion) -> dict:
             "s3control_endpoint_url": region.s3control_endpoint_url,
             "s3_addressing_style": region.s3_addressing_style,
             "tls_ca_bundle_path": region.tls_ca_bundle_path, "active": region.active,
+            "access_mode": ("PRIVATE" if region.s3_endpoint_url else
+                            "LEGACY_MIXED" if region.sts_endpoint_url or region.s3control_endpoint_url or region.tls_ca_bundle_path else "PUBLIC"),
             "created_at": region.created_at, "updated_at": region.updated_at}
 
 
@@ -11150,6 +11357,25 @@ def apply_aws_connection_region(region: AwsConnectionRegion, payload: AwsConnect
         })
     except ValueError as error:
         raise HTTPException(status_code=422, detail=safe_aws_secret_validation_summary(error)) from error
+    endpoints = [profile[field] for field in ("s3_endpoint_url", "s3control_endpoint_url", "sts_endpoint_url")]
+    if payload.access_mode == 'PUBLIC' and (any(endpoints) or profile['tls_ca_bundle_path']):
+        raise HTTPException(status_code=422, detail='Acesso público não aceita endpoints privados nem CA personalizada.')
+    if payload.access_mode == 'PRIVATE' and not profile['s3_endpoint_url']:
+        raise HTTPException(status_code=422, detail='Informe o endpoint privado S3 para acesso privado.')
+    if payload.access_mode == 'PRIVATE':
+        for field, service in (('s3_endpoint_url', 'S3'), ('s3control_endpoint_url', 'S3 Control'), ('sts_endpoint_url', 'STS')):
+            hostname = (urlparse(profile[field]).hostname or '').lower() if profile[field] else ''
+            if (hostname.endswith('.amazonaws.com') or hostname.endswith('.amazonaws.com.cn')) and '.vpce.' not in hostname:
+                raise HTTPException(status_code=422, detail=f'O endpoint {service} informado é público; informe um endpoint privado.')
+    endpoint_region = aws_s3_endpoint_region(profile['s3_endpoint_url'])
+    if endpoint_region and endpoint_region != payload.aws_region.strip():
+        raise HTTPException(status_code=422, detail='A região do endpoint S3 não corresponde à região cadastrada.')
+    control_region = (aws_regional_service_endpoint_region(profile['s3control_endpoint_url'])
+                      or aws_s3_endpoint_region(profile['s3control_endpoint_url']))
+    sts_region = aws_regional_service_endpoint_region(profile['sts_endpoint_url'])
+    for service, observed in (('S3 Control', control_region), ('STS', sts_region)):
+        if observed and observed != payload.aws_region.strip():
+            raise HTTPException(status_code=422, detail=f'A região do endpoint {service} não corresponde à região cadastrada.')
     region.aws_region, region.control_bucket = payload.aws_region.strip(), payload.control_bucket.strip()
     for field, value in profile.items():
         setattr(region, field, value)
@@ -11174,7 +11400,6 @@ class AwsAuthUnlock(BaseModel):
 def preview_aws_auth_blocks(connection_id: int, session: Session = Depends(get_session)) -> dict:
     connection_or_404(session, connection_id)
     return aws_auth_blocker.preview(session, connection_id)
-
 
 
 @app.post('/api/aws-connections/{connection_id}/test-identity')
@@ -11259,6 +11484,7 @@ def validate_unlock_aws_auth(connection_id: int, context_key: str, payload: AwsA
             or not scope or scope['context_key'] != context_key or source.archived_at is not None
             or source.aws_connection.archived_at is not None):
         raise HTTPException(status_code=409, detail='O incidente/source mudou. Atualize a prévia antes de validar.')
+    require_source_region_alignment(source)
     before = aws_auth_blocker.configuration_fingerprint(source)
     try:
         # Current Vault version, frozen source profile, migration AssumeRole,
@@ -11266,6 +11492,8 @@ def validate_unlock_aws_auth(connection_id: int, context_key: str, payload: AwsA
         real_worker.aws_clients(runtime_settings(session), source.aws_region, source, _auth_probe=True)
     except Exception as error:
         evidence = aws_permission_error_evidence(error)
+        # Authentication probes may echo credentials or object names. Only
+        # structured, bounded codes are suitable for HTTP and audit events.
         reason = evidence['aws_code'] or evidence['exception']
         record_event(session, 'AWS_AUTH_UNLOCK_VALIDATION_FAILED',
             'AWS authentication remains blocked: '+reason, source_id=source.id)
@@ -11283,6 +11511,7 @@ def validate_unlock_aws_auth(connection_id: int, context_key: str, payload: AwsA
     if (not source or source.archived_at is not None or not source.aws_connection or source.aws_connection.archived_at is not None
             or aws_auth_blocker.configuration_fingerprint(source) != before):
         raise HTTPException(status_code=409, detail='A configuração mudou durante a validação. Bloqueio mantido; atualize a prévia.')
+    require_source_region_alignment(source)
     result = session.execute(update(aws_auth_blocker.blocks).where(
         aws_auth_blocker.blocks.c.context_key == context_key,
         aws_auth_blocker.blocks.c.connection_id == connection_id,
@@ -11298,12 +11527,32 @@ def validate_unlock_aws_auth(connection_id: int, context_key: str, payload: AwsA
     return dict(state='CLEARED', validated=True, restore_submitted=False, pauses_preserved=True)
 
 
+def active_connection_for_region_update(session: Session, connection_id: int, *, lock: bool = False) -> AwsConnection:
+    """Archived AWS connections are read-only for regional configuration."""
+    if lock:
+        # NO KEY UPDATE serializes with archival while remaining compatible
+        # with FK KEY SHARE during source creation. No AWS I/O is done here.
+        connection = session.scalar(select(AwsConnection).where(AwsConnection.id == connection_id)
+            .execution_options(populate_existing=True).with_for_update(key_share=True))
+        if not connection:
+            raise HTTPException(status_code=404, detail='AWS connection not found')
+    else:
+        connection = connection_or_404(session, connection_id)
+    if connection.archived_at is not None:
+        raise HTTPException(status_code=409, detail='Conexão AWS arquivada é somente leitura.')
+    return connection
+
+
 @app.post("/api/aws-connections/{connection_id}/regions", status_code=201)
 def create_aws_connection_region(connection_id: int, payload: AwsConnectionRegionCreate,
                                  session: Session = Depends(get_session)) -> dict:
-    connection = connection_or_404(session, connection_id)
+    connection = active_connection_for_region_update(session, connection_id, lock=True)
+    catalog = aws_region_catalog_store.get(session.connection())
+    if not any(item['code'] == payload.aws_region.strip() for item in catalog['regions']):
+        raise HTTPException(status_code=422, detail='Região não encontrada no catálogo. Consulte as regiões AWS antes de cadastrar.')
     region = AwsConnectionRegion(aws_connection_id=connection.id, aws_region=payload.aws_region.strip())
     apply_aws_connection_region(region, payload)
+    region.active = payload.active
     session.add(region)
     try:
         session.flush()
@@ -11318,15 +11567,25 @@ def create_aws_connection_region(connection_id: int, payload: AwsConnectionRegio
 @app.put("/api/aws-connections/{connection_id}/regions/{region_id}")
 def update_aws_connection_region(connection_id: int, region_id: int, payload: AwsConnectionRegionUpdate,
                                  session: Session = Depends(get_session)) -> dict:
-    connection = connection_or_404(session, connection_id)
+    connection = active_connection_for_region_update(session, connection_id, lock=True)
     region = session.scalar(select(AwsConnectionRegion).where(
         AwsConnectionRegion.id == region_id, AwsConnectionRegion.aws_connection_id == connection.id
-    ))
+    ).with_for_update())
     if not region:
         raise HTTPException(status_code=404, detail="AWS connection region not found")
-    if region.sources and region.aws_region != payload.aws_region.strip():
-        raise HTTPException(status_code=409, detail="A region with sources cannot be renamed")
-    apply_aws_connection_region(region, payload)
+    if region.aws_region != payload.aws_region.strip():
+        raise HTTPException(status_code=409, detail="O código de uma região cadastrada não pode ser alterado")
+    candidate = AwsConnectionRegion(aws_connection_id=connection.id, aws_region=region.aws_region)
+    apply_aws_connection_region(candidate, payload)
+    fields = ('control_bucket', 'sts_endpoint_url', 's3_endpoint_url', 's3control_endpoint_url',
+              's3_addressing_style', 'tls_ca_bundle_path')
+    changed = any(getattr(region, field) != getattr(candidate, field) for field in fields) or region.active != payload.active
+    if changed and session.scalar(select(Source.id).where(Source.aws_connection_region_id == region.id).limit(1)):
+        raise HTTPException(status_code=409, detail=(
+            'Este perfil está associado a sources. A alteração exige uma revalidação segura; '
+            'nenhuma configuração foi modificada.'))
+    for field in fields:
+        setattr(region, field, getattr(candidate, field))
     region.active = payload.active
     record_event(session, "AWS_CONNECTION_REGION_UPDATED",
                  f"AWS region '{region.aws_region}' updated for connection '{connection.label}'")
@@ -11412,6 +11671,17 @@ def archive_aws_connection(connection_id: int, session: Session = Depends(get_se
     return connection_summary(session, connection)
 
 
+class RegionalControlBucketPrecheckError(RuntimeError):
+    """Bounded operator-facing failure; never contains provider response text."""
+    def __init__(self, code: str, region: str):
+        messages = {'ACCESS_UNVERIFIED': 'Acesso ao bucket de controle não confirmado',
+                    'REGION_MISMATCH': 'Região do bucket de controle difere do perfil',
+                    'REGION_UNKNOWN': 'AWS não informou a região do bucket de controle'}
+        self.code = code if code in messages else 'REGION_UNKNOWN'
+        self.region = region if aws_region_catalog.REGION_CODE.fullmatch(region or '') else 'desconhecida'
+        super().__init__(f'{messages[self.code]} ({self.region}).')
+
+
 def validate_aws_connection(connection: AwsConnection) -> dict:
     """Read-only STS and S3 probes for every active v2 regional profile."""
     regions = [region for region in connection.regions if region.active]
@@ -11434,7 +11704,15 @@ def validate_aws_connection(connection: AwsConnection) -> dict:
         account_id = role.client("sts", **sts_options).get_caller_identity()["Account"]
         if account_id != connection.aws_account_id:
             raise RuntimeError(f"Assumed account does not match registered connection in {region.aws_region}")
-        role.client("s3", **aws_client_options(region, "s3", config)).head_bucket(Bucket=region.control_bucket)
+        try:
+            bucket_region, bucket_access = reported_s3_bucket_observation(
+                role.client("s3", **aws_client_options(region, "s3", config)), region.control_bucket)
+        except RuntimeError as error:
+            raise RegionalControlBucketPrecheckError('REGION_UNKNOWN', region.aws_region) from error
+        if not bucket_access:
+            raise RegionalControlBucketPrecheckError('ACCESS_UNVERIFIED', region.aws_region)
+        if bucket_region != region.aws_region:
+            raise RegionalControlBucketPrecheckError('REGION_MISMATCH', region.aws_region)
     return {"id": connection.id, "status": "VALIDATED", "aws_account_id": account_id,
             "regions": [{"aws_region": region.aws_region, "control_bucket": region.control_bucket} for region in regions]}
 
@@ -11445,6 +11723,11 @@ def precheck_aws_connection(connection_id: int, session: Session = Depends(get_s
     connection = connection_or_404(session, connection_id)
     try:
         result = validate_aws_connection(connection)
+    except RegionalControlBucketPrecheckError as error:
+        record_event(session, 'AWS_CONNECTION_PRECHECK_FAILED',
+                     f"AWS connection '{connection.label}' pre-check: {error.code} ({error.region}).")
+        session.commit()
+        raise HTTPException(status_code=422, detail=str(error)) from error
     except Exception as error:
         record_event(session, "AWS_CONNECTION_PRECHECK_FAILED", f"AWS connection '{connection.label}' pre-check failed: {safe_aws_error_summary(error)}")
         session.commit()
@@ -11463,11 +11746,14 @@ def get_aws_connection_configuration(connection_id: int, session: Session = Depe
             "secret_ocid": None, "schema_version": None,
             "connection_name": connection.label,
             "aws_account_id": connection.aws_account_id,
+            "archived": True,
             "default_region": connection.default_region,
             "migration_role_arn": "Unavailable in frozen metadata",
             "batch_operations_role_arn": "Unavailable in frozen metadata",
             "control_bucket": connection.control_bucket,
             "private_endpoint": connection_endpoint_configuration(connection),
+            "regions": [aws_connection_region_dict(region) for region in sorted(
+                connection.regions, key=lambda item: (item.aws_region, item.id))],
             "redacted_fields": ["access_key_id", "secret_access_key"],
             "historical_snapshot": True,
         }
@@ -11942,12 +12228,17 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
         Source.migration_project_id == project.id, Source.archived_at.is_(None)
     ).order_by(Source.name, Source.id)))
     scope_fingerprint = project_aws_permission_scope_fingerprint(session, project)
-    grouped: dict[int | None, list[Source]] = {}
+    # SDK clients carry region and frozen endpoints. Never reuse a client
+    # across different profiles or snapshots merely because the account is
+    # the same; doing so can produce a false positive in another region.
+    grouped: dict[tuple, list[Source]] = {}
     for source in sources:
-        grouped.setdefault(source.aws_connection_id, []).append(source)
+        key = (source.aws_connection_id, source.aws_connection_region_id,
+               source.aws_region, source.aws_endpoint_snapshot_json, source_region_alignment(source)['status'])
+        grouped.setdefault(key, []).append(source)
     connection_reports: list[dict] = []
     reports: list[dict] = []
-    for connection_id, grouped_sources in grouped.items():
+    for (connection_id, region_id, region_code, endpoint_snapshot, region_status), grouped_sources in grouped.items():
         connection = grouped_sources[0].aws_connection if connection_id is not None else None
         if connection is None:
             connection_report = {
@@ -11957,8 +12248,19 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
                             "evidence": {"message": "Uma ou mais sources não possuem conexão AWS."}}],
             }
             s3 = iam = payload = None
+        elif region_status != 'ALIGNED':
+            connection_report = {
+                'connection_id': connection_id, 'connection_label': connection.label, 'control_bucket': None,
+                'checks': [{'capability': 'Configuração regional AWS', 'permission': '—', 'resource': '—',
+                            'method': 'CONFIGURATION', 'status': 'UNKNOWN',
+                            'evidence': {'message': 'Região da source e perfil regional ativo não estão alinhados.'}}],
+            }
+            s3 = iam = payload = None
         else:
             connection_report, s3, iam, payload = project_connection_aws_permission_report(connection, grouped_sources)
+        connection_report['region'] = region_code or None
+        connection_report['connection_region_id'] = region_id
+        connection_report['source_ids'] = sorted(source.id for source in grouped_sources)
         for check in connection_report["checks"]:
             check["scope"], check["scope_id"] = "CONNECTION", connection_id
             capability = str(check.get("capability") or "")
@@ -11966,11 +12268,16 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
                 "Ler manifesto pelo S3 Batch Operations", "Gravar relatório pelo S3 Batch Operations",
             } else "MIGRATION"
         existing_restore_test = session.scalar(select(Wave).join(Source).where(
+            Source.id.in_([source.id for source in grouped_sources]),
             Source.aws_connection_id == connection_id,
+            Source.aws_connection_region_id == region_id,
+            Source.aws_region == region_code,
+            Source.aws_endpoint_snapshot_json == endpoint_snapshot,
             Source.migration_project_id == project.id,
             Wave.planner_mode.in_(("PERMISSION_PREFLIGHT", "PERMISSION_OPERATIONAL")),
-        ).order_by(Wave.id.desc()).limit(1)) if connection_id is not None else None
-        candidates = [(permission_restore_candidate(session, source), source) for source in grouped_sources]
+        ).order_by(Wave.id.desc()).limit(1)) if connection_id is not None and region_status == 'ALIGNED' else None
+        candidates = [(permission_restore_candidate(session, source), source) for source in grouped_sources
+                      if source_region_alignment(source)['ready']]
         candidates = [(candidate, source) for candidate, source in candidates if candidate]
         selected_candidate = min(candidates, key=lambda item: (item[0].size_bytes, item[0].object_key)) if candidates else None
         connection_report["restore_test"] = (
@@ -11994,7 +12301,7 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
             )
         )
         connection_report["intelligent_tiering_archive_probe"] = intelligent_tiering_archive_probe_summary(
-            session, project, connection_id
+            session, project, connection_id, eligible_only=True
         )
         certified = session.scalar(select(Event).where(
             Event.wave_id == existing_restore_test.id,
@@ -12049,7 +12356,7 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
         "ready": bool(sources) and counts["FAILED"] == 0 and counts["UNKNOWN"] == 0 and operational_certification_complete,
         "operational_certification_complete": operational_certification_complete,
         "counts": counts, "connections": connection_reports, "sources": reports,
-        "note": ("A role e o bucket de controle são avaliados uma vez por conexão AWS. Cada source testa seu bucket, "
+        "note": ("A role e o bucket de controle são avaliados por perfil e rota regional. Cada source testa seu bucket, "
                  "prefixos e uma leitura real de até 1 byte. A certificação operacional cria uma "
                  "wave produtiva aprovada pelo operador; quando o relatório Batch aceita o restore por objeto, a role "
                  "Batch é certificada e a wave continua até a cópia OCI."),
@@ -12110,6 +12417,7 @@ def project_aws_permission_scope_fingerprint(session: Session, project: Migratio
         } for source in sources],
         "connections": [{
             "id": connection.id, "account_id": connection.aws_account_id,
+            "archived": connection.archived_at is not None,
             "secret_ocid": connection.secret_ocid,
             "migration_role_arn": connection.migration_role_arn,
             "batch_operations_role_arn": connection.batch_operations_role_arn,
@@ -12177,12 +12485,18 @@ def project_aws_permission_templates(session: Session, project: MigrationProject
         source_bucket_arns = [f"arn:aws:s3:::{bucket}" for bucket in sorted(source_scopes)]
         source_object_arns = sorted({arn for bucket, prefixes in source_scopes.items()
                                      for arn in _policy_object_arns(f"arn:aws:s3:::{bucket}", prefixes)})
-        control_bucket = source_control_bucket(connection_sources[0], secret)
-        control_arn = f"arn:aws:s3:::{control_bucket}"
+        missing_profiles = [item.id for item in connection_sources if not item.aws_connection_region or not item.aws_connection_region.active
+                            or item.aws_connection_region.aws_connection_id != item.aws_connection_id]
+        control_buckets = sorted({item.aws_connection_region.control_bucket for item in connection_sources
+            if item.aws_connection_region and item.aws_connection_region.active
+            and item.aws_connection_region.aws_connection_id == item.aws_connection_id and item.aws_connection_region.control_bucket})
+        control_arns = [f"arn:aws:s3:::{bucket}" for bucket in control_buckets]
+        if not control_arns:
+            control_arns = ["arn:aws:s3:::DUMMY-REPLACE-WITH-CONTROL-BUCKET"]
         # Control buckets are dedicated to Raijin. Keep the operational keys
         # segregated by connection/source, but do not require IAM edits whenever
         # a source is added, archived, or receives a new internal identifier.
-        control_object_arns = [f"{control_arn}/*"]
+        control_object_arns = [f"{arn}/*" for arn in control_arns]
 
         statements: list[dict] = []
         if role == "MIGRATION":
@@ -12203,9 +12517,9 @@ def project_aws_permission_templates(session: Session, project: MigrationProject
                 {"Sid": "RaijinMigrationReadSourceObjects", "Effect": "Allow",
                  "Action": ["s3:GetObject", "s3:GetObjectVersion"], "Resource": source_object_arns},
                 {"Sid": "RaijinMigrationControlBucketLocation", "Effect": "Allow",
-                 "Action": "s3:GetBucketLocation", "Resource": control_arn},
+                 "Action": "s3:GetBucketLocation", "Resource": control_arns},
                 {"Sid": "RaijinMigrationListControlBucket", "Effect": "Allow",
-                 "Action": "s3:ListBucket", "Resource": control_arn},
+                 "Action": "s3:ListBucket", "Resource": control_arns},
                 {"Sid": "RaijinMigrationControlObjects", "Effect": "Allow",
                  "Action": ["s3:GetObject", "s3:PutObject"], "Resource": control_object_arns},
                 {"Sid": "RaijinMigrationCreateBatchRestore", "Effect": "Allow",
@@ -12228,7 +12542,10 @@ def project_aws_permission_templates(session: Session, project: MigrationProject
             "connection_label": connection.label,
             "aws_account_id": connection.aws_account_id,
             "target_role_arn": target_role_arn,
-            "control_bucket": control_bucket,
+            "control_bucket": control_buckets[0] if len(control_buckets) == 1 else None,
+            "control_buckets": control_buckets, "sources_without_active_region_profile": missing_profiles,
+            "warnings": (["Sources sem perfil regional ativo: cadastre e revalide antes de considerar a política completa."] if missing_profiles else [])
+                        + (["Bucket de controle fictício: configure uma região antes de aplicar a política."] if not control_buckets else []),
             "source_buckets": sorted(source_scopes),
             "policy": {"Version": "2012-10-17", "Statement": statements},
         })
@@ -12280,11 +12597,15 @@ def aws_connection_permission_template(session: Session, connection: AwsConnecti
     source_bucket_arns = [f"arn:aws:s3:::{bucket}" for bucket in sorted(source_scopes)]
     source_object_arns = sorted({arn for bucket, prefixes in source_scopes.items()
                                  for arn in _policy_object_arns(f"arn:aws:s3:::{bucket}", prefixes)})
-    control_bucket = source_control_bucket(sources[0], secret) if sources else connection.control_bucket
-    control_arn = f"arn:aws:s3:::{control_bucket}"
+    missing_profiles = [item.id for item in sources if not item.aws_connection_region or not item.aws_connection_region.active
+                        or item.aws_connection_region.aws_connection_id != item.aws_connection_id]
+    control_buckets = sorted({region.control_bucket for region in connection.regions if region.active and region.control_bucket})
+    control_arns = [f"arn:aws:s3:::{bucket}" for bucket in control_buckets]
+    if not control_arns:
+        control_arns = ["arn:aws:s3:::DUMMY-REPLACE-WITH-CONTROL-BUCKET"]
     # The control bucket is exclusive to Raijin. Paths remain segregated in
     # storage, while this role policy deliberately covers the whole bucket.
-    control_object_arns = [f"{control_arn}/*"]
+    control_object_arns = [f"{arn}/*" for arn in control_arns]
     statements: list[dict] = []
     if role == "MIGRATION":
         statements.append({"Sid": "RaijinMigrationSourceBucketLocation", "Effect": "Allow",
@@ -12300,9 +12621,9 @@ def aws_connection_permission_template(session: Session, connection: AwsConnecti
             {"Sid": "RaijinMigrationReadSourceObjects", "Effect": "Allow",
              "Action": ["s3:GetObject", "s3:GetObjectVersion"], "Resource": source_object_arns},
             {"Sid": "RaijinMigrationControlBucketLocation", "Effect": "Allow",
-             "Action": "s3:GetBucketLocation", "Resource": control_arn},
+             "Action": "s3:GetBucketLocation", "Resource": control_arns},
             {"Sid": "RaijinMigrationListControlBucket", "Effect": "Allow", "Action": "s3:ListBucket",
-             "Resource": control_arn},
+             "Resource": control_arns},
             {"Sid": "RaijinMigrationControlObjects", "Effect": "Allow",
              "Action": ["s3:GetObject", "s3:PutObject"], "Resource": control_object_arns},
             {"Sid": "RaijinMigrationCreateBatchRestore", "Effect": "Allow",
@@ -12324,7 +12645,11 @@ def aws_connection_permission_template(session: Session, connection: AwsConnecti
         "format": "raijin-aws-permission-policy-template-v1", "generated_at": utcnow(),
         "connection_id": connection.id, "connection_label": connection.label,
         "aws_account_id": connection.aws_account_id, "target_role_arn": target_role_arn,
-        "control_bucket": control_bucket, "role": role, "source_count": len(sources),
+        "control_bucket": control_buckets[0] if len(control_buckets) == 1 else None,
+        "control_buckets": control_buckets, "sources_without_active_region_profile": missing_profiles,
+        "warnings": (["Sources sem perfil regional ativo: cadastre e revalide antes de considerar a política completa."] if missing_profiles else [])
+                    + (["Bucket de controle fictício: configure uma região antes de aplicar a política."] if not control_buckets else []),
+        "role": role, "source_count": len(sources),
         "using_dummy_sources": using_dummy_sources, "source_buckets": sorted(source_scopes),
         "policy": {"Version": "2012-10-17", "Statement": statements},
         "note": ("No active source is registered for this connection. Every DUMMY value must be replaced before "
@@ -12385,6 +12710,10 @@ def get_migration_project_aws_permissions_report(project_id: int,
         report.get("scope_fingerprint") != current_fingerprint
         if report.get("scope_fingerprint") else None
     )
+    if report['scope_changed_since_validation'] is not False:
+        # A historical snapshot cannot validate a changed or unknown route.
+        report['ready'] = False
+        return report
     # The direct probes are a durable snapshot, but a real Batch certification
     # keeps progressing after that snapshot was stored.  Refresh only this
     # lightweight operational reference so reopening the report always points
@@ -12393,9 +12722,17 @@ def get_migration_project_aws_permissions_report(project_id: int,
         connection_id = connection_report.get("connection_id")
         if connection_id is None:
             continue
+        source_ids = connection_report.get('source_ids')
+        if not isinstance(source_ids, list) or not source_ids or any(type(value) is not int or value <= 0 for value in source_ids):
+            # Historical reports were grouped only by connection and cannot
+            # prove which regional route produced the certification.
+            report['scope_changed_since_validation'] = True
+            report['ready'] = False
+            continue
         wave = session.scalar(select(Wave).join(Source).where(
             Source.migration_project_id == project_id,
             Source.aws_connection_id == connection_id,
+            Source.id.in_(source_ids),
             Wave.planner_mode.in_(("PERMISSION_PREFLIGHT", "PERMISSION_OPERATIONAL")),
         ).order_by(Wave.id.desc()).limit(1))
         if wave is not None:
@@ -12406,7 +12743,7 @@ def get_migration_project_aws_permissions_report(project_id: int,
                 **permission_certification_wave_summary(session, wave),
             }
         connection_report["intelligent_tiering_archive_probe"] = intelligent_tiering_archive_probe_summary(
-            session, project, connection_id
+            session, project, connection_id, eligible_only=True
         )
     return report
 
@@ -12508,7 +12845,7 @@ def retry_migration_project_aws_permission_scope(project_id: int, payload: AwsPe
 
 
 def permission_preflight_wave_name(source: Source) -> str:
-    """Stable, recognizable name for the one Batch certification per AWS connection."""
+    """Stable, recognizable name for a Batch certification on this connection."""
     return f"aws-connection-{source.aws_connection_id}-batch-permission-certification"
 
 
@@ -12530,16 +12867,30 @@ def start_restore_permission_test(project_id: int, source_id: int, payload: Rest
     source = session.get(Source, source_id)
     if not source or source.migration_project_id != project.id or source.archived_at is not None:
         raise HTTPException(status_code=404, detail="Active source not found in this project")
+    require_source_region_alignment(source)
     if source.aws_connection_id is not None:
-        # Serialize certification creation per connection.  This makes a
-        # repeated click (or concurrent requests) reuse the same productive
-        # wave instead of creating one restore per request.
+        locked_connection_id = source.aws_connection_id
+        # Serialize creation per connection, but reuse only a certification
+        # from an aligned source using the same immutable regional profile.
         session.scalar(select(AwsConnection.id).where(
-            AwsConnection.id == source.aws_connection_id
+            AwsConnection.id == locked_connection_id
         ).with_for_update())
+        # The account lock may have waited while the source was changed.
+        # Reload and lock it before relying on its profile or admitting work.
+        source = session.scalar(select(Source).where(Source.id == source_id)
+            .execution_options(populate_existing=True).with_for_update())
+        if (not source or source.migration_project_id != project.id or source.archived_at is not None
+                or source.aws_connection_id != locked_connection_id):
+            raise HTTPException(status_code=409, detail="Source changed during certification; retry after reviewing it.")
+        session.expire(source, ['aws_connection', 'aws_connection_region'])
+        require_source_region_alignment(source)
         existing = session.scalar(select(Wave).join(Source).where(
             Source.migration_project_id == project.id,
             Source.aws_connection_id == source.aws_connection_id,
+            Source.aws_connection_region_id == source.aws_connection_region_id,
+            Source.aws_region == source.aws_region,
+            Source.archived_at.is_(None),
+            source_region_aligned_condition(),
             Wave.planner_mode.in_(("PERMISSION_PREFLIGHT", "PERMISSION_OPERATIONAL")),
         ).order_by(Wave.id.desc()).limit(1))
         if existing is not None:
@@ -12547,7 +12898,7 @@ def start_restore_permission_test(project_id: int, source_id: int, payload: Rest
                 "project_id": project.id, "source_id": existing.source_id, "wave_id": existing.id,
                 "source_name": existing.source.name, "wave_name": existing.name,
                 "status": existing.status, "reused": True,
-                "message": "The existing operational Batch certification wave was reused for this AWS connection.",
+                "message": "The existing operational Batch certification wave was reused for this regional profile.",
             }
     candidate = permission_restore_candidate(session, source)
     if not candidate:
@@ -12651,10 +13002,11 @@ def start_intelligent_tiering_archive_probe(project_id: int, connection_id: int,
             "message": "A pesquisa de subtier Intelligent-Tiering já está em execução para esta conexão.",
         }
     require_intelligent_tiering_probe_worker()
-    summary = intelligent_tiering_archive_probe_summary(session, project, connection_id)
+    summary = intelligent_tiering_archive_probe_summary(session, project, connection_id, eligible_only=True)
     if not summary.get("available"):
         raise HTTPException(status_code=409, detail=str(summary.get("reason") or "Não há objeto Intelligent-Tiering disponível para pesquisa"))
     source = session.get(Source, summary["source_id"])
+    require_source_region_alignment(source)
     job = DiscoveryJob(
         source_id=source.id,
         mode="INTELLIGENT_TIERING_ARCHIVE_PROBE",
@@ -13469,7 +13821,33 @@ def list_sources(session: Session = Depends(get_session),
                  compact: bool = Query(default=False)) -> list[dict]:
     persisted = console_read_panels.read(session, "sources")
     if persisted is not None:
-        return persisted["items"]
+        # Regional alignment is an execution safety signal. A persisted
+        # panel can lag a profile change (or predate this field), so refresh
+        # just these bounded source/configuration records, never the inventory.
+        items = persisted["items"]
+        ids = [row['id'] for row in items if isinstance(row, dict) and type(row.get('id')) is int]
+        current = {source.id: source for source in session.scalars(select(Source).where(
+            Source.id.in_(ids)).options(selectinload(Source.aws_connection),
+            selectinload(Source.aws_connection_region)).execution_options(populate_existing=True))} if ids else {}
+        result = []
+        for row in items:
+            item = dict(row)
+            source = current.get(item.get('id'))
+            if source is None:
+                item.update(aws_region='', aws_bucket_region=None,
+                            aws_connection_id=None, aws_connection_region_id=None)
+                item['aws_region_alignment'] = {'status':'UNAVAILABLE', 'ready':False,
+                                                'bucket_region':None, 'profile_region':None}
+                item['s3_transfer_endpoint_mode'] = 'UNCONFIGURED'
+            else:
+                item['aws_region'] = source.aws_region
+                item['aws_bucket_region'] = source.aws_bucket_region
+                item['aws_connection_id'] = source.aws_connection_id
+                item['aws_connection_region_id'] = source.aws_connection_region_id
+                item['aws_region_alignment'] = source_region_alignment(source)
+                item['s3_transfer_endpoint_mode'] = source_s3_transfer_endpoint_mode(source)
+            result.append(item)
+        return result
     projection = console_read_panels.current(session)
     # Deactivated sources remain selectable so their inventory, waves and
     # audit trail can still be consulted.  Execution paths continue to use
@@ -13486,6 +13864,14 @@ def list_sources(session: Session = Depends(get_session),
         selectinload(Source.aws_connection_region),
     ).order_by(Source.id)))
     source_ids = [s.id for s in sources]
+    unknown_region_ids = [s.id for s in sources if not s.aws_bucket_region]
+    region_detection_failures = set(session.scalars(select(Event.source_id).where(
+        Event.source_id.in_(unknown_region_ids), Event.kind == 'SOURCE_BUCKET_REGION_DETECTION_FAILED'
+    ).distinct())) if unknown_region_ids else set()
+    unassociated_region_ids = [s.id for s in sources if s.aws_bucket_region and s.aws_connection_region_id is None]
+    region_access_failures = set(session.scalars(select(Event.source_id).where(
+        Event.source_id.in_(unassociated_region_ids), Event.kind == 'SOURCE_REGION_ACCESS_VALIDATION_FAILED'
+    ).distinct())) if unassociated_region_ids else set()
     # Scope conflicts used to issue one bucket query per source, then lazily
     # reload the same prefixes. The picker already has all source scopes;
     # compare them in memory and reserve SQL for the actual execution guard.
@@ -13664,6 +14050,9 @@ def list_sources(session: Session = Depends(get_session),
              "destination_identity_copy": bool(s.destination_identity_copy),
              "destination_route_locked": bool(wave_statuses.get(s.id)) or source_flags[s.id][0],
              "aws_bucket_region": s.aws_bucket_region,
+             "aws_region_detection_failed": s.id in region_detection_failures,
+             "aws_region_access_validation_failed": s.id in region_access_failures,
+             "aws_region_alignment": source_region_alignment(s),
              "aws_connection_id": s.aws_connection_id,
              "aws_connection_region_id": s.aws_connection_region_id,
              "s3_transfer_endpoint_mode": source_s3_transfer_endpoint_mode(s) if s.aws_connection_id is not None else "UNCONFIGURED",
@@ -13735,18 +14124,36 @@ def create_source(payload: SourceCreate, session: Session = Depends(get_session)
     if not session.scalar(select(OciBucketCache.id).where(OciBucketCache.name == payload.destination_bucket)):
         raise HTTPException(status_code=422, detail="Choose a destination bucket from the OCI cache; refresh it in Settings first")
     if payload.aws_connection_id is not None:
-        connection = connection_or_404(session, payload.aws_connection_id)
-        if connection.archived_at:
-            raise HTTPException(status_code=409, detail="Archived AWS connections cannot be used by new sources")
-        region = (session.get(AwsConnectionRegion, payload.aws_connection_region_id)
-                  if payload.aws_connection_region_id else session.scalar(select(AwsConnectionRegion).where(
-                      AwsConnectionRegion.aws_connection_id == connection.id,
-                      AwsConnectionRegion.aws_region == payload.aws_region,
-                  )))
-        if not region or region.aws_connection_id != connection.id or not region.active:
-            raise HTTPException(status_code=422, detail="Source AWS region is defined by the selected AWS connection; select an active regional profile")
-        if payload.aws_region != region.aws_region:
-            raise HTTPException(status_code=422, detail="Source AWS region must match the selected regional profile")
+        connection = active_connection_for_region_update(session, payload.aws_connection_id)
+        connection_fields = ('secret_ocid', 'aws_account_id', 'migration_role_arn', 'batch_operations_role_arn', 'archived_at')
+        connection_before = tuple(getattr(connection, field) for field in connection_fields)
+        region_fields = ('aws_connection_id', 'aws_region', 'control_bucket', 'active',
+                         'sts_endpoint_url', 's3_endpoint_url', 's3control_endpoint_url',
+                         's3_addressing_style', 'tls_ca_bundle_path')
+        bootstrap_profiles = list(session.scalars(select(AwsConnectionRegion).where(
+            AwsConnectionRegion.aws_connection_id == connection.id,
+            AwsConnectionRegion.active.is_(True),
+        ).order_by(AwsConnectionRegion.aws_region, AwsConnectionRegion.id)))
+        bucket_region, region, region_detection = None, None, 'NO_REGIONAL_ROUTE'
+        successful_bootstrap = bootstrap_before = None
+        for bootstrap in bootstrap_profiles:
+            probe_before = tuple(getattr(bootstrap, field) for field in region_fields)
+            try:
+                bucket_region = detect_bucket_aws_region(connection, payload.s3_bucket, bootstrap)
+                region_detection = 'OBSERVED'
+                successful_bootstrap, bootstrap_before = bootstrap.id, probe_before
+                break
+            except RuntimeError:
+                # Do not persist arbitrary provider messages or turn a failed
+                # lookup into a guessed location. Try only another explicitly
+                # configured route; no public/default fallback is introduced.
+                region_detection = 'FAILED'
+        if bucket_region:
+            region = session.scalar(select(AwsConnectionRegion).where(
+                AwsConnectionRegion.aws_connection_id == connection.id,
+                AwsConnectionRegion.aws_region == bucket_region,
+                AwsConnectionRegion.active.is_(True),
+            ))
     prefixes = normalize_source_prefixes(payload.s3_prefixes, payload.s3_prefix)
     conflicts = active_source_scope_conflicts(session, payload.s3_bucket, prefixes)
     if conflicts:
@@ -13759,38 +14166,110 @@ def create_source(payload: SourceCreate, session: Session = Depends(get_session)
         identity_copy=payload.destination_identity_copy,
     )
     source_data = payload.model_dump(exclude={"s3_prefixes", "migration_project_name"})
+    source_data["aws_region"] = bucket_region or ''
+    source_data["aws_connection_region_id"] = region.id if region else None
     source_data["migration_project_id"] = project.id if project else None
     source_data["destination_prefix"] = destination_prefix
     source_data["s3_prefix"] = prefixes[0]
     source = Source(**source_data)
+    source.aws_bucket_region = bucket_region
+    source.aws_connection = connection
     source.aws_connection_region = region
-    freeze_source_endpoint_configuration(source, connection)
-    session.add(source)
+    region_before = tuple(getattr(region, field) for field in region_fields) if region else None
+    if region:
+        freeze_source_endpoint_configuration(source, connection)
+    if region:
+        try:
+            topology = precheck_source_aws_topology(source)
+        except RuntimeError:
+            # Keep registration, but never retain a usable route after a
+            # failed check. Contradictory observations are not a reliable fact.
+            if source.aws_bucket_region != bucket_region:
+                bucket_region = source.aws_bucket_region = None
+                source.aws_region = ''
+                region_detection = 'FAILED'
+            else:
+                region_detection = 'ACCESS_FAILED'
+            source.aws_connection_region = None
+            source.aws_connection_region_id = None
+            source.aws_endpoint_snapshot_json = '{}'
+            region = None
+            topology = {"bucket_region": bucket_region, "endpoint_mode": "UNCONFIGURED"}
+    else:
+        topology = {"bucket_region": bucket_region, "endpoint_mode": "UNCONFIGURED"}
+    # Network calls above run without regional row locks. Serialize the short
+    # commit with archival/profile edits and reject any changed probe input.
+    with session.no_autoflush:
+        locked_connection = active_connection_for_region_update(session, payload.aws_connection_id, lock=True)
+        if tuple(getattr(locked_connection, field) for field in connection_fields) != connection_before:
+            raise HTTPException(status_code=409, detail='A conexão mudou durante a validação; tente novamente.')
+        expected_profiles = {}
+        if successful_bootstrap is not None:
+            expected_profiles[successful_bootstrap] = bootstrap_before
+        if region:
+            if region.id in expected_profiles and expected_profiles[region.id] != region_before:
+                raise HTTPException(status_code=409, detail='Uma rota regional mudou durante a validação; tente novamente.')
+            expected_profiles[region.id] = region_before
+        locked_profiles = list(session.scalars(select(AwsConnectionRegion).where(
+            AwsConnectionRegion.id.in_(sorted(expected_profiles))).order_by(AwsConnectionRegion.id)
+            .execution_options(populate_existing=True).with_for_update())) if expected_profiles else []
+        locked_by_id = {profile.id: profile for profile in locked_profiles}
+        if (len(locked_by_id) != len(expected_profiles) or any(
+                tuple(getattr(locked_by_id[key], field) for field in region_fields) != expected
+                for key, expected in expected_profiles.items())):
+            raise HTTPException(status_code=409, detail='Uma rota regional mudou durante a validação; tente novamente.')
+        if region:
+            source.aws_connection_region = locked_by_id[region.id]
+        session.add(source)
     session.flush()
     session.add_all(SourcePrefix(source_id=source.id, prefix=prefix) for prefix in prefixes)
-    try:
-        topology = precheck_source_aws_topology(source)
-    except RuntimeError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-    source.aws_bucket_region = topology["bucket_region"]
     record_event(
         session, "SOURCE_CREATED",
         (f"Source '{source.name}' configured; bucket region {topology['bucket_region']}; "
          f"S3 endpoint mode {topology['endpoint_mode']}"),
         source_id=source.id, migration_project_id=(project.id if project else None),
     )
+    if region_detection == 'FAILED':
+        record_event(session, 'SOURCE_BUCKET_REGION_DETECTION_FAILED',
+            'Falha ao determinar a região do bucket; source bloqueada até revalidação.', source_id=source.id)
+    elif region_detection == 'ACCESS_FAILED':
+        record_event(session, 'SOURCE_REGION_ACCESS_VALIDATION_FAILED',
+            'Região identificada, mas acesso ou rota não validado; source bloqueada até revalidação.', source_id=source.id)
     session.commit()
     return {"id": source.id, "name": source.name, "status": source.status,
             "migration_project_id": source.migration_project_id,
             "migration_project_name": project.name if project else None,
-            "aws_bucket_region": source.aws_bucket_region}
+            "aws_bucket_region": source.aws_bucket_region,
+            "aws_region_detection": region_detection,
+            "aws_region_configuration": "READY" if region else "REGION_VALIDATION_FAILED" if region_detection == 'ACCESS_FAILED' else "MISSING_REGION_PROFILE" if bucket_region else "BUCKET_REGION_UNKNOWN"}
 
 
 @app.put("/api/sources/{source_id}")
 def update_source(source_id: int, payload: SourceUpdate, session: Session = Depends(get_session)) -> dict:
     source = active_source_or_409(session, source_id)
+    source_columns = tuple(attribute.key for attribute in inspect(Source).column_attrs)
+    source_before = tuple(getattr(source, field) for field in source_columns)
+    if 'aws_region' not in payload.model_fields_set:
+        payload = payload.model_copy(update={'aws_region': source.aws_region})
+    if payload.aws_region != source.aws_region:
+        raise HTTPException(status_code=422, detail="A região da source é descoberta na AWS e não pode ser editada manualmente.")
+    region_blocked = not source_region_alignment(source)['ready']
+    if region_blocked and (payload.s3_bucket != source.s3_bucket
+            or payload.aws_connection_id != source.aws_connection_id
+            or payload.aws_connection_region_id not in (None, source.aws_connection_region_id)):
+        raise HTTPException(status_code=409, detail=(
+            'A rota AWS da source está bloqueada; use revalidação assistida antes de alterá-la.'
+        ))
     objects = session.scalar(select(func.count(ObjectRecord.id)).where(ObjectRecord.source_id == source_id)) or 0
     waves = session.scalar(select(func.count(Wave.id)).where(Wave.source_id == source_id)) or 0
+    active_discovery = session.scalar(select(DiscoveryJob.id).where(
+        DiscoveryJob.source_id == source_id,
+        DiscoveryJob.state.in_([TaskState.READY, TaskState.RUNNING]),
+    ).limit(1))
+    if active_discovery is not None:
+        raise HTTPException(status_code=409, detail=(
+            'A source possui discovery em fila ou execução; aguarde ou cancele antes de editar.'
+        ))
     if objects or waves:
         raise HTTPException(status_code=409, detail="A source with inventory or waves is immutable to preserve auditability")
     duplicate = session.scalar(select(Source.id).where(Source.name == payload.name, Source.id != source_id))
@@ -13798,15 +14277,11 @@ def update_source(source_id: int, payload: SourceUpdate, session: Session = Depe
         raise HTTPException(status_code=409, detail="Source name already exists")
     if not session.scalar(select(OciBucketCache.id).where(OciBucketCache.name == payload.destination_bucket)):
         raise HTTPException(status_code=422, detail="Choose a destination bucket from the OCI cache; refresh it in Settings first")
-    if payload.aws_connection_id is not None:
-        connection = connection_or_404(session, payload.aws_connection_id)
-        if connection.archived_at:
-            raise HTTPException(status_code=409, detail="Archived AWS connections cannot be used by sources")
-        region = (session.get(AwsConnectionRegion, payload.aws_connection_region_id)
-                  if payload.aws_connection_region_id else session.scalar(select(AwsConnectionRegion).where(
-                      AwsConnectionRegion.aws_connection_id == connection.id,
-                      AwsConnectionRegion.aws_region == payload.aws_region,
-                  )))
+    if payload.aws_connection_id is not None and not region_blocked:
+        connection = active_connection_for_region_update(session, payload.aws_connection_id)
+        region_query = select(AwsConnectionRegion).where(AwsConnectionRegion.aws_connection_id == connection.id)
+        region_query = region_query.where(AwsConnectionRegion.id == payload.aws_connection_region_id) if payload.aws_connection_region_id else region_query.where(AwsConnectionRegion.aws_region == payload.aws_region)
+        region = session.scalar(region_query)
         if not region or region.aws_connection_id != connection.id or not region.active:
             raise HTTPException(status_code=422, detail="Source AWS region is defined by the selected AWS connection; select an active regional profile")
         if payload.aws_region != region.aws_region:
@@ -13836,7 +14311,57 @@ def update_source(source_id: int, payload: SourceUpdate, session: Session = Depe
         requested_destination_prefix, identity_copy=requested_identity_copy,
         exclude_source_id=source.id,
     )
+    if region_blocked:
+        topology = {'bucket_region': source.aws_bucket_region, 'endpoint_mode': 'UNCONFIGURED'}
+    else:
+        if payload.aws_connection_id is None:
+            raise HTTPException(status_code=422, detail='Selecione uma conexão AWS para a source.')
+        from types import SimpleNamespace
+        connection_fields = ('secret_ocid', 'aws_account_id', 'migration_role_arn', 'batch_operations_role_arn', 'archived_at')
+        region_fields = ('aws_connection_id', 'aws_region', 'control_bucket', 'active', 'sts_endpoint_url',
+                         's3_endpoint_url', 's3control_endpoint_url', 's3_addressing_style', 'tls_ca_bundle_path')
+        connection_before = tuple(getattr(connection, field) for field in connection_fields)
+        region_before = tuple(getattr(region, field) for field in region_fields)
+        probe = SimpleNamespace(id=source.id, s3_bucket=payload.s3_bucket, aws_region=payload.aws_region,
+            aws_bucket_region=source.aws_bucket_region, aws_connection=connection, aws_connection_region=region,
+            aws_endpoint_snapshot_json=json.dumps(regional_endpoint_configuration(region), sort_keys=True))
+        try:
+            topology = precheck_source_aws_topology(probe)
+        except RuntimeError as error:
+            raise HTTPException(status_code=422, detail=(
+                'Falha ao validar região ou acesso ao bucket. Verifique a conexão e a rota regional; '
+                'nenhuma alteração foi salva.'
+            )) from error
+    # Serialize with inventory/discovery admission only after the AWS call.
+    # Re-read all source fields and repeat work checks under the source lock.
+    connection_ids = sorted({item for item in (source.aws_connection_id, payload.aws_connection_id) if item is not None})
+    if connection_ids:
+        list(session.scalars(select(AwsConnection.id).where(AwsConnection.id.in_(connection_ids))
+             .order_by(AwsConnection.id).with_for_update(key_share=True)))
+    source = session.scalar(select(Source).where(Source.id == source_id)
+        .execution_options(populate_existing=True).with_for_update())
+    if not source or tuple(getattr(source, field) for field in source_columns) != source_before:
+        raise HTTPException(status_code=409, detail='A source mudou durante a validação; tente novamente.')
+    lock_inventory_writer(session, source)
+    if (session.scalar(select(ObjectRecord.id).where(ObjectRecord.source_id == source_id).limit(1)) is not None
+            or session.scalar(select(Wave.id).where(Wave.source_id == source_id).limit(1)) is not None):
+        raise HTTPException(status_code=409, detail='A source adquiriu inventário ou waves durante a validação.')
+    if not region_blocked:
+        locked_connection = active_connection_for_region_update(session, payload.aws_connection_id, lock=True)
+        locked_region = session.scalar(select(AwsConnectionRegion).where(AwsConnectionRegion.id == region.id)
+            .execution_options(populate_existing=True).with_for_update())
+        if (tuple(getattr(locked_connection, field) for field in connection_fields) != connection_before
+                or not locked_region or tuple(getattr(locked_region, field) for field in region_fields) != region_before):
+            raise HTTPException(status_code=409, detail='A conexão ou perfil mudou durante a validação; tente novamente.')
+        connection, region = locked_connection, locked_region
     source_data = payload.model_dump(exclude={"s3_prefixes", "migration_project_name"})
+    if region_blocked:
+        # An unrelated edit must never silently associate or replace a route.
+        source_data.pop('aws_connection_region_id', None)
+    else:
+        # Omitted legacy request field must not erase the resolved profile;
+        # assigning the same ORM relationship alone need not rewrite its FK.
+        source_data['aws_connection_region_id'] = region.id
     if "migration_project_id" in payload.model_fields_set:
         source_data["migration_project_id"] = project.id if project else None
     else:
@@ -13849,20 +14374,19 @@ def update_source(source_id: int, payload: SourceUpdate, session: Session = Depe
         source_data.pop("destination_identity_copy", None)
     for field, value in source_data.items():
         setattr(source, field, value)
-    if payload.aws_connection_id is not None:
+    if payload.aws_connection_id is not None and not region_blocked:
         source.aws_connection_region = region
         freeze_source_endpoint_configuration(source, connection)
     source.s3_prefix = prefixes[0]
     session.query(SourcePrefix).filter(SourcePrefix.source_id == source.id).delete(synchronize_session=False)
     session.add_all(SourcePrefix(source_id=source.id, prefix=prefix) for prefix in prefixes)
-    try:
-        topology = precheck_source_aws_topology(source)
-    except RuntimeError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-    source.aws_bucket_region = topology["bucket_region"]
+    if not region_blocked:
+        source.aws_bucket_region = topology["bucket_region"]
     record_event(
         session, "SOURCE_UPDATED",
-        (f"Source '{source.name}' configuration updated; bucket region {topology['bucket_region']}; "
+        (f"Source '{source.name}' configuration updated; regional route unchanged and remains blocked"
+         if region_blocked else
+         f"Source '{source.name}' configuration updated; bucket region {topology['bucket_region']}; "
          f"S3 endpoint mode {topology['endpoint_mode']}"),
         source_id=source.id, migration_project_id=(project.id if project else None),
     )
@@ -13874,13 +14398,39 @@ def update_source(source_id: int, payload: SourceUpdate, session: Session = Depe
 @app.post("/api/sources/{source_id}/aws-precheck")
 def precheck_source_aws(source_id: int, session: Session = Depends(get_session)) -> dict:
     """Revalidate one selected source without listing or changing its inventory."""
+    from types import SimpleNamespace
     source = active_source_or_409(session, source_id)
+    require_source_region_alignment(source)
+    source_fields = ('id', 'name', 's3_bucket', 'aws_connection_id', 'aws_connection_region_id',
+                     'aws_region', 'aws_bucket_region', 'aws_endpoint_snapshot_json', 'archived_at')
+    connection_fields = ('id', 'label', 'secret_ocid', 'aws_account_id', 'migration_role_arn',
+                         'batch_operations_role_arn', 'archived_at')
+    region_fields = ('id', 'aws_connection_id', 'aws_region', 'control_bucket', 'active',
+                     'sts_endpoint_url', 's3_endpoint_url', 's3control_endpoint_url',
+                     's3_addressing_style', 'tls_ca_bundle_path')
+    def values(obj, fields):
+        return {field: getattr(obj, field) for field in fields}
+    source_before = values(source, source_fields)
+    connection_before = values(source.aws_connection, connection_fields)
+    region_before = values(source.aws_connection_region, region_fields)
+    probe = SimpleNamespace(**source_before, aws_connection=SimpleNamespace(**connection_before),
+                            aws_connection_region=SimpleNamespace(**region_before))
+    session.rollback()
     try:
-        topology = precheck_source_aws_topology(source)
+        topology = precheck_source_aws_topology(probe)
     except RuntimeError as error:
-        record_event(session, "SOURCE_AWS_PRECHECK_FAILED", str(error), source_id=source.id)
+        record_event(session, "SOURCE_AWS_PRECHECK_FAILED", 'Falha ao validar região ou acesso ao bucket.', source_id=source_id)
         session.commit()
-        raise HTTPException(status_code=422, detail=str(error)) from error
+        raise HTTPException(status_code=422, detail='Falha ao validar região ou acesso ao bucket. Verifique a conexão e a rota regional.') from error
+    connection = session.scalar(select(AwsConnection).where(AwsConnection.id == connection_before['id'])
+        .execution_options(populate_existing=True).with_for_update())
+    source = session.scalar(select(Source).where(Source.id == source_id)
+        .execution_options(populate_existing=True).with_for_update())
+    region = session.scalar(select(AwsConnectionRegion).where(AwsConnectionRegion.id == region_before['id'])
+        .execution_options(populate_existing=True).with_for_update())
+    if (not source or not connection or not region or values(source, source_fields) != source_before
+            or values(connection, connection_fields) != connection_before or values(region, region_fields) != region_before):
+        raise HTTPException(status_code=409, detail='A configuração mudou durante a validação; tente novamente.')
     source.aws_bucket_region = topology["bucket_region"]
     record_event(
         session, "SOURCE_AWS_PRECHECK_VALIDATED",
@@ -13892,51 +14442,143 @@ def precheck_source_aws(source_id: int, session: Session = Depends(get_session))
     return {"source_id": source.id, **topology}
 
 
+@app.post('/api/sources/{source_id}/region-revalidate')
+def revalidate_unstarted_source_region(source_id: int, session: Session = Depends(get_session)) -> dict:
+    """Associate a newly registered, unused source after an explicit AWS probe.
+
+    Existing workloads require a separate fenced recovery; never alter them here.
+    The network request happens outside the DB transaction and all inputs are
+    compared under locks before committing the association.
+    """
+    from types import SimpleNamespace
+    source = active_source_or_409(session, source_id)
+    unknown = not source.aws_bucket_region and not source.aws_region
+    if source.aws_connection_region_id is not None or (not unknown and source.aws_region != source.aws_bucket_region):
+        raise HTTPException(status_code=409, detail='A source exige revalidação assistida; nenhuma configuração foi modificada.')
+    connection = connection_or_404(session, source.aws_connection_id)
+    if connection.archived_at:
+        raise HTTPException(status_code=409, detail='A conexão AWS está arquivada.')
+    region_query = select(AwsConnectionRegion).where(
+        AwsConnectionRegion.aws_connection_id == connection.id, AwsConnectionRegion.active.is_(True))
+    if not unknown:
+        region_query = region_query.where(AwsConnectionRegion.aws_region == source.aws_bucket_region)
+    regions = list(session.scalars(region_query.order_by(AwsConnectionRegion.aws_region, AwsConnectionRegion.id)))
+    if not regions:
+        raise HTTPException(status_code=409, detail='A região do bucket ainda não está configurada na conexão AWS.')
+    source_fields = ('id', 'name', 's3_bucket', 'aws_connection_id', 'aws_connection_region_id',
+                     'aws_region', 'aws_bucket_region', 'aws_endpoint_snapshot_json', 'archived_at')
+    connection_fields = ('id', 'label', 'secret_ocid', 'aws_account_id', 'migration_role_arn',
+                         'batch_operations_role_arn', 'archived_at')
+    region_fields = ('id', 'aws_connection_id', 'aws_region', 'control_bucket', 'active',
+                     'sts_endpoint_url', 's3_endpoint_url', 's3control_endpoint_url',
+                     's3_addressing_style', 'tls_ca_bundle_path')
+    def values(obj, fields):
+        return {field: getattr(obj, field) for field in fields}
+    original_source, original_connection = values(source, source_fields), values(connection, connection_fields)
+    candidate_regions = [values(region, region_fields) for region in regions]
+    session.rollback()
+    try:
+        last_error = None
+        for original_region in candidate_regions:
+            discovery_region = original_region
+            probe = SimpleNamespace(id=source_id, s3_bucket=original_source['s3_bucket'],
+                aws_region=original_region['aws_region'] if unknown else original_source['aws_region'],
+                aws_bucket_region=original_source['aws_bucket_region'],
+                aws_connection=SimpleNamespace(**original_connection),
+                aws_connection_region=SimpleNamespace(**original_region), aws_endpoint_snapshot_json='{}')
+            try:
+                if unknown:
+                    observation = inspect_source_aws_topology(probe)
+                    observed_region = observation.get('bucket_region')
+                    if not isinstance(observed_region, str) or not aws_region_catalog.REGION_CODE.fullmatch(observed_region):
+                        raise RuntimeError('A AWS não informou um código de região válido.')
+                    if observed_region == original_region['aws_region'] and not observation.get('bucket_access_confirmed'):
+                        raise RuntimeError('A região foi identificada, mas o acesso ao bucket não foi confirmado.')
+                    endpoint_region = observation.get('s3_endpoint_region')
+                    if observed_region == original_region['aws_region'] and endpoint_region and endpoint_region != observed_region:
+                        raise RuntimeError('A região do endpoint S3 não corresponde à região do bucket.')
+                    if observed_region != original_region['aws_region']:
+                        matching = next((item for item in candidate_regions if item['aws_region'] == observed_region), None)
+                        if matching is not None:
+                            # The discovery route is not necessarily the data
+                            # route. Confirm access through the matching profile
+                            # before associating it, then fence that profile.
+                            matching_probe = SimpleNamespace(id=source_id, s3_bucket=original_source['s3_bucket'],
+                                aws_region=observed_region, aws_bucket_region=observed_region,
+                                aws_connection=SimpleNamespace(**original_connection),
+                                aws_connection_region=SimpleNamespace(**matching), aws_endpoint_snapshot_json='{}')
+                            precheck_source_aws_topology(matching_probe)
+                            original_region = matching
+                else:
+                    precheck_source_aws_topology(probe)
+                    observed_region = original_source['aws_bucket_region']
+                break
+            except RuntimeError as error:
+                last_error = error
+        else:
+            raise last_error or RuntimeError('Nenhuma rota regional disponível.')
+    except RuntimeError as error:
+        current_source = session.get(Source, source_id)
+        if current_source is not None and values(current_source, source_fields) == original_source:
+            record_event(session, 'SOURCE_BUCKET_REGION_DETECTION_FAILED' if unknown else 'SOURCE_REGION_ACCESS_VALIDATION_FAILED',
+                'Falha ao revalidar a região ou o acesso ao bucket; configuração preservada.', source_id=source_id)
+            session.commit()
+        raise HTTPException(status_code=422, detail=(
+            'Falha ao validar região e acesso do bucket. Verifique a conexão e a rota regional; '
+            'nenhuma configuração foi alterada.'
+        )) from error
+    connection = session.scalar(select(AwsConnection).where(AwsConnection.id == original_connection['id']).with_for_update())
+    source = session.scalar(select(Source).where(Source.id == source_id).with_for_update())
+    expected_regions = {item['id']: item for item in (discovery_region, original_region)}
+    locked_regions = list(session.scalars(select(AwsConnectionRegion).where(
+        AwsConnectionRegion.id.in_(sorted(expected_regions))).order_by(AwsConnectionRegion.id).with_for_update()))
+    regions_by_id = {item.id: item for item in locked_regions}
+    region = regions_by_id.get(original_region['id'])
+    if (not source or not connection or not region or values(source, source_fields) != original_source
+            or values(connection, connection_fields) != original_connection
+            or len(regions_by_id) != len(expected_regions)
+            or any(values(regions_by_id[key], region_fields) != expected for key, expected in expected_regions.items())):
+        raise HTTPException(status_code=409, detail='A configuração mudou durante a validação; tente novamente.')
+    if source.migration_project and source.migration_project.archived_at:
+        raise HTTPException(status_code=409, detail='O projeto da source está arquivado.')
+    for model in (ObjectRecord, Wave, DynamicPipelineRun, WaveCreationConfiguration):
+        if session.scalar(select(model.id).where(model.source_id == source_id).limit(1)) is not None:
+            raise HTTPException(status_code=409, detail='A source possui histórico ou trabalho; use recuperação assistida.')
+    # A failed/cancelled discovery with no inventory or wave is historical
+    # evidence, not active work. Preserve it while allowing revalidation.
+    # All other discovery states still require the assisted path.
+    if session.scalar(select(DiscoveryJob.id).where(DiscoveryJob.source_id == source_id,
+            DiscoveryJob.state.not_in((TaskState.FAILED, TaskState.CANCELLED))).limit(1)) is not None:
+        raise HTTPException(status_code=409, detail='A source possui histórico ou trabalho; use recuperação assistida.')
+    if unknown:
+        source.aws_region = source.aws_bucket_region = observed_region
+        if observed_region != region.aws_region:
+            record_event(session, 'SOURCE_BUCKET_REGION_DISCOVERED',
+                f"Região {observed_region} identificada para source '{source.name}'; perfil correspondente ainda requer validação.",
+                source_id=source.id)
+            session.commit()
+            return {'source_id': source_id, 'aws_bucket_region': observed_region,
+                    'aws_connection_region_id': None, 'status': 'PROFILE_REVALIDATION_REQUIRED', 'work_started': False}
+    source.aws_connection_region = region
+    freeze_source_endpoint_configuration(source, connection)
+    record_event(session, 'SOURCE_REGION_REVALIDATED',
+        f"Source '{source.name}' associada ao perfil regional {region.aws_region} após validação AWS; sem iniciar trabalho.",
+        source_id=source.id)
+    session.commit()
+    return {'source_id': source_id, 'aws_bucket_region': source.aws_bucket_region,
+            'aws_connection_region_id': region.id, 'status': 'ALIGNED', 'work_started': False}
+
+
 @app.post("/api/sources/{source_id}/migrate-aws-connection")
 def migrate_legacy_source_connection(source_id: int, payload: LegacySourceConnectionMigration, session: Session = Depends(get_session)) -> dict:
-    """Adopt a legacy source into an equivalent immutable AWS connection."""
+    """Legacy region-default migration is unsafe under the regional model."""
     source = active_source_or_409(session, source_id)
     if source.aws_connection_id is not None:
         raise HTTPException(status_code=409, detail="This source already uses an AWS connection")
-    running = session.scalar(
-        select(func.count(Task.id)).join(Wave).where(Wave.source_id == source.id, Task.state == TaskState.RUNNING)
-    ) or 0
-    if running:
-        raise HTTPException(status_code=409, detail="Pause or wait for running tasks before migrating this source")
-    connection = connection_or_404(session, payload.aws_connection_id)
-    if connection.archived_at:
-        raise HTTPException(status_code=409, detail="Archived AWS connections cannot be used by sources")
-    if source.aws_region != connection.default_region:
-        raise HTTPException(status_code=422, detail="Source AWS region must match the AWS connection")
-    settings = runtime_settings(session)
-    try:
-        values = aws_secret_payload(connection.secret_ocid)
-    except Exception as error:
-        raise HTTPException(status_code=422, detail=f"AWS connection Secret is no longer compatible: {type(error).__name__}") from error
-    if not (
-        values["migration_role_arn"] == settings.aws_migration_role_arn.strip()
-        and values["batch_operations_role_arn"] == settings.aws_batch_role_arn.strip()
-        and values["control_bucket"] == settings.aws_control_bucket.strip()
-    ):
-        raise HTTPException(status_code=422, detail="AWS connection must match the legacy roles and control bucket for audited source migration")
-    source.aws_connection_id = connection.id
-    freeze_source_endpoint_configuration(source, connection)
-    record_event(session, "SOURCE_AWS_CONNECTION_MIGRATED", f"Source '{source.name}' adopted AWS connection '{connection.label}' without changing inventory or waves", source_id=source.id)
-    # Archived test/history sources never execute again and must not keep a
-    # retired credential path alive for active operations.
-    remaining_legacy = session.scalar(select(func.count(Source.id)).where(
-        Source.id != source.id, Source.aws_connection_id.is_(None), Source.archived_at.is_(None)
-    )) or 0
-    legacy_cleared = False
-    if not remaining_legacy:
-        settings.aws_migration_role_arn = ""
-        settings.aws_batch_role_arn = ""
-        settings.aws_control_bucket = ""
-        settings.aws_control_prefix = ""
-        legacy_cleared = True
-        record_event(session, "LEGACY_AWS_CONFIGURATION_CLEARED", "All sources use immutable AWS connections; legacy runtime AWS configuration cleared")
-    session.commit()
-    return {"id": source.id, "name": source.name, "aws_connection_id": connection.id, "aws_connection_label": connection.label, "legacy_configuration_cleared": legacy_cleared}
+    raise HTTPException(status_code=409, detail=(
+        "A migração de source legada exige validação assistida da região do bucket, "
+        "do perfil regional e dos trabalhos existentes; nenhuma configuração foi alterada."
+    ))
 
 
 @app.post("/api/legacy-aws/retire")
@@ -14316,7 +14958,14 @@ def lock_inventory_writer(session: Session, source: Source) -> None:
 
 def queue_discovery(source: Source, session: Session, *, mode: str = "REMOTE_LIST", manifest_uri: str | None = None,
                     rediscovery: bool = False, justification: str | None = None) -> DiscoveryJob:
+    require_source_region_alignment(source)
     lock_inventory_writer(session, source)
+    # A concurrent source edit may have committed while this request waited.
+    session.refresh(source)
+    session.expire(source, ['aws_connection', 'aws_connection_region'])
+    if source.archived_at is not None:
+        raise HTTPException(status_code=409, detail='A source foi desativada durante a admissão do discovery.')
+    require_source_region_alignment(source)
     require_non_overlapping_source_scope(session, source)
     if source.status == "DISCOVERING":
         raise HTTPException(status_code=409, detail="Discovery already running for this source")
@@ -16549,6 +17198,7 @@ def preview_automatic_waves(source_id: int, max_bytes: int = Query(gt=0, le=10 *
 
 def require_ad_hoc_wave_admission(session: Session, source: Source) -> None:
     """Ad-hoc modes cannot bypass the sequential continuous queue."""
+    require_source_region_alignment(source)
     wave_configurations.lock_source(session, source.id, nowait=True)
     run = session.scalar(select(DynamicPipelineRun).where(
         DynamicPipelineRun.source_id == source.id,
@@ -16860,6 +17510,7 @@ def _create_import_continuous_pipeline_once(source_id: int, payload: Prioritized
     """Start a continuous pipeline that can consume only a validated file list."""
     source = wave_configurations.lock_source(session, source_id, nowait=True)
     active_source_or_409(session, source_id)
+    require_source_region_alignment(source)
     require_non_overlapping_source_scope(session, source)
     import_discovery.validate(session,source,payload,actor=import_discovery.owner(request))
     plan = prioritized_wave_import_preview(session, source, payload, lock=True)
@@ -18616,6 +19267,7 @@ def preview_dynamic_waves(source_id: int, prefix: str = Query(default="", max_le
 def create_dynamic_waves(source_id: int, payload: DynamicWaveCreate, session: Session = Depends(get_session)) -> dict:
     source = wave_configurations.lock_source(session, source_id, nowait=True)
     active_source_or_409(session, source_id)
+    require_source_region_alignment(source)
     require_non_overlapping_source_scope(session, source)
     settings = runtime_settings(session)
     selected_class = require_discovered_storage_class(session, source_id, payload.storage_class)
@@ -19820,6 +20472,8 @@ def resume_wave(wave_id: int, session: Session = Depends(get_session)) -> dict:
         TransferQueueItem.wave_id == wave.id,
         TransferQueueItem.state == TransferQueueState.CANCELLED,
     )))
+    if restored_items or not active_task or active_task.kind not in ('POLL_RESTORE', 'VERIFY_WAVE'):
+        require_source_region_alignment(wave.source)
     for item in restored_items:
         obj = session.get(ObjectRecord, item.object_id)
         if obj and obj.state == ObjectState.RESTORED:
@@ -19852,6 +20506,7 @@ def queue_planned_wave(wave_id: int, session: Session = Depends(get_session)) ->
     wave = wave_or_404(session, wave_id)
     if wave.status != "PLANNED":
         raise HTTPException(status_code=409, detail="Only a planned wave can be added to the queue")
+    require_source_region_alignment(wave.source)
     run = session.get(DynamicPipelineRun, wave.pipeline_run_id) if wave.pipeline_run_id else None
     if run and run.restore_validation_wave_id is not None:
         raise HTTPException(status_code=409, detail="This pipeline is validating one wave; release later restores from the board")
@@ -19865,6 +20520,7 @@ def queue_planned_wave(wave_id: int, session: Session = Depends(get_session)) ->
 @app.post("/api/sources/{source_id}/waves/queue-all")
 def queue_all_planned_waves(source_id: int, session: Session = Depends(get_session)) -> dict:
     source = active_source_or_409(session, source_id)
+    require_source_region_alignment(source)
     waves = list(session.scalars(select(Wave).where(Wave.source_id == source.id, Wave.status == "PLANNED").order_by(Wave.id)))
     if any((run := session.get(DynamicPipelineRun, wave.pipeline_run_id)) and
            run.restore_validation_wave_id is not None for wave in waves if wave.pipeline_run_id):
@@ -19887,6 +20543,7 @@ def copy_retry_preview(wave_id: int, after_id: int = 0, session: Session = Depen
 @app.post("/api/waves/{wave_id}/retry-copy")
 def retry_failed_copy(wave_id: int, payload: copy_retry.RetryRequest, request: FastAPIRequest,
                       session: Session = Depends(get_session)) -> dict:
+    require_source_region_alignment(wave_or_404(session, wave_id).source)
     principal = getattr(request.state, "console_principal", None)
     return copy_retry.retry(session, wave_id, payload,
                             actor=principal["id"] if principal else "local-console")
@@ -20004,6 +20661,7 @@ def reprocess_wave(wave_id: int, payload: WaveReprocessRequest | None = None, se
         except (OSError, TypeError, ValueError):
             pass
     try:
+        require_source_region_alignment(wave_or_404(session, wave_id).source)
         result = _reprocess_wave(wave_id, payload, session, progress)
         log('COMMITTED')
         return result

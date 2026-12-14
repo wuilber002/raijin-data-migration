@@ -3,11 +3,12 @@ import copy
 import csv
 import io
 import json
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import event, func, insert, select, update
+from sqlalchemy.orm import Session
 
 from app import main as m, real_worker as w
 from app import restore_submission as prep, restore_submission_state as store
@@ -23,7 +24,14 @@ def inventory(session, monkeypatch):
     with session.get_bind().begin() as connection:
         store.install(connection)
     settings = m.RuntimeSettings(id=1)
-    source = m.Source(name='bounded', s3_bucket='bucket', aws_region='us-east-1', destination_bucket='destination')
+    connection = m.AwsConnection(label='test-restore', secret_ocid='test-secret',
+        aws_account_id='123456789012', default_region='us-east-1', control_bucket='control')
+    profile = m.AwsConnectionRegion(aws_connection=connection, aws_region='us-east-1',
+        control_bucket='control', active=True, s3_addressing_style='auto')
+    source = m.Source(name='bounded', s3_bucket='bucket', aws_region='us-east-1',
+        aws_bucket_region='us-east-1', aws_connection=connection, aws_connection_region=profile,
+        destination_bucket='destination')
+    m.freeze_source_endpoint_configuration(source, connection)
     wave = m.Wave(source=source, name='restore', max_bytes=10**12, restore_days=3,
                   restore_tier='BULK', status='RESTORE_SCHEDULED')
     task = m.Task(wave=wave, kind='SUBMIT_BATCH_RESTORE', state='RUNNING', worker_id=w.WORKER_ID)
@@ -42,14 +50,14 @@ def inventory(session, monkeypatch):
         else:
             jobs[token] = (copy.deepcopy(arguments), 'job-' + str(len(jobs)+1))
         return {'JobId':jobs[token][1]}
-    monkeypatch.setattr(w, 'aws_clients', lambda *_a: (SimpleNamespace(put_object=put), SimpleNamespace(create_job=create), '123456789012'))
-    monkeypatch.setattr(w, 'aws_operation_config', lambda *_a: dict(control_bucket='control', control_prefix='raijin', batch_role_arn='role',
+    monkeypatch.setattr(w, 'aws_clients', lambda *_a, **_kw: (SimpleNamespace(put_object=put), SimpleNamespace(create_job=create), '123456789012'))
+    monkeypatch.setattr(w, 'aws_operation_config', lambda *_a, **_kw: dict(control_bucket='control', control_prefix='raijin', batch_role_arn='role',
         access_key_id='PRIVATE-KEY', secret_access_key='PRIVATE-SECRET'))
-    monkeypatch.setattr(w, 'validate_restore_preflight', lambda *_a: None)
-    monkeypatch.setattr(w, 'capture_source_completion_estimate', lambda *_a: None)
-    monkeypatch.setattr(w, 'task_lease_heartbeat', lambda *_a: nullcontext())
-    monkeypatch.setattr(w, 'enqueue_available_transfer_objects', lambda *_a: received.append('enqueue'))
-    monkeypatch.setattr(w, 'ensure_transfer_task', lambda *_a: received.append('transfer'))
+    monkeypatch.setattr(w, 'validate_restore_preflight', lambda *_a, **_kw: None)
+    monkeypatch.setattr(w, 'capture_source_completion_estimate', lambda *_a, **_kw: None)
+    monkeypatch.setattr(w, 'task_lease_heartbeat', lambda *_a, **_kw: nullcontext())
+    monkeypatch.setattr(w, 'enqueue_available_transfer_objects', lambda *_a, **_kw: received.append('enqueue'))
+    monkeypatch.setattr(w, 'ensure_transfer_task', lambda *_a, **_kw: received.append('transfer'))
     def add(count, storage='DEEP_ARCHIVE', start=0):
         session.execute(insert(m.ObjectRecord), [dict(source_id=source.id, wave_id=wave.id,
             object_key=f'files/{i:06d} space%é', version_id='v' if i%2 else None,
@@ -68,6 +76,216 @@ def run(inv):
     w.submit_restore(inv.session, inv.task, inv.settings)
 
 
+def test_unaligned_route_blocks_new_restore_calls_before_any_aws_io(inventory, monkeypatch):
+    inv=inventory;inv.add(2)
+    inv.source.aws_bucket_region=None;inv.session.commit()
+    monkeypatch.setattr(w,'aws_clients',lambda *_a,**_kw:pytest.fail('AWS não deve ser consultada'))
+    monkeypatch.setattr(w,'aws_operation_config',lambda *_a,**_kw:pytest.fail('Credenciais não devem ser carregadas'))
+    with pytest.raises(prep.SubmissionHeld):run(inv)
+    inv.session.rollback()
+    assert not inv.requests and not inv.uploads
+    assert inv.session.scalar(select(func.count(m.RestoreAttempt.id))) == 0
+    assert inv.session.scalar(select(func.count(m.ObjectRecord.id)).where(
+        m.ObjectRecord.state=='WAVE_ASSIGNED')) == 2
+
+
+def test_tiering_classification_rechecks_before_each_batch(monkeypatch):
+    calls, checks = [], []
+    source = SimpleNamespace(s3_bucket='bucket', aws_connection=SimpleNamespace(
+        restore_poll_requests_per_second=1, restore_poll_concurrency=1))
+    objects = [SimpleNamespace(id=i, object_key=str(i), version_id=None,
+        storage_class='INTELLIGENT_TIERING') for i in range(3)]
+    s3 = SimpleNamespace(head_object=lambda **kw: calls.append(kw['Key']) or {})
+    def check():
+        checks.append(1)
+        if len(checks) == 2:
+            raise prep.RegionRouteHeld('route changed')
+    monkeypatch.setattr(w.time, 'sleep', lambda _seconds: None)
+    with pytest.raises(prep.RegionRouteHeld):
+        w.classify_intelligent_tiering_access(s3, source, objects, before_batch=check)
+    assert len(checks) == 2 and calls == ['0']
+
+
+def test_tiering_region_hold_is_not_wrapped_as_aws_failure(inventory, monkeypatch):
+    inv = inventory
+    inv.add(2, 'INTELLIGENT_TIERING')
+    def classify(_s3, _source, _objects, *, before_batch):
+        before_batch()
+        raise prep.RegionRouteHeld('route changed')
+    monkeypatch.setattr(w, 'classify_intelligent_tiering_access', classify)
+    with pytest.raises(prep.RegionRouteHeld):
+        run(inv)
+    inv.session.rollback()
+    assert not inv.requests and not inv.uploads
+
+
+def test_tiering_restore_stops_after_route_changes_between_head_batches(inventory, monkeypatch):
+    inv = inventory
+    inv.add(3, 'INTELLIGENT_TIERING')
+    inv.source.aws_connection.restore_poll_requests_per_second = 1
+    inv.source.aws_connection.restore_poll_concurrency = 1
+    inv.session.commit()
+    heads, checks = [], []
+    s3 = SimpleNamespace(head_object=lambda **kw: heads.append(kw['Key']) or {})
+    monkeypatch.setattr(w, 'aws_clients', lambda *_a, **_kw: (s3, None, '123456789012'))
+    monkeypatch.setattr(w.time, 'sleep', lambda _seconds: None)
+    original = prep._check_region_before_cloud
+    def check(session, source_id):
+        checks.append(1)
+        # One outer check, then one immediately before each HeadObject batch.
+        if len(checks) == 3:
+            if session.bind.dialect.name == 'postgresql':
+                with Session(session.bind) as other:
+                    other.get(m.AwsConnectionRegion, inv.source.aws_connection_region_id).active = False
+                    other.commit()
+            else:
+                inv.source.aws_connection_region.active = False
+                session.flush()
+        return original(session, source_id)
+    monkeypatch.setattr(prep, '_check_region_before_cloud', check)
+    with pytest.raises(prep.RegionRouteHeld):
+        run(inv)
+    inv.session.rollback()
+    assert len(heads) == 1 and len(checks) == 3
+    assert not inv.requests and not inv.uploads
+    assert inv.session.scalar(select(func.count(m.RestoreAttempt.id))) == 0
+    assert inv.session.scalar(select(func.count(m.ObjectRecord.id)).where(
+        m.ObjectRecord.state == 'WAVE_ASSIGNED')) == 3
+    profile = inv.session.get(m.AwsConnectionRegion, inv.source.aws_connection_region_id)
+    inv.session.refresh(profile)
+    profile.active = True
+    inv.session.commit()
+    monkeypatch.setattr(prep, '_check_region_before_cloud', original)
+    run(inv)
+    assert len(heads) == 4  # the uncommitted first page is intentionally re-read
+    assert inv.session.scalar(select(func.count(m.ObjectRecord.id)).where(
+        m.ObjectRecord.state == 'RESTORED')) == 3
+    assert not inv.requests and not inv.uploads
+
+
+def test_region_change_during_manifest_build_prevents_upload(inventory, monkeypatch):
+    inv = inventory
+    inv.add(3)
+    original = prep._manifest
+    @contextmanager
+    def manifest(*args, **kwargs):
+        with original(*args, **kwargs) as body:
+            if inv.session.bind.dialect.name == 'postgresql':
+                with Session(inv.session.bind) as other:
+                    other.get(m.AwsConnectionRegion, inv.source.aws_connection_region_id).active = False
+                    other.commit()
+            else:
+                inv.source.aws_connection_region.active = False
+                inv.session.flush()
+            yield body
+    monkeypatch.setattr(prep, '_manifest', manifest)
+    with pytest.raises(prep.RegionRouteHeld):
+        run(inv)
+    inv.session.rollback()
+    assert not inv.uploads and not inv.requests
+    assert inv.session.scalar(select(func.count(m.RestoreAttempt.id))) == 1
+    attempt = inv.session.scalar(select(m.RestoreAttempt))
+    assert attempt.job_id is None and attempt.manifest_etag is None
+    profile = inv.session.get(m.AwsConnectionRegion, inv.source.aws_connection_region_id)
+    inv.session.refresh(profile)
+    profile.active = True
+    inv.session.commit()
+    monkeypatch.setattr(prep, '_manifest', original)
+    run(inv)
+    assert len(inv.uploads) == len(inv.requests) == len(inv.jobs) == 1
+    assert inv.session.scalar(select(func.count(m.RestoreAttempt.id))) == 1
+
+
+def test_region_hold_parks_only_owned_task_without_repeated_events(inventory):
+    inv=inventory;inv.add(2)
+    inv.task.attempts=1;inv.source.aws_bucket_region=None;inv.session.commit()
+    with pytest.raises(prep.RegionRouteHeld):run(inv)
+    prep.release_region_held(inv.session,inv.task,w)
+    inv.session.refresh(inv.task)
+    assert inv.task.state=='READY' and inv.task.worker_id is None and inv.task.lease_expires_at is None
+    assert inv.task.attempts==0 and inv.task.error.startswith('Restore aguardando')
+    assert inv.session.scalar(select(func.count(m.Event.id)).where(m.Event.kind=='RESTORE_SUBMISSION_REGION_HELD'))==1
+    inv.task.state='RUNNING';inv.task.worker_id=w.WORKER_ID;inv.task.attempts=1;inv.session.commit()
+    prep.release_region_held(inv.session,inv.task,w)
+    assert inv.session.scalar(select(func.count(m.Event.id)).where(m.Event.kind=='RESTORE_SUBMISSION_REGION_HELD'))==1
+    inv.task.state='RUNNING';inv.task.worker_id='other-worker';inv.session.commit()
+    prep.release_region_held(inv.session,inv.task,w)
+    inv.session.refresh(inv.task)
+    assert inv.task.state=='RUNNING' and inv.task.worker_id=='other-worker'
+    inv.task.worker_id=w.WORKER_ID;inv.wave.status='PAUSED';inv.session.commit()
+    prep.release_region_held(inv.session,inv.task,w)
+    inv.session.refresh(inv.task);inv.session.refresh(inv.wave)
+    assert inv.task.state=='RUNNING' and inv.wave.status=='PAUSED'
+
+
+def test_region_changes_during_create_job_do_not_discard_accepted_receipt(inventory, monkeypatch):
+    inv=inventory;inv.add(2)
+    s3,control,account=w.aws_clients(None,None,None)
+    create=control.create_job
+    def accept_then_change(**kwargs):
+        response=create(**kwargs)
+        inv.source.aws_bucket_region=None
+        return response
+    monkeypatch.setattr(control,'create_job',accept_then_change)
+    monkeypatch.setattr(w,'aws_clients',lambda *_a,**_kw:(s3,control,account))
+    run(inv)
+    inv.session.expire_all()
+    attempt=inv.session.scalar(select(m.RestoreAttempt))
+    assert attempt.job_id == 'job-1' and inv.wave.batch_job_id == 'job-1'
+    assert inv.session.scalar(select(func.count(m.Task.id)).where(m.Task.kind=='POLL_RESTORE')) == 1
+    assert inv.session.get(m.Source,inv.source.id).aws_bucket_region is None
+
+
+def test_concurrent_region_change_during_accepted_job_keeps_receipt(inventory, monkeypatch):
+    inv=inventory
+    if inv.session.get_bind().dialect.name != 'postgresql':
+        pytest.skip('Requires independent PostgreSQL transactions')
+    inv.add(2)
+    s3,control,account=w.aws_clients(None,None,None)
+    create=control.create_job
+    def accept_while_route_changes(**kwargs):
+        response=create(**kwargs)
+        with Session(inv.session.get_bind()) as other:
+            other.execute(update(m.Source).where(m.Source.id==inv.source.id).values(aws_bucket_region=None))
+            other.commit()
+        return response
+    monkeypatch.setattr(control,'create_job',accept_while_route_changes)
+    monkeypatch.setattr(w,'aws_clients',lambda *_a,**_kw:(s3,control,account))
+    run(inv)
+    inv.session.expire_all()
+    assert inv.session.scalar(select(m.RestoreAttempt.job_id)) == 'job-1'
+    assert inv.session.get(m.Wave,inv.wave.id).batch_job_id == 'job-1'
+    assert inv.session.scalar(select(func.count(m.Task.id)).where(m.Task.kind=='POLL_RESTORE')) == 1
+    assert inv.session.get(m.Source,inv.source.id).aws_bucket_region is None
+
+
+def test_concurrent_region_change_preserves_first_job_and_holds_next_family(inventory, monkeypatch):
+    inv=inventory
+    if inv.session.get_bind().dialect.name != 'postgresql':
+        pytest.skip('Requires independent PostgreSQL transactions')
+    inv.add(1);inv.add(1,'INTELLIGENT_TIERING',10)
+    monkeypatch.setattr(w,'classify_intelligent_tiering_access',lambda _s3,_source,objects,**_kw: (
+        {obj.id:'ARCHIVE_ACCESS' for obj in objects},
+        dict(requests=len(objects),archive_access=len(objects),deep_archive_access=0,direct_access=0)))
+    s3,control,account=w.aws_clients(None,None,None)
+    create=control.create_job
+    def accept_while_route_changes(**kwargs):
+        response=create(**kwargs)
+        with Session(inv.session.get_bind()) as other:
+            other.execute(update(m.Source).where(m.Source.id==inv.source.id).values(aws_bucket_region=None))
+            other.commit()
+        return response
+    monkeypatch.setattr(control,'create_job',accept_while_route_changes)
+    monkeypatch.setattr(w,'aws_clients',lambda *_a,**_kw:(s3,control,account))
+    with pytest.raises(prep.RegionRouteHeld):run(inv)
+    prep.release_region_held(inv.session,inv.task,w)
+    inv.session.expire_all()
+    jobs=list(inv.session.scalars(select(m.RestoreAttempt.job_id).where(m.RestoreAttempt.job_id.is_not(None))))
+    assert jobs == ['job-1'] and len(inv.requests) == 1
+    assert inv.session.get(m.Wave,inv.wave.id).batch_job_id == 'job-1'
+    assert inv.session.get(m.Task,inv.task.id).state == 'READY'
+
+
 def test_large_mixed_wave_uses_bounded_pages_streamed_manifest_and_two_families(inventory, monkeypatch):
     inv=inventory
     inv.add(1101); inv.add(2, 'INTELLIGENT_TIERING', 2000); inv.add(3, 'STANDARD', 3000)
@@ -77,7 +295,7 @@ def test_large_mixed_wave_uses_bounded_pages_streamed_manifest_and_two_families(
     def page(*args):
         result=original(*args); packets.append(len(result)); return result
     monkeypatch.setattr(prep, '_objects', page)
-    def classify(_s3,_source,objects):
+    def classify(_s3,_source,objects,**_kw):
         assert len(objects)<=prep.PAGE
         return ({obj.id:'ARCHIVE_ACCESS' for obj in objects},
                 dict(requests=len(objects),archive_access=len(objects),deep_archive_access=0,direct_access=0))
@@ -133,7 +351,7 @@ def test_timeout_after_aws_acceptance_reuses_exact_frozen_request(inventory, mon
         result=create(**kwargs)
         if len(inv.requests)==1: raise TimeoutError('secret not persisted')
         return result
-    monkeypatch.setattr(w,'aws_clients',lambda *_a:(original[0],SimpleNamespace(create_job=ambiguous),original[2]))
+    monkeypatch.setattr(w,'aws_clients',lambda *_a, **_kw:(original[0],SimpleNamespace(create_job=ambiguous),original[2]))
     with pytest.raises(w.RestoreSubmissionError) as failure: run(inv)
     assert w.classify_task_error(failure.value)[0]=='retry'
     assert receipt(inv)['families']['GLACIER']['phase']=='MANIFEST_READY'
@@ -160,8 +378,8 @@ def test_durable_policy_is_revalidated_at_each_checkpoint(inventory, monkeypatch
 
 def test_direct_objects_need_no_aws_and_enqueue_once(inventory, monkeypatch):
     inv=inventory;inv.add(1003,'STANDARD')
-    monkeypatch.setattr(w,'aws_clients',lambda *_a:pytest.fail('direct objects must not call AWS'))
-    monkeypatch.setattr(w,'aws_operation_config',lambda *_a:pytest.fail('direct objects must not resolve credentials'))
+    monkeypatch.setattr(w,'aws_clients',lambda *_a, **_kw:pytest.fail('direct objects must not call AWS'))
+    monkeypatch.setattr(w,'aws_operation_config',lambda *_a, **_kw:pytest.fail('direct objects must not resolve credentials'))
     run(inv)
     assert inv.task.state=='SUCCEEDED' and inv.wave.status=='RESTORED'
     assert inv.received==['enqueue','transfer'] and not inv.jobs
@@ -197,7 +415,7 @@ def test_completion_report_is_streamed_and_preserves_raw_outcomes(inventory, mon
     def get(**args):
         raw=json.dumps({'Results':[{'Key':'report.csv'}]}).encode() if args['Key']=='manifest.json' else data
         return {'Body':Body(io.BytesIO(raw),len(raw)), 'ETag':'"report-etag"'}
-    s3=SimpleNamespace(get_object=get,get_paginator=lambda *_a:SimpleNamespace(paginate=lambda **_kw:[{'Contents':[{'Key':'manifest.json'}]}]))
+    s3=SimpleNamespace(get_object=get,get_paginator=lambda *_a, **_kw:SimpleNamespace(paginate=lambda **_kw:[{'Contents':[{'Key':'manifest.json'}]}]))
     counts=[];original=importer._packet
     def packet(*args):
         counts.append(len(args[3]));return original(*args)
@@ -222,10 +440,11 @@ def test_availability_walk_checkpoints_bounded_pages_and_survives_restart(invent
     attempt=inv.session.scalar(select(m.RestoreAttempt))
     attempt.completed_at=w.utcnow();attempt.report_manifest_key='manifest.json'
     inv.session.commit()
-    monkeypatch.setattr(w,'aws_clients',lambda *_a:(object(),object(),'123456789012'))
+    monkeypatch.setattr(w,'aws_clients',lambda *_a, **_kw:(object(),object(),'123456789012'))
     monkeypatch.setattr(w.time,'sleep',lambda _delay:None)
     calls=[];crashed=[]
-    def head(_s3,_source,objects,progress_callback):
+    def head(_s3,_source,objects,progress_callback, before_batch):
+        before_batch()
         assert len(objects)<=500
         calls.append([obj.id for obj in objects])
         ready={obj.id:None for obj in objects}
@@ -247,6 +466,432 @@ def test_availability_walk_checkpoints_bounded_pages_and_survives_restart(invent
     assert len(inv.jobs)==1
 
 
+def test_availability_poll_holds_changed_route_preserves_progress_and_resumes(inventory, monkeypatch):
+    inv = inventory
+    inv.add(3)
+    run(inv)
+    inv.task = inv.session.scalar(select(m.Task).where(m.Task.kind == 'POLL_RESTORE'))
+    inv.task.state = 'RUNNING'
+    inv.task.worker_id = w.WORKER_ID
+    inv.task.attempts = 1
+    attempt = inv.session.scalar(select(m.RestoreAttempt))
+    attempt.completed_at = w.utcnow()
+    attempt.report_manifest_key = 'manifest.json'
+    inv.source.aws_bucket_region = None  # Existing job route can still be monitored.
+    inv.source.aws_connection.restore_poll_requests_per_second = 1
+    inv.source.aws_connection.restore_poll_concurrency = 1
+    inv.session.commit()
+    calls = []
+    def head_object(**kwargs):
+        calls.append(kwargs['Key'])
+        return {'Restore':'ongoing-request="false", expiry-date="Fri, 21 Dec 2029 00:00:00 GMT"'}
+    monkeypatch.setattr(w, 'aws_clients', lambda *_args, **_kw: (
+        SimpleNamespace(head_object=head_object), object(), '123456789012'))
+    monkeypatch.setattr(w.time, 'sleep', lambda _delay: None)
+    original = w.restore_poll_route_unchanged
+    checks = []
+    def route_check(session, expected):
+        checks.append(1)
+        if len(checks) == 3:
+            if session.bind.dialect.name == 'postgresql':
+                with Session(session.bind) as other:
+                    other.get(m.AwsConnectionRegion, expected['profile_id']).active = False
+                    other.commit()
+            else:
+                inv.source.aws_connection_region.active = False
+                session.flush()
+        return original(session, expected)
+    monkeypatch.setattr(w, 'restore_poll_route_unchanged', route_check)
+    w.poll_restore(inv.session, inv.task, inv.settings)
+    assert len(calls) == 1 and len(checks) == 3
+    assert inv.task.state == 'READY' and inv.task.attempts == 0
+    assert inv.wave.batch_job_id == attempt.job_id and inv.wave.status != 'FAILED'
+    assert inv.session.scalar(select(func.count(m.ObjectRecord.id)).where(
+        m.ObjectRecord.state == 'RESTORED')) == 1
+    profile = inv.session.get(m.AwsConnectionRegion, inv.source.aws_connection_region_id)
+    inv.session.refresh(profile)
+    profile.active = True
+    inv.task.state = 'RUNNING'
+    inv.task.worker_id = w.WORKER_ID
+    inv.session.commit()
+    monkeypatch.setattr(w, 'restore_poll_route_unchanged', original)
+    w.poll_restore(inv.session, inv.task, inv.settings)
+    assert len(calls) == 3  # The confirmed first object is not polled twice.
+    assert inv.task.state == 'SUCCEEDED' and inv.wave.status == 'RESTORED'
+
+
+def test_availability_region_hold_does_not_override_concurrent_pause(inventory, monkeypatch):
+    inv = inventory
+    inv.add(2)
+    run(inv)
+    inv.task = inv.session.scalar(select(m.Task).where(m.Task.kind == 'POLL_RESTORE'))
+    inv.task.state, inv.task.worker_id = 'RUNNING', w.WORKER_ID
+    attempt = inv.session.scalar(select(m.RestoreAttempt))
+    attempt.completed_at, attempt.report_manifest_key = w.utcnow(), 'manifest.json'
+    inv.source.aws_connection.restore_poll_requests_per_second = 1
+    inv.source.aws_connection.restore_poll_concurrency = 1
+    inv.session.commit()
+    calls, checks = [], []
+    def head_object(**kwargs):
+        calls.append(kwargs['Key'])
+        return {'Restore':'ongoing-request="false", expiry-date="Fri, 21 Dec 2029 00:00:00 GMT"'}
+    monkeypatch.setattr(w, 'aws_clients', lambda *_, **_kw: (SimpleNamespace(head_object=head_object), object(), '123456789012'))
+    monkeypatch.setattr(w.time, 'sleep', lambda _delay: None)
+    def route_check(session, _expected):
+        checks.append(1)
+        if len(checks) <= 2: return True
+        if session.bind.dialect.name == 'postgresql':
+            with Session(session.bind) as other:
+                other.execute(update(m.Task).where(m.Task.id == inv.task.id).values(state='PAUSED'))
+                other.commit()
+        else:
+            inv.task.state = 'PAUSED'
+            session.flush()
+        return False
+    monkeypatch.setattr(w, 'restore_poll_route_unchanged', route_check)
+    with pytest.raises(prep.SubmissionHeld):
+        w.poll_restore(inv.session, inv.task, inv.settings)
+    inv.session.rollback()
+    inv.session.refresh(inv.task)
+    assert inv.task.state == 'PAUSED' and len(calls) == 1
+    assert inv.session.scalar(select(func.count(m.ObjectRecord.id)).where(
+        m.ObjectRecord.state == 'RESTORED')) == 1
+
+
+def test_poll_does_not_contact_aws_when_bucket_observation_conflicts(inventory, monkeypatch):
+    inv = inventory
+    inv.add(2)
+    run(inv)
+    inv.task = inv.session.scalar(select(m.Task).where(m.Task.kind == 'POLL_RESTORE'))
+    inv.task.state, inv.task.worker_id, inv.task.attempts = 'RUNNING', w.WORKER_ID, 1
+    attempt = inv.session.scalar(select(m.RestoreAttempt))
+    inv.source.aws_bucket_region = 'sa-east-1'
+    inv.session.commit()
+    monkeypatch.setattr(w, 'aws_operation_config', lambda *_args, **_kw: pytest.fail('Não acessar credenciais'))
+    monkeypatch.setattr(w, 'aws_clients', lambda *_args, **_kw: pytest.fail('Não consultar AWS'))
+    w.poll_restore(inv.session, inv.task, inv.settings)
+    inv.session.expire_all()
+    assert inv.task.state == 'READY' and inv.task.attempts == 0
+    assert attempt.job_id == inv.wave.batch_job_id == 'job-1' and inv.wave.status != 'FAILED'
+
+
+def test_poll_initial_check_rejects_concurrent_profile_change(inventory, monkeypatch):
+    inv = inventory
+    inv.add(2)
+    run(inv)
+    inv.task = inv.session.scalar(select(m.Task).where(m.Task.kind == 'POLL_RESTORE'))
+    inv.task.state, inv.task.worker_id, inv.task.attempts = 'RUNNING', w.WORKER_ID, 1
+    attempt = inv.session.scalar(select(m.RestoreAttempt))
+    profile_id = inv.source.aws_connection_region_id
+    inv.session.commit()
+    check = w.restore_poll_route_unchanged
+    def change_before_check(session, expected):
+        if session.bind.dialect.name == 'postgresql':
+            with Session(session.bind) as other:
+                other.get(m.AwsConnectionRegion, profile_id).active = False
+                other.commit()
+        else:
+            inv.source.aws_connection_region.active = False
+            session.flush()
+        return check(session, expected)
+    monkeypatch.setattr(w, 'restore_poll_route_unchanged', change_before_check)
+    monkeypatch.setattr(w, 'aws_operation_config', lambda *_args, **_kw: pytest.fail('Não acessar credenciais'))
+    monkeypatch.setattr(w, 'aws_clients', lambda *_args, **_kw: pytest.fail('Não consultar AWS'))
+    w.poll_restore(inv.session, inv.task, inv.settings)
+    inv.session.expire_all()
+    assert inv.task.state == 'READY' and inv.task.attempts == 0
+    assert attempt.job_id == inv.wave.batch_job_id == 'job-1' and inv.wave.status != 'FAILED'
+
+
+@pytest.mark.parametrize(('new_state', 'new_worker'), [('PAUSED', None), ('CANCELLED', None), ('RUNNING', 'other-worker')])
+def test_poll_initial_region_hold_preserves_concurrent_pause(inventory, monkeypatch, new_state, new_worker):
+    inv = inventory
+    inv.add(2)
+    run(inv)
+    inv.task = inv.session.scalar(select(m.Task).where(m.Task.kind == 'POLL_RESTORE'))
+    inv.task.state, inv.task.worker_id = 'RUNNING', w.WORKER_ID
+    attempt = inv.session.scalar(select(m.RestoreAttempt))
+    inv.session.commit()
+    def pause_before_hold(session, _expected):
+        if session.bind.dialect.name == 'postgresql':
+            with Session(session.bind) as other:
+                other.execute(update(m.Task).where(m.Task.id == inv.task.id).values(state=new_state, worker_id=new_worker))
+                other.commit()
+        else:
+            inv.task.state, inv.task.worker_id = new_state, new_worker
+            session.commit()
+        return False
+    monkeypatch.setattr(w, 'restore_poll_route_unchanged', pause_before_hold)
+    monkeypatch.setattr(w, 'aws_clients', lambda *_args, **_kw: pytest.fail('Não consultar AWS'))
+    with pytest.raises(prep.SubmissionHeld):
+        w.poll_restore(inv.session, inv.task, inv.settings)
+    inv.session.rollback()
+    inv.session.expire_all()
+    assert (inv.task.state, inv.task.worker_id) == (new_state, new_worker)
+    assert attempt.job_id == inv.wave.batch_job_id == 'job-1'
+    assert inv.wave.status != 'FAILED'
+
+
+def test_poll_known_job_allows_missing_bucket_observation_with_proven_route(inventory, monkeypatch):
+    inv = inventory
+    inv.add(2)
+    run(inv)
+    inv.task = inv.session.scalar(select(m.Task).where(m.Task.kind == 'POLL_RESTORE'))
+    inv.task.state, inv.task.worker_id = 'RUNNING', w.WORKER_ID
+    inv.source.aws_bucket_region = None
+    inv.session.commit()
+    calls = []
+    def describe(**kwargs):
+        calls.append(kwargs['JobId'])
+        return {'Job': {'Status': 'Active', 'ProgressSummary': {}}}
+    monkeypatch.setattr(w, 'aws_clients', lambda *_args, **_kw: (object(), SimpleNamespace(describe_job=describe), '123456789012'))
+    w.poll_restore(inv.session, inv.task, inv.settings)
+    inv.session.expire_all()
+    assert calls == ['job-1'] and inv.wave.batch_job_id == 'job-1'
+    assert inv.task.state == 'READY' and inv.wave.status != 'FAILED'
+
+
+def test_poll_preserves_describe_result_when_route_changes_before_report(inventory, monkeypatch):
+    inv = inventory
+    inv.add(2)
+    run(inv)
+    inv.task = inv.session.scalar(select(m.Task).where(m.Task.kind == 'POLL_RESTORE'))
+    inv.task.state, inv.task.worker_id = 'RUNNING', w.WORKER_ID
+    inv.task.attempts = 1
+    attempt = inv.session.scalar(select(m.RestoreAttempt))
+    inv.session.commit()
+    calls = []
+    def describe(**kwargs):
+        calls.append(kwargs)
+        if inv.session.bind.dialect.name == 'postgresql':
+            with Session(inv.session.bind) as other:
+                other.get(m.AwsConnectionRegion, inv.source.aws_connection_region_id).active = False
+                other.commit()
+        else:
+            inv.source.aws_connection_region.active = False
+            inv.session.flush()
+        return {'Job':{'Status':'Complete', 'ProgressSummary':{'NumberOfTasksSucceeded':2}}}
+    monkeypatch.setattr(w, 'aws_clients', lambda *_args, **_kw: (
+        object(), SimpleNamespace(describe_job=describe), '123456789012'))
+    monkeypatch.setattr(w, 'import_completion_report', lambda *_args, **_kwargs:
+        pytest.fail('A rota alterada não deve ler relatório AWS'))
+    w.poll_restore(inv.session, inv.task, inv.settings)
+    inv.session.expire_all()
+    assert len(calls) == 1
+    assert attempt.job_id == 'job-1' and attempt.job_status == 'Complete'
+    assert attempt.succeeded_objects == 2 and inv.task.state == 'READY' and inv.task.attempts == 0
+    assert inv.wave.batch_job_id == 'job-1' and inv.wave.status != 'FAILED'
+
+
+def test_report_import_holds_changed_route_after_list_and_keeps_describe(inventory, monkeypatch):
+    inv = inventory
+    inv.add(2)
+    run(inv)
+    inv.task = inv.session.scalar(select(m.Task).where(m.Task.kind == 'POLL_RESTORE'))
+    inv.task.state, inv.task.worker_id, inv.task.attempts = 'RUNNING', w.WORKER_ID, 1
+    attempt = inv.session.scalar(select(m.RestoreAttempt))
+    inv.session.commit()
+    calls = []
+    class S3:
+        def get_paginator(self, name):
+            assert name == 'list_objects_v2'
+            return self
+        def paginate(self, **_kwargs):
+            calls.append('list')
+            if inv.session.bind.dialect.name == 'postgresql':
+                with Session(inv.session.bind) as other:
+                    other.get(m.AwsConnectionRegion, inv.source.aws_connection_region_id).active = False
+                    other.commit()
+            else:
+                inv.source.aws_connection_region.active = False
+                inv.session.flush()
+            yield {'Contents':[{'Key':'report/manifest.json'}]}
+        def get_object(self, **_kwargs):
+            pytest.fail('A rota alterada não deve iniciar GetObject')
+    control = SimpleNamespace(describe_job=lambda **_kw: {
+        'Job':{'Status':'Complete', 'ProgressSummary':{'NumberOfTasksSucceeded':2}}})
+    monkeypatch.setattr(w, 'aws_clients', lambda *_args, **_kw: (S3(), control, '123456789012'))
+    w.poll_restore(inv.session, inv.task, inv.settings)
+    inv.session.expire_all()
+    assert calls == ['list'] and inv.task.state == 'READY' and inv.task.attempts == 0
+    assert attempt.job_id == 'job-1' and attempt.job_status == 'Complete'
+    assert attempt.succeeded_objects == 2 and attempt.report_manifest_key is None
+    assert inv.wave.batch_job_id == 'job-1' and inv.wave.status != 'FAILED'
+
+
+def test_report_import_stops_before_next_page_when_region_changes(inventory, monkeypatch):
+    inv = inventory
+    inv.add(2)
+    run(inv)
+    inv.task = inv.session.scalar(select(m.Task).where(m.Task.kind == 'POLL_RESTORE'))
+    inv.task.state, inv.task.worker_id, inv.task.attempts = 'RUNNING', w.WORKER_ID, 1
+    attempt = inv.session.scalar(select(m.RestoreAttempt))
+    inv.session.commit()
+    pages = []
+
+    class S3:
+        def get_paginator(self, _name): return self
+        def paginate(self, **_kwargs):
+            pages.append(1)
+            if inv.session.bind.dialect.name == 'postgresql':
+                with Session(inv.session.bind) as other:
+                    other.get(m.AwsConnectionRegion, inv.source.aws_connection_region_id).active = False
+                    other.commit()
+            else:
+                inv.source.aws_connection_region.active = False
+                inv.session.flush()
+            yield {'Contents': []}
+            pages.append(2)
+            yield {'Contents': [{'Key': 'manifest.json'}]}
+        def get_object(self, **_kwargs):
+            pytest.fail('Rota alterada não deve buscar relatório')
+
+    control = SimpleNamespace(describe_job=lambda **_kw: {'Job': {'Status': 'Complete',
+        'ProgressSummary': {'NumberOfTasksSucceeded': 2}}})
+    monkeypatch.setattr(w, 'aws_clients', lambda *_args, **_kw: (S3(), control, '123456789012'))
+    w.poll_restore(inv.session, inv.task, inv.settings)
+    inv.session.expire_all()
+    assert pages == [1] and inv.task.state == 'READY' and inv.task.attempts == 0
+    assert attempt.job_id == 'job-1' and attempt.job_status == 'Complete'
+    assert attempt.succeeded_objects == 2 and attempt.report_manifest_key is None
+    assert inv.wave.batch_job_id == 'job-1' and inv.wave.status != 'FAILED'
+
+
+def test_report_import_respects_pause_after_list_and_keeps_describe(inventory, monkeypatch):
+    inv = inventory
+    inv.add(2)
+    run(inv)
+    inv.task = inv.session.scalar(select(m.Task).where(m.Task.kind == 'POLL_RESTORE'))
+    inv.task.state, inv.task.worker_id = 'RUNNING', w.WORKER_ID
+    attempt = inv.session.scalar(select(m.RestoreAttempt))
+    inv.session.commit()
+    calls = []
+    class S3:
+        def get_paginator(self, _name): return self
+        def paginate(self, **_kwargs):
+            calls.append('list')
+            if inv.session.bind.dialect.name == 'postgresql':
+                with Session(inv.session.bind) as other:
+                    other.execute(update(m.Task).where(m.Task.id == inv.task.id).values(state='PAUSED'))
+                    other.commit()
+            else:
+                inv.task.state = 'PAUSED'
+                inv.session.commit()
+            yield {'Contents':[{'Key':'manifest.json'}]}
+        def get_object(self, **_kwargs):
+            pytest.fail('Pausa deve impedir nova leitura do relatório')
+    control = SimpleNamespace(describe_job=lambda **_kw: {'Job':{'Status':'Complete',
+        'ProgressSummary':{'NumberOfTasksSucceeded':2}}})
+    monkeypatch.setattr(w, 'aws_clients', lambda *_args, **_kw: (S3(), control, '123456789012'))
+    with pytest.raises(prep.SubmissionHeld):
+        w.poll_restore(inv.session, inv.task, inv.settings)
+    inv.session.rollback()
+    inv.session.expire_all()
+    assert calls == ['list'] and inv.task.state == 'PAUSED'
+    assert attempt.job_id == 'job-1' and attempt.job_status == 'Complete'
+    assert attempt.succeeded_objects == 2 and attempt.report_manifest_key is None
+
+
+def test_poll_preserves_describe_when_paused_before_report(inventory, monkeypatch):
+    inv = inventory
+    inv.add(2)
+    run(inv)
+    inv.task = inv.session.scalar(select(m.Task).where(m.Task.kind == 'POLL_RESTORE'))
+    inv.task.state, inv.task.worker_id = 'RUNNING', w.WORKER_ID
+    attempt = inv.session.scalar(select(m.RestoreAttempt))
+    inv.session.commit()
+    def describe(**_kwargs):
+        if inv.session.bind.dialect.name == 'postgresql':
+            with Session(inv.session.bind) as other:
+                other.execute(update(m.Task).where(m.Task.id == inv.task.id).values(state='PAUSED'))
+                other.commit()
+        else:
+            inv.task.state = 'PAUSED'
+            inv.session.flush()
+        return {'Job':{'Status':'Complete', 'ProgressSummary':{'NumberOfTasksSucceeded':2}}}
+    class S3:
+        def get_paginator(self, *_args):
+            pytest.fail('Pausa deve impedir listagem de relatório')
+    monkeypatch.setattr(w, 'aws_clients', lambda *_args, **_kw: (
+        S3(), SimpleNamespace(describe_job=describe), '123456789012'))
+    with pytest.raises(prep.SubmissionHeld):
+        w.poll_restore(inv.session, inv.task, inv.settings)
+    inv.session.rollback()
+    inv.session.expire_all()
+    assert inv.task.state == 'PAUSED' and attempt.job_status == 'Complete'
+    assert attempt.succeeded_objects == 2 and attempt.report_manifest_key is None
+
+
+def test_report_partial_updates_rollback_on_regional_change(inventory, monkeypatch):
+    from urllib.parse import quote
+    from app import restore_completion_import as importer
+    inv = inventory
+    inv.add(2)
+    run(inv)
+    inv.task = inv.session.scalar(select(m.Task).where(m.Task.kind == 'POLL_RESTORE'))
+    inv.task.state, inv.task.worker_id, inv.task.attempts = 'RUNNING', w.WORKER_ID, 1
+    attempt = inv.session.scalar(select(m.RestoreAttempt))
+    objects = inv.session.execute(select(m.ObjectRecord.object_key, m.ObjectRecord.version_id)
+        .order_by(m.ObjectRecord.id)).all()
+    inv.session.commit()
+    csv_data = []
+    for key, version in objects:
+        output = io.StringIO()
+        csv.writer(output).writerow(['bucket', quote(key, safe='/'), version or '', 'succeeded', '200', '', ''])
+        csv_data.append(output.getvalue().encode())
+    packets, gets, changed = [], [], []
+    original_packet = importer._packet
+    def packet(*args):
+        original_packet(*args)
+        packets.append(len(args[3]))
+    monkeypatch.setattr(importer, '_packet', packet)
+    class S3:
+        def get_paginator(self, _name): return self
+        def paginate(self, **_kwargs): return iter([{'Contents':[{'Key':'manifest.json'}]}])
+        def get_object(self, **kwargs):
+            gets.append(kwargs['Key'])
+            if kwargs['Key'] == 'manifest.json':
+                raw = json.dumps({'Results':[{'Key':'one.csv'}, {'Key':'two.csv'}]}).encode()
+            elif kwargs['Key'] == 'one.csv':
+                if not changed:
+                    changed.append(True)
+                    if inv.session.bind.dialect.name == 'postgresql':
+                        with Session(inv.session.bind) as other:
+                            other.get(m.AwsConnectionRegion, inv.source.aws_connection_region_id).active = False
+                            other.commit()
+                    else:
+                        inv.source.aws_connection_region.active = False
+                        inv.session.flush()
+                raw = csv_data[0]
+            elif kwargs['Key'] == 'two.csv' and changed:
+                raw = csv_data[1]
+            else:
+                pytest.fail('Arquivo inesperado')
+            return {'Body':io.BytesIO(raw), 'ETag':'"etag"'}
+        def head_object(self, **_kwargs):
+            return {'Restore':'ongoing-request="false", expiry-date="Fri, 21 Dec 2029 00:00:00 GMT"'}
+    control = SimpleNamespace(describe_job=lambda **_kw: {'Job':{'Status':'Complete',
+        'ProgressSummary':{'NumberOfTasksSucceeded':2}}})
+    monkeypatch.setattr(w, 'aws_clients', lambda *_args, **_kw: (S3(), control, '123456789012'))
+    monkeypatch.setattr(w.time, 'sleep', lambda _delay: None)
+    w.poll_restore(inv.session, inv.task, inv.settings)
+    inv.session.expire_all()
+    assert gets == ['manifest.json', 'one.csv'] and packets == [1]
+    assert set(inv.session.scalars(select(m.RestoreObjectResult.task_status))) == {'PENDING'}
+    assert attempt.job_status == 'Complete' and attempt.succeeded_objects == 2
+    assert attempt.report_manifest_key is None and inv.task.state == 'READY'
+    profile = inv.session.get(m.AwsConnectionRegion, inv.source.aws_connection_region_id)
+    inv.session.refresh(profile)
+    profile.active = True
+    inv.task.state, inv.task.worker_id = 'RUNNING', w.WORKER_ID
+    inv.session.commit()
+    w.poll_restore(inv.session, inv.task, inv.settings)
+    assert gets == ['manifest.json', 'one.csv', 'manifest.json', 'one.csv', 'two.csv']
+    assert set(inv.session.scalars(select(m.RestoreObjectResult.task_status))) == {'SUCCEEDED'}
+    assert attempt.report_manifest_key == 'manifest.json' and inv.task.state == 'SUCCEEDED'
+    assert len(inv.jobs) == 1 and inv.wave.batch_job_id == 'job-1'
+
+
 def test_pause_during_create_job_keeps_pause_and_records_accepted_job(inventory, monkeypatch):
     from sqlalchemy.orm import Session
     inv=inventory;inv.add(3)
@@ -258,7 +903,7 @@ def test_pause_during_create_job_keeps_pause_and_records_accepted_job(inventory,
             operator.execute(update(m.Task).where(m.Task.id==inv.task.id).values(state='PAUSED'))
             operator.commit()
         return result
-    monkeypatch.setattr(w,'aws_clients',lambda *_a:(original[0],SimpleNamespace(create_job=create),original[2]))
+    monkeypatch.setattr(w,'aws_clients',lambda *_a, **_kw:(original[0],SimpleNamespace(create_job=create),original[2]))
     with pytest.raises(prep.SubmissionHeld):run(inv)
     inv.session.expire_all()
     assert inv.wave.status=='PAUSED' and inv.task.state=='PAUSED'
@@ -273,7 +918,7 @@ def test_corrupt_frozen_request_cannot_make_a_new_paid_call(inventory, monkeypat
     def ambiguous(**kwargs):
         original[1].create_job(**kwargs)
         raise TimeoutError()
-    monkeypatch.setattr(w,'aws_clients',lambda *_a:(original[0],SimpleNamespace(create_job=ambiguous),original[2]))
+    monkeypatch.setattr(w,'aws_clients',lambda *_a, **_kw:(original[0],SimpleNamespace(create_job=ambiguous),original[2]))
     with pytest.raises(w.RestoreSubmissionError):run(inv)
     context=json.loads(inv.session.scalar(select(store.preparations.c.context_json)))
     context['requests']['GLACIER']['Manifest']['Location']['ETag']='changed'
@@ -292,7 +937,7 @@ def test_missing_outcomes_are_not_treated_as_zero_or_full_acceptance(inventory, 
     inv.session.execute(update(m.RestoreObjectResult).values(task_status='SUCCEEDED'))
     inv.task=inv.session.scalar(select(m.Task).where(m.Task.kind=='POLL_RESTORE'))
     inv.task.state='RUNNING';inv.task.worker_id=w.WORKER_ID;inv.session.commit()
-    monkeypatch.setattr(w,'aws_clients',lambda *_a:(object(),SimpleNamespace(describe_job=lambda **_kw:{'Job':{'Status':'Complete'}}),'123456789012'))
+    monkeypatch.setattr(w,'aws_clients',lambda *_a, **_kw:(object(),SimpleNamespace(describe_job=lambda **_kw:{'Job':{'Status':'Complete'}}),'123456789012'))
     monkeypatch.setattr(w,'import_completion_report',lambda *_a,**_kw:(True,dict(list_requests=1,get_requests=1)))
     monkeypatch.setattr(w,'restored_pending_archives_from_head',lambda *_a,**_kw:pytest.fail('unproven membership cannot be accepted'))
     w.poll_restore(inv.session,inv.task,inv.settings)
@@ -308,13 +953,13 @@ def test_dedicated_sei_entrypoint_retries_ambiguous_job_with_same_request(invent
     def factory():yield inv.session
     monkeypatch.setattr(execution,'SessionLocal',factory)
     monkeypatch.setattr(execution,'runtime_settings',lambda _s:inv.settings)
-    monkeypatch.setattr(execution,'claim_task',lambda *_a:inv.task)
+    monkeypatch.setattr(execution,'claim_task',lambda *_a, **_kw:inv.task)
     original=w.aws_clients(inv.settings,inv.source.aws_region,inv.source)
     def create(**kwargs):
         result=original[1].create_job(**kwargs)
         if len(inv.requests)==1:raise TimeoutError()
         return result
-    monkeypatch.setattr(w,'aws_clients',lambda *_a:(original[0],SimpleNamespace(create_job=create),original[2]))
+    monkeypatch.setattr(w,'aws_clients',lambda *_a, **_kw:(original[0],SimpleNamespace(create_job=create),original[2]))
     execution.run_once.__wrapped__()
     assert inv.task.state=='READY' and inv.task.failure_count==1 and len(inv.jobs)==1
     inv.task.state='RUNNING';inv.task.worker_id=w.WORKER_ID;inv.session.commit()

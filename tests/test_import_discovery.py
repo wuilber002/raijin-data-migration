@@ -20,11 +20,19 @@ def setup(session,monkeypatch):
     from app import host_resources
     monkeypatch.setattr(worker.DISCOVERY_RESOURCE_PROBE, 'sample',
         lambda: host_resources.Snapshot(30 * host_resources.GIB, 12 * host_resources.GIB))
+    connection=m.AwsConnection(label='targeted-test',secret_ocid='test-secret',
+        aws_account_id='123456789012',default_region='us-east-1',control_bucket='control')
+    profile=m.AwsConnectionRegion(aws_connection=connection,aws_region='us-east-1',
+        control_bucket='control',active=True,s3_addressing_style='auto')
+    session.add_all([connection,profile]);session.flush()
     source=m.Source(name='targeted-source',s3_bucket='test-bucket',s3_prefix='allowed/',aws_region='us-east-1',
+        aws_bucket_region='us-east-1',aws_connection_id=connection.id,aws_connection_region_id=profile.id,
+        aws_connection=connection,aws_connection_region=profile,
         destination_bucket='dest',destination_prefix='frozen',status='RESTORING',discovery_generation=3,
         discovery_inventory_objects=1,discovery_size_bytes=100,
         discovery_storage_classes_json=json.dumps([dict(storage_class='STANDARD',objects=1,bytes=100)]),
         discovery_completed_at=m.utcnow()-timedelta(days=2))
+    m.freeze_source_endpoint_configuration(source,connection)
     session.add(source);session.flush()
     original=m.ObjectRecord(source_id=source.id,object_key='allowed/existing',destination_object_key='original-route',
         size_bytes=100,storage_class='STANDARD',state='TRANSFERRED')
@@ -194,6 +202,33 @@ def test_status_is_bounded_and_owner_scoped(setup):
     assert denied.value.status_code==404 and calls==[]
 
 
+def test_unaligned_source_cannot_start_exact_key_discovery(setup):
+    session,source,_,calls,_=setup
+    source.aws_bucket_region=None;session.commit()
+    with pytest.raises(HTTPException) as error:
+        discovery.start(session,source.id,payload('allowed/new'),0,str(uuid4()))
+    assert error.value.status_code == 409
+    assert session.scalar(select(func.count()).select_from(m.DiscoveryJob)) == 0
+    assert session.scalar(select(func.count()).select_from(discovery.drafts)) == 0
+    assert calls == []
+
+
+def test_unaligned_source_cannot_retry_or_release_existing_import_evidence(setup):
+    session,source,_,calls,_=setup;identity=str(uuid4())
+    discovery.start(session,source.id,payload('allowed/found','allowed/missing'),0,identity)
+    run(session,source,identity)
+    held=list(session.scalars(select(discovery.holds.c.object_id)))
+    before=discovery.describe(session,source.id,identity,0)
+    source.aws_bucket_region=None;session.commit()
+    with pytest.raises(HTTPException) as error:
+        discovery.retry(session,source.id,identity,0)
+    assert error.value.status_code == 409
+    after=discovery.describe(session,source.id,identity,0)
+    assert after['state'] == before['state'] and after['completed'] == before['completed']
+    assert list(session.scalars(select(discovery.holds.c.object_id))) == held
+    assert len(calls) == 2
+
+
 def test_retry_only_failed_keys_preserves_successful_objects_and_holds(setup,monkeypatch):
     session,source,_,calls,fake=setup;identity=str(uuid4())
     discovery.start(session,source.id,payload('allowed/found','allowed/missing'),0,identity)
@@ -234,6 +269,36 @@ def test_cancellation_from_independent_transaction_is_not_blocked_by_head_object
     assert len(calls)==1
     assert discovery.get(session,source.id,identity)['state']=='CANCELLED'
     assert not session.scalar(select(m.ObjectRecord.id).where(m.ObjectRecord.object_key=='allowed/new'))
+
+
+def test_exact_discovery_stops_new_requests_after_profile_is_disabled(setup, monkeypatch):
+    from sqlalchemy.orm import sessionmaker
+    session,source,_,calls,fake=setup;identity=str(uuid4());source_id=source.id
+    profile_id=source.aws_connection_region_id
+    discovery.start(session,source_id,payload('allowed/new-a','allowed/new-b'),8,identity)
+    original=fake.head_object
+    def disable_after_first(**kwargs):
+        result=original(**kwargs)
+        with sessionmaker(bind=session.get_bind())() as other:
+            other.get(m.AwsConnectionRegion,profile_id).active=False
+            other.commit()
+        return result
+    monkeypatch.setattr(fake,'head_object',disable_after_first)
+    job=run(session,source,identity)
+    assert [call['Key'] for call in calls]==['allowed/new-a']
+    assert job.state=='READY' and job.worker_id is None and job.lease_expires_at is None
+    assert session.scalar(select(m.ObjectRecord.id).where(m.ObjectRecord.object_key=='allowed/new-a')) is not None
+    assert session.scalar(select(m.ObjectRecord.id).where(m.ObjectRecord.object_key=='allowed/new-b')) is None
+    assert discovery.get(session,source_id,identity)['state']=='RUNNING'
+    assert session.scalar(select(func.count()).select_from(discovery.holds))==1
+    with sessionmaker(bind=session.get_bind())() as other:
+        other.get(m.AwsConnectionRegion,profile_id).active=True
+        other.commit()
+    monkeypatch.setattr(fake,'head_object',original)
+    resumed=run(session,source,identity)
+    assert resumed.state=='SUCCEEDED' and resumed.error is None
+    assert [call['Key'] for call in calls]==['allowed/new-a','allowed/new-b']
+    assert session.scalar(select(func.count()).select_from(discovery.holds))==2
 
 
 @pytest.mark.parametrize('entry',['dedicated','compatibility'])

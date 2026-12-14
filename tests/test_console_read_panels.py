@@ -34,6 +34,37 @@ def calls(session, project, source):
     }
 
 
+def test_published_sources_panel_includes_region_detection_failure(fixture):
+    engine, factory, _, source_id = fixture
+    with factory() as session:
+        source = session.get(main.Source, source_id)
+        source.aws_bucket_region = None
+        main.record_event(session, 'SOURCE_BUCKET_REGION_DETECTION_FAILED',
+            'Falha ao determinar a região.', source_id=source_id)
+        session.commit()
+    settle(engine)
+    with engine.connect() as connection:
+        payload = rm.published_payload(connection, 'ui/sources', 0)
+        source = next(item for item in payload['items'] if item['id'] == source_id)
+        assert source['aws_region_detection_failed'] is True
+
+
+def test_published_sources_panel_includes_region_access_failure(fixture):
+    engine, factory, _, source_id = fixture
+    with factory() as session:
+        source = session.get(main.Source, source_id)
+        source.aws_bucket_region = 'us-east-1'
+        source.aws_connection_region_id = None
+        main.record_event(session, 'SOURCE_REGION_ACCESS_VALIDATION_FAILED',
+            'Falha ao validar o acesso.', source_id=source_id)
+        session.commit()
+    settle(engine)
+    with engine.connect() as connection:
+        payload = rm.published_payload(connection, 'ui/sources', 0)
+        source = next(item for item in payload['items'] if item['id'] == source_id)
+        assert source['aws_region_access_validation_failed'] is True
+
+
 def assert_contract(actual, expected, path=""):
     if isinstance(expected, dict):
         assert actual.keys() == expected.keys(), path

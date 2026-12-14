@@ -96,9 +96,16 @@ def test_real_dispatch_setup_failure_releases_only_unstarted_batch_and_keeps_sou
     assert not worker.ensure_transfer_task(session, session.get(main.Wave, wave.id))
     task.available_at = datetime.now(timezone.utc)-timedelta(seconds=1)
     session.commit()
-    assert worker.ensure_transfer_task(session, wave)
-    session.commit()
-    assert worker.global_lane_has_competing_ready_item(session, other.id)
+    if phase == 'aws':
+        # STS authentication holds require an explicit validated unlock;
+        # expiration of the task backoff must not clear that incident.
+        assert main.aws_auth_blocker.is_blocked(session, source)
+        assert not worker.ensure_transfer_task(session, wave)
+        assert not worker.global_lane_has_competing_ready_item(session, other.id)
+    else:
+        assert worker.ensure_transfer_task(session, wave)
+        session.commit()
+        assert worker.global_lane_has_competing_ready_item(session, other.id)
 
 
 def test_oci_error_evidence_keeps_only_safe_correlation_fields():

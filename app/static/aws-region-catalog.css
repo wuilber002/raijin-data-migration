@@ -1,0 +1,6 @@
+.aws-region-catalog{margin:1rem 0;padding:.8rem;border:1px solid #52627e;border-radius:7px}
+.aws-region-catalog h3{margin:0 0 .4rem}
+.aws-region-catalog .aws-region-list{max-height:calc(11rem + 2px);overflow-y:auto;margin:.5rem 0;padding:0;list-style:none;border:1px solid #334155;border-radius:4px}
+.aws-region-catalog .aws-region-list li{height:2.2rem;display:flex;align-items:center;padding:0 .65rem;border-bottom:1px solid #334155;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.aws-region-catalog .aws-region-list li:last-child{border-bottom:0}
+.aws-region-catalog .aws-region-notice{min-height:1.2rem;margin:.35rem 0}

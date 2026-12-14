@@ -8,7 +8,7 @@ import csv
 import hashlib
 import json
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from urllib.parse import quote
 
@@ -23,6 +23,36 @@ FAMILIES = ('GLACIER', 'INTELLIGENT_TIERING')
 
 class SubmissionHeld(RuntimeError):
     """A durable pause/cancellation/ownership change must not become a failure."""
+
+
+class RegionRouteHeld(SubmissionHeld):
+    """A new AWS request is held until the source route is aligned."""
+
+
+def release_region_held(session, task, worker):
+    """Park only our own live task; preserve accepted receipts and other owners."""
+    from app import main as m
+    identity, wave_id = task.id, task.wave_id
+    session.rollback()
+    current = session.scalar(select(m.Task).where(m.Task.id == identity).with_for_update()
+                             .execution_options(populate_existing=True))
+    if not current or current.state != 'RUNNING' or current.worker_id != worker.WORKER_ID:
+        session.rollback()
+        return
+    wave_status = session.scalar(select(m.Wave.status).where(m.Wave.id == wave_id))
+    if wave_status in {'PAUSED', 'SUPERSEDED', 'COMPLETED', 'VERIFIED', 'RESTORE_REAPPROVAL_REQUIRED'}:
+        session.rollback()
+        release_held(session, task, worker)
+        return
+    message = 'Restore aguardando alinhamento da região; jobs aceitos foram preservados.'
+    changed_message = current.error != message
+    current.state, current.worker_id, current.lease_expires_at = 'READY', None, None
+    current.available_at = worker.utcnow() + timedelta(minutes=5)
+    current.attempts = max(0, int(current.attempts or 0) - 1)
+    current.error = message
+    if changed_message:
+        worker.event(session, 'RESTORE_SUBMISSION_REGION_HELD', message, wave_id=wave_id)
+    session.commit()
 
 
 def release_held(session, task, worker):
@@ -76,6 +106,15 @@ def _check(session, task, worker):
         raise SubmissionHeld('Restore preparation held by durable execution policy')
     if worker.worker_shutdown_requested():
         raise worker.GracefulWorkerShutdown('Sei shutdown requested at restore preparation checkpoint')
+
+
+def _check_region_before_cloud(session, source_id):
+    """Hold fresh AWS calls, but never prevent persisting an accepted response."""
+    from app import main as m
+    eligible = session.scalar(select(m.Source.id).where(
+        m.Source.id == source_id, m.source_region_aligned_condition()).limit(1))
+    if eligible is None:
+        raise RegionRouteHeld('Restore preparation held: source regional route is not aligned')
 
 
 def _load(session, task, worker):
@@ -249,8 +288,13 @@ def submit(session, task, settings, worker):
             objects = [SimpleNamespace(**row) for row in packet]
             tiered = [obj for obj in objects if str(obj.storage_class or '').upper() == 'INTELLIGENT_TIERING']
             if tiered:
+                _check_region_before_cloud(session, source.id)
                 try:
-                    observed, metrics = worker.classify_intelligent_tiering_access(cloud(context)[0], source, tiered)
+                    observed, metrics = worker.classify_intelligent_tiering_access(
+                        cloud(context)[0], source, tiered,
+                        before_batch=lambda: _check_region_before_cloud(session, source.id))
+                except RegionRouteHeld:
+                    raise
                 except Exception as error:
                     raise worker.restore_submission_error('Intelligent-Tiering classification', error) from error
                 for obj in tiered:
@@ -265,6 +309,7 @@ def submit(session, task, settings, worker):
                 else:
                     progress['direct_objects'] += 1
             if any(grouped.values()) and not preflight_done:
+                _check_region_before_cloud(session, source.id)
                 if not context['operation']:
                     # Direct-access waves do not need AWS credentials at all.
                     # The resolver carries secrets: freeze only these fields.
@@ -332,9 +377,13 @@ def submit(session, task, settings, worker):
         if item['phase'] == 'PREPARED':
             operation = context['operation']
             attempt.manifest_key = f"{operation['control_prefix'].rstrip('/')}/manifests/wave-{wave.id}/attempt-{attempt.id}.csv"
+            _check_region_before_cloud(session, source.id)
             try:
                 with _manifest(session, attempt, context['source_bucket'], item['has_versions']) as body:
                     _check(session, task, worker)
+                    # Building a large manifest can take appreciable time;
+                    # check again immediately before starting its upload.
+                    _check_region_before_cloud(session, source.id)
                     response = cloud(context)[0].put_object(Bucket=operation['control_bucket'],
                         Key=attempt.manifest_key, Body=body, ContentType='text/csv')
             except (SubmissionHeld, worker.GracefulWorkerShutdown):
@@ -348,6 +397,7 @@ def submit(session, task, settings, worker):
             continue
         if item['phase'] == 'MANIFEST_READY':
             _check(session, task, worker)
+            _check_region_before_cloud(session, source.id)
             try:
                 response = cloud(context)[1].create_job(**context['requests'][family])
             except Exception as error:

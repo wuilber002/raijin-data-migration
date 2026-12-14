@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import oci
 import pytest
+from fastapi import HTTPException
 from botocore.exceptions import ClientError
 from sqlalchemy import MetaData, event, func, select, text, update
 from sqlalchemy.orm import sessionmaker
@@ -27,6 +28,15 @@ def connected(session, name='broken', *, connection=None, region='us-east-1', st
             migration_role_arn='arn:aws:iam::123456789012:role/migration')
         session.add(connection); session.flush()
     source.aws_connection=connection; source.aws_region=region
+    regional = session.scalar(select(main.AwsConnectionRegion).where(
+        main.AwsConnectionRegion.aws_connection_id == connection.id,
+        main.AwsConnectionRegion.aws_region == region))
+    if regional is None:
+        regional = main.AwsConnectionRegion(aws_connection_id=connection.id,
+            aws_region=region, control_bucket='control', active=True)
+        session.add(regional); session.flush()
+    source.aws_connection_region = regional
+    source.aws_bucket_region = region
     profile=main.connection_endpoint_configuration(connection); profile['sts_endpoint_url']=sts
     source.aws_endpoint_snapshot_json=json.dumps(profile)
     session.commit()
@@ -90,6 +100,159 @@ def test_blocked_ready_prefix_does_not_starve_claims_or_force_healthy_source_yie
     assert main.select_global_transfer_lane_candidate(session,{broken.id,healthy.id},record_decision=False).id==healthy_item.id
     assert worker.claim_task(session,300).id==valid.id
     assert worker.claim_task(session,300, frozenset({'SUBMIT_BATCH_RESTORE','POLL_RESTORE'})) is None
+
+
+def test_region_gate_holds_restore_recovery_until_alignment(session):
+    source, wave, *_ = connected(session)
+    source.aws_bucket_region = None
+    ready = main.Task(wave_id=wave.id, kind='SUBMIT_BATCH_RESTORE', state='READY')
+    session.add(ready); session.commit()
+    assert worker.claim_task(session, 300, frozenset({'SUBMIT_BATCH_RESTORE'})) is None
+    ready.state = 'RUNNING'
+    ready.worker_id = worker.WORKER_ID
+    ready.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    session.commit()
+    assert worker.claim_task(session, 300, frozenset({'SUBMIT_BATCH_RESTORE'})) is None
+    source.aws_bucket_region = source.aws_region
+    session.commit()
+    assert worker.claim_task(session, 300, frozenset({'SUBMIT_BATCH_RESTORE'})).id == ready.id
+
+
+@pytest.mark.parametrize('invalid_bucket', ['', '\t', 'bad_bucket'])
+@pytest.mark.parametrize('expired_lease', [False, True])
+def test_invalid_control_bucket_does_not_claim_restore_or_starve_healthy_source(session, invalid_bucket, expired_lease):
+    broken, broken_wave, *_ = connected(session)
+    healthy, healthy_wave, *_ = connected(session, 'healthy-control')
+    broken.aws_connection_region.control_bucket = invalid_bucket
+    now = datetime.now(timezone.utc)
+    blocked = main.Task(wave_id=broken_wave.id, kind='SUBMIT_BATCH_RESTORE',
+        state='RUNNING' if expired_lease else 'READY', worker_id='old-worker' if expired_lease else None,
+        lease_expires_at=now-timedelta(minutes=1) if expired_lease else None,
+        attempts=1 if expired_lease else 0, available_at=now-timedelta(minutes=2))
+    eligible = main.Task(wave_id=healthy_wave.id, kind='SUBMIT_BATCH_RESTORE', state='READY',
+        available_at=now-timedelta(minutes=1))
+    session.add_all([blocked, eligible]); session.commit()
+    claimed = worker.claim_task(session, 300, frozenset({'SUBMIT_BATCH_RESTORE'}))
+    assert claimed is not None and claimed.id == eligible.id
+    session.refresh(blocked)
+    assert blocked.state == ('RUNNING' if expired_lease else 'READY')
+    assert blocked.worker_id == ('old-worker' if expired_lease else None)
+    assert blocked.attempts == (1 if expired_lease else 0)
+    assert main.source_region_alignment(broken)['status'] == 'MISSING_CONTROL_BUCKET'
+    assert main.source_region_alignment(healthy)['ready']
+
+
+def test_invalid_control_bucket_does_not_claim_new_transfer_dispatcher(session):
+    broken, broken_wave, _obj, broken_item = connected(session)
+    healthy, healthy_wave, _obj, healthy_item = connected(session, 'healthy-control')
+    broken.aws_connection_region.control_bucket = 'invalid_bucket'
+    now = datetime.now(timezone.utc)
+    blocked = main.Task(wave_id=broken_wave.id, kind='TRANSFER_CONTINUOUS', state='READY',
+        available_at=now-timedelta(minutes=2))
+    eligible = main.Task(wave_id=healthy_wave.id, kind='TRANSFER_CONTINUOUS', state='READY',
+        available_at=now-timedelta(minutes=1))
+    session.add_all([blocked, eligible]); session.commit()
+    assert main.select_global_transfer_lane_candidate(session, {broken.id, healthy.id},
+        record_decision=False).id == healthy_item.id
+    claimed = worker.claim_task(session, 300, frozenset({'TRANSFER_CONTINUOUS'}))
+    assert claimed is not None and claimed.id == eligible.id
+    session.refresh(blocked); session.refresh(broken_item)
+    assert blocked.state == 'READY' and blocked.attempts == 0 and broken_item.state == 'READY'
+
+
+def test_transfer_selection_rechecks_profile_after_batch_filter(session, monkeypatch):
+    source, _wave, _obj, _item = connected(session)
+    profile_id = source.aws_connection_region_id
+    original = main.prefer_restored_transfer_query
+    changed = []
+    def mutate_after_filter(current, query, source_id):
+        if not changed:
+            changed.append(True)
+            if current.bind.dialect.name == 'postgresql':
+                with sessionmaker(bind=current.bind)() as other:
+                    other.get(main.AwsConnectionRegion, profile_id).active = False
+                    other.commit()
+            else:
+                source.aws_connection_region.active = False
+                current.flush()
+        return original(current, query, source_id)
+    monkeypatch.setattr(main, 'prefer_restored_transfer_query', mutate_after_filter)
+    assert main.select_global_transfer_lane_candidate(session, {source.id}) is None
+    assert changed and not session.scalar(select(func.count(main.TransferLaneDecision.id)))
+    assert not session.scalar(select(func.count(main.Event.id)).where(main.Event.kind == 'GLOBAL_TRANSFER_LANE_DECISION'))
+
+
+def test_transfer_selection_retries_healthy_source_after_concurrent_region_change(session, monkeypatch):
+    broken, _wave, _obj, broken_item = connected(session)
+    healthy, _wave, _obj, healthy_item = connected(session, 'healthy-after-change')
+    broken_item.priority_score = 100
+    healthy_item.priority_score = 1
+    profile_id = broken.aws_connection_region_id
+    session.commit()
+    original = main.prefer_restored_transfer_query
+    changed = []
+    def mutate_after_filter(current, query, source_id):
+        if not changed:
+            changed.append(True)
+            if current.bind.dialect.name == 'postgresql':
+                with sessionmaker(bind=current.bind)() as other:
+                    other.get(main.AwsConnectionRegion, profile_id).active = False
+                    other.commit()
+            else:
+                broken.aws_connection_region.active = False
+                current.flush()
+        return original(current, query, source_id)
+    monkeypatch.setattr(main, 'prefer_restored_transfer_query', mutate_after_filter)
+    assert main.select_global_transfer_lane_candidate(session, {broken.id, healthy.id},
+        record_decision=False) is None
+    assert main.select_global_transfer_lane_candidate(session, {broken.id, healthy.id},
+        record_decision=False).id == healthy_item.id
+    assert not session.scalar(select(func.count(main.TransferLaneDecision.id)))
+
+
+def test_unaligned_region_holds_discovery_but_existing_restore_poll_can_continue(session):
+    source, wave, *_ = connected(session)
+    source.aws_bucket_region = None
+    session.flush()
+    with pytest.raises(HTTPException) as error:
+        main.queue_discovery(source, session)
+    assert error.value.status_code == 409
+    job = main.DiscoveryJob(source_id=source.id, state='READY')
+    poll = main.Task(wave_id=wave.id, kind='POLL_RESTORE', state='READY')
+    session.add_all([job, poll]); session.commit()
+    assert worker.claim_discovery_job(session, 300) is None
+    assert worker.claim_task(session, 300, frozenset({'POLL_RESTORE'})).id == poll.id
+    session.refresh(job)
+    assert job.state == 'READY' and job.attempts == 0
+
+
+def test_unaligned_discovery_does_not_starve_aligned_source(session):
+    blocked, *_ = connected(session, 'blocked-region')
+    healthy, *_ = connected(session, 'healthy-region')
+    blocked.aws_bucket_region = None
+    now = main.utcnow()
+    first = main.DiscoveryJob(source_id=blocked.id, state='READY', available_at=now - timedelta(seconds=10))
+    second = main.DiscoveryJob(source_id=healthy.id, state='READY', available_at=now - timedelta(seconds=5))
+    session.add_all([first, second]); session.commit()
+    claimed = worker.claim_discovery_job(session, 300)
+    assert claimed is not None and claimed.id == second.id
+    session.refresh(first)
+    assert first.state == 'READY' and first.attempts == 0
+
+
+def test_unaligned_reclaimed_dispatcher_parks_without_completing_wave_or_changing_queue(session, monkeypatch):
+    source, wave, _obj, item = connected(session)
+    source.aws_bucket_region = None
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state='RUNNING',
+                     worker_id=worker.WORKER_ID, attempts=1)
+    session.add(task); session.commit()
+    before = (wave.status, item.state, item.lease_token, item.lease_owner)
+    monkeypatch.setattr(worker, 'aws_clients', lambda *_a, **_k: pytest.fail('Não deve chamar AWS'))
+    worker.transfer_continuous(session, task, main.runtime_settings(session))
+    session.refresh(wave); session.refresh(item); session.refresh(task)
+    assert task.state == 'READY' and task.worker_id is None and task.attempts == 0
+    assert (wave.status, item.state, item.lease_token, item.lease_owner) == before
+    assert worker.claim_task(session, 300, frozenset({'TRANSFER_CONTINUOUS'})) is None
 
 
 def test_discovery_and_restore_pending_work_remains_ready_but_unclaimable(session):
@@ -301,3 +464,126 @@ def test_final_unlock_cas_locks_configuration_only_after_provider_validation(ses
         assert any('from aws_connections' in sql for sql in locked)
         assert any('from sources' in sql for sql in locked)
     assert session.scalar(select(auth.blocks.c.state))=='CLEARED'
+
+
+def test_unlock_refuses_unaligned_region_without_aws_call(session, monkeypatch):
+    source,*_=connected(session)
+    auth.record_failure(session,source,invalid());session.commit()
+    block=dict(session.execute(select(auth.blocks)).mappings().one())
+    source.aws_bucket_region='sa-east-1';session.commit()
+    monkeypatch.setattr(worker,'aws_clients',lambda *_a,**_k:pytest.fail('Rota desalinhada não deve consultar AWS'))
+    with pytest.raises(HTTPException) as error:
+        main.validate_unlock_aws_auth(block['connection_id'],block['context_key'],
+            main.AwsAuthUnlock(source_id=source.id,incident_id=block['incident_id'],confirmed=True),
+            SimpleNamespace(),session=session)
+    assert error.value.status_code==409
+    assert session.scalar(select(auth.blocks.c.state))=='BLOCKED'
+
+
+def test_unlock_keeps_block_if_region_changes_during_probe(session, monkeypatch):
+    source,*_=connected(session)
+    auth.record_failure(session,source,invalid());session.commit()
+    block=dict(session.execute(select(auth.blocks)).mappings().one())
+    def change_region(*_args,**_kwargs):
+        source.aws_bucket_region='sa-east-1';session.commit()
+        return None,None,'123456789012'
+    monkeypatch.setattr(worker,'aws_clients',change_region)
+    with pytest.raises(HTTPException) as error:
+        main.validate_unlock_aws_auth(block['connection_id'],block['context_key'],
+            main.AwsAuthUnlock(source_id=source.id,incident_id=block['incident_id'],confirmed=True),
+            SimpleNamespace(),session=session)
+    assert error.value.status_code==409
+    assert session.scalar(select(auth.blocks.c.state))=='BLOCKED'
+
+
+def test_restore_poll_holds_known_job_when_attempt_region_differs(session, monkeypatch):
+    source,wave,obj,_item=connected(session)
+    attempt=main.RestoreAttempt(wave_id=wave.id,aws_region='sa-east-1',job_id='existing-job')
+    session.add(attempt);session.flush()
+    obj.restore_attempt_id=attempt.id;obj.state=main.ObjectState.RESTORE_REQUESTED
+    wave.batch_job_id='existing-job';wave.status='RESTORING'
+    task=main.Task(wave_id=wave.id,kind='POLL_RESTORE',state='RUNNING',worker_id=worker.WORKER_ID,attempts=1)
+    session.add(task);session.commit()
+    monkeypatch.setattr(worker,'aws_clients',lambda *_a,**_kw:pytest.fail('Não deve chamar AWS'))
+    monkeypatch.setattr(worker,'aws_operation_config',lambda *_a,**_kw:pytest.fail('Não deve carregar credencial'))
+    worker.poll_restore(session,task,main.runtime_settings(session))
+    assert task.state==main.TaskState.READY and task.worker_id is None and task.lease_expires_at is None
+    assert task.attempts==0 and 'região' in task.error
+    assert wave.status=='RESTORING' and wave.batch_job_id=='existing-job'
+    assert attempt.job_id=='existing-job' and attempt.aws_region=='sa-east-1'
+    assert session.scalar(select(func.count(main.Event.id)).where(main.Event.kind=='RESTORE_POLL_REGION_HELD'))==1
+    task.state='RUNNING';task.worker_id=worker.WORKER_ID;session.commit()
+    worker.poll_restore(session,task,main.runtime_settings(session))
+    assert session.scalar(select(func.count(main.Event.id)).where(main.Event.kind=='RESTORE_POLL_REGION_HELD'))==1
+    attempt.aws_region=source.aws_region;task.state='RUNNING';task.worker_id=worker.WORKER_ID;session.commit()
+    monkeypatch.setattr(worker,'aws_operation_config',lambda *_a,**_kw:{})
+    def resumed(*_args,**_kwargs):
+        raise RuntimeError('probe reached')
+    monkeypatch.setattr(worker,'aws_clients',resumed)
+    with pytest.raises(RuntimeError,match='probe reached'):
+        worker.poll_restore(session,task,main.runtime_settings(session))
+
+
+@pytest.mark.parametrize('invalid_route', ['missing', 'inactive', 'wrong-region', 'snapshot-changed', 'missing-control'])
+def test_restore_poll_holds_if_regional_route_unproven_even_when_attempt_matches(session, monkeypatch, invalid_route):
+    source,wave,obj,_item=connected(session)
+    attempt=main.RestoreAttempt(wave_id=wave.id,aws_region=source.aws_region,job_id='existing-job')
+    session.add(attempt);session.flush()
+    obj.restore_attempt_id=attempt.id;obj.state=main.ObjectState.RESTORE_REQUESTED
+    wave.batch_job_id='existing-job';wave.status='RESTORING'
+    if invalid_route == 'missing':
+        source.aws_connection_region_id=None
+        session.expire(source,['aws_connection_region'])
+    elif invalid_route == 'inactive':
+        source.aws_connection_region.active=False
+    elif invalid_route == 'wrong-region':
+        source.aws_connection_region.aws_region='sa-east-1'
+    elif invalid_route == 'missing-control':
+        source.aws_connection_region.control_bucket='   '
+    else:
+        source.aws_endpoint_snapshot_json='{}'
+    task=main.Task(wave_id=wave.id,kind='POLL_RESTORE',state='RUNNING',worker_id=worker.WORKER_ID,attempts=1)
+    session.add(task);session.commit()
+    monkeypatch.setattr(worker,'aws_clients',lambda *_a,**_kw:pytest.fail('Não deve chamar AWS'))
+    monkeypatch.setattr(worker,'aws_operation_config',lambda *_a,**_kw:pytest.fail('Não deve usar bucket padrão'))
+    worker.poll_restore(session,task,main.runtime_settings(session))
+    assert task.state==main.TaskState.READY and 'Rota regional' in task.error
+    assert wave.status=='RESTORING' and wave.batch_job_id=='existing-job'
+    assert attempt.job_id=='existing-job'
+
+
+def test_restore_poll_can_check_existing_job_before_bucket_observation(session, monkeypatch):
+    source,wave,obj,_item=connected(session)
+    attempt=main.RestoreAttempt(wave_id=wave.id,aws_region=source.aws_region,job_id='existing-job')
+    session.add(attempt);session.flush()
+    obj.restore_attempt_id=attempt.id;obj.state=main.ObjectState.RESTORE_REQUESTED
+    wave.batch_job_id='existing-job';wave.status='RESTORING';source.aws_bucket_region=None
+    task=main.Task(wave_id=wave.id,kind='POLL_RESTORE',state='RUNNING',worker_id='worker',attempts=1)
+    session.add(task);session.commit()
+    monkeypatch.setattr(worker,'connection_values',lambda *_: {'access_key_id':'key',
+        'secret_access_key':'secret', 'aws_account_id':'123456789012'})
+    monkeypatch.setattr(worker,'connection_role_arn',lambda *_:'role')
+    calls=[]
+    def describe(**kwargs):
+        calls.append(kwargs)
+        return {'Job':{'Status':'Active', 'ProgressSummary':{'NumberOfTasksSucceeded':1}}}
+    monkeypatch.setattr(worker,'aws_clients',lambda *_args,**_kwargs: (
+        None, SimpleNamespace(describe_job=describe), '123456789012'))
+    worker.poll_restore(session,task,main.runtime_settings(session))
+    assert calls == [{'AccountId':'123456789012', 'JobId':'existing-job'}]
+    assert attempt.job_id == 'existing-job' and attempt.job_status == 'Active'
+    assert attempt.succeeded_objects == 1 and wave.status == 'RESTORING'
+
+
+def test_restore_poll_does_not_invent_region_for_legacy_job(session, monkeypatch):
+    source,wave,_obj,_item=connected(session)
+    wave.batch_job_id='legacy-job';wave.status='RESTORING'
+    task=main.Task(wave_id=wave.id,kind='POLL_RESTORE',state='RUNNING',worker_id=worker.WORKER_ID,attempts=1)
+    session.add(task);session.commit()
+    monkeypatch.setattr(worker,'aws_clients',lambda *_a,**_kw:pytest.fail('Não deve consultar AWS'))
+    monkeypatch.setattr(worker,'aws_operation_config',lambda *_a,**_kw:pytest.fail('Não deve carregar credencial'))
+    worker.poll_restore(session,task,main.runtime_settings(session))
+    assert task.state==main.TaskState.READY and task.worker_id is None and task.attempts==0
+    assert 'sem tentativa' in task.error
+    assert wave.status=='RESTORING' and wave.batch_job_id=='legacy-job'
+    assert not list(session.scalars(select(main.RestoreAttempt.id).where(main.RestoreAttempt.wave_id==wave.id)))
