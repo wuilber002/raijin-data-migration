@@ -83,6 +83,22 @@ def test_barrier_blocks_admission_and_requires_old_operation_acknowledgement(dat
         m.enter(database, actor="admin", reason="different target", revision="b" * 40)
 
 
+def test_worker_checkpoint_acknowledges_only_after_active_operation_finishes(database,monkeypatch):
+    monkeypatch.setitem(globals(),'SessionLocal',sessionmaker(bind=database))
+    def work(role='raikou-shin'):
+        m.enter(database,actor='test',reason='maintenance')
+        with sessionmaker(bind=database)() as session:
+            assert m.checkpoint_requested(session)
+        with database.connect() as connection:
+            assert connection.execute(select(m.operations).where(m.operations.c.component==role)).first()
+        raise m.WorkerCheckpoint()
+    assert m.guarded_worker(work)() is None
+    with database.connect() as connection:
+        assert connection.execute(select(m.operations).where(m.operations.c.component=='raikou-shin')).first() is None
+        participant=connection.execute(select(m.participants).where(m.participants.c.component=='raikou-shin')).mappings().one()
+        assert participant['state']=='HELD'
+
+
 def test_acknowledgement_does_not_expire_a_crashed_operation(database):
     token = m.admit(database, "raikou-sei", worker=True)
     m.enter(database, actor="admin", reason="update")

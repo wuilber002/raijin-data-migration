@@ -23,6 +23,7 @@ class Crash(BaseException):
 def inventory(session, monkeypatch):
     with session.get_bind().begin() as connection:
         store.install(connection)
+        w.maintenance.locked_control(connection)
     settings = m.RuntimeSettings(id=1)
     connection = m.AwsConnection(label='test-restore', secret_ocid='test-secret',
         aws_account_id='123456789012', default_region='us-east-1', control_bucket='control')
@@ -464,6 +465,70 @@ def test_availability_walk_checkpoints_bounded_pages_and_survives_restart(invent
     assert inv.wave.availability_head_requests==1003
     assert inv.wave.last_availability_poll_objects==503
     assert len(inv.jobs)==1
+
+
+def test_poll_maintenance_yields_after_committed_page_and_resumes(inventory,monkeypatch):
+    inv=inventory;inv.add(1003);run(inv)
+    inv.task=inv.session.scalar(select(m.Task).where(m.Task.kind=='POLL_RESTORE'))
+    inv.task.state='RUNNING';inv.task.worker_id=w.WORKER_ID;inv.task.attempts=1
+    attempt=inv.session.scalar(select(m.RestoreAttempt));attempt.completed_at=w.utcnow();attempt.report_manifest_key='manifest.json'
+    inv.session.commit()
+    monkeypatch.setattr(w,'aws_clients',lambda *_a,**_kw:(object(),object(),'123456789012'))
+    monkeypatch.setattr(w.time,'sleep',lambda _delay:None)
+    token=w.maintenance.admit(inv.session.get_bind(),'raikou-sei',worker=True)
+    assert token
+    calls=[]
+    def head(_s3,_source,objects,progress_callback,before_batch):
+        before_batch();calls.append([obj.id for obj in objects])
+        ready={obj.id:None for obj in objects};metrics=dict(requests=len(objects),throttle_retries=0,elapsed_seconds=1.0)
+        progress_callback(metrics,ready)
+        if len(calls)==1:
+            w.maintenance.enter(inv.session.get_bind(),actor='test',reason='checkpoint')
+        return ready,metrics
+    monkeypatch.setattr(w,'restored_pending_archives_from_head',head)
+    with pytest.raises(w.RestorePollMaintenancePause):w.poll_restore(inv.session,inv.task,inv.settings)
+    assert inv.session.scalar(select(func.count(m.ObjectRecord.id)).where(m.ObjectRecord.state=='RESTORED'))==500
+    assert w.release_poll_for_maintenance(inv.session,inv.task.id,inv.wave.id)
+    w.maintenance.finish(inv.session.get_bind(),token,'raikou-sei',worker=True)
+    with inv.session.get_bind().connect() as check:
+        participant=check.execute(select(w.maintenance.participants).where(
+            w.maintenance.participants.c.component=='raikou-sei')).mappings().one()
+        assert participant['state']=='HELD'
+    inv.session.refresh(inv.task)
+    assert (inv.task.state,inv.task.worker_id,inv.task.attempts)==('READY',None,0)
+    assert attempt.job_id==inv.wave.batch_job_id
+    with inv.session.get_bind().begin() as other:
+        other.execute(update(w.maintenance.control).where(w.maintenance.control.c.id==1).values(active=False))
+    inv.task.state='RUNNING';inv.task.worker_id=w.WORKER_ID;inv.session.commit()
+    w.poll_restore(inv.session,inv.task,inv.settings)
+    assert inv.task.state=='SUCCEEDED' and inv.wave.status=='RESTORED'
+    assert sum(map(len,calls))==1003 and len({item for page in calls for item in page})==1003
+
+
+@pytest.mark.parametrize('state,owner',[('PAUSED',w.WORKER_ID),('RUNNING','another-worker')])
+def test_poll_maintenance_does_not_overwrite_new_owner_or_operator_hold(inventory,state,owner):
+    inv=inventory;inv.task.state=state;inv.task.worker_id=owner;inv.session.commit()
+    assert not w.release_poll_for_maintenance(inv.session,inv.task.id,inv.wave.id)
+    inv.session.refresh(inv.task)
+    assert (inv.task.state,inv.task.worker_id)==(state,owner)
+
+
+def test_poll_maintenance_before_cloud_avoids_new_requests(inventory,monkeypatch):
+    inv=inventory;inv.add(1);run(inv)
+    inv.task=inv.session.scalar(select(m.Task).where(m.Task.kind=='POLL_RESTORE'))
+    inv.task.state='RUNNING';inv.task.worker_id=w.WORKER_ID;inv.session.commit()
+    inv.session.execute(update(w.maintenance.control).where(w.maintenance.control.c.id==1).values(active=True))
+    inv.session.commit()
+    monkeypatch.setattr(w,'aws_clients',lambda *_a,**_kw:pytest.fail('Não iniciar chamada AWS durante manutenção'))
+    with pytest.raises(w.RestorePollMaintenancePause):w.poll_restore(inv.session,inv.task,inv.settings)
+    assert w.release_poll_for_maintenance(inv.session,inv.task.id,inv.wave.id)
+
+
+def test_poll_missing_maintenance_state_is_held_not_failed(monkeypatch):
+    def missing(_session):raise w.maintenance.MaintenanceActive('missing')
+    monkeypatch.setattr(w.maintenance,'checkpoint_requested',missing)
+    with pytest.raises(w.RestorePollMaintenancePause,match='indisponível'):
+        w.restore_poll_maintenance_checkpoint(None)
 
 
 def test_availability_poll_holds_changed_route_preserves_progress_and_resumes(inventory, monkeypatch):

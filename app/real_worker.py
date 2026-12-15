@@ -75,6 +75,33 @@ RAIKOU_TASK_KINDS = RAIKOU_RESTORE_TASK_KINDS | RAIKOU_AUDIT_TASK_KINDS
 
 class DeepAuditQueuePaused(RuntimeError):
     """The operator paused the optional OCI reread queue."""
+
+
+class RestorePollMaintenancePause(RuntimeError):
+    """Restore polling reached a committed page while maintenance is active."""
+
+
+def restore_poll_maintenance_checkpoint(session):
+    try:
+        active=maintenance.checkpoint_requested(session)
+    except maintenance.MaintenanceActive as error:
+        raise RestorePollMaintenancePause('Estado de manutenção indisponível; acompanhamento retido.') from error
+    if active:
+        raise RestorePollMaintenancePause('Acompanhamento de restore retido em checkpoint.')
+
+
+def release_poll_for_maintenance(session, task_id, wave_id):
+    """Release only our still-running claim without disturbing operator holds."""
+    session.rollback()
+    changed=session.execute(update(Task).where(Task.id==task_id,Task.state==TaskState.RUNNING,
+        Task.worker_id==WORKER_ID).values(state=TaskState.READY,worker_id=None,lease_expires_at=None,
+            error=None,attempts=case((Task.attempts>0,Task.attempts-1),else_=0)),
+        execution_options={'synchronize_session':False}).rowcount
+    if changed:
+        event(session,'RESTORE_POLL_MAINTENANCE_CHECKPOINT',
+            'Acompanhamento retido em checkpoint; resultados confirmados e restore AWS preservados.',wave_id=wave_id)
+    session.commit()
+    return bool(changed)
 RAIJU_TASK_KINDS = frozenset({"TRANSFER_CONTINUOUS"})
 # Aggregate task families are used by scheduling and observability; runtime
 # identities themselves are always the explicit Raikō roles below.
@@ -2539,6 +2566,7 @@ def poll_restore(session, task: Task, settings) -> None:
     def checkpoint():
         restore_submission._check(session, task, sys.modules[__name__])
     wave, source = session.get(Wave, task.wave_id), session.get(Wave, task.wave_id).source
+    restore_poll_maintenance_checkpoint(session)
     def hold_initial_route(message):
         locked_task = session.scalar(select(Task).where(Task.id == task.id)
             .with_for_update().execution_options(populate_existing=True))
@@ -2767,6 +2795,7 @@ def poll_restore(session, task: Task, settings) -> None:
     with task_lease_heartbeat(task.id, settings.task_lease_seconds):
         for packet in restore_object_packets(session, wave.id, pending_only=True):
             checkpoint()
+            restore_poll_maintenance_checkpoint(session)
             pending_archives = [obj for obj in packet if object_requires_restore(obj)]
             if not pending_archives:
                 continue
@@ -2804,6 +2833,7 @@ def poll_restore(session, task: Task, settings) -> None:
     availability_observed_at = utcnow()
     for packet in restore_object_packets(session, wave.id):
         checkpoint()
+        restore_poll_maintenance_checkpoint(session)
         direct = [obj.id for obj in packet if not object_requires_restore(obj) and obj.state in {
             ObjectState.RESTORE_REQUESTED, ObjectState.RESTORE_REQUEST_ACCEPTED, ObjectState.RESTORING, ObjectState.WAVE_ASSIGNED}]
         pending_ids = [obj.id for obj in packet if object_requires_restore(obj) and obj.state in {
@@ -5395,7 +5425,7 @@ def task_kinds_for_role(role: str) -> frozenset[str] | None:
     )
 
 
-def release_dynamic_restore_horizon(session,settings):
+def release_dynamic_restore_horizon(session,settings,*,maintenance_checkpoint=None):
     """Controller-only commits per source, never inside a caller's mutation.
 
     Global capacity is revalidated in every source transaction. The original
@@ -5425,6 +5455,7 @@ def release_dynamic_restore_horizon(session,settings):
         session.commit()
         released=0
         for identity in identities:
+            if maintenance_checkpoint:maintenance_checkpoint()
             # Re-read settings, source/run status and global occupancy after
             # the previous source is durable. No source fence crosses units.
             session.expire_all()
@@ -5450,7 +5481,7 @@ def _controller_source(session, identity):
         .execution_options(populate_existing=True))
 
 
-def reconcile_controller_sources(session):
+def reconcile_controller_sources(session, *, maintenance_checkpoint=None):
     """Commit each source's lifecycle before another source can inherit locks.
 
     This is controller orchestration only. Domain helpers retain their caller's
@@ -5465,6 +5496,7 @@ def reconcile_controller_sources(session):
             .order_by(Source.id)))
         session.commit()
         for identity in identities:
+            if maintenance_checkpoint:maintenance_checkpoint()
             session.expire_all()
             source = _controller_source(session, identity)
             if source is not None:
@@ -5476,7 +5508,7 @@ def reconcile_controller_sources(session):
         raise
 
 
-def replan_controller_sources(session):
+def replan_controller_sources(session, *, maintenance_checkpoint=None):
     """Source-local forecast transactions; settings/admission are reread.
 
     Global restore admission remains in its separately serialized release
@@ -5490,6 +5522,7 @@ def replan_controller_sources(session):
         session.commit()
         changed = 0
         for identity in identities:
+            if maintenance_checkpoint:maintenance_checkpoint()
             session.expire_all()
             if _controller_source(session, identity) is not None:
                 settings = runtime_settings(session)
@@ -5524,6 +5557,10 @@ def run_once(role: str = WORKER_ROLE) -> None:
             if reconciled:
                 session.commit()
         if role in RAIKOU_CONTROLLER_ROLES:
+            def controller_checkpoint():
+                if maintenance.checkpoint_requested(session):
+                    raise maintenance.WorkerCheckpoint('Controlador retido após unidade confirmada.')
+            controller_checkpoint()
             # Sources archived by an earlier release can still have READY
             # polling tasks. Reconcile them before any planner/claim action.
             if reconcile_archived_source_work(session):
@@ -5541,11 +5578,14 @@ def run_once(role: str = WORKER_ROLE) -> None:
             # object truth, this backfills the durable recovered-failure
             # evidence for a completed wave whose last transfer task failed
             # before a later task delivered every object successfully.
-            reconcile_controller_sources(session)
+            reconcile_controller_sources(session,maintenance_checkpoint=controller_checkpoint)
+            controller_checkpoint()
             refresh_due_global_aws_pricing(session)
             session.commit()
+            controller_checkpoint()
             database_activity.mark(session,role,'replan')
-            replan_controller_sources(session)
+            replan_controller_sources(session,maintenance_checkpoint=controller_checkpoint)
+            controller_checkpoint()
             database_activity.mark(session,role,'materialize')
             for run in list(session.scalars(select(DynamicPipelineRun).join(Source).outerjoin(
                 MigrationProject, Source.migration_project_id == MigrationProject.id
@@ -5555,6 +5595,7 @@ def run_once(role: str = WORKER_ROLE) -> None:
                 or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED"),
             ).order_by(DynamicPipelineRun.source_id,
                 wave_configurations.ordering.rank(DynamicPipelineRun.__table__),DynamicPipelineRun.id))):
+                controller_checkpoint()
                 if not wave_configurations.admit_run(session, run):
                     # Admission takes the source fence even when it refuses
                     # work. End this run's transaction before another source
@@ -5582,6 +5623,7 @@ def run_once(role: str = WORKER_ROLE) -> None:
                 # Each large wave is independently durable. A second wave can
                 # take minutes to pack; it must not hide or roll back the first.
                 for _ in range(CONTINUOUS_PIPELINE_MAX_WAVE_HORIZON):
+                    controller_checkpoint()
                     created = materialize_dynamic_pipeline_horizon(
                         session, settings, run, max_new_waves=1
                     )
@@ -5590,12 +5632,14 @@ def run_once(role: str = WORKER_ROLE) -> None:
                         break
                     session.commit()
             database_activity.mark(session,role,'restore-release')
-            release_dynamic_restore_horizon(session, settings)
+            controller_checkpoint()
+            release_dynamic_restore_horizon(session, settings,maintenance_checkpoint=controller_checkpoint)
             # A completed restore may have been held behind an earlier
             # transfer at the exact moment its polling task finished.
             # Revisit durable RESTORED waves on every governance cycle so
             # the next one advances as soon as the lane is free.
             database_activity.mark(session,role,'transfer-release')
+            controller_checkpoint()
             reconcile_restored_transfer_lane(session, settings)
             session.commit()
         database_activity.mark(session,role,'discovery')
@@ -5720,6 +5764,10 @@ def run_once(role: str = WORKER_ROLE) -> None:
                 with task_lease_heartbeat(task.id, settings.task_lease_seconds):
                     verify_wave(session, task)
             else: raise RuntimeError(f"Unsupported real worker task {task.kind}")
+        except RestorePollMaintenancePause:
+            # Claim ownership can change while the worker is yielding. Never
+            # overwrite an operator pause, cancellation, or a different owner.
+            release_poll_for_maintenance(session,task.id,task.wave_id)
         except SubmissionHeld as error:
             import sys
             if isinstance(error, RegionRouteHeld):

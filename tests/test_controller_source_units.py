@@ -35,6 +35,39 @@ def install(monkeypatch, phase, callback):
     return worker.replan_controller_sources
 
 
+@pytest.mark.parametrize('phase',['reconcile','replan'])
+def test_maintenance_checkpoint_stops_between_committed_sources(units,monkeypatch,phase):
+    _engine,factory,identities=units;seen=[]
+    def work(current,source):
+        seen.append(source.id)
+        current.get(m.DynamicPipelineRun,dict(identities)[source.id]).planner_version='committed-before-pause'
+        return 1
+    execute=install(monkeypatch,phase,work)
+    def checkpoint():
+        if seen:raise worker.maintenance.WorkerCheckpoint()
+    with factory() as current:
+        with pytest.raises(worker.maintenance.WorkerCheckpoint):execute(current,maintenance_checkpoint=checkpoint)
+    assert seen==[identities[0][0]]
+    with factory() as check:
+        assert check.get(m.DynamicPipelineRun,identities[0][1]).planner_version=='committed-before-pause'
+        assert check.get(m.DynamicPipelineRun,identities[1][1]).planner_version!='committed-before-pause'
+
+
+def test_controller_stops_for_real_maintenance_barrier(units,monkeypatch):
+    engine,factory,identities=units;seen=[]
+    def work(current,source):
+        seen.append(source.id)
+        current.get(m.DynamicPipelineRun,dict(identities)[source.id]).planner_version='persisted'
+        return 1
+    execute=install(monkeypatch,'replan',work)
+    with factory() as current:
+        def checkpoint():
+            if seen:worker.maintenance.enter(engine,actor='test',reason='checkpoint')
+            if worker.maintenance.checkpoint_requested(current):raise worker.maintenance.WorkerCheckpoint()
+        with pytest.raises(worker.maintenance.WorkerCheckpoint):execute(current,maintenance_checkpoint=checkpoint)
+    assert seen==[identities[0][0]]
+    with factory() as check:
+        assert check.get(m.DynamicPipelineRun,identities[0][1]).planner_version=='persisted'
 @pytest.mark.parametrize('phase', ['reconcile', 'replan'])
 @pytest.mark.parametrize('fail_second', [False, True])
 def test_source_fences_end_between_units_and_failed_unit_rolls_back(units, monkeypatch, phase, fail_second):

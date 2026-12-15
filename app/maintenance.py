@@ -64,6 +64,18 @@ class MaintenanceActive(RuntimeError):
     pass
 
 
+class WorkerCheckpoint(RuntimeError):
+    """A worker reached a committed boundary after maintenance was requested."""
+
+
+def checkpoint_requested(session):
+    """Observe the barrier without taking ownership or acknowledging quiescence."""
+    active=session.scalar(select(control.c.active).where(control.c.id==1))
+    if active is None:
+        raise MaintenanceActive('Estado de manutenção ausente; checkpoint recusado.')
+    return bool(active)
+
+
 def register_tables(target):
     for table in metadata.sorted_tables:
         table.to_metadata(target)
@@ -158,6 +170,8 @@ def guarded_worker(function):
             return None
         try:
             return function(*args, **kwargs)
+        except WorkerCheckpoint:
+            return None
         finally:
             # If final acknowledgement fails, keep the operation registered.
             # Unknown work is not silently reclaimed just to permit an update.

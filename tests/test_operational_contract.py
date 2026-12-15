@@ -5701,7 +5701,7 @@ def test_dynamic_scheduler_uses_a_durable_restore_horizon_and_not_all_jobs_at_on
     assert "restore_horizon_waves" in source
     assert "materialize_dynamic_pipeline_horizon" in source
     assert "release_dynamic_restore_horizon(session, settings)" not in inspect.getsource(main._create_import_continuous_pipeline_once)
-    assert "release_dynamic_restore_horizon(session, settings)" in worker
+    assert "release_dynamic_restore_horizon(session, settings,maintenance_checkpoint=controller_checkpoint)" in worker
 
 
 def test_dynamic_pipeline_horizon_waits_for_transfer_completion():
@@ -5807,7 +5807,7 @@ def test_dynamic_replan_preserves_submitted_waves_and_exposes_forecast():
     assert 'and not has_batch_task\n                        and wave.status == "RESTORE_SCHEDULED"):' in source
     assert '"pipeline_completion_at"' in source
     assert "replan_dynamic_pipeline(session, settings, _source_id=identity)" in worker
-    assert "replan_controller_sources(session)" in worker
+    assert "replan_controller_sources(session,maintenance_checkpoint=controller_checkpoint)" in worker
 
 
 def test_dynamic_restore_slot_correction_is_persisted_independently_of_lane_forecast():
