@@ -3530,7 +3530,11 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
      dialogs or the controls an operator is currently using. */
   .console-update-failure-banner,.console-admin-mfa-alert{position:relative!important;z-index:1!important;width:100vw!important;margin:0 calc(50% - 50vw)!important;padding:.8rem max(1.4rem,calc((100vw - 1440px)/2 + 2rem))!important;border:0!important;border-bottom:1px solid #f87171!important;border-radius:0!important;background:#991b1b!important;color:#fff!important;box-shadow:none!important}
   .console-update-failure-banner{text-align:center;font-weight:700}.console-admin-mfa-alert{display:flex;align-items:center;justify-content:space-between;gap:.75rem;font-weight:800}
-  body.modal-open #alerts,body.modal-open #notification-stack,body.modal-open .console-update-failure-banner,body.modal-open .console-admin-mfa-alert{visibility:hidden;pointer-events:none}
+  /* Transient feedback must remain above nested application modals. The
+     full-screen update lock deliberately retains its higher safety layer. */
+  #alerts,#notification-stack{z-index:2147483000}
+  #notification-stack{max-height:calc(100dvh - 110px);overflow-y:auto;pointer-events:auto}
+  body.modal-open .console-update-failure-banner,body.modal-open .console-admin-mfa-alert{visibility:hidden;pointer-events:none}
 </style>
 <script>
   // This navigation entry is deliberately independent from console-auth-ui:
