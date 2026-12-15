@@ -121,6 +121,34 @@ def test_catalog_shows_last_attempt_separately_from_last_success():
 
 
 @pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
+def test_region_route_health_is_displayed_and_tested_manually():
+    playwright=pytest.importorskip('playwright.sync_api')
+    source=Path('app/static/index.html').read_text()
+    start=source.index('let awsConnectionProfileId=0;')
+    script=source[start:source.index('</script>',start)]
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True)
+        page=browser.new_page()
+        page.set_content('<div id="aws-connection-regions"></div><form id="aws-connection-region-form"></form>')
+        page.evaluate('''() => {
+          window.$=s=>document.querySelector(s);window.raijinLocale=()=> 'pt-BR';
+          window.escape=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
+          window.RaijinAwsRegionCatalog={get:()=>({regions:[]})};window.say=()=>{};window.calls=[];
+          window.regions=[{id:7,aws_region:'sa-east-1',control_bucket:'controle',active:true,
+            route_health:{S3:{status:'UNAVAILABLE',reason:'TimeoutError'},STS:{status:'AVAILABLE'}}}];
+          window.api=async(path,options={})=>{calls.push({path,method:options.method});return options.method==='POST'?{}:regions};
+        }''')
+        page.add_script_tag(content=script)
+        page.evaluate('awsConnectionProfileId=2;renderAwsConnectionRegions()')
+        assert 'S3: TLS indisponível (TimeoutError)' in page.locator('#aws-connection-regions').inner_text()
+        assert 'STS: TLS acessível' in page.locator('#aws-connection-regions').inner_text()
+        assert 'não confirma autenticação' in page.locator('#aws-connection-regions').inner_text()
+        page.get_by_role('button',name='Testar rota').click()
+        page.wait_for_function("calls.some(c=>c.method==='POST'&&c.path==='/api/aws-connections/2/regions/7/test-route')")
+        browser.close()
+
+
+@pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
 def test_region_profile_modes_and_catalog_selection_in_modal():
     playwright = pytest.importorskip('playwright.sync_api')
     source = Path('app/static/index.html').read_text()

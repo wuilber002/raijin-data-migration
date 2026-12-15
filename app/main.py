@@ -5187,6 +5187,16 @@ def reported_s3_bucket_observation(client, bucket: str) -> tuple[str, bool]:
     return ("eu-west-1" if region == "EU" else region), authorized
 
 
+def region_validation_client_config(*, fast: bool = False):
+    """Probe deadlines are independent from transfer and worker settings."""
+    from botocore.config import Config
+    if fast:
+        return Config(connect_timeout=5, read_timeout=10,
+                      retries={"total_max_attempts": 1, "mode": "standard"})
+    return Config(connect_timeout=10, read_timeout=30,
+                  retries={"max_attempts": 3, "mode": "standard"})
+
+
 def inspect_source_aws_topology(source: Source) -> dict:
     """Read the AWS bucket region using the supplied probe configuration.
 
@@ -5199,10 +5209,8 @@ def inspect_source_aws_topology(source: Source) -> dict:
         raise RuntimeError("Source has no AWS connection")
     try:
         payload = aws_secret_payload(connection.secret_ocid)
-        from botocore.config import Config
-
         endpoints = source_endpoint_configuration(source)
-        config = Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 3, "mode": "standard"})
+        config = region_validation_client_config(fast=getattr(source, 'region_probe_fast', False))
         bootstrap = audited_session(
             aws_access_key_id=payload["access_key_id"],
             aws_secret_access_key=payload["secret_access_key"],
@@ -11422,12 +11430,94 @@ def apply_aws_connection_region(region: AwsConnectionRegion, payload: AwsConnect
         setattr(region, field, value)
 
 
+def usable_aws_probe_profiles(session: Session, regions: list[AwsConnectionRegion]) -> list[AwsConnectionRegion]:
+    """Prefer recently healthy routes; never pick recently unreachable routes."""
+    from app import aws_route_health
+    if not regions or not inspect(session.connection()).has_table(aws_route_health.observations.name):
+        return regions
+    evidence=session.execute(select(aws_route_health.observations).where(
+        aws_route_health.observations.c.region_id.in_([region.id for region in regions]),
+        aws_route_health.observations.c.check_kind=='TCP_TLS')).mappings().all()
+    by_key={(row['region_id'],row['service']):row for row in evidence}
+    def rank(region):
+        states=[aws_route_health.effective_status(by_key.get((region.id,service)),
+            aws_route_health.fingerprint(region,service)) for service in ('S3','STS')]
+        return 2 if 'UNAVAILABLE' in states else 0 if all(state=='AVAILABLE' for state in states) else 1
+    ranked=sorted(((rank(region),region) for region in regions),key=lambda pair:pair[0])
+    return [region for score,region in ranked if score<2]
+
+
 @app.get("/api/aws-connections/{connection_id}/regions")
 def list_aws_connection_regions(connection_id: int, session: Session = Depends(get_session)) -> list[dict]:
+    from app import aws_route_health
     connection_or_404(session, connection_id)
-    return [aws_connection_region_dict(item) for item in session.scalars(select(AwsConnectionRegion).where(
+    regions=list(session.scalars(select(AwsConnectionRegion).where(
         AwsConnectionRegion.aws_connection_id == connection_id
-    ).order_by(AwsConnectionRegion.aws_region, AwsConnectionRegion.id))]
+    ).order_by(AwsConnectionRegion.aws_region, AwsConnectionRegion.id)))
+    rows=[]
+    if regions and inspect(session.connection()).has_table(aws_route_health.observations.name):
+        rows=session.execute(select(aws_route_health.observations).where(
+            aws_route_health.observations.c.region_id.in_([region.id for region in regions]),
+            aws_route_health.observations.c.check_kind=='TCP_TLS')).mappings().all()
+    by_key={(row['region_id'],row['service']):row for row in rows}
+    result=[]
+    for region in regions:
+        item=aws_connection_region_dict(region);item['route_health']={}
+        for service in ('S3','STS'):
+            row=by_key.get((region.id,service))
+            state=aws_route_health.effective_status(row,aws_route_health.fingerprint(region,service))
+            item['route_health'][service]={'status':state,'reason':row['reason'] if row and state!='UNKNOWN' else None,
+                'observed_at':row['observed_at'] if row and state!='UNKNOWN' else None,
+                'expires_at':row['expires_at'] if row and state!='UNKNOWN' else None}
+        result.append(item)
+    return result
+
+
+@app.post('/api/aws-connections/{connection_id}/regions/{region_id}/test-route')
+def test_aws_region_route(connection_id: int, region_id: int, session: Session = Depends(get_session)) -> dict:
+    """Manually test regional TLS connectivity, not credentials or bucket access."""
+    from types import SimpleNamespace
+    from app import aws_region_probe, aws_route_health
+    connection=connection_or_404(session,connection_id)
+    region=session.get(AwsConnectionRegion,region_id)
+    if connection.archived_at is not None or not region or region.aws_connection_id!=connection_id or not region.active:
+        raise HTTPException(409,detail='Conexão ou perfil regional indisponível.')
+    names=('id','aws_connection_id','aws_region','active','sts_endpoint_url','s3_endpoint_url',
+           's3_addressing_style','tls_ca_bundle_path')
+    snapshot=SimpleNamespace(**{name:getattr(region,name) for name in names})
+    stamps={service:aws_route_health.fingerprint(snapshot,service) for service in ('S3','STS')}
+    started=datetime.now(timezone.utc)
+    session.rollback()
+    try:
+        results={service:aws_region_probe.run_one(lambda service=service: aws_route_health.check_tls(
+            snapshot.aws_region,snapshot.s3_endpoint_url if service=='S3' else snapshot.sts_endpoint_url,
+            snapshot.tls_ca_bundle_path,service)) for service in ('S3','STS')}
+    except aws_region_probe.ProbeBusy as error:
+        raise HTTPException(503,detail=str(error),headers={'Retry-After':'5'}) from None
+    except (ValueError,OSError) as error:
+        raise HTTPException(422,detail='Não foi possível preparar o teste TLS regional.') from error
+    connection=session.scalar(select(AwsConnection).where(AwsConnection.id==connection_id).with_for_update())
+    region=session.scalar(select(AwsConnectionRegion).where(AwsConnectionRegion.id==region_id).with_for_update())
+    if (not connection or connection.archived_at is not None or not region or not region.active
+            or region.aws_connection_id!=connection_id or any(
+                aws_route_health.fingerprint(region,service)!=stamps[service] for service in stamps)):
+        raise HTTPException(409,detail='Configuração alterada durante o teste; resultados descartados.')
+    current=session.execute(select(aws_route_health.observations.c.observed_at).where(
+        aws_route_health.observations.c.region_id==region_id,
+        aws_route_health.observations.c.check_kind=='TCP_TLS')).scalars().all()
+    if any((value if value.tzinfo else value.replace(tzinfo=timezone.utc))>=started for value in current):
+        raise HTTPException(409,detail='Outro teste de rota mais recente já foi concluído; atualize os resultados.')
+    observed=datetime.now(timezone.utc);expires=observed+timedelta(minutes=5)
+    for service,result in results.items():
+        session.execute(delete(aws_route_health.observations).where(
+            aws_route_health.observations.c.region_id==region_id,aws_route_health.observations.c.service==service,
+            aws_route_health.observations.c.check_kind=='TCP_TLS'))
+        session.execute(insert(aws_route_health.observations).values(region_id=region_id,service=service,
+            check_kind='TCP_TLS',fingerprint=stamps[service],status=result['status'],observed_at=observed,expires_at=expires,
+            reason=result['reason'],message=None))
+    session.commit()
+    return {'region_id':region_id,'observed_at':observed,'expires_at':expires,'services':results,
+            'scope':'TCP_TLS_ONLY','message':'Conectividade TLS não confirma autenticação nem acesso ao bucket.'}
 
 
 class AwsAuthUnlock(BaseModel):
@@ -14175,6 +14265,7 @@ def create_source(payload: SourceCreate, session: Session = Depends(get_session)
             AwsConnectionRegion.aws_connection_id == connection.id,
             AwsConnectionRegion.active.is_(True),
         ).order_by(AwsConnectionRegion.aws_region, AwsConnectionRegion.id)))
+        bootstrap_profiles = usable_aws_probe_profiles(session,bootstrap_profiles)
         bucket_region, region, region_detection = None, None, 'NO_REGIONAL_ROUTE'
         successful_bootstrap = bootstrap_before = None
         for bootstrap in bootstrap_profiles:
@@ -14525,31 +14616,37 @@ def revalidate_unstarted_source_region(source_id: int, session: Session = Depend
         return {field: getattr(obj, field) for field in fields}
     original_source, original_connection = values(source, source_fields), values(connection, connection_fields)
     candidate_regions = [values(region, region_fields) for region in regions]
+    if len(candidate_regions) > 64:
+        raise HTTPException(status_code=409, detail='Número de regiões excede o limite seguro da validação.')
+    usable_ids=[region.id for region in usable_aws_probe_profiles(session,regions)]
+    by_id={item['id']:item for item in candidate_regions}
+    probe_candidates=[by_id[identity] for identity in usable_ids]
+    if not probe_candidates:
+        raise HTTPException(503,detail='Todas as rotas regionais estão temporariamente indisponíveis; teste novamente.',
+                            headers={'Retry-After':'30'})
     session.rollback()
     try:
-        last_error = None
-        for original_region in candidate_regions:
-            discovery_region = original_region
+        from app import aws_region_probe
+        def probe_region(original_region):
             probe = SimpleNamespace(id=source_id, s3_bucket=original_source['s3_bucket'],
                 aws_region=original_region['aws_region'],
                 aws_bucket_region=original_source['aws_bucket_region'],
                 aws_connection=SimpleNamespace(**original_connection),
-                aws_connection_region=SimpleNamespace(**original_region), aws_endpoint_snapshot_json='{}')
-            try:
-                observation = inspect_source_aws_topology(probe)
-                observed_region = observation.get('bucket_region')
-                if not isinstance(observed_region, str) or not aws_region_catalog.REGION_CODE.fullmatch(observed_region):
-                    raise RuntimeError('A AWS não informou um código de região válido.')
-                matching = next((item for item in candidate_regions if item['aws_region'] == observed_region), None)
-                access_confirmed = bool(matching and original_region['id'] == matching['id']
-                    and observation.get('bucket_access_confirmed'))
-                if matching is not None:
-                    original_region = matching
-                break
-            except RuntimeError as error:
-                last_error = error
-        else:
-            raise last_error or RuntimeError('Nenhuma rota regional disponível.')
+                aws_connection_region=SimpleNamespace(**original_region), aws_endpoint_snapshot_json='{}',
+                region_probe_fast=True)
+            observation = inspect_source_aws_topology(probe)
+            region = observation.get('bucket_region')
+            if not isinstance(region, str) or not aws_region_catalog.REGION_CODE.fullmatch(region):
+                raise RuntimeError('A AWS não informou um código de região válido.')
+            return observation
+        discovery_region, observation = aws_region_probe.first_success(probe_candidates, probe_region)
+        observed_region = observation['bucket_region']
+        matching = next((item for item in candidate_regions if item['aws_region'] == observed_region), None)
+        access_confirmed = bool(matching and discovery_region['id'] == matching['id']
+            and observation.get('bucket_access_confirmed'))
+        original_region = matching or discovery_region
+    except aws_region_probe.ProbeBusy as error:
+        raise HTTPException(status_code=503, detail=str(error), headers={'Retry-After':'5'}) from None
     except RuntimeError as error:
         current_source = session.get(Source, source_id)
         if current_source is not None and values(current_source, source_fields) == original_source:

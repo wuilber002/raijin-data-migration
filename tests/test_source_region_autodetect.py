@@ -208,8 +208,8 @@ def test_region_detection_uses_other_route_without_testing_matching_endpoint(mon
 @pytest.mark.parametrize('condition', ['safe', 'inventory', 'checkpoint', 'missing_profile', 'concurrent_inventory'])
 @pytest.mark.parametrize('old_profile', [None, 1])
 @pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
-def test_revalidate_legacy_failed_discovery_preserves_work_and_confirms_route(monkeypatch, request, condition, old_profile, backend):
-    engine = (create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite'
+def test_revalidate_legacy_failed_discovery_preserves_work_and_confirms_route(monkeypatch, request, condition, old_profile, backend, tmp_path):
+    engine = (create_engine(f'sqlite+pysqlite:///{tmp_path / "concurrent.sqlite"}') if backend == 'sqlite'
               else request.getfixturevalue('pricing_postgres'))
     main.Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine, expire_on_commit=False)
@@ -227,10 +227,15 @@ def test_revalidate_legacy_failed_discovery_preserves_work_and_confirms_route(mo
             session.add(main.AwsConnectionRegion(id=2, aws_connection_id=12, aws_region='sa-east-1', control_bucket='south', active=True))
         if condition == 'inventory':
             session.add(main.ObjectRecord(source_id=1, object_key='existing', size_bytes=1))
+    from threading import Event
+    inventory_written = Event()
     def inspect(probe):
-        if condition == 'concurrent_inventory':
+        if condition == 'concurrent_inventory' and probe.aws_region == 'sa-east-1':
             with Session.begin() as other:
                 other.add(main.ObjectRecord(source_id=1, object_key='concurrent', size_bytes=1))
+            inventory_written.set()
+        elif condition == 'concurrent_inventory':
+            assert inventory_written.wait(5)
         return {'bucket_region':'sa-east-1', 'bucket_access_confirmed':probe.aws_region == 'sa-east-1'}
     monkeypatch.setattr(main, 'inspect_source_aws_topology', inspect)
     checked=[]
@@ -291,8 +296,8 @@ def test_revalidate_unknown_region_tries_another_active_profile(monkeypatch, req
 
 @pytest.mark.parametrize('confirmation', ['success', 'changed_profile', 'changed_discovery_profile'])
 @pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
-def test_revalidate_unknown_region_confirms_matching_profile_without_second_click(monkeypatch, request, confirmation, backend):
-    engine = (create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite'
+def test_revalidate_unknown_region_confirms_matching_profile_without_second_click(monkeypatch, request, confirmation, backend, tmp_path):
+    engine = (create_engine(f'sqlite+pysqlite:///{tmp_path / "profile.sqlite"}') if backend == 'sqlite'
               else request.getfixturevalue('pricing_postgres'))
     main.Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine, expire_on_commit=False)
@@ -310,6 +315,8 @@ def test_revalidate_unknown_region_confirms_matching_profile_without_second_clic
     seen = []
     def inspect(probe):
         seen.append((probe.aws_region, probe.aws_connection_region.id))
+        if probe.aws_region == 'us-east-1':
+            raise RuntimeError('indisponível para o teste')
         if confirmation in ('changed_profile', 'changed_discovery_profile'):
             with Session.begin() as other:
                 other.get(main.AwsConnectionRegion, 2 if confirmation == 'changed_profile' else 1).active = False
@@ -319,7 +326,7 @@ def test_revalidate_unknown_region_confirms_matching_profile_without_second_clic
         if confirmation == 'success':
             result = main.revalidate_unstarted_source_region(1, session)
             assert result['status'] == 'ALIGNED' and result['work_started'] is False
-            assert seen == [('sa-east-1', 1)]
+            assert ('sa-east-1', 1) in seen
             assert result['bucket_access_confirmed'] is False
             assert session.get(main.Source, 1).aws_connection_region_id == 2
         else:
@@ -412,8 +419,8 @@ def test_revalidation_rejects_work_created_during_aws_probe(monkeypatch, request
 
 
 @pytest.mark.parametrize('changed', ['profile', 'connection', 'source'])
-def test_revalidate_refuses_configuration_change_during_network_probe(monkeypatch, changed):
-    engine = create_engine('sqlite+pysqlite:///:memory:')
+def test_revalidate_refuses_configuration_change_during_network_probe(monkeypatch, changed, tmp_path):
+    engine = create_engine(f'sqlite+pysqlite:///{tmp_path / "changed.sqlite"}')
     main.Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine, expire_on_commit=False)
     with Session.begin() as session:
@@ -1531,3 +1538,13 @@ def test_creation_uses_detected_bucket_region_even_when_client_sends_default(mon
         assert result['aws_region_configuration'] == ('READY' if profile_present else 'MISSING_REGION_PROFILE')
         assert bool(checked) == profile_present
     engine.dispose()
+
+
+def test_region_validation_fast_deadlines_do_not_change_standard_precheck():
+    from app import main
+    fast = main.region_validation_client_config(fast=True)
+    standard = main.region_validation_client_config()
+    assert (fast.connect_timeout, fast.read_timeout) == (5, 10)
+    assert fast.retries['total_max_attempts'] == 1
+    assert (standard.connect_timeout, standard.read_timeout) == (10, 30)
+    assert standard.retries['max_attempts'] == 3

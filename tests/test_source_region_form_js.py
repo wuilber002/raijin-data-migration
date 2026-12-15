@@ -75,12 +75,12 @@ def test_revalidation_failure_keeps_region_and_reenables_button():
       globalThis.window=globalThis; let notices=[]; let editingSource=1;
       let sources=[{id:1,aws_region:'us-east-1',aws_bucket_region:'us-east-1',
         aws_region_alignment:{ready:false,status:'MISSING_REGION_PROFILE'}}];
-      function node(){return {children:[],dataset:{},before(){},closest(){return null},setAttribute(){},
+      function node(){return {children:[],dataset:{},before(){},closest(){return null},setAttribute(){},removeAttribute(){},
         append(...v){this.children.push(...v)},replaceChildren(...v){this.children=v},
         addEventListener(_name,fn){this.onclick=fn}}}
       const input=node(),info=node();
       function $(id){return id==='#region'?input:id==='#source-region-info'?info:null}
-      globalThis.document={createElement:node};
+      globalThis.document={createElement:node,querySelector(){return null}};
       globalThis.RaijinStatusLed={create(){return node()}};
       async function api(){throw Error('perfil ainda indisponível')}
       async function loadSources(){throw Error('não deve recarregar')}

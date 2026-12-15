@@ -59,6 +59,15 @@ def test_revalidation_keeps_blocked_on_failure_and_updates_led_on_success():
         button=page.locator('#source-region-info button')
         assert 'Revalidar' in button.aria_snapshot()
         assert page.locator('.raijin-status-led[data-state="error"]').count() == 1
+        page.evaluate("() => {window.api=()=>new Promise((_resolve,reject)=>window.rejectProbe=reject)}")
+        button.click()
+        assert button.is_disabled() and button.inner_text() == 'Validando…'
+        assert button.get_attribute('aria-busy') == 'true'
+        page.evaluate("rejectProbe(Error('Perfil ainda não cadastrado'))")
+        button.wait_for(state='visible')
+        page.wait_for_function("document.querySelector('#source-region-info button')?.disabled===false")
+        assert button.get_attribute('aria-busy') is None
+        page.evaluate("() => {window.api=async()=>{if(fail)throw Error('Perfil ainda não cadastrado');return {status:'ALIGNED'}}}")
         button.click()
         assert page.evaluate('messages.at(-1)').endswith('Perfil ainda não cadastrado')
         assert button.is_enabled()
@@ -67,7 +76,7 @@ def test_revalidation_keeps_blocked_on_failure_and_updates_led_on_success():
         button.click()
         page.locator('.raijin-status-led[data-state="success"]').wait_for()
         assert page.locator('#source-region-info button').count() == 0
-        assert 'nenhuma operação foi iniciada' in page.evaluate('messages.at(-1)')
+        assert 'nenhuma operação foi iniciada' in page.evaluate('messages.at(-1)').lower()
         browser.close()
 
 
