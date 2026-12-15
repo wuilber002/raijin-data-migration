@@ -170,6 +170,57 @@ def test_revalidate_unused_source_never_starts_work(monkeypatch, has_history):
     engine.dispose()
 
 
+@pytest.mark.parametrize('condition', ['safe', 'inventory', 'checkpoint', 'missing_profile', 'concurrent_inventory'])
+@pytest.mark.parametrize('old_profile', [None, 1])
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_revalidate_legacy_failed_discovery_preserves_work_and_confirms_route(monkeypatch, request, condition, old_profile, backend):
+    engine = (create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite'
+              else request.getfixturevalue('pricing_postgres'))
+    main.Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, expire_on_commit=False)
+    with Session.begin() as session:
+        session.add_all([
+            main.AwsConnection(id=12, label='connection', secret_ocid='secret',
+                aws_account_id='123456789012', default_region='us-east-1', control_bucket='legacy'),
+            main.AwsConnectionRegion(id=1, aws_connection_id=12, aws_region='us-east-1', control_bucket='east', active=True),
+            main.Source(id=1, name='source', s3_bucket='bucket', aws_region='us-east-1',
+                aws_bucket_region=None, aws_connection_id=12, aws_connection_region_id=old_profile,
+                destination_bucket='dest', discovery_pages_completed=1 if condition == 'checkpoint' else 0),
+            main.DiscoveryJob(id=1, source_id=1, state=main.TaskState.FAILED),
+        ])
+        if condition != 'missing_profile':
+            session.add(main.AwsConnectionRegion(id=2, aws_connection_id=12, aws_region='sa-east-1', control_bucket='south', active=True))
+        if condition == 'inventory':
+            session.add(main.ObjectRecord(source_id=1, object_key='existing', size_bytes=1))
+    def inspect(probe):
+        if condition == 'concurrent_inventory':
+            with Session.begin() as other:
+                other.add(main.ObjectRecord(source_id=1, object_key='concurrent', size_bytes=1))
+        return {'bucket_region':'sa-east-1', 'bucket_access_confirmed':probe.aws_region == 'sa-east-1'}
+    monkeypatch.setattr(main, 'inspect_source_aws_topology', inspect)
+    checked=[]
+    monkeypatch.setattr(main, 'precheck_source_aws_topology', lambda probe: checked.append(probe.aws_region))
+    with Session() as session:
+        if condition == 'safe':
+            result=main.revalidate_unstarted_source_region(1, session)
+            assert result['status']=='ALIGNED'
+            source=session.get(main.Source, 1)
+            assert (source.aws_region, source.aws_bucket_region, source.aws_connection_region_id)==('sa-east-1','sa-east-1',2)
+        elif condition == 'missing_profile' and old_profile is None:
+            result=main.revalidate_unstarted_source_region(1, session)
+            assert result['status']=='PROFILE_REVALIDATION_REQUIRED'
+        else:
+            with pytest.raises(HTTPException) as error:
+                main.revalidate_unstarted_source_region(1, session)
+            assert error.value.status_code==409
+            session.rollback()
+            source=session.get(main.Source, 1)
+            assert (source.aws_region, source.aws_bucket_region, source.aws_connection_region_id)==('us-east-1',None,old_profile)
+        assert session.get(main.DiscoveryJob, 1).state==main.TaskState.FAILED
+    if backend == 'sqlite':
+        engine.dispose()
+
+
 @pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
 def test_revalidate_unknown_region_tries_another_active_profile(monkeypatch, request, backend):
     engine = (create_engine('sqlite+pysqlite:///:memory:') if backend == 'sqlite'

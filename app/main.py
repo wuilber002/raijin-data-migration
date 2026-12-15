@@ -14493,8 +14493,10 @@ def revalidate_unstarted_source_region(source_id: int, session: Session = Depend
     """
     from types import SimpleNamespace
     source = active_source_or_409(session, source_id)
-    unknown = not source.aws_bucket_region and not source.aws_region
-    if source.aws_connection_region_id is not None or (not unknown and source.aws_region != source.aws_bucket_region):
+    # Legacy sources may have a guessed region and even a frozen profile,
+    # without ever having confirmed the bucket location.
+    unknown = not source.aws_bucket_region
+    if not unknown and (source.aws_connection_region_id is not None or source.aws_region != source.aws_bucket_region):
         raise HTTPException(status_code=409, detail='A source exige revalidação assistida; nenhuma configuração foi modificada.')
     connection = connection_or_404(session, source.aws_connection_id)
     if connection.archived_at:
@@ -14585,6 +14587,9 @@ def revalidate_unstarted_source_region(source_id: int, session: Session = Depend
     for model in (ObjectRecord, Wave, DynamicPipelineRun, WaveCreationConfiguration):
         if session.scalar(select(model.id).where(model.source_id == source_id).limit(1)) is not None:
             raise HTTPException(status_code=409, detail='A source possui histórico ou trabalho; use recuperação assistida.')
+    if (source.discovery_continuation_token or source.discovery_prefix_index
+            or source.discovery_pages_completed):
+        raise HTTPException(status_code=409, detail='A source possui checkpoint de discovery; use recuperação assistida.')
     # A failed/cancelled discovery with no inventory or wave is historical
     # evidence, not active work. Preserve it while allowing revalidation.
     # All other discovery states still require the assisted path.
@@ -14592,6 +14597,8 @@ def revalidate_unstarted_source_region(source_id: int, session: Session = Depend
             DiscoveryJob.state.not_in((TaskState.FAILED, TaskState.CANCELLED))).limit(1)) is not None:
         raise HTTPException(status_code=409, detail='A source possui histórico ou trabalho; use recuperação assistida.')
     if unknown:
+        if observed_region != region.aws_region and original_source['aws_connection_region_id'] is not None:
+            raise HTTPException(status_code=409, detail='A região descoberta não está configurada na conexão AWS; nenhuma configuração foi modificada.')
         source.aws_region = source.aws_bucket_region = observed_region
         if observed_region != region.aws_region:
             record_event(session, 'SOURCE_BUCKET_REGION_DISCOVERED',
