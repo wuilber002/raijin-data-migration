@@ -14493,18 +14493,24 @@ def revalidate_unstarted_source_region(source_id: int, session: Session = Depend
     """
     from types import SimpleNamespace
     source = active_source_or_409(session, source_id)
+    def ensure_unstarted(source):
+        for model in (ObjectRecord, Wave, DynamicPipelineRun, WaveCreationConfiguration):
+            if session.scalar(select(model.id).where(model.source_id == source_id).limit(1)) is not None:
+                raise HTTPException(status_code=409, detail='A source possui histórico ou trabalho; use recuperação assistida.')
+        if source.discovery_continuation_token or source.discovery_prefix_index or source.discovery_pages_completed:
+            raise HTTPException(status_code=409, detail='A source possui checkpoint de discovery; use recuperação assistida.')
+        if session.scalar(select(DiscoveryJob.id).where(DiscoveryJob.source_id == source_id,
+                DiscoveryJob.state.not_in((TaskState.FAILED, TaskState.CANCELLED))).limit(1)) is not None:
+            raise HTTPException(status_code=409, detail='A source possui histórico ou trabalho; use recuperação assistida.')
+    ensure_unstarted(source)
     # Legacy sources may have a guessed region and even a frozen profile,
     # without ever having confirmed the bucket location.
     unknown = not source.aws_bucket_region
-    if not unknown and (source.aws_connection_region_id is not None or source.aws_region != source.aws_bucket_region):
-        raise HTTPException(status_code=409, detail='A source exige revalidação assistida; nenhuma configuração foi modificada.')
     connection = connection_or_404(session, source.aws_connection_id)
     if connection.archived_at:
         raise HTTPException(status_code=409, detail='A conexão AWS está arquivada.')
     region_query = select(AwsConnectionRegion).where(
         AwsConnectionRegion.aws_connection_id == connection.id, AwsConnectionRegion.active.is_(True))
-    if not unknown:
-        region_query = region_query.where(AwsConnectionRegion.aws_region == source.aws_bucket_region)
     regions = list(session.scalars(region_query.order_by(AwsConnectionRegion.aws_region, AwsConnectionRegion.id)))
     if not regions:
         raise HTTPException(status_code=409, detail='A região do bucket ainda não está configurada na conexão AWS.')
@@ -14525,36 +14531,20 @@ def revalidate_unstarted_source_region(source_id: int, session: Session = Depend
         for original_region in candidate_regions:
             discovery_region = original_region
             probe = SimpleNamespace(id=source_id, s3_bucket=original_source['s3_bucket'],
-                aws_region=original_region['aws_region'] if unknown else original_source['aws_region'],
+                aws_region=original_region['aws_region'],
                 aws_bucket_region=original_source['aws_bucket_region'],
                 aws_connection=SimpleNamespace(**original_connection),
                 aws_connection_region=SimpleNamespace(**original_region), aws_endpoint_snapshot_json='{}')
             try:
-                if unknown:
-                    observation = inspect_source_aws_topology(probe)
-                    observed_region = observation.get('bucket_region')
-                    if not isinstance(observed_region, str) or not aws_region_catalog.REGION_CODE.fullmatch(observed_region):
-                        raise RuntimeError('A AWS não informou um código de região válido.')
-                    if observed_region == original_region['aws_region'] and not observation.get('bucket_access_confirmed'):
-                        raise RuntimeError('A região foi identificada, mas o acesso ao bucket não foi confirmado.')
-                    endpoint_region = observation.get('s3_endpoint_region')
-                    if observed_region == original_region['aws_region'] and endpoint_region and endpoint_region != observed_region:
-                        raise RuntimeError('A região do endpoint S3 não corresponde à região do bucket.')
-                    if observed_region != original_region['aws_region']:
-                        matching = next((item for item in candidate_regions if item['aws_region'] == observed_region), None)
-                        if matching is not None:
-                            # The discovery route is not necessarily the data
-                            # route. Confirm access through the matching profile
-                            # before associating it, then fence that profile.
-                            matching_probe = SimpleNamespace(id=source_id, s3_bucket=original_source['s3_bucket'],
-                                aws_region=observed_region, aws_bucket_region=observed_region,
-                                aws_connection=SimpleNamespace(**original_connection),
-                                aws_connection_region=SimpleNamespace(**matching), aws_endpoint_snapshot_json='{}')
-                            precheck_source_aws_topology(matching_probe)
-                            original_region = matching
-                else:
-                    precheck_source_aws_topology(probe)
-                    observed_region = original_source['aws_bucket_region']
+                observation = inspect_source_aws_topology(probe)
+                observed_region = observation.get('bucket_region')
+                if not isinstance(observed_region, str) or not aws_region_catalog.REGION_CODE.fullmatch(observed_region):
+                    raise RuntimeError('A AWS não informou um código de região válido.')
+                matching = next((item for item in candidate_regions if item['aws_region'] == observed_region), None)
+                access_confirmed = bool(matching and original_region['id'] == matching['id']
+                    and observation.get('bucket_access_confirmed'))
+                if matching is not None:
+                    original_region = matching
                 break
             except RuntimeError as error:
                 last_error = error
@@ -14584,37 +14574,28 @@ def revalidate_unstarted_source_region(source_id: int, session: Session = Depend
         raise HTTPException(status_code=409, detail='A configuração mudou durante a validação; tente novamente.')
     if source.migration_project and source.migration_project.archived_at:
         raise HTTPException(status_code=409, detail='O projeto da source está arquivado.')
-    for model in (ObjectRecord, Wave, DynamicPipelineRun, WaveCreationConfiguration):
-        if session.scalar(select(model.id).where(model.source_id == source_id).limit(1)) is not None:
-            raise HTTPException(status_code=409, detail='A source possui histórico ou trabalho; use recuperação assistida.')
-    if (source.discovery_continuation_token or source.discovery_prefix_index
-            or source.discovery_pages_completed):
-        raise HTTPException(status_code=409, detail='A source possui checkpoint de discovery; use recuperação assistida.')
-    # A failed/cancelled discovery with no inventory or wave is historical
-    # evidence, not active work. Preserve it while allowing revalidation.
-    # All other discovery states still require the assisted path.
-    if session.scalar(select(DiscoveryJob.id).where(DiscoveryJob.source_id == source_id,
-            DiscoveryJob.state.not_in((TaskState.FAILED, TaskState.CANCELLED))).limit(1)) is not None:
-        raise HTTPException(status_code=409, detail='A source possui histórico ou trabalho; use recuperação assistida.')
-    if unknown:
-        if observed_region != region.aws_region and original_source['aws_connection_region_id'] is not None:
-            raise HTTPException(status_code=409, detail='A região descoberta não está configurada na conexão AWS; nenhuma configuração foi modificada.')
-        source.aws_region = source.aws_bucket_region = observed_region
-        if observed_region != region.aws_region:
-            record_event(session, 'SOURCE_BUCKET_REGION_DISCOVERED',
-                f"Região {observed_region} identificada para source '{source.name}'; perfil correspondente ainda requer validação.",
-                source_id=source.id)
-            session.commit()
-            return {'source_id': source_id, 'aws_bucket_region': observed_region,
-                    'aws_connection_region_id': None, 'status': 'PROFILE_REVALIDATION_REQUIRED', 'work_started': False}
+    # Repeat after the network call to catch work created during the probe.
+    ensure_unstarted(source)
+    if observed_region != region.aws_region and original_source['aws_connection_region_id'] is not None:
+        raise HTTPException(status_code=409, detail='A região descoberta não está configurada na conexão AWS; nenhuma configuração foi modificada.')
+    source.aws_region = source.aws_bucket_region = observed_region
+    if observed_region != region.aws_region:
+        record_event(session, 'SOURCE_BUCKET_REGION_DISCOVERED',
+            f"Região {observed_region} identificada para source '{source.name}'; perfil correspondente ainda não cadastrado.",
+            source_id=source.id)
+        session.commit()
+        return {'source_id': source_id, 'aws_bucket_region': observed_region,
+                'aws_connection_region_id': None, 'status': 'PROFILE_REVALIDATION_REQUIRED', 'work_started': False,
+                'bucket_access_confirmed': False}
     source.aws_connection_region = region
     freeze_source_endpoint_configuration(source, connection)
     record_event(session, 'SOURCE_REGION_REVALIDATED',
-        f"Source '{source.name}' associada ao perfil regional {region.aws_region} após validação AWS; sem iniciar trabalho.",
+        f"Source '{source.name}' associada ao perfil regional {region.aws_region}; acesso pela rota correspondente {'confirmado' if access_confirmed else 'não confirmado'}; sem iniciar trabalho.",
         source_id=source.id)
     session.commit()
     return {'source_id': source_id, 'aws_bucket_region': source.aws_bucket_region,
-            'aws_connection_region_id': region.id, 'status': 'ALIGNED', 'work_started': False}
+            'aws_connection_region_id': region.id, 'status': 'ALIGNED', 'work_started': False,
+            'bucket_access_confirmed': access_confirmed}
 
 
 @app.post("/api/sources/{source_id}/migrate-aws-connection")
