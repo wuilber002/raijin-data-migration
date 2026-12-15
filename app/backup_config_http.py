@@ -5,7 +5,7 @@ import json
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 from starlette.responses import JSONResponse
 
@@ -24,7 +24,6 @@ router = APIRouter(prefix='/api/admin/postgres-backup', route_class=BackupRoute)
 class BackupDraft(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     revision: int = Field(ge=0, le=2**63 - 1)
-    region: str = Field(min_length=1, max_length=64)
     bucket: str = Field(min_length=1, max_length=256)
     automatic_prefix: str = Field(min_length=1, max_length=512)
     update_prefix: str = Field(min_length=1, max_length=512)
@@ -36,7 +35,6 @@ class BackupDraft(BaseModel):
 
 class AccessDraft(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
-    region: str = Field(min_length=1, max_length=64)
     bucket: str = Field(min_length=1, max_length=256)
 
 
@@ -47,6 +45,14 @@ class ManualRequest(BaseModel):
 
 def _error(code, status, message):
     return JSONResponse(status_code=status, content={'code': code, 'detail': message})
+
+
+def _destination_error(error):
+    if isinstance(error, ValueError) and str(error) == 'bucket OCID mismatch':
+        return _error('BACKUP_BUCKET_IDENTITY_MISMATCH', 409,
+                      'A OCI retornou outro bucket com o mesmo nome. Verifique a região e o endpoint OCI configurado.')
+    return _error('BACKUP_DESTINATION_UNAVAILABLE', 502,
+                  'Não foi possível confirmar o bucket na região descoberta. Verifique identidade, permissões, rede e endpoint OCI.')
 
 
 def _public(row):
@@ -72,10 +78,22 @@ def _audit(connection, request, event, detail):
 
 def _available_bucket(connection, name):
     from app import main
-    cached = connection.execute(select(main.OciBucketCache.id).where(
-        main.OciBucketCache.name == name, func.lower(func.trim(main.OciBucketCache.lifecycle_state)) == 'active').limit(1)).first()
+    cached = connection.execute(select(main.OciBucketCache.bucket_ocid, main.OciBucketCache.lifecycle_state).where(
+        main.OciBucketCache.name == name).limit(2)).mappings().all()
     used = connection.execute(select(main.Source.id).where(main.Source.destination_bucket == name).limit(1)).first()
-    return bool(cached and not used)
+    if len(cached) != 1 or used or (cached[0]['lifecycle_state'] or '').strip().lower() != 'active':
+        return None
+    ocid = cached[0]['bucket_ocid']
+    region = backup_oci_identity.bucket_region_from_ocid(ocid)
+    parts = ocid.split(':', 2)
+    synthetic = len(parts) == 3 and parts[0] == 'private' and bool(parts[1]) and parts[2] == name
+    return {'ocid': ocid, 'region': region, 'synthetic': synthetic} if region or synthetic else None
+
+
+def _check_candidate(candidate, bucket):
+    if candidate['synthetic']:
+        return backup_oci_identity.discover_private_bucket(bucket, candidate['ocid'])
+    return backup_oci_identity.discover_and_check_bucket(candidate['region'], bucket, expected_bucket_id=candidate['ocid'])
 
 
 @router.get('/buckets')
@@ -83,7 +101,7 @@ def buckets():
     from app import main
     try:
         with transactions.transaction(shared.engine(), readonly=True) as connection:
-            cache = connection.execute(select(main.OciBucketCache.name, main.OciBucketCache.lifecycle_state,
+            cache = connection.execute(select(main.OciBucketCache.name, main.OciBucketCache.bucket_ocid, main.OciBucketCache.lifecycle_state,
                 main.OciBucketCache.refreshed_at).order_by(main.OciBucketCache.name)).mappings().all()
             rows = connection.execute(select(main.Source.destination_bucket, main.MigrationProject.name.label('project'))
                 .select_from(main.Source.__table__.outerjoin(main.MigrationProject.__table__,
@@ -91,7 +109,12 @@ def buckets():
             usage = {}
             for row in rows:
                 usage.setdefault(row['destination_bucket'], set()).add(row['project'] or 'Sem projeto')
+            counts = {}
+            for row in cache: counts[row['name']] = counts.get(row['name'], 0) + 1
             return {'buckets': [{'name': row['name'], 'lifecycle_state': row['lifecycle_state'],
+                'region': backup_oci_identity.bucket_region_from_ocid(row['bucket_ocid']),
+                'resolvable': row['bucket_ocid'].startswith('private:') and row['bucket_ocid'].endswith(':' + row['name']),
+                'ambiguous': counts[row['name']] != 1,
                 'projects': sorted(usage.get(row['name'], set())), 'refreshed_at': row['refreshed_at']}
                 for row in cache]}
     except DBAPIError:
@@ -127,44 +150,52 @@ def configuration():
 @router.post('/test-access')
 def test_access(draft: AccessDraft):
     try:
-        backup_config.validate({'region': draft.region, 'bucket': draft.bucket,
+        with transactions.transaction(shared.engine(), readonly=True) as connection:
+            candidate = _available_bucket(connection, draft.bucket)
+        if not candidate:
+            return _error('BACKUP_BUCKET_UNAVAILABLE', 409, 'Bucket indisponível, em uso ou sem região identificável no inventário.')
+        backup_config.validate({'region': candidate['region'] or 'us-phoenix-1', 'bucket': draft.bucket,
             'automatic_prefix': 'automatic', 'update_prefix': 'update', 'restore_prefix': 'restore', 'automatic_enabled': False,
             'cron': '0 2 * * *', 'timezone': 'UTC'}, discovered_namespace='pending', discovered_tenancy='pending')
     except backup_config.InvalidConfiguration:
         return _error('BACKUP_DESTINATION_INVALID', 422, 'Confira a região e o nome do bucket.')
+    except DBAPIError:
+        return _error('BACKUP_CONFIG_UNAVAILABLE', 503, 'Não foi possível consultar o inventário de buckets.')
     try:
-        result = backup_oci_identity.discover_and_check_bucket(draft.region, draft.bucket)
+        result = _check_candidate(candidate, draft.bucket)
         return {'namespace': result['namespace'], 'bucket': result['bucket'], 'region': result['region'],
                 'read_checked': True, 'write_checked': False}
-    except Exception:
-        return _error('BACKUP_DESTINATION_UNAVAILABLE', 502,
-                      'Não foi possível consultar o namespace ou o bucket com a identidade da instância.')
+    except Exception as error:
+        return _destination_error(error)
 
 
 @router.post('/configuration')
 def save_configuration(draft: BackupDraft, request: Request):
     payload = draft.model_dump(exclude={'revision'})
     try:
-        # Reject invalid user fields before making any OCI call.
+        with transactions.transaction(shared.engine(), readonly=True) as connection:
+            candidate = _available_bucket(connection, draft.bucket)
+        if not candidate:
+            return _error('BACKUP_BUCKET_UNAVAILABLE', 409, 'Bucket indisponível, em uso ou sem região identificável no inventário.')
+        # Validate all operator fields before network access. This placeholder
+        # is never used as a destination or persisted; private entries obtain
+        # their region from the bucket's OCI response below.
+        payload['region'] = candidate['region'] or 'us-phoenix-1'
         backup_config.validate(payload, discovered_namespace='pending', discovered_tenancy='pending')
     except backup_config.InvalidConfiguration:
         return _error('BACKUP_CONFIG_INVALID', 422, 'Confira a região, o bucket, os prefixos e o agendamento.')
-    try:
-        with transactions.transaction(shared.engine(), readonly=True) as connection:
-            if not _available_bucket(connection, draft.bucket):
-                return _error('BACKUP_BUCKET_UNAVAILABLE', 409, 'Selecione um bucket ativo do inventário que não esteja associado a uma source.')
     except DBAPIError:
         return _error('BACKUP_CONFIG_UNAVAILABLE', 503, 'Não foi possível consultar o inventário de buckets.')
     try:
-        identity = backup_oci_identity.discover_and_check_bucket(draft.region, draft.bucket)
-    except Exception:
-        return _error('BACKUP_DESTINATION_UNAVAILABLE', 502,
-                      'Não foi possível consultar o namespace ou o bucket com a identidade da instância.')
+        identity = _check_candidate(candidate, draft.bucket)
+    except Exception as error:
+        return _destination_error(error)
     try:
+        payload['region'] = identity['region']
         values = backup_config.validate(payload, discovered_namespace=identity['namespace'],
                                         discovered_tenancy=identity['tenancy_id'])
         with transactions.transaction(shared.engine()) as connection:
-            if not _available_bucket(connection, draft.bucket):
+            if _available_bucket(connection, draft.bucket) != candidate:
                 return _error('BACKUP_BUCKET_UNAVAILABLE', 409, 'O bucket não está disponível ou passou a ser usado por uma source.')
             saved = backup_config.save(connection, values, expected_revision=draft.revision,
                                        actor_id=shared.actor(request))

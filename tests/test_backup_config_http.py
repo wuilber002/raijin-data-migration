@@ -8,20 +8,20 @@ ROOT = '/api/admin/postgres-backup'
 
 
 def draft(**changes):
-    return dict(revision=0, region='sa-saopaulo-1', bucket='backup',
+    return dict(revision=0, bucket='backup',
                 automatic_prefix='postgres/daily', update_prefix='postgres/update', restore_prefix='postgres/restore',
                 automatic_enabled=False, cron='0 2 * * *', timezone='America/Sao_Paulo') | changes
 
 
 def test_admin_csrf_discovery_and_revision(http_runtime, monkeypatch):
     calls = []
-    def discover(region, bucket):
-        calls.append((region, bucket))
+    def discover(region, bucket, *, expected_bucket_id):
+        calls.append((region, bucket, expected_bucket_id))
         return {'namespace': 'real-ns', 'tenancy_id': 'ocid1.tenancy.test', 'region': region,
                 'bucket': bucket, 'read_checked': True, 'write_checked': False}
     monkeypatch.setattr(backup_oci_identity, 'discover_and_check_bucket', discover)
     with main.SessionLocal.begin() as session:
-        session.add(main.OciBucketCache(id=1, bucket_ocid='bucket-id', name='backup', lifecycle_state='active'))
+        session.add(main.OciBucketCache(id=1, bucket_ocid='ocid1.bucket.oc1.vcp.example', name='backup', lifecycle_state='active'))
     assert client_for('VIEWER').get(ROOT + '/configuration').status_code == 403
     admin = client_for('ADMIN')
     assert admin.post(ROOT + '/configuration', json=draft(),
@@ -31,11 +31,14 @@ def test_admin_csrf_discovery_and_revision(http_runtime, monkeypatch):
     result = admin.post(ROOT + '/configuration', json=draft())
     assert result.status_code == 200, result.text
     assert result.json()['namespace'] == 'real-ns'
+    assert result.json()['region'] == 'sa-vinhedo-1'
+    assert calls[0] == ('sa-vinhedo-1', 'backup', 'ocid1.bucket.oc1.vcp.example')
     assert result.json()['revision'] == 1
     assert 'tenancy_id' not in result.json()
     assert admin.post(ROOT + '/configuration', json=draft()).status_code == 409
     assert admin.post(ROOT + '/configuration', json=draft(revision=1, namespace='spoofed')).status_code == 422
-    access = admin.post(ROOT + '/test-access', json={'region': 'sa-saopaulo-1', 'bucket': 'backup'})
+    assert admin.post(ROOT + '/configuration', json=draft(revision=1, region='sa-saopaulo-1')).status_code == 422
+    access = admin.post(ROOT + '/test-access', json={'bucket': 'backup'})
     assert access.status_code == 200 and access.json()['write_checked'] is False
     run = admin.post(ROOT + '/run', json={'request_id': 'a' * 32})
     assert run.status_code == 202 and run.json()['state'] == 'PENDING'
@@ -48,7 +51,7 @@ def test_failed_cloud_discovery_never_saves_or_exposes_error(http_runtime, monke
     def fail(*args): raise RuntimeError('do-not-expose-token')
     monkeypatch.setattr(backup_oci_identity, 'discover_and_check_bucket', fail)
     with main.SessionLocal.begin() as session:
-        session.add(main.OciBucketCache(id=1, bucket_ocid='bucket-id', name='backup', lifecycle_state='ACTIVE'))
+        session.add(main.OciBucketCache(id=1, bucket_ocid='ocid1.bucket.oc1.vcp.example', name='backup', lifecycle_state='ACTIVE'))
     admin = client_for('ADMIN')
     result = admin.post(ROOT + '/configuration', json=draft())
     assert result.status_code == 502 and 'do-not-expose-token' not in result.text
@@ -105,8 +108,8 @@ def test_inventory_marks_all_projects_and_rejects_used_or_unknown_bucket(http_ru
 
 def test_bucket_becoming_used_during_oci_check_is_not_saved(http_runtime, monkeypatch):
     with main.SessionLocal.begin() as session:
-        session.add(main.OciBucketCache(id=1, bucket_ocid='oci-1', name='backup', lifecycle_state='ACTIVE'))
-    def discover(region, bucket):
+        session.add(main.OciBucketCache(id=1, bucket_ocid='ocid1.bucket.oc1.vcp.example', name='backup', lifecycle_state='ACTIVE'))
+    def discover(region, bucket, *, expected_bucket_id):
         with main.SessionLocal.begin() as session:
             session.add(main.Source(id=1, name='source', s3_bucket='s3', aws_region='us-east-1', destination_bucket='backup'))
         return {'namespace': 'ns', 'tenancy_id': 'tenancy', 'region': region, 'bucket': bucket}
@@ -114,3 +117,50 @@ def test_bucket_becoming_used_during_oci_check_is_not_saved(http_runtime, monkey
     admin = client_for('ADMIN')
     assert admin.post(ROOT + '/configuration', json=draft()).status_code == 409
     assert admin.get(ROOT + '/configuration').json()['configured'] is False
+
+
+def test_ambiguous_and_unresolvable_region_never_call_oci(http_runtime, monkeypatch):
+    calls = []
+    monkeypatch.setattr(backup_oci_identity, 'discover_and_check_bucket', lambda *args, **kwargs: calls.append(args))
+    with main.SessionLocal.begin() as session:
+        session.add_all([main.OciBucketCache(id=1, bucket_ocid='ocid1.bucket.oc1.gru.one', name='duplicate', lifecycle_state='active'),
+                         main.OciBucketCache(id=2, bucket_ocid='ocid1.bucket.oc1.vcp.two', name='duplicate', lifecycle_state='active'),
+                         main.OciBucketCache(id=3, bucket_ocid='private:ns:bucket', name='unknown', lifecycle_state='active')])
+    admin = client_for('ADMIN')
+    listing = admin.get(ROOT + '/buckets').json()['buckets']
+    assert all(item['ambiguous'] for item in listing if item['name'] == 'duplicate')
+    assert next(item for item in listing if item['name'] == 'unknown')['region'] is None
+    for bucket in ('duplicate', 'unknown'):
+        assert admin.post(ROOT + '/test-access', json={'bucket':bucket}).status_code == 409
+        assert admin.post(ROOT + '/configuration', json=draft(bucket=bucket)).status_code == 409
+    assert calls == []
+
+
+def test_wrong_ocid_is_explained_without_saving(http_runtime, monkeypatch):
+    with main.SessionLocal.begin() as session:
+        session.add(main.OciBucketCache(id=1, bucket_ocid='ocid1.bucket.oc1.vcp.example', name='backup', lifecycle_state='active'))
+    def mismatch(*args, **kwargs):
+        raise ValueError('bucket OCID mismatch')
+    monkeypatch.setattr(backup_oci_identity, 'discover_and_check_bucket', mismatch)
+    admin = client_for('ADMIN')
+    result = admin.post(ROOT + '/configuration', json=draft())
+    assert result.status_code == 409 and result.json()['code'] == 'BACKUP_BUCKET_IDENTITY_MISMATCH'
+    assert admin.get(ROOT + '/configuration').json()['configured'] is False
+
+
+def test_private_inventory_resolves_region_before_saving(http_runtime, monkeypatch):
+    with main.SessionLocal.begin() as session:
+        session.add(main.OciBucketCache(id=1, bucket_ocid='private:ns:backup', name='backup', lifecycle_state='ACTIVE'))
+    calls = []
+    def lookup(bucket, synthetic):
+        calls.append((bucket, synthetic))
+        return {'namespace':'ns', 'tenancy_id':'tenancy', 'region':'sa-vinhedo-1', 'bucket':bucket,
+                'read_checked':True, 'write_checked':False}
+    monkeypatch.setattr(backup_oci_identity, 'discover_private_bucket', lookup)
+    admin = client_for('ADMIN')
+    item = admin.get(ROOT + '/buckets').json()['buckets'][0]
+    assert item['region'] is None and item['resolvable'] is True
+    assert admin.post(ROOT + '/test-access', json={'bucket':'backup'}).json()['region'] == 'sa-vinhedo-1'
+    saved = admin.post(ROOT + '/configuration', json=draft())
+    assert saved.status_code == 200 and saved.json()['region'] == 'sa-vinhedo-1'
+    assert calls == [('backup', 'private:ns:backup')] * 2

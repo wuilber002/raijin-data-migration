@@ -35,8 +35,13 @@ Referências oficiais: [permissões Object Storage](https://docs.oracle.com/en-u
 ## Configuração e validação
 
 Após instalar a versão que contém BKP-OCI-01, entre em Configurações → Backup.
-Atualize a lista de buckets, selecione região e bucket, configure os três
-prefixos e o cron/fuso e salve. A verificação de acesso consulta namespace e
+Atualize a lista de buckets, selecione o bucket, configure os três prefixos e o
+cron/fuso e salve. A região é obtida a partir do OCID no inventário e confirmada
+pelo OCID retornado na consulta ao bucket; não é escolhida pelo operador. Se a
+listagem por endpoint privado não fornecer OCID, o Raijin consulta apenas o bucket
+selecionado e identifica a região pelo OCID retornado. Se o OCID não contiver uma
+região reconhecida, se o nome for ambíguo ou se o endpoint
+retornar outro bucket, a configuração fica bloqueada. A verificação consulta namespace e
 bucket, mas não escreve no bucket e não comprova permissão de upload. A opção
 de executar agora solicita um backup do tipo automático mesmo que a agenda
 esteja desativada; acompanhe seu estado até `SUCCEEDED` e verifique o objeto.
