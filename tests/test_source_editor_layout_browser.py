@@ -35,3 +35,32 @@ def test_source_editor_header_and_creation_reset():
         assert page.locator('.source-form-actions #source-submit').count() == 1
         assert page.locator('.source-region-label-led').count() == 0
         browser.close()
+
+
+def test_edit_discovery_checkbox_is_right_aligned_inline_and_creation_restores_it():
+    playwright = pytest.importorskip('playwright.sync_api')
+    html = Path('app/static/index.html').read_text()
+    functions = html[html.index('window.raijinSourceEditorLayout='):html.index('function applyAwsConnectionRegion(')]
+    with playwright.sync_playwright() as runner:
+        browser = runner.chromium.launch(headless=True)
+        page = browser.new_page(viewport={'width':1440, 'height':900})
+        page.set_content('<!doctype html><html><head></head><body></body></html>')
+        page.evaluate('''html=>{const doc=new DOMParser().parseFromString(html,'text/html');
+          doc.querySelectorAll('style').forEach(style=>document.head.append(style.cloneNode(true)));
+          const modal=doc.querySelector('#source-modal');modal.classList.remove('hidden');document.body.append(modal);
+          window.$=s=>document.querySelector(s)}''', html)
+        page.add_script_tag(content=functions)
+        page.evaluate('raijinSourceEditorLayout(true)')
+        label=page.locator('.source-auto-discovery')
+        checkbox=page.locator('#source-auto-discovery')
+        text=label.locator('span')
+        form=page.locator('#source-form')
+        assert label.evaluate('(e)=>e.parentElement.id') == 'source-form'
+        assert abs(label.bounding_box()['x'] + label.bounding_box()['width'] - (form.bounding_box()['x'] + form.bounding_box()['width'])) < 2
+        assert abs(checkbox.bounding_box()['y'] + checkbox.bounding_box()['height']/2 - (text.bounding_box()['y'] + text.bounding_box()['height']/2)) < 2
+        assert checkbox.bounding_box()['x'] < text.bounding_box()['x']
+        page.set_viewport_size({'width':550,'height':900})
+        assert abs(checkbox.bounding_box()['y'] + checkbox.bounding_box()['height']/2 - (text.bounding_box()['y'] + text.bounding_box()['height']/2)) < 2
+        page.evaluate('raijinSourceEditorLayout(false)')
+        assert label.evaluate('(e)=>e.parentElement.className') == 'source-form-actions'
+        browser.close()

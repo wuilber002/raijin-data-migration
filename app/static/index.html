@@ -1003,11 +1003,12 @@ async function refreshAwsSecrets(){if(!await ask('Ler todos os Secrets OCI aos q
 function renderAwsConnectionOptions(){const select=$('#aws-connection');if(!select)return;const current=select.value;const active=awsConnections.filter(c=>!c.archived_at);select.innerHTML=active.length?'<option value="">Selecione uma conexão AWS</option>'+active.map(c=>`<option value="${c.id}">${escape(c.label)} — ${escape(c.aws_account_id)} (${escape((c.regions||[]).filter(r=>r.active).map(r=>r.aws_region).join(', ')||'sem região ativa')})</option>`).join(''):'<option value="" selected disabled>Nenhuma conexão AWS cadastrada</option>';if(active.some(c=>String(c.id)===current))select.value=current}
 window.raijinSourceEditorLayout=function(edit){
   const modal=$('#source-modal'),button=$('#source-submit');if(!modal||!button)return;
+  const discovery=modal.querySelector('.source-auto-discovery');
   modal.classList.toggle('source-edit-mode',Boolean(edit));
   modal.querySelector('#source-region-header-revalidate')?.remove();
   modal.querySelector('.source-region-label-led')?.remove();
-  if(edit){button.setAttribute('form','source-form');button.type='submit';modal.querySelector('.modal-header').insertBefore(button,modal.querySelector('.modal-close'))}
-  else{button.removeAttribute('form');modal.querySelector('.source-form-actions').append(button)}
+  if(edit){button.setAttribute('form','source-form');button.type='submit';modal.querySelector('.modal-header').insertBefore(button,modal.querySelector('.modal-close'));if(discovery)modal.querySelector('#source-form').append(discovery)}
+  else{button.removeAttribute('form');const actions=modal.querySelector('.source-form-actions');if(discovery)actions.prepend(discovery);actions.append(button)}
 };
 function applyAwsConnectionRegion(source){
   const input=$('#region');if(!input)return;
@@ -3356,6 +3357,8 @@ async function saveAwsConnectionRegion(event){event.preventDefault();const form=
   @media(max-width:600px){#source-modal.source-edit-mode .modal-header h2{flex-basis:100%}}
   .source-auto-discovery{display:inline-flex;align-items:center;gap:.4rem;min-height:42px;color:#e7eefb;font-size:.86rem;font-weight:600;white-space:nowrap}
   .source-auto-discovery input{width:auto;margin:0}
+  #source-modal.source-edit-mode #source-form>.source-auto-discovery{grid-column:1/-1;justify-self:end;display:flex!important;flex-direction:row!important;align-items:center;gap:.4rem;min-height:0;white-space:nowrap}
+  #source-modal.source-edit-mode #source-form>.source-auto-discovery input{flex:0 0 auto;width:auto!important;margin:0}
   @media(max-width:600px){.source-region-submit{grid-template-columns:1fr}}
   /* The unallocated portion of a restore timeline is intentionally dark.
      Slate is reserved for an actual QUEUED phase, so a future empty rail can
