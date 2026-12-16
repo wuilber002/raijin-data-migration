@@ -126,6 +126,9 @@ def test_production_baseline_is_explicit_and_idempotent():
 
 def test_release_manifest_declares_current_production_schema_revision():
     manifest = json.loads((Path(__file__).resolve().parents[1] / "release-manifest.json").read_text(encoding="utf-8"))
+    assert type(manifest["contracts"]["database_schema"]) is int
+    assert type(manifest["database_migration"]["required_revision"]) is int
+    assert list(MIGRATION_DESCRIPTIONS) == list(range(1, PRODUCTION_SCHEMA_VERSION + 1))
     assert manifest["contracts"]["database_schema"] == PRODUCTION_SCHEMA_VERSION
     assert manifest["database_migration"] == {
         "required_revision": PRODUCTION_SCHEMA_VERSION,

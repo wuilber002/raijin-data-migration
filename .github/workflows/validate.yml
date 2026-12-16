@@ -26,6 +26,7 @@ jobs:
           python3 -m pip install --upgrade pip
           python3 -m pip install -r requirements-dev.txt
           python3 -m py_compile app/main.py app/real_worker.py
+          python3 -m pytest -q tests/test_production_migrations.py::test_release_manifest_declares_current_production_schema_revision
           python3 -m pytest -q
       - name: Format Terraform
         run: terraform -chdir=terraform/orm fmt -check
