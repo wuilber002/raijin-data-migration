@@ -62,7 +62,7 @@
       // default [hidden] styling. Keep cancellation truly hidden when unsafe.
       style.textContent+='#raijin-update-session [hidden]{display:none!important}';
       style.textContent+='#raijin-update-session .checkpoint-worker-name{position:relative}#raijin-update-session .checkpoint-info{padding:0;margin:0;border:0;background:transparent;color:#b7c6e0;font:inherit;cursor:help}#raijin-update-session .checkpoint-info:focus-visible{outline:2px solid #7dd3fc;outline-offset:2px}#raijin-update-session .checkpoint-description{position:absolute;z-index:2;left:0;top:100%;width:min(240px,65vw);padding:.5rem;border:1px solid #52627e;border-radius:5px;background:#101a2c;color:#e7eefb;box-shadow:0 4px 12px #0008;font-size:.8rem}';
-      style.textContent+='#raijin-update-session>div{width:min(980px,100%)}#raijin-update-session .checkpoint-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,280px);gap:1.3rem}#raijin-update-session .checkpoint-panel{border:1px solid #52627e;border-radius:8px;padding:.8rem;align-self:start}#raijin-update-session .checkpoint-panel h3{margin:0 0 .4rem}#raijin-update-session .checkpoint-panel ul{list-style:none;padding:0;margin:0}#raijin-update-session .checkpoint-panel li{display:flex;justify-content:space-between;gap:.5rem;padding:.35rem 0;border-bottom:1px solid #34425c}#raijin-update-session .checkpoint-panel small{color:#b7c6e0}#raijin-update-session .checkpoint-held{color:#86efac}#raijin-update-session .checkpoint-waiting{color:#fcd34d}@media(max-width:700px){#raijin-update-session .checkpoint-layout{grid-template-columns:1fr}}';
+      style.textContent+='#raijin-update-session>div{width:min(980px,100%)}#raijin-update-session .checkpoint-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,280px);gap:1.3rem}#raijin-update-session .checkpoint-panel{border:1px solid #52627e;border-radius:8px;padding:.8rem;align-self:start}#raijin-update-session .checkpoint-panel h3{margin:0 0 .4rem}#raijin-update-session .checkpoint-panel ul{list-style:none;padding:0;margin:0}#raijin-update-session .checkpoint-panel li{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding:.35rem 0;border-bottom:1px solid #34425c}#raijin-update-session .checkpoint-worker-name{white-space:nowrap}#raijin-update-session .checkpoint-held,#raijin-update-session .checkpoint-waiting{text-align:right;white-space:nowrap}#raijin-update-session .checkpoint-panel small{color:#b7c6e0}#raijin-update-session .checkpoint-held{color:#86efac}#raijin-update-session .checkpoint-waiting{color:#fcd34d}@media(max-width:700px){#raijin-update-session .checkpoint-layout{grid-template-columns:1fr}}';
       document.head.append(style);document.body.append(overlay);
       const diagnostic=document.createElement('a');diagnostic.href='/diagnostics';
       diagnostic.target='_blank';diagnostic.rel='noopener noreferrer';diagnostic.style.color='#8ed5ff';
@@ -127,36 +127,36 @@
     for(const [name,label] of Object.entries(workerLabels)){
       const state=reconnecting?'UNKNOWN':known.find(item=>item.component===name)?.state||'UNKNOWN';
       const li=document.createElement('li'),title=document.createElement('span'),value=document.createElement('span');
-      title.className='checkpoint-worker-name';title.textContent=label+' ';
+      title.className='checkpoint-worker-name';
       const info=document.createElement('button');info.type='button';info.textContent='ⓘ';
       info.title=workerDescriptions[name];info.setAttribute('aria-label',`${label}: ${workerDescriptions[name]}`);
       info.className='checkpoint-info';info.dataset.worker=name;info.setAttribute('aria-expanded',String(expanded.has(name)));
       const description=document.createElement('span');description.className='checkpoint-description';
       description.textContent=workerDescriptions[name];description.hidden=!expanded.has(name);
       info.addEventListener('click',()=>{description.hidden=!description.hidden;info.setAttribute('aria-expanded',String(!description.hidden))});
-      title.append(info,description);
-      value.textContent={HELD:'Retido',WORKING:'Aguardando operação',WAITING:'Aguardando checkpoint',UNKNOWN:'Sem confirmação'}[state]||'Sem confirmação';
+      title.append(info,document.createTextNode(' '+label),description);
+      value.textContent={HELD:'Retido',WORKING:'Ocupado',WAITING:'Aguardando',UNKNOWN:'Sem confirmação'}[state]||'Sem confirmação';
       value.className=state==='HELD'?'checkpoint-held':'checkpoint-waiting';
       li.append(title,value);list.append(li);
     }
     if(focused)list.querySelector(`.checkpoint-info[data-worker="${focused}"]`)?.focus({preventScroll:true});
     note.textContent=checkpointSnapshot&&!reconnecting
-      ?`${last?.state==='DRAINING'?'Consulta':'Última consulta durante a drenagem'} de ${new Date(checkpointSnapshot.observed_at).toLocaleTimeString()}. `
+      ?`Consulta de ${new Date(checkpointSnapshot.observed_at).toLocaleTimeString()}. `
       :'Estado indisponível ou ainda não consultado. ';
   }
   async function pollCheckpoints(){
-    if(!active()||last?.state!=='DRAINING'||checkpointPending||Date.now()-checkpointLastAttempt<10000)return;
-    checkpointPending=true;checkpointLastAttempt=Date.now();const generation=epoch,controller=new AbortController();
+    if(!active()||!['DRAINING','BACKING_UP'].includes(last?.state)||checkpointPending||Date.now()-checkpointLastAttempt<10000)return;
+    checkpointPending=true;checkpointLastAttempt=Date.now();const generation=epoch,phase=last.state,controller=new AbortController();
     const timeout=setTimeout(()=>controller.abort(),2500);
     try{
       const response=await nativeFetch('/api/admin/updates/checkpoints?'+new URLSearchParams({request_id:record.request_id}),{cache:'no-store',signal:controller.signal});
       if(!response.ok)throw new Error('unavailable');
       const snapshot=await response.json();
-      if(generation!==epoch||snapshot.request_id!==record?.request_id||last?.state!=='DRAINING')return;
+      if(generation!==epoch||snapshot.request_id!==record?.request_id||last?.state!==phase)return;
       if(!Array.isArray(snapshot.workers)||!Number.isFinite(Date.parse(snapshot.observed_at)))throw new Error('invalid-snapshot');
       checkpointSnapshot=snapshot;
-    }catch(_){if(generation===epoch)checkpointSnapshot=null}
-    finally{clearTimeout(timeout);checkpointPending=false;if(generation===epoch)renderCheckpoints(checkpointReconnecting)}
+    }catch(_){if(generation===epoch&&last?.state===phase)checkpointSnapshot=null}
+    finally{clearTimeout(timeout);checkpointPending=false;if(generation===epoch){renderCheckpoints(checkpointReconnecting);if(last?.state!==phase&&['DRAINING','BACKING_UP'].includes(last?.state)){checkpointLastAttempt=0;void pollCheckpoints()}}}
   }
   const messages={VALIDATING:'Validando a revisão e a manutenção.',DRAINING:'Aguardando checkpoints seguros dos executores.',BACKING_UP:'Criando backup do PostgreSQL.',DEPLOYING:'Instalando a revisão aprovada.',RESTARTING:'Reiniciando a plataforma. Aguarde nesta tela.',VERIFYING:'Validando API, banco de dados e executores.'};
   async function login(){
@@ -182,8 +182,10 @@
       if(generation!==epoch||!active())return;
       if(data.request_id!==record.request_id||record.revision&&data.expected_revision!==record.revision)throw new Error('identity-mismatch');
       if(!record.revision&&/^[a-f0-9]{40}$/.test(data.expected_revision||'')){record.revision=data.expected_revision;persist()}
+      const previousPhase=last?.state;
       last=data;
-      if(data.state==='DRAINING')void pollCheckpoints();
+      if(previousPhase!==data.state){checkpointSnapshot=null;checkpointLastAttempt=0}
+      if(['DRAINING','BACKING_UP'].includes(data.state))void pollCheckpoints();
       const terminal=['SUCCEEDED','FAILED','REJECTED','ROLLED_BACK'].includes(data.state);
       let validProof=terminal&&data.safe_to_login===true&&(data.state==='SUCCEEDED'
         ?data.ready===true&&data.revision===record.revision:data.ready===false);

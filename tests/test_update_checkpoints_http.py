@@ -28,3 +28,12 @@ def test_checkpoint_snapshot_is_admin_only_correlated_and_read_only(http_runtime
         assert connection.execute(maintenance.operations.select()).first() is not None
         assert connection.execute(maintenance.control.select()).mappings().one()['state']=='DRAINING'
     assert client_for('ADMIN').get('/api/admin/updates/checkpoints?request_id='+'b'*32).status_code==409
+    monkeypatch.setattr(main, 'console_update_control_state', lambda: {'request_id':'a'*32,
+        'maintenance_id':run['execution_id'], 'state':'BACKING_UP'})
+    assert client_for('ADMIN').get(path).json()['workers']==result.json()['workers']
+    monkeypatch.setattr(main, 'console_update_control_state', lambda: {'request_id':'a'*32,
+        'maintenance_id':'f'*32, 'state':'BACKING_UP'})
+    assert client_for('ADMIN').get(path).status_code==409
+    monkeypatch.setattr(main, 'console_update_control_state', lambda: {'request_id':'a'*32,
+        'maintenance_id':run['execution_id'], 'state':'DEPLOYING'})
+    assert client_for('ADMIN').get(path).status_code==409

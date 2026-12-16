@@ -7175,8 +7175,8 @@ def console_update_checkpoints(request_id: str, session: Session = Depends(get_s
     if not re.fullmatch(r'[0-9a-f]{32}', request_id):
         raise HTTPException(status_code=422, detail='Invalid update identity')
     host = console_update_control_state()
-    if host.get('request_id') != request_id or host.get('state') != 'DRAINING':
-        raise HTTPException(status_code=409, detail='Update drainage is not current')
+    if host.get('request_id') != request_id or host.get('state') not in {'DRAINING', 'BACKING_UP'}:
+        raise HTTPException(status_code=409, detail='Update checkpoint observation is not current')
     connection = session.connection()
     if connection.dialect.name == 'postgresql':
         connection.execute(text("SET LOCAL statement_timeout = '1000ms'"))

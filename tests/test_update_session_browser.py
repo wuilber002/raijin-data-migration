@@ -79,7 +79,7 @@ def test_checkpoint_panel_shows_confirmed_workers_and_rate_limits_advisory_reque
     begin(page)
     panel=page.locator('.checkpoint-panel')
     panel.get_by_text('Retido',exact=True).wait_for()
-    assert 'Aguardando operação' in panel.inner_text()
+    assert 'Ocupado' in panel.inner_text()
     assert 'Sem confirmação' in panel.inner_text()
     controls=panel.locator('button.checkpoint-info')
     assert controls.count()==6
@@ -97,6 +97,23 @@ def test_checkpoint_panel_shows_confirmed_workers_and_rate_limits_advisory_reque
     assert page.evaluate("calls.filter(c=>c.path==='/api/admin/updates/checkpoints').length") == 1
     page.evaluate('offline=true');tick(page)
     assert 'Sem confirmação' in panel.inner_text()
+
+
+def test_checkpoint_refreshes_after_drainage_and_places_icon_first(page):
+    page.evaluate("""() => { proof.state='DRAINING'; proof.progress=15;
+      window.checkpoints={request_id:'a'.repeat(32),observed_at:new Date().toISOString(),workers:[
+        {component:'raikou-shin',state:'WORKING'}]}; }""")
+    begin(page)
+    row=page.locator('[data-checkpoint-list] li').first
+    row.get_by_text('Ocupado',exact=True).wait_for()
+    assert row.locator('.checkpoint-worker-name').inner_text().startswith('ⓘ Raikō::Shin')
+    page.evaluate("""() => {proof.state='BACKING_UP';proof.progress=35;
+      checkpoints={request_id:'a'.repeat(32),observed_at:new Date().toISOString(),workers:[
+        {component:'raikou-shin',state:'HELD'}]};}""")
+    tick(page)
+    row.get_by_text('Retido',exact=True).wait_for()
+    assert page.evaluate("calls.filter(c=>c.path==='/api/admin/updates/checkpoints').length") == 2
+    assert row.locator('.checkpoint-held').evaluate("node=>getComputedStyle(node).textAlign")=='right'
 
 
 def test_target_api_liveness_alone_never_unblocks_and_escape_cannot_close(page):
