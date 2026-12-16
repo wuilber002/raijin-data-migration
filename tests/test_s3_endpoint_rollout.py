@@ -16,7 +16,7 @@ OLD = 'https://bucket.vpce-old.s3.sa-east-1.vpce.amazonaws.com'
 NEW = 'https://bucket.vpce-new.s3.sa-east-1.vpce.amazonaws.com'
 
 
-def test_rollout_requires_safe_maintenance_and_updates_all_snapshots(http_runtime):
+def test_rollout_requires_safe_maintenance_and_updates_all_snapshots(http_runtime, monkeypatch):
     engine, _ = http_runtime
     with main.SessionLocal() as session:
         connection = main.AwsConnection(label='rollout',secret_ocid='secret-test',aws_account_id='123456789012',
@@ -55,6 +55,19 @@ def test_rollout_requires_safe_maintenance_and_updates_all_snapshots(http_runtim
     with main.SessionLocal() as session:
         source=session.get(main.Source,11);source.aws_endpoint_snapshot_json=snapshot;session.commit()
     body['preview_token']=admin.get(path).json()['preview_token']
+    original_record=main.record_event
+    def fail_second(session,kind,message,source_id=None,**kwargs):
+        if source_id==12:
+            raise RuntimeError('simulated failure')
+        return original_record(session,kind,message,source_id=source_id,**kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(main,'record_event',fail_second)
+        with pytest.raises(RuntimeError,match='simulated failure'):
+            admin.post(path,json=body)
+    with main.SessionLocal() as session:
+        assert session.scalar(select(main.AwsConnectionRegion)).s3_endpoint_url==OLD
+        assert all(json.loads(source.aws_endpoint_snapshot_json)['s3_endpoint_url']==OLD
+                   for source in session.scalars(select(main.Source)))
     result=admin.post(path,json=body)
     assert result.status_code==200, result.text
     assert result.json()['source_count']==2
@@ -90,7 +103,7 @@ def test_rollout_on_postgres(http_runtime, monkeypatch):
                     csrf_hash=main.hash_opaque_token('csrf'),idle_expires_at=main.utcnow()+timedelta(hours=1),
                     expires_at=main.utcnow()+timedelta(hours=1)))
             session.commit()
-        test_rollout_requires_safe_maintenance_and_updates_all_snapshots((engine,None))
+        test_rollout_requires_safe_maintenance_and_updates_all_snapshots((engine,None),monkeypatch)
         # The same locks used by apply must fence both maintenance release and
         # the key-share lock acquired by a concurrent source FK insertion.
         with factory.begin() as locked:
