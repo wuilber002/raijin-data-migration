@@ -28,6 +28,26 @@ def test_invalid_context_is_never_admitted():
         admission.try_admit(None, 'operations', 2**63)
 
 
+def test_light_source_summary_waits_only_for_unreached_bootstrap_scope(engine, monkeypatch):
+    from sqlalchemy import insert, update
+    from app import console_read_facts as facts, console_read_models as models
+    monkeypatch.setattr(console_read_panels, 'automatic_repair_eligible', lambda *_args: False)
+    with engine.begin() as connection:
+        connection.execute(update(models.control).where(models.control.c.id == 1).values(
+            capture_enabled=True, baseline_complete=True, state='SHADOW', consecutive_failures=0,
+            updated_at=models.now()))
+        tenant = models.state(connection)['tenant_id']
+        connection.execute(insert(facts.panel_bootstrap).values(tenant_id=tenant, source_cursor=10,
+            project_cursor=0, sources_done=False, projects_done=True))
+        with Session(bind=connection) as session:
+            assert admission._durable_preparation_pending(session, 'source-summary-light', 11)
+            assert not admission._durable_preparation_pending(session, 'source-summary-light', 10)
+            assert not admission._durable_preparation_pending(session, 'operations', 11)
+            connection.execute(update(facts.panel_bootstrap).where(facts.panel_bootstrap.c.tenant_id == tenant)
+                .values(sources_done=True))
+            assert not admission._durable_preparation_pending(session, 'source-summary-light', 11)
+
+
 def test_phase_one_wave_events_do_not_capture_or_replay_private_project_counters(monkeypatch):
     from app import console_project_wave_counts as counts, console_read_models as models
     monkeypatch.setattr(counts,'encode',lambda *_:pytest.fail('Phase 2 capture ran'))

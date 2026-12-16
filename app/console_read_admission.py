@@ -98,7 +98,7 @@ def _durable_preparation_pending(session, family, scope_id):
         facts.panel_bootstrap.c.tenant_id==current['tenant_id'])).mappings().first()
     if bootstrap is None:
         return True
-    if family in {'waves','source-summary'} and not bootstrap['sources_done'] and scope_id>bootstrap['source_cursor']:
+    if family in {'waves','source-summary','source-summary-light'} and not bootstrap['sources_done'] and scope_id>bootstrap['source_cursor']:
         return True
     if family in {'operations','project-summary','discovery-queue','deep-audits','active-operations','transfer-queue'} and scope_id and not bootstrap['projects_done'] and scope_id>bootstrap['project_cursor']:
         return True
