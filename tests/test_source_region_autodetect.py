@@ -1228,6 +1228,27 @@ def test_restore_certification_reuses_only_aligned_regional_profile(monkeypatch)
     payload = main.RestorePermissionTestRequest(confirmed=True, restore_days=3, restore_tier='BULK')
     with Session() as session:
         assert main.start_restore_permission_test(1, 1, payload, session)['wave_id'] == 1
+        retry = main.RestorePermissionTestRequest(confirmed=True, new_attempt=True, restore_days=3, restore_tier='BULK')
+        with pytest.raises(HTTPException) as error:
+            main.start_restore_permission_test(1, 1, retry, session)
+        assert error.value.status_code == 409 and 'anterior ainda não terminou' in error.value.detail
+        session.get(main.Wave, 1).status = 'FAILED'
+        task = main.Task(id=99, wave_id=1, kind='SUBMIT_BATCH_RESTORE', state=main.TaskState.PAUSED)
+        session.add(task); session.flush()
+        with pytest.raises(HTTPException) as error:
+            main.start_restore_permission_test(1, 1, retry, session)
+        assert error.value.status_code == 409 and 'tarefa ativa' in error.value.detail
+        session.delete(task)
+        session.add(main.RestoreAttempt(id=99, wave_id=1, aws_region='us-east-1', job_id='job-unknown'))
+        session.flush()
+        with pytest.raises(HTTPException) as error:
+            main.start_restore_permission_test(1, 1, retry, session)
+        assert error.value.status_code == 409 and 'terminal confirmado' in error.value.detail
+        session.delete(session.get(main.RestoreAttempt, 99)); session.flush()
+        with pytest.raises(HTTPException) as error:
+            main.start_restore_permission_test(1, 1, retry, session)
+        assert error.value.status_code == 409 and 'não possui objeto' in error.value.detail
+        session.get(main.Wave, 1).status = 'PLANNED'
         with pytest.raises(HTTPException) as error:
             main.start_restore_permission_test(1, 2, payload, session)
         assert error.value.status_code == 409

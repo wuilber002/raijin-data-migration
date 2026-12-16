@@ -2293,6 +2293,7 @@ class PipelineRecoveryRequest(BaseModel):
 class RestorePermissionTestRequest(BaseModel):
     """Explicit authorization for the one-object, billable restore preflight."""
     confirmed: bool = False
+    new_attempt: bool = False
     restore_days: int = Field(ge=1, le=30)
     restore_tier: str = Field(pattern="^(BULK|STANDARD)$")
 
@@ -13505,9 +13506,23 @@ def get_migration_project_aws_permissions_report(project_id: int,
                 "eligible": True, "status": wave.status,
                 **permission_certification_wave_summary(session, wave),
             }
+        recorded = bool(wave and certification_context_matches(session, wave) is True and
+            session.scalar(select(Event.id).where(Event.wave_id == wave.id,
+                Event.kind == 'BATCH_OPERATION_PERMISSION_CERTIFIED').limit(1)))
+        for check in connection_report.get('checks') or []:
+            if check.get('method') == 'BATCH_COMPLETION_REPORT' and (
+                    not recorded or check.get('resource') != f'wave #{wave.id}'):
+                check.update(status='UNKNOWN', validated_at=None,
+                    evidence={'message': 'A evidência Batch anterior não comprova o perfil regional atual.'})
+                report['ready'] = False
+                report['operational_certification_complete'] = False
         connection_report["intelligent_tiering_archive_probe"] = intelligent_tiering_archive_probe_summary(
             session, project, connection_id, eligible_only=True
         )
+    all_checks = [check for section in (report.get('connections') or []) + (report.get('sources') or [])
+                  for check in section.get('checks') or []]
+    report['counts'] = {status: sum(check.get('status') == status for check in all_checks)
+                        for status in ('PASSED', 'FAILED', 'UNKNOWN')}
     return report
 
 
@@ -13838,12 +13853,27 @@ def start_restore_permission_test(project_id: int, source_id: int, payload: Rest
             Wave.planner_mode.in_(("PERMISSION_PREFLIGHT", "PERMISSION_OPERATIONAL")),
         ).order_by(Wave.id.desc()).limit(1))
         if existing is not None:
-            return {
-                "project_id": project.id, "source_id": existing.source_id, "wave_id": existing.id,
-                "source_name": existing.source.name, "wave_name": existing.name,
-                "status": existing.status, "reused": True,
-                "message": "The existing operational Batch certification wave was reused for this regional profile.",
-            }
+            if not payload.new_attempt:
+                return {
+                    "project_id": project.id, "source_id": existing.source_id, "wave_id": existing.id,
+                    "source_name": existing.source.name, "wave_name": existing.name,
+                    "status": existing.status, "reused": True,
+                    "message": "The existing operational Batch certification wave was reused for this regional profile.",
+                }
+            if existing.status not in ('COMPLETED', 'VERIFIED', 'FAILED', 'RESTORE_REQUEST_FAILED'):
+                raise HTTPException(status_code=409, detail='A certificação anterior ainda não terminou; acompanhe a wave existente.')
+            if session.scalar(select(Task.id).where(Task.wave_id == existing.id,
+                    Task.state.in_((TaskState.READY, TaskState.RUNNING, TaskState.PAUSED))).limit(1)):
+                raise HTTPException(status_code=409, detail='A certificação anterior ainda possui tarefa ativa; aguarde a conclusão.')
+            uncertain_job = session.scalar(select(RestoreAttempt.id).where(
+                RestoreAttempt.wave_id == existing.id, RestoreAttempt.job_id.is_not(None),
+                or_(RestoreAttempt.job_status.is_(None),
+                    func.upper(RestoreAttempt.job_status).not_in(('COMPLETE', 'FAILED', 'CANCELLED', 'CANCELED'))),
+            ).limit(1))
+            if uncertain_job:
+                raise HTTPException(status_code=409, detail='O job Batch anterior não tem estado terminal confirmado; reconcilie-o antes de outra certificação.')
+            if existing.batch_job_id and str(existing.batch_job_status or '').upper() not in ('COMPLETE', 'FAILED', 'CANCELLED', 'CANCELED'):
+                raise HTTPException(status_code=409, detail='O job Batch anterior não tem estado terminal confirmado; reconcilie-o antes de outra certificação.')
     candidate = permission_restore_candidate(session, source)
     if not candidate:
         raise HTTPException(

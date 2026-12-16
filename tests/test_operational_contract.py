@@ -4393,7 +4393,10 @@ def test_permission_report_refreshes_live_batch_wave_details_on_read():
         main.persist_project_aws_permission_report(session, {
             "project_id": project.id, "connections": [{"connection_id": connection.id,
                                                          "connection_label": connection.label,
-                                                         "source_ids": [source.id], "checks": []}],
+                                                         "source_ids": [source.id], "checks": [{
+                                                             "method": "BATCH_COMPLETION_REPORT", "status": "PASSED",
+                                                             "resource": f"wave #{wave.id}",
+                                                             "validated_at": "2026-12-16T00:00:00Z"}]}],
             "scope_fingerprint": main.project_aws_permission_scope_fingerprint(session, project),
             "sources": [], "counts": {"PASSED": 0, "FAILED": 0},
         })
@@ -4406,6 +4409,9 @@ def test_permission_report_refreshes_live_batch_wave_details_on_read():
         assert certification["storage_class"] == "GLACIER"
         assert certification["restore_days"] == 3
         assert certification["status"] == "BATCH_IN_PROGRESS"
+        assert opened["connections"][0]["checks"][0]["status"] == "UNKNOWN"
+        assert opened["counts"]["PASSED"] == 0
+        assert opened["counts"]["UNKNOWN"] == 4  # Evidência anterior e três verificações individuais.
 
 
 def test_destination_validation_adopts_matching_external_copy_without_raijin_metadata(monkeypatch):
