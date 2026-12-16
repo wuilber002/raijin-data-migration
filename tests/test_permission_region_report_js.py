@@ -150,6 +150,27 @@ def test_new_certification_sends_explicit_confirmation_only_after_approval():
         'confirmed': True, 'new_attempt': True, 'restore_tier': 'BULK', 'restore_days': 3}
 
 
+def test_individual_mutating_action_warns_that_certification_is_coupled():
+    quickjs = pytest.importorskip('quickjs')
+    page = Path('app/static/index.html').read_text(encoding='utf-8')
+    handler = next(line for line in page.splitlines()
+        if "const button=event.target.closest?.('[data-connection-restore-test]')" in line)
+    ctx = quickjs.Context()
+    ctx.eval('''let callback, question='',calls=0;
+      const document={addEventListener(_event,fn){callback=fn}};
+      const button={dataset:{sourceId:'2',requestedPermission:'s3:PutObject'},disabled:false},event={target:{closest:()=>button}};
+      async function ask(text){question=text;return false}function selected(){return 7}function fmt(v){return String(v)}
+      async function api(){calls++} async function loadCurrentAwsPermissionReport(){}function openAwsPermissionReport(){} function say(){} async function refreshMigration(){}''')
+    ctx.eval(handler)
+    ctx.eval('callback(event)')
+    while ctx.execute_pending_job():
+        pass
+    assert 's3:PutObject não será isolado' in ctx.eval('question')
+    assert 'PutObject, CreateJob e PassRole em conjunto' in ctx.eval('question')
+    assert ctx.eval('calls') == 0
+    assert ctx.eval('button.dataset.requestedPermission === undefined')
+
+
 def test_permission_report_keeps_regional_controls_on_their_own_headings():
     quickjs = pytest.importorskip('quickjs')
     page = Path('app/static/index.html').read_text(encoding='utf-8')
