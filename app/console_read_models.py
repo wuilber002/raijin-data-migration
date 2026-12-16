@@ -737,8 +737,6 @@ def _encode_payload(entity_type, row):
         result.update(cost_inputs.encode(entity_type, row))
     if entity_type == 'waves':
         result.update(cost_wave_metadata.encode(row))
-        from app import console_project_wave_counts
-        result.update(console_project_wave_counts.encode(entity_type,row))
     result.update(export_report_values.encode(entity_type,row))
     result.update(source_report_metadata.encode(entity_type,row))
     if entity_type == 'sources':
@@ -991,10 +989,7 @@ def _contributions(entity_type, payload):
     if not payload:
         return {}
     if entity_type == 'waves':
-        from app import console_project_wave_counts
-        result = pipeline_statistics.contributions(payload)
-        result.update(console_project_wave_counts.contributions(payload))
-        return result
+        return pipeline_statistics.contributions(payload)
     if entity_type=='dynamic_pipeline_runs':
         return pipeline_history.run_contributions(payload)
     if entity_type == batch_results.capture.RESULTS:

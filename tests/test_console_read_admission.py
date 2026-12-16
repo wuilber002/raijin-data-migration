@@ -27,6 +27,18 @@ def test_invalid_context_is_never_admitted():
         admission.try_admit(None, 'operations', 2**63)
 
 
+def test_phase_one_wave_events_do_not_capture_or_replay_private_project_counters(monkeypatch):
+    from app import console_project_wave_counts as counts, console_read_models as models
+    monkeypatch.setattr(counts,'encode',lambda *_:pytest.fail('Phase 2 capture ran'))
+    monkeypatch.setattr(counts,'contributions',lambda *_:pytest.fail('Phase 2 contribution ran'))
+    packet=models._encode_payload('waves',{'source_id':1,'status':'DRAFT'})
+    assert 'project_wave_count_version' not in packet
+    old_packet={'s':1,'t':'DRAFT','project_wave_count_version':1,
+        'project_wave_count_invalid':False,'project_wave_count_source':1,'project_wave_count_state':'DRAFT'}
+    assert not any(str(key[2]).startswith('project-wave-state')
+        for key in models._contributions('waves',old_packet))
+
+
 def test_restore_monitor_managed_fallback_waits_for_slot(http_runtime, monkeypatch):
     from app import console_restore_monitor
     monkeypatch.setattr(console_restore_monitor, 'read', lambda *_args, **_kwargs: None)

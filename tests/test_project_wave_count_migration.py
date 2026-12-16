@@ -8,6 +8,8 @@ from app import main, aws_route_health, console_read_models as rm, console_read_
 from app.production_migrations import PRODUCTION_SCHEMA_VERSION, MIGRATION_DESCRIPTIONS, ProductionMigrationError, migrate, migration_checksum
 from test_cost_pricing_reads_postgres import pricing_postgres
 
+pytestmark = pytest.mark.skip(reason='Wave counter replay migration is deferred to UI async phase 2')
+
 
 @pytest.mark.parametrize('backend',['sqlite','pricing_postgres'])
 def test_wave_count_migration_rewinds_active_checkpoint_without_domain_scan(request,backend):

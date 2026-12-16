@@ -273,8 +273,8 @@ def test_route_health_production_migration_on_disposable_postgres():
     assert url.host in {'127.0.0.1','localhost'} and url.database=='maintenance_test'
     engine=create_engine(url)
     try:
-        assert production_migrations.migrate(engine,main.Base.metadata)==128
-        assert production_migrations.migrate(engine,main.Base.metadata)==128
+        assert production_migrations.migrate(engine,main.Base.metadata)==127
+        assert production_migrations.migrate(engine,main.Base.metadata)==127
         assert inspect(engine).has_table(health.observations.name)
         assert 'check_kind' in {column['name'] for column in inspect(engine).get_columns(health.observations.name)}
         with engine.connect() as connection:
@@ -283,8 +283,8 @@ def test_route_health_production_migration_on_disposable_postgres():
             connection.execute(text('CREATE TABLE route_health_upgrade_sentinel (id integer primary key)'))
             connection.execute(text('INSERT INTO route_health_upgrade_sentinel VALUES (42)'))
             health.observations.drop(connection)
-            connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version IN (127,128)'))
-        assert production_migrations.migrate(engine,main.Base.metadata)==128
+            connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=127'))
+        assert production_migrations.migrate(engine,main.Base.metadata)==127
         with engine.connect() as connection:
             assert connection.scalar(text('SELECT id FROM route_health_upgrade_sentinel'))==42
             assert connection.execute(select(health.observations)).all()==[]
@@ -332,12 +332,12 @@ def test_upgrade_from_126_installs_empty_health_without_touching_existing_rows()
     engine=create_engine('sqlite+pysqlite:///:memory:')
     metadata=MetaData()
     sentinel=Table('route_health_migration_sentinel',metadata,Column('id',Integer,primary_key=True))
-    assert production_migrations.migrate(engine,metadata)==128
+    assert production_migrations.migrate(engine,metadata)==127
     with engine.begin() as connection:
         connection.execute(sentinel.insert().values(id=42))
         health.observations.drop(connection)
-        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version IN (127,128)'))
-    assert production_migrations.migrate(engine,metadata)==128
+        connection.execute(text('DELETE FROM raijin_schema_revisions WHERE version=127'))
+    assert production_migrations.migrate(engine,metadata)==127
     with engine.connect() as connection:
         assert connection.execute(select(sentinel.c.id)).scalar_one()==42
         assert connection.execute(select(health.observations)).all()==[]
@@ -350,7 +350,7 @@ def test_missing_current_route_health_schema_fails_closed():
     from sqlalchemy import MetaData, create_engine, inspect
     engine=create_engine('sqlite+pysqlite:///:memory:')
     metadata=MetaData()
-    assert production_migrations.migrate(engine,metadata)==128
+    assert production_migrations.migrate(engine,metadata)==127
     with engine.begin() as connection:
         health.observations.drop(connection)
     with pytest.raises(production_migrations.ProductionMigrationError,match='route health schema'):

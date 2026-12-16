@@ -9,6 +9,8 @@ from test_console_read_models import settle
 from test_console_read_models_integration import fixture
 from test_console_pipeline_statistics import pipeline_postgres, pricing_postgres
 
+pytestmark = pytest.mark.skip(reason='Private wave counter capture is deferred to UI async phase 2')
+
 
 @pytest.mark.parametrize('backend',['fixture','pipeline_postgres'])
 def test_private_counts_require_migration_coverage_and_no_pending_inputs(request,backend):

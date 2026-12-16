@@ -1,5 +1,6 @@
 """Private counters compensate changes and never treat old packets as covered."""
 import json
+import pytest
 
 from sqlalchemy import delete, event, insert, select, update
 
@@ -7,6 +8,8 @@ import test_maintenance_http  # Initialise isolated application settings.
 from app import main, console_project_wave_counts as counts, console_read_models as rm, console_read_facts as facts
 from test_console_read_models import engine
 from test_console_pipeline_statistics import pipeline_postgres, pricing_postgres
+
+pytestmark = pytest.mark.skip(reason='Private wave counter capture is deferred to UI async phase 2')
 
 
 def packet(source, state):
