@@ -12956,6 +12956,66 @@ def permission_certification_wave_summary(session: Session, wave: Wave) -> dict:
     }
 
 
+@app.get('/api/migration-projects/{project_id}/aws-operational-certifications/{wave_id}')
+def get_aws_operational_certification(project_id: int, wave_id: int,
+                                      session: Session = Depends(get_session)) -> dict:
+    """Read durable certification progress without invoking an AWS operation."""
+    migration_project_or_404(session, project_id)
+    wave = session.scalar(select(Wave).join(Source).where(
+        Wave.id == wave_id,
+        Source.migration_project_id == project_id,
+        Wave.planner_mode == 'PERMISSION_OPERATIONAL',
+    ))
+    if wave is None:
+        raise HTTPException(status_code=404, detail='Operational certification not found')
+    summary = permission_certification_wave_summary(session, wave)
+    certified = session.scalar(select(Event.id).where(
+        Event.wave_id == wave.id, Event.kind == 'BATCH_OPERATION_PERMISSION_CERTIFIED',
+    ).order_by(Event.id.desc()).limit(1)) is not None
+    status = str(wave.status or 'UNKNOWN')
+    return {
+        'wave_id': wave.id, 'source_id': wave.source_id, 'status': status,
+        'batch_job_id': summary['batch_job_id'],
+        'batch_job_status': summary['batch_job_status'],
+        'certified': certified,
+        'terminal': certified or status in ('COMPLETED', 'FAILED', 'CANCELED', 'CANCELLED'),
+    }
+
+
+@app.get('/api/migration-projects/{project_id}/aws-operational-certifications/{wave_id}/stream')
+async def stream_aws_operational_certification(project_id: int, wave_id: int,
+                                                request: FastAPIRequest):
+    console_principal(request)
+    with SessionLocal() as session:
+        get_aws_operational_certification(project_id, wave_id, session)
+
+    async def stream():
+        previous = None
+        ticks = 0
+        while not await request.is_disconnected():
+            with SessionLocal() as session:
+                try:
+                    current = get_aws_operational_certification(project_id, wave_id, session)
+                except HTTPException:
+                    yield sse_frame('unavailable', {'wave_id': wave_id})
+                    return
+            marker = json.dumps(current, sort_keys=True)
+            if marker != previous:
+                previous = marker
+                yield sse_frame('certification', current)
+                ticks = 0
+            elif ticks >= 7:
+                yield ': keepalive\n\n'
+                ticks = 0
+            if current['terminal']:
+                return
+            await asyncio.sleep(2)
+            ticks += 1
+
+    return StreamingResponse(stream(), media_type='text/event-stream', headers={
+        'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no'})
+
+
 def _policy_object_arns(bucket_arn: str, prefixes: list[str]) -> list[str]:
     """Return the least-broad object ARNs that cover the configured source prefixes."""
     return sorted({f"{bucket_arn}/{prefix}*" if prefix else f"{bucket_arn}/*" for prefix in prefixes})

@@ -5,6 +5,38 @@ from pathlib import Path
 import pytest
 
 
+def test_operational_certification_stream_is_scoped_and_closed_with_modal():
+    quickjs = pytest.importorskip('quickjs')
+    page = Path('app/static/index.html').read_text(encoding='utf-8')
+    start = page.index('    const operationalCertificationStreams=new Set();')
+    end = page.index("    document.addEventListener('click',async event=>{\n      const button=event.target.closest?.('[data-probe-batch-source]')", start)
+    ctx = quickjs.Context()
+    ctx.eval('''
+      let streams=[], observer, hidden=false;
+      const status={isConnected:true,textContent:''};
+      const heading={nextElementSibling:{querySelector(){return status}}};
+      const content={querySelectorAll(){return [heading]}};
+      const modal={classList:{contains(){return hidden}}};
+      function $(selector){return selector.includes('content')?content:modal}
+      function selected(){return 7}
+      let openAwsPermissionReport=()=>{};
+      class EventSource {constructor(url){this.url=url;this.events={};this.closed=false;streams.push(this)}
+        addEventListener(name,callback){this.events[name]=callback} close(){this.closed=true}}
+      const window={EventSource},document={body:{}};
+      class MutationObserver {constructor(callback){observer=callback}observe(){}}
+    ''')
+    ctx.eval(page[start:end])
+    ctx.eval("openAwsPermissionReport({project_id:7,connections:[{checks:[],restore_test:{existing_wave_id:42}}]})")
+    assert ctx.eval('streams[0].url') == '/api/migration-projects/7/aws-operational-certifications/42/stream'
+    ctx.eval('streams[0].events.certification({data:JSON.stringify({status:"RESTORE_REQUESTED",certified:false,terminal:false})})')
+    assert ctx.eval('status.textContent') == 'RESTORE REQUESTED'
+    ctx.eval('streams[0].events.certification({data:JSON.stringify({status:"RESTORING",certified:true,terminal:true})})')
+    assert ctx.eval('status.textContent') == 'CERTIFICAÇÃO COMPROVADA'
+    assert ctx.eval('streams[0].closed') is True
+    ctx.eval("openAwsPermissionReport({project_id:7,connections:[{checks:[],restore_test:{existing_wave_id:43}}]});hidden=true;observer()")
+    assert ctx.eval('streams[1].closed') is True
+
+
 def test_permission_check_without_evidence_never_claims_unknown_was_authorized():
     quickjs = pytest.importorskip('quickjs')
     page = Path('app/static/index.html').read_text(encoding='utf-8')

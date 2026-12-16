@@ -3941,6 +3941,26 @@ async function saveAwsConnectionRegion(event){
       content.querySelectorAll('.permission-operational-chain li').forEach(item=>{item.insertAdjacentHTML('beforeend',' <span class="help" tabindex="0" aria-label="Operação real" data-help="Etapa da certificação real; somente executada após aprovação explícita.">🔎</span> <span class="help" tabindex="0" aria-label="Pode gerar custo" data-help="A certificação Batch e o restore podem gerar custos AWS.">💰</span>');if(/s3:(PutObject|CreateJob|RestoreObject)/.test(item.textContent))item.insertAdjacentHTML('beforeend',' <span class="help" tabindex="0" aria-label="Altera ou cria recursos" data-help="Esta etapa pode criar ou alterar recursos AWS e integra uma certificação produtiva aprovada.">🛠️</span>')});
       tables.forEach((table,index)=>{const group=groups[index];if(!group?.sourceId)return;const button=document.createElement('button');button.type='button';button.className='secondary';button.dataset.probeBatchSource=String(group.sourceId);button.dataset.probeBatchScope=group.scope;button.textContent=group.scope==='SOURCE'?'Testar source':'Testar conexão nesta região';table.before(button)});
     };
+    const operationalCertificationStreams=new Set();let operationalCertificationObserver=null;
+    function closeOperationalCertificationStreams(){for(const stream of operationalCertificationStreams)stream.close();operationalCertificationStreams.clear()}
+    const openAwsPermissionReportWithLiveCertifications=openAwsPermissionReport;
+    openAwsPermissionReport=report=>{
+      closeOperationalCertificationStreams();openAwsPermissionReportWithLiveCertifications(report);
+      const modal=$('#project-aws-permissions-modal');
+      if(modal&&!operationalCertificationObserver){operationalCertificationObserver=new MutationObserver(()=>{if(modal.classList.contains('hidden'))closeOperationalCertificationStreams()});operationalCertificationObserver.observe(modal,{attributes:true,attributeFilter:['class']})}
+      if(report.historical||report.no_history||!window.EventSource)return;
+      const projectId=String(report.project_id||selected()),content=$('#project-aws-permissions-content');
+      (report.connections||[]).forEach((connection,index)=>{
+        const wave=connection.restore_test,heading=content.querySelectorAll('h3[data-permission-connection-index]')[index];
+        if(!wave?.existing_wave_id||!heading||connection.checks?.some(check=>check.method==='BATCH_COMPLETION_REPORT'))return;
+        const status=heading.nextElementSibling?.querySelector('.permission-wave-status');if(!status)return;
+        const stream=new EventSource(`/api/migration-projects/${encodeURIComponent(projectId)}/aws-operational-certifications/${encodeURIComponent(wave.existing_wave_id)}/stream`);
+        operationalCertificationStreams.add(stream);
+        stream.addEventListener('certification',event=>{try{const state=JSON.parse(event.data);if(String(selected())!==projectId||!status.isConnected)return;status.textContent=state.certified?'CERTIFICAÇÃO COMPROVADA':String(state.status||'UNKNOWN').replaceAll('_',' ');if(state.terminal){stream.close();operationalCertificationStreams.delete(stream)}}catch(_error){/* Aguarda o próximo evento válido. */}});
+        stream.addEventListener('unavailable',()=>{stream.close();operationalCertificationStreams.delete(stream);if(status.isConnected)status.textContent='ACOMPANHAMENTO INDISPONÍVEL'});
+        stream.onerror=()=>{if(status.isConnected)status.textContent='RECONECTANDO…'};
+      });
+    };
     document.addEventListener('click',async event=>{
       const button=event.target.closest?.('[data-probe-batch-source]');if(!button)return;
       if(!await ask('Executar as verificações reais deste conjunto? As requisições AWS podem gerar cobranças. Nenhum recurso será criado ou alterado.',{confirmLabel:'Executar testes'}))return;

@@ -5,6 +5,44 @@ from test_maintenance_http import http_runtime, client_for
 from app import main, aws_permission_jobs
 
 
+def test_operational_certification_progress_is_scoped_and_never_infers_success(http_runtime):
+    engine, _ = http_runtime
+    with Session(engine) as session:
+        project = main.MigrationProject(name='Certification progress')
+        other = main.MigrationProject(name='Different project')
+        source = main.Source(name='archive', s3_bucket='archive', aws_region='us-east-1',
+                             destination_bucket='destination', migration_project=project)
+        session.add_all([source, other]); session.flush()
+        wave = main.Wave(source_id=source.id, name='certification', max_bytes=1,
+                         restore_days=3, restore_tier='BULK', status='RESTORE_REQUESTED',
+                         planner_mode='PERMISSION_OPERATIONAL')
+        session.add(wave); session.flush()
+        session.add(main.RestoreAttempt(wave_id=wave.id, aws_region='us-east-1',
+                                        job_id='job-123', job_status='Active'))
+        session.commit()
+        project_id, other_id, wave_id = project.id, other.id, wave.id
+    client = client_for('VIEWER')
+    path = f'/api/migration-projects/{project_id}/aws-operational-certifications/{wave_id}'
+    response = client.get(path)
+    assert response.status_code == 200
+    assert response.json()['batch_job_id'] == 'job-123'
+    assert response.json()['certified'] is False
+    assert response.json()['terminal'] is False
+    assert client.get(f'/api/migration-projects/{other_id}/aws-operational-certifications/{wave_id}').status_code == 404
+    with Session(engine) as session:
+        session.get(main.Wave, wave_id).status = 'FAILED'
+        session.commit()
+    stream = client.get(path + '/stream')
+    assert stream.status_code == 200
+    assert 'event: certification' in stream.text and '"terminal":true' in stream.text
+    assert '"certified":false' in stream.text
+    with Session(engine) as session:
+        session.add(main.Event(id=991, wave_id=wave_id, kind='BATCH_OPERATION_PERMISSION_CERTIFIED',
+                               message='Batch completion accepted'))
+        session.commit()
+    assert client.get(path).json()['certified'] is True
+
+
 def test_preview_and_individual_probe_admission_are_scoped_and_authorized(http_runtime):
     engine, _ = http_runtime
     with engine.begin() as connection:
