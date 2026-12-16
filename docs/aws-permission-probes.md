@@ -23,7 +23,8 @@ gerar custos. Veja a [documentação do simulador IAM](https://docs.aws.amazon.c
 
 Os resultados de testes individuais não alteram os relatórios históricos e o
 CSV do relatório continua representando o snapshot original. Alterações de
-configuração invalidam as evidências associadas ao contexto anterior. Erros de
+configuração da source, perfil ou conexão usados invalidam suas evidências;
+alterações em outras sources não invalidam o resultado. Erros de
 rede são inconclusivos, não uma comprovação de acesso negado. As mensagens e
 identificadores AWS exibidos passam pelos filtros existentes contra vazamento de
 credenciais; nem todo texto bruto retornado pelo SDK é preservado.

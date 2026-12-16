@@ -1,8 +1,7 @@
 # Testes modulares de permissões AWS
 
-Status: implementação e validação local concluídas na branch
-`feature/aws-permission-probes`; aceite operacional com a AWS permanece
-pendente. Sem promoção à main.
+Status: implementação e validação local concluídas; aceite operacional com a
+AWS do cliente permanece pendente.
 
 ## Objetivo
 
@@ -45,6 +44,8 @@ e atualização progressiva, sem repetir o relatório completo ao testar uma lin
   PutObject, CreateJob e PassRole usam simulação IAM explicitamente inconclusiva.
 - O relatório histórico permanece imutável; evidências individuais possuem
   armazenamento próprio. Ações Batch produtivas continuam sob aprovação explícita.
-- A suíte de regressão teve 60 aprovações e três skips dependentes de ambiente;
-  testes específicos adicionais de HTTP/SSE, Chromium, concorrência e migração
-  PostgreSQL foram executados. Não houve teste na AWS ou implantação no cliente.
+- Após auditoria, corrigidos a atualização de certificação sem relatório prévio,
+  a visualização de sources adicionadas, o isolamento do contexto por source e
+  a correlação das respostas AWS bem-sucedidas. A suíte ampla teve 67 aprovações
+  e três skips dependentes de ambiente; HTTP/SSE, Chromium, concorrência e
+  migração PostgreSQL também foram testados. Não houve teste na AWS do cliente.

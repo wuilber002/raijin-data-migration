@@ -50,6 +50,46 @@ def test_permission_retry_executes_only_requested_probe():
     assert ctx.eval('button.disabled') is False
 
 
+@pytest.mark.parametrize('report_status', ['missing', 'changed', 'unverified', 'current'])
+def test_current_report_uses_preview_when_snapshot_is_unavailable_or_outdated(report_status):
+    quickjs = pytest.importorskip('quickjs')
+    page = Path('app/static/index.html').read_text(encoding='utf-8')
+    start = page.index('    async function loadCurrentAwsPermissionReport(projectId){')
+    end = page.index("    document.addEventListener('click',async event=>{const button=event.target.closest?.('[data-connection-restore-test]')", start)
+    ctx = quickjs.Context()
+    ctx.eval('''let calls=[], value=null;const status=%s;
+      async function api(path){calls.push(path);if(path.endsWith('/aws-permissions-preview'))return {preview:true};
+        if(status==='missing')throw {status:404};
+        return {scope_changed_since_validation:status==='changed'?true:status==='unverified'?null:false};}''' % json.dumps(report_status))
+    ctx.eval(page[start:end])
+    ctx.eval('loadCurrentAwsPermissionReport(7).then(v=>{value=v})')
+    while ctx.execute_pending_job():
+        pass
+    assert ctx.eval('calls.length') == (1 if report_status == 'current' else 2)
+    assert ctx.eval('Boolean(value.preview)') == (report_status != 'current')
+
+
+def test_certification_does_not_claim_creation_failed_when_refresh_fails():
+    quickjs = pytest.importorskip('quickjs')
+    page = Path('app/static/index.html').read_text(encoding='utf-8')
+    handler = next(line for line in page.splitlines()
+        if "const button=event.target.closest?.('[data-connection-restore-test]')" in line)
+    ctx = quickjs.Context()
+    ctx.eval('''let callback, messages=[];const document={addEventListener(_event,fn){callback=fn}};
+      const button={dataset:{sourceId:'2'},disabled:false},event={target:{closest:()=>button}};
+      async function ask(){return true}function selected(){return 7}function fmt(v){return String(v)}
+      async function api(){return {wave_id:42,reused:false}} async function loadCurrentAwsPermissionReport(){throw Error('offline')}
+      function openAwsPermissionReport(){} function say(message){messages.push(message)} async function refreshMigration(){}''')
+    ctx.eval(handler)
+    ctx.eval('callback(event)')
+    while ctx.execute_pending_job():
+        pass
+    messages = json.loads(ctx.eval('JSON.stringify(messages)'))
+    assert any('42' in message and 'não pôde ser atualizado' in message for message in messages)
+    assert any('enfileirada' in message for message in messages)
+    assert all(not message.startswith('Certificação operacional:') for message in messages)
+
+
 def test_permission_report_keeps_regional_controls_on_their_own_headings():
     quickjs = pytest.importorskip('quickjs')
     page = Path('app/static/index.html').read_text(encoding='utf-8')

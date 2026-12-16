@@ -1,4 +1,4 @@
-from app.aws_permission_probes import SOURCE_PROBES, list_bucket_probe, read_object_sample, simulate_permission
+from app.aws_permission_probes import SOURCE_PROBES, list_bucket_probe, read_object_sample, response_evidence, simulate_permission
 import pytest
 
 
@@ -28,6 +28,13 @@ def test_probe_metadata_does_not_promise_free_requests_or_modify_data():
         assert probe.effect == "READ"
         assert probe.may_cost
         assert not probe.requires_confirmation
+
+
+def test_success_evidence_keeps_only_safe_aws_correlation():
+    assert response_evidence({'ResponseMetadata': {'RequestId': 'REQ-123', 'HTTPStatusCode': 200,
+        'Authorization': 'secret'}}) == {'request_id': 'REQ-123', 'http_status': 200}
+    assert response_evidence({'ResponseMetadata': {'RequestId': 'secret=value', 'HTTPStatusCode': '200'}}) == {
+        'request_id': None, 'http_status': None}
 
 
 def test_simulated_allow_never_claims_live_access():

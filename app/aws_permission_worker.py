@@ -62,10 +62,10 @@ def run_one(session):
             source = session.get(main.Source, row['source_id'])
             valid = (project is not None and source is not None and source.archived_at is None
                      and source.migration_project_id == project.id
-                     and main.project_aws_permission_scope_fingerprint(session, project) == row['context_fingerprint'])
+                     and main.aws_permission_probe_fingerprint(source) == row['context_fingerprint'])
             if not valid:
                 result = {'status': 'UNKNOWN', 'reason': 'CONFIGURATION_CHANGED'}
-            elif row['scope'] == 'CONNECTION' and not main.source_region_alignment(source)['ready']:
+            elif row['scope'] == 'CONNECTION' and not main.source_permission_route_ready(source):
                 result = {'status': 'UNKNOWN', 'reason': 'REGION_ALIGNMENT_REQUIRED'}
             else:
                 if row['scope'] == 'CONNECTION':
@@ -75,8 +75,9 @@ def run_one(session):
                     report = main.project_source_aws_permission_report(session, source,
                         permission=row['permission'], prefix=row['prefix'])
                 session.expire_all()
-                project = session.get(main.MigrationProject, row['project_id'])
-                valid = project is not None and main.project_aws_permission_scope_fingerprint(session, project) == row['context_fingerprint']
+                source = session.get(main.Source, row['source_id'])
+                valid = (source is not None and source.archived_at is None and source.migration_project_id == row['project_id']
+                         and main.aws_permission_probe_fingerprint(source) == row['context_fingerprint'])
                 result = {'status': 'COMPLETED', 'checks': classify_checks(report['checks'])} if valid else {
                     'status': 'UNKNOWN', 'reason': 'CONFIGURATION_CHANGED'}
         except Exception:

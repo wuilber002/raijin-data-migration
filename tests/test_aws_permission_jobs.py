@@ -91,3 +91,31 @@ def test_postgres_concurrent_duplicate_admission_and_lease():
         assert queue.claim(db, first[0]['id'], 'test-owner')
         assert not queue.claim(db, first[0]['id'], 'other-owner')
     engine.dispose()
+
+
+def test_postgres_latest_results_filter_each_source_context(monkeypatch):
+    import os
+    import test_maintenance_http
+    from types import SimpleNamespace
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.orm import Session
+    from app import main
+    raw = os.getenv('RAIJIN_TEST_POSTGRES_URL')
+    if not raw:
+        pytest.skip('Requires isolated PostgreSQL')
+    url = make_url(raw)
+    assert url.host in ('127.0.0.1', 'localhost') and url.database == 'maintenance_test'
+    engine = create_engine(url)
+    with engine.begin() as db:
+        queue.install(db)
+        for source_id, fingerprint in ((2, 'a' * 64), (3, 'b' * 64)):
+            queue.enqueue(db, project_id=877, source_id=source_id, permission='s3:ListBucket',
+                          prefix='', context_fingerprint=fingerprint)
+    monkeypatch.setattr(main, 'migration_project_or_404', lambda *_: SimpleNamespace(id=877))
+    monkeypatch.setattr(main, 'aws_permission_probe_fingerprint', lambda source: source.fingerprint)
+    with Session(engine) as session:
+        monkeypatch.setattr(session, 'scalars', lambda *_: iter([
+            SimpleNamespace(id=2, fingerprint='a' * 64), SimpleNamespace(id=3, fingerprint='c' * 64)]))
+        result = main.list_aws_permission_probes(877, session)
+    assert [item['source_id'] for item in result['items']] == [2]
+    engine.dispose()

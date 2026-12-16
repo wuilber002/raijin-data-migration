@@ -4,6 +4,7 @@ Metadata describes what the operation actually does, not what an IAM policy
 would allow. No mutating operation is provided by this initial registry.
 """
 from dataclasses import dataclass
+import re
 from typing import Callable
 
 
@@ -33,6 +34,15 @@ CONNECTION_PROBES = {
 }
 
 
+def response_evidence(response):
+    """Preserve provider correlation without retaining arbitrary SDK payloads."""
+    metadata = response.get('ResponseMetadata', {}) if isinstance(response, dict) else {}
+    request_id = metadata.get('RequestId') or metadata.get('RequestID')
+    status = metadata.get('HTTPStatusCode')
+    return {'request_id': request_id if isinstance(request_id, str) and re.fullmatch(r'[A-Za-z0-9-]{1,128}', request_id) else None,
+            'http_status': status if type(status) is int and 100 <= status <= 599 else None}
+
+
 def simulate_permission(iam, role_arn, permission, resource, evidence_error, now):
     """IAM policy simulation is never proof of a successful live operation."""
     check = {'permission': permission, 'resource': resource, 'method': 'IAM_SIMULATION',
@@ -48,7 +58,7 @@ def simulate_permission(iam, role_arn, permission, resource, evidence_error, now
                     else evaluation.get('EvalDecision') if not resources else None)
         if decision not in ('allowed', 'explicitDeny', 'implicitDeny'):
             raise ValueError('Unexpected IAM simulation decision')
-        check['evidence'] = {'decision': decision,
+        check['evidence'] = {**response_evidence(response), 'decision': decision,
             'message': ('Simulação de política IAM; não confirma acesso real nem políticas do endpoint ou do recurso.'
                         + (' Existem condições de contexto não fornecidas.' if evaluation.get('MissingContextValues') else ''))}
     except Exception as error:
@@ -70,8 +80,10 @@ def read_object_sample(s3, bucket, key, size, *, version_id=None):
         arguments['Range'] = 'bytes=0-0'
     if version_id is not None:
         arguments['VersionId'] = version_id
-    body = s3.get_object(**arguments)['Body']
+    response = s3.get_object(**arguments)
+    body = response['Body']
     try:
         body.read(1)
     finally:
         body.close()
+    return response
