@@ -42,6 +42,20 @@ def setup(browser,role='OPERATOR'):
     return page
 
 
+def test_monitor_remains_global_when_migration_project_changes(browser):
+    page=setup(browser)
+    page.evaluate('''()=>{
+      window.raijinSelectedProjectId='42';
+      document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId:'42'}}));
+      renderTransferQueue({project_id:null,waves:[],continuous_lane:{}});
+    }''')
+    page.wait_for_function("calls.filter(c=>c.path.startsWith('/api/restore-monitor')).length>=2")
+    assert '#109' in page.locator('.restore-operation').inner_text()
+    paths=page.evaluate("calls.filter(c=>c.path.startsWith('/api/restore-monitor')).map(c=>c.path)")
+    assert all('project_id=' not in path for path in paths)
+    assert page.evaluate('raijinSelectedProjectId') == '42'
+
+
 def test_slow_restore_monitor_keeps_previous_rows_until_late_response(browser):
     page=setup(browser)
     page.evaluate('''() => {

@@ -3,7 +3,7 @@
   const baseRender=renderTransferQueue;
   let context=null,queue=null,page=null,request=0,epoch=0,pending=null,removing=null,error='';
   const canWrite=()=>['ADMIN','OPERATOR'].includes(window.raijinConsoleRole);
-  const selected=()=>window.raijinSelectedProjectId==null?context:Number(window.raijinSelectedProjectId||0);
+  const selected=()=>0;
   const isCurrent=(project,token=request)=>token===request&&project===context&&project===selected();
   const scope=()=>context?`project_id=${encodeURIComponent(context)}&`:'';
   const url=number=>`/api/restore-monitor?${scope()}page=${number}&limit=5`;
@@ -161,15 +161,10 @@
   }
   renderTransferQueue=function(value){
     const project=Number(value.project_id||0);
-    if(window.raijinSelectedProjectId!=null&&project!==Number(window.raijinSelectedProjectId||0))return;
+    if(project!==0)return;
     changeContext(project);
     queue=value;draw();void load();
   };
-  document.addEventListener('raijin:project-changed',()=>{
-    const project=selected();
-    if(project==null||project===context)return;
-    changeContext(project);void load();
-  });
   document.addEventListener('raijin:auth-ready',draw);
   const style=document.createElement('style');
   style.textContent='.restore-monitor-dismiss{display:block;max-width:6rem;margin:.45rem auto 0;padding:.3rem .4rem;font-size:.72rem;white-space:normal}.restore-monitor-navigation{display:flex;align-items:center;justify-content:center;gap:.6rem;margin-top:.8rem}.restore-monitor-navigation button{font-size:.8rem;min-width:2.2rem}.restore-monitor-page{font-variant-numeric:tabular-nums}';

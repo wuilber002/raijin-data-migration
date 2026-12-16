@@ -20,11 +20,12 @@
     if (family) recordMode(family, scope, Boolean(response.headers.get('X-Raijin-Read-State')));
   };
   const published = (family, {projectId, sourceId} = {}) => modes.get(modeKey(family,
-    ['waves','source-summary','pipeline-history'].includes(family) ? sourceId : ['sources', 'observability'].includes(family) ? null : projectId)) === true;
+    ['waves','source-summary','pipeline-history'].includes(family) ? sourceId : ['sources', 'observability', 'transfer-queue'].includes(family) ? null : projectId)) === true;
   const actions = (change, {view, projectId, sourceId}) => {
     if (change.kind !== 'CONSOLE_PROJECTION_PUBLISHED') return [];
     if (change.family === 'operational-alerts') return ['alerts'];
     const family = change.family, project = String(projectId || ''), source = String(sourceId || '');
+    if (family === 'transfer-queue') return view === 'queue' && change.migration_project_id == null ? ['transfer'] : [];
     if (projectFamilies.has(family) && String(change.migration_project_id || '') !== project) return [];
     const projectMatches = !project || change.migration_project_id == null || String(change.migration_project_id) === project;
     if (!projectMatches) return [];

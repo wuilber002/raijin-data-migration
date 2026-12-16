@@ -1650,13 +1650,13 @@ def test_project_panel_omits_removed_operational_buttons_and_dead_ui_code():
     assert "migration-project-groups" not in page
 
 
-def test_queue_global_drain_sits_between_title_and_project_filter():
+def test_queue_global_drain_sits_between_title_and_timeline():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     assert ".queue-project-filter{display:flex;align-items:end;justify-content:flex-end" in page
     assert "#view-queue section.card>.row:first-child{display:grid;grid-template-columns:minmax(0,1fr) auto auto" in page
     assert ".queue-global-transfer-drain{position:static;grid-column:2" in page
-    assert "const timelineButton=$('#flight-board-button');if(timelineButton)filter.append(timelineButton)" in page
-    assert page.index("filter.append(timelineButton)") > page.index("filter.innerHTML='<label>Projeto")
+    assert "row.insertBefore(drainButton,timelineButton)" in page
+    assert 'id="queue-project-select"' not in page
 
 
 def test_deep_audit_queue_has_pause_resume_controls():
@@ -1670,7 +1670,7 @@ def test_deep_audit_queue_has_pause_resume_controls():
 def test_queue_reads_and_activity_are_scoped_by_the_selected_project():
     page = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     for path in (
-        "/api/operations", "/api/transfer-queue", "/api/deep-audits",
+        "/api/operations", "/api/deep-audits",
         "/api/discovery-queue", "/api/active-operations", "/api/tasks", "/api/events", "/api/readiness",
     ):
         assert f"'{path}'" in page.split("const projectScopedReadPaths=", 1)[1].split(";", 1)[0]
@@ -1681,7 +1681,7 @@ def test_queue_reads_and_activity_are_scoped_by_the_selected_project():
     assert "apiReadCache.get(requestPath)" in page
     assert "apiReadCache.set(requestPath" in page
     assert "const loadHealthBeforeProjectFilter=loadHealth" not in page
-    assert "Promise.all([loadHealth(),loadDaily()])" in page
+    assert "'/api/transfer-queue'" not in page.split("const projectScopedReadPaths=", 1)[1].split(";", 1)[0]
 
 
 def test_project_and_source_controls_share_one_card_without_redundant_source_list():
@@ -1831,7 +1831,7 @@ def test_console_shows_realtime_state_and_filters_project_scoped_changes():
     assert "setSyncState('reconnecting')" in page
     assert "Promise.all(work).then(markSynced)" in page
     assert "!window.raijinSelectedProjectId||!pending.projectIds.size||pending.projectIds.has(String(window.raijinSelectedProjectId))" in page
-    assert "if(view==='queue'){if(!projectRelevant)return;" in page
+    assert "if(view==='queue'){const work=[];if(queue&&!published('transfer-queue'))" in page
     assert "if(view==='dashboard'){if(projectRelevant)" in page
     assert "sourcesChanged&&projectRelevant&&(forceSourceCatalog||!published('sources'))" in page
     assert "refreshSources?readMigration('sources',()=>loadSources())" in page
@@ -2515,7 +2515,7 @@ def test_selected_project_is_persisted_in_and_restored_from_the_url():
     assert "url.searchParams.delete('project')" in page
     assert "document.addEventListener('raijin:project-changed',event=>persistProjectSelection(event.detail?.projectId))" in page
     assert "available.some(p=>String(p.id)===projectId)" in page
-    assert "options().then(()=>{if(selected()&&$('#view-queue').classList.contains('active'))return renderFilteredQueue()})" in page
+    assert 'id="queue-project-select"' not in page
 
 
 def test_reprocess_requires_a_second_explicit_confirmation_when_restore_cost_may_recur():
