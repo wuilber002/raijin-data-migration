@@ -38,6 +38,50 @@ def test_new_real_certification_requires_approval_and_reuses_no_active_wave(http
         assert session.query(main.Task).filter_by(wave_id=response.json()['wave_id']).count() == 1
 
 
+def test_confirmed_put_runs_in_worker_and_streams_one_result(http_runtime, monkeypatch):
+    from app import aws_permission_worker
+    engine, _ = http_runtime
+    with engine.begin() as connection:
+        aws_permission_jobs.install(connection)
+    with Session(engine) as session:
+        project = main.MigrationProject(name='Put probe')
+        account = main.AwsConnection(label='AWS put', secret_ocid='secret',
+            aws_account_id='123456789012', default_region='us-east-1', control_bucket='control')
+        profile = main.AwsConnectionRegion(aws_connection=account, aws_region='us-east-1',
+            control_bucket='control', active=True, s3_addressing_style='auto')
+        source = main.Source(name='put-source', s3_bucket='put-source', aws_region='us-east-1',
+            aws_bucket_region='us-east-1', destination_bucket='destination', migration_project=project,
+            aws_connection=account, aws_connection_region=profile)
+        main.freeze_source_endpoint_configuration(source, account)
+        session.add(source); session.commit(); project_id, source_id = project.id, source.id
+    calls = []
+    class Client:
+        def assume_role(self, **_kwargs):
+            return {'Credentials': {'AccessKeyId': 'key', 'SecretAccessKey': 'secret', 'SessionToken': 'token'}}
+        def get_caller_identity(self): return {'Account': '123456789012', 'Arn': 'assumed-role'}
+        def put_object(self, **kwargs):
+            calls.append(kwargs)
+            return {'ResponseMetadata': {'HTTPStatusCode': 200, 'RequestId': 'request-1'}}
+    class AwsSession:
+        def client(self, *_args, **_kwargs): return Client()
+    monkeypatch.setattr(main, 'aws_secret_payload', lambda *_a: {'access_key_id': 'key', 'secret_access_key': 'secret', 'aws_account_id': '123456789012'})
+    monkeypatch.setattr(main, 'connection_role_arn', lambda *_a: 'role')
+    monkeypatch.setattr(main, 'audited_session', lambda **_kwargs: AwsSession())
+    monkeypatch.setattr(main, 'aws_client_options_from_endpoint_configuration', lambda *_a: {})
+    client = client_for('ADMIN')
+    base = f'/api/migration-projects/{project_id}/aws-permission-probes'
+    response = client.post(base, json={'source_id': source_id, 'scope': 'CONNECTION',
+        'permission': 's3:PutObject', 'confirmed': True})
+    assert response.status_code == 202
+    with Session(engine) as session:
+        assert aws_permission_worker.run_one(session)
+    state = client.get(base + '/' + response.json()['id']).json()
+    assert state['state'] == 'COMPLETED' and state['prefix'] is None
+    assert state['result']['checks'][0]['status'] == 'PASSED'
+    assert len(calls) == 1 and calls[0]['IfNoneMatch'] == '*'
+    assert client.get(base + '/' + response.json()['id'] + '/stream').text.count('event: probe') == 1
+
+
 def test_operational_certification_progress_is_scoped_and_never_infers_success(http_runtime):
     engine, _ = http_runtime
     with Session(engine) as session:
