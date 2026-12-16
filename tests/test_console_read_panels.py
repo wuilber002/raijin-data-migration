@@ -271,6 +271,32 @@ def test_operational_project_waves_identify_stale_publications(fixture, monkeypa
     assert result['waves'][0]['objects'] == 4
 
 
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+def test_managed_light_summary_waits_for_real_bootstrap_then_returns_publication(backend, request, monkeypatch):
+    from sqlalchemy import update
+    from app import console_read_facts as facts
+    engine, factory, _project, source = request.getfixturevalue('fixture' if backend == 'sqlite' else 'pipeline_postgres')
+    settle(engine)
+    with engine.begin() as connection:
+        tenant = rm.state(connection)['tenant_id']
+        connection.execute(delete(rm.snapshots).where(rm.snapshots.c.tenant_id == tenant,
+            rm.snapshots.c.scope_type == 'ui/source-summary-light', rm.snapshots.c.scope_id == source))
+        connection.execute(delete(facts.panel_jobs).where(facts.panel_jobs.c.tenant_id == tenant,
+            facts.panel_jobs.c.family == 'source-summary-light', facts.panel_jobs.c.scope_id == source))
+        connection.execute(update(facts.panel_bootstrap).where(facts.panel_bootstrap.c.tenant_id == tenant)
+            .values(source_cursor=source-1, sources_done=False))
+    monkeypatch.setattr(main.console_read_admission, 'try_admit',
+        lambda *_args: pytest.fail('A pending light publication must not start the legacy fallback'))
+    with factory() as session:
+        waiting = main.source_summary(source, session=session, operational=True, managed_read=True)
+        assert waiting.status_code == 202
+    settle(engine)
+    with factory() as session:
+        result = main.source_summary(source, session=session, operational=True, managed_read=True)
+        assert result['source_id'] == source
+        assert result['read_model']['availability'] in {'AVAILABLE', 'STALE'}
+
+
 def test_operational_project_waves_use_ready_source_snapshots_and_unknown_new_heads(fixture,monkeypatch):
     engine, factory, project, source = fixture
     with factory() as session:
