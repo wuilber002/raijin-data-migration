@@ -697,5 +697,3 @@ def test_empty_source_checkpoint_rejects_nonempty_counters(field,value):
     state[field]=value
     with pytest.raises(pages.CheckpointChanged,match='checkpoint invalid'):
         pages._decode_source_checkpoint(json.dumps(state))
-
-
