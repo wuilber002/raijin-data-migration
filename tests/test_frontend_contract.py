@@ -1028,7 +1028,7 @@ def test_aws_connection_profiles_are_editable_from_settings():
     assert "openAwsConnectionProfiles" in page
     assert "/roles" in page and "/regions" in page
     assert "Roles e perfis regionais" in page
-    assert "const roles=await api(`/api/aws-connections/${id}/roles`)" in page
+    assert "RaijinPanelReads.fetchLong(`/api/aws-connections/${id}/roles`" in page
     assert 'form="aws-connection-roles-form"' in page
     assert '<label class="aws-profile-active"><input id="aws-profile-active" type="checkbox"' in page
     assert '<span>Região ativa</span></label>' in page
@@ -1588,7 +1588,8 @@ def test_source_creation_loads_cached_aws_connections_and_oci_buckets_outside_se
     assert "await loadSources();" in page
     assert "const settingsWork=Promise.all([loadSettings(),loadOciBuckets(),loadAwsConnections()])" in page
     assert "async function openNewSourceModal()" in page
-    assert "loadOciBuckets({signal:entry.controller.signal,silent:true}),loadAwsConnections({signal:entry.controller.signal,silent:true})" in page
+    assert "loadOciBuckets({signal:entry.controller.signal,silent:true,throwOnError:true})" in page
+    assert "loadAwsConnections({signal:entry.controller.signal,silent:true,throwOnError:true})" in page
     assert 'ociBuckets.map(b=>`<option value="${escape(b.name)}"></option>`)' in page
     assert 'label="${escape(`${b.name} (${compartment})`)}"' not in page
 
