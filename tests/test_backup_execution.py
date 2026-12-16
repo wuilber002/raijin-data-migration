@@ -51,6 +51,17 @@ def test_disabled_schedule_does_not_disable_mandatory_update():
             backup_execution.transition(connection, work['execution']['id'], 'SUCCEEDED', digest=BackupDigest(1, 'a' * 64))
 
 
+def test_update_backup_accepts_only_correlated_update_identity():
+    engine,now,_=setup_config(False)
+    with engine.begin() as connection:
+        with pytest.raises(backup_execution.Unavailable,match='INVALID_REQUEST'):
+            backup_execution.begin(connection,'update',now=now,update_request_id='invalid')
+        with pytest.raises(backup_execution.Unavailable,match='INVALID_REQUEST'):
+            backup_execution.begin(connection,'restore',now=now,update_request_id='a'*32)
+        work=backup_execution.begin(connection,'update',now=now,update_request_id='a'*32)
+        assert work['execution']['request_id']=='a'*32
+
+
 def test_failed_daily_releases_maintenance_operation():
     engine, now, _ = setup_config()
     with engine.begin() as connection:

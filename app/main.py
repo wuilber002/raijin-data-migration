@@ -6412,6 +6412,7 @@ def console_update_control_state() -> dict:
         "updated_at": None,
         "request_id": None,
         "maintenance_id": None,
+        "detail_code": None,
     }
     try:
         state = json.loads(result_file.read_text(encoding="utf-8")) if result_file.is_file() else fallback
@@ -6424,6 +6425,8 @@ def console_update_control_state() -> dict:
         state["request_id"] = None
     if not re.fullmatch(r"[0-9a-f]{32}", str(state.get("maintenance_id") or "")):
         state["maintenance_id"] = None
+    if state.get('detail_code') not in {'CHECKOUT','BUILD_IMAGE','DATABASE_MIGRATION','FINAL_CHECK','RESTART','VALIDATE','VALIDATE_COMPONENT'}:
+        state['detail_code']=None
     try:
         state["progress"] = min(100, max(0, int(state.get("progress") or 0)))
     except (TypeError, ValueError):
@@ -7206,6 +7209,32 @@ def console_update_checkpoints(request_id: str, session: Session = Depends(get_s
             'observed_at': utcnow(), 'workers': result}
 
 
+@app.get('/api/admin/updates/backup-progress')
+def console_update_backup_progress(request_id: str, session: Session = Depends(get_session)) -> dict:
+    """Read the correlated backup execution; never start work or infer progress."""
+    if not re.fullmatch(r'[0-9a-f]{32}', request_id):
+        raise HTTPException(status_code=422, detail='Invalid update identity')
+    host=console_update_control_state()
+    if host.get('request_id')!=request_id or host.get('state')!='BACKING_UP':
+        raise HTTPException(status_code=409,detail='Update backup is not current')
+    connection=session.connection()
+    if connection.dialect.name=='postgresql':
+        connection.execute(text("SET LOCAL statement_timeout = '1000ms'"))
+    table=backup_config.executions
+    row=connection.execute(select(table.c.id,table.c.state,table.c.started_at,table.c.finished_at,table.c.size_bytes)
+        .where(table.c.request_id==request_id,table.c.kind=='update')).mappings().first()
+    copy_bytes=None
+    if row and row['state']=='PREPARING' and connection.dialect.name=='postgresql':
+        copies=connection.execute(text("""SELECT p.bytes_processed FROM pg_stat_progress_copy p
+            JOIN pg_stat_activity a ON a.pid=p.pid
+            WHERE a.datname=current_database() AND a.application_name=:application_name LIMIT 2"""),
+            {'application_name':'raijin_backup_'+row['id']}).scalars().all()
+        if len(copies)==1 and copies[0] is not None:copy_bytes=int(copies[0])
+    return {'request_id':request_id,'observed_at':utcnow(),
+            'backup':{key:row[key] for key in ('state','started_at','finished_at','size_bytes')} if row else None,
+            'current_copy_bytes':copy_bytes}
+
+
 UPDATE_READINESS_DB_LOCK = Lock()
 
 
@@ -7236,6 +7265,7 @@ def console_update_readiness(request_id: str, revision: str | None = None) -> di
     expected = state.get('available_revision')
     result = {'request_id': request_id, 'state': state.get('state'), 'progress': state.get('progress'),
               'expected_revision': expected, 'revision': RAIJIN_BUILD_REVISION,
+              'detail_code': state.get('detail_code'),
               'cancel_requested': bool(state.get('cancel_requested')),
               'ready': False, 'safe_to_login': False}
     if revision is not None and revision != expected:

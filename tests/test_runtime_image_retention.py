@@ -332,7 +332,11 @@ def test_both_builders_label_only_new_images_and_prepare_precedes_build_and_back
     assert '--label io.raijin.image-retention=1' in source and '--label io.raijin.image-retention=1' in bootstrap
     assert 'runtime_image_retention.py" /usr/local/sbin/raijin-image-retention' in bootstrap
     apply = source[source.index('apply_update() {'):]
-    assert apply.index('image_retention prepare') < apply.index('apply_web_only_update') < apply.index('"$backup" --reason update')
+    # Selective and full rollouts both take the mandatory backup after image
+    # retention preparation; selective application starts only afterwards.
+    first_backup=apply.index('"$backup" --reason update')
+    assert apply.index('image_retention prepare') < first_backup < apply.index('apply_web_only_update')
+    assert apply.index('"$backup" --reason update',first_backup+1) > apply.index('apply_web_only_update')
     status = (ROOT / 'scripts/write-platform-status.sh').read_text()
     assert 'runtime_image_retention' in status and 'raijin-image-retention status' in status
 

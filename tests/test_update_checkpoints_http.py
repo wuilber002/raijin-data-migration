@@ -2,6 +2,8 @@ from datetime import timedelta
 
 from app import main, maintenance
 from test_maintenance_http import http_runtime, client_for
+from app import backup_config
+from test_maintenance_postgres import postgres
 
 
 def test_checkpoint_snapshot_is_admin_only_correlated_and_read_only(http_runtime, monkeypatch):
@@ -37,3 +39,58 @@ def test_checkpoint_snapshot_is_admin_only_correlated_and_read_only(http_runtime
     monkeypatch.setattr(main, 'console_update_control_state', lambda: {'request_id':'a'*32,
         'maintenance_id':run['execution_id'], 'state':'DEPLOYING'})
     assert client_for('ADMIN').get(path).status_code==409
+
+
+def test_backup_progress_is_correlated_read_only_and_admin_only(http_runtime,monkeypatch):
+    engine,_=http_runtime
+    monkeypatch.setattr(main,'console_update_control_state',lambda:{'request_id':'a'*32,'state':'BACKING_UP'})
+    path='/api/admin/updates/backup-progress?request_id='+'a'*32
+    assert client_for('VIEWER').get(path).status_code==403
+    assert client_for('ADMIN').get(path).json()['backup'] is None
+    with engine.begin() as connection:
+        connection.execute(backup_config.executions.insert().values(id='c'*32,kind='update',state='UPLOADING',
+            request_id='a'*32,configuration_revision=1,started_at=main.utcnow()))
+        connection.execute(backup_config.executions.insert().values(id='d'*32,kind='update',state='SUCCEEDED',
+            request_id='b'*32,configuration_revision=1,started_at=main.utcnow()))
+    response=client_for('ADMIN').get(path)
+    assert response.status_code==200
+    assert response.json()['backup']['state']=='UPLOADING'
+    assert response.json()['current_copy_bytes'] is None
+    assert client_for('ADMIN').get('/api/admin/updates/backup-progress?request_id='+'b'*32).status_code==409
+    monkeypatch.setattr(main, 'console_update_control_state', lambda: {'request_id':'a'*32,
+        'state':'DEPLOYING'})
+    assert client_for('ADMIN').get(path).status_code==409
+
+
+def test_backup_copy_progress_only_uses_correlated_pg_dump(postgres,monkeypatch):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from sqlalchemy import text
+    from sqlalchemy.orm import Session
+    backup_config.metadata.create_all(postgres)
+    with postgres.begin() as connection:
+        connection.execute(backup_config.executions.insert().values(id='c'*32,kind='update',state='PREPARING',
+            request_id='a'*32,configuration_revision=1,started_at=main.utcnow()))
+        connection.execute(backup_config.executions.insert().values(id='d'*32,kind='update',state='PREPARING',
+            request_id='b'*32,configuration_revision=1,started_at=main.utcnow()))
+    monkeypatch.setattr(main,'console_update_control_state',lambda:{'request_id':'a'*32,'state':'BACKING_UP'})
+    def dump():
+        with postgres.connect() as connection:
+            connection.execute(text("SELECT set_config('application_name', :name, false)"),{'name':'raijin_backup_'+'c'*32})
+            with connection.connection.driver_connection.cursor() as cursor:
+                with cursor.copy('COPY (SELECT n, pg_sleep(0.01) FROM generate_series(1,600) n) TO STDOUT') as stream:
+                    for _ in stream:pass
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future=pool.submit(dump)
+        value=None
+        for _ in range(100):
+            with Session(postgres) as session:
+                value=main.console_update_backup_progress('a'*32,session)
+            if value['current_copy_bytes'] is not None:break
+            time.sleep(.05)
+        assert value['backup']['state']=='PREPARING'
+        assert isinstance(value['current_copy_bytes'],int) and value['current_copy_bytes']>=0
+        monkeypatch.setattr(main,'console_update_control_state',lambda:{'request_id':'b'*32,'state':'BACKING_UP'})
+        with Session(postgres) as session:
+            assert main.console_update_backup_progress('b'*32,session)['current_copy_bytes'] is None
+        future.result(timeout=15)

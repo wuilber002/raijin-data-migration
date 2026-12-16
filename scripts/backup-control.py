@@ -12,6 +12,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=('begin', 'upload', 'complete', 'fail', 'inspect'))
     parser.add_argument('--kind', choices=('daily', 'update', 'restore'))
+    parser.add_argument('--update-request-id')
     parser.add_argument('--execution-id')
     parser.add_argument('--error-code', choices=('DUMP_FAILED', 'CATALOG_INVALID', 'LOCAL_CHANGED',
                                                 'LOCAL_CLEANUP_FAILED', 'FINALIZE_FAILED', 'INTERRUPTED'))
@@ -19,7 +20,7 @@ def main():
     try:
         if args.action == 'begin':
             if not args.kind: parser.error('--kind required')
-            print(backup_runtime.start(engine, args.kind) or 'SKIPPED')
+            print(backup_runtime.start(engine, args.kind, update_request_id=args.update_request_id) or 'SKIPPED')
         elif args.action == 'upload':
             if not args.execution_id: parser.error('--execution-id required')
             backup_runtime.upload(engine, args.execution_id, '/run/raijin-backup-staging')

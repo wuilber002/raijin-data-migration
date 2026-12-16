@@ -63,6 +63,16 @@ def test_healthy_api_and_target_revision_do_not_mean_the_update_finished(ready,p
     assert probe().json()['ready'] is False
 
 
+def test_readiness_only_exposes_allowlisted_host_step(ready):
+    _,root,state=ready
+    state.update(state='DEPLOYING',detail_code='BUILD_IMAGE')
+    (root/'result.json').write_text(json.dumps(state))
+    assert probe().json()['detail_code']=='BUILD_IMAGE'
+    state['detail_code']='arbitrary private value'
+    (root/'result.json').write_text(json.dumps(state))
+    assert probe().json()['detail_code'] is None
+
+
 def test_wrong_request_wrong_revision_and_pending_host_never_release(ready):
     _,root,_=ready
     assert probe(request='d'*32).status_code==409

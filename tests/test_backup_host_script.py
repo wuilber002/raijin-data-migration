@@ -97,14 +97,18 @@ def test_host_control_and_oci_pipeline_end_to_end(tmp_path, corrupt):
 import io,os,sys
 from pathlib import Path
 from types import SimpleNamespace
-from sqlalchemy import create_engine
-from app import backup_runtime
+from sqlalchemy import create_engine, select
+from app import backup_runtime, backup_config
 a=sys.argv[1:]
 if a[:2]==['inspect','raijin-app']:
     print('localhost/raijin-data-migration:version')
 elif 'psql' in a:
     print('100')
 elif 'pg_dump' in a:
+    engine=create_engine('sqlite:///'+os.environ['TEST_DB'])
+    with engine.connect() as connection:
+        execution=connection.execute(select(backup_config.executions.c.id)).scalar_one()
+    assert '-e' in a and 'PGAPPNAME=raijin_backup_'+execution in a
     sys.stdout.buffer.write(b'PGDMP-fake-dump')
 elif 'pg_restore' in a:
     assert sys.stdin.buffer.read().startswith(b'PGDMP')
@@ -112,7 +116,8 @@ elif 'scripts/backup-control.py' in a:
     pos=a.index('scripts/backup-control.py'); rest=a[pos+1:]
     engine=create_engine('sqlite:///'+os.environ['TEST_DB'])
     if rest[0]=='begin':
-        print(backup_runtime.start(engine,rest[rest.index('--kind')+1]) or 'SKIPPED')
+        request=rest[rest.index('--update-request-id')+1] if '--update-request-id' in rest else None
+        print(backup_runtime.start(engine,rest[rest.index('--kind')+1],update_request_id=request) or 'SKIPPED')
     elif rest[0]=='upload':
         class Client:
             def __init__(self,*a,**k): pass
@@ -145,11 +150,13 @@ else: raise RuntimeError('unexpected podman invocation')
     env = dict(os.environ, PATH=str(bin_dir) + ':' + os.environ['PATH'], TEST_DB=str(database),
                TEST_STAGING=str(root / 'backup-staging'), TEST_REMOTE=str(tmp_path / 'remote'),
                TEST_CORRUPT='1' if corrupt else '0', RAIJIN_LOGICAL_BACKUP_MIN_FREE_BYTES='0',
-               RAIJIN_LOGICAL_BACKUP_SIZE_MULTIPLIER_PERCENT='1', OCI_RUNTIME_CONFIG_FILE='')
+               RAIJIN_LOGICAL_BACKUP_SIZE_MULTIPLIER_PERCENT='1', OCI_RUNTIME_CONFIG_FILE='',
+               RAIJIN_UPDATE_REQUEST_ID='a'*32)
     result = subprocess.run(['bash', str(staged_script), '--reason', 'update'], env=env,
                             capture_output=True, text=True)
     with engine.connect() as connection:
         job = connection.execute(select(backup_config.executions)).mappings().one()
+        assert job['request_id']=='a'*32
         if job['state'] != ('FAILED' if corrupt else 'SUCCEEDED'):
             pytest.fail('Host output:\n' + result.stdout + result.stderr, pytrace=False)
     assert legacy.read_bytes() == b'legacy untouched'

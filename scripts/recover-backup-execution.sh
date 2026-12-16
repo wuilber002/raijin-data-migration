@@ -55,7 +55,7 @@ assert stopped.tzinfo is not None and started<=stopped<=datetime.datetime.now(da
 active_containers=$(podman ps --filter label=io.raijin.backup.control=1 --format '{{.ID}}')
 [[ -z "$active_containers" ]] || { echo 'Backup control container still running; recovery refused.' >&2; exit 1; }
 active_dump=$(podman exec raijin-postgres psql -U migration -d migration -Atqc \
-  "SELECT count(*) FROM pg_stat_activity WHERE application_name IN ('pg_dump','pg_restore') AND state IS DISTINCT FROM 'idle'")
+  "SELECT count(*) FROM pg_stat_activity WHERE (application_name IN ('pg_dump','pg_restore') OR left(application_name,14)='raijin_backup_') AND state IS DISTINCT FROM 'idle'")
 [[ "$active_dump" == 0 ]] || { echo 'A dump/restore is active or its state is unknown; recovery refused.' >&2; exit 1; }
 digest=$(printf '%s\n%s\n' "$snapshot" "$stopped_at" | sha256sum | awk '{print $1}')
 if [[ "$apply" != true ]]; then

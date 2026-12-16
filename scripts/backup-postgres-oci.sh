@@ -51,7 +51,12 @@ backup_control() {
 }
 
 # No legacy retention command is run here. Existing backups remain untouched.
-execution_id=$(backup_control begin --kind "$reason")
+begin_args=(begin --kind "$reason")
+if [[ "$reason" == update && -n "${RAIJIN_UPDATE_REQUEST_ID:-}" ]]; then
+  [[ "$RAIJIN_UPDATE_REQUEST_ID" =~ ^[0-9a-f]{32}$ ]] || { echo 'Invalid update request identity.' >&2; exit 1; }
+  begin_args+=(--update-request-id "$RAIJIN_UPDATE_REQUEST_ID")
+fi
+execution_id=$(backup_control "${begin_args[@]}")
 if [[ "$execution_id" == SKIPPED && "$reason" == daily ]]; then
   echo 'Automatic backup is not configured or not due.'
   exit 0
@@ -96,7 +101,7 @@ fi
 (set -C; : > "$backup_file")
 # Bound the host-side dump file independently of the database's current size.
 # Other writers can still consume disk space; failures preserve the partial file.
-(ulimit -Sf "$max_dump_blocks"; podman exec raijin-postgres pg_dump -U migration -d migration --format=custom > "$backup_file")
+(ulimit -Sf "$max_dump_blocks"; podman exec -e "PGAPPNAME=raijin_backup_$execution_id" raijin-postgres pg_dump -U migration -d migration --format=custom > "$backup_file")
 [[ -s "$backup_file" ]] || { echo 'PostgreSQL returned an empty backup.' >&2; exit 1; }
 failure_code=CATALOG_INVALID
 podman exec -i raijin-postgres pg_restore --list < "$backup_file" >/dev/null

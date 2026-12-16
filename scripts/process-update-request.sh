@@ -228,12 +228,12 @@ PY
 
 write_result() {
   local state="$1" message="$2" current="${3:-}" available="${4:-}" previous="${5:-}"
-  local progress="${6:-0}" database_revision
+  local progress="${6:-0}" detail_code="${7:-}" database_revision
   database_revision="$(podman exec raijin-postgres psql -U migration -d migration -Atc 'SELECT coalesce(max(version), 0) FROM raijin_schema_revisions' 2>/dev/null || true)"
   [[ "$database_revision" =~ ^[0-9]+$ ]] || database_revision=""
   local impact
   impact="$(update_impact "$current" "$available")" || impact='{}'
-  python3 - "$state" "$message" "$current" "$available" "$previous" "$progress" "$impact" "$database_revision" "${request_id:-}" "${request_maintenance_id:-}" >"$result.tmp" <<'PY'
+  python3 - "$state" "$message" "$current" "$available" "$previous" "$progress" "$impact" "$database_revision" "${request_id:-}" "${request_maintenance_id:-}" "$detail_code" >"$result.tmp" <<'PY'
 import datetime
 import json
 import sys
@@ -251,6 +251,7 @@ print(json.dumps({
     "database_schema_revision": int(sys.argv[8]) if len(sys.argv) > 8 and sys.argv[8].isdigit() else None,
     "request_id": sys.argv[9] if len(sys.argv) > 9 and len(sys.argv[9]) == 32 else None,
     "maintenance_id": sys.argv[10] if len(sys.argv) > 10 and len(sys.argv[10]) == 32 else None,
+    "detail_code": sys.argv[11] if len(sys.argv) > 11 and sys.argv[11] in {'CHECKOUT','BUILD_IMAGE','DATABASE_MIGRATION','FINAL_CHECK','RESTART','VALIDATE','VALIDATE_COMPONENT'} else None,
     "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
 }, separators=(",", ":")))
 PY
@@ -267,6 +268,32 @@ PY
   if [[ "$state" == SUCCEEDED ]]; then
     image_retention success "$available"
   fi
+}
+
+# Optional display-only marker: never query PostgreSQL or recompute the Git
+# impact while a build is progressing, and never make update success depend
+# on being able to publish this advisory detail.
+write_detail() {
+  python3 - "$result" "${request_id:-}" "$1" <<'PY' || true
+import datetime, json, os, sys, tempfile
+path, request, detail = sys.argv[1:]
+if detail not in {'BUILD_IMAGE', 'FINAL_CHECK'}:
+    raise SystemExit(1)
+with open(path, encoding='utf-8') as source:
+    data = json.load(source)
+if data.get('request_id') != request or data.get('state') != 'DEPLOYING':
+    raise SystemExit(1)
+data['detail_code'] = detail
+data['updated_at'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+fd, temporary = tempfile.mkstemp(prefix='.detail-', dir=os.path.dirname(path))
+try:
+    with os.fdopen(fd, 'w', encoding='utf-8') as target:
+        os.fchmod(target.fileno(), 0o640)
+        json.dump(data, target, separators=(',', ':'))
+    os.replace(temporary, path)
+finally:
+    if os.path.exists(temporary): os.unlink(temporary)
+PY
 }
 
 revision() { git -C "$install_root" rev-parse --verify "$1^{commit}"; }
@@ -493,7 +520,7 @@ apply_database_migration() {
     write_result FAILED "Database schema is newer than the approved release requires." "$(revision HEAD)" "$revision"
     return 1
   fi
-  write_result DEPLOYING "Applying approved expand-only database migrations." "$(revision HEAD)" "$revision" "" 60
+  write_result DEPLOYING "Applying approved expand-only database migrations." "$(revision HEAD)" "$revision" "" 60 DATABASE_MIGRATION
   raijin_resource_limits web || return 1
   podman run --rm --network raijin-data-migration \
     "${raijin_resource_arguments[@]}" \
@@ -515,18 +542,19 @@ apply_web_only_update() {
     write_result FAILED "Could not identify the running web container image." "$current" "$available" "$current"
     return 1
   }
-  write_result DEPLOYING "Building and installing the approved web-only revision." "$current" "$available" "$current" 55
+  write_result DEPLOYING "Building and installing the approved web-only revision." "$current" "$available" "$current" 55 CHECKOUT
   if ! git -C "$install_root" checkout --detach --quiet "$available"; then
     write_result FAILED "Could not checkout the approved web-only revision." "$current" "$available" "$current"
     return 1
   fi
+  write_detail BUILD_IMAGE
   if ! build_release_image "$available"; then
     git -C "$install_root" checkout --detach --quiet "$current" || true
     write_result FAILED "Could not build the approved web-only revision." "$current" "$available" "$current"
     return 1
   fi
   candidate_image="$(release_image_for_revision "$available")"
-  write_result VERIFYING "Replacing only the web console and validating its local health check." "$available" "$available" "$current" 85
+  write_result VERIFYING "Replacing only the web console and validating its local health check." "$available" "$available" "$current" 85 VALIDATE_COMPONENT
   if RAIJIN_IMAGE="$candidate_image" RAIJIN_RUNTIME_COMPONENT=web "$install_root/scripts/start-runtime.sh" REAL; then
     write_result SUCCEEDED "Web-only update completed; migration workers remained running." "$available" "$available" "$current" 100
     return 0
@@ -544,18 +572,19 @@ apply_controller_only_update() {
     write_result FAILED "Could not identify the running controller image." "$current" "$available" "$current"
     return 1
   }
-  write_result DEPLOYING "Draining the controller transaction and building the approved controller revision." "$current" "$available" "$current" 55
+  write_result DEPLOYING "Draining the controller transaction and building the approved controller revision." "$current" "$available" "$current" 55 CHECKOUT
   if ! git -C "$install_root" checkout --detach --quiet "$available"; then
     write_result FAILED "Could not checkout the approved controller revision." "$current" "$available" "$current"
     return 1
   fi
+  write_detail BUILD_IMAGE
   if ! build_release_image "$available"; then
     git -C "$install_root" checkout --detach --quiet "$current" || true
     write_result FAILED "Could not build the approved controller revision." "$current" "$available" "$current"
     return 1
   fi
   candidate_image="$(release_image_for_revision "$available")"
-  write_result VERIFYING "Replacing only the controller and validating its heartbeat." "$available" "$available" "$current" 85
+  write_result VERIFYING "Replacing only the controller and validating its heartbeat." "$available" "$available" "$current" 85 VALIDATE_COMPONENT
   if RAIJIN_IMAGE="$candidate_image" RAIJIN_RUNTIME_COMPONENT=controller "$install_root/scripts/start-runtime.sh" REAL; then
     write_result SUCCEEDED "Controller-only update completed; restore and transfer workers remained running." "$available" "$available" "$current" 100
     return 0
@@ -573,18 +602,19 @@ apply_isolated_worker_update() {
     write_result FAILED "Could not identify the running ${label} container image." "$current" "$available" "$current"
     return 1
   }
-  write_result DEPLOYING "Building the approved isolated ${label} revision." "$current" "$available" "$current" 55
+  write_result DEPLOYING "Building the approved isolated ${label} revision." "$current" "$available" "$current" 55 CHECKOUT
   if ! git -C "$install_root" checkout --detach --quiet "$available"; then
     write_result FAILED "Could not checkout the approved ${label} revision." "$current" "$available" "$current"
     return 1
   fi
+  write_detail BUILD_IMAGE
   if ! build_release_image "$available"; then
     git -C "$install_root" checkout --detach --quiet "$current" || true
     write_result FAILED "Could not build the approved ${label} revision." "$current" "$available" "$current"
     return 1
   fi
   candidate_image="$(release_image_for_revision "$available")"
-  write_result VERIFYING "Replacing only the ${label} worker and validating its heartbeat." "$available" "$available" "$current" 85
+  write_result VERIFYING "Replacing only the ${label} worker and validating its heartbeat." "$available" "$available" "$current" 85 VALIDATE_COMPONENT
   if RAIJIN_IMAGE="$candidate_image" RAIJIN_RUNTIME_COMPONENT="$component" "$install_root/scripts/start-runtime.sh" REAL; then
     write_result SUCCEEDED "${label} worker-only update completed; other workers remained running." "$available" "$available" "$current" 100
     return 0
@@ -642,7 +672,7 @@ apply_update() {
       return 0
     fi
     write_result BACKING_UP "Creating a PostgreSQL backup before update." "$current" "$available" "" 35
-    if ! "$backup" --reason update; then
+    if ! RAIJIN_UPDATE_REQUEST_ID="$request_id" "$backup" --reason update; then
       write_result FAILED "PostgreSQL backup failed; no update was applied." "$current" "$available"
       return 1
     fi
@@ -684,23 +714,25 @@ apply_update() {
     return 0
   fi
   write_result BACKING_UP "Creating a PostgreSQL backup before update." "$current" "$available" "" 35
-  if ! "$backup" --reason update; then
+  if ! RAIJIN_UPDATE_REQUEST_ID="$request_id" "$backup" --reason update; then
     write_result FAILED "PostgreSQL backup failed; no update was applied." "$current" "$available"
     return 1
   fi
   cancel_update_at_safe_boundary && return 0
   previous="$current"
-  write_result DEPLOYING "Building the approved source revision before the controlled restart." "$current" "$available" "$previous" 55
+  write_result DEPLOYING "Preparing the approved source revision before the controlled restart." "$current" "$available" "$previous" 55 CHECKOUT
   if ! git -C "$install_root" checkout --detach --quiet "$available"; then
     write_result FAILED "Could not checkout the approved revision." "$current" "$available" "$previous"
     return 1
   fi
+  write_detail BUILD_IMAGE
   if ! build_release_image "$available"; then
     git -C "$install_root" checkout --detach --quiet "$previous" || true
     write_result FAILED "Could not build the approved revision." "$current" "$available" "$previous"
     return 1
   fi
   # Backup and image build can take minutes; do not rely on the initial check.
+  write_detail FINAL_CHECK
   if ! runtime_is_quiescent_for_update && ! runtime_is_drained; then
     git -C "$install_root" checkout --detach --quiet "$previous" || true
     write_result REJECTED "Atualização rejeitada: a fila deixou de estar em repouso — ${RUNTIME_DRAIN_DETAIL:-estado da fila indisponível}." "$current" "$available" "$previous"
@@ -715,6 +747,7 @@ apply_update() {
     git -C "$install_root" checkout --detach --quiet "$previous" || true
     return 1
   fi
+  write_detail FINAL_CHECK
   if ! runtime_is_quiescent_for_update && ! runtime_is_drained; then
     git -C "$install_root" checkout --detach --quiet "$previous" || true
     write_result REJECTED "Atualização rejeitada: surgiu trabalho ativo antes do reinício — ${RUNTIME_DRAIN_DETAIL:-estado da fila indisponível}." "$current" "$available" "$previous"
@@ -723,10 +756,10 @@ apply_update() {
   # Console sessions are revoked on every service restart by design. Publish a
   # terminal pre-restart state briefly while the old web process can still
   # answer, so the operator sees why the next page is the login screen.
-  write_result RESTARTING "The platform will restart now; the current console session will be closed." "$current" "$available" "$previous" 80
+  write_result RESTARTING "The platform will restart now; the current console session will be closed." "$current" "$available" "$previous" 80 RESTART
   sleep 2
   systemctl stop "$service"
-  write_result VERIFYING "Restarting the platform and validating the local health check." "$available" "$available" "$previous" 90
+  write_result VERIFYING "Restarting the platform and validating the local health check." "$available" "$available" "$previous" 90 VALIDATE
   if systemctl start "$service"; then
     write_result SUCCEEDED "Update completed and the new revision passed the local health check." "$available" "$available" "$previous" 100
     return 0

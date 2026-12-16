@@ -16,9 +16,9 @@ def _transaction(engine, function):
         return function(connection)
 
 
-def start(engine, kind):
+def start(engine, kind, *, update_request_id=None):
     try:
-        result = _transaction(engine, lambda c: backup_execution.begin(c, kind))
+        result = _transaction(engine, lambda c: backup_execution.begin(c, kind, update_request_id=update_request_id))
     except backup_execution.Unavailable as error:
         if kind == 'daily' and str(error) == 'BACKUP_NOT_CONFIGURED':
             return None

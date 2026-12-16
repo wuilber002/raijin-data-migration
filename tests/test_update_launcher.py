@@ -15,6 +15,30 @@ def function(script,name):
     return script[start:script.index('\n}',start)+2]
 
 
+def test_optional_host_detail_is_correlated_and_never_changes_phase(tmp_path):
+    source=(ROOT/'scripts/process-update-request.sh').read_text()
+    result=tmp_path/'result.json'
+    original={'request_id':'a'*32,'state':'DEPLOYING','progress':55,'detail_code':'CHECKOUT'}
+    result.write_text(json.dumps(original))
+    script=f'''set -eu
+result={result}
+request_id={'a'*32}
+{function(source,'write_detail')}
+write_detail BUILD_IMAGE
+'''
+    run=subprocess.run(['bash','-c',script],capture_output=True,text=True)
+    assert run.returncode==0,run.stderr
+    current=json.loads(result.read_text())
+    assert current['detail_code']=='BUILD_IMAGE' and current['state']=='DEPLOYING' and current['progress']==55
+    before=result.read_text()
+    wrong=script.replace('request_id='+'a'*32,'request_id='+'b'*32).replace('write_detail BUILD_IMAGE','write_detail FINAL_CHECK')
+    assert subprocess.run(['bash','-c',wrong],capture_output=True,text=True).returncode==0
+    assert result.read_text()==before
+    missing=script.replace(str(result),str(tmp_path/'missing.json'))
+    assert subprocess.run(['bash','-c',missing],capture_output=True,text=True).returncode==0
+    assert not (tmp_path/'missing.json').exists()
+
+
 def test_prebuilt_image_has_the_same_full_tag_bootstrap_will_look_up(tmp_path):
     (tmp_path/'VERSION').write_text('1.0-test')
     bootstrap=(ROOT/'scripts/bootstrap.sh').read_text()

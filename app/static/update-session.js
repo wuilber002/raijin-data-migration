@@ -11,6 +11,7 @@
   const nativeFetch=window.fetch.bind(window),streams=new Set(),requests=new Set();
   let record=null,timer=null,probing=false,epoch=0,proofs=0,proofIdentity=null,overlay=null,last=null;
   let checkpointSnapshot=null,checkpointPending=false,checkpointLastAttempt=0,checkpointReconnecting=false;
+  let backupSnapshot=null,backupPending=false,backupLastAttempt=0,backupUnavailable=false;
   const read=()=>{try{return JSON.parse(sessionStorage.getItem(key)||'null')}catch(_){return null}};
   const valid=value=>value&&/^[a-f0-9]{32}$/.test(value.request_id)&&(!value.revision||/^[a-f0-9]{40}$/.test(value.revision));
   const active=()=>Boolean(record&&record.phase!=='LOGIN_READY');
@@ -76,7 +77,7 @@
       const layout=document.createElement('div');layout.className='checkpoint-layout';
       const main=document.createElement('div');main.className='checkpoint-main';
       const panel=document.createElement('aside');panel.className='checkpoint-panel';
-      panel.innerHTML='<h3>Repouso dos executores</h3><small data-checkpoint-note>Esperando confirmação dos executores.</small><ul data-checkpoint-list></ul><small>Retido significa em checkpoint seguro, não necessariamente parado. Outras operações também podem impedir o avanço.</small>';
+      panel.innerHTML='<h3 data-step-title>Repouso dos executores</h3><small data-checkpoint-note>Esperando confirmação dos executores.</small><ul data-checkpoint-list></ul><small data-checkpoint-help>Retido significa em checkpoint seguro, não necessariamente parado. Outras operações também podem impedir o avanço.</small><div data-step-details></div>';
       const container=overlay.firstElementChild;
       while(container.childNodes.length>1)main.append(container.childNodes[1]);
       layout.append(main,panel);container.append(layout);
@@ -106,7 +107,7 @@
     overlay.querySelector('progress').value=progress;
     overlay.querySelector('[data-update-progress]').textContent=progress+'%';
     overlay.querySelector('[data-update-cancel]').hidden=reconnecting||!['VALIDATING','DRAINING','BACKING_UP'].includes(last?.state)||Boolean(last?.cancel_requested);
-    renderCheckpoints(reconnecting);
+    renderSidePanel(reconnecting);
   }
   const workerLabels={'raikou-shin':'Raikō::Shin','raikou-sei':'Raikō::Sei','raikou-ko':'Raikō::Kō','raikou-kai':'Raikō::Kai','raikou-kei':'Raikō::Kei','raiju':'Raiju'};
   const workerDescriptions={
@@ -117,6 +118,29 @@
     'raikou-kei':'Consolida estatísticas e projeções usadas pela console.',
     'raiju':'Transfere objetos da AWS para o OCI Object Storage.'
   };
+  const backupStates={PREPARING:'Preparando dump e conferindo arquivo',UPLOADING:'Enviando ao OCI',VERIFYING:'Verificando objeto no OCI',VERIFIED:'Objeto verificado; finalizando',SUCCEEDED:'Backup concluído',FAILED:'Backup falhou'};
+  function renderSidePanel(reconnecting=false){
+    if(!overlay)return;
+    const panel=overlay.querySelector('.checkpoint-panel'),isDrain=last?.state==='DRAINING';
+    const note=panel.querySelector('[data-checkpoint-note]'),list=panel.querySelector('[data-checkpoint-list]'),help=panel.querySelector('[data-checkpoint-help]'),detail=panel.querySelector('[data-step-details]');
+    note.hidden=!isDrain;list.hidden=!isDrain;help.hidden=!isDrain;detail.hidden=isDrain;
+    if(isDrain){panel.querySelector('[data-step-title]').textContent='Repouso dos executores';renderCheckpoints(reconnecting);return;}
+    const headings={VALIDATING:'Validação da atualização',BACKING_UP:'Backup PostgreSQL',DEPLOYING:'Instalação da revisão',RESTARTING:'Reinício da plataforma',VERIFYING:'Validação da plataforma',SUCCEEDED:'Validação da plataforma',FAILED:'Atualização interrompida',REJECTED:'Atualização interrompida',ROLLED_BACK:'Atualização revertida'};
+    panel.querySelector('[data-step-title]').textContent=headings[last?.state]||'Etapa atual';
+    detail.replaceChildren();
+    const line=document.createElement('p');
+    if(reconnecting)line.textContent='Reconectando; detalhes atuais indisponíveis.';
+    else if(last?.state==='BACKING_UP'){
+      const backup=backupSnapshot?.backup;
+      line.textContent=backup?(backupStates[backup.state]||'Estado do backup indisponível'):(backupUnavailable?'Detalhes do backup indisponíveis.':'Aguardando início ou dados do backup.');
+      if(backup?.started_at){const elapsed=Math.max(0,Math.floor((Date.now()-Date.parse(backup.started_at))/1000));
+        if(Number.isFinite(elapsed))line.textContent+=` · ${Math.floor(elapsed/60)}min ${elapsed%60}s`;}
+      if(backup?.state==='PREPARING'&&Number.isSafeInteger(backupSnapshot?.current_copy_bytes)&&backupSnapshot.current_copy_bytes>=0)
+        line.textContent+=` · ${(backupSnapshot.current_copy_bytes/1024**2).toFixed(1)} MiB processados na tabela atual (não é o tamanho do dump)`;
+      if(Number.isSafeInteger(backup?.size_bytes)&&backup.size_bytes>=0)line.textContent+=` · ${(backup.size_bytes/1024**3).toFixed(2)} GiB verificados`;
+    }else line.textContent=({CHECKOUT:'Preparando a revisão aprovada.',BUILD_IMAGE:'Construindo a imagem da revisão.',DATABASE_MIGRATION:'Aplicando migrações aprovadas do banco.',FINAL_CHECK:'Conferindo repouso antes do reinício.',RESTART:'Reinício solicitado; conexão poderá ser interrompida.',VALIDATE:'Iniciando e validando a plataforma.',VALIDATE_COMPONENT:'Substituindo e validando o componente atualizado.'}[last?.detail_code])||({VALIDATING:'Verificando revisão e requisitos de manutenção.',DEPLOYING:'Preparando a revisão, imagem e migrações aprovadas.',RESTARTING:'Reinício solicitado; conexão poderá ser interrompida.',VERIFYING:'Aguardando validação da API, banco e executores.',SUCCEEDED:'Aguardando confirmação para acesso.',FAILED:'Verifique o diagnóstico antes de prosseguir.',REJECTED:'A atualização não foi aplicada.',ROLLED_BACK:'A revisão anterior foi restaurada.'}[last?.state])||'Aguardando dados da etapa.';
+    detail.append(line);
+  }
   function renderCheckpoints(reconnecting=false){
     if(!overlay)return;
     const list=overlay.querySelector('[data-checkpoint-list]'),note=overlay.querySelector('[data-checkpoint-note]');
@@ -156,7 +180,19 @@
       if(!Array.isArray(snapshot.workers)||!Number.isFinite(Date.parse(snapshot.observed_at)))throw new Error('invalid-snapshot');
       checkpointSnapshot=snapshot;
     }catch(_){if(generation===epoch&&last?.state===phase)checkpointSnapshot=null}
-    finally{clearTimeout(timeout);checkpointPending=false;if(generation===epoch){renderCheckpoints(checkpointReconnecting);if(last?.state!==phase&&['DRAINING','BACKING_UP'].includes(last?.state)){checkpointLastAttempt=0;void pollCheckpoints()}}}
+    finally{clearTimeout(timeout);checkpointPending=false;if(generation===epoch){renderSidePanel(checkpointReconnecting);if(last?.state!==phase&&last?.state==='DRAINING'){checkpointLastAttempt=0;void pollCheckpoints()}}}
+  }
+  async function pollBackup(){
+    if(!active()||last?.state!=='BACKING_UP'||backupPending||Date.now()-backupLastAttempt<10000)return;
+    backupPending=true;backupLastAttempt=Date.now();const generation=epoch,controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),2500);
+    try{const response=await nativeFetch('/api/admin/updates/backup-progress?'+new URLSearchParams({request_id:record.request_id}),{cache:'no-store',signal:controller.signal});
+      if(!response.ok)throw new Error('unavailable');const snapshot=await response.json();
+      if(generation!==epoch||last?.state!=='BACKING_UP')return;
+      if(snapshot.request_id!==record?.request_id||!Number.isFinite(Date.parse(snapshot.observed_at))||
+          (snapshot.backup!==null&&(!snapshot.backup||!Object.hasOwn(backupStates,snapshot.backup.state))))throw new Error('invalid-snapshot');
+      backupSnapshot=snapshot;backupUnavailable=false;
+    }catch(_){if(generation===epoch&&last?.state==='BACKING_UP'){backupSnapshot=null;backupUnavailable=true}}
+    finally{clearTimeout(timeout);backupPending=false;if(generation===epoch)renderSidePanel(checkpointReconnecting)}
   }
   const messages={VALIDATING:'Validando a revisão e a manutenção.',DRAINING:'Aguardando checkpoints seguros dos executores.',BACKING_UP:'Criando backup do PostgreSQL.',DEPLOYING:'Instalando a revisão aprovada.',RESTARTING:'Reiniciando a plataforma. Aguarde nesta tela.',VERIFYING:'Validando API, banco de dados e executores.'};
   async function login(){
@@ -184,8 +220,9 @@
       if(!record.revision&&/^[a-f0-9]{40}$/.test(data.expected_revision||'')){record.revision=data.expected_revision;persist()}
       const previousPhase=last?.state;
       last=data;
-      if(previousPhase!==data.state){checkpointSnapshot=null;checkpointLastAttempt=0}
-      if(['DRAINING','BACKING_UP'].includes(data.state))void pollCheckpoints();
+      if(previousPhase!==data.state){checkpointSnapshot=null;checkpointLastAttempt=0;backupSnapshot=null;backupLastAttempt=0;backupUnavailable=false}
+      if(data.state==='DRAINING')void pollCheckpoints();
+      if(data.state==='BACKING_UP')void pollBackup();
       const terminal=['SUCCEEDED','FAILED','REJECTED','ROLLED_BACK'].includes(data.state);
       let validProof=terminal&&data.safe_to_login===true&&(data.state==='SUCCEEDED'
         ?data.ready===true&&data.revision===record.revision:data.ready===false);
@@ -216,7 +253,7 @@
   }
   function begin(value){
     if(!valid(value))throw new Error('Invalid update session');
-    ++epoch;clearTimeout(timer);proofs=0;proofIdentity=null;last=null;checkpointSnapshot=null;checkpointLastAttempt=0;record={...value,phase:'WAITING'};persist();
+    ++epoch;clearTimeout(timer);proofs=0;proofIdentity=null;last=null;checkpointSnapshot=null;checkpointLastAttempt=0;backupSnapshot=null;backupLastAttempt=0;backupUnavailable=false;record={...value,phase:'WAITING'};persist();
     sessionStorage.setItem(legacyKey,record.request_id);
     for(const controller of requests)controller.abort();for(const stream of streams)stream.close();streams.clear();
     document.dispatchEvent(new CustomEvent('raijin:update-lock',{detail:{active:true}}));draw();void probe();

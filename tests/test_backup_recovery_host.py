@@ -21,6 +21,7 @@ elif [[ "$*" == *'scripts/backup-control.py fail'* ]]; then
 elif [[ "$*" == 'ps '* ]]; then
   [[ "$TEST_BUSY" == 1 ]] && echo container-id || true
 elif [[ "$*" == *'psql'* ]]; then
+  [[ "$*" == *'raijin_backup_'* ]] || exit 2
   [[ "${TEST_DUMP_BUSY:-0}" == 1 ]] && echo 1 || echo 0
 else exit 2
 fi

@@ -17,7 +17,7 @@ def page():
       window.calls=[];window.offline=false;window.authStatus=401;
       window.proof={request_id:'REQUEST',expected_revision:'REVISION',revision:'REVISION',state:'VERIFYING',ready:false,safe_to_login:false,progress:90};
       window.fetch=async(input,options={})=>{
-        const path=new URL(input,location.href).pathname;calls.push({path,method:options.method||'GET'});
+        const path=new URL(input,location.href).pathname;calls.push({path,method:options.method||'GET',at:Date.now()});
         sessionStorage.setItem('observed-update-calls',JSON.stringify(calls));
         if(path==='/api/slow')return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>{window.aborted=true;reject(new DOMException('aborted','AbortError'))}));
         if(path==='/api/update-readiness'){
@@ -26,6 +26,7 @@ def page():
           return new Response(window.badReadinessJson?'{':JSON.stringify(proof),{status:window.readinessStatus||200});
         }
         if(path==='/api/admin/updates/checkpoints')return new Response(JSON.stringify(window.checkpoints||{}),{status:window.checkpointStatus||200});
+        if(path==='/api/admin/updates/backup-progress')return new Response(JSON.stringify(window.backupProgress||{}),{status:window.backupStatus||200});
         if(path==='/api/auth/me')return new Response('{}',{status:authStatus});
         return new Response('{}',{status:200});
       };
@@ -94,12 +95,13 @@ def test_checkpoint_panel_shows_confirmed_workers_and_rate_limits_advisory_reque
     controls.nth(0).click()
     assert not panel.locator('.checkpoint-description').nth(0).is_visible()
     for _ in range(2): tick(page)
-    assert page.evaluate("calls.filter(c=>c.path==='/api/admin/updates/checkpoints').length") == 1
+    timestamps=page.evaluate("calls.filter(c=>c.path==='/api/admin/updates/checkpoints').map(c=>c.at)")
+    assert all(later-earlier>=10000 for earlier,later in zip(timestamps,timestamps[1:]))
     page.evaluate('offline=true');tick(page)
     assert 'Sem dados' in panel.inner_text()
 
 
-def test_checkpoint_refreshes_after_drainage_and_places_icon_first(page):
+def test_checkpoint_switches_to_correlated_backup_progress_and_places_icon_first(page):
     page.evaluate("""() => { proof.state='DRAINING'; proof.progress=15;
       window.checkpoints={request_id:'a'.repeat(32),observed_at:new Date().toISOString(),workers:[
         {component:'raikou-shin',state:'WORKING'}]}; }""")
@@ -108,12 +110,52 @@ def test_checkpoint_refreshes_after_drainage_and_places_icon_first(page):
     row.get_by_text('Ocupado',exact=True).wait_for()
     assert row.locator('.checkpoint-worker-name').inner_text().startswith('ⓘ Raikō::Shin')
     page.evaluate("""() => {proof.state='BACKING_UP';proof.progress=35;
-      checkpoints={request_id:'a'.repeat(32),observed_at:new Date().toISOString(),workers:[
-        {component:'raikou-shin',state:'HELD'}]};}""")
+      backupProgress={request_id:'a'.repeat(32),observed_at:new Date().toISOString(),
+        backup:{state:'PREPARING',started_at:new Date().toISOString(),size_bytes:null},current_copy_bytes:1048576};}""")
     tick(page)
-    row.get_by_text('Retido',exact=True).wait_for()
-    assert page.evaluate("calls.filter(c=>c.path==='/api/admin/updates/checkpoints').length") == 2
-    assert row.locator('.checkpoint-held').evaluate("node=>getComputedStyle(node).textAlign")=='right'
+    panel=page.locator('.checkpoint-panel')
+    panel.get_by_text('Backup PostgreSQL',exact=True).wait_for()
+    page.wait_for_function("document.querySelector('[data-step-details]').textContent.includes('1.0 MiB processados na tabela atual')")
+    assert not row.is_visible()
+    assert page.evaluate("calls.filter(c=>c.path==='/api/admin/updates/backup-progress').length") == 1
+
+
+@pytest.mark.parametrize('state,title', [('VALIDATING','Validação da atualização'),
+    ('DEPLOYING','Instalação da revisão'),('RESTARTING','Reinício da plataforma'),
+    ('VERIFYING','Validação da plataforma')])
+def test_update_side_panel_tracks_current_phase(page,state,title):
+    page.evaluate('s=>{proof.state=s}',state)
+    begin(page)
+    page.locator('[data-step-title]').get_by_text(title,exact=True).wait_for()
+    assert not page.locator('[data-checkpoint-list]').is_visible()
+
+
+def test_backup_progress_updates_and_does_not_retain_old_phase(page):
+    page.evaluate("""() => {proof.state='BACKING_UP';proof.progress=35;
+      backupProgress={request_id:'a'.repeat(32),observed_at:new Date().toISOString(),backup:{state:'UPLOADING',started_at:new Date().toISOString()}};}""")
+    begin(page)
+    page.get_by_text('Enviando ao OCI',exact=False).wait_for()
+    page.evaluate("backupProgress.backup.state='VERIFYING'")
+    for _ in range(4):tick(page)
+    page.get_by_text('Verificando objeto no OCI',exact=False).wait_for()
+    page.evaluate("proof.state='DEPLOYING';proof.detail_code='BUILD_IMAGE';proof.progress=55")
+    tick(page)
+    page.get_by_text('Construindo a imagem da revisão.',exact=True).wait_for()
+    assert page.get_by_text('Verificando objeto no OCI',exact=False).count()==0
+
+
+def test_backup_progress_rejects_uncorrelated_response(page):
+    page.evaluate("""() => {proof.state='BACKING_UP';proof.progress=35;
+      backupProgress={request_id:'b'.repeat(32),observed_at:new Date().toISOString(),backup:{state:'SUCCEEDED'}};}""")
+    begin(page)
+    page.get_by_text('Detalhes do backup indisponíveis.',exact=True).wait_for()
+    assert page.get_by_text('Backup concluído',exact=False).count()==0
+
+
+def test_selective_validation_does_not_claim_full_platform_restart(page):
+    page.evaluate("proof={...proof,state:'VERIFYING',detail_code:'VALIDATE_COMPONENT',progress:85}")
+    begin(page)
+    page.get_by_text('Substituindo e validando o componente atualizado.',exact=True).wait_for()
 
 
 def test_target_api_liveness_alone_never_unblocks_and_escape_cannot_close(page):

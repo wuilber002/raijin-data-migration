@@ -59,10 +59,13 @@ def request_manual(connection, request_id, *, now=None):
     return {'request_id': request_id, 'execution_id': None, 'state': 'PENDING'}
 
 
-def begin(connection, kind, *, now=None):
+def begin(connection, kind, *, now=None, update_request_id=None):
     """Reserve one due schedule or one mandatory backup, serialized by config row."""
     if kind not in ('daily', 'update', 'restore'):
         raise Unavailable('INVALID_KIND')
+    if update_request_id is not None and (kind != 'update' or not isinstance(update_request_id,str)
+            or not re.fullmatch('[0-9a-f]{32}',update_request_id)):
+        raise Unavailable('INVALID_REQUEST')
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         raise Unavailable('INVALID_TIME')
@@ -80,7 +83,7 @@ def begin(connection, kind, *, now=None):
     if active:
         raise Unavailable('BACKUP_ALREADY_RUNNING')
     scheduled_for = None
-    request_id = None
+    request_id = update_request_id
     if kind == 'daily':
         request_id = row['manual_request_id']
         due = (row['automatic_enabled'] and row['next_due_at'] is not None
