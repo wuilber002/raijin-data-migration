@@ -5642,6 +5642,10 @@ def run_once(role: str = WORKER_ROLE) -> None:
             controller_checkpoint()
             reconcile_restored_transfer_lane(session, settings)
             session.commit()
+        if role in RAIKOU_DISCOVERY_ROLES:
+            from app import aws_permission_worker
+            if aws_permission_worker.run_one(session):
+                return
         database_activity.mark(session,role,'discovery')
         # Discovery has its own consumer in the split topology. If it was
         # interrupted while a page was running, its durable checkpoint is

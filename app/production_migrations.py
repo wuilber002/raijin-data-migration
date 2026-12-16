@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 
-PRODUCTION_SCHEMA_VERSION = 127
+PRODUCTION_SCHEMA_VERSION = 128
 REVISION_TABLE = "raijin_schema_revisions"
 MIGRATION_DESCRIPTIONS = {
     1: "Initial versioned Raijin production control-plane schema",
@@ -138,6 +138,7 @@ MIGRATION_DESCRIPTIONS = {
     125: "Install empty versioned AWS region catalog without contacting AWS or changing sources",
     126: "Install empty OCI PostgreSQL backup configuration",
     127: "Install expiring AWS regional route health observations",
+    128: "Install durable isolated AWS permission probe jobs",
 }
 
 # The exact pre-main22 feature receipt was published only on the development
@@ -337,6 +338,11 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
             aws_route_health.preflight(connection, mandatory=revision >= 127)
         except ValueError:
             raise ProductionMigrationError('AWS route health schema is absent or incompatible; no repair was attempted') from None
+        from app import aws_permission_jobs
+        try:
+            aws_permission_jobs.preflight(connection, mandatory=revision >= 128)
+        except ValueError:
+            raise ProductionMigrationError('AWS permission probe schema is absent or incompatible; no repair was attempted') from None
         main24_receipt=connection.scalar(text(f'SELECT description FROM {REVISION_TABLE} WHERE version=24'))==MAIN_24_DESCRIPTION
         try:
             import_missing_reports.preflight_schema(connection,mandatory=main24_receipt or revision>=118)
@@ -1761,6 +1767,13 @@ def migrate(engine: Engine, metadata: MetaData) -> int:
                 f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (127, :description, :checksum)"
             ), {'description': MIGRATION_DESCRIPTIONS[127], 'checksum': migration_checksum(127, MIGRATION_DESCRIPTIONS[127])})
             revision = 127
+        if revision < 128:
+            from app import aws_permission_jobs
+            aws_permission_jobs.install(connection)
+            connection.execute(text(
+                f"INSERT INTO {REVISION_TABLE} (version, description, checksum) VALUES (128, :description, :checksum)"
+            ), {'description': MIGRATION_DESCRIPTIONS[128], 'checksum': migration_checksum(128, MIGRATION_DESCRIPTIONS[128])})
+            revision = 128
         if revision >= 3:
             ensure_revision_checksums(connection)
         if revision != PRODUCTION_SCHEMA_VERSION:

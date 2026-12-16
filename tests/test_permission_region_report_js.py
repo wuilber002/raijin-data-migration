@@ -16,39 +16,38 @@ def test_permission_check_without_evidence_never_claims_unknown_was_authorized()
         html = ctx.eval(f'awsPermissionCheckMarkup({{status:"{status}"}})')
         assert 'Sem confirmação' in html and 'Autorizado' not in html
     assert 'Autorizado' in ctx.eval('awsPermissionCheckMarkup({status:"PASSED"})')
+    simulated = ctx.eval('awsPermissionCheckMarkup({status:"UNKNOWN",probe_metadata:{method:"SIMULATED",may_cost:true,effect:"READ"}})')
+    assert 'Simulação IAM' in simulated and 'Pode gerar custo' in simulated
+    assert 'Teste real' not in simulated
 
 
-def test_permission_retry_cancel_and_confirm_execute_real_handler():
+def test_permission_retry_executes_only_requested_probe():
     quickjs = pytest.importorskip('quickjs')
     page = Path('app/static/index.html').read_text(encoding='utf-8')
-    handler = next(line for line in page.splitlines()
-                   if "const retry=event.target.closest?.('[data-permission-retry]')" in line)
+    start = page.index("    document.addEventListener('click',async event=>{\n      const button=event.target.closest?.('[data-permission-retry]')")
+    end = page.index('    });', start) + len('    });')
+    handler = page[start:end]
     ctx = quickjs.Context()
     ctx.eval('''
-      let callback, confirmed=false, calls=[], prompts=[];
+      let callback, calls=[];
       const document={addEventListener(_name, handler){callback=handler}};
-      const button={disabled:false,dataset:{retryScope:'CONNECTION',retryId:'2'}};
+      const evidence={textContent:''}, cell={previousElementSibling:evidence},row={lastElementChild:{}};
+      const button={disabled:false,dataset:{retryScope:'SOURCE',retryId:'2',permission:'s3:ListBucket',capability:'Discovery remoto (prefixo data/)'},closest(name){return name==='td'?cell:row}};
       const event={target:{closest:()=>button}};
-      async function ask(message){prompts.push(message);return confirmed}
       function selected(){return 7}
-      async function api(path,options){calls.push({path,headers:options.headers,body:JSON.parse(options.body)});return {}}
-      function openAwsPermissionReport(){} function say(){}
+      async function api(path,options){calls.push({path,body:options?JSON.parse(options.body):null});return options?{id:'job1'}:{state:'COMPLETED',updated_at:'2026-12-16T00:00:00Z',result:{checks:[{status:'PASSED'}]}}}
+      function say(){} function raijinLocale(){return 'pt-BR'}
+      const window={};function setInterval(){return 1}function clearInterval(){}
     ''')
     ctx.eval(handler)
     ctx.eval('callback(event)')
     while ctx.execute_pending_job():
         pass
-    assert ctx.eval('calls.length') == 0
-    assert ctx.eval('button.disabled') is False
-    assert 'todas as conexões e regiões elegíveis' in ctx.eval('prompts[0]')
-    ctx.eval('confirmed=true;callback(event)')
-    while ctx.execute_pending_job():
-        pass
     assert json.loads(ctx.eval('JSON.stringify(calls)')) == [{
-        'path': '/api/migration-projects/7/aws-permissions-report/retry',
-        'headers': {'Content-Type': 'application/json'},
-        'body': {'scope': 'CONNECTION', 'scope_id': 2},
-    }]
+        'path': '/api/migration-projects/7/aws-permission-probes',
+        'body': {'source_id': 2, 'scope': 'SOURCE', 'permission': 's3:ListBucket', 'prefix': 'data/'},
+    }, {'path': '/api/migration-projects/7/aws-permission-probes/job1', 'body': None}]
+    assert ctx.eval('button.disabled') is False
 
 
 def test_permission_report_keeps_regional_controls_on_their_own_headings():

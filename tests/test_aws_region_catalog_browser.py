@@ -5,34 +5,71 @@ import pytest
 
 
 @pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
-def test_permission_retry_confirmation_fences_aws_request():
+def test_permission_retry_requests_only_the_selected_check():
     playwright = pytest.importorskip('playwright.sync_api')
     source = Path('app/static/index.html').read_text(encoding='utf-8')
-    handler = next(line for line in source.splitlines()
-                   if "const retry=event.target.closest?.('[data-permission-retry]')" in line)
+    start = source.index("    document.addEventListener('click',async event=>{\n      const button=event.target.closest?.('[data-permission-retry]')")
+    handler = source[start:source.index('    });', start) + len('    });')]
     with playwright.sync_playwright() as runner:
         browser = runner.chromium.launch(headless=True)
         page = browser.new_page()
-        page.set_content('<button data-permission-retry data-retry-scope="CONNECTION" data-retry-id="2">Revalidar</button>')
+        page.set_content('<table><tr><td>Evidência</td><td><button data-permission-retry data-retry-scope="SOURCE" data-retry-id="2" data-permission="s3:ListBucket" data-capability="Discovery remoto (prefixo data/)">Revalidar</button></td><td></td></tr></table>')
         page.evaluate('''() => {
-          window.requests=[]; window.prompts=[]; window.confirmed=false;
-          window.ask=async(message)=>{prompts.push(message);return confirmed};
+          window.requests=[];
           window.selected=()=>7;
-          window.api=async(path,options)=>{requests.push({path,headers:options.headers,body:JSON.parse(options.body)});return {}};
-          window.openAwsPermissionReport=()=>{};window.say=()=>{};
+          window.EventSource=undefined;window.raijinLocale=()=> 'pt-BR';
+          window.api=async(path,options)=>{requests.push({path,body:options?JSON.parse(options.body):null});return options?{id:'job1'}:{state:'COMPLETED',updated_at:'2026-12-16T00:00:00Z',result:{checks:[{permission:'s3:ListBucket',status:'PASSED'}]}}};
+          window.say=()=>{};
         }''')
         page.add_script_tag(content=handler)
         page.locator('button').click()
-        page.wait_for_function('prompts.length === 1')
-        assert page.evaluate('requests.length') == 0
-        assert 'todas as conexões e regiões elegíveis' in page.evaluate('prompts[0]')
-        assert not page.locator('button').is_disabled()
-        page.evaluate('confirmed=true')
-        page.locator('button').click()
-        page.wait_for_function('requests.length === 1')
-        assert page.evaluate('requests[0].path') == '/api/migration-projects/7/aws-permissions-report/retry'
-        assert page.evaluate("requests[0].headers['Content-Type']") == 'application/json'
-        assert page.evaluate('requests[0].body') == {'scope': 'CONNECTION', 'scope_id': 2}
+        page.wait_for_function('requests.length === 2')
+        assert page.evaluate('requests[0].path') == '/api/migration-projects/7/aws-permission-probes'
+        assert page.evaluate('requests[0].body') == {'scope': 'SOURCE', 'source_id': 2, 'permission': 's3:ListBucket', 'prefix': 'data/'}
+        assert page.locator('td').first.inner_text() == 'PASSED'
+        browser.close()
+
+
+@pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
+def test_batch_result_updates_only_matching_permission_row():
+    playwright = pytest.importorskip('playwright.sync_api')
+    source = Path('app/static/index.html').read_text(encoding='utf-8')
+    start = source.index('    function permissionProbeReason(reason)')
+    end = source.index('    function openAwsPermissionReport(report)', start)
+    helpers = source[start:end]
+    with playwright.sync_playwright() as runner:
+        browser = runner.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content('''<div id="project-aws-permissions-content"><table><tr><td>A</td><td><button data-permission-retry data-retry-scope="SOURCE" data-retry-id="2" data-permission="s3:ListBucket" data-capability="Discovery remoto (prefixo data/)">Testar</button></td><td></td></tr><tr><td>B</td><td><button data-permission-retry data-retry-scope="SOURCE" data-retry-id="2" data-permission="s3:GetObject" data-capability="Leitura (prefixo data/)">Testar</button></td><td></td></tr></table></div>''')
+        page.evaluate('window.$=s=>document.querySelector(s);window.raijinLocale=()=>"pt-BR"')
+        page.add_script_tag(content=helpers)
+        page.evaluate('''reflectPermissionProbe({scope:'SOURCE',source_id:2,permission:'s3:ListBucket',prefix:'data/',state:'COMPLETED',updated_at:'2026-12-16T00:00:00Z',result:{checks:[{permission:'s3:ListBucket',status:'PASSED'}]}})''')
+        assert 'PASSED' in page.locator('tr').nth(0).locator('td').first.inner_text()
+        assert page.locator('tr').nth(1).locator('td').first.inner_text() == 'B'
+        browser.close()
+
+
+@pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
+def test_individual_csv_is_distinct_safe_and_not_duplicated():
+    playwright = pytest.importorskip('playwright.sync_api')
+    source = Path('app/static/index.html').read_text(encoding='utf-8')
+    start = source.index('    const openAwsPermissionReportWithBatchProbes=openAwsPermissionReport;')
+    end = source.index("    document.addEventListener('click',async event=>{", start)
+    wrapper = source[start:end]
+    with playwright.sync_playwright() as runner:
+        browser = runner.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content('<div><button id="project-aws-permissions-download"></button></div><div id="project-aws-permissions-content"></div>')
+        page.evaluate('''() => {window.$=s=>document.querySelector(s);window.openAwsPermissionReport=()=>{};window.selected=()=>7;window.say=()=>{};
+          window.api=async()=>({items:[{scope:'SOURCE',source_id:2,permission:'s3:ListBucket',prefix:'=unsafe',state:'COMPLETED'}]});
+          URL.createObjectURL=blob=>{window.csvBlob=blob;return 'blob:test'};URL.revokeObjectURL=()=>{};
+          HTMLAnchorElement.prototype.click=function(){};}''')
+        page.add_script_tag(content=wrapper)
+        page.evaluate('openAwsPermissionReport({project_id:7,connections:[],sources:[]});openAwsPermissionReport({project_id:7,connections:[],sources:[]})')
+        assert page.locator('#project-aws-permissions-individual-download').count() == 1
+        page.locator('#project-aws-permissions-individual-download').click()
+        page.wait_for_function('window.csvBlob !== undefined')
+        assert "'=unsafe" in page.evaluate('csvBlob.text()')
         browser.close()
 
 

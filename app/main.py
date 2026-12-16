@@ -2297,6 +2297,18 @@ class AwsPermissionReportRetryRequest(BaseModel):
     scope_id: int = Field(ge=1)
 
 
+class AwsPermissionProbeRequest(BaseModel):
+    source_id: int = Field(ge=1)
+    scope: str = Field(default='SOURCE', pattern='^(SOURCE|CONNECTION)$')
+    permission: str = Field(max_length=80)
+    prefix: str | None = Field(default=None, max_length=1024)
+
+
+class AwsPermissionBatchRequest(BaseModel):
+    source_id: int | None = Field(default=None, ge=1)
+    scope: str = Field(pattern='^(SOURCE|CONNECTION|PROJECT)$')
+
+
 class AutomaticWaveCreate(BaseModel):
     size_unit: str | None = Field(default=None, pattern=r"^(MB|GB|TB)$")
     max_bytes: int = Field(gt=0, le=10 * 1024**4)
@@ -4635,17 +4647,25 @@ def intelligent_tiering_archive_probe_summary(session: Session, project: Migrati
 
 def project_source_aws_permission_report(session: Session, source: Source, *, s3=None,
                                          payload: dict | None = None,
-                                         connection_preflight_failed: bool = False) -> dict:
+                                         connection_preflight_failed: bool = False,
+                                         permission: str | None = None,
+                                         prefix: str | None = None) -> dict:
     """Produce the checks that actually depend on one source bucket/prefix.
 
     Authentication, control-bucket, PassRole and CreateJob checks deliberately
     live at the AWS-connection level. Repeating them for every source both
     wastes API calls and obscures which configuration is shared.
     """
+    from app.aws_permission_probes import SOURCE_PROBES
+    if permission is not None and permission not in SOURCE_PROBES:
+        raise ValueError('Unsupported source permission probe')
+    configured_prefixes = source_prefix_values(source) or [""]
+    if prefix is not None and prefix not in configured_prefixes:
+        raise ValueError('Prefix is not configured for this source')
     report = {
         "source_id": source.id, "source_name": source.name, "bucket": source.s3_bucket,
         "region": source.aws_region, "connection_id": source.aws_connection_id, "checks": [],
-        "restore_candidate": permission_restore_candidate_summary(session, source),
+        "restore_candidate": permission_restore_candidate_summary(session, source) if permission is None else None,
     }
     connection = source.aws_connection
     if not connection:
@@ -4656,10 +4676,21 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
     try:
         require_source_region_alignment(source)
     except HTTPException:
-        report['checks'].append({'capability': 'Configuração regional AWS', 'permission': '—',
-            'resource': '—', 'method': 'CONFIGURATION', 'status': 'UNKNOWN',
-            'evidence': {'message': 'Região da source e perfil regional ativo não estão alinhados.'}})
-        return report
+        # A location test can discover a missing bucket region using the
+        # explicitly configured route; no other check gets this exception.
+        from app.region_route_guard import snapshot_matches_profile
+        profile = source.aws_connection_region
+        location_bootstrap = (permission == 's3:GetBucketLocation'
+            and source_region_alignment(source)['status'] == 'BUCKET_REGION_UNKNOWN'
+            and profile is not None and profile.active and connection.archived_at is None
+            and profile.aws_connection_id == source.aws_connection_id
+            and profile.aws_region == source.aws_region
+            and snapshot_matches_profile(source.aws_endpoint_snapshot_json, profile))
+        if not location_bootstrap:
+            report['checks'].append({'capability': 'Configuração regional AWS', 'permission': '—',
+                'resource': '—', 'method': 'CONFIGURATION', 'status': 'UNKNOWN',
+                'evidence': {'message': 'Região da source e perfil regional ativo não estão alinhados.'}})
+            return report
     if connection_preflight_failed:
         report["checks"].append({"capability": "Testes do bucket da source", "permission": "—",
                                  "resource": f"arn:aws:s3:::{source.s3_bucket}", "method": "DEPENDENCY",
@@ -4670,7 +4701,9 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
         try:
             payload = aws_secret_payload(connection.secret_ocid)
             from botocore.config import Config
-            config = Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 2, "mode": "standard"})
+            config = (Config(connect_timeout=4, read_timeout=8, retries={"total_max_attempts": 1, "mode": "standard"})
+                      if permission is not None else
+                      Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 2, "mode": "standard"}))
             endpoints = source_endpoint_configuration(source)
             bootstrap = audited_session(
                 region_name=source.aws_region,
@@ -4698,36 +4731,36 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
             return report
 
     bucket_arn = f"arn:aws:s3:::{source.s3_bucket}"
-    prefixes = source_prefix_values(source) or [""]
-    report["checks"].append(aws_bucket_region_check(s3, source.s3_bucket, source.aws_region,
-        "Região e topologia do bucket"))
-    for prefix in prefixes:
-        scope = prefix or "/"
-        report["checks"].append(aws_permission_check("s3:ListBucket", bucket_arn,
-            f"Discovery remoto (prefixo {scope})",
-            lambda prefix=prefix: s3.list_objects_v2(Bucket=source.s3_bucket, Prefix=prefix, MaxKeys=1)))
+    prefixes = [prefix] if prefix is not None else configured_prefixes
+    if permission in (None, 's3:GetBucketLocation'):
+        report["checks"].append(aws_bucket_region_check(s3, source.s3_bucket, source.aws_region,
+            "Região e topologia do bucket"))
+    from app.aws_permission_probes import list_bucket_probe
+    if permission in (None, 's3:ListBucket'):
+        for selected_prefix in prefixes:
+            report["checks"].append(list_bucket_probe(s3, source.s3_bucket, selected_prefix, aws_permission_check))
+    if permission in ('s3:GetBucketLocation', 's3:ListBucket'):
+        return report
     readable_objects = ~or_(
         func.coalesce(ObjectRecord.storage_class, "").in_(ARCHIVE_STORAGE_CLASSES),
         and_(ObjectRecord.storage_class == "INTELLIGENT_TIERING",
              func.coalesce(ObjectRecord.archive_status, "").in_(INTELLIGENT_TIERING_ARCHIVE_STATUSES)),
     )
     preferred_sample_order = (case((ObjectRecord.size_bytes > 0, 0), else_=1), ObjectRecord.object_key)
-    versioned = session.scalar(select(ObjectRecord).where(
+    versioned_query = select(ObjectRecord).where(
         ObjectRecord.source_id == source.id, ObjectRecord.is_current_revision.is_(True),
         ObjectRecord.version_id.is_not(None), ObjectRecord.version_id != "", readable_objects,
-    ).order_by(*preferred_sample_order).limit(1))
+    )
+    if permission == 's3:GetObjectVersion' and prefix:
+        versioned_query = versioned_query.where(ObjectRecord.object_key.startswith(prefix))
+    versioned = session.scalar(versioned_query.order_by(*preferred_sample_order).limit(1)) if permission in (None, 's3:GetObjectVersion') else None
+    from app.aws_permission_probes import read_object_sample
     def get_one(item: ObjectRecord, *, versioned_read: bool = False):
-        arguments = {"Bucket": source.s3_bucket, "Key": item.object_key}
         # A zero-byte object has no byte 0: Range=bytes=0-0 returns HTTP 416,
         # which is not evidence of a missing s3:GetObject permission.
-        if item.size_bytes > 0:
-            arguments["Range"] = "bytes=0-0"
-        if versioned_read:
-            arguments["VersionId"] = item.version_id
-        response = s3.get_object(**arguments)
-        response["Body"].read(1)
-        response["Body"].close()
-    for prefix in prefixes:
+        read_object_sample(s3, source.s3_bucket, item.object_key, item.size_bytes,
+                           version_id=item.version_id if versioned_read else None)
+    for prefix in (prefixes if permission in (None, 's3:GetObject') else []):
         sample_query = select(ObjectRecord).where(
             ObjectRecord.source_id == source.id, ObjectRecord.is_current_revision.is_(True),
             readable_objects,
@@ -4735,6 +4768,28 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
         if prefix:
             sample_query = sample_query.where(ObjectRecord.object_key.startswith(prefix))
         sample = session.scalar(sample_query.order_by(*preferred_sample_order).limit(1))
+        # An individually requested read may find a safe sample directly even
+        # when discovery failed. The list is a prerequisite, not an inventory
+        # update, and archived objects are never restored or read implicitly.
+        if sample is None and permission == 's3:GetObject':
+            try:
+                listing = s3.list_objects_v2(Bucket=source.s3_bucket, Prefix=prefix, MaxKeys=25)
+                safe = next((item for item in listing.get('Contents', [])
+                    if isinstance(item.get('Key'), str) and item['Key'].startswith(prefix)
+                    and item.get('StorageClass', 'STANDARD') not in ARCHIVE_STORAGE_CLASSES
+                    and item.get('StorageClass') != 'INTELLIGENT_TIERING'), None)
+                if safe:
+                    def read_live_sample():
+                        read_object_sample(s3, source.s3_bucket, safe['Key'], int(safe.get('Size') or 0))
+                    report['checks'].append(aws_permission_check('s3:GetObject', f"{bucket_arn}/{safe['Key']}",
+                        f"Leitura para transferência (prefixo {prefix or '/'})", read_live_sample))
+                    continue
+            except Exception as error:
+                report['checks'].append({'capability': f"Leitura para transferência (prefixo {prefix or '/'})",
+                    'permission': 's3:GetObject', 'resource': f'{bucket_arn}/{prefix}*',
+                    'method': 'DEPENDENCY', 'status': 'UNKNOWN', 'validated_at': utcnow(),
+                    'evidence': aws_permission_error_evidence(error, permission='s3:ListBucket', resource=bucket_arn)})
+                continue
         if sample:
             report["checks"].append(aws_permission_check("s3:GetObject", f"{bucket_arn}/{sample.object_key}",
                 f"Leitura para transferência (prefixo {prefix or '/'})", lambda sample=sample: get_one(sample)))
@@ -4751,6 +4806,9 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
                 "permission": "s3:GetObject", "resource": object_scope,
                 "method": "NO_SAFE_OBJECT_SAMPLE", "status": "UNKNOWN", "validated_at": None,
                 "evidence": {"message": (
+                    "Não foi encontrada amostra segura nas primeiras 25 chaves listadas neste prefixo; "
+                    "a ausência de amostra não indica falha de permissão."
+                    if permission == 's3:GetObject' else
                     "Os objetos descobertos neste escopo exigem restore antes da leitura; não há amostra "
                     "segura para testar GetObject agora. Isso não indica falha de permissão."
                     if only_archived_objects else
@@ -4762,11 +4820,19 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
     if versioned:
         report["checks"].append(aws_permission_check("s3:GetObjectVersion", f"{bucket_arn}/{versioned.object_key}",
             "Leitura de objetos versionados", lambda: get_one(versioned, versioned_read=True)))
+    elif permission == 's3:GetObjectVersion':
+        report['checks'].append({'capability': 'Leitura de objetos versionados',
+            'permission': 's3:GetObjectVersion', 'resource': f'{bucket_arn}/*',
+            'method': 'NO_SAFE_OBJECT_SAMPLE', 'status': 'UNKNOWN', 'validated_at': None,
+            'evidence': {'message': 'Não há objeto versionado disponível para leitura segura neste inventário.'}})
     return report
 
 
-def project_connection_aws_permission_report(connection: AwsConnection, sources: list[Source]) -> tuple[dict, object | None, object | None, dict | None]:
+def project_connection_aws_permission_report(connection: AwsConnection, sources: list[Source], *, permission: str | None = None) -> tuple[dict, object | None, object | None, dict | None]:
     """Validate connection-scoped AWS capabilities exactly once per connection."""
+    from app.aws_permission_probes import CONNECTION_PROBES
+    if permission is not None and permission not in CONNECTION_PROBES:
+        raise ValueError('Unsupported connection permission probe')
     report = {"connection_id": connection.id, "connection_label": connection.label,
               "control_bucket": source_control_bucket(sources[0]) if sources else "", "checks": []}
     reference_source = sources[0] if sources else None
@@ -4775,7 +4841,8 @@ def project_connection_aws_permission_report(connection: AwsConnection, sources:
     try:
         payload = aws_secret_payload(connection.secret_ocid)
         from botocore.config import Config
-        config = Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 2, "mode": "standard"})
+        config = (Config(connect_timeout=4, read_timeout=8, retries={"total_max_attempts": 1, "mode": "standard"})
+                  if permission is not None else Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 2, "mode": "standard"}))
         bootstrap = audited_session(
             region_name=reference_source.aws_region,
             aws_access_key_id=payload["access_key_id"],
@@ -4807,12 +4874,32 @@ def project_connection_aws_permission_report(connection: AwsConnection, sources:
                                  "method": "DIRECT_SAFE_PROBE", "status": "FAILED",
                                  "evidence": aws_permission_error_evidence(error, permission="sts:AssumeRole")})
         return report, None, None, None
+    if permission == 'sts:AssumeRole':
+        return report, s3, None, payload
+    if permission is not None:
+        report['checks'].clear()
     control_bucket = source_control_bucket(reference_source, payload)
     control_arn = f"arn:aws:s3:::{control_bucket}"
-    report["checks"].append(aws_bucket_region_check(s3, control_bucket, reference_source.aws_region,
-        "Região do bucket de controle"))
-    report["checks"].append(aws_permission_check("s3:ListBucket", control_arn,
-        "Listar manifestos e relatórios do Batch", lambda: s3.list_objects_v2(Bucket=control_bucket, Prefix="raijin/", MaxKeys=1)))
+    if permission in ('s3:PutObject', 's3:CreateJob', 'iam:PassRole'):
+        from app.aws_permission_probes import simulate_permission
+        try:
+            iam = role_session.client('iam', config=config, verify=endpoints['tls_ca_bundle_path'] or True)
+            resource = (f'{control_arn}/raijin/permission-probe-simulation' if permission == 's3:PutObject'
+                        else connection_role_arn(connection, payload, 'BATCH_OPERATION') if permission == 'iam:PassRole'
+                        else '*')
+            report['checks'].append(simulate_permission(iam, connection_role_arn(connection, payload, 'MIGRATION'),
+                permission, resource, aws_permission_error_evidence, utcnow()))
+        except Exception as error:
+            report['checks'].append({'capability': f'Simulação IAM de {permission}', 'permission': permission,
+                'resource': '—', 'method': 'IAM_SIMULATION', 'status': 'UNKNOWN', 'validated_at': utcnow(),
+                'evidence': aws_permission_error_evidence(error, permission='iam:SimulatePrincipalPolicy')})
+        return report, s3, None, payload
+    if permission in (None, 's3:GetBucketLocation'):
+        report["checks"].append(aws_bucket_region_check(s3, control_bucket, reference_source.aws_region,
+            "Região do bucket de controle"))
+    if permission in (None, 's3:ListBucket'):
+        report["checks"].append(aws_permission_check("s3:ListBucket", control_arn,
+            "Listar manifestos e relatórios do Batch", lambda: s3.list_objects_v2(Bucket=control_bucket, Prefix="raijin/", MaxKeys=1)))
     return report, s3, None, payload
 
 
@@ -12652,6 +12739,12 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
         connection_report['source_ids'] = sorted(source.id for source in grouped_sources)
         for check in connection_report["checks"]:
             check["scope"], check["scope_id"] = "CONNECTION", connection_id
+            from dataclasses import asdict
+            from app.aws_permission_probes import CONNECTION_PROBES
+            definition = CONNECTION_PROBES.get(check.get('permission'))
+            if definition and grouped_sources:
+                check['probe_metadata'] = asdict(definition)
+                check['probe_source_id'] = grouped_sources[0].id
             capability = str(check.get("capability") or "")
             check["role"] = "BATCH_OPERATION" if capability in {
                 "Ler manifesto pelo S3 Batch Operations", "Gravar relatório pelo S3 Batch Operations",
@@ -12725,6 +12818,11 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
         for source_report in source_reports:
             for check in source_report["checks"]:
                 check["scope"], check["scope_id"], check["role"] = "SOURCE", source_report["source_id"], "MIGRATION"
+                from dataclasses import asdict
+                from app.aws_permission_probes import SOURCE_PROBES
+                definition = SOURCE_PROBES.get(check.get('permission'))
+                if definition:
+                    check['probe_metadata'] = asdict(definition)
                 if check.get("permission") == "s3:RestoreObject":
                     check["role"] = "BATCH_OPERATION"
         reports.extend(source_reports)
@@ -13064,7 +13162,7 @@ def persist_project_aws_permission_report(session: Session, report: dict) -> Non
     run.report_json = snapshot
 
 
-def read_project_aws_permission_snapshot(raw: str) -> dict:
+def read_project_aws_permission_snapshot(raw: str, *, include_individual_placeholders: bool = True) -> dict:
     try:
         report = json.loads(raw)
     except (TypeError, ValueError) as error:
@@ -13080,10 +13178,103 @@ def read_project_aws_permission_snapshot(raw: str) -> dict:
                 request_id=evidence.get("request_id"), permission=check.get("permission") or "",
                 resource=check.get("resource") or "",
             )
+        if check.get('scope') == 'SOURCE':
+            from dataclasses import asdict
+            from app.aws_permission_probes import SOURCE_PROBES
+            definition = SOURCE_PROBES.get(check.get('permission'))
+            if definition:
+                check['probe_metadata'] = asdict(definition)
+    from app.aws_permission_probes import CONNECTION_PROBES
+    from dataclasses import asdict
+    for section in report.get('connections') or []:
+        source_ids = section.get('source_ids') or []
+        existing = {check.get('permission') for check in section.get('checks') or []}
+        if source_ids and include_individual_placeholders:
+            for permission in ('s3:PutObject', 's3:CreateJob', 'iam:PassRole'):
+                if permission not in existing:
+                    section.setdefault('checks', []).append({'scope': 'CONNECTION',
+                        'scope_id': section.get('connection_id'), 'permission': permission,
+                        'capability': f'Simulação IAM de {permission}', 'resource': '—',
+                        'method': 'IAM_SIMULATION', 'status': 'UNKNOWN', 'validated_at': None,
+                        'evidence': {'message': 'Ainda não simulado; não confirma acesso real.'}})
+        for check in section.get('checks') or []:
+            definition = CONNECTION_PROBES.get(check.get('permission'))
+            if definition and source_ids and isinstance(source_ids[0], int):
+                check['probe_metadata'] = asdict(definition)
+                check['probe_source_id'] = source_ids[0]
     if any(check.get("status") not in {"PASSED", "FAILED", "UNKNOWN"} or
            (check.get("status") != "UNKNOWN" and not check.get("validated_at")) for check in checks):
         raise HTTPException(status_code=404, detail="The previous AWS permission report must be revalidated")
     return report
+
+
+@app.get('/api/migration-projects/{project_id}/aws-permissions-preview')
+def preview_aws_permission_report(project_id: int, session: Session = Depends(get_session)) -> dict:
+    """Local, unvalidated skeleton; never calls AWS or claims a permission."""
+    from dataclasses import asdict
+    from app.aws_permission_probes import SOURCE_PROBES, CONNECTION_PROBES
+    project = migration_project_or_404(session, project_id)
+    sources = list(session.scalars(select(Source).where(Source.migration_project_id == project_id,
+        Source.archived_at.is_(None)).order_by(Source.name, Source.id)))
+    source_reports, groups = [], {}
+    def check(scope, scope_id, source_id, permission, capability, resource, catalog):
+        return {'scope': scope, 'scope_id': scope_id, 'probe_source_id': source_id,
+            'permission': permission, 'capability': capability, 'resource': resource,
+            'method': 'NOT_TESTED', 'status': 'UNKNOWN', 'validated_at': None,
+            'evidence': {'message': 'Ainda não testado.'}, 'probe_metadata': asdict(catalog[permission])}
+    for source in sources:
+        bucket_arn = f'arn:aws:s3:::{source.s3_bucket}'
+        checks = [check('SOURCE', source.id, source.id, 's3:GetBucketLocation',
+                        'Região e topologia do bucket', bucket_arn, SOURCE_PROBES)]
+        for prefix in source_prefix_values(source) or ['']:
+            checks.append(check('SOURCE', source.id, source.id, 's3:ListBucket',
+                f'Discovery remoto (prefixo {prefix or "/"})', bucket_arn, SOURCE_PROBES))
+            checks.append(check('SOURCE', source.id, source.id, 's3:GetObject',
+                f'Leitura para transferência (prefixo {prefix or "/"})', f'{bucket_arn}/{prefix}*', SOURCE_PROBES))
+        checks.append(check('SOURCE', source.id, source.id, 's3:GetObjectVersion',
+            'Leitura de objetos versionados', f'{bucket_arn}/*', SOURCE_PROBES))
+        source_reports.append({'source_id': source.id, 'source_name': source.name,
+                               'region': source.aws_region, 'checks': checks})
+        key = (source.aws_connection_id, source.aws_connection_region_id, source.aws_region,
+               source.aws_endpoint_snapshot_json)
+        groups.setdefault(key, []).append(source)
+    connections = []
+    for (connection_id, region_id, region, _snapshot), members in groups.items():
+        connection = members[0].aws_connection
+        if not connection:
+            continue
+        profile = members[0].aws_connection_region
+        bucket = profile.control_bucket if profile and profile.aws_connection_id == connection_id else None
+        arn = f'arn:aws:s3:::{bucket}' if bucket else '—'
+        checks = [check('CONNECTION', connection_id, members[0].id, permission, capability, resource, CONNECTION_PROBES)
+            for permission, capability, resource in (
+                ('sts:AssumeRole', 'Assumir role de migração', connection.migration_role_arn or '—'),
+                ('s3:GetBucketLocation', 'Região do bucket de controle', arn),
+                ('s3:ListBucket', 'Listar manifestos e relatórios do Batch', arn),
+                ('s3:PutObject', 'Simulação IAM de s3:PutObject', f'{arn}/raijin/permission-probe-simulation'),
+                ('s3:CreateJob', 'Simulação IAM de s3:CreateJob', '*'),
+                ('iam:PassRole', 'Simulação IAM de iam:PassRole', connection.batch_operations_role_arn or '—'))]
+        existing = session.scalar(select(Wave).where(Wave.source_id.in_([s.id for s in members]),
+            Wave.planner_mode.in_(("PERMISSION_PREFLIGHT", "PERMISSION_OPERATIONAL")))
+            .order_by(Wave.id.desc()).limit(1))
+        candidates = [(permission_restore_candidate(session, s), s) for s in members if source_region_alignment(s)['ready']]
+        candidates = [(candidate, s) for candidate, s in candidates if candidate]
+        selected_candidate = min(candidates, key=lambda item: (item[0].size_bytes, item[0].object_key)) if candidates else None
+        restore_test = ({'existing_wave_id': existing.id, 'wave_name': existing.name,
+            'source_id': existing.source_id, 'source_name': existing.source.name, 'eligible': True,
+            'status': existing.status, **permission_certification_wave_summary(session, existing)} if existing else
+            {**permission_restore_candidate_summary(session, selected_candidate[1]),
+             'source_id': selected_candidate[1].id, 'source_name': selected_candidate[1].name, 'eligible': True}
+            if selected_candidate else {'source_id': None, 'source_name': None, 'eligible': False,
+                                        'reason': 'Nenhum objeto arquivado elegível foi encontrado.'})
+        connections.append({'connection_id': connection_id, 'connection_label': connection.label,
+            'connection_region_id': region_id, 'source_ids': [s.id for s in members],
+            'region': region, 'control_bucket': bucket, 'checks': checks, 'restore_test': restore_test})
+    total = sum(len(section['checks']) for section in connections + source_reports)
+    return {'project_id': project_id, 'project_name': project.name, 'ready': False,
+        'no_history': False, 'preview': True, 'counts': {'PASSED': 0, 'FAILED': 0, 'UNKNOWN': total},
+        'connections': connections, 'sources': source_reports,
+        'note': 'Prévia local: nenhuma permissão é confirmada até que o teste real seja executado.'}
 
 
 @app.get("/api/migration-projects/{project_id}/aws-permissions-report")
@@ -13165,7 +13356,7 @@ def get_migration_project_aws_permission_report_run(
     ))
     if run is None:
         raise HTTPException(status_code=404, detail="AWS permission report execution not found")
-    report = read_project_aws_permission_snapshot(run.report_json)
+    report = read_project_aws_permission_snapshot(run.report_json, include_individual_placeholders=False)
     report["report_run_id"] = run.id
     report["historical"] = True
     return report
@@ -13174,20 +13365,9 @@ def get_migration_project_aws_permission_report_run(
 @app.post("/api/migration-projects/{project_id}/aws-permissions-report")
 def validate_migration_project_aws_permissions(project_id: int,
                                                session: Session = Depends(get_session)) -> dict:
-    """Run and persist a safe AWS access preflight for a project."""
-    project = migration_project_or_404(session, project_id)
-    report = build_project_aws_permission_report(session, project)
-    counts = report["counts"]
-    sources = report["sources"]
-    persist_project_aws_permission_report(session, report)
-    record_event(
-        session, "PROJECT_AWS_PERMISSION_PREFLIGHT",
-        (f"AWS permission preflight completed for project '{project.name}': {len(sources)} source(s), "
-         f"{counts['PASSED']} passed, {counts['FAILED']} failed."),
-        migration_project_id=project.id,
-    )
-    session.commit()
-    return report
+    """Retire the synchronous all-project request; use persisted batch probes."""
+    migration_project_or_404(session, project_id)
+    raise HTTPException(status_code=410, detail='Use a validação assíncrona por conjunto; atualize a página.')
 
 
 @app.get("/api/migration-projects/{project_id}/aws-permissions-template")
@@ -13202,35 +13382,212 @@ def get_migration_project_aws_permission_template(project_id: int,
 @app.post("/api/migration-projects/{project_id}/aws-permissions-report/retry")
 def retry_migration_project_aws_permission_scope(project_id: int, payload: AwsPermissionReportRetryRequest,
                                                  session: Session = Depends(get_session)) -> dict:
-    """Refresh the scope owning a failed check and retain the new full snapshot.
+    """Reject the legacy ambiguous request rather than silently test a project."""
+    migration_project_or_404(session, project_id)
+    raise HTTPException(status_code=410, detail='Esta ação foi substituída pelo teste individual; atualize a página.')
 
-    AWS role sessions and IAM simulation produce coherent connection evidence
-    only when their sibling checks use the same short-lived session. Retrying a
-    failed row therefore refreshes its owning connection or source scope; the
-    modal highlights the requested scope after replacing the durable report.
-    """
+
+@app.post('/api/migration-projects/{project_id}/aws-permission-probes', status_code=202)
+def request_aws_permission_probe(project_id: int, payload: AwsPermissionProbeRequest, request: FastAPIRequest,
+                                 session: Session = Depends(get_session)) -> dict:
+    from app import aws_permission_jobs, aws_permission_probes
+    catalog = (aws_permission_probes.SOURCE_PROBES if payload.scope == 'SOURCE'
+               else aws_permission_probes.CONNECTION_PROBES)
+    if payload.permission not in catalog:
+        raise HTTPException(status_code=422, detail='Unsupported individual probe')
+    if maintenance.locked_control(session.connection(), shared=True)['active']:
+        raise HTTPException(status_code=409, detail='Maintenance is active')
     project = migration_project_or_404(session, project_id)
-    if payload.scope == "CONNECTION":
-        exists = session.scalar(select(AwsConnection.id).join(Source).where(
-            AwsConnection.id == payload.scope_id,
-            Source.migration_project_id == project.id,
-            Source.archived_at.is_(None),
-        ).limit(1))
-    else:
-        exists = session.scalar(select(Source.id).where(
-            Source.id == payload.scope_id, Source.migration_project_id == project.id,
-            Source.archived_at.is_(None),
-        ).limit(1))
-    if exists is None:
-        raise HTTPException(status_code=404, detail="Permission-report scope is not active in this project")
-    report = build_project_aws_permission_report(session, project)
-    report["retried_scope"] = {"scope": payload.scope, "scope_id": payload.scope_id}
-    persist_project_aws_permission_report(session, report)
-    record_event(session, "PROJECT_AWS_PERMISSION_SCOPE_RETRIED",
-                 f"AWS permission report scope retried: {payload.scope} {payload.scope_id}",
-                 migration_project_id=project.id)
+    source = session.get(Source, payload.source_id)
+    if not source or source.archived_at is not None or source.migration_project_id != project_id:
+        raise HTTPException(status_code=404, detail='Active source not found in this project')
+    prefixes = source_prefix_values(source) or ['']
+    if payload.scope == 'SOURCE' and payload.permission in ('s3:ListBucket', 's3:GetObject') and payload.prefix is None:
+        raise HTTPException(status_code=422, detail='A configured prefix is required')
+    if payload.scope == 'CONNECTION' and payload.prefix is not None:
+        raise HTTPException(status_code=422, detail='Connection probes do not accept a prefix')
+    if payload.scope == 'SOURCE' and payload.prefix is not None and payload.prefix not in prefixes:
+        raise HTTPException(status_code=422, detail='Prefix is not configured for this source')
+    fingerprint = project_aws_permission_scope_fingerprint(session, project)
+    row, reused = aws_permission_jobs.enqueue(session.connection(), project_id=project_id,
+        source_id=source.id, scope=payload.scope, permission=payload.permission, prefix=payload.prefix,
+        context_fingerprint=fingerprint)
+    auth_audit(session, 'AWS_PERMISSION_PROBE_REQUESTED', actor_user_id=console_principal(request)['id'],
+               target=row['id'], request=request, detail={'project_id': project_id, 'source_id': source.id,
+                   'scope': payload.scope, 'permission': payload.permission, 'reused': reused})
     session.commit()
-    return report
+    return {'id': row['id'], 'state': row['state'], 'version': row['version'], 'reused': reused}
+
+
+@app.post('/api/migration-projects/{project_id}/aws-permission-batches', status_code=202)
+def request_aws_permission_batch(project_id: int, payload: AwsPermissionBatchRequest, request: FastAPIRequest,
+                                 session: Session = Depends(get_session)) -> dict:
+    from app import aws_permission_jobs
+    if maintenance.locked_control(session.connection(), shared=True)['active']:
+        raise HTTPException(status_code=409, detail='Maintenance is active')
+    project = migration_project_or_404(session, project_id)
+    fingerprint = project_aws_permission_scope_fingerprint(session, project)
+    if payload.scope == 'PROJECT':
+        sources = list(session.scalars(select(Source).where(Source.migration_project_id == project_id,
+            Source.archived_at.is_(None)).order_by(Source.name, Source.id)))
+    else:
+        source = session.get(Source, payload.source_id) if payload.source_id else None
+        if not source or source.archived_at is not None or source.migration_project_id != project_id:
+            raise HTTPException(status_code=404, detail='Active source not found in this project')
+        sources = [source]
+    specs, connections_seen = [], set()
+    for source in sources:
+        common = {'source_id': source.id, 'context_fingerprint': fingerprint}
+        key = (source.aws_connection_id, source.aws_connection_region_id, source.aws_region, source.aws_endpoint_snapshot_json)
+        if payload.scope in ('PROJECT', 'CONNECTION') and key not in connections_seen and source.aws_connection_id:
+            connections_seen.add(key)
+            specs.extend({**common, 'scope': 'CONNECTION', 'permission': permission, 'prefix': None}
+                for permission in ('sts:AssumeRole', 's3:GetBucketLocation', 's3:ListBucket',
+                                   's3:PutObject', 's3:CreateJob', 'iam:PassRole'))
+        if payload.scope == 'CONNECTION':
+            continue
+        prefixes = source_prefix_values(source) or ['']
+        if len(prefixes) > 50:
+            raise HTTPException(status_code=422, detail='More than 50 prefixes: run individual probes')
+        selections = [('s3:GetBucketLocation', None)] + [
+            (permission, prefix) for prefix in prefixes for permission in ('s3:ListBucket', 's3:GetObject')
+        ] + [('s3:GetObjectVersion', None)]
+        specs.extend({**common, 'scope': 'SOURCE', 'permission': permission, 'prefix': prefix}
+                     for permission, prefix in selections)
+    if not specs:
+        raise HTTPException(status_code=422, detail='No eligible source or connection')
+    if len(specs) > 1024:
+        raise HTTPException(status_code=422, detail='Project exceeds 1024 probes: use source or connection batches')
+    batch_id, ids = aws_permission_jobs.create_batch(session.connection(), project_id=project_id, specs=specs)
+    auth_audit(session, 'AWS_PERMISSION_BATCH_REQUESTED', actor_user_id=console_principal(request)['id'],
+               target=batch_id, request=request, detail={'project_id': project_id, 'scope': payload.scope,
+                                                        'source_id': payload.source_id, 'count': len(ids)})
+    session.commit()
+    return {'id': batch_id, 'job_ids': ids, 'total': len(ids)}
+
+
+@app.get('/api/migration-projects/{project_id}/aws-permission-batches/{batch_id}')
+def get_aws_permission_batch(project_id: int, batch_id: str, session: Session = Depends(get_session)) -> dict:
+    from app import aws_permission_jobs
+    project = migration_project_or_404(session, project_id)
+    batch = session.execute(select(aws_permission_jobs.batches).where(
+        aws_permission_jobs.batches.c.id == batch_id,
+        aws_permission_jobs.batches.c.project_id == project_id)).mappings().first()
+    if batch is None:
+        raise HTTPException(status_code=404, detail='Probe batch not found')
+    fingerprint = project_aws_permission_scope_fingerprint(session, project)
+    rows = session.execute(select(aws_permission_jobs.jobs).join(aws_permission_jobs.batch_items,
+        aws_permission_jobs.batch_items.c.job_id == aws_permission_jobs.jobs.c.id).where(
+        aws_permission_jobs.batch_items.c.batch_id == batch_id).order_by(
+        aws_permission_jobs.batch_items.c.position).limit(1024)).mappings().all()
+    return {'id': batch_id, 'items': [{'id': row['id'], 'scope': row['scope'],
+        'source_id': row['source_id'], 'permission': row['permission'], 'prefix': row['prefix'],
+        'state': row['state'], 'version': row['version'], 'updated_at': row['updated_at'],
+        'context_current': row['context_fingerprint'] == fingerprint,
+        'result': json.loads(row['result_json']) if row['result_json'] else None} for row in rows]}
+
+
+@app.get('/api/migration-projects/{project_id}/aws-permission-batches/{batch_id}/stream')
+async def stream_aws_permission_batch(project_id: int, batch_id: str, request: FastAPIRequest):
+    console_principal(request)
+    with SessionLocal() as session:
+        get_aws_permission_batch(project_id, batch_id, session)
+
+    async def stream():
+        seen = {}
+        ticks = 0
+        while not await request.is_disconnected():
+            with SessionLocal() as session:
+                try:
+                    batch = get_aws_permission_batch(project_id, batch_id, session)
+                except HTTPException:
+                    yield sse_frame('unavailable', {'id': batch_id})
+                    return
+            for item in batch['items']:
+                marker = (item['version'], item['context_current'])
+                if seen.get(item['id']) != marker:
+                    seen[item['id']] = marker
+                    yield sse_frame('probe', jsonable_encoder(item))
+            if batch['items'] and all(item['state'] == 'COMPLETED' for item in batch['items']):
+                yield sse_frame('complete', {'id': batch_id})
+                return
+            ticks += 1
+            if ticks >= 7:
+                ticks = 0
+                yield ': keepalive\n\n'
+            await asyncio.sleep(2)
+
+    return StreamingResponse(stream(), media_type='text/event-stream', headers={
+        'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no'})
+
+
+@app.get('/api/migration-projects/{project_id}/aws-permission-probes')
+def list_aws_permission_probes(project_id: int, session: Session = Depends(get_session)) -> dict:
+    from app import aws_permission_jobs
+    project = migration_project_or_404(session, project_id)
+    fingerprint = project_aws_permission_scope_fingerprint(session, project)
+    table = aws_permission_jobs.jobs
+    latest = select(table, func.row_number().over(partition_by=(table.c.source_id, table.c.scope,
+        table.c.permission, table.c.prefix), order_by=(table.c.updated_at.desc(), table.c.id.desc())).label('rank')).where(
+        aws_permission_jobs.jobs.c.project_id == project_id,
+        aws_permission_jobs.jobs.c.context_fingerprint == fingerprint,
+    ).subquery()
+    rows = session.execute(select(latest).where(latest.c.rank == 1).order_by(
+        latest.c.updated_at.desc(), latest.c.id.desc()).limit(1001)).mappings().all()
+    return {'items': [{'id': row['id'], 'source_id': row['source_id'],
+        'scope': row['scope'], 'permission': row['permission'], 'prefix': row['prefix'], 'state': row['state'],
+        'version': row['version'], 'updated_at': row['updated_at'],
+        'result': json.loads(row['result_json']) if row['result_json'] else None} for row in rows[:1000]],
+        'more': len(rows) > 1000}
+
+
+@app.get('/api/migration-projects/{project_id}/aws-permission-probes/{job_id}')
+def get_aws_permission_probe(project_id: int, job_id: str, session: Session = Depends(get_session)) -> dict:
+    from app import aws_permission_jobs
+    project = migration_project_or_404(session, project_id)
+    row = session.execute(select(aws_permission_jobs.jobs).where(
+        aws_permission_jobs.jobs.c.id == job_id,
+        aws_permission_jobs.jobs.c.project_id == project_id)).mappings().first()
+    if row is None:
+        raise HTTPException(status_code=404, detail='Probe not found')
+    return {'id': row['id'], 'source_id': row['source_id'], 'scope': row['scope'], 'permission': row['permission'],
+            'prefix': row['prefix'], 'state': row['state'], 'version': row['version'],
+            'updated_at': row['updated_at'],
+            'context_current': row['context_fingerprint'] == project_aws_permission_scope_fingerprint(session, project),
+            'result': json.loads(row['result_json']) if row['result_json'] else None}
+
+
+@app.get('/api/migration-projects/{project_id}/aws-permission-probes/{job_id}/stream')
+async def stream_aws_permission_probe(project_id: int, job_id: str, request: FastAPIRequest):
+    console_principal(request)
+    with SessionLocal() as session:
+        get_aws_permission_probe(project_id, job_id, session)
+
+    async def stream():
+        last_version = None
+        ticks = 0
+        while not await request.is_disconnected():
+            with SessionLocal() as session:
+                try:
+                    current = get_aws_permission_probe(project_id, job_id, session)
+                except HTTPException:
+                    yield sse_frame('unavailable', {'id': job_id})
+                    return
+            marker = (current['version'], current['context_current'])
+            if marker != last_version:
+                last_version = marker
+                yield sse_frame('probe', jsonable_encoder(current))
+                ticks = 0
+            elif ticks >= 7:
+                yield ': keepalive\n\n'
+                ticks = 0
+            if current['state'] == 'COMPLETED':
+                return
+            await asyncio.sleep(2)
+            ticks += 1
+
+    return StreamingResponse(stream(), media_type='text/event-stream', headers={
+        'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no'})
 
 
 def permission_preflight_wave_name(source: Source) -> str:
