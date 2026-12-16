@@ -45,6 +45,11 @@ def test_phase_one_never_enables_private_source_scan_from_environment(monkeypatc
     assert pages.private_source_scan_enabled() is False
 
 
+def test_phase_one_parks_existing_private_work_without_running_it(monkeypatch):
+    from test_private_source_queue_fairness import test_disabled_scan_is_parked_without_execution
+    test_disabled_scan_is_parked_without_execution(monkeypatch)
+
+
 def test_restore_monitor_managed_fallback_waits_for_slot(http_runtime, monkeypatch):
     from app import console_restore_monitor
     monkeypatch.setattr(console_restore_monitor, 'read', lambda *_args, **_kwargs: None)
