@@ -50,6 +50,14 @@
     for(const property of ['CONNECTING','OPEN','CLOSED'])Source[property]=Original[property];
     window.EventSource=Source;
   }
+  const stepLabels=['Validar revisão e manutenção','Reter executores em checkpoint seguro','Criar backup do PostgreSQL','Instalar nova revisão','Validar API, banco e todos os executores'];
+  function stepDuration(entry){
+    if(!entry||typeof entry.started_at!=='string')return null;
+    const start=Date.parse(entry.started_at),end=entry.finished_at==null?Date.now():Date.parse(entry.finished_at);
+    if(!Number.isFinite(start)||!Number.isFinite(end)||end<start)return null;
+    const seconds=Math.floor((end-start)/1000),hours=Math.floor(seconds/3600),minutes=Math.floor(seconds%3600/60),rest=seconds%60;
+    return hours?`${hours}h ${minutes}m ${rest}s`:minutes?`${minutes}m ${rest}s`:`${rest}s`;
+  }
   function draw(message,{reconnecting=false}={}){
     if(!active()||!document.body)return;
     checkpointReconnecting=reconnecting;
@@ -70,7 +78,7 @@
       diagnostic.textContent='Diagnóstico / enviar logs pela PAR';
       overlay.firstElementChild.append(diagnostic);
       const steps=document.createElement('ol');steps.dataset.updateSteps='';
-      for(const label of ['Validar revisão e manutenção','Reter executores em checkpoint seguro','Criar backup do PostgreSQL','Instalar nova revisão','Validar API, banco e todos os executores']){
+      for(const label of stepLabels){
         const step=document.createElement('li');step.textContent=label;steps.append(step);
       }
       overlay.querySelector('progress').before(steps);
@@ -101,6 +109,8 @@
     const progress=Math.max(0,Math.min(verified?100:99,Number(last?.progress)||0));
     const phase={VALIDATING:0,DRAINING:1,BACKING_UP:2,DEPLOYING:3,RESTARTING:4,VERIFYING:4,SUCCEEDED:4}[last?.state]??0;
     overlay.querySelectorAll('[data-update-steps] li').forEach((step,index)=>{
+      const duration=stepDuration(last?.step_times?.[String(index)]);
+      step.textContent=stepLabels[index]+(duration?` (${duration})`:'');
       step.style.color=index<phase||verified?'#86efac':index===phase?'#7dd3fc':'#b7c6e0';
       if(index===phase&&!verified)step.setAttribute('aria-current','step');else step.removeAttribute('aria-current');
     });
@@ -119,6 +129,20 @@
     'raiju':'Transfere objetos da AWS para o OCI Object Storage.'
   };
   const backupStates={PREPARING:'Preparando dump e conferindo arquivo',UPLOADING:'Enviando ao OCI',VERIFYING:'Verificando objeto no OCI',VERIFIED:'Objeto verificado; finalizando',SUCCEEDED:'Backup concluído',FAILED:'Backup falhou'};
+  function backupBytes(value){
+    const units=['B','KiB','MiB','GiB','TiB','PiB'];let size=value,index=0;
+    while(size>=1024&&index<units.length-1){size/=1024;index++;}
+    return `${index?size.toFixed(1):size} ${units[index]}`;
+  }
+  const backupPhases=[['PREPARING','Dump e conferência do catálogo'],['UPLOADING','Preparação e envio ao bucket OCI'],['VERIFYING','Verificação do objeto OCI'],['VERIFIED','Finalização local']];
+  function observeBackupState(state){
+    if(!record||!backupPhases.some(([key])=>key===state))return;
+    const observations=record.backup_observations&&typeof record.backup_observations==='object'?record.backup_observations:{};
+    const now=Date.now();
+    for(const [key] of backupPhases){const entry=observations[key];if(key!==state&&entry&&Number.isFinite(entry.start)&&!entry.end)entry.end=now;}
+    if(!observations[state])observations[state]={start:now,end:null};
+    record.backup_observations=observations;persist();
+  }
   function renderSidePanel(reconnecting=false){
     if(!overlay)return;
     const panel=overlay.querySelector('.checkpoint-panel'),isDrain=last?.state==='DRAINING';
@@ -136,8 +160,28 @@
       if(backup?.started_at){const elapsed=Math.max(0,Math.floor((Date.now()-Date.parse(backup.started_at))/1000));
         if(Number.isFinite(elapsed))line.textContent+=` · ${Math.floor(elapsed/60)}min ${elapsed%60}s`;}
       if(backup?.state==='PREPARING'&&Number.isSafeInteger(backupSnapshot?.current_copy_bytes)&&backupSnapshot.current_copy_bytes>=0)
-        line.textContent+=` · ${(backupSnapshot.current_copy_bytes/1024**2).toFixed(1)} MiB processados na tabela atual (não é o tamanho do dump)`;
-      if(Number.isSafeInteger(backup?.size_bytes)&&backup.size_bytes>=0)line.textContent+=` · ${(backup.size_bytes/1024**3).toFixed(2)} GiB verificados`;
+        line.textContent+=` · ${backupBytes(backupSnapshot.current_copy_bytes)} processados na tabela atual (não é o tamanho do dump)`;
+      if(Number.isSafeInteger(backup?.size_bytes)&&backup.size_bytes>=0)line.textContent+=` · ${backupBytes(backup.size_bytes)} verificados`;
+      if(backup){
+        const phaseIndex=backupPhases.findIndex(([key])=>key===backup.state),completed=['SUCCEEDED'].includes(backup.state);
+        const list=document.createElement('ul');list.className='backup-phase-list';
+        for(const [index,[key,label]] of backupPhases.entries()){
+          const item=document.createElement('li'),observation=record?.backup_observations?.[key];
+          const status=completed||phaseIndex>index?'Concluído':phaseIndex===index?'Em andamento':backup.state==='FAILED'?'Não confirmado':'Aguardando';
+          item.textContent=`${label} — ${status}`;
+          const dump=backupSnapshot?.dump_size;
+          if(key==='PREPARING'&&Number.isSafeInteger(dump?.size_bytes)&&dump.size_bytes>=0)
+            item.textContent+=` · arquivo ${backupBytes(dump.size_bytes)}${dump.complete?'':' até agora'}`;
+          if(key==='UPLOADING'&&phaseIndex>=1&&dump?.complete&&Number.isSafeInteger(dump.size_bytes)&&dump.size_bytes>=0)
+            item.textContent+=` · arquivo total ${backupBytes(dump.size_bytes)} (não é o volume enviado)`;
+          if(observation&&Number.isFinite(observation.start)&&Number.isFinite(observation.end||Date.now())){
+            const elapsed=Math.max(0,Math.floor(((observation.end||Date.now())-observation.start)/1000));
+            item.textContent+=` · observado ${Math.floor(elapsed/60)}min ${elapsed%60}s`;
+          }
+          list.append(item);
+        }
+        detail.append(list);
+      }
     }else line.textContent=({CHECKOUT:'Preparando a revisão aprovada.',BUILD_IMAGE:'Construindo a imagem da revisão.',DATABASE_MIGRATION:'Aplicando migrações aprovadas do banco.',FINAL_CHECK:'Conferindo repouso antes do reinício.',RESTART:'Reinício solicitado; conexão poderá ser interrompida.',VALIDATE:'Iniciando e validando a plataforma.',VALIDATE_COMPONENT:'Substituindo e validando o componente atualizado.'}[last?.detail_code])||({VALIDATING:'Verificando revisão e requisitos de manutenção.',DEPLOYING:'Preparando a revisão, imagem e migrações aprovadas.',RESTARTING:'Reinício solicitado; conexão poderá ser interrompida.',VERIFYING:'Aguardando validação da API, banco e executores.',SUCCEEDED:'Aguardando confirmação para acesso.',FAILED:'Verifique o diagnóstico antes de prosseguir.',REJECTED:'A atualização não foi aplicada.',ROLLED_BACK:'A revisão anterior foi restaurada.'}[last?.state])||'Aguardando dados da etapa.';
     detail.append(line);
   }
@@ -190,7 +234,7 @@
       if(generation!==epoch||last?.state!=='BACKING_UP')return;
       if(snapshot.request_id!==record?.request_id||!Number.isFinite(Date.parse(snapshot.observed_at))||
           (snapshot.backup!==null&&(!snapshot.backup||!Object.hasOwn(backupStates,snapshot.backup.state))))throw new Error('invalid-snapshot');
-      backupSnapshot=snapshot;backupUnavailable=false;
+      backupSnapshot=snapshot;backupUnavailable=false;if(snapshot.backup)observeBackupState(snapshot.backup.state);
     }catch(_){if(generation===epoch&&last?.state==='BACKING_UP'){backupSnapshot=null;backupUnavailable=true}}
     finally{clearTimeout(timeout);backupPending=false;if(generation===epoch)renderSidePanel(checkpointReconnecting)}
   }

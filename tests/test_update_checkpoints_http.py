@@ -1,4 +1,5 @@
 from datetime import timedelta
+import json
 
 from app import main, maintenance
 from test_maintenance_http import http_runtime, client_for
@@ -94,3 +95,25 @@ def test_backup_copy_progress_only_uses_correlated_pg_dump(postgres,monkeypatch)
         with Session(postgres) as session:
             assert main.console_update_backup_progress('b'*32,session)['current_copy_bytes'] is None
         future.result(timeout=15)
+
+
+def test_backup_staging_size_requires_matching_fresh_execution(http_runtime,monkeypatch):
+    from sqlalchemy.orm import Session
+    engine,root=http_runtime
+    backup_config.metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(backup_config.executions.insert().values(id='c'*32,kind='update',state='PREPARING',
+            request_id='a'*32,configuration_revision=1,started_at=main.utcnow()))
+    monkeypatch.setattr(main,'console_update_control_state',lambda:{'request_id':'a'*32,'state':'BACKING_UP'})
+    metric={'request_id':'a'*32,'execution_id':'c'*32,'size_bytes':12345,'dump_complete':False,
+            'observed_at':main.utcnow().isoformat()}
+    path=root/'backup-size.json'
+    def read():
+        with Session(engine) as session:return main.console_update_backup_progress('a'*32,session)['dump_size']
+    path.write_text(json.dumps(metric))
+    assert read()=={'size_bytes':12345,'complete':False}
+    metric['execution_id']='d'*32;path.write_text(json.dumps(metric));assert read() is None
+    metric.update(execution_id='c'*32,observed_at=(main.utcnow()-timedelta(minutes=1)).isoformat())
+    path.write_text(json.dumps(metric));assert read() is None
+    metric['dump_complete']=True;path.write_text(json.dumps(metric))
+    assert read()=={'size_bytes':12345,'complete':True}

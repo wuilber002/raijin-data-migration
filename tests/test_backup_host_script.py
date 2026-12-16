@@ -10,6 +10,23 @@ from sqlalchemy import create_engine, select
 from app import backup_config
 
 
+def test_backup_size_telemetry_reports_file_size_without_reading_content(tmp_path):
+    identity='a'*32
+    dump=tmp_path/(identity+'.dump');dump.write_bytes(b'backup-test')
+    output=tmp_path/'backup-size.json'
+    script=Path('scripts/backup-size-telemetry.py')
+    result=subprocess.run(['python3',str(script),'--file',str(dump),'--output',str(output),
+        '--request-id','b'*32,'--execution-id',identity,'--once'],capture_output=True,text=True)
+    assert result.returncode==0,result.stderr
+    import json
+    assert json.loads(output.read_text())['size_bytes']==len(b'backup-test')
+    assert json.loads(output.read_text())['dump_complete'] is True
+    assert dump.read_bytes()==b'backup-test'
+    invalid=subprocess.run(['python3',str(script),'--file',str(dump),'--output',str(output),
+        '--request-id','b'*32,'--execution-id','c'*32,'--once'],capture_output=True,text=True)
+    assert invalid.returncode!=0
+
+
 @pytest.mark.parametrize('scenario', ['success', 'catalog_failed', 'upload_failed', 'dump_failed', 'no_space',
                                       'local_changed', 'cleanup_failed', 'finalize_failed', 'skipped', 'not_due',
                                       'inherited_limit'])
@@ -79,6 +96,7 @@ fi
 def test_host_control_and_oci_pipeline_end_to_end(tmp_path, corrupt):
     root = tmp_path / 'raijin'
     (root / 'backups').mkdir(parents=True)
+    (root / 'update-control').mkdir()
     legacy = root / 'backups' / 'migration-old.dump'
     legacy.write_bytes(b'legacy untouched')
     database = tmp_path / 'control.db'
@@ -147,6 +165,7 @@ else: raise RuntimeError('unexpected podman invocation')
         '/var/lib/raijin-data-migration/', str(root) + '/')
     staged_script = tmp_path / 'script.sh'
     staged_script.write_text(script)
+    (tmp_path / 'backup-size-telemetry.py').write_text(Path('scripts/backup-size-telemetry.py').read_text())
     env = dict(os.environ, PATH=str(bin_dir) + ':' + os.environ['PATH'], TEST_DB=str(database),
                TEST_STAGING=str(root / 'backup-staging'), TEST_REMOTE=str(tmp_path / 'remote'),
                TEST_CORRUPT='1' if corrupt else '0', RAIJIN_LOGICAL_BACKUP_MIN_FREE_BYTES='0',
@@ -159,6 +178,10 @@ else: raise RuntimeError('unexpected podman invocation')
         assert job['request_id']=='a'*32
         if job['state'] != ('FAILED' if corrupt else 'SUCCEEDED'):
             pytest.fail('Host output:\n' + result.stdout + result.stderr, pytrace=False)
+    import json
+    telemetry=json.loads((root/'update-control'/'backup-size.json').read_text())
+    assert telemetry['execution_id']==job['id'] and telemetry['request_id']=='a'*32
+    assert telemetry['size_bytes']==len(b'PGDMP-fake-dump') and telemetry['dump_complete'] is True
     assert legacy.read_bytes() == b'legacy untouched'
     files = list((root / 'backup-staging').glob('*.dump'))
     if corrupt:

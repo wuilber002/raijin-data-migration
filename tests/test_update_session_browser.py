@@ -144,6 +144,56 @@ def test_backup_progress_updates_and_does_not_retain_old_phase(page):
     assert page.get_by_text('Verificando objeto no OCI',exact=False).count()==0
 
 
+@pytest.mark.parametrize('size,expected', [(0,'0 B'),(1023,'1023 B'),(1024,'1.0 KiB'),
+    (1024**2,'1.0 MiB'),(17191*1024**2,'16.8 GiB'),(1024**4,'1.0 TiB'),(1024**5,'1.0 PiB')])
+def test_backup_size_uses_appropriate_binary_unit(page,size,expected):
+    page.evaluate('''size=>{proof.state='BACKING_UP';proof.progress=35;
+      backupProgress={request_id:'a'.repeat(32),observed_at:new Date().toISOString(),
+        backup:{state:'PREPARING',started_at:new Date().toISOString(),size_bytes:size},current_copy_bytes:size};}''',size)
+    begin(page)
+    panel=page.locator('[data-step-details]')
+    panel.get_by_text(f'{expected} processados na tabela atual',exact=False).wait_for()
+    assert f'{expected} verificados' in panel.inner_text()
+    assert '(não é o tamanho do dump)' in panel.inner_text()
+
+
+def test_update_steps_show_completed_and_live_durations_without_guessing_missing_steps(page):
+    page.evaluate('''()=>{const now=Date.now();proof.state='BACKING_UP';proof.progress=35;
+      proof.step_times={'0':{started_at:new Date(now-120000).toISOString(),finished_at:new Date(now-60000).toISOString()},
+        '2':{started_at:new Date(now-5000).toISOString(),finished_at:null}};}''')
+    begin(page)
+    steps=page.locator('[data-update-steps] li')
+    page.wait_for_function("document.querySelector('[data-update-steps] li').textContent.includes('(1m 0s)')")
+    assert '(1m 0s)' in steps.nth(0).inner_text()
+    assert '(' not in steps.nth(1).inner_text()
+    assert '(5s)' in steps.nth(2).inner_text()
+    tick(page)
+    assert '(1m 0s)' in steps.nth(0).inner_text()
+    assert int(steps.nth(2).inner_text().split('(')[-1].split('s)')[0]) >= 8
+
+
+def test_backup_subtasks_follow_real_state_without_claiming_current_copy_is_dump(page):
+    page.evaluate("""() => {proof.state='BACKING_UP';proof.progress=35;
+      backupProgress={request_id:'a'.repeat(32),observed_at:new Date().toISOString(),
+        backup:{state:'PREPARING',started_at:new Date().toISOString(),size_bytes:null},current_copy_bytes:17191*1024**2,
+        dump_size:{size_bytes:302*1024**2,complete:false}};}""")
+    begin(page)
+    panel=page.locator('[data-step-details]')
+    panel.get_by_text('Dump e conferência do catálogo — Em andamento',exact=False).wait_for()
+    assert 'Preparação e envio ao bucket OCI — Aguardando' in panel.inner_text()
+    assert 'arquivo 302.0 MiB até agora' in panel.inner_text()
+    assert '16.8 GiB processados na tabela atual (não é o tamanho do dump)' in panel.inner_text()
+    page.evaluate("backupProgress.backup.state='UPLOADING';backupProgress.dump_size.complete=true")
+    for _ in range(4):tick(page)
+    text=panel.inner_text()
+    assert 'Dump e conferência do catálogo — Concluído' in text
+    assert 'Preparação e envio ao bucket OCI — Em andamento' in text
+    assert 'arquivo total 302.0 MiB (não é o volume enviado)' in text
+    assert 'Verificação do objeto OCI — Aguardando' in text
+    assert 'observado' in text
+    assert 'processados na tabela atual' not in text
+
+
 def test_backup_progress_rejects_uncorrelated_response(page):
     page.evaluate("""() => {proof.state='BACKING_UP';proof.progress=35;
       backupProgress={request_id:'b'.repeat(32),observed_at:new Date().toISOString(),backup:{state:'SUCCEEDED'}};}""")

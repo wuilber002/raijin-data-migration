@@ -65,7 +65,16 @@ fi
 backup_file="$staging_root/$execution_id.dump"
 failure_code=DUMP_FAILED
 success=false
+telemetry_pid=
+stop_size_telemetry() {
+  if [[ -n "$telemetry_pid" ]]; then
+    kill "$telemetry_pid" 2>/dev/null || true
+    wait "$telemetry_pid" 2>/dev/null || true
+    telemetry_pid=
+  fi
+}
 finish() {
+  stop_size_telemetry
   if [[ "$success" != true ]]; then
     backup_control fail \
       --execution-id "$execution_id" --error-code "$failure_code" >/dev/null 2>&1 || true
@@ -99,9 +108,21 @@ fi
 
 # Exclusive creation guarantees this execution cannot overwrite any old dump.
 (set -C; : > "$backup_file")
+telemetry_script="$(dirname "$(readlink -f "$0")")/backup-size-telemetry.py"
+telemetry_output=/var/lib/raijin-data-migration/update-control/backup-size.json
+if [[ "$reason" == update && -n "${RAIJIN_UPDATE_REQUEST_ID:-}" && -f "$telemetry_script" && -d "$(dirname "$telemetry_output")" ]]; then
+  python3 "$telemetry_script" --file "$backup_file" --output "$telemetry_output" \
+    --request-id "$RAIJIN_UPDATE_REQUEST_ID" --execution-id "$execution_id" --parent-pid "$$" >/dev/null 2>&1 &
+  telemetry_pid=$!
+fi
 # Bound the host-side dump file independently of the database's current size.
 # Other writers can still consume disk space; failures preserve the partial file.
 (ulimit -Sf "$max_dump_blocks"; podman exec -e "PGAPPNAME=raijin_backup_$execution_id" raijin-postgres pg_dump -U migration -d migration --format=custom > "$backup_file")
+stop_size_telemetry
+if [[ "$reason" == update && -n "${RAIJIN_UPDATE_REQUEST_ID:-}" && -f "$telemetry_script" && -d "$(dirname "$telemetry_output")" ]]; then
+  python3 "$telemetry_script" --file "$backup_file" --output "$telemetry_output" \
+    --request-id "$RAIJIN_UPDATE_REQUEST_ID" --execution-id "$execution_id" --once >/dev/null 2>&1 || true
+fi
 [[ -s "$backup_file" ]] || { echo 'PostgreSQL returned an empty backup.' >&2; exit 1; }
 failure_code=CATALOG_INVALID
 podman exec -i raijin-postgres pg_restore --list < "$backup_file" >/dev/null

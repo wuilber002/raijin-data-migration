@@ -233,7 +233,7 @@ write_result() {
   [[ "$database_revision" =~ ^[0-9]+$ ]] || database_revision=""
   local impact
   impact="$(update_impact "$current" "$available")" || impact='{}'
-  python3 - "$state" "$message" "$current" "$available" "$previous" "$progress" "$impact" "$database_revision" "${request_id:-}" "${request_maintenance_id:-}" "$detail_code" >"$result.tmp" <<'PY'
+  python3 - "$state" "$message" "$current" "$available" "$previous" "$progress" "$impact" "$database_revision" "${request_id:-}" "${request_maintenance_id:-}" "$detail_code" "$result" >"$result.tmp" <<'PY'
 import datetime
 import json
 import sys
@@ -241,6 +241,26 @@ try:
     impact = json.loads(sys.argv[7])
 except (json.JSONDecodeError, IndexError):
     impact = {}
+now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+request_id = sys.argv[9] if len(sys.argv[9]) == 32 else None
+steps = {}
+try:
+    with open(sys.argv[12], encoding='utf-8') as previous_file:
+        previous = json.load(previous_file)
+    if request_id and previous.get('request_id') == request_id and isinstance(previous.get('step_times'), dict):
+        steps = {str(i): previous['step_times'][str(i)] for i in range(5)
+                 if isinstance(previous['step_times'].get(str(i)), dict)}
+except (OSError, ValueError, AttributeError):
+    pass
+phase = {'VALIDATING': 0, 'DRAINING': 1, 'BACKING_UP': 2, 'DEPLOYING': 3,
+         'RESTARTING': 4, 'VERIFYING': 4}.get(sys.argv[1])
+terminal = sys.argv[1] in {'SUCCEEDED', 'FAILED', 'ROLLED_BACK', 'REJECTED'}
+if request_id and (phase is not None or terminal):
+    for key, item in steps.items():
+        if 'started_at' in item and not item.get('finished_at') and (terminal or int(key) != phase):
+            item['finished_at'] = now
+    if phase is not None:
+        steps.setdefault(str(phase), {'started_at': now, 'finished_at': None})
 print(json.dumps({
     "state": sys.argv[1], "message": sys.argv[2],
     "current_revision": sys.argv[3] or None,
@@ -249,10 +269,11 @@ print(json.dumps({
     "progress": max(0, min(100, int(sys.argv[6] or 0))),
     "impact": impact,
     "database_schema_revision": int(sys.argv[8]) if len(sys.argv) > 8 and sys.argv[8].isdigit() else None,
-    "request_id": sys.argv[9] if len(sys.argv) > 9 and len(sys.argv[9]) == 32 else None,
+    "request_id": request_id,
     "maintenance_id": sys.argv[10] if len(sys.argv) > 10 and len(sys.argv[10]) == 32 else None,
     "detail_code": sys.argv[11] if len(sys.argv) > 11 and sys.argv[11] in {'CHECKOUT','BUILD_IMAGE','DATABASE_MIGRATION','FINAL_CHECK','RESTART','VALIDATE','VALIDATE_COMPONENT'} else None,
-    "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    "step_times": steps,
+    "updated_at": now,
 }, separators=(",", ":")))
 PY
   chmod 0640 "$result.tmp"

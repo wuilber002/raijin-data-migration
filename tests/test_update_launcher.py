@@ -15,6 +15,39 @@ def function(script,name):
     return script[start:script.index('\n}',start)+2]
 
 
+def test_host_records_correlated_step_transitions_and_preserves_intermediate_updates(tmp_path):
+    source=(ROOT/'scripts/process-update-request.sh').read_text()
+    writer=source[source.index('write_result() {'):source.index('\n\n# Optional display-only marker')]
+    result=tmp_path/'result.json'
+    script=f'''set -eu
+result={result}
+request_id={'a'*32}
+request_maintenance_id=
+podman() {{ return 1; }}
+update_impact() {{ echo '{{}}'; }}
+{writer}
+write_result VALIDATING start
+write_result AVAILABLE checking
+write_result DRAINING drain
+write_result BACKING_UP backup
+write_result DEPLOYING deploy
+write_result RESTARTING restart
+write_result VERIFYING verify
+write_result SUCCEEDED done
+'''
+    # No host container, database, network, or image retention is invoked.
+    script=script.replace('write_result SUCCEEDED done', "image_retention() { :; }\nwrite_result SUCCEEDED done")
+    completed=subprocess.run(['bash','-c',script],capture_output=True,text=True)
+    assert completed.returncode==0,completed.stderr
+    steps=json.loads(result.read_text())['step_times']
+    assert set(steps)==set(map(str,range(5)))
+    assert all(item['started_at'] and item['finished_at'] for item in steps.values())
+    initial=steps['0']['started_at']
+    script=script.replace('request_id='+'a'*32,'request_id='+'b'*32)
+    assert subprocess.run(['bash','-c',script],capture_output=True,text=True).returncode==0
+    assert json.loads(result.read_text())['step_times']['0']['started_at'] != initial
+
+
 def test_optional_host_detail_is_correlated_and_never_changes_phase(tmp_path):
     source=(ROOT/'scripts/process-update-request.sh').read_text()
     result=tmp_path/'result.json'

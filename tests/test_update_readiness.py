@@ -73,6 +73,21 @@ def test_readiness_only_exposes_allowlisted_host_step(ready):
     assert probe().json()['detail_code'] is None
 
 
+def test_readiness_exposes_only_valid_step_times_for_correlated_request(ready):
+    _,root,state=ready
+    state.update(state='BACKING_UP',step_times={
+        '0':{'started_at':'2026-12-16T20:00:00+00:00','finished_at':'2026-12-16T20:01:00+00:00','secret':'ignored'},
+        '1':{'started_at':'not a time','finished_at':None},
+        '2':{'started_at':'2026-12-16T20:03:00Z','finished_at':None},
+        '3':{'started_at':'2026-12-16T20:03:00','finished_at':None},
+        '9':{'started_at':'2026-12-16T20:00:00Z'}})
+    (root/'result.json').write_text(json.dumps(state))
+    data=main.console_update_readiness(REQUEST, REVISION)
+    assert set(data['step_times'])=={'0','2'}
+    assert set(data['step_times']['0'])=={'started_at','finished_at'}
+    assert data['step_times']['2']['finished_at'] is None
+
+
 def test_wrong_request_wrong_revision_and_pending_host_never_release(ready):
     _,root,_=ready
     assert probe(request='d'*32).status_code==409

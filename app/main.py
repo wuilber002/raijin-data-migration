@@ -6514,6 +6514,37 @@ def console_web_bind_state(session: Session | None = None) -> dict:
     }
 
 
+def update_step_times(value):
+    """Return only bounded, valid host timestamps; missing data stays unknown."""
+    if not isinstance(value, dict):
+        return {}
+    result = {}
+    for index in range(5):
+        entry = value.get(str(index))
+        if not isinstance(entry, dict):
+            continue
+        parsed = []
+        for key in ('started_at', 'finished_at'):
+            raw = entry.get(key)
+            if raw is None:
+                parsed.append(None)
+                continue
+            try:
+                if not isinstance(raw, str) or len(raw) > 40:
+                    raise ValueError('Invalid timestamp')
+                date = datetime.fromisoformat(raw.replace('Z', '+00:00'))
+                if date.tzinfo is None:
+                    raise ValueError('Timestamp must include timezone')
+                parsed.append(date)
+            except ValueError:
+                parsed = []
+                break
+        if parsed and parsed[0] is not None and (parsed[1] is None or parsed[1] >= parsed[0]):
+            result[str(index)] = {'started_at': parsed[0].isoformat(),
+                                  'finished_at': parsed[1].isoformat() if parsed[1] else None}
+    return result
+
+
 def console_update_control_state() -> dict:
     """Expose a sanitized, host-authored source-update state to ADMIN only."""
     request_file = Path(os.environ.get("RAIJIN_UPDATE_REQUEST_FILE", "/run/update-control/request.json"))
@@ -6531,6 +6562,7 @@ def console_update_control_state() -> dict:
         "request_id": None,
         "maintenance_id": None,
         "detail_code": None,
+        "step_times": {},
     }
     try:
         state = json.loads(result_file.read_text(encoding="utf-8")) if result_file.is_file() else fallback
@@ -6545,6 +6577,7 @@ def console_update_control_state() -> dict:
         state["maintenance_id"] = None
     if state.get('detail_code') not in {'CHECKOUT','BUILD_IMAGE','DATABASE_MIGRATION','FINAL_CHECK','RESTART','VALIDATE','VALIDATE_COMPONENT'}:
         state['detail_code']=None
+    state['step_times'] = update_step_times(state.get('step_times'))
     try:
         state["progress"] = min(100, max(0, int(state.get("progress") or 0)))
     except (TypeError, ValueError):
@@ -7348,9 +7381,24 @@ def console_update_backup_progress(request_id: str, session: Session = Depends(g
             WHERE a.datname=current_database() AND a.application_name=:application_name LIMIT 2"""),
             {'application_name':'raijin_backup_'+row['id']}).scalars().all()
         if len(copies)==1 and copies[0] is not None:copy_bytes=int(copies[0])
+    dump_size = None
+    if row:
+        result_path = Path(os.environ.get('RAIJIN_UPDATE_RESULT_FILE', '/run/update-control/result.json'))
+        try:
+            with (result_path.parent / 'backup-size.json').open(encoding='utf-8') as source:
+                metric = json.loads(source.read(4097))
+            timestamp = datetime.fromisoformat(metric['observed_at'].replace('Z', '+00:00'))
+            age = (utcnow() - timestamp).total_seconds()
+            if (metric.get('request_id') == request_id and metric.get('execution_id') == row['id']
+                    and type(metric.get('size_bytes')) is int and 0 <= metric['size_bytes'] <= 2**53-1
+                    and type(metric.get('dump_complete')) is bool and -5 <= age
+                    and (metric['dump_complete'] or age <= 15)):
+                dump_size = {'size_bytes': metric['size_bytes'], 'complete': metric['dump_complete']}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            pass
     return {'request_id':request_id,'observed_at':utcnow(),
             'backup':{key:row[key] for key in ('state','started_at','finished_at','size_bytes')} if row else None,
-            'current_copy_bytes':copy_bytes}
+            'current_copy_bytes':copy_bytes,'dump_size':dump_size}
 
 
 UPDATE_READINESS_DB_LOCK = Lock()
@@ -7384,6 +7432,7 @@ def console_update_readiness(request_id: str, revision: str | None = None) -> di
     result = {'request_id': request_id, 'state': state.get('state'), 'progress': state.get('progress'),
               'expected_revision': expected, 'revision': RAIJIN_BUILD_REVISION,
               'detail_code': state.get('detail_code'),
+              'step_times': state.get('step_times', {}),
               'cancel_requested': bool(state.get('cancel_requested')),
               'ready': False, 'safe_to_login': False}
     if revision is not None and revision != expected:
