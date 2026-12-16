@@ -156,6 +156,18 @@ executores retidos e nenhuma operação local em andamento; o perfil e os
 snapshots de rota das sources são atualizados na mesma transação. Configurações
 divergentes ou modificadas após a prévia impedem o rollout.
 
+Após a confirmação da prévia, se ainda não houver manutenção ativa, a interface
+solicita autorização separada para iniciá-la e mostra os executores enquanto
+aguarda o repouso. Ela revalida a prévia antes de aplicar. Cancelar o
+acompanhamento não encerra a manutenção nem aplica a alteração; se a conexão
+falhar durante a solicitação, confira o estado em Configurações antes de tentar
+novamente. A manutenção permanece ativa e sua liberação é sempre manual.
+Se a página for recarregada durante a espera, o acompanhamento retoma após a
+autenticação. Como o formulário não é armazenado, nenhuma nova aplicação é
+iniciada automaticamente após a recarga. Se a solicitação anterior já havia
+começado, ela pode ter sido aplicada: confira o perfil e, se necessário, revise
+e confirme novamente depois do repouso.
+
 Para trocar o bucket de controle ou desativar a região, tentativas de restore
 não concluídas e preparações retomáveis impedem a alteração. Resolva a operação
 sem excluir suas evidências antes de tentar novamente. O procedimento não move

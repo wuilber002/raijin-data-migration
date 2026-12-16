@@ -2135,8 +2135,15 @@ async function saveAwsConnectionRegion(event){
         const list=preview.sources.map(s=>`#${s.id} ${s.name} (projeto #${s.project_id||'—'})`).join('\n');
         if(!await ask(`Alterações:\n${changes.join('\n')}\n\nSources afetadas:\n${list}\n\nExige manutenção em repouso. Operações que dependem do bucket anterior podem impedir a troca. Teste a rota e as permissões antes de liberar a manutenção.`,{confirmLabel:'Salvar perfil e aplicar',danger:true}))return;
         if(!current())return;
-        const result=await api(`${base}/profile-rollout`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({profile:payload,preview_token:preview.preview_token,confirmed:true})});
-        if(!current())return;say(`Perfil atualizado para ${result.source_count} source(s). Valide rota e permissões antes de liberar a manutenção.`);
+        if(!window.RaijinRegionalMaintenance)throw Error('A preparação de manutenção não está disponível; atualize a página.');
+        const applied=await window.RaijinRegionalMaintenance.run(async()=>{
+          if(!current())throw Error('O formulário foi alterado; revise a configuração antes de continuar.');
+          const latest=await api(`${base}/s3-endpoint-rollout`,{signal,readTimeoutMs:15000});
+          if(!current()||latest.preview_token!==preview.preview_token)throw Error('O perfil ou as sources mudaram durante a espera. Revise a prévia antes de aplicar.');
+          const result=await api(`${base}/profile-rollout`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({profile:payload,preview_token:preview.preview_token,confirmed:true})});
+          if(current())say(`Perfil atualizado para ${result.source_count} source(s). Valide rota e permissões antes de liberar a manutenção.`);
+        },{canContinue:current});
+        if(!applied||!current())return;
       }else{await api(`/api/aws-connections/${id}/regions/${regionId}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(!current())return;say('Perfil regional atualizado.')}
     }else{await api(`/api/aws-connections/${id}/regions`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(!current())return;say('Perfil regional adicionado.')}
     await Promise.all([renderAwsConnectionRegions({signal}),loadAwsConnections()]);
@@ -4281,7 +4288,17 @@ async function saveAwsConnectionRegion(event){
 <script src="/static/wave-report-failure-pages.js"></script>
 <script src="/static/wave-report-publication.js"></script>
 <script src="/static/notification-center.js"></script>
+<style>
+  #regional-maintenance-session{position:fixed;inset:0;z-index:2147483646;display:grid;place-items:center;background:#050b18ef;padding:1rem;color:#e7eefb}
+  #regional-maintenance-session .regional-maintenance-card{display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,280px);gap:1.3rem;width:min(980px,100%);max-height:90vh;overflow:auto;padding:1.5rem;border:1px solid #52627e;border-radius:10px;background:#182237}
+  #regional-maintenance-session aside{border:1px solid #52627e;border-radius:8px;padding:.8rem;align-self:start}
+  #regional-maintenance-session aside h3{margin:0 0 .4rem}#regional-maintenance-session ul{list-style:none;padding:0;margin:0}
+  #regional-maintenance-session li{display:flex;justify-content:space-between;gap:.5rem;padding:.35rem 0;border-bottom:1px solid #34425c}
+  #regional-maintenance-session .held{color:#86efac}#regional-maintenance-session .waiting{color:#fcd34d}#regional-maintenance-session [data-blockers]{overflow-wrap:anywhere}
+  @media(max-width:700px){#regional-maintenance-session .regional-maintenance-card{grid-template-columns:1fr}}
+</style>
 <script src="/static/maintenance-ui.js"></script>
+<script src="/static/regional-maintenance.js"></script>
 <script>refreshAll().catch(error=>say(`Carregamento inicial: ${error.message}`,true));</script>
 <style>
   .active-operations-wrap{max-width:100%;overflow-x:auto}

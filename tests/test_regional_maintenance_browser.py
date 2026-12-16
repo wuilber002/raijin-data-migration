@@ -1,0 +1,174 @@
+"""Assisted maintenance never releases or applies from stale observations."""
+import os
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.skipif(os.getenv('RAIJIN_TEST_BROWSER') != '1', reason='Opt-in Chromium')
+
+
+def setup(browser):
+    page = browser.new_page()
+    page.route('http://raijin.test/',lambda route: route.fulfill(content_type='text/html',body='<main id="app"><button id="under">Ação de fundo</button></main>'))
+    page.goto('http://raijin.test/')
+    page.evaluate('''()=>{
+      window.calls=[];window.approved=true;window.applied=0;window.messages=[];
+      window.ask=async()=>approved;window.say=(...args)=>messages.push(args);
+      window.raijinMaintenance={refresh:async()=>{}};
+      window.current={active:false,state:'NORMAL',workers:[]};
+      window.api=async(path,options={})=>{calls.push({path,method:options.method||'GET'});
+        if(options.method==='POST')return {active:true,state:'DRAINING',execution_id:'execution-1',generation:1,workers:[]};
+        return current};
+    }''')
+    page.add_script_tag(content=Path('app/static/regional-maintenance.js').read_text())
+    return page
+
+
+def test_enters_only_with_consent_and_applies_after_safe_checkpoint():
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as runtime:
+        browser=runtime.chromium.launch(headless=True);page=setup(browser)
+        page.evaluate('''()=>{approved=false;window.first=RaijinRegionalMaintenance.run(async()=>applied++)}''')
+        page.wait_for_function('first !== undefined')
+        assert page.evaluate('first') is False
+        assert page.evaluate("calls.filter(item=>item.method==='POST').length") == 0
+        page.evaluate('''()=>{approved=true;window.second=RaijinRegionalMaintenance.run(async()=>applied++)}''')
+        page.get_by_role('dialog',name='Preparando manutenção').wait_for()
+        assert page.locator('#app').evaluate('(element)=>element.inert') is True
+        assert page.evaluate('applied') == 0
+        page.evaluate('''()=>{current={active:true,state:'QUIESCENT',quiescent:true,
+          execution_id:'execution-1',generation:1,workers:[]}}''')
+        page.wait_for_function('applied===1',timeout=10000)
+        page.wait_for_function("!document.querySelector('#regional-maintenance-session')")
+        assert page.locator('#app').evaluate('(element)=>element.inert') is False
+        assert page.evaluate("calls.filter(item=>item.method==='POST').map(item=>item.path)") == ['/api/admin/maintenance/enter']
+        browser.close()
+
+
+def test_cancel_keeps_maintenance_and_does_not_apply():
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as runtime:
+        browser=runtime.chromium.launch(headless=True);page=setup(browser)
+        page.evaluate('''()=>{window.result=RaijinRegionalMaintenance.run(async()=>applied++)}''')
+        page.get_by_role('button',name='Cancelar acompanhamento').click()
+        page.wait_for_function("!document.querySelector('#regional-maintenance-session')")
+        assert page.evaluate('applied') == 0
+        assert page.evaluate("calls.every(item=>!item.path.endsWith('/resume'))")
+        assert 'manutenção pode continuar ativa' in page.evaluate('messages[0][0]')
+        browser.close()
+
+
+def test_changed_maintenance_execution_never_applies():
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as runtime:
+        browser=runtime.chromium.launch(headless=True);page=setup(browser)
+        page.evaluate('''()=>{window.result=RaijinRegionalMaintenance.run(async()=>applied++).catch(error=>window.failure=error.message)}''')
+        page.get_by_role('dialog',name='Preparando manutenção').wait_for()
+        page.evaluate('''()=>{current={active:true,state:'QUIESCENT',quiescent:true,
+          execution_id:'different-execution',generation:2,workers:[]}}''')
+        page.wait_for_function('typeof failure === "string"',timeout=10000)
+        assert 'mudou ou foi encerrada' in page.evaluate('failure')
+        assert page.evaluate('applied') == 0
+        browser.close()
+
+
+def test_already_quiescent_maintenance_is_reused_and_not_reentered():
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as runtime:
+        browser=runtime.chromium.launch(headless=True);page=setup(browser)
+        page.evaluate('''()=>{current={active:true,state:'QUIESCENT',quiescent:true,
+          execution_id:'existing',generation:9,workers:[]};window.result=RaijinRegionalMaintenance.run(async()=>applied++)}''')
+        page.wait_for_function('applied===1')
+        assert page.evaluate("calls.every(item=>item.method==='GET')")
+        assert page.locator('#app').evaluate('(element)=>element.inert') is False
+        browser.close()
+
+
+def test_platform_update_in_progress_blocks_the_rollout():
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as runtime:
+        browser=runtime.chromium.launch(headless=True);page=setup(browser)
+        page.evaluate('''()=>{current={active:true,state:'UPDATING',quiescent:true,
+          execution_id:'existing',generation:9,workers:[]};window.result=RaijinRegionalMaintenance.run(async()=>applied++).catch(e=>window.failure=e.message)}''')
+        page.wait_for_function('typeof failure === "string"')
+        assert 'outro processo' in page.evaluate('failure') and page.evaluate('applied') == 0
+        assert page.evaluate("calls.every(item=>item.method==='GET')")
+        browser.close()
+
+
+def test_held_workers_do_not_override_other_maintenance_blockers():
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as runtime:
+        browser=runtime.chromium.launch(headless=True);page=setup(browser)
+        page.evaluate('''()=>{current={active:true,state:'DRAINING',quiescent:false,protocol:1,
+          execution_id:'existing',generation:9,blockers:['Operação local em execução'],
+          workers:['raikou-shin','raikou-sei','raikou-ko','raikou-kai','raikou-kei','raiju'].map(component=>({component,state:'HELD',generation:9,protocol:1}))};
+          window.result=RaijinRegionalMaintenance.run(async()=>applied++)}''')
+        page.get_by_text('Operação local em execução').wait_for()
+        assert page.locator('#regional-maintenance-session .held').count() == 6
+        assert page.evaluate('applied') == 0
+        page.get_by_role('button',name='Cancelar acompanhamento').click()
+        page.wait_for_function("!document.querySelector('#regional-maintenance-session')")
+        browser.close()
+
+
+def test_failed_apply_never_ends_maintenance():
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as runtime:
+        browser=runtime.chromium.launch(headless=True);page=setup(browser)
+        page.evaluate('''()=>{current={active:true,state:'QUIESCENT',quiescent:true,
+          execution_id:'existing',generation:9,workers:[]};window.result=RaijinRegionalMaintenance.run(async()=>{throw Error('perfil divergente')}).catch(e=>window.failure=e.message)}''')
+        page.wait_for_function("failure==='perfil divergente'")
+        assert page.evaluate("calls.every(item=>!item.path.endsWith('/resume'))")
+        assert page.locator('#app').evaluate('(element)=>element.inert') is False
+        browser.close()
+
+
+def test_closed_edit_during_confirmation_never_enters_maintenance():
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as runtime:
+        browser=runtime.chromium.launch(headless=True);page=setup(browser)
+        page.evaluate('''()=>{window.valid=true;window.ask=()=>new Promise(resolve=>window.answer=resolve);
+          window.result=RaijinRegionalMaintenance.run(async()=>applied++,{canContinue:()=>valid})}''')
+        page.wait_for_function('typeof answer === "function"')
+        page.evaluate('valid=false;answer(true)')
+        assert page.evaluate('result') is False
+        assert page.evaluate("calls.every(item=>item.method==='GET')")
+        assert page.evaluate('applied') == 0
+        browser.close()
+
+
+def test_lost_connection_does_not_show_stale_worker_as_held():
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as runtime:
+        browser=runtime.chromium.launch(headless=True);page=setup(browser)
+        page.evaluate('''()=>{const original=setTimeout;window.setTimeout=(fn,ms,...args)=>original(fn,ms===3000?40:ms,...args);
+          let n=0;window.api=async(path,options={})=>{if(options.method==='POST')return {active:true,state:'DRAINING',
+            execution_id:'x',generation:1,protocol:1,workers:[{component:'raikou-shin',state:'HELD',generation:1,protocol:1}]};
+            if(n++===0)return {active:false,state:'NORMAL'};throw Error('offline')};
+          window.result=RaijinRegionalMaintenance.run(async()=>applied++)}''')
+        page.get_by_text('Não foi possível atualizar o estado; tentando reconectar.').wait_for()
+        assert page.locator('#regional-maintenance-session .held').count() == 0
+        assert page.evaluate('applied') == 0
+        page.get_by_role('button',name='Cancelar acompanhamento').click()
+        page.wait_for_function("!document.querySelector('#regional-maintenance-session')")
+        browser.close()
+
+
+def test_reloaded_tab_restores_wait_without_reapplying_profile():
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as runtime:
+        browser=runtime.chromium.launch(headless=True);page=setup(browser)
+        page.evaluate('''()=>{sessionStorage.setItem('raijin-regional-maintenance-wait','execution-1');
+          current={active:true,state:'DRAINING',quiescent:false,execution_id:'execution-1',generation:1,workers:[]};
+          document.dispatchEvent(new Event('raijin:auth-ready'))}''')
+        page.get_by_role('dialog',name='Preparando manutenção').wait_for()
+        assert page.locator('#app').evaluate('(element)=>element.inert') is True
+        page.evaluate('''()=>{current={active:true,state:'QUIESCENT',quiescent:true,
+          execution_id:'execution-1',generation:1,workers:[]}}''')
+        page.wait_for_function("!document.querySelector('#regional-maintenance-session')",timeout=10000)
+        assert page.evaluate('applied') == 0
+        assert page.evaluate("calls.every(item=>item.method==='GET')")
+        assert 'revise e confirme novamente' in page.evaluate('messages[0][0]')
+        assert page.evaluate("sessionStorage.getItem('raijin-regional-maintenance-wait')") is None
+        browser.close()
