@@ -135,7 +135,7 @@
       description.textContent=workerDescriptions[name];description.hidden=!expanded.has(name);
       info.addEventListener('click',()=>{description.hidden=!description.hidden;info.setAttribute('aria-expanded',String(!description.hidden))});
       title.append(info,document.createTextNode(' '+label),description);
-      value.textContent={HELD:'Retido',WORKING:'Ocupado',WAITING:'Aguardando',UNKNOWN:'Sem confirmação'}[state]||'Sem confirmação';
+      value.textContent={HELD:'Retido',WORKING:'Ocupado',WAITING:'Aguardando',UNKNOWN:'Sem dados'}[state]||'Sem dados';
       value.className=state==='HELD'?'checkpoint-held':'checkpoint-waiting';
       li.append(title,value);list.append(li);
     }

@@ -80,7 +80,7 @@ def test_checkpoint_panel_shows_confirmed_workers_and_rate_limits_advisory_reque
     panel=page.locator('.checkpoint-panel')
     panel.get_by_text('Retido',exact=True).wait_for()
     assert 'Ocupado' in panel.inner_text()
-    assert 'Sem confirmação' in panel.inner_text()
+    assert 'Sem dados' in panel.inner_text()
     controls=panel.locator('button.checkpoint-info')
     assert controls.count()==6
     assert 'planejamento' in controls.nth(0).get_attribute('title')
@@ -96,7 +96,7 @@ def test_checkpoint_panel_shows_confirmed_workers_and_rate_limits_advisory_reque
     for _ in range(2): tick(page)
     assert page.evaluate("calls.filter(c=>c.path==='/api/admin/updates/checkpoints').length") == 1
     page.evaluate('offline=true');tick(page)
-    assert 'Sem confirmação' in panel.inner_text()
+    assert 'Sem dados' in panel.inner_text()
 
 
 def test_checkpoint_refreshes_after_drainage_and_places_icon_first(page):
