@@ -304,8 +304,10 @@ def test_exact_discovery_stops_new_requests_after_profile_is_disabled(setup, mon
 @pytest.mark.parametrize('entry',['dedicated','compatibility'])
 def test_existing_discovery_executors_claim_exact_key_jobs_without_mutating_source(setup,monkeypatch,entry):
     from sqlalchemy.orm import sessionmaker
-    from app import discovery_execution
+    from app import discovery_execution, aws_permission_jobs
     session,source,_,calls,_=setup;identity=str(uuid4());source_id=source.id
+    aws_permission_jobs.install(session.connection())
+    session.commit()
     discovery.start(session,source_id,payload('allowed/new'),0,identity)
     factory=sessionmaker(bind=session.get_bind(),expire_on_commit=False)
     if entry=='dedicated':

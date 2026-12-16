@@ -27,6 +27,11 @@ def run_once(role: str = ROLE) -> None:
     if role != ROLE:
         raise RuntimeError(f"Discovery execution does not support role {role!r}")
     with SessionLocal() as session:
+        # The deployed Kō uses this isolated entrypoint, not real_worker's
+        # legacy role dispatcher. Consume at most one durable probe per turn.
+        from app import aws_permission_worker
+        if aws_permission_worker.run_one(session):
+            return
         settings = runtime_settings(session)
         scope = Source.archived_at.is_(None), or_(MigrationProject.id.is_(None), MigrationProject.status != "PAUSED")
         interrupted = list(session.scalars(select(Source).outerjoin(MigrationProject, Source.migration_project_id == MigrationProject.id).where(Source.status == "DISCOVERING", *scope)))

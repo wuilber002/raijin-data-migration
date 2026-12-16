@@ -38,6 +38,8 @@ def test_dedicated_discovery_worker_redacts_untrusted_failure_text(monkeypatch):
                              discovery_started_at=None, discovery_elapsed_seconds=0)
     job = SimpleNamespace(source_id=4, mode="REMOTE_LIST", state="RUNNING")
     monkeypatch.setattr(discovery_execution, "SessionLocal", Session)
+    from app import aws_permission_worker
+    monkeypatch.setattr(aws_permission_worker, "run_one", lambda _session: False)
     monkeypatch.setattr(discovery_execution, "runtime_settings", lambda _session: SimpleNamespace(task_lease_seconds=300))
     monkeypatch.setattr(discovery_execution, "claim_discovery_job", lambda *_args: job)
     monkeypatch.setattr(discovery_execution, "discover", lambda *_args: (_ for _ in ()).throw(

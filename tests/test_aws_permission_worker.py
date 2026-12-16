@@ -101,6 +101,49 @@ def test_worker_refuses_to_claim_during_maintenance(monkeypatch):
         assert session.execute(select(jobs.jobs.c.state).where(jobs.jobs.c.id == job['id'])).scalar_one() == 'QUEUED'
 
 
+def test_deployed_discovery_entrypoint_consumes_existing_probe(monkeypatch):
+    from app import discovery_execution
+    engine = create_engine('sqlite://')
+    with engine.begin() as conn:
+        jobs.install(conn)
+        job, _ = jobs.enqueue(conn, project_id=1, source_id=2, permission='s3:ListBucket',
+                              prefix='data/', context_fingerprint='a' * 64)
+    project = SimpleNamespace(id=1)
+    source = SimpleNamespace(id=2, archived_at=None, migration_project_id=1)
+    monkeypatch.setattr(worker.maintenance, 'locked_control', lambda *_a, **_k: {'active': False})
+    monkeypatch.setattr(main, 'aws_permission_probe_fingerprint', lambda *_: 'a' * 64)
+    monkeypatch.setattr(main, 'project_source_aws_permission_report', lambda *_a, **_k:
+        {'checks': [{'permission': 's3:ListBucket', 'status': 'PASSED'}]})
+    class ProbeSession(Session):
+        def get(self, model, _id, **_kwargs):
+            return project if model is main.MigrationProject else source
+    monkeypatch.setattr(discovery_execution, 'SessionLocal', lambda: ProbeSession(engine))
+    monkeypatch.setattr(discovery_execution, 'runtime_settings', lambda _session:
+        (_ for _ in ()).throw(AssertionError('Probe must end this worker turn')))
+    discovery_execution.run_once.__wrapped__('raikou-ko')
+    with engine.connect() as conn:
+        row = conn.execute(select(jobs.jobs).where(jobs.jobs.c.id == job['id'])).mappings().one()
+        assert row['state'] == 'COMPLETED'
+        assert 'PASSED' in row['result_json']
+
+
+def test_deployed_discovery_entrypoint_resumes_discovery_when_probe_queue_empty(monkeypatch):
+    from app import discovery_execution
+    engine = create_engine('sqlite://')
+    with engine.begin() as conn:
+        jobs.install(conn)
+    monkeypatch.setattr(worker.maintenance, 'locked_control', lambda *_a, **_k: {'active': False})
+    monkeypatch.setattr(discovery_execution, 'SessionLocal', lambda: Session(engine))
+    class DiscoveryReached(Exception):
+        pass
+    def reached(_session):
+        raise DiscoveryReached
+    monkeypatch.setattr(discovery_execution, 'runtime_settings', reached)
+    import pytest
+    with pytest.raises(DiscoveryReached):
+        discovery_execution.run_once.__wrapped__('raikou-ko')
+
+
 def test_worker_can_test_connection_with_valid_route_and_unknown_bucket_region(monkeypatch):
     engine = create_engine('sqlite://')
     with engine.begin() as conn:
