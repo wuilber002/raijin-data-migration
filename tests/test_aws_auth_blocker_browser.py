@@ -35,6 +35,34 @@ def test_auth_preview_waits_and_ignores_response_after_close():
         browser.close()
 
 
+def test_auth_preview_preserves_previous_data_but_disables_stale_unlock():
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('<html><body></body></html>')
+        page.evaluate('''()=>{window.fmt=String;window.escape=String;window.say=()=>{};window.calls=[];
+          window.openModal=id=>document.querySelector(id).classList.remove('hidden');
+          window.closeModal=id=>document.querySelector(id).classList.add('hidden');
+          window.api=(path,options={})=>{calls.push({path,options});if(calls.length===1)return Promise.resolve({items:[{
+            context_key:'a'.repeat(64),incident_id:'b'.repeat(32),source_id:38,aws_region:'us-east-1',error_code:'InvalidClientTokenId',
+            failure_count:2,operation:'AssumeRole',last_failure_at:'2026-12-04',source_count:1,sources:[{id:38,name:'source'}]}],more:false});
+            return new Promise(resolve=>window.finish=resolve)};}''')
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=Path('app/static/aws-auth-blocks.js').read_text())
+        page.evaluate('openAwsAuthBlocks(3)')
+        consent=page.get_by_label('Corrigi a causa',exact=False);consent.check()
+        button=page.get_by_role('button',name='Validar credenciais e desbloquear')
+        assert button.is_enabled()
+        page.evaluate('()=>{void openAwsAuthBlocks(3)}')
+        page.wait_for_function('typeof finish === "function"')
+        assert 'source' in page.locator('#aws-auth-blocks-content').inner_text()
+        assert consent.is_disabled() and button.is_disabled()
+        page.get_by_role('button',name='Fechar').click()
+        page.evaluate('finish({items:[],more:false})')
+        assert page.evaluate("calls.every(call=>(call.options.method||'GET')==='GET')")
+        browser.close()
+
+
 def test_identity_check_available_without_incident_and_never_unlocks():
     playwright=pytest.importorskip('playwright.sync_api')
     with playwright.sync_playwright() as p:
