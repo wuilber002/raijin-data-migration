@@ -4,6 +4,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 import test_maintenance_http  # Configure application before importing it.
+from test_cost_pricing_reads_postgres import pricing_postgres
 from app import main, aws_permission_jobs as jobs, aws_permission_worker as worker
 
 
@@ -142,6 +143,33 @@ def test_deployed_discovery_entrypoint_resumes_discovery_when_probe_queue_empty(
     import pytest
     with pytest.raises(DiscoveryReached):
         discovery_execution.run_once.__wrapped__('raikou-ko')
+
+
+def test_deployed_entrypoint_processes_persisted_queue_on_postgres(pricing_postgres, monkeypatch):
+    from app import discovery_execution
+    engine = pricing_postgres
+    with engine.begin() as conn:
+        jobs.install(conn)
+        first, _ = jobs.enqueue(conn, project_id=1, source_id=2, permission='s3:ListBucket',
+                                prefix='data/', context_fingerprint='a' * 64)
+        second, _ = jobs.enqueue(conn, project_id=1, source_id=2, permission='s3:GetBucketLocation',
+                                 prefix=None, context_fingerprint='a' * 64)
+    project = SimpleNamespace(id=1)
+    source = SimpleNamespace(id=2, archived_at=None, migration_project_id=1)
+    monkeypatch.setattr(worker.maintenance, 'locked_control', lambda *_a, **_k: {'active': False})
+    monkeypatch.setattr(main, 'aws_permission_probe_fingerprint', lambda *_: 'a' * 64)
+    monkeypatch.setattr(main, 'project_source_aws_permission_report', lambda *_a, **kwargs:
+        {'checks': [{'permission': kwargs['permission'], 'status': 'PASSED'}]})
+    class ProbeSession(Session):
+        def get(self, model, _id, **_kwargs):
+            return project if model is main.MigrationProject else source
+    monkeypatch.setattr(discovery_execution, 'SessionLocal', lambda: ProbeSession(engine))
+    for expected in (first, second):
+        discovery_execution.run_once.__wrapped__('raikou-ko')
+        with engine.connect() as conn:
+            row = conn.execute(select(jobs.jobs).where(jobs.jobs.c.id == expected['id'])).mappings().one()
+            assert row['state'] == 'COMPLETED'
+            assert expected['permission'] in row['result_json']
 
 
 def test_worker_can_test_connection_with_valid_route_and_unknown_bucket_region(monkeypatch):
