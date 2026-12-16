@@ -286,7 +286,10 @@ def test_initial_source_and_tasks_do_not_wait_for_settings_or_history(page):
     page.add_script_tag(content=block)
     page.evaluate('() => { window.pending=refreshAll(); }')
     page.wait_for_function("calls.includes('source') && calls.includes('tasks')")
-    assert page.evaluate('calls') == ['sources', 'source', 'tasks']
+    calls = page.evaluate('calls')
+    assert calls.count('tasks') == 1 and calls.count('events') == 1
+    assert calls.count('sources') == 1 and calls.count('source') == 1
+    assert calls.index('sources') < calls.index('source')
     page.evaluate('''() => { finishHistory();finishSettings();return pending }''')
 
 
