@@ -112,6 +112,32 @@ def test_pagination_and_selectivity(session):
     assert session.scalar(select(func.count()).select_from(main.TransferQueueItem).where(main.TransferQueueItem.state == "FAILED")) == 102
 
 
+def test_bulk_pages_over_thousand_items_with_fixed_upper_bound(session):
+    source, wave, obj, item = failed(session)
+    objects=[main.ObjectRecord(source_id=source.id,wave_id=wave.id,object_key=f'bulk-{index}',
+        size_bytes=1,storage_class='STANDARD',state='FAILED') for index in range(1005)]
+    session.add_all(objects);session.flush()
+    session.add_all([main.TransferQueueItem(source_id=source.id,wave_id=wave.id,object_id=obj.id,
+        size_bytes=1,state='FAILED') for obj in objects]);session.commit()
+    first=retry.preview(session,wave.id);upper=first['upper_bound_id']
+    late=main.ObjectRecord(source_id=source.id,wave_id=wave.id,object_key='late',size_bytes=1,
+        storage_class='STANDARD',state='FAILED')
+    session.add(late);session.flush()
+    late_item=main.TransferQueueItem(source_id=source.id,wave_id=wave.id,object_id=late.id,size_bytes=1,state='FAILED')
+    session.add(late_item);session.commit()
+    total=0;after=0
+    while True:
+        page=retry.preview(session,wave.id,after,upper)
+        assert page['upper_bound_id']==upper and len(page['items'])<=100
+        eligible=[row for row in page['items'] if row['eligible']]
+        if eligible:
+            total+=retry.retry(session,wave.id,retry.RetryRequest(confirmed=True,items=eligible),actor='operator')['requeued']
+        if page['next_after_id'] is None:break
+        after=page['next_after_id']
+    assert total==1006 and late_item.state=='FAILED'
+    assert session.scalar(select(func.count()).select_from(main.RestoreAttempt))==0
+
+
 def test_three_durable_401_retries_then_block_and_manual_new_cycle(session, monkeypatch):
     _, wave, obj, item = failed(session)
     now = main.utcnow()

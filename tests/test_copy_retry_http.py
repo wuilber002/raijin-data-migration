@@ -14,6 +14,10 @@ def test_http_copy_retry_permission_confirmation_and_duplicate(http_runtime):
     viewer = client_for("VIEWER")
     preview = viewer.get(f"/api/waves/{wave_id}/copy-retry-preview")
     assert preview.status_code == 200
+    assert preview.json()['upper_bound_id'] == item_id
+    assert viewer.get(f'/api/waves/{wave_id}/copy-retry-preview?until_id=0').json()['items'] == []
+    assert viewer.get(f'/api/waves/{wave_id}/copy-retry-preview?until_id=-1').status_code == 422
+    assert viewer.get(f'/api/waves/{wave_id}/copy-retry-preview?after_id={2**63}').status_code == 422
     payload = dict(confirmed=True, items=preview.json()["items"])
     assert TestClient(main.app).post(path, json=payload).status_code == 401
     assert viewer.post(path, json=payload).status_code == 403

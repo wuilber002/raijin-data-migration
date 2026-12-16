@@ -21420,8 +21420,8 @@ def queue_all_planned_waves(source_id: int, session: Session = Depends(get_sessi
 
 
 @app.get("/api/waves/{wave_id}/copy-retry-preview")
-def copy_retry_preview(wave_id: int, after_id: int = 0, session: Session = Depends(get_session), managed_read: bool = False) -> dict:
-    if after_id < 0:
+def copy_retry_preview(wave_id: int, after_id: int = 0, until_id: int | None = None, session: Session = Depends(get_session), managed_read: bool = False) -> dict:
+    if after_id < 0 or after_id >= 2**63 or (until_id is not None and not 0 <= until_id < 2**63):
         raise HTTPException(422, "Cursor inválido.")
     if managed_read:
         if not 0 < wave_id < 2**63:
@@ -21429,7 +21429,7 @@ def copy_retry_preview(wave_id: int, after_id: int = 0, session: Session = Depen
         if not console_read_admission.try_admit(session, 'copy-retry-preview', wave_id):
             return console_read_admission.pending()
         bound_operational_read(session)
-    return copy_retry.preview(session, wave_id, after_id)
+    return copy_retry.preview(session, wave_id, after_id, until_id)
 
 
 @app.post("/api/waves/{wave_id}/retry-copy")

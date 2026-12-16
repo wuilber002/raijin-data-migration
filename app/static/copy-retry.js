@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const content = document.querySelector('#copy-retry-content');
-  let waveId, cursor = 0, serial = 0, pending = false, read = null, displayedKey = null;
+  let waveId, cursor = 0, serial = 0, pending = false, read = null, displayedKey = null, bulkStop = false, bulkRead = null;
   const node = (tag, text, cls) => {
     const item = document.createElement(tag);
     if (text !== undefined) item.textContent = text;
@@ -63,7 +63,7 @@
       }
       if (rows.length) content.append(table);
       const label = node('label', undefined, 'copy-retry-confirmation'), confirmed = node('input');
-      confirmed.type = 'checkbox'; label.append(confirmed, node('span', 'Corrigi a causa e autorizo retentar somente os itens selecionados.'));
+      confirmed.type = 'checkbox'; label.append(confirmed, node('span', 'Corrigi a causa e autorizo a retentativa de cópia escolhida.'));
       confirmed.onchange = () => sync(); content.append(label);
       const status = node('p', '', 'hint'); status.setAttribute('role', 'status'); content.append(status);
       const submit = button('Desbloquear e retentar cópia', async () => {
@@ -81,8 +81,54 @@
           content.append(button('Atualizar prévia', () => load(cursor)));
         } finally { pending = false; }
       });
-      function sync() { submit.disabled = pending || !confirmed.checked || !selected.size; }
-      sync(); content.append(submit);
+      const bulk = button('Desbloquear todos os elegíveis', async () => {
+        if (pending || !confirmed.checked) return;
+        pending = true; sync();
+        const approved = await ask(`Desbloquear todos os itens de cópia elegíveis da wave #${currentWave}?\n\nA operação percorre a wave em lotes de até ${data.page_size} itens, até o maior ID bloqueado no início. A elegibilidade é verificada em cada lote; novos IDs maiores ficam para outra execução. Entregas e pausas são preservadas e nenhum restore é solicitado. Itens inelegíveis serão ignorados. Pode gerar chamadas e custos de transferência. Fechar ou interromper para após o lote em andamento.`,
+          {confirmLabel:'Confirmar todos',danger:true});
+        if (!approved || document.querySelector('#copy-retry-modal').classList.contains('hidden')) { pending=false;sync();return; }
+        bulkStop=false; bulkRead=new AbortController();
+        content.querySelectorAll('input,button').forEach(item=>{item.disabled=true});
+        const stop=button('Interromper após o lote atual',()=>{bulkStop=true;bulkRead.abort();stop.disabled=true;status.textContent='Interrupção solicitada; aguardando o lote em andamento.'});
+        content.append(stop);
+        let after=0, upper=null, requeued=0, skipped=0, batches=0;
+        try {
+          do {
+            if(bulkStop)break;
+            status.textContent=`Consultando lote ${batches+1} · ${requeued} desbloqueado(s), ${skipped} ignorado(s)…`;
+            const suffix=upper===null?'':`&until_id=${upper}`;
+            const page=await RaijinPanelReads.fetchLong(`/api/waves/${currentWave}/copy-retry-preview?after_id=${after}${suffix}`,
+              {signal:bulkRead.signal,managedRead:true});
+            if(bulkStop)break;
+            if(!page || !Array.isArray(page.items) || !Number.isSafeInteger(page.upper_bound_id) || page.upper_bound_id<0
+                || page.items.length>100 || (upper!==null && page.upper_bound_id!==upper))throw Error('Prévia de lote incompatível.');
+            if(upper===null)upper=page.upper_bound_id;
+            const eligible=page.items.filter(item=>item.eligible);
+            skipped+=page.items.length-eligible.length;
+            if(eligible.length){
+              status.textContent=`Desbloqueando lote ${batches+1} · ${requeued} já confirmado(s)…`;
+              const result=await api(`/api/waves/${currentWave}/retry-copy`,{method:'POST',headers:{'content-type':'application/json'},
+                body:JSON.stringify({confirmed:true,items:eligible.map(item=>({queue_item_id:item.queue_item_id,fingerprint:item.fingerprint}))})});
+              if(!Number.isSafeInteger(result.requeued)||result.requeued!==eligible.length)throw Error('Resultado do lote incompatível; confira a fila antes de repetir.');
+              requeued+=result.requeued;
+            }
+            batches++;
+            if(page.next_after_id===null)break;
+            if(!Number.isSafeInteger(page.next_after_id)||page.next_after_id<=after||page.next_after_id>upper)throw Error('Cursor do lote incompatível.');
+            after=page.next_after_id;
+            await new Promise(resolve=>setTimeout(resolve,100));
+          } while(!bulkStop);
+          message(`${bulkStop?'Interrompido':'Concluído'}: ${requeued} item(ns) desbloqueado(s), ${skipped} inelegível(is) ignorado(s), em ${batches} lote(s). Nenhum restore foi solicitado; pausas e drenagens foram preservadas.`);
+        } catch(error) {
+          if(bulkStop && error.name==='AbortError')
+            message(`Interrompido: ${requeued} item(ns) desbloqueado(s), ${skipped} inelegível(is) ignorado(s), em ${batches} lote(s). Nenhum restore foi solicitado; pausas e drenagens foram preservadas.`);
+          else message(`Operação interrompida após ${requeued} item(ns) confirmados e ${skipped} ignorados: ${error.message}. O último lote pode ter sido aplicado se a resposta foi perdida; atualize a prévia antes de repetir.`);
+        } finally {
+          bulkRead=null;pending=false;content.append(button('Atualizar prévia',()=>load(0)));
+        }
+      });
+      function sync() { submit.disabled = pending || !confirmed.checked || !selected.size; bulk.disabled=pending||!confirmed.checked; }
+      sync(); content.append(submit,bulk);
       if (after) content.append(button('Voltar ao início', () => load(0)));
       if (data.next_after_id) content.append(button('Próxima página', () => load(data.next_after_id)));
       displayedKey=key;
@@ -103,7 +149,7 @@
   };
   const modal = document.querySelector('#copy-retry-modal');
   new MutationObserver(() => {
-    if (modal.classList.contains('hidden') && read) { ++serial; read.controller.abort(); read = null; }
+    if (modal.classList.contains('hidden')) { if(read){++serial;read.controller.abort();read=null;} if(pending&&bulkRead){bulkStop=true;bulkRead.abort();} }
   }).observe(modal, {attributes:true, attributeFilter:['class']});
   const previousReport = report;
   report = async function(id) {

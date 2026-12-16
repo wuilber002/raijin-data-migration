@@ -88,14 +88,19 @@ def blocked(item, obj, wave, source, now):
     return availability_block(item, obj, now)
 
 
-def preview(session, wave_id, after_id=0):
+def preview(session, wave_id, after_id=0, until_id=None):
     from app import main as m
     wave = m.wave_or_404(session, wave_id)
     source = m.source_or_404(session, wave.source_id)
+    if until_id is None:
+        until_id = session.scalar(select(m.TransferQueueItem.id).where(
+            m.TransferQueueItem.wave_id == wave.id, m.TransferQueueItem.state == 'FAILED'
+        ).order_by(m.TransferQueueItem.id.desc()).limit(1)) or 0
     rows = list(session.execute(select(m.TransferQueueItem, m.ObjectRecord).join(
         m.ObjectRecord, m.ObjectRecord.id == m.TransferQueueItem.object_id
     ).where(m.TransferQueueItem.wave_id == wave.id, m.TransferQueueItem.state == "FAILED",
-            m.TransferQueueItem.id > after_id).order_by(m.TransferQueueItem.id).limit(PAGE_SIZE + 1)))
+            m.TransferQueueItem.id > after_id, m.TransferQueueItem.id <= until_id)
+            .order_by(m.TransferQueueItem.id).limit(PAGE_SIZE + 1)))
     items, now = [], m.utcnow()
     for item, obj in rows[:PAGE_SIZE]:
         reason, recovery = blocked(item, obj, wave, source, now), policy(item)
@@ -104,7 +109,7 @@ def preview(session, wave_id, after_id=0):
                           fingerprint=fingerprint(item, obj, wave),
                           oci_401_failures=recovery.get("oci_401_failures", 0)))
     return dict(wave_id=wave.id, items=items, next_after_id=items[-1]["queue_item_id"] if len(rows) > PAGE_SIZE else None,
-                page_size=PAGE_SIZE, auto_retry_delays_seconds=list(OCI_AUTH_DELAYS))
+                page_size=PAGE_SIZE, upper_bound_id=until_id, auto_retry_delays_seconds=list(OCI_AUTH_DELAYS))
 
 
 def retry(session, wave_id, payload, *, actor):

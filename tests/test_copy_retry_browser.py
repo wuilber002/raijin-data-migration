@@ -106,6 +106,81 @@ def test_late_preview_is_scoped_and_does_not_start_retry():
         browser.close()
 
 
+def test_bulk_retry_requires_confirmation_and_processes_all_pages_in_bounded_batches():
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True)
+        page=browser.new_page()
+        page.set_content('<div id="copy-retry-modal" class="hidden"><div id="copy-retry-content"></div></div><div id="wave-report-content"></div>')
+        page.evaluate('''()=>{
+          window.report=async()=>({});window.bytes=String;window.calls=[];window.approved=false;
+          window.openModal=id=>document.querySelector(id).classList.remove('hidden');
+          window.ask=async()=>approved;
+          window.api=async(path,options)=>{
+            if(options?.method==='POST'){const body=JSON.parse(options.body);calls.push(body);return {requeued:body.items.length}}
+            const url=new URL(path,'http://test');const after=Number(url.searchParams.get('after_id')||0);
+            const upper=Number(url.searchParams.get('until_id')||1101);
+            const items=Array.from({length:Math.min(100,upper-after)},(_,n)=>{const id=after+n+1;
+              return {queue_item_id:id,object_id:id,size_bytes:1,storage_class:'STANDARD',eligible:id!==42,fingerprint:'a'.repeat(64)}});
+            return {items,page_size:100,upper_bound_id:upper,next_after_id:after+items.length<upper?after+items.length:null};
+          };
+        }''')
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=Path('app/static/copy-retry.js').read_text())
+        page.evaluate('void openCopyRetry(67)')
+        button=page.get_by_role('button',name='Desbloquear todos os elegíveis')
+        button.wait_for();assert button.is_disabled()
+        page.get_by_label('Corrigi a causa',exact=False).check()
+        button.click();assert page.evaluate('calls.length')==0
+        page.evaluate('approved=true');button.click()
+        page.get_by_text('Concluído: 1100 item(ns)',exact=False).wait_for(timeout=15000)
+        assert page.evaluate('calls.length')==12
+        assert page.evaluate('calls.every(call=>call.confirmed && call.items.length<=100)')
+        assert page.evaluate('calls.flatMap(call=>call.items).some(item=>item.queue_item_id===42)') is False
+        assert '1 inelegível' in page.locator('#copy-retry-content').inner_text()
+        browser.close()
+
+
+@pytest.mark.parametrize('mode', ['stop', 'error'])
+def test_bulk_retry_reports_confirmed_partial_work_and_never_retries_ambiguous_post(mode):
+    playwright=pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as runner:
+        browser=runner.chromium.launch(headless=True);page=browser.new_page()
+        page.set_content('<div id="copy-retry-modal" class="hidden"><div id="copy-retry-content"></div></div><div id="wave-report-content"></div>')
+        page.evaluate('''mode=>{
+          window.report=async()=>({});window.bytes=String;window.calls=[];window.ask=async()=>true;window.mode=mode;
+          window.openModal=id=>document.querySelector(id).classList.remove('hidden');
+          window.api=async(path,options)=>{
+            if(options?.method==='POST'){
+              const body=JSON.parse(options.body);calls.push(body);
+              if(mode==='stop' && calls.length===1)return new Promise(resolve=>window.finishPost=()=>resolve({requeued:body.items.length}));
+              if(mode==='error' && calls.length===2)throw Error('resposta perdida');
+              return {requeued:body.items.length};
+            }
+            const url=new URL(path,'http://test'),after=Number(url.searchParams.get('after_id')||0),upper=250;
+            const items=Array.from({length:Math.min(100,upper-after)},(_,n)=>({queue_item_id:after+n+1,
+              object_id:after+n+1,size_bytes:1,eligible:true,fingerprint:'a'.repeat(64)}));
+            return {items,page_size:100,upper_bound_id:upper,next_after_id:after+items.length<upper?after+items.length:null};
+          };
+        }''',mode)
+        page.add_script_tag(content=Path('app/static/console-panel-reads.js').read_text())
+        page.add_script_tag(content=Path('app/static/copy-retry.js').read_text())
+        page.evaluate('void openCopyRetry(67)')
+        page.get_by_label('Corrigi a causa',exact=False).check()
+        page.get_by_role('button',name='Desbloquear todos os elegíveis').click()
+        if mode=='stop':
+            page.wait_for_function('typeof finishPost==="function"')
+            page.get_by_role('button',name='Interromper após o lote atual').click()
+            page.evaluate('finishPost()')
+            page.get_by_text('Interrompido: 100 item(ns)',exact=False).wait_for()
+            assert page.evaluate('calls.length')==1
+        else:
+            page.get_by_text('Operação interrompida após 100 item(ns)',exact=False).wait_for()
+            assert page.evaluate('calls.length')==2
+            assert 'resposta foi perdida' in page.locator('#copy-retry-content').inner_text()
+        browser.close()
+
+
 def production_styles(shell):
     """Preserve stylesheet order, including the global label column layout."""
     parts = []
