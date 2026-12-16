@@ -125,6 +125,31 @@ def test_certification_does_not_claim_creation_failed_when_refresh_fails():
     assert all(not message.startswith('Certificação operacional:') for message in messages)
 
 
+def test_new_certification_sends_explicit_confirmation_only_after_approval():
+    quickjs = pytest.importorskip('quickjs')
+    page = Path('app/static/index.html').read_text(encoding='utf-8')
+    handler = next(line for line in page.splitlines()
+        if "const button=event.target.closest?.('[data-connection-restore-test]')" in line)
+    ctx = quickjs.Context()
+    ctx.eval('''let callback, calls=[], approved=false, question='';
+      const document={addEventListener(_event,fn){callback=fn}};
+      const button={dataset:{sourceId:'2',newAttempt:'true'},disabled:false},event={target:{closest:()=>button}};
+      async function ask(text){question=text;return approved} function selected(){return 7}function fmt(v){return String(v)}
+      async function api(path,options){calls.push({path,body:JSON.parse(options.body)});return {wave_id:42,reused:false}}
+      async function loadCurrentAwsPermissionReport(){return {}}function openAwsPermissionReport(){} function say(){} async function refreshMigration(){}''')
+    ctx.eval(handler)
+    ctx.eval('callback(event)')
+    while ctx.execute_pending_job():
+        pass
+    assert ctx.eval('calls.length') == 0
+    assert 'nova certificação' in ctx.eval('question')
+    ctx.eval('approved=true;callback(event)')
+    while ctx.execute_pending_job():
+        pass
+    assert json.loads(ctx.eval('JSON.stringify(calls[0].body)')) == {
+        'confirmed': True, 'new_attempt': True, 'restore_tier': 'BULK', 'restore_days': 3}
+
+
 def test_permission_report_keeps_regional_controls_on_their_own_headings():
     quickjs = pytest.importorskip('quickjs')
     page = Path('app/static/index.html').read_text(encoding='utf-8')

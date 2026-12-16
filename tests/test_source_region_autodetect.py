@@ -1245,6 +1245,12 @@ def test_restore_certification_reuses_only_aligned_regional_profile(monkeypatch)
             main.start_restore_permission_test(1, 1, retry, session)
         assert error.value.status_code == 409 and 'terminal confirmado' in error.value.detail
         session.delete(session.get(main.RestoreAttempt, 99)); session.flush()
+        session.add(main.RestoreAttempt(id=100, wave_id=1, aws_region='us-east-1'))
+        session.flush()
+        with pytest.raises(HTTPException) as error:
+            main.start_restore_permission_test(1, 1, retry, session)
+        assert error.value.status_code == 409 and 'não possui confirmação' in error.value.detail
+        session.delete(session.get(main.RestoreAttempt, 100)); session.flush()
         with pytest.raises(HTTPException) as error:
             main.start_restore_permission_test(1, 1, retry, session)
         assert error.value.status_code == 409 and 'não possui objeto' in error.value.detail

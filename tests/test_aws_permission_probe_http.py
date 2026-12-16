@@ -5,6 +5,39 @@ from test_maintenance_http import http_runtime, client_for
 from app import main, aws_permission_jobs
 
 
+def test_new_real_certification_requires_approval_and_reuses_no_active_wave(http_runtime):
+    engine, _ = http_runtime
+    with Session(engine) as session:
+        project = main.MigrationProject(name='Real retry')
+        connection = main.AwsConnection(label='AWS retry', secret_ocid='secret',
+            aws_account_id='123456789012', default_region='us-east-1', control_bucket='control')
+        profile = main.AwsConnectionRegion(aws_connection=connection, aws_region='us-east-1',
+            control_bucket='control', active=True, s3_addressing_style='auto')
+        source = main.Source(name='archive-retry', s3_bucket='archive-retry', aws_region='us-east-1',
+            aws_bucket_region='us-east-1', destination_bucket='destination', migration_project=project,
+            aws_connection=connection, aws_connection_region=profile)
+        main.freeze_source_endpoint_configuration(source, connection)
+        session.add(source); session.flush()
+        old = main.Wave(source_id=source.id, name='old-cert', max_bytes=1, restore_days=3,
+            restore_tier='BULK', status='FAILED', planner_mode='PERMISSION_OPERATIONAL')
+        candidate = main.ObjectRecord(source_id=source.id, object_key='archive.dat', size_bytes=10,
+            storage_class='GLACIER', state=main.ObjectState.DISCOVERED, is_current_revision=True)
+        session.add_all([old, candidate]); session.commit()
+        project_id, source_id, old_id = project.id, source.id, old.id
+    path = f'/api/migration-projects/{project_id}/sources/{source_id}/restore-permission-test'
+    request = {'confirmed': True, 'new_attempt': True, 'restore_days': 3, 'restore_tier': 'BULK'}
+    client = client_for('ADMIN')
+    assert client.post(path, json={**request, 'confirmed': False}).status_code == 422
+    assert client_for('VIEWER').post(path, json=request).status_code == 403
+    response = client.post(path, json=request)
+    assert response.status_code == 201, response.text
+    assert response.json()['reused'] is False and response.json()['wave_id'] != old_id
+    assert client.post(path, json=request).status_code == 409
+    with Session(engine) as session:
+        assert session.query(main.Wave).count() == 2
+        assert session.query(main.Task).filter_by(wave_id=response.json()['wave_id']).count() == 1
+
+
 def test_operational_certification_progress_is_scoped_and_never_infers_success(http_runtime):
     engine, _ = http_runtime
     with Session(engine) as session:

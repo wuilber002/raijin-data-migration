@@ -474,6 +474,59 @@ def test_concurrent_certification_requests_create_one_wave(pricing_postgres, mon
         assert len(list(session.scalars(select(main.Task.id)))) == 1
 
 
+def test_concurrent_new_certifications_do_not_create_duplicate_waves(pricing_postgres, monkeypatch):
+    engine = pricing_postgres
+    main.Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        account = session.get(main.AwsConnection, 1)
+        project = main.MigrationProject(id=1, name='project')
+        profile = main.AwsConnectionRegion(id=1, aws_connection=account, aws_region='us-east-1',
+            control_bucket='control', active=True, s3_addressing_style='auto')
+        source = main.Source(id=1, name='source', s3_bucket='bucket', aws_region='us-east-1',
+            aws_bucket_region='us-east-1', aws_connection=account, aws_connection_region=profile,
+            migration_project=project, destination_bucket='dest')
+        main.freeze_source_endpoint_configuration(source, account)
+        session.add(source); session.flush()
+        session.add(main.Wave(source_id=1, name='old-cert', max_bytes=1, restore_days=3,
+            restore_tier='BULK', status='FAILED', planner_mode='PERMISSION_OPERATIONAL'))
+        session.commit()
+    started, release, second_started = Event(), Event(), Event()
+    candidate = SimpleNamespace(id=123, object_key='test', size_bytes=1, storage_class='GLACIER')
+    monkeypatch.setattr(main, 'permission_restore_candidate', lambda *_: candidate)
+    def assign(session, source_id, name, max_bytes, restore_days, restore_tier, _items, **kwargs):
+        wave = main.Wave(source_id=source_id, name=name, max_bytes=max_bytes, restore_days=restore_days,
+                         restore_tier=restore_tier, planner_mode=kwargs['planner_mode'])
+        session.add(wave); session.flush(); started.set()
+        assert release.wait(30)
+        return wave
+    monkeypatch.setattr(main, 'assign_wave', assign)
+    payload = main.RestorePermissionTestRequest(confirmed=True, new_attempt=True, restore_days=3, restore_tier='BULK')
+    def run(second=False):
+        if second:
+            assert started.wait(30)
+        with Session(engine) as session:
+            if second:
+                def signal(_conn, _cursor, statement, *_args):
+                    if 'aws_connections' in statement.lower() and 'for update' in statement.lower():
+                        second_started.set()
+                event.listen(session.connection(), 'before_cursor_execute', signal)
+            try:
+                return main.start_restore_permission_test(1, 1, payload, session)
+            except HTTPException as error:
+                return error.status_code
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.submit(run), pool.submit(run, True)
+        try:
+            assert second_started.wait(30)
+        finally:
+            release.set()
+        created, blocked = first.result(timeout=60), second.result(timeout=60)
+    assert created['reused'] is False and blocked == 409
+    with Session(engine) as session:
+        assert len(list(session.scalars(select(main.Wave.id)))) == 2
+        assert len(list(session.scalars(select(main.Task.id)))) == 1
+
+
 def test_certification_rechecks_source_after_waiting_for_connection_lock(pricing_postgres, monkeypatch):
     engine = pricing_postgres
     main.Base.metadata.create_all(engine)

@@ -13851,7 +13851,7 @@ def start_restore_permission_test(project_id: int, source_id: int, payload: Rest
             Source.archived_at.is_(None),
             source_region_aligned_condition(),
             Wave.planner_mode.in_(("PERMISSION_PREFLIGHT", "PERMISSION_OPERATIONAL")),
-        ).order_by(Wave.id.desc()).limit(1))
+        ).order_by(Wave.id.desc()).limit(1).with_for_update(of=Wave))
         if existing is not None:
             if not payload.new_attempt:
                 return {
@@ -13865,6 +13865,9 @@ def start_restore_permission_test(project_id: int, source_id: int, payload: Rest
             if session.scalar(select(Task.id).where(Task.wave_id == existing.id,
                     Task.state.in_((TaskState.READY, TaskState.RUNNING, TaskState.PAUSED))).limit(1)):
                 raise HTTPException(status_code=409, detail='A certificação anterior ainda possui tarefa ativa; aguarde a conclusão.')
+            if session.scalar(select(RestoreAttempt.id).where(
+                    RestoreAttempt.wave_id == existing.id, RestoreAttempt.job_id.is_(None)).limit(1)):
+                raise HTTPException(status_code=409, detail='Uma tentativa anterior não possui confirmação do job Batch; reconcilie-a antes de outra certificação.')
             uncertain_job = session.scalar(select(RestoreAttempt.id).where(
                 RestoreAttempt.wave_id == existing.id, RestoreAttempt.job_id.is_not(None),
                 or_(RestoreAttempt.job_status.is_(None),
