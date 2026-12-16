@@ -329,3 +329,29 @@ def test_board_materializes_only_the_latest_task_per_wave(session):
     finally: event.remove(session,'loaded_as_persistent',observe)
     assert {wave['wave_id'] for wave in result['waves']}==wave_ids
     assert dict(loaded)==expected and len(loaded)==len(waves)
+
+
+def test_board_materializes_latest_restore_attempt_by_timestamp_then_id(session):
+    source=m.Source(name='board-attempt-history',s3_bucket='board-attempts',aws_region='us-east-1',destination_bucket='target')
+    session.add(source);session.flush()
+    wave=m.Wave(source_id=source.id,name='wave',planner_mode='IMPORT_PIPELINE',status='COMPLETED',
+        max_bytes=1,restore_days=4,restore_tier='BULK')
+    session.add(wave);session.flush()
+    recent=m.utcnow()
+    session.add_all([m.RestoreAttempt(wave_id=wave.id,aws_region='us-east-1',created_at=recent-timedelta(days=1))
+                     for _ in range(80)])
+    session.add_all([m.RestoreAttempt(wave_id=wave.id,aws_region='us-east-1',created_at=recent) for _ in range(2)])
+    session.add(m.RestoreAttempt(wave_id=wave.id,aws_region='us-east-1',created_at=recent-timedelta(days=2)))
+    session.commit()
+    source_id=source.id; wave_id=wave.id
+    expected=session.query(m.RestoreAttempt.id).filter(m.RestoreAttempt.wave_id==wave_id).order_by(
+        m.RestoreAttempt.created_at.desc(),m.RestoreAttempt.id.desc()).first()[0]
+    session.expunge_all()
+    loaded=[]
+    def observe(_session, instance):
+        if isinstance(instance,m.RestoreAttempt):loaded.append(instance.id)
+    event.listen(session,'loaded_as_persistent',observe)
+    try: result=m.flight_board(source_id=source_id,run_id=None,session=session)
+    finally: event.remove(session,'loaded_as_persistent',observe)
+    assert result['waves'][0]['wave_id']==wave_id
+    assert loaded==[expected]

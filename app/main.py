@@ -10258,13 +10258,21 @@ def flight_board(source_id: int | None = Query(default=None, ge=1),
     # A reapproval retains historical evidence from the previous paid
     # restore.  The latest RestoreAttempt marks the boundary of the retry
     # generation rendered by this operational board.
+    # Return one attempt per wave plus its exact historical count. The database
+    # still examines attempt history; a durable point is needed to bound that.
+    ranked_attempts = select(
+        RestoreAttempt.id.label('attempt_id'),
+        func.row_number().over(partition_by=RestoreAttempt.wave_id,
+            order_by=(RestoreAttempt.created_at.desc(), RestoreAttempt.id.desc())).label('position'),
+        func.count().over(partition_by=RestoreAttempt.wave_id).label('attempt_count'),
+    ).where(RestoreAttempt.wave_id.in_(wave_ids)).subquery()
     latest_restore_attempts: dict[int, RestoreAttempt] = {}
     restore_attempt_counts: dict[int, int] = {}
-    for attempt in session.scalars(select(RestoreAttempt).where(
-        RestoreAttempt.wave_id.in_(wave_ids)
-    ).order_by(RestoreAttempt.wave_id, RestoreAttempt.created_at.desc(), RestoreAttempt.id.desc())):
-        restore_attempt_counts[attempt.wave_id] = restore_attempt_counts.get(attempt.wave_id, 0) + 1
-        latest_restore_attempts.setdefault(attempt.wave_id, attempt)
+    for attempt, count in session.execute(select(RestoreAttempt, ranked_attempts.c.attempt_count)
+            .join(ranked_attempts, RestoreAttempt.id == ranked_attempts.c.attempt_id)
+            .where(ranked_attempts.c.position == 1)):
+        latest_restore_attempts[attempt.wave_id] = attempt
+        restore_attempt_counts[attempt.wave_id] = int(count)
     # A segment is the durable transfer-lane evidence.  CONTROL test executions
     # created before the lane recorded the logical elapsed duration can have a
     # zero-width segment; the linked object still retains its measured logical
