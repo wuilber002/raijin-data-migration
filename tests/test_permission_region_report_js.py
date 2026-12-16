@@ -80,9 +80,34 @@ def test_permission_retry_executes_only_requested_probe():
         pass
     assert json.loads(ctx.eval('JSON.stringify(calls)')) == [{
         'path': '/api/migration-projects/7/aws-permission-probes',
-        'body': {'source_id': 2, 'scope': 'SOURCE', 'permission': 's3:ListBucket', 'prefix': 'data/'},
+        'body': {'source_id': 2, 'scope': 'SOURCE', 'permission': 's3:ListBucket', 'prefix': 'data/', 'confirmed': False},
     }, {'path': '/api/migration-projects/7/aws-permission-probes/job1', 'body': None}]
     assert ctx.eval('button.disabled') is False
+
+
+def test_individual_real_put_requests_confirmation_and_never_creates_a_batch():
+    quickjs = pytest.importorskip('quickjs')
+    page = Path('app/static/index.html').read_text(encoding='utf-8')
+    start = page.index("    document.addEventListener('click',async event=>{\n      const button=event.target.closest?.('[data-permission-retry]')")
+    end = page.index('    });', start) + len('    });')
+    ctx = quickjs.Context()
+    ctx.eval('''let callback,calls=[],approved=false,question='';
+      const document={addEventListener(_name,handler){callback=handler}};
+      const evidence={textContent:''},cell={previousElementSibling:evidence},row={lastElementChild:{}};
+      const button={disabled:false,dataset:{retryScope:'CONNECTION',probeSourceId:'2',permission:'s3:PutObject'},closest(name){return name==='td'?cell:row}};
+      const event={target:{closest:()=>button}};function selected(){return 7}
+      async function ask(text){question=text;return approved}
+      async function api(path,options){calls.push({path,body:options?JSON.parse(options.body):null});return options?{id:'job1'}:{state:'COMPLETED',updated_at:'2026-12-16T00:00:00Z',result:{checks:[{permission:'s3:PutObject',status:'PASSED'}]}}}
+      function say(){}function raijinLocale(){return 'pt-BR'}const window={};function setInterval(){return 1}function clearInterval(){}''')
+    ctx.eval(page[start:end]); ctx.eval('callback(event)')
+    while ctx.execute_pending_job(): pass
+    assert ctx.eval('calls.length') == 0
+    assert 'mantido no bucket de controle' in ctx.eval('question')
+    ctx.eval('approved=true;callback(event)')
+    while ctx.execute_pending_job(): pass
+    calls = json.loads(ctx.eval('JSON.stringify(calls)'))
+    assert calls[0]['body']['permission'] == 's3:PutObject' and calls[0]['body']['confirmed'] is True
+    assert all('/aws-permission-batches' not in call['path'] and '/restore-permission-test' not in call['path'] for call in calls)
 
 
 @pytest.mark.parametrize('report_status', ['missing', 'changed', 'unverified', 'current'])

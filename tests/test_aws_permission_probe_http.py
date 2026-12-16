@@ -189,7 +189,13 @@ def test_project_batch_keeps_regional_connections_separate(http_runtime):
     regional = [item for item in items if item['scope'] == 'CONNECTION']
     assert len(regional) == 6 and {item['source_id'] for item in regional} == set(source_ids)
     assert not {'s3:PutObject', 's3:CreateJob', 'iam:PassRole'} & {item['permission'] for item in regional}
-    for permission in ('s3:PutObject', 's3:CreateJob', 'iam:PassRole'):
+    for permission in ('s3:CreateJob', 'iam:PassRole'):
         response = client.post(base + '/aws-permission-probes', json={'scope': 'CONNECTION',
             'source_id': source_ids[0], 'permission': permission})
         assert response.status_code == 409
+    put = {'scope': 'CONNECTION', 'source_id': source_ids[0], 'permission': 's3:PutObject'}
+    assert client.post(base + '/aws-permission-probes', json=put).status_code == 422
+    assert client_for('VIEWER').post(base + '/aws-permission-probes', json={**put, 'confirmed': True}).status_code == 403
+    created = client.post(base + '/aws-permission-probes', json={**put, 'confirmed': True})
+    assert created.status_code == 202
+    assert client.get(base + '/aws-permission-probes/' + created.json()['id']).json()['prefix'] is None

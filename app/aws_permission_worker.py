@@ -69,8 +69,14 @@ def run_one(session):
                 result = {'status': 'UNKNOWN', 'reason': 'REGION_ALIGNMENT_REQUIRED'}
             else:
                 if row['scope'] == 'CONNECTION':
-                    report, _, _, _ = main.project_connection_aws_permission_report(
-                        source.aws_connection, [source], permission=row['permission'])
+                    if row['permission'] == 's3:PutObject':
+                        from app.aws_permission_probes import CONFIRMED_PUT_MARKER
+                        approved_id = candidate if row['prefix'] == CONFIRMED_PUT_MARKER else None
+                        report, _, _, _ = main.project_connection_aws_permission_report(
+                            source.aws_connection, [source], permission=row['permission'], put_probe_id=approved_id)
+                    else:
+                        report, _, _, _ = main.project_connection_aws_permission_report(
+                            source.aws_connection, [source], permission=row['permission'])
                 else:
                     report = main.project_source_aws_permission_report(session, source,
                         permission=row['permission'], prefix=row['prefix'])

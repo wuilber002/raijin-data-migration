@@ -34,6 +34,24 @@ CONNECTION_PROBES = {
 }
 
 OPERATIONAL_PERMISSIONS = frozenset(('s3:PutObject', 's3:CreateJob', 'iam:PassRole'))
+CONFIRMED_PUT_MARKER = '__approved_put_v1__'
+
+
+def put_manifest_probe(s3, bucket, connection_id, source_id, job_id):
+    """Write one uniquely named, retained test manifest without overwriting.
+
+    The stable name and conditional write prevent a reclaimed worker from
+    overwriting an existing artifact. A precondition failure is ambiguous and
+    must never be interpreted as evidence that the prior request succeeded.
+    """
+    if not re.fullmatch(r'[0-9a-f]{32}', str(job_id)):
+        raise ValueError('Invalid permission probe id')
+    if type(connection_id) is not int or connection_id < 1 or type(source_id) is not int or source_id < 1:
+        raise ValueError('Invalid permission probe context')
+    key = f'raijin/connections/{connection_id}/sources/{source_id}/manifests/permission-probe-{job_id}.csv'
+    response = s3.put_object(Bucket=bucket, Key=key, Body=b'raijin-permission-probe\n',
+                             ContentType='text/csv', IfNoneMatch='*')
+    return key, response
 
 
 def response_evidence(response):

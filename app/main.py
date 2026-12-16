@@ -2309,6 +2309,7 @@ class AwsPermissionProbeRequest(BaseModel):
     scope: str = Field(default='SOURCE', pattern='^(SOURCE|CONNECTION)$')
     permission: str = Field(max_length=80)
     prefix: str | None = Field(default=None, max_length=1024)
+    confirmed: bool = False
 
 
 class AwsPermissionBatchRequest(BaseModel):
@@ -4831,7 +4832,7 @@ def project_source_aws_permission_report(session: Session, source: Source, *, s3
     return report
 
 
-def project_connection_aws_permission_report(connection: AwsConnection, sources: list[Source], *, permission: str | None = None) -> tuple[dict, object | None, object | None, dict | None]:
+def project_connection_aws_permission_report(connection: AwsConnection, sources: list[Source], *, permission: str | None = None, put_probe_id: str | None = None) -> tuple[dict, object | None, object | None, dict | None]:
     """Validate connection-scoped AWS capabilities exactly once per connection."""
     from app.aws_permission_probes import CONNECTION_PROBES
     if permission is not None and permission not in CONNECTION_PROBES:
@@ -4842,7 +4843,7 @@ def project_connection_aws_permission_report(connection: AwsConnection, sources:
     if not reference_source:
         return report, None, None, None
     from app.aws_permission_probes import OPERATIONAL_PERMISSIONS
-    if permission in OPERATIONAL_PERMISSIONS:
+    if permission in OPERATIONAL_PERMISSIONS and not (permission == 's3:PutObject' and put_probe_id):
         # Older queued probes must not execute a mutation or request IAM simulation.
         report['checks'].append({'permission': permission, 'capability': f'Certificação operacional de {permission}',
             'resource': '—', 'method': 'OPERATIONAL_CERTIFICATION_REQUIRED', 'status': 'UNKNOWN',
@@ -4892,6 +4893,24 @@ def project_connection_aws_permission_report(connection: AwsConnection, sources:
         report['checks'].clear()
     control_bucket = source_control_bucket(reference_source, payload)
     control_arn = f"arn:aws:s3:::{control_bucket}"
+    if permission == 's3:PutObject':
+        from app.aws_permission_probes import put_manifest_probe, response_evidence
+        key = f'raijin/connections/{connection.id}/sources/{reference_source.id}/manifests/permission-probe-{put_probe_id}.csv'
+        check = {'capability': 'Gravar objeto de teste no bucket de controle', 'permission': permission,
+                 'resource': f'{control_arn}/{key}', 'method': 'DIRECT_REAL_WRITE', 'validated_at': utcnow()}
+        try:
+            _key, response = put_manifest_probe(s3, control_bucket, connection.id, reference_source.id, put_probe_id)
+            check.update(status='PASSED', evidence={**response_evidence(response),
+                'message': 'Objeto de teste criado e mantido no bucket de controle; nenhum job Batch foi criado.'})
+        except Exception as error:
+            evidence = aws_permission_error_evidence(error, permission=permission, resource=check['resource'])
+            if evidence.get('http_status') in (409, 412) or evidence.get('aws_code') in ('PreconditionFailed', 'ConditionalRequestConflict'):
+                check.update(status='UNKNOWN', evidence={**evidence,
+                    'message': 'Objeto já existente ou conflito; não é possível comprovar a gravação desta tentativa.'})
+            else:
+                check.update(status='FAILED', evidence=evidence)
+        report['checks'].append(check)
+        return report, s3, None, payload
     if permission in (None, 's3:GetBucketLocation'):
         report["checks"].append(aws_bucket_region_check(s3, control_bucket, reference_source.aws_region,
             "Região do bucket de controle"))
@@ -13593,8 +13612,10 @@ def request_aws_permission_probe(project_id: int, payload: AwsPermissionProbeReq
                else aws_permission_probes.CONNECTION_PROBES)
     if payload.permission not in catalog:
         raise HTTPException(status_code=422, detail='Unsupported individual probe')
-    if payload.scope == 'CONNECTION' and payload.permission in aws_permission_probes.OPERATIONAL_PERMISSIONS:
+    if payload.scope == 'CONNECTION' and payload.permission in ('s3:CreateJob', 'iam:PassRole'):
         raise HTTPException(status_code=409, detail='Esta operação real exige confirmação na certificação Batch produtiva da região.')
+    if payload.scope == 'CONNECTION' and payload.permission == 's3:PutObject' and not payload.confirmed:
+        raise HTTPException(status_code=422, detail='Confirme a gravação real de um objeto de teste no bucket de controle.')
     if maintenance.locked_control(session.connection(), shared=True)['active']:
         raise HTTPException(status_code=409, detail='Maintenance is active')
     project = migration_project_or_404(session, project_id)
@@ -13609,12 +13630,15 @@ def request_aws_permission_probe(project_id: int, payload: AwsPermissionProbeReq
     if payload.scope == 'SOURCE' and payload.prefix is not None and payload.prefix not in prefixes:
         raise HTTPException(status_code=422, detail='Prefix is not configured for this source')
     fingerprint = aws_permission_probe_fingerprint(source)
+    job_prefix = (aws_permission_probes.CONFIRMED_PUT_MARKER if payload.scope == 'CONNECTION'
+                  and payload.permission == 's3:PutObject' else payload.prefix)
     row, reused = aws_permission_jobs.enqueue(session.connection(), project_id=project_id,
-        source_id=source.id, scope=payload.scope, permission=payload.permission, prefix=payload.prefix,
+        source_id=source.id, scope=payload.scope, permission=payload.permission, prefix=job_prefix,
         context_fingerprint=fingerprint)
     auth_audit(session, 'AWS_PERMISSION_PROBE_REQUESTED', actor_user_id=console_principal(request)['id'],
                target=row['id'], request=request, detail={'project_id': project_id, 'source_id': source.id,
-                   'scope': payload.scope, 'permission': payload.permission, 'reused': reused})
+                   'scope': payload.scope, 'permission': payload.permission, 'reused': reused,
+                   'write_confirmed': job_prefix == aws_permission_probes.CONFIRMED_PUT_MARKER})
     session.commit()
     return {'id': row['id'], 'state': row['state'], 'version': row['version'], 'reused': reused}
 
@@ -13682,7 +13706,7 @@ def get_aws_permission_batch(project_id: int, batch_id: str, session: Session = 
         aws_permission_jobs.batch_items.c.batch_id == batch_id).order_by(
         aws_permission_jobs.batch_items.c.position).limit(1024)).mappings().all()
     return {'id': batch_id, 'items': [{'id': row['id'], 'scope': row['scope'],
-        'source_id': row['source_id'], 'permission': row['permission'], 'prefix': row['prefix'],
+        'source_id': row['source_id'], 'permission': row['permission'], 'prefix': row['prefix'] if row['scope'] == 'SOURCE' else None,
         'state': row['state'], 'version': row['version'], 'updated_at': row['updated_at'],
         'context_current': row['context_fingerprint'] == fingerprints.get(row['source_id']),
         'result': json.loads(row['result_json']) if row['result_json'] else None} for row in rows]}
@@ -13745,7 +13769,7 @@ def list_aws_permission_probes(project_id: int, session: Session = Depends(get_s
             latest.c.updated_at.desc(), latest.c.id.desc()).limit(1001)).mappings().all())
     rows.sort(key=lambda row: (row['updated_at'], row['id']), reverse=True)
     return {'items': [{'id': row['id'], 'source_id': row['source_id'],
-        'scope': row['scope'], 'permission': row['permission'], 'prefix': row['prefix'], 'state': row['state'],
+        'scope': row['scope'], 'permission': row['permission'], 'prefix': row['prefix'] if row['scope'] == 'SOURCE' else None, 'state': row['state'],
         'version': row['version'], 'updated_at': row['updated_at'],
         'result': json.loads(row['result_json']) if row['result_json'] else None} for row in rows[:1000]],
         'more': len(rows) > 1000}
@@ -13764,7 +13788,7 @@ def get_aws_permission_probe(project_id: int, job_id: str, session: Session = De
     current = bool(source and source.archived_at is None and source.migration_project_id == project_id
                    and row['context_fingerprint'] == aws_permission_probe_fingerprint(source))
     return {'id': row['id'], 'source_id': row['source_id'], 'scope': row['scope'], 'permission': row['permission'],
-            'prefix': row['prefix'], 'state': row['state'], 'version': row['version'],
+            'prefix': row['prefix'] if row['scope'] == 'SOURCE' else None, 'state': row['state'], 'version': row['version'],
             'updated_at': row['updated_at'],
             'context_current': current,
             'result': json.loads(row['result_json']) if row['result_json'] else None}

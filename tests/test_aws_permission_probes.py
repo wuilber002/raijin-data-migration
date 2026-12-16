@@ -1,5 +1,22 @@
-from app.aws_permission_probes import SOURCE_PROBES, list_bucket_probe, read_object_sample, response_evidence, simulate_permission
+from app.aws_permission_probes import SOURCE_PROBES, list_bucket_probe, put_manifest_probe, read_object_sample, response_evidence, simulate_permission
 import pytest
+
+
+def test_real_put_probe_is_unique_conditional_and_never_deletes():
+    class S3:
+        calls = []
+        def put_object(self, **kwargs):
+            self.calls.append(kwargs)
+            return {'ResponseMetadata': {'HTTPStatusCode': 200, 'RequestId': 'request-1'}}
+    client = S3()
+    key, response = put_manifest_probe(client, 'control', 2, 3, 'a' * 32)
+    assert key == 'raijin/connections/2/sources/3/manifests/permission-probe-' + 'a' * 32 + '.csv'
+    assert client.calls == [{'Bucket': 'control', 'Key': key, 'Body': b'raijin-permission-probe\n',
+                             'ContentType': 'text/csv', 'IfNoneMatch': '*'}]
+    assert response_evidence(response)['http_status'] == 200
+    with pytest.raises(ValueError):
+        put_manifest_probe(client, 'control', 2, 3, '../outside')
+    assert len(client.calls) == 1
 
 
 def test_list_probe_runs_only_the_requested_prefix():

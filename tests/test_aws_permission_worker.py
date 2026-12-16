@@ -7,6 +7,66 @@ import test_maintenance_http  # Configure application before importing it.
 from app import main, aws_permission_jobs as jobs, aws_permission_worker as worker
 
 
+def test_worker_only_enables_put_for_durably_confirmed_jobs(monkeypatch):
+    from app.aws_permission_probes import CONFIRMED_PUT_MARKER
+    engine = create_engine('sqlite://')
+    with engine.begin() as conn:
+        jobs.install(conn)
+        legacy, _ = jobs.enqueue(conn, project_id=1, source_id=2, scope='CONNECTION',
+            permission='s3:PutObject', prefix=None, context_fingerprint='a' * 64)
+        approved, _ = jobs.enqueue(conn, project_id=1, source_id=2, scope='CONNECTION',
+            permission='s3:PutObject', prefix=CONFIRMED_PUT_MARKER, context_fingerprint='a' * 64)
+    project = SimpleNamespace(id=1)
+    source = SimpleNamespace(id=2, archived_at=None, migration_project_id=1, aws_connection=object())
+    calls = []
+    monkeypatch.setattr(worker.maintenance, 'locked_control', lambda *_a, **_k: {'active': False})
+    monkeypatch.setattr(main, 'aws_permission_probe_fingerprint', lambda *_: 'a' * 64)
+    monkeypatch.setattr(main, 'source_permission_route_ready', lambda *_: True)
+    monkeypatch.setattr(main, 'project_connection_aws_permission_report', lambda *_a, **kwargs:
+        calls.append(kwargs) or ({'checks': []}, None, None, None))
+    with Session(engine) as session:
+        monkeypatch.setattr(session, 'get', lambda model, _id: project if model is main.MigrationProject else source)
+        assert worker.run_one(session) and worker.run_one(session)
+    assert calls == [{'permission': 's3:PutObject', 'put_probe_id': None},
+                     {'permission': 's3:PutObject', 'put_probe_id': approved['id']}]
+    assert legacy['id'] != approved['id']
+
+
+def test_put_probe_reports_success_and_ambiguous_conflict_without_extra_operations(monkeypatch):
+    from botocore.exceptions import ClientError
+    calls = []
+    class Client:
+        conflict = False
+        def assume_role(self, **_kwargs):
+            return {'Credentials': {'AccessKeyId': 'key', 'SecretAccessKey': 'secret', 'SessionToken': 'token'}}
+        def get_caller_identity(self):
+            return {'Account': '123456789012', 'Arn': 'assumed-role'}
+        def put_object(self, **kwargs):
+            calls.append(kwargs)
+            if self.conflict:
+                raise ClientError({'Error': {'Code': 'PreconditionFailed'},
+                    'ResponseMetadata': {'HTTPStatusCode': 412, 'RequestId': 'request-2'}}, 'PutObject')
+            return {'ResponseMetadata': {'HTTPStatusCode': 200, 'RequestId': 'request-1'}}
+    client = Client()
+    class AwsSession:
+        def client(self, *_args, **_kwargs): return client
+    connection = SimpleNamespace(id=7, label='connection', secret_ocid='test', aws_account_id='123456789012')
+    source = SimpleNamespace(id=3, aws_region='us-east-1')
+    monkeypatch.setattr(main, 'source_control_bucket', lambda *_a: 'control-bucket')
+    monkeypatch.setattr(main, 'source_endpoint_configuration', lambda *_a: {})
+    monkeypatch.setattr(main, 'aws_client_options_from_endpoint_configuration', lambda *_a: {})
+    monkeypatch.setattr(main, 'aws_secret_payload', lambda *_a: {'access_key_id': 'key', 'secret_access_key': 'secret', 'aws_account_id': '123456789012'})
+    monkeypatch.setattr(main, 'connection_role_arn', lambda *_a: 'role')
+    monkeypatch.setattr(main, 'audited_session', lambda **_kwargs: AwsSession())
+    report, *_ = main.project_connection_aws_permission_report(connection, [source], permission='s3:PutObject', put_probe_id='a'*32)
+    assert report['checks'][0]['status'] == 'PASSED' and len(calls) == 1
+    assert report['checks'][0]['evidence']['request_id'] == 'request-1'
+    client.conflict = True
+    report, *_ = main.project_connection_aws_permission_report(connection, [source], permission='s3:PutObject', put_probe_id='a'*32)
+    assert report['checks'][0]['status'] == 'UNKNOWN' and len(calls) == 2
+    assert report['checks'][0]['evidence']['http_status'] == 412
+
+
 def test_worker_runs_only_requested_source_probe(monkeypatch):
     engine = create_engine('sqlite://')
     with engine.begin() as conn:
