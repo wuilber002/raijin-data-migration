@@ -2239,6 +2239,12 @@ class S3EndpointRolloutRequest(BaseModel):
     preview_token: str = Field(pattern=r'^[0-9a-f]{64}$')
 
 
+class RegionalProfileRolloutRequest(BaseModel):
+    profile: AwsConnectionRegionUpdate
+    preview_token: str = Field(pattern=r'^[0-9a-f]{64}$')
+    confirmed: bool = False
+
+
 class InventoryItem(BaseModel):
     object_key: str
     size_bytes: int = Field(ge=0)
@@ -11988,7 +11994,8 @@ def preview_s3_endpoint_rollout(connection_id: int, region_id: int,
                                 session: Session = Depends(get_session)) -> dict:
     connection, region, sources, divergent, token = _s3_rollout_snapshot(session, connection_id, region_id)
     return dict(connection_id=connection.id, region_id=region.id, region=region.aws_region,
-        current_endpoint=region.s3_endpoint_url, preview_token=token, divergent_source_ids=divergent,
+        current_endpoint=region.s3_endpoint_url, current_profile=aws_connection_region_dict(region),
+        preview_token=token, divergent_source_ids=divergent,
         sources=[dict(id=s.id, name=s.name, project_id=s.migration_project_id) for s in sources])
 
 
@@ -12039,6 +12046,76 @@ def apply_s3_endpoint_rollout(connection_id: int, region_id: int, payload: S3End
                                         "new_endpoint_sha256": hashlib.sha256(region.s3_endpoint_url.encode()).hexdigest()})
     session.commit()
     return dict(region=region.aws_region, endpoint=region.s3_endpoint_url, source_count=len(sources))
+
+
+@app.post('/api/admin/aws-connections/{connection_id}/regions/{region_id}/profile-rollout')
+def apply_regional_profile_rollout(connection_id: int, region_id: int, payload: RegionalProfileRolloutRequest,
+                                   request: FastAPIRequest, session: Session = Depends(get_session)) -> dict:
+    """Change a regional profile and source route snapshots as one fenced unit."""
+    if not payload.confirmed:
+        raise HTTPException(status_code=422, detail='Confirme explicitamente a alteração e as sources afetadas.')
+    barrier = maintenance.locked_control(session.connection())
+    if not barrier['active'] or barrier['state'] != 'QUIESCENT' or not barrier['execution_id']:
+        raise HTTPException(status_code=409, detail='É necessária manutenção global em repouso seguro.')
+    participants = session.execute(select(maintenance.participants)).mappings().all()
+    if any(not any(p['component'] == name and p['protocol'] == maintenance.PROTOCOL_VERSION
+                   and p['generation'] == barrier['generation'] and p['state'] == 'HELD' for p in participants)
+           for name in maintenance.COMPONENTS):
+        raise HTTPException(status_code=409, detail='Executores ainda não confirmaram o repouso.')
+    if session.execute(select(maintenance.operations.c.id).limit(1)).first():
+        raise HTTPException(status_code=409, detail='Há operações locais em andamento.')
+    for table, predicate in ((Task, Task.state == 'RUNNING'), (TransferQueueItem, TransferQueueItem.state == 'LEASED'),
+                             (DiscoveryJob, DiscoveryJob.state == 'RUNNING')):
+        if session.scalar(select(table.id).where(predicate).limit(1)) is not None:
+            raise HTTPException(status_code=409, detail='Ainda há trabalho local em andamento.')
+    connection, region, sources, divergent, token = _s3_rollout_snapshot(session, connection_id, region_id, lock=True)
+    if token != payload.preview_token:
+        raise HTTPException(status_code=409, detail='A configuração mudou; atualize a prévia.')
+    if divergent:
+        raise HTTPException(status_code=409, detail='Há sources com configurações divergentes; nenhuma alteração foi aplicada.')
+    proposed = payload.profile
+    if proposed.aws_region.strip() != region.aws_region:
+        raise HTTPException(status_code=409, detail='O código da região cadastrada é somente leitura.')
+    candidate = AwsConnectionRegion(aws_connection_id=connection.id, aws_region=region.aws_region)
+    apply_aws_connection_region(candidate, proposed)
+    if session.scalar(select(AwsConnectionRegion.id).where(
+            AwsConnectionRegion.aws_connection_id == connection.id, AwsConnectionRegion.id != region.id,
+            AwsConnectionRegion.aws_region == candidate.aws_region).limit(1)):
+        raise HTTPException(status_code=409, detail='Já existe um perfil para a região informada.')
+    if any('*' in (urlparse(getattr(candidate, name) or '').hostname or '')
+           for name in ('s3_endpoint_url', 's3control_endpoint_url', 'sts_endpoint_url')):
+        raise HTTPException(status_code=422, detail='Informe hostnames específicos, sem curinga (*).')
+    bucket_changed = candidate.control_bucket != region.control_bucket
+    if (bucket_changed or (region.active and not proposed.active)) and sources:
+        ids = [source.id for source in sources]
+        unfinished = session.scalar(select(RestoreAttempt.id).join(Wave, Wave.id == RestoreAttempt.wave_id)
+            .where(Wave.source_id.in_(ids), RestoreAttempt.completed_at.is_(None)).limit(1))
+        if unfinished is not None:
+            raise HTTPException(status_code=409, detail='Há tentativa de restore sem conclusão; conclua ou trate a operação antes de alterar o bucket ou desativar a região.')
+        from app import restore_submission_state
+        pending = session.scalar(select(restore_submission_state.preparations.c.task_id)
+            .join(Task, Task.id == restore_submission_state.preparations.c.task_id)
+            .join(Wave, Wave.id == Task.wave_id).where(Wave.source_id.in_(ids),
+                Task.state.in_(['READY', 'RUNNING', 'PAUSED', 'FAILED'])).limit(1))
+        if pending is not None:
+            raise HTTPException(status_code=409, detail='Há preparação de restore pendente que preserva a configuração anterior.')
+    previous = aws_connection_region_dict(region)
+    for field in ('aws_region', 'control_bucket', 'sts_endpoint_url', 's3_endpoint_url',
+                  's3control_endpoint_url', 's3_addressing_style', 'tls_ca_bundle_path'):
+        setattr(region, field, getattr(candidate, field))
+    region.active = proposed.active
+    for source in sources:
+        source.aws_endpoint_snapshot_json = json.dumps(regional_endpoint_configuration(candidate), sort_keys=True)
+        record_event(session, 'SOURCE_REGIONAL_PROFILE_ROLLOUT',
+                     f'Perfil AWS regional atualizado para a source #{source.id}.', source_id=source.id)
+    auth_audit(session, 'AWS_REGIONAL_PROFILE_ROLLOUT', actor_user_id=console_principal(request)['id'],
+        request=request, detail={'connection_id': connection.id, 'region_id': region.id,
+            'source_count': len(sources), 'maintenance_id': barrier['execution_id'],
+            'changed_fields': [name for name in ('aws_region', 'control_bucket', 'sts_endpoint_url', 's3_endpoint_url',
+                's3control_endpoint_url', 's3_addressing_style', 'tls_ca_bundle_path', 'active')
+                if previous[name] != getattr(region, name)]})
+    session.commit()
+    return {'region': region.aws_region, 'source_count': len(sources), 'profile': aws_connection_region_dict(region)}
 
 
 @app.get("/api/aws-connections/{connection_id}/roles")

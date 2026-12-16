@@ -146,3 +146,20 @@ When **Create Secret discovery/read policies** is enabled, Terraform creates
 two statements in each configured Secret compartment for the VM Dynamic Group:
 inspect Secret metadata and read Secret bundles. Disable it only when the
 customer manages equivalent least-privilege policies independently.
+
+## Alteração de perfil regional associado a sources
+
+Na edição da região, o código AWS permanece somente leitura. O botão **Salvar**
+apresenta as alterações e as sources afetadas para confirmação quando o perfil
+já está associado a sources. A aplicação exige manutenção global `QUIESCENT`,
+executores retidos e nenhuma operação local em andamento; o perfil e os
+snapshots de rota das sources são atualizados na mesma transação. Configurações
+divergentes ou modificadas após a prévia impedem o rollout.
+
+Para trocar o bucket de controle ou desativar a região, tentativas de restore
+não concluídas e preparações retomáveis impedem a alteração. Resolva a operação
+sem excluir suas evidências antes de tentar novamente. O procedimento não move
+nem apaga manifestos ou relatórios do bucket anterior e não valida acesso à AWS
+automaticamente. Após salvar, valide a rota, a autenticação e as permissões do
+novo bucket antes de liberar a manutenção; conserve o bucket antigo conforme a
+política de retenção e as necessidades de auditoria.
