@@ -40,7 +40,21 @@ def test_operational_certification_progress_is_scoped_and_never_infers_success(h
         session.add(main.Event(id=991, wave_id=wave_id, kind='BATCH_OPERATION_PERMISSION_CERTIFIED',
                                message='Batch completion accepted'))
         session.commit()
+    historical = client.get(path).json()
+    assert historical['evidence_recorded'] and historical['context_current'] is None
+    assert not historical['certified']
+    with Session(engine) as session:
+        wave = session.get(main.Wave, wave_id)
+        fingerprint = main.aws_permission_probe_fingerprint(wave.source)
+        session.add(main.Event(id=992, wave_id=wave_id, kind='PERMISSION_PREFLIGHT_RESTORE_QUEUED',
+                               message=f'permission_context_sha256={fingerprint}'))
+        session.commit()
     assert client.get(path).json()['certified'] is True
+    with Session(engine) as session:
+        session.get(main.Wave, wave_id).source.s3_bucket = 'changed-bucket'
+        session.commit()
+    changed = client.get(path).json()
+    assert changed['context_current'] is False and not changed['certified']
 
 
 def test_preview_and_individual_probe_admission_are_scoped_and_authorized(http_runtime):

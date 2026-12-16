@@ -3956,7 +3956,7 @@ async function saveAwsConnectionRegion(event){
         const status=heading.nextElementSibling?.querySelector('.permission-wave-status');if(!status)return;
         const stream=new EventSource(`/api/migration-projects/${encodeURIComponent(projectId)}/aws-operational-certifications/${encodeURIComponent(wave.existing_wave_id)}/stream`);
         operationalCertificationStreams.add(stream);
-        stream.addEventListener('certification',event=>{try{const state=JSON.parse(event.data);if(String(selected())!==projectId||!status.isConnected)return;status.textContent=state.certified?'CERTIFICAÇÃO COMPROVADA':String(state.status||'UNKNOWN').replaceAll('_',' ');if(state.terminal){stream.close();operationalCertificationStreams.delete(stream)}}catch(_error){/* Aguarda o próximo evento válido. */}});
+        stream.addEventListener('certification',event=>{try{const state=JSON.parse(event.data);if(String(selected())!==projectId||!status.isConnected)return;status.textContent=state.certified?'CERTIFICAÇÃO COMPROVADA':state.evidence_recorded?'EVIDÊNCIA DE CONTEXTO NÃO CONFIRMADO':String(state.status||'UNKNOWN').replaceAll('_',' ');if(state.terminal){stream.close();operationalCertificationStreams.delete(stream)}}catch(_error){/* Aguarda o próximo evento válido. */}});
         stream.addEventListener('unavailable',()=>{stream.close();operationalCertificationStreams.delete(stream);if(status.isConnected)status.textContent='ACOMPANHAMENTO INDISPONÍVEL'});
         stream.onerror=()=>{if(status.isConnected)status.textContent='RECONECTANDO…'};
       });

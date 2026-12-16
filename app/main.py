@@ -12871,7 +12871,7 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
             Event.wave_id == existing_restore_test.id,
             Event.kind == "BATCH_OPERATION_PERMISSION_CERTIFIED",
         ).order_by(Event.id.desc()).limit(1)) if existing_restore_test else None
-        if certified:
+        if certified and certification_context_matches(session, existing_restore_test) is True:
             connection_report["checks"].extend([
                 {
                     "capability": "Submeter job Batch e delegar role (certificação operacional)",
@@ -12932,6 +12932,17 @@ def build_project_aws_permission_report(session: Session, project: MigrationProj
     }
 
 
+def certification_context_matches(session: Session, wave: Wave) -> bool | None:
+    """Legacy certifications without a recorded context cannot prove current permissions."""
+    queued_event = session.scalar(select(Event).where(
+        Event.wave_id == wave.id, Event.kind == 'PERMISSION_PREFLIGHT_RESTORE_QUEUED',
+    ).order_by(Event.id.desc()).limit(1))
+    marker = 'permission_context_sha256='
+    fingerprint = ((queued_event.message.rsplit(marker, 1)[-1].split() or [None])[0]
+                   if queued_event and marker in queued_event.message else None)
+    return (fingerprint == aws_permission_probe_fingerprint(wave.source)) if fingerprint else None
+
+
 def permission_certification_wave_summary(session: Session, wave: Wave) -> dict:
     """Expose durable one-object Batch evidence without a provider call."""
     selected_object = session.scalar(select(ObjectRecord).where(
@@ -12969,16 +12980,19 @@ def get_aws_operational_certification(project_id: int, wave_id: int,
     if wave is None:
         raise HTTPException(status_code=404, detail='Operational certification not found')
     summary = permission_certification_wave_summary(session, wave)
-    certified = session.scalar(select(Event.id).where(
+    evidence_recorded = session.scalar(select(Event.id).where(
         Event.wave_id == wave.id, Event.kind == 'BATCH_OPERATION_PERMISSION_CERTIFIED',
     ).order_by(Event.id.desc()).limit(1)) is not None
+    context_current = certification_context_matches(session, wave)
+    certified = evidence_recorded and context_current is True
     status = str(wave.status or 'UNKNOWN')
     return {
         'wave_id': wave.id, 'source_id': wave.source_id, 'status': status,
         'batch_job_id': summary['batch_job_id'],
         'batch_job_status': summary['batch_job_status'],
-        'certified': certified,
-        'terminal': certified or status in ('COMPLETED', 'FAILED', 'CANCELED', 'CANCELLED'),
+        'certified': certified, 'evidence_recorded': evidence_recorded,
+        'context_current': context_current,
+        'terminal': evidence_recorded or status in ('COMPLETED', 'FAILED', 'CANCELED', 'CANCELLED'),
     }
 
 
@@ -13849,7 +13863,7 @@ def start_restore_permission_test(project_id: int, source_id: int, payload: Rest
         session, "PERMISSION_PREFLIGHT_RESTORE_QUEUED",
         (f"Operator approved an operational permission certification restore for one object ({candidate.object_key}, "
          f"{candidate.size_bytes} bytes, {candidate.storage_class or 'UNKNOWN'}), tier {payload.restore_tier}, "
-         f"retention {payload.restore_days} day(s)."),
+         f"retention {payload.restore_days} day(s). permission_context_sha256={aws_permission_probe_fingerprint(source)}"),
         source_id=source.id, wave_id=wave.id, migration_project_id=project.id,
     )
     session.commit()

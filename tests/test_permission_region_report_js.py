@@ -33,8 +33,11 @@ def test_operational_certification_stream_is_scoped_and_closed_with_modal():
     ctx.eval('streams[0].events.certification({data:JSON.stringify({status:"RESTORING",certified:true,terminal:true})})')
     assert ctx.eval('status.textContent') == 'CERTIFICAÇÃO COMPROVADA'
     assert ctx.eval('streams[0].closed') is True
+    ctx.eval("openAwsPermissionReport({project_id:7,connections:[{checks:[],restore_test:{existing_wave_id:44}}]})")
+    ctx.eval('streams[1].events.certification({data:JSON.stringify({status:"COMPLETED",evidence_recorded:true,certified:false,terminal:true})})')
+    assert ctx.eval('status.textContent') == 'EVIDÊNCIA DE CONTEXTO NÃO CONFIRMADO'
     ctx.eval("openAwsPermissionReport({project_id:7,connections:[{checks:[],restore_test:{existing_wave_id:43}}]});hidden=true;observer()")
-    assert ctx.eval('streams[1].closed') is True
+    assert ctx.eval('streams[2].closed') is True
 
 
 def test_permission_check_without_evidence_never_claims_unknown_was_authorized():
