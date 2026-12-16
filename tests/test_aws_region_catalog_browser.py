@@ -18,7 +18,7 @@ def test_permission_retry_confirmation_fences_aws_request():
           window.requests=[]; window.prompts=[]; window.confirmed=false;
           window.ask=async(message)=>{prompts.push(message);return confirmed};
           window.selected=()=>7;
-          window.api=async(path,options)=>{requests.push({path,body:JSON.parse(options.body)});return {}};
+          window.api=async(path,options)=>{requests.push({path,headers:options.headers,body:JSON.parse(options.body)});return {}};
           window.openAwsPermissionReport=()=>{};window.say=()=>{};
         }''')
         page.add_script_tag(content=handler)
@@ -31,6 +31,7 @@ def test_permission_retry_confirmation_fences_aws_request():
         page.locator('button').click()
         page.wait_for_function('requests.length === 1')
         assert page.evaluate('requests[0].path') == '/api/migration-projects/7/aws-permissions-report/retry'
+        assert page.evaluate("requests[0].headers['Content-Type']") == 'application/json'
         assert page.evaluate('requests[0].body') == {'scope': 'CONNECTION', 'scope_id': 2}
         browser.close()
 

@@ -31,7 +31,7 @@ def test_permission_retry_cancel_and_confirm_execute_real_handler():
       const event={target:{closest:()=>button}};
       async function ask(message){prompts.push(message);return confirmed}
       function selected(){return 7}
-      async function api(path,options){calls.push({path,body:JSON.parse(options.body)});return {}}
+      async function api(path,options){calls.push({path,headers:options.headers,body:JSON.parse(options.body)});return {}}
       function openAwsPermissionReport(){} function say(){}
     ''')
     ctx.eval(handler)
@@ -46,6 +46,7 @@ def test_permission_retry_cancel_and_confirm_execute_real_handler():
         pass
     assert json.loads(ctx.eval('JSON.stringify(calls)')) == [{
         'path': '/api/migration-projects/7/aws-permissions-report/retry',
+        'headers': {'Content-Type': 'application/json'},
         'body': {'scope': 'CONNECTION', 'scope_id': 2},
     }]
 
