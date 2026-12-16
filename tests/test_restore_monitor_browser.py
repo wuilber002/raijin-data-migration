@@ -147,41 +147,36 @@ def test_failed_removal_preserves_wave_and_viewer_cannot_mutate(browser):
     viewer.close()
 
 
-def test_old_project_read_cannot_replace_new_context_or_reappear_after_dismissal(browser):
+def test_scoped_render_does_not_interrupt_global_read(browser):
     page=setup(browser)
-    page.evaluate("deferRead=true;renderTransferQueue({project_id:1,waves:[],continuous_lane:{}})")
+    page.evaluate("deferRead=true;renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})")
     page.wait_for_function('Boolean(window.finishRead)')
-    page.evaluate("window.oldFinish=finishRead;deferRead=false;items=[{wave_id:200,status:'PAUSED',wave_name:'new'}];renderTransferQueue({project_id:2,waves:[],continuous_lane:{}})")
-    page.wait_for_function("document.querySelector('.restore-operation .queue-wave-link')?.textContent==='#200'")
-    page.evaluate('oldFinish()')
-    assert page.locator('.restore-operation .queue-wave-link').all_text_contents()==['#200']
+    page.evaluate("renderTransferQueue({project_id:2,waves:[],continuous_lane:{}});finishRead()")
+    page.wait_for_function("document.querySelector('.restore-operation .queue-wave-link')?.textContent==='#109'")
+    assert '#110' in page.locator('.restore-operation').inner_text()
     page.close()
 
 
-def test_project_change_invalidates_monitor_before_the_new_queue_response(browser):
+def test_project_change_does_not_invalidate_global_monitor_read(browser):
     page=setup(browser)
     page.evaluate('''()=>{
       window.raijinSelectedProjectId='1';
       window.api=async(path,options={})=>{
-        const project=Number(new URL('http://local'+path).searchParams.get('project_id'));
-        if(project===1){window.oldSignal=options.signal;return new Promise(resolve=>window.finishOldScope=()=>resolve({
-          project_id:1,items:[{wave_id:57,status:'TRANSFER_DRAINING'},{wave_id:58,status:'TRANSFER_DRAINING'}],
+        if(!window.finishOldScope){window.oldSignal=options.signal;return new Promise(resolve=>window.finishOldScope=()=>resolve({
+          project_id:null,items:[{wave_id:57,status:'TRANSFER_DRAINING'},{wave_id:58,status:'TRANSFER_DRAINING'}],
           page:1,total_items:2,total_pages:1}));}
-        return {project_id:2,items:[67,109,110,111,68].map(wave_id=>({wave_id,status:'RESTORING'})),
+        return {project_id:null,items:[67,109,110,111,68].map(wave_id=>({wave_id,status:'RESTORING'})),
           page:1,total_items:55,total_pages:11};
       };
-      renderTransferQueue({project_id:1,waves:[],continuous_lane:{}});
+      renderTransferQueue({project_id:null,waves:[],continuous_lane:{}});
     }''')
     page.wait_for_function('Boolean(window.finishOldScope)')
-    # The queue is slow/unavailable. Selection changes first; its old response
-    # must not be allowed to repaint the restore table in the meantime.
     page.evaluate('''()=>{window.raijinSelectedProjectId='2';
       document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId:'2'}}));}''')
-    assert page.evaluate('oldSignal.aborted')
+    assert not page.evaluate('oldSignal.aborted')
     page.evaluate('finishOldScope()')
-    assert '#57' not in page.locator('#transfer-queue').inner_text()
-    assert '#58' not in page.locator('#transfer-queue').inner_text()
-    page.evaluate('renderTransferQueue({project_id:2,waves:[],continuous_lane:{}})')
+    page.wait_for_function("document.querySelector('.restore-operation .queue-wave-link')?.textContent==='#57'")
+    page.evaluate('renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})')
     page.wait_for_function("document.querySelector('.restore-monitor-page')?.textContent==='1/11'")
     assert page.locator('.restore-operation .queue-wave-link').all_text_contents()==['#67','#109','#110','#111','#68']
     page.close()
@@ -191,9 +186,8 @@ def test_project_change_invalidates_monitor_before_the_new_queue_response(browse
 def test_mismatched_or_partial_response_preserves_the_confirmed_page(browser,damage):
     page=setup(browser)
     page.evaluate('''damage=>{
-      window.raijinSelectedProjectId='2';
       window.api=async()=>{
-        const result={project_id:2,items:[...items],page:1,total_pages:11,total_items:55};
+        const result={project_id:null,items:[...items],page:1,total_pages:11,total_items:55};
         if(window.damage==='wrong-project')return {...result,project_id:1,items:items.slice(0,2),total_pages:1,total_items:2};
         if(window.damage==='missing-project')delete result.project_id;
         if(window.damage==='partial-page')result.items=items.slice(0,2);
@@ -201,49 +195,46 @@ def test_mismatched_or_partial_response_preserves_the_confirmed_page(browser,dam
         if(window.damage==='bad-total')result.total_items=-1;
         return result;
       };
-      window.damage='';renderTransferQueue({project_id:2,waves:[],continuous_lane:{}});
+      window.damage='';renderTransferQueue({project_id:null,waves:[],continuous_lane:{}});
       window.nextDamage=damage;
     }''',damage)
     page.wait_for_function("document.querySelector('.restore-monitor-page')?.textContent==='1/11'")
     before=page.locator('.restore-operation .queue-wave-link').all_text_contents()
-    page.evaluate("damage=nextDamage;renderTransferQueue({project_id:2,waves:[],continuous_lane:{}})")
+    page.evaluate("damage=nextDamage;renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})")
     page.get_by_role('alert').wait_for()
     assert page.locator('.restore-operation .queue-wave-link').all_text_contents()==before
     assert page.locator('.restore-monitor-page').inner_text()=='1/11'
     assert '55 wave(s)' in page.locator('.restore-operation').inner_text()
     # A subsequent valid refresh recovers without a manual reload.
-    page.evaluate("damage='';renderTransferQueue({project_id:2,waves:[],continuous_lane:{}})")
+    page.evaluate("damage='';renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})")
     page.wait_for_function("!document.querySelector('.restore-operation [role=alert]')")
     assert page.locator('.restore-operation .queue-wave-link').all_text_contents()==before
     page.close()
 
 
-def test_returning_to_same_project_cannot_accept_a_response_from_its_previous_visit(browser):
+def test_global_read_survives_changes_to_the_selected_project(browser):
     page=setup(browser)
     page.evaluate('''()=>{
       window.raijinSelectedProjectId='1';window.visits=0;
       window.api=async(path,options={})=>{
-        const project=Number(new URL('http://local'+path).searchParams.get('project_id'));
-        if(project===1&&++visits===1)return new Promise(resolve=>window.finishPriorVisit=()=>resolve({
-          project_id:1,items:[{wave_id:57,status:'TRANSFER_DRAINING'},{wave_id:58,status:'TRANSFER_DRAINING'}],
+        if(++visits===1)return new Promise(resolve=>window.finishPriorVisit=()=>resolve({
+          project_id:null,items:[{wave_id:57,status:'TRANSFER_DRAINING'},{wave_id:58,status:'TRANSFER_DRAINING'}],
           page:1,total_items:2,total_pages:1}));
-        return {project_id:project,items:[...items],page:1,total_items:55,total_pages:11};
+        return {project_id:null,items:[...items],page:1,total_items:55,total_pages:11};
       };
-      renderTransferQueue({project_id:1,waves:[],continuous_lane:{}});
+      renderTransferQueue({project_id:null,waves:[],continuous_lane:{}});
     }''')
     page.wait_for_function('Boolean(window.finishPriorVisit)')
     page.evaluate('''()=>{for(const project of ['2','1']){
       window.raijinSelectedProjectId=project;
       document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId:project}}));
-    }renderTransferQueue({project_id:1,waves:[],continuous_lane:{}});}''')
-    page.wait_for_function("document.querySelector('.restore-monitor-page')?.textContent==='1/11'")
+    }}''')
     page.evaluate('finishPriorVisit()')
-    assert page.locator('.restore-monitor-page').inner_text()=='1/11'
-    assert '#57' not in page.locator('.restore-operation').inner_text()
+    page.wait_for_function("document.querySelector('.restore-operation .queue-wave-link')?.textContent==='#57'")
     page.close()
 
 
-def test_project_change_cancels_an_unconfirmed_dismissal_even_before_queue_refresh(browser):
+def test_project_change_does_not_cancel_confirmed_global_dismissal(browser):
     page=setup(browser)
     page.evaluate('''()=>{window.ask=()=>new Promise(resolve=>window.finishAsk=resolve)}''')
     page.get_by_role('button',name='Remover wave #110 somente desta lista',exact=True).click()
@@ -251,7 +242,7 @@ def test_project_change_cancels_an_unconfirmed_dismissal_even_before_queue_refre
     page.evaluate('''()=>{window.raijinSelectedProjectId='2';
       document.dispatchEvent(new CustomEvent('raijin:project-changed',{detail:{projectId:'2'}}));
       finishAsk(true);}''')
-    assert not page.evaluate("calls.some(call=>call.options.method==='POST')")
+    page.wait_for_function("calls.some(call=>call.options.method==='POST')")
     page.close()
 
 
@@ -300,7 +291,7 @@ def test_persisted_monitor_shows_its_asof_and_staleness_and_preserves_rows_on_pr
     page.close()
 
 
-def test_restore_monitor_recovers_transient_failure_and_cancels_on_project_change(browser):
+def test_restore_monitor_recovers_transient_failure_after_project_change(browser):
     page=setup(browser)
     page.evaluate('''()=>{
       const original=window.api,timer=window.setTimeout;window.monitorAttempts=0;window.oldMonitorAttempts=0;window.monitorFail=true;
@@ -319,10 +310,8 @@ def test_restore_monitor_recovers_transient_failure_and_cancels_on_project_chang
     page.evaluate('''()=>{monitorFail=true;renderTransferQueue({project_id:null,waves:[],continuous_lane:{}})}''')
     page.wait_for_function('monitorAttempts>=3')
     page.evaluate('''()=>{raijinSelectedProjectId=42;document.dispatchEvent(new Event('raijin:project-changed'))}''')
-    page.wait_for_timeout(150)
-    old_count=page.evaluate('oldMonitorAttempts')
-    page.wait_for_timeout(150)
-    assert page.evaluate('oldMonitorAttempts')==old_count
+    page.evaluate('monitorFail=false')
+    page.wait_for_function("monitorAttempts>=4 && !document.querySelector('.restore-operation [role=alert]')")
     page.close()
 
 
