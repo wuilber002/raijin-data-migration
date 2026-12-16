@@ -14,15 +14,17 @@ def test_tiering_probe_confirmation_describes_connection_wide_scope():
     assert 'pode gerar cobranças' in dialog
 
 
-def test_permission_retry_confirms_project_wide_aws_probes_before_post():
+def test_permission_retry_targets_an_individual_probe_and_certification_requires_confirmation():
     page = (ROOT / 'app/static/index.html').read_text(encoding='utf-8')
-    handler = page.split("const retry=event.target.closest?.('[data-permission-retry]')", 1)[1]
-    handler = handler.split('});', 1)[0]
-    assert 'todas as conexões e regiões elegíveis do projeto' in handler
-    assert 'não apenas desta linha' in handler
-    assert 'podem gerar cobranças' in handler
-    assert handler.index('await ask(') < handler.index('await api(')
-    assert "if(!await ask(" in handler and "{confirmLabel:'Revalidar relatório'}))return;" in handler
+    handler = page.split("const button=event.target.closest?.('[data-permission-retry]')", 1)[1]
+    handler = handler.split("async function loadCurrentAwsPermissionReport", 1)[0]
+    assert '/aws-permission-probes' in handler
+    assert '/aws-permission-batches' not in handler
+    certification = next(line for line in page.splitlines()
+        if "const button=event.target.closest?.('[data-connection-restore-test]')" in line)
+    assert 'Pode haver custo AWS' in certification
+    assert certification.index('await ask(') < certification.index('await api(')
+    assert 'new_attempt:newAttempt' in certification
 
 
 def test_permission_unknown_summary_does_not_claim_a_single_cause():
