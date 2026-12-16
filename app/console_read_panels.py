@@ -1032,22 +1032,25 @@ def tick(connection, control, version, *, preferred_family=None, max_units=1):
         connection.execute(update(facts.panel_jobs).where(failure_condition).values(attempts=0,
             error_code='FLIGHT_BOARD_INPUT_PENDING',queued_at=stamp,due_at=stamp+timedelta(seconds=1)))
     except models.pipeline_history.InputsPending:
+        # Pending dependencies yield their queue position as well as delaying
+        # the retry; otherwise an old job can repeatedly overtake ready panels.
+        stamp=models.now()
         connection.execute(update(facts.panel_jobs).where(failure_condition).values(attempts=0,
-            error_code='PIPELINE_INPUT_PENDING',due_at=models.now()+timedelta(seconds=1)))
+            error_code='PIPELINE_INPUT_PENDING',queued_at=stamp,due_at=stamp+timedelta(seconds=1)))
     except models.membership.MembershipPending:
         # Expected preparation, not an exponential error/backoff. A long
         # materialization must become publishable soon after its final ack.
         stamp=models.now()
-        values=dict(attempts=0,error_code="MEMBERSHIP_PENDING",due_at=stamp+timedelta(seconds=1))
-        if family==models.flight_board_inputs.FAMILY:
-            values['queued_at']=stamp
+        values=dict(attempts=0,error_code="MEMBERSHIP_PENDING",queued_at=stamp,due_at=stamp+timedelta(seconds=1))
         connection.execute(update(facts.panel_jobs).where(failure_condition).values(**values))
     except models.event_recovery.RecoveryPending:
+        stamp=models.now()
         connection.execute(update(facts.panel_jobs).where(failure_condition).values(attempts=0,
-            error_code="EVENT_RECOVERY_PENDING", due_at=models.now()+timedelta(seconds=1)))
+            error_code="EVENT_RECOVERY_PENDING",queued_at=stamp,due_at=stamp+timedelta(seconds=1)))
     except models.ArchivePending:
+        stamp=models.now()
         connection.execute(update(facts.panel_jobs).where(failure_condition).values(attempts=0,
-            error_code='ARCHIVE_PENDING', due_at=models.now()+timedelta(seconds=1)))
+            error_code='ARCHIVE_PENDING',queued_at=stamp,due_at=stamp+timedelta(seconds=1)))
     except models.ProjectionUnavailable as error:
         if family == 'wave-cost':
             connection.execute(update(facts.panel_jobs).where(condition).values(attempts=0,

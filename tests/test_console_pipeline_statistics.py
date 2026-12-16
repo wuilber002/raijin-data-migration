@@ -277,6 +277,92 @@ def test_private_input_failure_preserves_old_input_and_cannot_block_the_existing
     assert actual==previous
 
 
+@pytest.mark.parametrize('backend', ['sqlite', 'postgres'])
+@pytest.mark.parametrize('pending_type,error_code', [
+    (rm.pipeline_history.InputsPending, 'PIPELINE_INPUT_PENDING'),
+    (rm.membership.MembershipPending, 'MEMBERSHIP_PENDING'),
+    (rm.event_recovery.RecoveryPending, 'EVENT_RECOVERY_PENDING'),
+    (rm.ArchivePending, 'ARCHIVE_PENDING'),
+])
+def test_pending_input_yields_and_coalesces_without_losing_wakeup(backend, pending_type, error_code, request, monkeypatch):
+    engine, _factory, project, _source = request.getfixturevalue('fixture' if backend == 'sqlite' else 'pipeline_postgres')
+    settle(engine)
+    selected = []
+    def build(_session, family, identity):
+        selected.append((family, identity))
+        if family == 'pipeline-run':
+            raise pending_type()
+        return None
+    monkeypatch.setattr(panels, 'build_payload', build)
+    with engine.begin() as connection:
+        current = rm.state(connection)
+        tenant = current['tenant_id']
+        connection.execute(delete(rm.facts.panel_jobs).where(rm.facts.panel_jobs.c.tenant_id == tenant))
+        stamp = rm.now()
+        connection.execute(rm.facts.panel_jobs.insert(), [
+            dict(tenant_id=tenant, family='pipeline-run', scope_id=1, queued_at=stamp-timedelta(minutes=2),
+                 due_at=stamp-timedelta(minutes=2), attempts=0, requested_version=current['version']),
+            dict(tenant_id=tenant, family='source-summary-light', scope_id=2, queued_at=stamp-timedelta(minutes=1),
+                 due_at=stamp-timedelta(minutes=1), attempts=0, requested_version=current['version']),
+        ])
+        assert panels.tick(connection, current, current['version']) == 1
+        key = (rm.facts.panel_jobs.c.tenant_id == tenant, rm.facts.panel_jobs.c.family == 'pipeline-run',
+               rm.facts.panel_jobs.c.scope_id == 1)
+        pending = connection.execute(select(rm.facts.panel_jobs).where(*key)).mappings().one()
+        assert pending['error_code'] == error_code and pending['attempts'] == 0
+        assert pending['requested_version'] == current['version']
+        panels.publish(connection, current, {('project', project), ('pipeline-run', 1)}, current['version'] + 1)
+        coalesced = connection.execute(select(rm.facts.panel_jobs).where(*key)).mappings().one()
+        assert coalesced['requested_version'] == current['version'] + 1
+        assert coalesced['queued_at'] == pending['queued_at']
+        if error_code in {'MEMBERSHIP_PENDING', 'EVENT_RECOVERY_PENDING'}:
+            assert coalesced['error_code'] is None and coalesced['due_at'] <= pending['due_at']
+        else:
+            assert (coalesced['due_at'], coalesced['error_code']) == (pending['due_at'], error_code)
+        connection.execute(update(rm.facts.panel_jobs).where(*key).values(due_at=stamp-timedelta(seconds=1)))
+        assert panels.tick(connection, current, current['version']) == 1
+    assert selected == [('pipeline-run', 1), ('source-summary-light', 2)]
+
+
+def test_pending_input_does_not_erase_concurrent_newer_version(pipeline_postgres, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    engine, _factory, _project, _source = pipeline_postgres
+    selected, release = Event(), Event()
+    def build(_session, family, _identity):
+        assert family == 'pipeline-run'
+        selected.set()
+        assert release.wait(15)
+        raise rm.pipeline_history.InputsPending()
+    monkeypatch.setattr(panels, 'build_payload', build)
+    with engine.begin() as connection:
+        current = rm.state(connection)
+        tenant = current['tenant_id']
+        connection.execute(delete(rm.facts.panel_jobs).where(rm.facts.panel_jobs.c.tenant_id == tenant))
+        stamp = rm.now()
+        connection.execute(rm.facts.panel_jobs.insert().values(tenant_id=tenant, family='pipeline-run',
+            scope_id=1, queued_at=stamp-timedelta(minutes=1), due_at=stamp-timedelta(minutes=1),
+            attempts=0, requested_version=current['version']))
+    key = (rm.facts.panel_jobs.c.tenant_id == tenant, rm.facts.panel_jobs.c.family == 'pipeline-run',
+           rm.facts.panel_jobs.c.scope_id == 1)
+    def consume():
+        with engine.begin() as connection:
+            return panels.tick(connection, current, current['version'])
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(consume)
+        try:
+            assert selected.wait(15)
+            with engine.begin() as connection:
+                connection.execute(update(rm.facts.panel_jobs).where(*key).values(requested_version=current['version']+1))
+        finally:
+            release.set()
+        assert future.result(timeout=15) == 1
+    with engine.connect() as connection:
+        row = connection.execute(select(rm.facts.panel_jobs).where(*key)).mappings().one()
+        assert row['requested_version'] == current['version'] + 1
+        assert row['error_code'] == 'PIPELINE_INPUT_PENDING'
+
+
 def test_invalid_wave_metadata_is_a_compensable_unknown_not_an_empty_pipeline(fixture):
     engine,factory,_project,source=fixture
     first,_second,a,*_=seed(factory,source);settle(engine)
