@@ -142,6 +142,166 @@ def test_source_local_claim_also_prefers_restores_without_expiry(session, state)
     assert batch[0].state == main.TransferQueueState.LEASED
 
 
+def test_refill_settles_finished_copy_before_claiming_another_slot(session, monkeypatch):
+    source, anchor, _, first_item = queued(session, 'prompt-settlement')
+    for index in range(2):
+        queued(session, f'prompt-settlement-{index}', source=source)
+    task = main.Task(wave_id=anchor.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING,
+                     worker_id=worker.WORKER_ID, attempts=1)
+    session.add(task)
+    settings = main.runtime_settings(session)
+    settings.continuous_transfer_batch_max_objects = 1
+    settings.continuous_transfer_batch_max_bytes = 1
+    session.commit()
+    pending, claims, wait_calls, observed_completed = {}, [], [], []
+    class Executor:
+        def __init__(self, **_kwargs): pass
+        def __enter__(self): return self
+        def __exit__(self, *_args): pass
+        def submit(self, _function, _s3, _namespace, _bucket, _destination, object_id, *_args):
+            future = Future(); pending[future] = object_id
+            return future
+    def complete(future):
+        obj = session.get(main.ObjectRecord, pending[future])
+        obj.state = main.ObjectState.TRANSFERRED
+        obj.transferred_at = datetime.now(timezone.utc)
+        session.flush()
+        future.set_result(None)
+    real_claim = worker.claim_continuous_transfer_batch
+    def claim(*args, **kwargs):
+        claims.append(1)
+        if len(claims) == 2:
+            complete(next(iter(pending)))
+        if len(claims) == 3:
+            session.expire_all()
+            assert session.get(main.TransferQueueItem, first_item.id).state == main.TransferQueueState.TRANSFERRED
+        return real_claim(*args, **kwargs)
+    def wait_for_copy(futures, **_kwargs):
+        wait_calls.append(1)
+        if len(wait_calls) == 1:
+            return set(), set(futures)
+        done = {future for future in futures if future.done()}
+        if not done:
+            future = next(iter(futures)); complete(future); done = {future}
+        for future in done: pending.pop(future, None)
+        return done, set(futures) - done
+    allocation = {'target':3, 'effective_worker_cap':3, 'observed_lane_mbps':0,
+                  'observed_per_raiju_mbps':0, 'host_capacity_factor':1,
+                  'host_capacity_reason':'test', 'marginal_gain_mbps':0, 'reason':'test'}
+    monkeypatch.setattr(worker, 'claim_continuous_transfer_batch', claim)
+    monkeypatch.setattr(worker, 'ThreadPoolExecutor', Executor)
+    monkeypatch.setattr(worker, 'wait', wait_for_copy)
+    monkeypatch.setattr(worker, 'worker_pause_requested', lambda: False)
+    monkeypatch.setattr(worker, 'aws_clients', lambda *_args: (None, None, None))
+    monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', lambda: None)
+    monkeypatch.setattr(worker, 'resolve_object_storage_namespace', lambda *_args: ('test', None))
+    monkeypatch.setattr(worker, '_continuous_raiju_worker_count', lambda *_args, **_kwargs: dict(allocation))
+    def sample(*_args, **kwargs):
+        observed_completed.append(kwargs['completed_bytes'])
+        return 0, False
+    monkeypatch.setattr(worker, '_continuous_aggregate_rate_sample', sample)
+    monkeypatch.setattr(worker, '_continuous_operational_ceiling_mbps', lambda *_args, **_kwargs: (100, 0))
+    monkeypatch.setattr(worker, '_raiju_host_capacity', lambda *_args: SimpleNamespace(effective_cap=3, factor=1, reason='test'))
+    monkeypatch.setattr(worker.LaneConcurrencyController, 'desired_workers', lambda *_args, **_kwargs: (3, None))
+    worker.transfer_continuous(session, task, settings)
+    assert len(claims) >= 3
+    assert task.state == main.TaskState.SUCCEEDED
+    assert any(value > 0 for value in observed_completed)
+
+
+def test_single_slot_claim_limits_locked_candidate_page(session):
+    source, wave, _, _ = queued(session, 'single-candidate')
+    for index in range(4):
+        queued(session, f'single-candidate-{index}', source=source)
+    task = main.Task(wave_id=wave.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING)
+    session.add(task); session.commit()
+    seen = []
+    def capture(_connection, _cursor, sql, _parameters, context, _many):
+        normalized = ' '.join(sql.lower().split())
+        if ('from transfer_queue_items' in normalized and 'order by' in normalized
+                and 'limit' in normalized and 'transfer_queue_items.priority_score' in normalized):
+            seen.append((normalized, context.compiled_parameters[0]))
+    event.listen(session.bind, 'before_cursor_execute', capture)
+    try:
+        items = worker.claim_continuous_transfer_batch(session, source, main.runtime_settings(session), task, max_items=1)
+    finally:
+        event.remove(session.bind, 'before_cursor_execute', capture)
+    assert len(items) == 1 and seen
+    sql, parameters = seen[-1]
+    assert parameters.get('param_1') == 1
+    if session.bind.dialect.name == 'postgresql':
+        assert 'for update skip locked' in sql
+
+
+def test_fast_copy_during_initial_fill_returns_unstarted_leases(session, monkeypatch):
+    source, anchor, _, first = queued(session, 'fast-initial')
+    for index in range(2): queued(session, f'fast-initial-{index}', source=source)
+    task = main.Task(wave_id=anchor.id, kind='TRANSFER_CONTINUOUS', state=main.TaskState.RUNNING,
+                     worker_id=worker.WORKER_ID, attempts=1)
+    session.add(task)
+    settings = main.runtime_settings(session)
+    settings.continuous_transfer_batch_max_objects = 3
+    settings.continuous_transfer_batch_max_bytes = 3
+    session.commit()
+    claims, submitted = [], []
+    class Executor:
+        def __init__(self, **_kwargs): pass
+        def __enter__(self): return self
+        def __exit__(self, *_args): pass
+        def submit(self, _function, _s3, _namespace, _bucket, _destination, object_id, *_args):
+            submitted.append(object_id)
+            obj = session.get(main.ObjectRecord, object_id)
+            obj.state = main.ObjectState.TRANSFERRED
+            obj.transferred_at = datetime.now(timezone.utc)
+            session.flush()
+            future = Future(); future.set_result(None)
+            return future
+    original_claim = worker.claim_continuous_transfer_batch
+    def claim(*args, **kwargs):
+        claims.append(1)
+        if len(claims) == 2:
+            session.expire_all()
+            assert session.get(main.TransferQueueItem, first.id).state == main.TransferQueueState.TRANSFERRED
+            assert session.scalar(select(func.count(main.TransferQueueItem.id)).where(
+                main.TransferQueueItem.source_id == source.id, main.TransferQueueItem.state == main.TransferQueueState.LEASED)) == 0
+            remaining = list(session.scalars(select(main.TransferQueueItem).where(
+                main.TransferQueueItem.source_id == source.id, main.TransferQueueItem.state == main.TransferQueueState.READY)))
+            assert len(remaining) == 2 and all(item.attempts == 0 for item in remaining)
+        return original_claim(*args, **kwargs)
+    allocation = {'target':3, 'effective_worker_cap':3, 'observed_lane_mbps':0,
+                  'observed_per_raiju_mbps':0, 'host_capacity_factor':1,
+                  'host_capacity_reason':'test', 'marginal_gain_mbps':0, 'reason':'test'}
+    monkeypatch.setattr(worker, 'claim_continuous_transfer_batch', claim)
+    monkeypatch.setattr(worker, 'ThreadPoolExecutor', Executor)
+    monkeypatch.setattr(worker, 'worker_pause_requested', lambda: False)
+    monkeypatch.setattr(worker, 'aws_clients', lambda *_args: (None, None, None))
+    monkeypatch.setattr(worker, 'read_oci_runtime_config', lambda: {})
+    monkeypatch.setattr(worker.oci.auth.signers, 'InstancePrincipalsSecurityTokenSigner', lambda: None)
+    monkeypatch.setattr(worker, 'resolve_object_storage_namespace', lambda *_args: ('test', None))
+    monkeypatch.setattr(worker, '_continuous_raiju_worker_count', lambda *_args, **_kwargs: dict(allocation))
+    monkeypatch.setattr(worker, '_continuous_aggregate_rate_sample', lambda *_args, **_kwargs: (0, False))
+    monkeypatch.setattr(worker, '_continuous_operational_ceiling_mbps', lambda *_args, **_kwargs: (100, 0))
+    monkeypatch.setattr(worker, '_raiju_host_capacity', lambda *_args: SimpleNamespace(effective_cap=3, factor=1, reason='test'))
+    monkeypatch.setattr(worker.LaneConcurrencyController, 'desired_workers', lambda *_args, **_kwargs: (3, None))
+    worker.transfer_continuous(session, task, settings)
+    assert len(submitted) == 3
+    assert task.state == main.TaskState.SUCCEEDED
+
+
+def test_completed_small_copy_rate_is_recorded_when_no_objects_remain_active(session):
+    now = datetime.now(timezone.utc)
+    state = main.RuntimeLaneControlState(id=1, sample_at=now-timedelta(seconds=20),
+                                         sample_progress_json='{}')
+    session.add(state); session.flush()
+    rate, fresh = worker._continuous_aggregate_rate_sample(
+        session, state, [], now=now, completed_bytes=10_000_000)
+    assert fresh and rate == 4.0
+    assert session.scalar(select(func.count(main.RuntimeLaneMeasurement.id))) == 1
+    assert worker._continuous_aggregate_rate_sample(
+        session, state, [], now=now+timedelta(seconds=20)) == (4.0, False)
+
+
 def test_empty_restore_probe_does_not_scan_a_large_ordinary_inventory(session):
     if session.bind.dialect.name != "postgresql":
         pytest.skip("PostgreSQL execution-plan check")

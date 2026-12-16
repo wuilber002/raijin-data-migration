@@ -2987,6 +2987,31 @@ def test_underfilled_recovery_does_not_retain_a_rejected_growth_cooldown():
     assert controller._cooldown_until is None
 
 
+def test_completed_small_objects_contribute_once_to_an_independent_window():
+    from app.main import TransferAutoscaleState
+
+    engine = create_engine('sqlite+pysqlite:///:memory:')
+    Base.metadata.create_all(engine)
+    now = datetime(2026, 9, 17, tzinfo=timezone.utc)
+    with sessionmaker(bind=engine)() as session:
+        source = Source(name='completed-window', s3_bucket='source', aws_region='us-east-1', destination_bucket='destination')
+        session.add(source); session.flush()
+        state = TransferAutoscaleState(source_id=source.id, sample_at=now,
+                                      sample_progress_json=json.dumps({'123': 2_000_000}))
+        session.add(state); session.flush()
+        prior = real_worker._completed_bytes_in_sample(state, 123, 5_000_000, now - timedelta(seconds=5))
+        new = real_worker._completed_bytes_in_sample(state, 124, 7_000_000, now + timedelta(seconds=1))
+        assert (prior, new) == (3_000_000, 7_000_000)
+        assert real_worker._completed_bytes_in_sample(state, 125, 7_000_000, now - timedelta(seconds=1)) == 0
+        tiny = sum(real_worker._completed_bytes_in_sample(state, 1000 + index, 1_000,
+                   now + timedelta(seconds=1)) for index in range(1_000))
+        rate, fresh = real_worker._continuous_aggregate_rate_sample(
+            session, state, [], now=now + timedelta(seconds=20), completed_bytes=prior + new + tiny)
+        assert fresh and rate == 4.4
+        assert real_worker._continuous_aggregate_rate_sample(
+            session, state, [], now=now + timedelta(seconds=25)) == (4.4, False)
+
+
 def test_aggregate_lane_rate_uses_progress_delta_once_per_window():
     """A repeated checkpoint must not become several autoscale samples."""
     from app.main import TransferAutoscaleState

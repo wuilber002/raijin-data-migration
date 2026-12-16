@@ -3482,17 +3482,19 @@ def _runtime_lane_control_state(session) -> RuntimeLaneControlState:
 
 
 def _continuous_aggregate_rate_sample(session, state: RuntimeLaneControlState,
-                                      item_ids: list[int], *, now: datetime) -> tuple[float, bool]:
+                                      item_ids: list[int], *, now: datetime,
+                                      completed_bytes: int = 0) -> tuple[float, bool]:
     """Measure lane rate from monotonic progress deltas in a new time window.
 
     Summing each object's last instantaneous rate lets the same persisted
     checkpoint influence several control decisions.  The controller instead
     records one source-local progress snapshot and accepts a sample only once
-    its window elapsed. New objects establish a baseline; disappeared objects
-    never subtract completed bytes from the aggregate.
+    its window elapsed. Completed bytes supplied by the owning dispatcher are
+    limited to the current window and exclude any previously sampled progress.
+    New active objects establish a baseline rather than inventing earlier I/O.
     """
     previous_rate = float(state.observed_lane_mbps or 0)
-    if not item_ids:
+    if not item_ids and not completed_bytes:
         return previous_rate, False
     try:
         previous = {str(key): max(0, int(value)) for key, value in json.loads(
@@ -3511,7 +3513,7 @@ def _continuous_aggregate_rate_sample(session, state: RuntimeLaneControlState,
     )).all()
     current = {str(int(object_id)): max(0, int(progress or 0))
                for object_id, progress, _progress_at in rows}
-    if not current:
+    if not current and not completed_bytes:
         return previous_rate, False
     if state.sample_at is None:
         state.sample_at = now
@@ -3527,6 +3529,7 @@ def _continuous_aggregate_rate_sample(session, state: RuntimeLaneControlState,
     # A first appearance has no previous interval, so it cannot fabricate a
     # high lane rate. It becomes eligible on the next independent window.
     delta = sum(max(0, value - previous[key]) for key, value in current.items() if key in previous)
+    delta += max(0, int(completed_bytes))
     if delta <= 0:
         # Roll the baseline even when no comparable object progressed.  In
         # particular, a complete object-set rotation has no intersection with
@@ -3556,6 +3559,24 @@ def _continuous_aggregate_rate_sample(session, state: RuntimeLaneControlState,
             active_workers=len(current),
         ))
     return rate, True
+
+
+def _completed_bytes_in_sample(state, object_id: int, size_bytes: int, started_at: datetime) -> int:
+    """Conservative completed-byte contribution since the current baseline."""
+    if state.sample_at is None or started_at is None:
+        return 0
+    try:
+        previous = json.loads(state.sample_progress_json or '{}')
+        if not isinstance(previous, dict):
+            return 0
+        key = str(int(object_id))
+        if key in previous:
+            return max(0, int(size_bytes) - max(0, int(previous[key])))
+        if _utc_timestamp(started_at) >= _utc_timestamp(state.sample_at):
+            return max(0, int(size_bytes))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return 0
 
 
 def _continuous_operational_ceiling_mbps(session, configured_or_source: float | int,
@@ -4089,10 +4110,13 @@ def claim_continuous_transfer_batch(session, source: Source, settings, task: Tas
     query, _restored = prefer_restored_transfer_query(
         session, _continuous_item_query(source.id, claim_now, minimum_priority), source.id
     )
+    candidate_limit = TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE
+    if max_items is not None:
+        candidate_limit = min(candidate_limit, max(1, int(max_items)))
     candidates = list(session.scalars(
         query
         .with_for_update(skip_locked=True)
-        .limit(TRANSFER_LANE_CLAIM_CANDIDATE_PAGE_SIZE)
+        .limit(candidate_limit)
     ))
     if not candidates:
         return []
@@ -4543,6 +4567,18 @@ def transfer_continuous(session, task: Task, settings) -> None:
         return
     normal_concurrency: LaneConcurrencyController | None = None
     autoscale_state = _runtime_lane_control_state(session)
+    sample_started = autoscale_state.sample_at
+    if sample_started is not None and (utcnow() - _utc_timestamp(sample_started)).total_seconds() > 3 * LANE_RATE_SAMPLE_WINDOW_SECONDS:
+        # A stopped dispatcher must not dilute a fresh window with hours of
+        # inactivity or reuse unrelated object baselines after restart.
+        autoscale_state.sample_at = None
+        autoscale_state.sample_progress_json = '{}'
+    if autoscale_state.sample_at is None:
+        # Establish a genuine pre-dispatch baseline, including when all
+        # future transfers are shorter than one sampling window.
+        autoscale_state.sample_at = utcnow()
+        autoscale_state.sample_progress_json = '{}'
+    completed_window_bytes: dict[int, int] = {}
     # A fully drained lane is a genuine new capacity epoch. Preserve
     # approved knowledge, but permit one fresh experiment for work that
     # arrives after all prior Raijus settled. A process restart with live
@@ -4741,9 +4777,13 @@ def transfer_continuous(session, task: Task, settings) -> None:
         )
         active_ids = [entry[0] for entry in futures.values()]
         sample_now = utcnow()
+        before_sample = autoscale_state.sample_at
         observed_mbps, sample_is_new = _continuous_aggregate_rate_sample(
-            session, autoscale_state, active_ids, now=sample_now
+            session, autoscale_state, active_ids, now=sample_now,
+            completed_bytes=sum(completed_window_bytes.values()),
         )
+        if autoscale_state.sample_at != before_sample:
+            completed_window_bytes.clear()
         global_active_workers = _continuous_global_leased_count(session)
         available_objects = global_active_workers + _continuous_global_ready_item_count(session, utcnow())
         # Refresh capacity on every admission decision; unlike the former
@@ -4918,6 +4958,8 @@ def transfer_continuous(session, task: Task, settings) -> None:
                 copy_retry.save_policy(item, retry_policy)
             if segment:
                 segment.exit_reason = "OCI delivery accepted with cryptographic evidence"
+                completed_window_bytes.setdefault(obj.id, _completed_bytes_in_sample(
+                    autoscale_state, obj.id, int(obj.size_bytes or 0), segment.started_at))
         elif isinstance(error, GracefulWorkerShutdown):
             release_transfer_at_checkpoint(item, obj)
             if segment:
@@ -5072,6 +5114,11 @@ def transfer_continuous(session, task: Task, settings) -> None:
             return
         else:
             for slot, item in enumerate(active, start=1):
+                if any(future.done() for future in futures):
+                    for unstarted in active[slot - 1:]:
+                        release_transfer_at_checkpoint(unstarted, session.get(ObjectRecord, unstarted.object_id))
+                        unstarted.decision_reason = "returned before execution to settle completed copies"
+                    break
                 rate = _continuous_new_stream_rate(total_rate, worker_ceiling)
                 submit(executor, item, slot, rate, worker_ceiling)
         session.commit()
@@ -5127,6 +5174,11 @@ def transfer_continuous(session, task: Task, settings) -> None:
                     free_slots = []
                 # Prefer ordinary immediate admission when capacity exists.
                 for slot in free_slots:
+                    # Process durable completions before spending another
+                    # round trip claiming work: completed futures still own
+                    # leases until the main loop settles them.
+                    if any(future.done() for future in futures):
+                        break
                     replacement = claim_continuous_transfer_batch(session, source, settings, task, max_items=1)
                     if not replacement:
                         break
@@ -5265,6 +5317,11 @@ def transfer_continuous(session, task: Task, settings) -> None:
             ]
             starts = min(len(free_slots), max(0, desired_workers - len(futures)), ready_count)
             for slot in free_slots[:starts]:
+                if any(future.done() for future in futures):
+                    # Persist the new sample and handoff state before the
+                    # next settlement expires this session's ORM objects.
+                    session.commit()
+                    break
                 replacement = claim_continuous_transfer_batch(session, source, settings, task, max_items=1)
                 if not replacement:
                     continue
@@ -5277,6 +5334,8 @@ def transfer_continuous(session, task: Task, settings) -> None:
                     total_rate, desired_workers, occupied_rates, remaining_starts
                 )
                 submit(executor, item, slot, rate, desired_workers)
+                session.commit()
+            if not starts:
                 session.commit()
     for wave_id in list(active_wave_counts):
         wave = session.get(Wave, wave_id)
