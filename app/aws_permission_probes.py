@@ -28,10 +28,12 @@ CONNECTION_PROBES = {
     'sts:AssumeRole': ProbeDefinition('sts:AssumeRole', 'REAL', 'READ', True, False),
     's3:GetBucketLocation': SOURCE_PROBES['s3:GetBucketLocation'],
     's3:ListBucket': SOURCE_PROBES['s3:ListBucket'],
-    's3:PutObject': ProbeDefinition('s3:PutObject', 'SIMULATED', 'READ', True, False),
-    's3:CreateJob': ProbeDefinition('s3:CreateJob', 'SIMULATED', 'READ', True, False),
-    'iam:PassRole': ProbeDefinition('iam:PassRole', 'SIMULATED', 'READ', True, False),
+    's3:PutObject': ProbeDefinition('s3:PutObject', 'REAL', 'WRITE', True, True),
+    's3:CreateJob': ProbeDefinition('s3:CreateJob', 'REAL', 'WRITE', True, True),
+    'iam:PassRole': ProbeDefinition('iam:PassRole', 'REAL', 'WRITE', True, True),
 }
+
+OPERATIONAL_PERMISSIONS = frozenset(('s3:PutObject', 's3:CreateJob', 'iam:PassRole'))
 
 
 def response_evidence(response):

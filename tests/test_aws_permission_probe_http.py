@@ -99,7 +99,12 @@ def test_project_batch_keeps_regional_connections_separate(http_runtime):
     assert preview.status_code == 200
     assert {section['region'] for section in preview.json()['connections']} == {'us-east-1', 'sa-east-1'}
     batch = client.post(base + '/aws-permission-batches', json={'scope': 'PROJECT'})
-    assert batch.status_code == 202 and batch.json()['total'] == 20
+    assert batch.status_code == 202 and batch.json()['total'] == 14
     items = client.get(base + '/aws-permission-batches/' + batch.json()['id']).json()['items']
     regional = [item for item in items if item['scope'] == 'CONNECTION']
-    assert len(regional) == 12 and {item['source_id'] for item in regional} == set(source_ids)
+    assert len(regional) == 6 and {item['source_id'] for item in regional} == set(source_ids)
+    assert not {'s3:PutObject', 's3:CreateJob', 'iam:PassRole'} & {item['permission'] for item in regional}
+    for permission in ('s3:PutObject', 's3:CreateJob', 'iam:PassRole'):
+        response = client.post(base + '/aws-permission-probes', json={'scope': 'CONNECTION',
+            'source_id': source_ids[0], 'permission': permission})
+        assert response.status_code == 409

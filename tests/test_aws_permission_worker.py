@@ -90,7 +90,7 @@ def test_connection_assume_role_probe_never_lists_bucket(monkeypatch):
     assert report['checks'][0]['evidence']['request_id'] == 'sts-request-1'
 
 
-def test_connection_put_object_simulates_without_writing(monkeypatch):
+def test_legacy_operational_probe_neither_simulates_nor_writes(monkeypatch):
     calls = []
     class Client:
         def assume_role(self, **_kwargs):
@@ -114,6 +114,6 @@ def test_connection_put_object_simulates_without_writing(monkeypatch):
     monkeypatch.setattr(main, 'connection_role_arn', lambda *_a: 'role')
     monkeypatch.setattr(main, 'audited_session', lambda **_kwargs: AwsSession())
     report, *_ = main.project_connection_aws_permission_report(connection, [source], permission='s3:PutObject')
-    assert len(calls) == 1 and calls[0]['ActionNames'] == ['s3:PutObject']
-    assert report['checks'][0]['method'] == 'IAM_SIMULATION'
+    assert calls == []
+    assert report['checks'][0]['method'] == 'OPERATIONAL_CERTIFICATION_REQUIRED'
     assert report['checks'][0]['status'] == 'UNKNOWN'

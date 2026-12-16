@@ -4840,6 +4840,13 @@ def project_connection_aws_permission_report(connection: AwsConnection, sources:
     reference_source = sources[0] if sources else None
     if not reference_source:
         return report, None, None, None
+    from app.aws_permission_probes import OPERATIONAL_PERMISSIONS
+    if permission in OPERATIONAL_PERMISSIONS:
+        # Older queued probes must not execute a mutation or request IAM simulation.
+        report['checks'].append({'permission': permission, 'capability': f'Certificação operacional de {permission}',
+            'resource': '—', 'method': 'OPERATIONAL_CERTIFICATION_REQUIRED', 'status': 'UNKNOWN',
+            'validated_at': None, 'evidence': {'message': 'Requer certificação Batch produtiva e confirmação explícita.'}})
+        return report, None, None, None
     try:
         payload = aws_secret_payload(connection.secret_ocid)
         from botocore.config import Config
@@ -4884,20 +4891,6 @@ def project_connection_aws_permission_report(connection: AwsConnection, sources:
         report['checks'].clear()
     control_bucket = source_control_bucket(reference_source, payload)
     control_arn = f"arn:aws:s3:::{control_bucket}"
-    if permission in ('s3:PutObject', 's3:CreateJob', 'iam:PassRole'):
-        from app.aws_permission_probes import simulate_permission
-        try:
-            iam = role_session.client('iam', config=config, verify=endpoints['tls_ca_bundle_path'] or True)
-            resource = (f'{control_arn}/raijin/permission-probe-simulation' if permission == 's3:PutObject'
-                        else connection_role_arn(connection, payload, 'BATCH_OPERATION') if permission == 'iam:PassRole'
-                        else '*')
-            report['checks'].append(simulate_permission(iam, connection_role_arn(connection, payload, 'MIGRATION'),
-                permission, resource, aws_permission_error_evidence, utcnow()))
-        except Exception as error:
-            report['checks'].append({'capability': f'Simulação IAM de {permission}', 'permission': permission,
-                'resource': '—', 'method': 'IAM_SIMULATION', 'status': 'UNKNOWN', 'validated_at': utcnow(),
-                'evidence': aws_permission_error_evidence(error, permission='iam:SimulatePrincipalPolicy')})
-        return report, s3, None, payload
     if permission in (None, 's3:GetBucketLocation'):
         report["checks"].append(aws_bucket_region_check(s3, control_bucket, reference_source.aws_region,
             "Região do bucket de controle"))
@@ -13305,11 +13298,14 @@ def read_project_aws_permission_snapshot(raw: str, *, include_individual_placeho
                 if permission not in existing:
                     section.setdefault('checks', []).append({'scope': 'CONNECTION',
                         'scope_id': section.get('connection_id'), 'permission': permission,
-                        'capability': f'Simulação IAM de {permission}', 'resource': '—',
-                        'method': 'IAM_SIMULATION', 'status': 'UNKNOWN', 'validated_at': None,
-                        'evidence': {'message': 'Ainda não simulado; não confirma acesso real.'}})
+                        'capability': f'Certificação operacional de {permission}', 'resource': '—',
+                        'method': 'OPERATIONAL_CERTIFICATION_REQUIRED', 'status': 'UNKNOWN', 'validated_at': None,
+                        'evidence': {'message': 'Requer certificação Batch produtiva e confirmação explícita.'}})
         for check in section.get('checks') or []:
             definition = CONNECTION_PROBES.get(check.get('permission'))
+            if check.get('method') == 'IAM_SIMULATION' and definition and definition.requires_confirmation:
+                check.update(method='OPERATIONAL_CERTIFICATION_REQUIRED', status='UNKNOWN', validated_at=None,
+                    evidence={'message': 'O resultado anterior era apenas uma simulação; é necessária certificação Batch real.'})
             if definition and source_ids and isinstance(source_ids[0], int):
                 check['probe_metadata'] = asdict(definition)
                 check['probe_source_id'] = source_ids[0]
@@ -13362,9 +13358,9 @@ def preview_aws_permission_report(project_id: int, session: Session = Depends(ge
                 ('sts:AssumeRole', 'Assumir role de migração', connection.migration_role_arn or '—'),
                 ('s3:GetBucketLocation', 'Região do bucket de controle', arn),
                 ('s3:ListBucket', 'Listar manifestos e relatórios do Batch', arn),
-                ('s3:PutObject', 'Simulação IAM de s3:PutObject', f'{arn}/raijin/permission-probe-simulation'),
-                ('s3:CreateJob', 'Simulação IAM de s3:CreateJob', '*'),
-                ('iam:PassRole', 'Simulação IAM de iam:PassRole', connection.batch_operations_role_arn or '—'))]
+                ('s3:PutObject', 'Gravar manifesto produtivo', f'{arn}/raijin/*'),
+                ('s3:CreateJob', 'Criar job Batch produtivo', '*'),
+                ('iam:PassRole', 'Delegar role ao Batch', connection.batch_operations_role_arn or '—'))]
         existing = session.scalar(select(Wave).where(Wave.source_id.in_([s.id for s in members]),
             Wave.planner_mode.in_(("PERMISSION_PREFLIGHT", "PERMISSION_OPERATIONAL")))
             .order_by(Wave.id.desc()).limit(1))
@@ -13508,6 +13504,8 @@ def request_aws_permission_probe(project_id: int, payload: AwsPermissionProbeReq
                else aws_permission_probes.CONNECTION_PROBES)
     if payload.permission not in catalog:
         raise HTTPException(status_code=422, detail='Unsupported individual probe')
+    if payload.scope == 'CONNECTION' and payload.permission in aws_permission_probes.OPERATIONAL_PERMISSIONS:
+        raise HTTPException(status_code=409, detail='Esta operação real exige confirmação na certificação Batch produtiva da região.')
     if maintenance.locked_control(session.connection(), shared=True)['active']:
         raise HTTPException(status_code=409, detail='Maintenance is active')
     project = migration_project_or_404(session, project_id)
@@ -13555,8 +13553,7 @@ def request_aws_permission_batch(project_id: int, payload: AwsPermissionBatchReq
         if payload.scope in ('PROJECT', 'CONNECTION') and key not in connections_seen and source.aws_connection_id:
             connections_seen.add(key)
             specs.extend({**common, 'scope': 'CONNECTION', 'permission': permission, 'prefix': None}
-                for permission in ('sts:AssumeRole', 's3:GetBucketLocation', 's3:ListBucket',
-                                   's3:PutObject', 's3:CreateJob', 'iam:PassRole'))
+                for permission in ('sts:AssumeRole', 's3:GetBucketLocation', 's3:ListBucket'))
         if payload.scope == 'CONNECTION':
             continue
         prefixes = source_prefix_values(source) or ['']

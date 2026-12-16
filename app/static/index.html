@@ -3757,6 +3757,11 @@ async function saveAwsConnectionRegion(event){
     document.addEventListener('click',async event=>{
       const button=event.target.closest?.('[data-permission-retry]');if(!button)return;
       const permission=button.dataset.permission,scope=button.dataset.retryScope,allowed=scope==='CONNECTION'?['sts:AssumeRole','s3:GetBucketLocation','s3:ListBucket','s3:PutObject','s3:CreateJob','iam:PassRole']:['s3:GetBucketLocation','s3:ListBucket','s3:GetObject','s3:GetObjectVersion'],sourceId=Number(scope==='CONNECTION'?button.dataset.probeSourceId:button.dataset.retryId);
+      if(scope==='CONNECTION'&&['s3:PutObject','s3:CreateJob','iam:PassRole'].includes(permission)){
+        const content=$('#project-aws-permissions-content'),table=button.closest('table'),index=[...content.querySelectorAll('table')].indexOf(table),certification=content.querySelectorAll('[data-connection-restore-test]')[index];
+        if(!certification||certification.disabled){say('A certificação real exige uma source com objeto arquivado elegível nesta região.',true);return}
+        certification.click();return;
+      }
       if(!sourceId||!allowed.includes(permission)){say('O teste individual desta capacidade ainda não está disponível; nenhum relatório completo foi iniciado.',true);return}
       const match=String(button.dataset.capability||'').match(/\(prefixo (.*)\)$/),needsPrefix=scope==='SOURCE'&&['s3:ListBucket','s3:GetObject'].includes(permission),prefix=needsPrefix?(match?(match[1]==='/'?'':match[1]):null):null;
       if(needsPrefix&&prefix===null){say('Não foi possível identificar o prefixo desta verificação; nenhum teste foi iniciado.',true);return}
