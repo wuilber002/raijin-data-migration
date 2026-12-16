@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from test_maintenance_http import http_runtime, client_for  # Initializes isolated API imports.
 from test_cost_pricing_reads_postgres import pricing_postgres
+from test_console_read_models import engine
 from app import console_read_admission as admission, console_read_panels, main
 
 
@@ -48,6 +49,22 @@ def test_phase_one_never_enables_private_source_scan_from_environment(monkeypatc
 def test_phase_one_parks_existing_private_work_without_running_it(monkeypatch):
     from test_private_source_queue_fairness import test_disabled_scan_is_parked_without_execution
     test_disabled_scan_is_parked_without_execution(monkeypatch)
+
+
+def test_phase_one_normal_replay_does_not_enqueue_waves_for_private_counter(engine):
+    from sqlalchemy import insert,select,update
+    from app import console_read_facts as facts, console_read_models as models
+    with engine.begin() as connection:
+        tenant=models.state(connection)['tenant_id']
+        facts.prepare(connection,tenant,fresh=True)
+        packet=models._encode_payload('waves',{'source_id':1,'status':'DRAFT','pipeline_run_id':None})
+        connection.execute(insert(models.ledger).values(tenant_id=tenant,entity_type='waves',entity_id=7,
+            payload_json=models.dumps(packet)))
+        connection.execute(update(facts.checkpoint).where(facts.checkpoint.c.tenant_id==tenant,
+            facts.checkpoint.c.entity_type=='waves').values(done=False,cursor_id=0))
+        assert facts.replay(connection,tenant,10)==1
+        assert connection.execute(select(models.changes.c.entity_id).where(models.changes.c.tenant_id==tenant,
+            models.changes.c.entity_type=='waves')).first() is None
 
 
 def test_restore_monitor_managed_fallback_waits_for_slot(http_runtime, monkeypatch):
